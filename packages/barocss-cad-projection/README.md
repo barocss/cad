@@ -221,3 +221,24 @@ pnpm --filter @barocss/cad-projection example:robot-mixed /tmp/cad-projection-ro
 ```
 
 This writes separate `robot-tube-subd-highlight-hand-camera.svg`, `.png`, and `robot-tube-subd-highlight-hand-receipt.json` files. The receipt records the fill selector and rendering options. The image is 1400 × 1100 with 50-pixel padding. The camera remains position `[340, -420, 300]`, target `[65, 0, 65]`, and up `[0, 0, 1]`. Add `--continuous-guides` only to inspect full guide curves; that comparison uses a separate filename.
+
+## Robot reducer gripper
+
+```sh
+pnpm --filter @barocss/cad-projection example:robot-reducer /tmp/cad-projection-robot-reducer
+pnpm --filter @barocss/cad-projection test:robot-reducer
+```
+
+This separate example adds an open inspection frame, a native spur-gear pair, shafts, fasteners, guide rods, and opposed gripper jaws to the mixed robot. The inspection front is physically open so the gear teeth remain visible with hidden lines off. The housing is pale blue and the drive gear is orange; other parts use line drawings. The fixture records native gear specifications, placement checks, and geometry checks. It is a posed mechanism example, without a certified motion or load model.
+
+The output uses the same custom camera: position `[340, -420, 300]`, target `[65, 0, 65]`, and up `[0, 0, 1]`. Both images are 1400 × 1100 with 50-pixel padding, short illustrative face guides, and `hiddenLines: false`. The example writes `robot-reducer-camera.png` / `.svg`, `robot-reducer-gripper.png` / `.svg`, and `robot-reducer-receipt.json`. The gripper image changes only the viewport bounds; it retains the complete projected scene, including all jaw, gear, and arm occlusion. Images contain no labels or legend.
+
+This example sets `segmentsPerQuarter: 12` for visibility and fill tessellation. The actual bearing-envelope models omit the small corner rounding to keep this illustration within the explicit fill-work budget. Their bore, outer diameter, and width remain specified native geometry. All 56 parts, generated gears, and threaded fasteners remain in the scene.
+
+Fill clipping has separate CPU and storage limits. The measured 56-part scene needs about 14.7 million vertex operations and 12.6 million spatial candidate visits; both work caps are 16 million. Resident spatial-grid references, including retained-piece references, are capped at 2 million. Triangle input, triangle-pair, and fragment caps remain 200,000, 2 million, and 200,000. Exceeding a cap fails explicitly; it does not produce a successful partial illustration.
+
+The receipt includes build, projection, and rendering times; part coverage; visible and hidden ink counts; selected face colors; visible vector fill counts; and image color-pixel counts. Fills and curve visibility retain the sampling limits described above. The original robot examples and their output names are unchanged.
+
+This fixture exercises `extrude`, `hole`, `rectangular-relief`, `difference`, `spurGear`, `threadSolid`, and `bearingEnvelope`, plus the retained swept tubes, SubD housing, trimmed raw surface, and raw mesh. B-rep input support does not certify every modeling operation or parameter chain. This fixture does not exercise standalone `fillet`, `chamfer`, or `loft` operations.
+
+The [implementation and coverage plan](./IMPLEMENTATION_PLAN.md) tracks this reducer example first, then the remaining operation groups in order.

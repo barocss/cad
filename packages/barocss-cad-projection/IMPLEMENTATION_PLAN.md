@@ -1,0 +1,133 @@
+# Native operation projection plan
+
+This plan extends `@barocss/cad-projection` verification in an ordered sequence. It does not claim that every operation or parameter combination already passes. Code is the source of truth. The public package continues to accept native B-reps, curves, surfaces and meshes without GPU, browser, DOM, React or Studio requirements.
+
+## Evidence states
+
+- **Recorded pass:** an identified prior run passed its stated checks. This is not a new run against later source changes.
+- **Current pass:** the exact current source manifest passed the stated checks.
+- **Historical only:** saved artifacts exist, but current source equivalence and a fresh run are not established.
+- **Open / not run:** acceptance is incomplete. A planned test is not evidence of support.
+- **Explicit refusal:** a bounded case is rejected with its reason. Preserve the rejection; do not replace the geometry or omit failed parts silently.
+
+At the start of this plan, commit `68210f756` has a recorded scoped validation: 54 package tests, 67 Model/Drawings tests, six exact Agent image comparisons, package/build/type/consumer checks, and unchanged default robot image bytes. The in-progress reducer fixture is not covered by that result. The reducer now has a complete production colored render and a reviewed full/inspection image. Its frozen-source final validation is tracked separately below; the earlier commit result does not cover the new geometry or changed fill backend.
+
+Three saved native fillet projection cases exist from an earlier Node run: `rb3/fillet-all-edges.json`, `r10/coaxial-cone-rim.json`, and `r10/rounded-box-corner-balls.json`. They produced finite nonempty SVG/PNG output. Their receipt does not pin the source commit or source manifest. Treat them as historical only. No dedicated native chamfer or native loft Projection verification was found in the reviewed package tests and saved representation evidence.
+
+The historical Model PDF golden mismatch and kernel code-shape failures remain recorded failures. They are not passing checks and are not rerun unless affected work requires them.
+
+## Source inventory
+
+The authored operation boundary is `CadPartFeature` in `packages/barocss-cad/src/part/part-types.ts`. It currently contains **78 distinct feature kind values**. The table below lists each value once. `sketch` has four profile variants: rectangle, circle, polygon and loop. Nested profile/step/trim discriminants are not separate authored feature kinds.
+
+| Group | Actual `CadPartFeature.kind` values |
+| --- | --- |
+| Sketch | `sketch` |
+| Primary solid construction | `extrude`, `revolve`, `sweep`, `sweep-curve`, `loft` |
+| Boolean and body partition | `union`, `difference`, `intersect`, `split`, `separate` |
+| Features, face edits and finishing | `rib`, `rectangular-relief`, `profile-relief`, `cylindrical-wrap`, `full-round`, `face-thread`, `face-fillet`, `hole`, `blind-drill-hole`, `draft`, `offset-face`, `replace-face`, `delete-face`, `split-face`, `thicken`, `shell`, `shell-walls`, `chamfer`, `fillet` |
+| Placement and patterns | `translate`, `rotate`, `mirror`, `scale`, `linear-pattern`, `linear-feature-pattern`, `rectangular-feature-pattern`, `fill-feature-pattern`, `curve-feature-pattern`, `circular-pattern` |
+| Representation construction and adaptation | `import`, `mesh`, `band-surface`, `subd`, `sew`, `decimate` |
+| Gear generators | `spur-gear`, `spur-rack`, `internal-gear`, `bevel-gear`, `worm`, `worm-wheel` |
+| Mechanism generators | `spring`, `cam`, `sprocket`, `pulley`, `belt`, `coupling` |
+| Hardware and interfaces | `connector-opening`, `connector-body`, `shaft`, `key`, `keyway`, `retaining-ring`, `oring-gland`, `oring`, `bearing`, `pin`, `thread` |
+| Sheet and structural fabrication | `gusset`, `end-cap`, `weld-bead`, `sheet-base`, `sheet-contour`, `frame`, `frame-member`, `sheet-corner-relief`, `sheet-flange` |
+
+`packages/barocss-cad/src/part/part-model.ts` dispatches these authored features. `packages/barocss-cad/src/part/part-profile-solid.ts` handles primary profile solids. `packages/barocss-cad/src/part/part-finish.ts` handles edge fillet/chamfer evaluation. Admitted profiles, limits and explicit capability refusals in those owners remain authoritative.
+
+The lower-level public modeling exports are a second inventory boundary, defined by `packages/barocss-cad/src/index.ts`. They include direct generators that need not appear as an authored feature with the same name:
+
+| Public export family | Representative actual exports to map into the coverage ledger |
+| --- | --- |
+| Evaluation and native topology | `evaluateCadPart`, `loadCadPart`, `outputOf`, `buildBrep`, `BrepEditor`, `mergeBreps`, `checkBrep` |
+| Profile solids | `buildExtrudedProfileSolid`, `extrudeProfileWithHoles`, `extrudePolygonBoolean`, `prismaticExtrude`, `prismaticFromProfile`, `brepFromPrismatic`, `draftedExtrusion`, `revolveProfile`, `sweepSolid`, `loftSolid` |
+| Booleans and face operations | `booleanAnalytic`, `facetBoolean`, `booleanPrismatic`, `booleanPolyhedra`, `booleanPolygons`, `booleanCurveRegions`, `finishBrepEdges`, `splitFaceAlongCurve`, `splitFaceAlongIsocline`, `generalShell`, `thickenSolid`, `sewSolid` |
+| Placement and mesh construction | `transformBrep`, `quarterTurn`, `brepFromTriangles`, `facetBrepFromTriangles`, `facetBrepsFromTriangles`, `splitFacetBrep`, `decimateMesh`, `readObj`, `readStl`, `importStep` |
+| SubD and cage editing | `subdBrep`; cage topology, extrusion, bridge, weld, crease and preview exports from `features/subd-cage.ts` |
+| Gear and motion generators | `spurGear`, `spurRack`, `internalGear`, `bevelGear`, `worm`, `throatedWormWheel`, `compressionSpring`, `hookedSpring`, `helicalSweep`, `discCam`, `sprocket`, `pulley`, `beltBand`, `couplingEnvelope` |
+| Hardware generators | `threadSolid`, `bearingEnvelope`, `seatedBearing`, `shaftSolid`, `keySolid`, `keywayCut`, `ringSolid`, `pinSolid`, `connectorOpening`, `connectorBody`, `glandCut`, `oringInGland` |
+| Surface and feature-graph builders | Surface/loft/sweep/Boolean feature builders exported earlier in `index.ts`, including `buildZAxisRevolvedSurface`, `buildTranslationalSweepSurface`, `buildThreeSectionLoftSurface`, `buildMultiSectionLoftSurface`, `buildPiecewiseRationalLoftSurface`, `buildSourceKnotAlignedLoft`, `evaluateNurbsSourceLoftFeatureGraph`, and `evaluateBooleanExtrusionFeatureGraph` |
+| Sheet/frame helpers | Sheet allowance/contour/flat-pattern exports, `frameSection`, section-table helpers, cut-list and weldment helpers. Reports or 2D manufacturing data do not automatically constitute a projectable B-rep. |
+
+This export table groups public modeling boundaries; it is not an exhaustive list of math, report, error, query, solver or I/O exports. Step 2 must identify the projectable output route of each relevant builder and record nongeometry outputs separately. An API name, kernel unit test or catalogue entry alone is not an end-to-end Projection pass.
+
+## Ordered execution
+
+Complete one step and record its evidence before advancing the next implementation step. Do useful read-only inventory work while a prior render runs. Preserve failures and source manifests. Do not ask for repeated approval for work already authorized; stop only for a material scope or permission requirement.
+
+### 1. Complete the reducer-gripper image — production image pass; final checks tracked by receipt
+
+Owners: the native fixture, public example runner, and bounded fill-visibility implementation remain separate responsibilities. Read current files before changing them:
+
+- `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts`
+- `packages/barocss-cad-projection/examples/robot-reducer.ts`
+- `packages/barocss-cad-projection/test/reducer-robot.test.ts`
+- `packages/barocss-cad-projection/src/fill-visibility.ts`
+
+Acceptance:
+
+1. Produce the complete robot and a gripper inspection image through the public API in actual Node 22.19.0. Keep the existing camera, 1400 × 1100 image size, 50-pixel padding, short illustrative guides and `hiddenLines: false`.
+2. Preserve the full modeled scene: the intended fixture currently has 56 items, with two real generated-root 20/40-tooth spur gears at module 0.5, 15 mm centers and 4 mm face width, ten actual native fasteners, shafts, estimated bearing envelopes, two guide rods, crank links and opposed sliding fingers. Replace only the two old simple jaws. Keep the other 23 original mixed-robot items unchanged.
+3. Use actual open-front housing geometry. Independently derive tooth counts, gear dimensions and axial placement from native geometry. Check bolt head/shaft dimensions and axis placement. Check real bezel holes, the inspection opening, blind-pocket floor and visible gear/bolt ink in the complete scene. Do not isolate gears to bypass foreground occlusion.
+4. Keep housing blue and drive gear orange as actual selected-area vector fills beneath outlines. Both colors must have visible vector regions and PNG pixels. SVG must contain no embedded raster image or hidden-line substitute. A crop may change viewport bounds; it must retain all projected scene occluders.
+5. Resolve current bounded-work failure honestly. Save triangle/vertex/index/fragment refusal logs and receipts. Keep explicit work limits and the existing failure contract. A lower display tessellation, actual fixture geometry change, or fill algorithm change must be identified separately. Do not claim a geometry edit only changed image quality. Do not omit parts, loosen limits without evidence, or silently return incomplete color regions.
+6. Record actual build/projection/render time and work/output counts. Avoid an unmeasured speed claim. Review the resulting full image and gripper image before declaring this step complete.
+7. Freeze sources, then run package types, all example and changed/new test types, affected-file lint, build, all package tests, packed Node/TypeScript consumer, independent geometry/image checks, and exact original robot/default selective-fill comparisons. If projection or shared CAD Model core changes, rerun the six exact Agent baselines, Model types and nine Drawing/printing compatibility suites.
+
+The first preview attempts at default/12, 8 and 6 segments encountered explicit triangle/vertex-work limits. A fixture revision set estimated bearing corner size from 0.1 to 0; this is a real geometry change and still does not apply a standalone chamfer or fillet. Retain the failed runs with the final evidence.
+
+The implemented resolution indexes retained pieces, counts both global and live-piece index references against one resident-storage cap, and disables strictly back-facing color targets only for conservatively qualified closed native solids. Every triangle remains an opaque occluder. Raw/open sheets and independent triangles remain two-sided. Focused controls cover winding, mirrored/native left-handed bases, unselected opacity, resident-reference refusal/disposal, and a dense geometric oracle.
+
+A diagnostic full-scene measurement used elevated measurement-only work ceilings and observed 14,661,404 vertex-work units, 12,595,905 candidate visits, 1,022,889 triangle pairs, 128,886 cumulative fragments, 1,273 peak retained pieces and 4,535 output polygons. Its projection took 7.677 seconds. This measured complete scene justified changing only the production vertex-work and candidate-visit caps from 4 million to 16 million each. Other caps remain unchanged: 200,000 triangles, 2 million combined resident index references, 2 million index visits, 2 million triangle pairs and 200,000 fragments. The production path does not use diagnostic ceiling overrides. A bounded work allowance is not a promise of constant render time or a geometric tolerance.
+
+The actual production runner then rendered all 56 items at `segmentsPerQuarter: 12`, with no omitted parts, both selected colors, an actual open inspection window, the existing camera, short guides and hidden lines off. The recorded build took about 1.607 seconds and projection 5.159 seconds; these are observations from one run, not a universal performance guarantee. Both full and inspection images were reviewed. The source is now ready for a frozen-source final run; do not interpret this image pass as an unrun package/consumer/compatibility test pass.
+
+Final validation status, exact source hashes, default-image comparisons, actual selected-fill serialization differences if any, independent geometry checks, Agent/Model/Drawings reruns and preserved failures belong to the external receipt at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/reducer-robot/validation/validation-receipt.json`. That durable path is populated only after successful scoped checks. The operation audit and original failure/capacity logs are preserved beside it. Later steps below remain pending until executed and recorded.
+
+### 2. Finish the operation coverage ledger — source inventory read, execution not run
+
+Turn the 78-kind inventory and relevant public modeling exports into a source-controlled coverage ledger. For each entry record the owning implementation, admitted representative input, actual output representation, positive/refusal status, evidence path and source manifest. Mark shared routes without treating them as independent test passes. Record helpers that return only reports, profiles or manufacturing data.
+
+Acceptance: no authored kind is missing or counted twice; every relevant public geometry builder maps to a native B-rep, Curve, Surface or Mesh route, or has a documented nonprojectable/refused result. Use bounded representative cases. Do not promise all real numbers, arbitrary topology or every parameter chain.
+
+### 3. Add fresh native fillet, chamfer and loft projection cases — not run
+
+Construct small independent native examples with actual `fillet`, `chamfer` and `loft` operations. Use kernel-admitted inputs. Cover one clear positive case per operation before adding further variants. Keep historical fillet examples as references, not substitutes for fresh checks.
+
+Acceptance: validate native geometry and the specific operation result; project a single camera and explicit four views; export standalone SVG and CPU PNG; verify dimensions, nonempty visible ink, real hidden pieces where applicable, input preservation, face/item selection and selected-color occlusion. Fillet tests must inspect actual rounded geometry, chamfer tests actual changed planar geometry, and loft tests actual section/side geometry. Preserve true analytic arcs where the kernel recognizes them. Report sampled general curves and tessellated fill boundaries without promoting them to exact curves. Include explicit invalid/unsupported inputs with stable error expectations. Add one test only when it proves an actual requirement.
+
+### 4. Add the Boolean projection matrix — not run
+
+Exercise `union`, `difference` and `intersect` on admitted planar/prismatic, analytic curved and facet inputs in that order. Include overlapping, disjoint, contained and through-hole cases that the owning kernel admits. Include useful empty-result behavior and explicit unsupported/tangent/degenerate cases.
+
+Acceptance: verify expected topology or volume/point membership before projection; then prove real opening/occlusion behavior, preserved native circle intervals, one/four views, selected fills and all unselected occluders. A hole-operation fixture does not by itself certify the general Boolean matrix. Do not expand the kernel's admitted geometry scope just to make a projection sample pass.
+
+### 5. Add chained operations and mixed representations — not run
+
+Start with short admitted chains, such as extrusion → hole → finish, Boolean → finish, loft → placement, and sweep → placement. Expand only when the preceding chain has a clear oracle. Combine native bodies with a free Curve, UV-trimmed Surface and raw Mesh using the existing tagged scene API. Cover stable item/face identity after supported placement and repetition.
+
+Acceptance: preserve every input and intended scene item; validate final geometry before projection; compare visible/hidden intervals and real hole exposure; retain per-item completeness/approximation/refusal receipts; prove a foreground unselected item blocks selected color. A fully occluded valid selection must retain its effective selection receipt without colored polygons. Invalid or ambiguous identities must fail explicitly.
+
+### 6. Verify vector geometry, visibility and bounded work — existing tests recorded, expanded cases not run
+
+Use and extend `test/projection.test.ts`, `test/fills.test.ts`, `test/fill-visibility.test.ts`, `test/fill-render-validation.test.ts`, and the curve/guide test owners. Avoid a second kernel projector.
+
+Acceptance: retain exact SVG affine circular arcs, clipped parameter intervals, reflections and edge-on extrema; retain honest sampled-curve diagnostics; keep real openings, crossing-depth winners and near/far occlusion; keep fills as vector polygons shared with CPU rendering. Check finite geometry, invalid manual polygons, same-color seams, deterministic repeats, work-budget refusal, and a small affordable image. Verify budgets with the complex assembly that exposed them. Do not infer exact visibility or analytic fill trims from analytic outline arcs.
+
+### 7. Verify existing consumers and defaults — recorded baseline, fresh checks after relevant changes
+
+Run the configured package checks and external packed consumer. Check default/empty fills, guide OFF/illustration defaults, one/four views, dimensions and hidden-line behavior. Compare the original robot defaults against saved `0929fd828`/earlier fixed-contour evidence and selective-fill output against `68210f756` evidence.
+
+For projection/core/shared helper changes, rerun six Agent image/metadata baselines, CAD Model types and nine scoped Drawing/printing suites. Keep source changes, check results and consumer adoption distinct. Record the existing unrelated PDF golden/code-shape failures without claiming they pass. Do not rerun unaffected broad suites solely to inflate a check count.
+
+### 8. Finish documentation, external examples and reviewed commits — not run for this extension
+
+Update README/API limits and the coverage ledger to match final code. Keep code and documents in English. Document actual operation use, sampling/accuracy limits, explicit refusals and measured performance. Include runnable Node-only examples and external SVG/PNG evidence. Keep images and validation artifacts outside git; preserve source manifests and failure history with them.
+
+Acceptance: the packed package imports in Node with no TypeScript loader or DOM types; new public types compile; examples produce the stated outputs; affected existing paths retain their required behavior. Review the final diff and commit validated changes on `codex/cad-projection`. Do not publish npm, release, push directly to main, download dependencies, invoke paid/live services, or test mobile screens in this work.
+
+## Execution constraints
+
+Use the installed Node 22.19.0 and existing dependencies. Serialize heavy work through the existing lane gate. Snapshot all modified and untracked source file hashes before and after final checks; a moving source tree cannot have a final passing manifest. Preserve other sessions and unrelated WIP. Do not add projection code to `App.tsx` or make the public caller depend on CAD Model/Studio.
+
+Use simple direct implementation for routine work. Delegate difficult Boolean/B-rep/tolerance/geometry judgments at the user's requested higher reasoning level. A test is needed when it proves meaningful behavior; avoid implementation-mirroring tests and unrelated cleanup.

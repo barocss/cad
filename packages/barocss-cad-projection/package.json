@@ -20,6 +20,7 @@
     "src",
     "dist",
     "README.md",
+    "IMPLEMENTATION_PLAN.md",
     "LICENSE",
     "examples"
   ],
@@ -34,6 +35,8 @@
     "example:mixed": "node scripts/example.mjs mixed",
     "test:representations": "node scripts/test.mjs newrepresentations",
     "example:robot-mixed": "node scripts/example.mjs robot-mixed",
+    "example:robot-reducer": "node scripts/example.mjs robot-reducer",
+    "test:robot-reducer": "node scripts/test.mjs reducer-robot",
     "test:robot-mixed": "node scripts/test.mjs mixed-robot"
   },
   "dependencies": {
