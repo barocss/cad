@@ -2,7 +2,7 @@
   "name": "@barocss/cad-projection",
   "version": "0.0.0",
   "type": "module",
-  "description": "CPU hidden-line B-rep projection with SVG and PNG output",
+  "description": "CPU hidden-line CAD geometry projection with SVG and PNG output",
   "license": "MIT",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -30,7 +30,9 @@
     "test:consumer": "node scripts/consumer.mjs",
     "example": "node scripts/example.mjs",
     "example:robot": "node scripts/example.mjs robot",
-    "test:robot": "node scripts/test.mjs robot"
+    "test:robot": "node scripts/test.mjs robot",
+    "example:mixed": "node scripts/example.mjs mixed",
+    "test:representations": "node scripts/test.mjs newrepresentations"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*"

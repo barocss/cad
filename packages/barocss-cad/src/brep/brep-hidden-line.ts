@@ -14,7 +14,8 @@ import { faceGeometry } from './analytic-boolean.js';
 import type { Brep } from './brep-core.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
-import type { Point } from '../types.js';
+import type { Curve, Point } from '../types.js';
+import { curveDomain, curveEvaluator } from '../core/math.js';
 import { cross, dot, len, lerp as lerp3, sub, unit } from '../core/vec3.js';
 
 export type ProjectedXY = readonly [number, number];
@@ -64,7 +65,15 @@ export interface BrepProjection {
 const FACET = /\.facet\d+$/;
 /** A face of a mesh solid: a planar mesh's by name, a facet face by kind (F0). */
 const meshy = (f: Brep['faces'][number]) => f.surface.kind === 'facets' || FACET.test(f.name ?? '');
-export interface HiddenLineOptions { readonly segmentsPerQuarter?: number; readonly prefixes?: readonly string[]; readonly tangentEdges?: boolean }
+/** Independent native curves share the B-rep occluders without inventing wire/solid topology. */
+export interface HiddenLineCurve {
+  readonly name: string;
+  readonly curve: Curve;
+  readonly interval?: readonly [number, number];
+  /** Adaptive display sampling estimate for non-circular curves, not a certified tolerance. */
+  readonly chordTolerance?: number;
+}
+export interface HiddenLineOptions { readonly segmentsPerQuarter?: number; readonly prefixes?: readonly string[]; readonly tangentEdges?: boolean; readonly curves?: readonly HiddenLineCurve[] }
 
 type XY = [number, number];
 interface Candidate {
@@ -86,6 +95,9 @@ interface Candidate {
   generator?: HiddenGenerator;
   /** Analytic cylinder provenance when this candidate is a straight cylinder silhouette. */
   cylinder?: ProjectedCylinderSource;
+  /** Independent scene curves preserve short real occlusion intervals. */
+  independent?: true;
+  parameterArc?: { center: XY; u: XY; v: XY };
 }
 
 const dist2 = (a: XY, b: XY) => Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -120,6 +132,10 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   for (const m of meshes) {
     const X = m.positions;
     for (let k = 0; k < X.length; k += 3) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], X[k + c]); hi[c] = Math.max(hi[c], X[k + c]); }
+  }
+  for (const trace of options.curves ?? []) {
+    curveDomain(trace.curve); // Validate before any visibility work or public result.
+    for (const p of trace.curve.controlPoints) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], p[c]); hi[c] = Math.max(hi[c], p[c]); }
   }
   const size = Number.isFinite(lo[0]) ? Math.max(1e-6, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) : 1;
   // Faces are numbered across all B-reps (mesh face order); `faceSag`: how far a face's facets stand off
@@ -333,11 +349,19 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     });
   });
 
+  // Independent curves use these same candidates, occluders and visibility intervals.
+  for (const trace of options.curves ?? []) {
+    const candidate = freeCurveCandidate(trace, P, h, size), samples = independentVisibilitySamples(candidate, P, D, tris, occluder.inBox);
+    candidate.independent = true;
+    candidate.samples = () => samples;
+    candidates.push(candidate);
+  }
+
   // Visible runs first (edges, then silhouettes not lying on visible edges), then hidden runs off visible ink.
   const edges = new Map<Candidate, ProjectedPiece[]>();
   const visibleInk: XY[][] = [];
   const minRun = 2e-3 * size;
-  const runsOf = (c: Candidate) => intervals(c, s => !hidden((c.probe ?? c.at)(s), c), P, minRun);
+  const runsOf = (c: Candidate) => intervals(c, s => !hidden((c.probe ?? c.at)(s), c), P, c.independent ? 0 : minRun);
   const visibleRuns = new Map<Candidate, [number, number, boolean][]>();
   for (const c of candidates) {
     const runs = runsOf(c); visibleRuns.set(c, runs);
@@ -367,7 +391,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     for (const [s0, s1, vis] of visibleRuns.get(c)!) {
       if (vis) { pieces.push({ curve: c.out(s0, s1), visible: true }); continue; }
       const sub_ = { ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) };
-      for (const [a, b, off] of intervals(sub_, s => !onInk(c, s), P, minRun)) if (off) {
+      for (const [a, b, off] of intervals(sub_, s => !onInk(c, s), P, c.independent ? 0 : minRun)) if (off) {
         const ends: [Point, Point] = [c.at(a), c.at(b)], g = c.generator;
         const alias = g && !g.native && nativeHidden.some(n => hiddenGeneratorAlias({ generator: g, ends }, n));
         const curve = c.out(a, b);
@@ -406,9 +430,156 @@ function sameSurface(ga: ReturnType<typeof faceGeometry>, gb: ReturnType<typeof 
 
 const steps = (s0: number, s1: number, n: number) => { const m = Math.max(1, Math.min(4000, n)); return Array.from({ length: m + 1 }, (_, k) => k === m ? s1 : s0 + (s1 - s0) * k / m); };
 
-function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[], P: (p: Point) => XY, h: number, eps: number): Candidate | null {
+function freeCurveCandidate(trace: HiddenLineCurve, P: (p: Point) => XY, h: number, size: number): Candidate {
+  const c = trace.curve, domain = curveDomain(c), evaluate = curveEvaluator(c);
+  const requested = trace.interval ?? domain;
+  if (requested.length !== 2 || !requested.every(Number.isFinite)) throw new Error(`Curve ${trace.name}: a finite interval is required.`);
+  const t0 = Math.min(requested[0], requested[1]), t1 = Math.max(requested[0], requested[1]);
+  if (t0 < domain[0] || t1 > domain[1] || !(t1 > t0)) throw new Error(`Curve ${trace.name}: interval is outside its native domain or has no length.`);
+  const eps = 1e-5 * size, A = evaluate(t0), B = evaluate(t1);
+  if (c.degree === 1 && c.controlPoints.length === 2) {
+    const L = dist2(P(A), P(B));
+    return { name: trace.name, kind: 'line', ends: [A, B], circle: null, s0: 0, s1: 1, eps,
+      at: s => lerp3(A, B, s), out: (a, b) => ({ kind: 'line', a: P(lerp3(A, B, a)), b: P(lerp3(A, B, b)) }),
+      samples: () => steps(0, 1, Math.ceil(L / h)) };
+  }
+  let circle = circleOf(c);
+  // The legacy classifier is tuned to kernel-authored arcs. Raw NURBS also need
+  // their interior geometry checked before receiving analytic-circle output.
+  if (circle) {
+    const recognized = circle, tolerance = 1e-9 * Math.max(1, recognized.r), fractions = [0, .25, .5, .75, 1];
+    let angle = recognized.a0;
+    for (const span of recognized.spans) {
+      for (const fraction of fractions) {
+        const t = span.k0 + (span.k1 - span.k0) * fraction;
+        const beta = 2 * Math.atan((2 * fraction - 1) * Math.tan(span.phi / 4)) + span.phi / 2;
+        const theta = angle + recognized.sign * beta;
+        const expected = recognized.c.map((x, k) => x + recognized.r * (recognized.e1[k] * Math.cos(theta) + recognized.e2[k] * Math.sin(theta))) as Point;
+        if (!(len(sub(evaluate(t), expected)) <= tolerance)) circle = null;
+      }
+      angle += recognized.sign * span.phi;
+    }
+  }
+  if (circle) {
+    const frame = circle;
+    // Rational Bezier parameter to geometric angle, including the original span offset.
+    const angle = (t: number) => {
+      let accumulated = 0;
+      for (let i = 0; i < frame.spans.length; i++) {
+        const span = frame.spans[i];
+        if (t <= span.k1 || i === frame.spans.length - 1) {
+          const fraction = Math.max(0, Math.min(1, (t - span.k0) / (span.k1 - span.k0)));
+          const beta = 2 * Math.atan((2 * fraction - 1) * Math.tan(span.phi / 4)) + span.phi / 2;
+          return frame.a0 + frame.sign * (accumulated + beta);
+        }
+        accumulated += span.phi;
+      }
+      return frame.a0;
+    };
+    const a = angle(t0), b = angle(t1), lo = Math.min(a, b), hi = Math.max(a, b), C = P(frame.c);
+    const U = P(frame.e1).map(x => x * frame.r) as XY, V = P(frame.e2).map(x => x * frame.r) as XY;
+    const at = (t: number): Point => frame.c.map((x, k) => x + frame.r * (frame.e1[k] * Math.cos(t) + frame.e2[k] * Math.sin(t))) as Point;
+    const sweep = hi - lo, extent = Math.max(Math.hypot(...U), Math.hypot(...V));
+    return { name: trace.name, kind: 'circle', ends: sweep >= 2 * Math.PI - 1e-9 ? null : [A, B],
+      circle: { center: frame.c, radius: frame.r, normal: cross(frame.e1, frame.e2), full: sweep >= 2 * Math.PI - 1e-9, sweep },
+      s0: lo, s1: hi, eps, at, parameterArc: { center: C, u: U, v: V }, out: (a, b) => arcOut(C, U, V, a, b),
+      samples: () => steps(lo, hi, Math.max(Math.ceil(extent * sweep / h), Math.ceil(sweep / (Math.PI / 32)))) };
+  }
+  const tolerance = trace.chordTolerance ?? Math.max(1e-7, size / 10000);
+  if (!Number.isFinite(tolerance) || !(tolerance > 0)) throw new Error(`Curve ${trace.name}: a positive finite chord tolerance is required.`);
+  const points: Point[] = [A];
+  const distance = (q: Point, a: Point, b: Point) => {
+    const d = sub(b, a), l2 = dot(d, d), t = l2 ? Math.max(0, Math.min(1, dot(sub(q, a), d) / l2)) : 0;
+    return len(sub(q, lerp3(a, b, t)));
+  };
+  const visit = (a: number, b: number, pa: Point, pb: Point, depth: number) => {
+    const q1 = evaluate(a + (b - a) / 4), qm = evaluate(a + (b - a) / 2), q3 = evaluate(a + (b - a) * 3 / 4);
+    if (Math.max(distance(q1, pa, pb), distance(qm, pa, pb), distance(q3, pa, pb)) > tolerance) {
+      const mid = a + (b - a) / 2;
+      if (depth >= 16 || !(mid > a && mid < b)) throw new Error(`Curve ${trace.name}: adaptive sampling depth exhausted.`);
+      visit(a, mid, pa, qm, depth + 1); visit(mid, b, qm, pb, depth + 1);
+    } else {
+      if (points.length >= 16384) throw new Error(`Curve ${trace.name}: adaptive sampling point budget exhausted.`);
+      points.push(pb);
+    }
+  };
+  const knots = [...new Set([t0, ...c.knots.filter(t => t > t0 && t < t1), t1])];
+  for (let i = 1; i < knots.length; i++) for (let j = 0; j < 8; j++) {
+    const a = knots[i - 1] + (knots[i] - knots[i - 1]) * j / 8, b = j === 7 ? knots[i] : knots[i - 1] + (knots[i] - knots[i - 1]) * (j + 1) / 8;
+    visit(a, b, points[points.length - 1], evaluate(b), 0);
+  }
+  return polylineCandidate(trace.name, 'curve', points, P, h, eps, true)!;
+}
+
+/** Add triangle boundary/depth events before the existing sampled visibility classifier.
+ * This is exact against straight sampled traces and analytic circle equations, within binary64
+ * and the existing triangle coverage/depth policy. It is not analytic surface occlusion.
+ */
+function independentVisibilitySamples(c: Candidate, P: (p: Point) => XY, D: (p: Point) => number, triangles: number[], inBox: (x0: number, y0: number, x1: number, y1: number) => number[]): number[] {
+  const values = c.samples(), cross2 = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
+  let work = 0;
+  const add = (s: number) => { if (s > c.s0 && s < c.s1) values.push(s); if (values.length > 131072) throw new Error(`Curve ${c.name}: visibility event budget exhausted.`); };
+  const plane = (k: number) => {
+    const o = 9 * k, ax = triangles[o], ay = triangles[o + 1], az = triangles[o + 2], bx = triangles[o + 3], by = triangles[o + 4], bz = triangles[o + 5], cx = triangles[o + 6], cy = triangles[o + 7], cz = triangles[o + 8];
+    const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    const u = ((bz - az) * (cy - ay) - (cz - az) * (by - ay)) / det, v = ((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) / det;
+    return { o, depth: (p: XY) => az + u * (p[0] - ax) + v * (p[1] - ay) };
+  };
+  const checkWork = () => { if (++work > 2000000) throw new Error(`Curve ${c.name}: visibility intersection work budget exhausted.`); };
+  if (c.parameterArc) {
+    const arc = c.parameterArc, rx = Math.hypot(arc.u[0], arc.v[0]), ry = Math.hypot(arc.u[1], arc.v[1]);
+    const roots = (a: number, b: number, d: number, accept: (s: number) => boolean) => {
+      const r = Math.hypot(a, b); if (!(r > 0) || Math.abs(d) > r) return;
+      const phase = Math.atan2(b, a), offset = Math.acos(Math.max(-1, Math.min(1, -d / r)));
+      for (const base of [phase - offset, phase + offset]) for (let k = Math.ceil((c.s0 - base) / (2 * Math.PI)); base + k * 2 * Math.PI < c.s1; k++) {
+        const s = base + k * 2 * Math.PI; if (s > c.s0 && accept(s)) add(s);
+      }
+    };
+    for (const k of inBox(arc.center[0] - rx, arc.center[1] - ry, arc.center[0] + rx, arc.center[1] + ry)) {
+      checkWork(); const { o, depth } = plane(k);
+      for (let edge = 0; edge < 3; edge++) {
+        const a = o + edge * 3, b = o + (edge + 1) % 3 * 3, q: XY = [triangles[a], triangles[a + 1]], v: XY = [triangles[b] - q[0], triangles[b + 1] - q[1]], l2 = v[0] ** 2 + v[1] ** 2;
+        roots(cross2(arc.u, v), cross2(arc.v, v), cross2([arc.center[0] - q[0], arc.center[1] - q[1]], v), s => {
+          const p = P(c.at(s)), t = l2 ? ((p[0] - q[0]) * v[0] + (p[1] - q[1]) * v[1]) / l2 : -1;
+          return t >= 0 && t <= 1;
+        });
+      }
+      const f = (s: number) => { const p = c.at(s); return D(p) + c.eps - depth(P(p)); };
+      const f0 = f(0), fp = f(Math.PI), constant = (f0 + fp) / 2;
+      roots(f0 - constant, f(Math.PI / 2) - constant, constant, () => true);
+    }
+  } else {
+    const out = c.out(c.s0, c.s1), points = out.kind === 'polyline' ? out.points : out.kind === 'line' ? [out.a, out.b] : [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1] as XY, b = points[i] as XY, r: XY = [b[0] - a[0], b[1] - a[1]], l2 = r[0] ** 2 + r[1] ** 2;
+      const start = points.length === 2 ? c.s0 : i - 1, span = points.length === 2 ? c.s1 - c.s0 : 1;
+      for (const k of inBox(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]))) {
+        checkWork(); const { o, depth } = plane(k);
+        for (let edge = 0; edge < 3; edge++) {
+          const j = o + edge * 3, next = o + (edge + 1) % 3 * 3, q: XY = [triangles[j], triangles[j + 1]], v: XY = [triangles[next] - q[0], triangles[next + 1] - q[1]], relative: XY = [q[0] - a[0], q[1] - a[1]], det = cross2(r, v);
+          if (det !== 0) {
+            const t = cross2(relative, v) / det, u = cross2(relative, r) / det;
+            if (t >= 0 && t <= 1 && u >= 0 && u <= 1) add(start + span * t);
+          } else if (l2 && cross2(relative, r) === 0) for (const point of [q, [triangles[next], triangles[next + 1]] as XY]) {
+            const t = ((point[0] - a[0]) * r[0] + (point[1] - a[1]) * r[1]) / l2; if (t >= 0 && t <= 1) add(start + span * t);
+          }
+        }
+        const da = D(c.at(start)) + c.eps - depth(a), db = D(c.at(start + span)) + c.eps - depth(b);
+        if (da !== db) { const t = da / (da - db); if (t > 0 && t < 1) add(start + span * t); }
+      }
+    }
+  }
+  const sorted = [...new Set(values)].sort((a, b) => a - b), result: number[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i) { const mid = sorted[i - 1] + (sorted[i] - sorted[i - 1]) / 2; if (mid > sorted[i - 1] && mid < sorted[i]) result.push(mid); }
+    result.push(sorted[i]);
+  }
+  return result;
+}
+
+function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[], P: (p: Point) => XY, h: number, eps: number, keepPoint = false): Candidate | null {
   const q = poly.map(P); let L = 0; for (let k = 1; k < q.length; k++) L += Math.hypot(q[k][0] - q[k - 1][0], q[k][1] - q[k - 1][1]);
-  if (L <= 1e-9 * h * 300) return null;
+  if (L <= 1e-9 * h * 300 && !keepPoint) return null;
   const n = poly.length - 1;
   const at = (s: number): Point => { const i = Math.min(n - 1, Math.max(0, Math.floor(s))); return lerp3(poly[i], poly[i + 1], s - i); };
   return { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
@@ -517,6 +688,16 @@ function triangleGrid(t: number[], face: number[], at: number[]) {
     for (let i = cx(ax); i <= cx(bx); i++) for (let j = cy(ay); j <= cy(by); j++) cells[j * G + i].push(k);
   }
   return {
+    inBox(ax: number, ay: number, bx: number, by: number): number[] {
+      if (!n || bx < x0 || ax > x1 || by < y0 || ay > y1) return [];
+      const found = new Set<number>();
+      for (let i = cx(ax); i <= cx(bx); i++) for (let j = cy(ay); j <= cy(by); j++) for (const k of cells[j * G + i]) {
+        const o = k * 9;
+        if (Math.max(t[o], t[o + 3], t[o + 6]) < ax || Math.min(t[o], t[o + 3], t[o + 6]) > bx || Math.max(t[o + 1], t[o + 4], t[o + 7]) < ay || Math.min(t[o + 1], t[o + 4], t[o + 7]) > by) continue;
+        found.add(k);
+      }
+      return [...found];
+    },
     covers(p: XY, p3: Point, depth: number, own: Own | null) {
       if (!n || p[0] < x0 - w || p[0] > x1 + w || p[1] < y0 - hgt || p[1] > y1 + hgt) return false;
       for (const k of cells[cy(p[1]) * G + cx(p[0])]) {

@@ -1,30 +1,34 @@
 # @barocss/cad-projection
 
-Project native `@barocss/cad` B-reps into one orthographic camera image. Export SVG vectors or CPU-rendered PNG bytes. No GPU, browser, DOM, canvas, React, CAD Model, or Studio is required.
+Project `@barocss/cad` geometry into one orthographic camera image. Export SVG vectors or CPU-rendered PNG bytes. No GPU, browser, DOM, canvas, React, CAD Model, or Studio is required.
 
 The package calls the kernel's `projectBrepHiddenLines`. It does not implement another hidden-line projector. CAD Model reuses its standard view definitions, curve sampler, CPU stroke primitive, and PNG encoder. Dependencies flow from CAD Model to Projection to CAD.
 
 ## Use
 
 ```ts
-import { projectBreps, projectFourViews, renderSvg, renderPng } from '@barocss/cad-projection';
+import { projectGeometry, projectGeometryFourViews, renderSvg, renderPng } from '@barocss/cad-projection';
 import { writeFile } from 'node:fs/promises';
-import type { Brep } from '@barocss/cad';
+import type { Brep, Curve, Surface } from '@barocss/cad';
 
-async function exportPart(breps: readonly Brep[]) {
-  const image = projectBreps(breps, {
+async function exportGeometry(
+  brep: Brep, curve: Curve, surface: Surface,
+  positions: ArrayLike<number>, indices: ArrayLike<number> | null,
+) {
+  const items = [
+    { id: 'solid', kind: 'brep', brep },
+    { id: 'wire', kind: 'curve', curve },
+    { id: 'sheet', kind: 'surface', surface },
+    { id: 'triangles', kind: 'mesh', positions, indices, open: true },
+  ] as const;
+  const image = projectGeometry(items, {
     camera: { position: [320, -440, 280], target: [100, 0, 100], up: [0, 0, 1] },
   });
   await writeFile('part.svg', renderSvg(image));
   await writeFile('part.png', await renderPng(image)); // 500 × 500, visible edges
   await writeFile('part-hidden.png', await renderPng(image, { hiddenLines: true }));
-
-  const four = projectFourViews(breps); // explicit 1000 × 1000 inspection sheet
-  await writeFile('part-four.png', await renderPng(four));
-
-  const top = projectBreps(breps, { view: 'top' });
-  await writeFile('top.png', await renderPng(top, { width: 320, height: 240 }));
-  console.log(image.diagnostics, image.notes);
+  await writeFile('part-four.png', await renderPng(projectGeometryFourViews(items)));
+  console.log(image.complete, image.coverage, image.diagnostics);
 }
 ```
 
@@ -38,6 +42,10 @@ The example runner bundles `examples/plate.ts` with the existing esbuild install
 
 ## API
 
+- `projectGeometry(items, options?)` projects a mixed scene and returns `{ views, diagnostics, notes, coverage, complete, partial }`.
+- `projectGeometryFourViews(items, options?)` explicitly requests four standard views of a mixed scene.
+- `projectDirectGeometry(data, options?)` resolves structural Direct sources/objects and projects them. `projectModel(model, options?)` accepts a compiled native geometry Model.
+- `projectionGeometryFromDirect(data)` and `projectionGeometryFromModel(model)` return tagged inputs for combining with other geometry.
 - `projectBreps(breps, options?)` projects one view and returns `{ views, diagnostics, notes }`. Each view contains the unchanged kernel `BrepProjection`, including persistent edge names, hidden/visible pieces, and analytic circle provenance. No B-rep is changed.
 - `projectFourViews(breps, options?)` explicitly projects front, top, right, and isometric views. Its options omit `view` and `camera`.
 - `renderSvg(document, options?)` returns a standalone SVG string.
@@ -45,19 +53,62 @@ The example runner bundles `examples/plate.ts` with the existing esbuild install
 
 Projection options: `camera` accepts a `ProjectionCamera` with `position`, `target`, and `up` vectors. All three are required. Viewing direction is `position - target`; `up` sets roll. The camera is orthographic. The renderer auto-fits model bounds, so camera distance does not set zoom and target translation does not provide pan. There is no perspective camera. Position and target must differ; up must be nonzero and must not be parallel to the viewing direction.
 
-Alternatively, `view` is `front`, `top`, `right`, `iso`, or `{ toward, up }`. `toward` points from the model to the viewer. Do not combine `camera` and `view`. Omit both for a single isometric view. `orientation` selects the standard front side (`y-`, `x+`, `y+`, or `x-`) and its related standard views; a custom camera supplies its own direction. Kernel options `prefixes`, `tangentEdges`, and `segmentsPerQuarter` pass through.
+Alternatively, `view` is `front`, `top`, `right`, `iso`, or `{ toward, up }`. `toward` points from the model to the viewer. Do not combine `camera` and `view`. Omit both for a single isometric view. `orientation` selects the standard front side (`y-`, `x+`, `y+`, or `x-`) and its related standard views; a custom camera supplies its own direction. Kernel options `tangentEdges` and `segmentsPerQuarter` pass through. The B-rep convenience functions also accept kernel `prefixes`. Mixed-scene functions assign prefixes from item IDs and reject external `prefixes` or `curves` overrides.
 
-Render options: `width`, `height`, `padding` (28 pixels by default), and `hiddenLines` (false by default). Pass `{ hiddenLines: true }` to include dashed hidden edges in SVG or PNG. Projection data always retains hidden pieces. `projectBreps` defaults to one 500 × 500 image. The explicit `projectFourViews` output defaults to 1000 × 1000 pixels: front at top left, top at top right, right at bottom left, and isometric at bottom right. Each cell fits its own bounds. This is an inspection layout, not an aligned drawing sheet at a shared engineering scale. Valid dimensions are positive integers up to 8192 per side and 32 million pixels total. Padding must leave a positive cell area.
+Render options: `width`, `height`, `padding` (28 pixels by default), and `hiddenLines` (false by default). Pass `{ hiddenLines: true }` to include dashed hidden edges in SVG or PNG. Projection data always retains hidden pieces. `projectGeometry` and `projectBreps` default to one 500 × 500 image. The explicit `projectFourViews` output defaults to 1000 × 1000 pixels: front at top left, top at top right, right at bottom left, and isometric at bottom right. Each cell fits its own bounds. This is an inspection layout, not an aligned drawing sheet at a shared engineering scale. Valid dimensions are positive integers up to 8192 per side and 32 million pixels total. Padding must leave a positive cell area.
 
 Visible edges use solid dark strokes. When enabled, hidden edges use thin gray strokes with 4-pixel dashes and gaps. Duplicate pieces marked `ink: false` by the kernel are retained in projection data and omitted from output. Public images contain no view captions, face numbers, or face legend. Existing Agent outputs retain their face numbers, fill, legend, and layout through CAD Model's renderer.
 
-Low-level exports include `viewsFor`, `VIEWS`, `VIEW_IDS`, `ORIENTATIONS`, `curvePoints`, `curveSvg`, `rasterSegment`, and `encodePng`. `@barocss/cad-projection/compression` supplies shared CRC-32 and deflate helpers. Most callers need only `projectBreps`, `renderSvg`, and `renderPng`.
+Low-level exports include `viewsFor`, `VIEWS`, `VIEW_IDS`, `ORIENTATIONS`, `curvePoints`, `curveSvg`, `rasterSegment`, and `encodePng`. `@barocss/cad-projection/compression` supplies shared CRC-32 and deflate helpers. Most mixed-scene callers need only `projectGeometry`, `renderSvg`, and `renderPng`.
 
 ## Input coverage
 
-The input boundary is native `Brep`, with no list of allowed primitive or feature names. Native outputs from primitives, gears, springs, SubD, sweeps, lofts, Boolean operations, fillets, and placed assemblies use this same boundary. A facet-mesh B-rep can also enter this path. Acceptance of the input type does not guarantee that every geometry or parameter combination will tessellate or project successfully. Kernel refusals propagate to the caller.
+All application representation families have explicit input routes. Inputs use millimetres and retain item IDs:
 
-Raw `Curve`, `Surface`, Direct objects and UV trims are not `Brep` inputs. Raw STL/OBJ triangle arrays also need an existing native mesh-to-B-rep adapter before projection. This package does not currently supply a common adapter for all of these representations. A successful image of a representative shape is not certification of all available modeling operations or all of that shape's parameter values.
+| Input | Route | Fidelity |
+| --- | --- | --- |
+| Native solid, sheet, or facet B-rep | `{ id, kind: 'brep', brep }` or `projectBreps` | Existing kernel hidden-line projection |
+| Native NURBS Curve | `{ id, kind: 'curve', curve, interval? }` | Recognized lines/circular arcs stay analytic; other curves are sampled |
+| Native NURBS Surface | `{ id, kind: 'surface', surface, trims? }` | Native boundary or sampled open-sheet adapter, with explicit diagnostics |
+| UV-trimmed surface | `trims: [{ uv: [[u,v], ...], keep: 'inside' or 'outside' }]` | UV loops use the surface's actual parameter domain; retained regions share the kernel's occlusion path |
+| Indexed triangle mesh | `{ id, kind: 'mesh', positions, indices, open: true }` | Triangle/facet geometry; approximation diagnostics retained |
+| Triangle soup | Same mesh item with `indices: null` | Each nine position numbers supplies one triangle |
+| Compiled native geometry Model | `projectModel(model)` or `projectionGeometryFromModel` | Each Curve/Surface becomes a named scene item |
+| Structural Direct data | `projectDirectGeometry({ sources, objects })` | Visible authored sources compile through the kernel; object IDs and UV trims are preserved |
+
+Mesh arrays accept numeric `ArrayLike` data, including typed arrays. A `FacetPatch` or tessellation packet can supply its `positions` and `indices` to a mesh item. Decode OBJ with the kernel's `readObj(text)` and pass its arrays; decode STL with `readStl(bytes)` and pass the returned positions with `indices: null`. This package does not add file parsers.
+
+Native facet normalization may weld vertices within `1e-12` mm. The adapter checks for omitted nonzero triangles and uses explicit triangle-sheet fallback or failure when needed. This is not a byte-for-byte preservation claim for normalized mesh coordinates; the original input arrays remain unchanged.
+
+`interval: [t0, t1]` uses a Curve's native parameter domain. Surface/mesh occluders and free curves enter the same kernel visibility computation as native bodies. A rear curve can show through a real trimmed opening; an overlaid display trace is not used as a substitute for occlusion. Surface and mesh adapters retain their sampled/facet limitations through diagnostics.
+
+Native outputs from primitives, gears, springs, SubD, sweeps, lofts, Boolean operations, fillets, and placed assemblies use the B-rep route. Accepting every representation family does not guarantee that every geometry or parameter combination is valid or will tessellate successfully. Invalid, degenerate, or unsupported geometry is reported, not silently replaced or omitted.
+
+### Coverage and failures
+
+Every mixed-scene item has a unique nonempty `id`. Output edge namespaces use `encodeURIComponent(id) + '/'`. `coverage` contains one receipt per item, with `status: 'projected' | 'empty' | 'failed'`, any reason, adapter diagnostics, and per-view edge/visible/hidden counts. A valid edge-on curve can be `projected` with `pointLike: true`; a visible projected point is rendered as a round dot. Fully occluded geometry retains hidden metadata even when hidden-line rendering is disabled.
+
+Set `hidden: true` on an item, or use `{ id, kind: 'hidden' }`, for a deliberately skipped input. The receipt has `status: 'empty'`, `skipped: true`, and a reason. Hidden Direct references are skipped before source compilation, so they need not resolve to visible geometry. A surface deliberately trimmed away is also `empty`, with its own reason. Neither case is reported as a projected object.
+
+`strict` defaults to true. Failed adaptation or unexpected missing output throws `ProjectionSceneError` with `coverage` and an incomplete `document`. For exploration, `{ strict: false }` returns `complete: false, partial: true` and the same failure receipts. Inspect these flags before treating an image as a complete scene. Invalid camera/identity/options remain caller errors. Direct/Model conversion errors throw `ProjectionSourceError` atomically before scene projection, even with `strict: false`; its issues identify the affected object. Conversion does not silently return a subset.
+
+Scene sampling controls are `chordTolerance` (positive millimetres) and `surfaceSegments` (integer from 2 to 128). These control sampling effort; they do not certify global geometric or visibility tolerance.
+
+Adapter work is bounded. `surfaceSegments` defaults to 24. Surface trims permit up to 64 loops, 512 points per loop, and 1024 total segments; UV slab construction permits 8192 columns and 200000 triangles. Raw meshes permit 1 million vertices and 200000 triangles; the independent triangle-sheet fallback permits 20000 triangles. Generic raw curves permit 16384 adaptive sample points and depth 16. Independent-curve visibility permits 2 million triangle checks and 131072 crossing events. Exceeding a budget is an explicit failure, with no successful partial omission. Native Curve and Surface validation limits still apply; these adapters do not enlarge the kernel's admitted geometry profiles.
+
+Independent curves use crossing/depth events against the shared triangle occluders to retain narrow visible or hidden intervals, including small off-grid UV openings. This avoids losing an interval solely because it is narrower than the ordinary visibility sample spacing. Occluder geometry and nonanalytic curves still have their stated sampling limits.
+
+```ts
+import { projectDirectGeometry, projectionGeometryFromModel, projectGeometry } from '@barocss/cad-projection';
+
+// Direct data has sources: Record<string,string> and objects with id/source/geometry,
+// optional hidden, and optional UV trims. No CAD Model or Studio import is needed.
+const image = projectDirectGeometry(directData, { camera });
+const combined = projectGeometry([
+  ...projectionGeometryFromModel(compiledModel),
+  { id: 'part', kind: 'brep', brep },
+], { camera });
+```
 
 ## Accuracy and limits
 
@@ -67,7 +118,7 @@ The native B-rep must carry a representation that the kernel recognizes as circu
 
 Visibility uses the kernel's tessellated faces, sampled curve probes, and tolerance policy. Exact SVG arc geometry does not make visibility boundaries exact. Increase `segmentsPerQuarter` when suitable; this does not certify a geometric tolerance. PNG rasterizes strokes on the CPU and uses the existing Agent curve sampler (64 steps per turn, at least four per arc). PNG pixels are not an exact curve representation. There is no surface fill in this package.
 
-Empty input, invalid view directions, invalid output dimensions, and kernel failures throw errors. They do not produce a successful blank result. Unsupported geometry is subject to the kernel's own refusal or sampled-output behavior. This package does not import files, create sections, or repair B-reps.
+Empty input, invalid view directions, invalid output dimensions, and kernel failures throw errors. They do not produce a successful blank result. Unsupported geometry is subject to the kernel's own refusal or sampled-output behavior. This package does not create sections or repair geometry.
 
 ## Workspace checks
 
@@ -96,3 +147,12 @@ pnpm --filter @barocss/cad-projection example:robot /tmp/cad-projection-robot
 ```
 
 The example writes one custom-camera SVG and PNG per pose (`robot-<pose>-camera.*`, 500 × 500). It also writes explicit four-view SVG and PNG files (`robot-<pose>-four.*`, 1000 × 1000). Each output has a separate `-hidden` comparison that enables hidden lines. It writes `robot-summary.json` with component names, view bounds, visible/hidden piece counts, fidelity notes, and approximation diagnostics. It uses Node only. Tests check distinct poses, deterministic repeats, input-order equivalence with matching prefixes, native input preservation, analytic arcs, hidden ink, output dimensions, and occlusion between components. There is no timing acceptance threshold. Select other test files with `pnpm --filter @barocss/cad-projection test projection`.
+
+## Mixed-representation example
+
+```sh
+pnpm --filter @barocss/cad-projection test:representations
+pnpm --filter @barocss/cad-projection example:mixed /tmp/cad-projection-mixed
+```
+
+The example combines a native bored solid, a free line behind a UV-trimmed sheet, a trimmed analytic circular arc, a sampled cubic curve, an indexed mesh, and a deliberately hidden item. It writes single-camera and explicit-four-view SVG/PNG pairs, optional-hidden comparisons, and item-level coverage outside the repository. Tests check numerical visibility inside/outside the trimmed opening, retained circular trim endpoints, pointlike projections, strict/report failure handling, and deliberate empty/hidden receipts.

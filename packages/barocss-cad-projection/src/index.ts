@@ -1,5 +1,5 @@
-import { projectBrepHiddenLines, type Brep, type BrepProjection, type HiddenLineOptions, type HiddenLineView, type ProjectedCurve } from '@barocss/cad';
-import { VIEW_IDS, viewsFor, type Orientation, type ViewId } from './views.js';
+import type { BrepProjection, ProjectedCurve } from '@barocss/cad';
+import type { ProjectionDocument } from './project.js';
 import { curvePoints, validateCurve } from './curves.js';
 import { encodePng } from './png.js';
 import { rasterSegment } from './raster.js';
@@ -8,65 +8,13 @@ export { VIEW_IDS, VIEWS, viewsFor, ORIENTATIONS, type Orientation, type ViewId 
 export { curvePoints } from './curves.js';
 export { encodePng } from './png.js';
 export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@barocss/cad';
+export { projectBreps, projectFourViews } from './project.js';
+export type { ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument } from './project.js';
+export { projectGeometry, projectGeometryFourViews, ProjectionSceneError } from './scene.js';
+export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument } from './scene-types.js';
+export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
+export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
 
-export interface ProjectionCamera {
-  /** Orthographic viewing direction is position - target. Distance does not set zoom. */
-  position: readonly [number, number, number];
-  target: readonly [number, number, number];
-  up: readonly [number, number, number];
-}
-export interface ProjectionOptions extends HiddenLineOptions {
-  /** Select one standard/custom view. Omit for a single isometric view. */
-  view?: ViewId | HiddenLineView;
-  /** A custom orthographic camera. Cannot be combined with view. */
-  camera?: ProjectionCamera;
-  orientation?: Orientation;
-}
-export interface ProjectionDiagnostic { code: 'POLYLINE_APPROXIMATION'; view: string; edge: string; message: string }
-export interface ProjectionDocument {
-  /** Visibility uses sampled kernel occluders; exact SVG arcs do not imply exact visibility. */
-  notes?: readonly string[];
-  views: readonly { id: string; projection: BrepProjection }[];
-  diagnostics: readonly ProjectionDiagnostic[];
-}
-/** Project one orthographic view. The default is isometric; the renderer auto-fits model bounds. */
-export function projectBreps(breps: readonly Brep[], options: ProjectionOptions = {}): ProjectionDocument {
-  if (options.camera !== undefined && options.view !== undefined) throw new Error('Choose camera or view, not both.');
-  if (options.camera !== undefined) {
-    const camera = options.camera;
-    if (!camera || !validVector(camera.position) || !validVector(camera.target) || !validVector(camera.up)) throw new Error('Camera position, target, and up must be finite three-component vectors.');
-    const toward: [number, number, number] = [camera.position[0] - camera.target[0], camera.position[1] - camera.target[1], camera.position[2] - camera.target[2]];
-    const distance = Math.hypot(...toward), upLength = Math.hypot(...camera.up);
-    if (!Number.isFinite(distance) || distance === 0 || !Number.isFinite(upLength) || upLength === 0) throw new Error('Camera position and target must differ, and up must be nonzero.');
-    const direction: [number, number, number] = [toward[0] / distance, toward[1] / distance, toward[2] / distance];
-    const up: [number, number, number] = [camera.up[0] / upLength, camera.up[1] / upLength, camera.up[2] / upLength];
-    return projectSelected(breps, [{ id: 'camera', view: { toward: direction, up } }], options);
-  }
-  const id = options.view ?? 'iso';
-  const selected = typeof id === 'string' ? { id, view: viewsFor(options.orientation)[id] } : { id: 'custom', view: id };
-  return projectSelected(breps, [selected], options);
-}
-/** Explicit four-view inspection sheet: front, top, right, and isometric. */
-export function projectFourViews(breps: readonly Brep[], options: Omit<ProjectionOptions, 'view' | 'camera'> = {}): ProjectionDocument {
-  if ('view' in options || 'camera' in options) throw new Error('Four-view projection does not accept a single view or camera.');
-  const defs = viewsFor(options.orientation);
-  return projectSelected(breps, VIEW_IDS.map(id => ({ id, view: defs[id] })), options);
-}
-function validVector(value: unknown): value is readonly [number, number, number] {
-  return Array.isArray(value) && value.length === 3 && value.every(n => typeof n === 'number' && Number.isFinite(n));
-}
-function projectSelected(breps: readonly Brep[], selected: readonly { id: string; view: HiddenLineView }[], options: HiddenLineOptions): ProjectionDocument {
-  if (!breps.length) throw new Error('There is no B-rep to project.');
-  if (options.segmentsPerQuarter !== undefined && (!Number.isInteger(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)) throw new Error('segmentsPerQuarter must be a positive integer.');
-  const diagnostics: ProjectionDiagnostic[] = [];
-  const views = selected.map(({ id, view }) => {
-    if (!view || !validVector(view.toward) || !validVector(view.up) || !Number.isFinite(Math.hypot(...view.toward)) || Math.hypot(...view.toward) === 0 || !Number.isFinite(Math.hypot(...view.up)) || Math.hypot(...view.up) === 0) throw new Error('A view needs finite, nonzero toward and up directions.');
-    const projection = projectBrepHiddenLines(breps, view, options);
-    for (const edge of projection.edges) if (edge.pieces.some(p => p.curve.kind === 'polyline')) diagnostics.push({ code: 'POLYLINE_APPROXIMATION', view: id, edge: edge.name, message: 'The kernel supplies sampled polyline geometry for this edge or silhouette.' });
-    return { id, projection };
-  });
-  return { views, diagnostics, notes: ['Visibility is computed by the kernel from tessellated faces and sampled curve probes.', 'Non-circular curves and general silhouettes can use tessellation-derived geometry.', 'SVG preserves analytic kernel arcs; PNG uses sampled arc strokes.'] };
-}
 export interface RenderOptions {
   /** Default: 1000 × 1000 for four views; 500 × 500 for one. */
   width?: number;
@@ -97,8 +45,12 @@ const pair = (p: readonly number[]) => `${p[0]} ${p[1]}`;
 /** Exact local SVG geometry for lines and affine circular arcs; polylines retain their samples. */
 export function curveSvg(curve: ProjectedCurve): string {
   validateCurve(curve);
-  if (curve.kind === 'line') return `<path d="M ${pair(curve.a)} L ${pair(curve.b)}"/>`;
-  if (curve.kind === 'polyline') return curve.points.length ? `<path d="M ${curve.points.map(pair).join(' L ')}"/>` : '';
+  if (curve.kind === 'line') return `<path${curve.a[0] === curve.b[0] && curve.a[1] === curve.b[1] ? ' stroke-linecap="round"' : ''} d="M ${pair(curve.a)} L ${pair(curve.b)}"/>`;
+  if (curve.kind === 'polyline') {
+    if (!curve.points.length) return '';
+    const collapsed = curve.points.every(point => point[0] === curve.points[0][0] && point[1] === curve.points[0][1]);
+    return `<path${collapsed ? ' stroke-linecap="round"' : ''} d="M ${curve.points.map(pair).join(' L ')}"/>`;
+  }
   const { center: c, u, v, t0, t1 } = curve, sweep = t1 - t0;
   if (![...c, ...u, ...v, t0, t1].every(Number.isFinite)) throw new Error('An arc has non-finite geometry.');
   if (sweep === 0) return '';

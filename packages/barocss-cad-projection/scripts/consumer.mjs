@@ -27,7 +27,7 @@ try {
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { evaluateCadPart } from '@barocss/cad';
-import { projectBreps, projectFourViews, renderSvg, renderPng } from '@barocss/cad-projection';
+import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, projectModel, projectDirectGeometry, renderSvg, renderPng } from '@barocss/cad-projection';
 assert.equal(typeof document, 'undefined');
 assert.equal(typeof window, 'undefined');
 assert.equal(typeof OffscreenCanvas, 'undefined');
@@ -93,6 +93,31 @@ for (const view of ['front', 'top', 'right', 'iso']) {
 const small = await renderPng(projectBreps(breps, { view: 'top' }), { width: 160, height: 120, padding: 12 });
 assert.deepEqual(dimensions(small), [160, 120]);
 writeFileSync('plate-small.png', small);
+const line = { kind: 'curve', id: 'wire', degree: 1, knots: [0,0,1,1], controlPoints: [[-10,0,0],[10,0,0]], weights: [1,1] };
+const plane = { kind: 'surface', id: 'plane', degreeU: 1, degreeV: 1, knotsU: [0,0,1,1], knotsV: [0,0,1,1], controlPoints: [[[-4,-4,2],[-4,4,2]],[[4,-4,2],[4,4,2]]], weights: [[1,1],[1,1]] };
+const mixed = projectGeometry([
+  {id:'body',kind:'brep',brep:breps[0]},
+  {id:'wire',kind:'curve',curve:line,interval:[.1,.9]},
+  {id:'sheet',kind:'surface',surface:plane,trims:[{keep:'outside',uv:[[.4,.4],[.6,.4],[.6,.6],[.4,.6]]}]},
+  {id:'triangles',kind:'mesh',positions:[-15,-5,1,-12,-5,1,-12,5,1],indices:null,open:true},
+  {id:'hidden',kind:'hidden'},
+],{view:'top'});
+assert.equal(mixed.complete,true);
+assert.equal(mixed.partial,false);
+assert.equal(mixed.coverage.filter(item=>item.status==='projected').length,4);
+assert.equal(mixed.coverage.find(item=>item.id==='hidden').skipped,true);
+writeFileSync('mixed.svg',renderSvg(mixed));
+writeFileSync('mixed.png',await renderPng(mixed));
+writeFileSync('mixed-coverage.json',JSON.stringify({complete:mixed.complete,coverage:mixed.coverage,diagnostics:mixed.diagnostics},null,2));
+const model = projectModel({name:'external',version:0,lengthUnit:'mm',objects:[line]});
+assert.equal(model.complete,true);
+const source = '@model external { version:0; length-unit:mm; @curve #wire { type:nurbs; degree:1; knots:[0,0,1,1]; control-points:[[-10,0,0],[10,0,0]]; weights:[1,1]; } }';
+const direct = projectDirectGeometry({sources:{wire:source},objects:[{id:'obj',source:'wire',geometry:'wire'},{id:'hidden',source:'missing',geometry:'missing',hidden:true}]});
+assert.equal(direct.complete,true);
+assert.equal(direct.coverage[1].skipped,true);
+const mixedFour = projectGeometryFourViews([{id:'wire',kind:'curve',curve:line}]);
+assert.equal(mixedFour.views.length,4);
+
 writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
 console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, SVG, PNG, and small view.');
 `;
@@ -100,7 +125,7 @@ console.log('Packed Node consumer passed: single camera, explicit four views, tw
   execFileSync(process.execPath, [join(temp, 'smoke.mjs')], { cwd: temp, stdio: 'inherit' });
   writeFileSync(join(temp, 'types.mts'), `
 import { evaluateCadPart, type Brep } from '@barocss/cad';
-import { projectBreps, projectFourViews, renderPng, renderSvg, type ProjectionCamera, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
+import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, renderPng, renderSvg, type ProjectionItem, type SceneProjectionOptions, type ProjectionCamera, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
 const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [] });
 const breps: Brep[] = part.outputs.map(output => output.brep);
 const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true };
@@ -111,13 +136,17 @@ void four;
 const render: RenderOptions = { width: 160, height: 120, padding: 12, hiddenLines: true };
 const svg: string = renderSvg(doc, render);
 const png: Promise<Uint8Array> = renderPng(doc, render);
-void [svg, png];
+const items: ProjectionItem[] = breps.map((brep,i)=>({id:String(i),kind:'brep',brep}));
+const sceneOptions: SceneProjectionOptions = {camera,strict:false,chordTolerance:.05,surfaceSegments:12};
+const scene = projectGeometry(items,sceneOptions);
+const sceneFour = projectGeometryFourViews(items,{strict:false});
+void [svg,png,scene.coverage,sceneFour.complete];
 `);
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(temp, 'types.mts')], { cwd: temp, stdio: 'inherit' });
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
-    for (const name of ['plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
+    for (const name of ['mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
 } finally {
