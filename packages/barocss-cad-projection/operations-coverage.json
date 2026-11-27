@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "inventorySource": {
-    "baselineCommit": "96271ff53693b5210fdcca677df544e309d44dbc",
+    "baselineCommit": "fc46d26dc02548bd8566f19d92802884773ddab4",
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
     "runtimeExports": 748,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
-    "sourceChangeNotes": "The existing binary64Dyadic root leaf remains in the inventory. The four-chain extension now includes narrowly scoped private native hidden-line support changes under validation; root runtime exports remain748. Kernel/Agent/Model evidence must match the final owning-source hashes."
+    "sourceChangeNotes": "The preceding chain stage qualified private circular/torus HLR support without changing748 root exports. This mixed stage now requires a narrow generated-fill exact spur correction under validation. CAD source is expected unchanged; projection-core changes require fresh Agent/Model compatibility."
   },
   "scope": "Bounded representative end-to-end native geometry projection. Kernel availability, historical smoke output, current scoped evidence, nonprojectable helpers and unrun cases are separate. No all-parameter/all-topology guarantee.",
   "statusDefinitions": {
@@ -137,6 +137,16 @@
         "sweep-rotate"
       ],
       "scope": "Four complete authored native chain representatives passed native proofs and actual production camera/four/small output; reviewed corrected images retain the real cusp. Fixed independent305 black-contour samples pass actual pieces, SVG and PNG. Final frozen-source tests/compatibility are recorded separately."
+    },
+    {
+      "id": "mixed-chain-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain/validation/validation-receipt.json",
+      "caseIds": [
+        "loft-rotate-linear-pattern",
+        "loft-rotate-linear-pattern-mixed"
+      ],
+      "scope": "Actual native two-copy proof, corrected same-camera mixed scene, physical line/window/opacity and selector controls passed owner checks and actual camera/four/small image review. Exact represented spur cancellation retains the nonzero triangle. Full frozen-source package/consumer/Agent/Model checks are recorded separately."
     }
   ],
   "features": [
@@ -809,16 +819,34 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/repeated-loft-fixture.ts",
+        "note": "Actual authored two-copy rotated loft, projected in the qualified mixed visibility scene. Native Boolean rebuilds opaque IDs; face names and deterministic current ID maps are checked."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "mixed-chain-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted linear-pattern input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact count2/spacing30/X-axis rotated-loft representative. Select other admitted pattern variants separately; no all-pattern claim.",
+      "evidenceCases": [
+        {
+          "evidence": "mixed-chain-scoped-20261128",
+          "case": "loft-rotate-linear-pattern"
+        }
+      ],
+      "variants": [
+        {
+          "id": "two-copy-rotated-loft-spacing30",
+          "status": "current-pass",
+          "evidence": [
+            "mixed-chain-scoped-20261128"
+          ],
+          "nextAction": "Preserve this admitted variant and measured name/current-ID contract; all other pattern variants remain separate gaps.",
+          "projectionCase": "loft-rotate-linear-pattern"
+        }
+      ]
     },
     {
       "kind": "linear-feature-pattern",
@@ -14418,6 +14446,13 @@
       "scope": "Four bounded native chain representatives and reviewed production outputs passed. Entire Step5 mixed assembly/repetition acceptance remains open; final frozen-source checks are recorded separately."
     },
     {
+      "stage": "5-mixed-chain-repetition",
+      "owner": "geometry-high + implementation-medium + independent-validation",
+      "status": "current-pass",
+      "acceptance": "Actual repeated native loft/rigid-placement chain plus free Curve, UV-trimmed Surface and raw indexed Mesh in one projectGeometry scene; samecamera hiddenOFF; physical window/line/fill opacity, stable item and actual native face/repetition identity.",
+      "scope": "One actual two-copy pattern and four-kind mixed visibility representative passed bounded native/scene/image acceptance. Final checks are separate; remaining features/pattern modes stay pending."
+    },
+    {
       "stage": 5,
       "groups": [
         "sketch",
@@ -15024,6 +15059,36 @@
           "scope": "Only this actual authored sequence and its native geometry/identity plus reviewed production output. Final source-frozen checks are recorded externally."
         }
       ]
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/repeated-loft-fixture.ts",
+      "exportName": "repeatedLoftCaseIds",
+      "scope": "One bounded actual authored linear-pattern on the qualified loft/rigid-placement chain; projected with the mixed scene. Opaque IDs rebuild and are not inherited.",
+      "cases": [
+        {
+          "id": "loft-rotate-linear-pattern",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "linear-pattern",
+          "evidence": [
+            "mixed-chain-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "mixed-chain-scoped-20261128",
+              "case": "loft-rotate-linear-pattern"
+            }
+          ],
+          "scope": "Actual count2,spacing30,targetr native result and its mixed-scene projection only; other parameters/modes remain unqualified.",
+          "parameters": {
+            "target": "r",
+            "axis": "x",
+            "spacing": 30,
+            "count": 2
+          }
+        }
+      ],
+      "finalFeatureFunction": "repeatedLoftFeatures"
     }
   ],
   "emptyResultContract": {
@@ -15179,6 +15244,98 @@
       ],
       "scope": "Actual production native B-rep projection only; no PNG in this capacity measurement. Separate actual CLI produced all four image sets.",
       "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/chains/outline-regression-proof/capacity.json"
+    }
+  },
+  "mixedChainScene": {
+    "status": "current-pass",
+    "nativeSource": "packages/barocss-cad-projection/examples/repeated-loft-fixture.ts",
+    "nativeVariant": "loft\u2192rotate\u2192linear-pattern count2 spacing30 targetr",
+    "sceneRoute": "projectGeometry/projectGeometryFourViews existing public adapters",
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "hiddenLines": false,
+    "requiredKinds": [
+      "brep",
+      "curve",
+      "surface",
+      "mesh"
+    ],
+    "acceptance": [
+      "Actual native one-output/two-body material/topology/bounds and face-name contract; deterministic rebuilt current ID maps, not old opaque-ID preservation.",
+      "Fixed physical sheet/window rays expose selectednativecolor and line only where permitted",
+      "Unselected opaque sheet blocks selectedcolor and behind-sheet freecurve",
+      "Unique stable sceneitemIDs, native face-name/currentID selector equivalence and explicit stale pre-pattern ID refusal.",
+      "Complete approximation/refusal receipts,inputpreservation,one/four/smallSVG+CPUPNG"
+    ],
+    "scope": "One bounded actual four-kind scene passed native, physical probe, selector and reviewed production image acceptance. Final source-frozen checks are recorded separately; no arbitrary arrangement claim.",
+    "evidence": [
+      "mixed-chain-scoped-20261128"
+    ],
+    "evidenceCases": [
+      {
+        "evidence": "mixed-chain-scoped-20261128",
+        "case": "loft-rotate-linear-pattern-mixed"
+      }
+    ],
+    "nativeAdmission": {
+      "state": "owner-native-proof-and-reviewed-projection-pass",
+      "outputs": 1,
+      "closedGenus0Bodies": 2,
+      "volume": 5600,
+      "massMethod": "planar-exact",
+      "representation": "planar",
+      "sourceFamily": "polyhedral-boolean",
+      "booleanCalls": 1,
+      "planarBooleanCalls": 1,
+      "originalFace": "L.top",
+      "copiedFace": "L.top@1",
+      "identityContract": "Boolean unionAll rebuilds opaque IDs. Preserve actual names and deterministic current ID map; never claim pre-pattern IDs persist.",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain/native-proof/admission.json",
+      "scope": "Actual native identity/material checks and mixed-scene projection passed for this one representative."
+    },
+    "id": "loft-rotate-linear-pattern-mixed",
+    "source": "packages/barocss-cad-projection/examples/mixed-chain-fixture.ts",
+    "builder": "buildMixedChain",
+    "items": [
+      {
+        "id": "repeated-native",
+        "kind": "brep"
+      },
+      {
+        "id": "window-line",
+        "kind": "curve"
+      },
+      {
+        "id": "window-sheet",
+        "kind": "surface"
+      },
+      {
+        "id": "raw-mesh",
+        "kind": "mesh"
+      }
+    ],
+    "renderFinding": {
+      "state": "corrected-exact-spur-triangle-retained",
+      "issue": "Actual generated normalized5-point ring A,B,C,D,B already repeated B. Nonzero BCD triangle plus an exactly reversible B\u2192A\u2192B spur; not merely world-mapping roundoff.",
+      "lineObservation": "Derived physical endpoint bound3.614e-8mm; final test bound1e-7mm. Earlier provisional1e-6mm is discarded, not retained as a pass threshold.",
+      "debugArtifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain/failures/debug-documents.json",
+      "compatibility": "CAD835 source hashes remain equal to the previous validated owner manifest. Final affected projection/Agent/Model checks run fresh and are recorded in the external receipt.",
+      "approvedCorrection": "Output-only exact adjacent/cyclic duplicate and prev==next spur canonicalization, charged to existing work. No epsilon, general hull extension, manual validator relaxation or nonzero polygon drop."
     }
   }
 }

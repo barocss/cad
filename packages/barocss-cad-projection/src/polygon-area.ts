@@ -59,3 +59,29 @@ export function roundedZeroAreaHull<T extends readonly [number, number]>(source:
   }
   lower.pop(); upper.pop(); return lower.concat(upper);
 }
+
+/** Remove exact zero-winding backtracks from generated fill output only.
+ * A path B->A->B contributes an edge and its inverse; removing that spur changes
+ * no nonzero fill region. Coordinates, nonzero loops and manual input validation
+ * stay unchanged. Every pass is charged, and each repair strictly removes vertices.
+ */
+export function removeExactPolygonSpurs<T extends readonly [number, number]>(polygon: readonly T[], charge: (work: number) => void): T[] {
+  const same = (a: T, b: T) => a[0] === b[0] && a[1] === b[1];
+  const distinct = (points: readonly T[]): T[] => {
+    charge(points.length);
+    const result: T[] = [];
+    for (const point of points) if (!result.length || !same(result[result.length - 1], point)) result.push(point);
+    if (result.length > 1 && same(result[0], result[result.length - 1])) result.pop();
+    return result;
+  };
+  let result = distinct(polygon);
+  for (;;) {
+    const n = result.length; if (n < 3) return result;
+    charge(3 * n);
+    let spur = -1;
+    for (let i = 0; i < n; i++) if (same(result[(i + n - 1) % n], result[(i + 1) % n])) { spur = i; break; }
+    if (spur === -1) return result;
+    charge(n); // Array compaction and the following exact duplicate pass.
+    result.splice(spur, 1); result = distinct(result);
+  }
+}

@@ -330,3 +330,18 @@ The kernel can retain a whole circular contour at a smooth native join when it v
 A separate native torus witness can reject a hidden part of a sampled internal contour only after its retained chart and topology pass the private certificate. It keeps the original drawn contour points and every triangle/foreign occluder test. A real visible cusp remains visible; short strokes are not removed merely because they look unusual. Unsupported or partial charts do not gain this qualification.
 
 Circular coefficient checks and torus self-visibility each have a separate 2-million-unit work cap per projection call. Each category shares its own cap across all input B-reps; neither resets per body. The two independent caps are not one combined 2-million-unit allowance. Exhaustion fails explicitly. These limits do not increase the native geometry tolerance or promise exact general visibility. Fill boundaries remain tessellated vector polygons shared by SVG and CPU PNG. The independent black-outline evidence checks actual projected pieces, SVG strokes and black PNG pixels at fixed physical samples; it is separate from fill coverage and is a finite check.
+
+## Same-camera mixed chain example
+
+```sh
+pnpm --filter @barocss/cad-projection example:mixed-chain /tmp/cad-projection-mixed-chain
+pnpm --filter @barocss/cad-projection test:mixed-chain
+```
+
+The example accepts one optional output directory. It rejects flags and extra positional arguments. It writes `mixed-chain-camera`, `mixed-chain-four` and `mixed-chain-small` in SVG/PNG, plus `mixed-chain-receipt.json`. Sizes/padding are 900 × 700 / 40, 1000 × 1000 / 40 and 320 × 240 / 16. The custom camera stays `[340,-420,300]` toward `[65,0,65]`, with Z up and hidden lines off. There are no labels.
+
+The next bounded example combines the actual loft→rotate→two-copy linear-pattern result with a free Curve,a UV-trimmed Surface and a raw indexed Mesh through the existing scene API. It keeps the fixed camera and hidden lines off. The actual bounded native, physical mixed-visibility and camera/four/small image checks passed.
+
+This repetition invokes a native Boolean that rebuilds opaque IDs. It preserves measured face names such as`L.top` and`L.top@1`; deterministic current name/ID maps and selector equivalence must be checked on the actual result. A pre-pattern ID is stale and must not silently select a new face. This is one count2/spacing30 pattern variant,not every pattern mode. Physical UV-window, line/color occlusion, item identity, input preservation and actual Node SVG/PNG checks cover this one scene. The full frozen-source result is recorded at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain/validation/validation-receipt.json`.
+
+Internally generated fill rings can remove exact adjacent/cyclic repeated points and exactly reversible backtracking spurs. This cleanup keeps the existing coordinates, nonzero region and signed area, with work charged to the existing limit. It uses no distance threshold. The public manual-polygon checks remain strict. The mixed example exposed a nonzero triangle with a zero-area spur; removing the whole polygon would lose valid vector geometry. Its exact coordinate/edge proof and original failed render are preserved with the external evidence.

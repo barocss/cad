@@ -303,6 +303,23 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
     assert.ok(statuses.has(row.status));
     assert.ok(['evaluateCadPart', 'booleanAnalytic', 'booleanPolyhedra', 'facetBoolean'].includes(row.route));
     for (const id of row.evidence) assert.ok(evidence.has(id));
+    if (registry.finalFeatureFunction) {
+      const builder = src.statements.find(node => ts.isFunctionDeclaration(node)
+        && node.name?.text === registry.finalFeatureFunction);
+      const statement = builder?.body?.statements.find(ts.isReturnStatement);
+      assert.ok(statement?.expression && ts.isArrayLiteralExpression(statement.expression),
+        'The final feature builder must return an auditable array.');
+      const final = statement.expression.elements.at(-1);
+      assert.ok(final && ts.isObjectLiteralExpression(final), 'The final authored feature must be explicit.');
+      for (const [key, expected] of Object.entries({ kind: row.authoredKind, ...row.parameters })) {
+        const property = final.properties.find(node => ts.isPropertyAssignment(node) && node.name.getText(src) === key);
+        assert.ok(property, `Missing final authored parameter: ${key}`);
+        const value = property.initializer;
+        assert.ok(ts.isStringLiteral(value) || ts.isNumericLiteral(value), 'Final parameters must remain literal.');
+        assert.equal(ts.isNumericLiteral(value) ? Number(value.text) : value.text, expected,
+          `${row.id}: final feature ${key} differs from its bounded ledger case`);
+      }
+    }
     if (row.authoredKinds) {
       assert.equal(row.route, 'evaluateCadPart', 'Authored chain membership requires the authored evaluator.');
       assert.ok(row.authoredKinds.length && row.authoredKinds.every(kind => featureKinds.includes(kind)));
@@ -337,6 +354,35 @@ for (const feature of ledger.features) {
 for (const entry of ledger.publicRuntimeExports) {
   for (const variant of entry.variants ?? []) {
     if (variant.projectionCase) assert.equal(projectionCases.get(variant.projectionCase)?.route, entry.name, 'Direct API case route must match its public entry point.');
+  }
+}
+
+const mixed = ledger.mixedChainScene;
+if (mixed) {
+  assert.ok(statuses.has(mixed.status));
+  const src = source(resolve(root, mixed.source));
+  const builder = src.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === mixed.builder);
+  assert.ok(builder?.body, 'Missing declared mixed scene builder.');
+  const items = builder.body.statements.filter(ts.isVariableStatement)
+    .flatMap(node => [...node.declarationList.declarations])
+    .find(node => node.name.getText(src) === 'items')?.initializer;
+  assert.ok(items && ts.isArrayLiteralExpression(items), 'Mixed scene items must remain an auditable array.');
+  const actual = items.elements.map(item => {
+    assert.ok(ts.isObjectLiteralExpression(item));
+    const field = key => {
+      const property = item.properties.find(node => ts.isPropertyAssignment(node) && node.name.getText(src) === key);
+      assert.ok(property && ts.isStringLiteral(property.initializer), `Mixed item needs literal ${key}.`);
+      return property.initializer.text;
+    };
+    return { id: field('id'), kind: field('kind') };
+  });
+  assert.deepEqual(mixed.items, actual, 'Mixed scene item identities/kinds drifted from the ledger.');
+  assert.deepEqual([...new Set(actual.map(item => item.kind))].sort(), [...mixed.requiredKinds].sort());
+  assert.equal(new Set(actual.map(item => item.id)).size, actual.length, 'Mixed item IDs must be unique.');
+  if (mixed.status === 'current-pass') assert.ok(mixed.evidence.length && mixed.evidenceCases.length);
+  for (const ref of mixed.evidenceCases) {
+    assert.ok(mixed.evidence.includes(ref.evidence));
+    assert.ok(evidence.get(ref.evidence)?.caseIds?.includes(ref.case), 'Mixed scene evidence case is unknown.');
   }
 }
 

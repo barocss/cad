@@ -37,7 +37,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `rotate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/chain-fixtures.ts` |
 | `mirror` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `scale` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `linear-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `linear-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/repeated-loft-fixture.ts` |
 | `linear-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `rectangular-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `fill-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -170,3 +170,13 @@ The preceding authored Boolean commit `96271ff536` records 101 package tests and
 Completing these four representatives will not close the entire chained/mixed-representation stage. A same-camera chain-plus-Curve/UV-trimmed-Surface/raw-Mesh assembly and identity through supported repetition remain explicit next gaps.
 
 The initial chain images exposed missing outer cap/circular contours and a hidden negative sweep branch. The corrected production outputs passed review and all305 fixed black-outline samples passed native pieces, SVG and PNG. The genuine positive cusp remains. Accepted chain1/3 output retained all12 earlier image bytes. Final frozen-source package/kernel/compatibility results belong to the external receipt; Step5 mixed assembly and repetition remain open.
+
+## Same-camera mixed chain and repetition — bounded native/image pass
+
+After recorded commit`fc46d26dc`,the bounded representative uses a real two-copy rotated loft plus a free Curve,UV-trimmed Surface and raw Mesh in one existing public visibility scene. The new authored operation is one bounded`linear-pattern` variant:count2,spacing30,target`r`. Actual native admission,body/material/topology and persistent names must precede any earned status. The physical window/line/color occlusion and item/face selection proofs passed for the actual scene.
+
+Reusing public adapters does not earn a new native chain scene automatically. Keep camera[340,-420,300]→[65,0,65],upZ,hidden lines off,and retain every area occluder. The current109-package/67-Model/six-Agent record belongs to the preceding chain stage. New scoped evidence will be recorded separately at`/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain`. Other pattern modes,feature/gallery candidates and mixed arrangements remain pending.
+
+Native admission for the pending repetition observed one B-rep output with two closed genus0 bodies,volume5600 and planar-exact mass. The actual copied top name is`L.top@1`. The native Boolean rebuilds opaque IDs: the required contract is preserved face names,deterministic current name/ID maps,equivalent current-name/current-ID selection and stale pre-pattern ID refusal. Old IDs are not claimed to survive. Full native identity, physical mixed-scene probes and actual camera/four/small image checks passed for this representative.
+
+The corrected production scene passed actual image review. The generated nonzero triangle remains with identical binary64 coordinates after exact reverse-edge cancellation. Current name/ID selector equivalence, actual stale-ID refusal, opaque sheet/window behavior and three-visible/two-hidden line intervals are scoped to this scene. Final package/consumer/compatibility checks are recorded in the frozen-source receipt. Other patterns, arrangements and the remaining feature/gallery queue stay open.

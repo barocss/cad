@@ -1,5 +1,5 @@
 import { checkBrep, meshVolume, tessellateBrep, type Brep, type BrepProjection, type ProjectedXY } from '@barocss/cad';
-import { polygonAreaSign, roundedZeroAreaHull } from './polygon-area.js';
+import { polygonAreaSign, roundedZeroAreaHull, removeExactPolygonSpurs } from './polygon-area.js';
 
 /** Opaque final-color unions. Each convex polygon is counter-clockwise in view coordinates.
  * These are visibility-clipped tessellation polygons, not exact curved face boundaries.
@@ -284,6 +284,10 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
         sign = polygonAreaSign(polygon);
         if (sign === 0) fail('NUMERIC', 'a noncollinear output hull has no represented area.');
       }
+      // Preserve the source/world pairing of the preceding zero-area hull proof.
+      // Only afterward cancel exact retraced output edges; no area-bearing loop is dropped.
+      polygon = removeExactPolygonSpurs(polygon, spend);
+      if (polygon.length < 3) fail('NUMERIC', 'nonzero fill collapsed during exact spur cancellation.');
       if (sign < 0) polygon.reverse();
       polygonCount++;
       if (polygonCount > limits.fragments) fail('BUDGET', 'output polygon budget exceeded.');
