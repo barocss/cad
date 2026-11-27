@@ -27,7 +27,7 @@ try {
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { evaluateCadPart } from '@barocss/cad';
-import { projectBreps, renderSvg, renderPng } from '@barocss/cad-projection';
+import { projectBreps, projectFourViews, renderSvg, renderPng } from '@barocss/cad-projection';
 assert.equal(typeof document, 'undefined');
 assert.equal(typeof window, 'undefined');
 assert.equal(typeof OffscreenCanvas, 'undefined');
@@ -40,7 +40,14 @@ const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'm
 ] });
 assert.equal(part.outputs.length, 1);
 const breps = part.outputs.map(output => output.brep);
-const sheet = projectBreps(breps);
+const camera = projectBreps(breps, { camera: { position: [320, -440, 280], target: [100, 0, 100], up: [0, 0, 1] } });
+assert.equal(camera.views.length, 1);
+assert.equal(projectBreps(breps).views.length, 1);
+const cameraPng = await renderPng(camera);
+assert.deepEqual([new DataView(cameraPng.buffer, cameraPng.byteOffset).getUint32(16), new DataView(cameraPng.buffer, cameraPng.byteOffset).getUint32(20)], [500, 500]);
+writeFileSync('plate-camera.png', cameraPng);
+writeFileSync('plate-camera.svg', renderSvg(camera));
+const sheet = projectFourViews(breps);
 assert.deepEqual(sheet.views.map(view => view.id), ['front', 'top', 'right', 'iso']);
 const top = sheet.views.find(view => view.id === 'top').projection;
 const rims = new Map();
@@ -60,15 +67,21 @@ for (const [i, circle] of circles.entries()) {
 }
 assert.ok(sheet.views.find(view => view.id === 'front').projection.edges.some(edge => edge.pieces.some(piece => !piece.visible && piece.ink !== false)), 'the bore walls have hidden ink');
 const svg = renderSvg(sheet);
-assert.match(svg, /stroke-dasharray="4 4"/);
+assert.doesNotMatch(svg, /stroke-dasharray/);
+const hiddenSvg = renderSvg(sheet, { hiddenLines: true });
+assert.match(hiddenSvg, /stroke-dasharray="4 4"/);
 assert.match(svg, / A 1 1 /);
 assert.doesNotMatch(svg, /<text|<foreignObject|<canvas/);
 writeFileSync('plate-four.svg', svg);
+writeFileSync('plate-four-hidden.svg', hiddenSvg);
 const dimensions = bytes => [new DataView(bytes.buffer, bytes.byteOffset).getUint32(16), new DataView(bytes.buffer, bytes.byteOffset).getUint32(20)];
 const png = await renderPng(sheet);
 assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
 assert.deepEqual(dimensions(png), [1000, 1000]);
 writeFileSync('plate-four.png', png);
+const hiddenPng = await renderPng(sheet, { hiddenLines: true });
+assert.notDeepEqual(png, hiddenPng);
+writeFileSync('plate-four-hidden.png', hiddenPng);
 for (const view of ['front', 'top', 'right', 'iso']) {
   const single = projectBreps(breps, { view });
   assert.equal(single.views.length, 1);
@@ -80,18 +93,21 @@ for (const view of ['front', 'top', 'right', 'iso']) {
 const small = await renderPng(projectBreps(breps, { view: 'top' }), { width: 160, height: 120, padding: 12 });
 assert.deepEqual(dimensions(small), [160, 120]);
 writeFileSync('plate-small.png', small);
-writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, sheet: dimensions(png), single: [320, 240], small: dimensions(small), circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
-console.log('Packed Node consumer passed: four views, two exact circular rims, hidden ink, SVG, PNG, and small view.');
+writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
+console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, SVG, PNG, and small view.');
 `;
   writeFileSync(join(temp, 'smoke.mjs'), smoke);
   execFileSync(process.execPath, [join(temp, 'smoke.mjs')], { cwd: temp, stdio: 'inherit' });
   writeFileSync(join(temp, 'types.mts'), `
 import { evaluateCadPart, type Brep } from '@barocss/cad';
-import { projectBreps, renderPng, renderSvg, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
+import { projectBreps, projectFourViews, renderPng, renderSvg, type ProjectionCamera, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
 const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [] });
 const breps: Brep[] = part.outputs.map(output => output.brep);
 const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true };
-const doc: ProjectionDocument = projectBreps(breps, options);
+const camera: ProjectionCamera = { position: [320, -440, 280], target: [100, 0, 100], up: [0, 0, 1] };
+const doc: ProjectionDocument = projectBreps(breps, { camera });
+const four: ProjectionDocument = projectFourViews(breps, { orientation: options.orientation });
+void four;
 const render: RenderOptions = { width: 160, height: 120, padding: 12, hiddenLines: true };
 const svg: string = renderSvg(doc, render);
 const png: Promise<Uint8Array> = renderPng(doc, render);
@@ -101,7 +117,7 @@ void [svg, png];
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
-    for (const name of ['plate-four.svg', 'plate-four.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
+    for (const name of ['plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
 } finally {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 import { evaluateCadPart, transformBrep } from '@barocss/cad';
-import { projectBreps, renderSvg, renderPng, encodePng, curveSvg, type ProjectionDocument, type ProjectedCurve } from '../src/index.js';
+import { projectBreps, projectFourViews, renderSvg, renderPng, encodePng, curveSvg, type ProjectionDocument, type ProjectionCamera, type ProjectedCurve } from '../src/index.js';
 const breps = () => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
   { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
   { id: 'p', kind: 'extrude', sketch: 's', height: 8 },
@@ -15,7 +15,7 @@ function rawPng(bytes: Uint8Array) {
   return { width: view.getUint32(16), height: view.getUint32(20), rows: inflateSync(Buffer.concat(parts)) };
 }
 test('native two-hole plate: four views, exact circles, hidden walls, CPU PNG dimensions', async () => {
-  const doc = projectBreps(breps());
+  const doc = projectFourViews(breps());
   assert.deepEqual(doc.views.map(v => v.id), ['front', 'top', 'right', 'iso']);
   const top = doc.views[1].projection;
   const circles = new Map<string, number>();
@@ -27,7 +27,8 @@ test('native two-hole plate: four views, exact circles, hidden walls, CPU PNG di
   assert.equal(circles.size, 2);
   for (const sweep of circles.values()) assert.ok(Math.abs(sweep - 2 * Math.PI) < 1e-7);
   assert.equal(doc.views[0].projection.edges.flatMap(e => e.pieces).filter(p => p.ink !== false && !p.visible).length, 4);
-  assert.match(renderSvg(doc), /stroke-dasharray="4 4"/);
+  assert.doesNotMatch(renderSvg(doc), /stroke-dasharray/);
+  assert.match(renderSvg(doc, { hiddenLines: true }), /stroke-dasharray="4 4"/);
   assert.deepEqual(doc.diagnostics, []);
   const png = rawPng(await renderPng(doc));
   assert.deepEqual([png.width, png.height], [1000, 1000]);
@@ -51,11 +52,15 @@ test('exact affine SVG arcs retain conjugate axes, reflection, trims and full tu
 function fixture(curve: ProjectedCurve, visible = false): ProjectionDocument {
   return { views: [{ id: 'test', projection: { toward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], min: [0, 0], max: [100, 100], edges: [{ name: 'edge', kind: 'curve', ends: null, circle: null, pieces: [{ curve, visible }] }] } }], diagnostics: [] };
 }
-test('CPU hidden strokes have real gaps; visible strokes cover them', async () => {
+test('hidden strokes default off; explicit hidden strokes have real gaps; visible strokes cover them', async () => {
   const curve: ProjectedCurve = { kind: 'line', a: [0, 50], b: [100, 50] };
-  const hidden = rawPng(await renderPng(fixture(curve), { width: 120, height: 120, padding: 10 }));
+  const options = { width: 120, height: 120, padding: 10 };
+  const defaultPng = await renderPng(fixture(curve), options);
+  assert.deepEqual(defaultPng, await renderPng(fixture(curve), { ...options, hiddenLines: false }));
+  const hidden = rawPng(await renderPng(fixture(curve), { ...options, hiddenLines: true }));
   const visible = rawPng(await renderPng(fixture(curve, true), { width: 120, height: 120, padding: 10 }));
   const row = (data: Buffer) => Array.from({ length: 96 }, (_, i) => data[60 * 361 + 1 + (12 + i) * 3]);
+  assert.ok(row(rawPng(defaultPng).rows).every(v => v === 255));
   assert.ok(row(hidden.rows).some(v => v === 255));
   assert.ok(row(hidden.rows).some(v => v < 255));
   assert.ok(row(visible.rows).every(v => v < 255));
@@ -127,4 +132,45 @@ test('an equivalent reweighted circle representation reports polyline degradatio
   const doc = projectBreps(bodies, { view: 'top' });
   assert.ok(doc.diagnostics.some(d => d.code === 'POLYLINE_APPROXIMATION'));
   assert.ok(doc.views[0].projection.edges.some(e => e.pieces.some(p => p.curve.kind === 'polyline')));
+});
+
+
+test('one orthographic camera is primary, while four standard views are explicit', async () => {
+  const bodies = breps();
+  const single = projectBreps(bodies);
+  assert.deepEqual(single.views.map(view => view.id), ['iso']);
+  const defaultPng = rawPng(await renderPng(single));
+  assert.deepEqual([defaultPng.width, defaultPng.height], [500, 500]);
+  const canonicalCamera = projectBreps(bodies, { camera: { position: [1, -1, 1], target: [0, 0, 0], up: [0, 0, 1] } });
+  for (const key of ['toward', 'up', 'right'] as const) for (let i = 0; i < 3; i++) assert.ok(Math.abs(canonicalCamera.views[0].projection[key][i] - single.views[0].projection[key][i]) < 1e-14);
+  const camera: ProjectionCamera = { position: [320, -440, 280], target: [100, 0, 100], up: [0, 0, 1] };
+  const doc = projectBreps(bodies, { camera });
+  assert.deepEqual(doc.views.map(view => view.id), ['camera']);
+  assert.ok([...doc.views[0].projection.min, ...doc.views[0].projection.max].every(Number.isFinite));
+  const png = rawPng(await renderPng(doc));
+  assert.deepEqual([png.width, png.height], [500, 500]);
+  assert.ok(!renderSvg(doc).includes('stroke-dasharray'));
+  const moved = projectBreps(bodies, { camera: { position: [330, -460, 310], target: [110, -20, 130], up: [0, 0, 1] } });
+  assert.deepEqual(moved.views[0].projection, doc.views[0].projection, 'joint camera/target translation preserves orthographic direction');
+  const farther = projectBreps(bodies, { camera: { position: [540, -880, 460], target: camera.target, up: camera.up } });
+  assert.deepEqual(farther.views[0].projection, doc.views[0].projection, 'camera distance does not set orthographic zoom');
+  const rolled = projectBreps(bodies, { camera: { ...camera, up: [1, 0, 0] } });
+  assert.notDeepEqual(rolled.views[0].projection.right, doc.views[0].projection.right);
+  assert.deepEqual(rolled.views[0].projection.toward, doc.views[0].projection.toward);
+  const four = projectFourViews(bodies), fourPng = rawPng(await renderPng(four));
+  assert.deepEqual(four.views.map(view => view.id), ['front', 'top', 'right', 'iso']);
+  assert.deepEqual([fourPng.width, fourPng.height], [1000, 1000]);
+});
+
+test('invalid or ambiguous camera definitions are refused', () => {
+  const bodies = breps();
+  const camera: ProjectionCamera = { position: [1, -1, 1], target: [0, 0, 0], up: [0, 0, 1] };
+  assert.throws(() => projectBreps(bodies, { camera, view: 'front' }), /camera or view/);
+  assert.throws(() => projectBreps(bodies, { camera: { ...camera, position: [0, 0, 0] } }), /must differ/);
+  assert.throws(() => projectBreps(bodies, { camera: { ...camera, up: [0, 0, 0] } }), /nonzero/);
+  assert.throws(() => projectBreps(bodies, { camera: { ...camera, up: [0, 1.7e308, 1.7e308] } }), /nonzero/);
+  assert.throws(() => projectBreps(bodies, { camera: { ...camera, up: [1, -1, 1] } }), /parallel/);
+  assert.throws(() => projectBreps(bodies, { camera: { ...camera, position: [NaN, 0, 0] } }), /finite/);
+  assert.throws(() => projectBreps(bodies, { camera: { ...camera, target: [0, Infinity, 0] } }), /finite/);
+  assert.throws(() => projectBreps(bodies, { camera: { position: [1, 0, 0], up: [0, 0, 1] } as ProjectionCamera }), /finite/);
 });

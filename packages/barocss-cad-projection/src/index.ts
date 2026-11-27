@@ -9,9 +9,17 @@ export { curvePoints } from './curves.js';
 export { encodePng } from './png.js';
 export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@barocss/cad';
 
+export interface ProjectionCamera {
+  /** Orthographic viewing direction is position - target. Distance does not set zoom. */
+  position: readonly [number, number, number];
+  target: readonly [number, number, number];
+  up: readonly [number, number, number];
+}
 export interface ProjectionOptions extends HiddenLineOptions {
-  /** Omit for four views, or select one standard/custom view. */
+  /** Select one standard/custom view. Omit for a single isometric view. */
   view?: ViewId | HiddenLineView;
+  /** A custom orthographic camera. Cannot be combined with view. */
+  camera?: ProjectionCamera;
   orientation?: Orientation;
 }
 export interface ProjectionDiagnostic { code: 'POLYLINE_APPROXIMATION'; view: string; edge: string; message: string }
@@ -21,17 +29,38 @@ export interface ProjectionDocument {
   views: readonly { id: string; projection: BrepProjection }[];
   diagnostics: readonly ProjectionDiagnostic[];
 }
-/** Calls the existing kernel projector once for each requested view. Kernel errors propagate. */
+/** Project one orthographic view. The default is isometric; the renderer auto-fits model bounds. */
 export function projectBreps(breps: readonly Brep[], options: ProjectionOptions = {}): ProjectionDocument {
-  if (!breps.length) throw new Error('There is no B-rep to project.');
+  if (options.camera !== undefined && options.view !== undefined) throw new Error('Choose camera or view, not both.');
+  if (options.camera !== undefined) {
+    const camera = options.camera;
+    if (!camera || !validVector(camera.position) || !validVector(camera.target) || !validVector(camera.up)) throw new Error('Camera position, target, and up must be finite three-component vectors.');
+    const toward: [number, number, number] = [camera.position[0] - camera.target[0], camera.position[1] - camera.target[1], camera.position[2] - camera.target[2]];
+    const distance = Math.hypot(...toward), upLength = Math.hypot(...camera.up);
+    if (!Number.isFinite(distance) || distance === 0 || !Number.isFinite(upLength) || upLength === 0) throw new Error('Camera position and target must differ, and up must be nonzero.');
+    const direction: [number, number, number] = [toward[0] / distance, toward[1] / distance, toward[2] / distance];
+    const up: [number, number, number] = [camera.up[0] / upLength, camera.up[1] / upLength, camera.up[2] / upLength];
+    return projectSelected(breps, [{ id: 'camera', view: { toward: direction, up } }], options);
+  }
+  const id = options.view ?? 'iso';
+  const selected = typeof id === 'string' ? { id, view: viewsFor(options.orientation)[id] } : { id: 'custom', view: id };
+  return projectSelected(breps, [selected], options);
+}
+/** Explicit four-view inspection sheet: front, top, right, and isometric. */
+export function projectFourViews(breps: readonly Brep[], options: Omit<ProjectionOptions, 'view' | 'camera'> = {}): ProjectionDocument {
+  if ('view' in options || 'camera' in options) throw new Error('Four-view projection does not accept a single view or camera.');
   const defs = viewsFor(options.orientation);
+  return projectSelected(breps, VIEW_IDS.map(id => ({ id, view: defs[id] })), options);
+}
+function validVector(value: unknown): value is readonly [number, number, number] {
+  return Array.isArray(value) && value.length === 3 && value.every(n => typeof n === 'number' && Number.isFinite(n));
+}
+function projectSelected(breps: readonly Brep[], selected: readonly { id: string; view: HiddenLineView }[], options: HiddenLineOptions): ProjectionDocument {
+  if (!breps.length) throw new Error('There is no B-rep to project.');
   if (options.segmentsPerQuarter !== undefined && (!Number.isInteger(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)) throw new Error('segmentsPerQuarter must be a positive integer.');
-  const selected = options.view === undefined ? VIEW_IDS.map(id => ({ id, view: defs[id] }))
-    : typeof options.view === 'string' ? [{ id: options.view, view: defs[options.view] }]
-    : [{ id: 'custom', view: options.view }];
   const diagnostics: ProjectionDiagnostic[] = [];
   const views = selected.map(({ id, view }) => {
-    if (!view || ![...view.toward, ...view.up].every(Number.isFinite) || Math.hypot(...view.toward) === 0) throw new Error('A view needs finite, nonzero toward and up directions.');
+    if (!view || !validVector(view.toward) || !validVector(view.up) || !Number.isFinite(Math.hypot(...view.toward)) || Math.hypot(...view.toward) === 0 || !Number.isFinite(Math.hypot(...view.up)) || Math.hypot(...view.up) === 0) throw new Error('A view needs finite, nonzero toward and up directions.');
     const projection = projectBrepHiddenLines(breps, view, options);
     for (const edge of projection.edges) if (edge.pieces.some(p => p.curve.kind === 'polyline')) diagnostics.push({ code: 'POLYLINE_APPROXIMATION', view: id, edge: edge.name, message: 'The kernel supplies sampled polyline geometry for this edge or silhouette.' });
     return { id, projection };
@@ -43,6 +72,7 @@ export interface RenderOptions {
   width?: number;
   height?: number;
   padding?: number;
+  /** Include dashed hidden edges. Default: false. Projection data always retains them. */
   hiddenLines?: boolean;
 }
 interface Cell { id: string; projection: BrepProjection; x: number; y: number; scale: number; ox: number; oy: number }
@@ -93,7 +123,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
   const groups = cells.map(cell => {
     let paths = '';
     for (const visible of [false, true]) {
-      if (!visible && options.hiddenLines === false) continue;
+      if (!visible && options.hiddenLines !== true) continue;
       const ink = cell.projection.edges.flatMap(edge => edge.pieces.filter(p => p.ink !== false && p.visible === visible).map(p => `<g data-edge="${xml(edge.name)}">${curveSvg(p.curve)}</g>`)).join('');
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
@@ -105,7 +135,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
 export async function renderPng(doc: ProjectionDocument, options: RenderOptions = {}): Promise<Uint8Array> {
   const { width, height, cells } = layout(doc, options), rgba = new Uint8ClampedArray(width * height * 4).fill(255);
   for (const cell of cells) for (const visible of [false, true]) {
-    if (!visible && options.hiddenLines === false) continue;
+    if (!visible && options.hiddenLines !== true) continue;
     for (const edge of cell.projection.edges) for (const piece of edge.pieces) {
       if (piece.ink === false || piece.visible !== visible) continue;
       const points = curvePoints(piece.curve), color = visible ? [30, 32, 38] : [150, 155, 165], lineWidth = visible ? 1.6 : 0.9;
