@@ -242,3 +242,26 @@ The receipt includes build, projection, and rendering times; part coverage; visi
 This fixture exercises `extrude`, `hole`, `rectangular-relief`, `difference`, `spurGear`, `threadSolid`, and `bearingEnvelope`, plus the retained swept tubes, SubD housing, trimmed raw surface, and raw mesh. B-rep input support does not certify every modeling operation or parameter chain. This fixture does not exercise standalone `fillet`, `chamfer`, or `loft` operations.
 
 The [implementation and coverage plan](./IMPLEMENTATION_PLAN.md) tracks this reducer example first, then the remaining operation groups in order.
+
+## Fillet, chamfer, and loft examples
+
+Run the cases in order, or select one case:
+
+```sh
+pnpm --filter @barocss/cad-projection example:operations fillet /tmp/cad-projection-operations
+pnpm --filter @barocss/cad-projection example:operations chamfer /tmp/cad-projection-operations
+pnpm --filter @barocss/cad-projection example:operations loft /tmp/cad-projection-operations
+pnpm --filter @barocss/cad-projection example:operations all /tmp/cad-projection-operations
+pnpm --filter @barocss/cad-projection test:operations
+pnpm --filter @barocss/cad-projection check:coverage
+```
+
+With no arguments, the example uses `all` and `/tmp/cad-projection-operations`. Use an operation name or `all` before an output directory. Unknown operations and flags are errors. The `all` mode builds and renders fillet, then chamfer, then loft, without parallel work.
+
+Each case uses an actual native modeling operation. The fillet rounds one vertical box corner with radius 3 mm. The chamfer cuts three selected box edges at 1 mm. The loft joins a 20 × 20 mm square at Z = 0 to a 10 × 10 mm square at Z = 12. Native changed-face selectors provide optional color beneath the original outlines. These bounded examples do not certify every edge selection, radius, section family, or feature chain.
+
+The main image uses the existing custom camera, position `[340, -420, 300]`, target `[65, 0, 65]`, and up `[0, 0, 1]`. It is 900 × 700 with 40-pixel padding. Each case also writes an explicit front/top/right/isometric sheet at 1000 × 1000 and the same custom-camera view at 320 × 240. Hidden lines are off in every output; hidden pieces remain in the projection data. Images contain no labels or legend.
+
+For each operation name, the example writes `<name>-camera.png` / `.svg`, `<name>-four.png` / `.svg`, `<name>-small.png` / `.svg`, and `<name>-receipt.json`. Receipts include native geometry checks, volume oracles, changed-face IDs, projection bounds, analytic-arc and sampled-polyline counts, visible/hidden counts, selected fills, timings, and input-immutability checks. SVG uses vector paths and CPU PNG uses the same prepared geometry. Analytic fillet arcs remain analytic where the kernel supplies them; fill visibility remains tessellation-based.
+
+The [operation coverage ledger](./OPERATION_COVERAGE.md) records tested cases and refusals. Its machine-readable data is in [operations-coverage.json](./operations-coverage.json).

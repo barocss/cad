@@ -1,0 +1,141 @@
+# Operation projection coverage
+
+This ledger records what was actually exercised. Native kernel availability does not establish a Projection pass. See `operations-coverage.json` for every authored kind and every runtime public export, with source owner, route, representative, status, evidence and next action.
+
+The AST inventory contains **78 authored feature kinds** and **747 runtime exports** from `packages/barocss-cad/src/index.ts`, including recursively expanded `export *` declarations. Type-only exports are excluded. Reports, math, errors, I/O and intermediate profiles/cages are explicitly classified; they are not all claimed as geometry builders.
+
+## Status and evidence
+
+`recorded-pass` refers to the scoped implementation at `77f6864fb`, not a new run after later source changes. `historical-only` refers to saved smoke artifacts without a pinned source manifest. `not-run` means no pass is claimed for that exact feature/export. `current-pass` requires a fresh identified representative and scoped evidence. `refused` preserves an explicit failure. `not-projectable` identifies a helper/report/intermediate instead of a direct scene input.
+
+The prior stage passed 57 package tests,67 Model/Drawings tests and six Agent image comparisons. Its real reducer uses authored extrusion,holes,rectangular relief and difference; bearing revolution is recorded as an internal public generator path, plus direct native gear/thread/SubD/sweep generators. A direct `spurGear` call does not certify the authored `spur-gear` evaluator route.
+
+Fresh standalone constant-radius single-edge Fillet,three named constant-distance Chamfer edges and a two-section ruled Loft passed7 focused tests and actual one/four/small-view CLI rendering. Historical fillet output remains separate. Other modes are explicitly pending. Saved kernel tests are never substituted for native-to-Projection tests.
+
+## Authored feature inventory
+
+Each kind appears once below. Source paths are relative to the repository. Candidate conformance inputs are starting points only; they have not passed Projection until a scoped run records it.
+
+| Kind | Owner | Route | Status | Representative / next selection |
+| --- | --- | --- | --- | --- |
+| `sketch` | `packages/barocss-cad/src/part/part-model.ts` | profile-intermediate | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
+| `extrude` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/test/projection.test.ts` |
+| `revolve` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r10/coaxial-cone-rim.json` |
+| `union` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r10/cliff-tee-short-branch.json` |
+| `difference` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
+| `intersect` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/bp/bevel-6deg-corner.json` |
+| `rib` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `rectangular-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
+| `profile-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `cylindrical-wrap` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `full-round` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `face-thread` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `face-fillet` | `packages/barocss-cad/src/part/part-face-fillet.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `hole` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/test/fills.test.ts` |
+| `blind-drill-hole` | `packages/barocss-cad/src/part/part-blind-drill-hole.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `translate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r11/shell-inside-corner-225.json` |
+| `rotate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r10/general-oblique-groove.json` |
+| `mirror` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `scale` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `linear-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `linear-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `rectangular-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `fill-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `curve-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `circular-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `split` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/mesh-split-y.json` |
+| `sweep` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `loft` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `import` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `mesh` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/perf3/mesh-frame-facets.json` |
+| `sweep-curve` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `draft` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `offset-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `replace-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `delete-face` | `packages/barocss-cad/src/part/part-delete-face.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `split-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/sf/cone-isocline.json` |
+| `thicken` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `band-surface` | `packages/barocss-cad/src/part/part-band.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `subd` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-subd-cube-open-top.json` |
+| `sew` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/sewn-cube.json` |
+| `spur-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r12b/accept-planetary.json` |
+| `spur-rack` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json` |
+| `internal-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-planetary.json` |
+| `bevel-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/bp/bevel-6deg-corner.json` |
+| `worm` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-worm-reducer.json` |
+| `worm-wheel` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-worm-reducer.json` |
+| `spring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-plunger.json` |
+| `cam` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/cam-flat-345.json` |
+| `sprocket` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/sprocket-z17.json` |
+| `pulley` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json` |
+| `belt` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/belt-flat-open.json` |
+| `coupling` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/coupling-stepped-sleeve.json` |
+| `connector-opening` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json` |
+| `connector-body` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json` |
+| `gusset` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/frk/accept-weldment-table.json` |
+| `end-cap` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/frk/accept-weldment-table.json` |
+| `weld-bead` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/frk/accept-weldment-table.json` |
+| `shaft` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `key` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `keyway` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `retaining-ring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `oring-gland` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `oring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `bearing` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `pin` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/shaft-key-hub-ring-pin.json` |
+| `thread` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/thread-bolt-m8.json` |
+| `separate` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `decimate` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r9/decimate-grid-box.json` |
+| `sheet-base` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
+| `sheet-contour` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-l-bracket.json` |
+| `frame` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/fr/accept-tslot-frame.json` |
+| `frame-member` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/fr/member-angle-heel.json` |
+| `sheet-corner-relief` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
+| `sheet-flange` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
+| `shell` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-conic-box-closed.json` |
+| `shell-walls` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `chamfer` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `fillet` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+
+## Public export boundaries
+
+Every runtime symbol is individually listed in `publicRuntimeExports` and belongs to exactly one family below. Family membership is an inventory map,not a pass. `inspect-result`/`needs-route-qualification` entries require explicit extraction/adapter work before a direct scene route can be claimed. No public geometry builder is silently dropped merely because its return is an owned result bundle rather than a `Brep`.
+
+| Family | Runtime members | Output routes |
+| --- | ---: | --- |
+| `authored-native-evaluation` | 3 | native-output[].brep |
+| `curve-builders-and-operations` | 31 | native-curve; result.curve |
+| `errors-constants-types` | 170 | none |
+| `io-persistence` | 33 | none-or-decoded-geometry-needs-adapter |
+| `math-core-helpers` | 16 | none-or-intermediate |
+| `mesh-array-adapters` | 13 | inspect-result-sampled-mesh-positions/indices; mesh-positions/indices |
+| `model-compilation` | 1 | compiled-model-to-tagged-scene |
+| `native-brep-builders` | 52 | native-brep; native-brep-array; result.below/above-nonnull-breps; result.brep |
+| `native-source-import` | 3 | inspect-result-native-geometry |
+| `native-topology-editors` | 1 | native-brep-after-edit |
+| `other-helpers-and-boundaries` | 72 | needs-explicit-result-route-review; none-or-intermediate-needs-review; none-report/query/math/manufacturing/intermediate |
+| `owned-geometry-builders` | 81 | structured-owned-geometry-needs-route-qualification; structured-result-needs-route-review |
+| `profiles-cages-intermediate` | 37 | profile/cage/intermediate-needs-construction; profile/topology/intermediate-needs-construction |
+| `projection-engine` | 1 | projected-curve-data |
+| `queries-reports-sampling` | 212 | none-or-explicit-sampled-adapter; none-report |
+| `surface-builders-and-operations` | 21 | native-surface; result.surface |
+
+## Ordered next work
+
+1. Build,validate and render native Fillet,then Chamfer,then Loft. Record actual geometry evidence and one/four/small-view SVG/PNG. Keep approximations/refusals explicit.
+2. Complete the bounded Boolean matrix for union,difference and intersection,then short admitted chains and mixed representations.
+3. Advance the remaining authored kinds from their selected kernel conformance input or choose a small admitted input when the ledger says not yet selected. The queue is bounded representative coverage,not all numerical parameters.
+4. Qualify geometry-bearing public result bundles and their extraction routes individually. Query/report/error/profile helpers remain separate.
+5. Rerun affected compatibility,packed consumers and exact defaults; preserve source hashes and external evidence. Overall CAD expression work remains active after three standalone cases.
+
+See `IMPLEMENTATION_PLAN.md` for acceptance criteria. Run `pnpm --filter @barocss/cad-projection check:coverage` to check the source inventory and ledger contract. Evidence stays outside git. The historical PDF golden and kernel code-shape failures are retained as failures,not passing checks.
+
+## Variant gaps
+
+A pass is scoped to one actual variant. The first fresh passing cases are constant-radius single-edge fillet,three named convex-edge constant-distance chamfer,and two-section ruled loft. Variable-radius stations, conic/G2 fillets, additional edge/chained finish cases, smooth multi-section loft, framed loft, single-guide loft and two-guide loft remain pending in each feature's machine-readable `variants` queue. Profiles/reports/math helpers are intermediate or nonprojectable directly; this does not label them unsupported 3D results.
+
+Authored historical rows identify exact case IDs in `evidenceCases`; the saved report confirms each case actually contains the authored kind. Recorded sketch coverage is a dependency profile in native plate/robot evaluation,not a standalone sketch-render pass. The public internal `revolveProfile` use is separate from the authored `revolve` row.
+
+Public routes prioritize actual return signatures and named result fields. For example,`splitFaceAlongCurve` returns `FaceSplit.brep`,while `extractSurfaceIsoCurve` returns `SurfaceIsoCurveResult.curve`; curvature evaluators return numeric reports. Structured results without a qualified native member remain `needs-route-review`,not direct native inputs.
+
+Final frozen-source checks and source manifests are tracked at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/validation/validation-receipt.json`,populated only after successful scoped validation. Focused case evidence is not a claim that every ledger entry or the overall CAD-expression goal is complete.

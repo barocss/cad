@@ -21,6 +21,8 @@
     "dist",
     "README.md",
     "IMPLEMENTATION_PLAN.md",
+    "OPERATION_COVERAGE.md",
+    "operations-coverage.json",
     "LICENSE",
     "examples"
   ],
@@ -37,6 +39,9 @@
     "example:robot-mixed": "node scripts/example.mjs robot-mixed",
     "example:robot-reducer": "node scripts/example.mjs robot-reducer",
     "test:robot-reducer": "node scripts/test.mjs reducer-robot",
+    "example:operations": "node scripts/example.mjs operations",
+    "test:operations": "node scripts/test.mjs operations",
+    "check:coverage": "node scripts/check-coverage.mjs",
     "test:robot-mixed": "node scripts/test.mjs mixed-robot"
   },
   "dependencies": {

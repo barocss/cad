@@ -1,0 +1,243 @@
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, resolve, relative } from 'node:path';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+
+const packageRoot = resolve(import.meta.dirname, '..');
+const root = resolve(packageRoot, '../..');
+const require = createRequire(`${root}/package.json`);
+const ts = require('typescript');
+const cache = new Map();
+
+function source(file) {
+  if (!cache.has(file)) {
+    const text = readFileSync(file, 'utf8');
+    cache.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  }
+  return cache.get(file);
+}
+
+const modulePath = (from, specifier) => resolve(dirname(from), specifier.replace(/\.js$/, '.ts'));
+
+function names(binding) {
+  if (ts.isIdentifier(binding)) return [binding.text];
+  return binding.elements?.flatMap(element => element.name ? names(element.name) : []) ?? [];
+}
+
+function declarations(file) {
+  const src = source(file);
+  const result = new Map();
+  for (const node of src.statements) {
+    const line = src.getLineAndCharacterOfPosition(node.getStart(src)).line + 1;
+    if (ts.isVariableStatement(node)) {
+      for (const declaration of node.declarationList.declarations) {
+        for (const name of names(declaration.name)) {
+          result.set(name, {
+            name, owner: relative(root, file), line, declaration: 'variable',
+            signature: declaration.type?.getText(src) ?? declaration.initializer?.getText(src).slice(0, 180) ?? null,
+          });
+        }
+      }
+    } else if (node.name && ts.isIdentifier(node.name)) {
+      result.set(node.name.text, {
+        name: node.name.text, owner: relative(root, file), line,
+        declaration: ts.SyntaxKind[node.kind], signature: node.type?.getText(src) ?? null,
+      });
+    }
+  }
+  return result;
+}
+
+function exported(file, seen = new Set()) {
+  if (seen.has(file)) return new Map();
+  const next = new Set(seen).add(file);
+  const src = source(file);
+  const locals = declarations(file);
+  const result = new Map();
+  for (const node of src.statements) {
+    if (ts.isExportDeclaration(node)) {
+      if (!node.moduleSpecifier) {
+        for (const entry of node.exportClause?.elements ?? []) {
+          if (node.isTypeOnly || entry.isTypeOnly) continue;
+          const declaration = locals.get(entry.propertyName?.text ?? entry.name.text);
+          if (declaration && !['InterfaceDeclaration', 'TypeAliasDeclaration'].includes(declaration.declaration)) {
+            result.set(entry.name.text, { ...declaration, name: entry.name.text });
+          }
+        }
+        continue;
+      }
+      const child = modulePath(file, node.moduleSpecifier.text);
+      assert.ok(existsSync(child), `Missing exported source module: ${child}`);
+      const childExports = exported(child, next);
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const entry of node.exportClause.elements) {
+          if (node.isTypeOnly || entry.isTypeOnly) continue;
+          const name = entry.propertyName?.text ?? entry.name.text;
+          const declaration = childExports.get(name) ?? declarations(child).get(name);
+          if (declaration && !['InterfaceDeclaration', 'TypeAliasDeclaration'].includes(declaration.declaration)) {
+            result.set(entry.name.text, { ...declaration, name: entry.name.text });
+          }
+        }
+      } else {
+        for (const [name, declaration] of childExports) result.set(name, declaration);
+      }
+    } else if (node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.isVariableStatement(node)) {
+        for (const declaration of node.declarationList.declarations) {
+          for (const name of names(declaration.name)) result.set(name, locals.get(name));
+        }
+      } else if (node.name && !ts.isInterfaceDeclaration(node) && !ts.isTypeAliasDeclaration(node)) {
+        result.set(node.name.text, locals.get(node.name.text));
+      }
+    }
+  }
+  return result;
+}
+
+const typesFile = resolve(root, 'packages/barocss-cad/src/part/part-types.ts');
+const types = source(typesFile);
+const alias = types.statements.find(node => ts.isTypeAliasDeclaration(node) && node.name.text === 'CadPartFeature');
+assert.ok(alias, 'CadPartFeature must remain an inspectable authored type.');
+const featureKinds = [];
+
+// Stop at a feature's own kind member. Do not count nested path, trim or profile discriminants.
+function visitFeatureKind(node) {
+  if (ts.isTypeLiteralNode(node)) {
+    const member = node.members.find(member => ts.isPropertySignature(member) && member.name.getText(types) === 'kind');
+    if (member) {
+      const alternatives = ts.isUnionTypeNode(member.type) ? member.type.types : [member.type];
+      for (const alternative of alternatives) {
+        if (ts.isLiteralTypeNode(alternative) && ts.isStringLiteral(alternative.literal)) {
+          if (!featureKinds.includes(alternative.literal.text)) featureKinds.push(alternative.literal.text);
+        }
+      }
+      return;
+    }
+  }
+  ts.forEachChild(node, visitFeatureKind);
+}
+visitFeatureKind(alias.type);
+
+const modelFile = resolve(root, 'packages/barocss-cad/src/part/part-model.ts');
+const model = source(modelFile);
+const imports = new Map();
+for (const node of model.statements) {
+  if (!ts.isImportDeclaration(node) || !node.importClause?.namedBindings || !ts.isNamedImports(node.importClause.namedBindings)) continue;
+  for (const entry of node.importClause.namedBindings.elements) imports.set(entry.name.text, modulePath(modelFile, node.moduleSpecifier.text));
+}
+const operation = model.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'operation');
+assert.ok(operation, 'The authored operation dispatcher must exist.');
+const cases = operation.body.statements.find(ts.isSwitchStatement).caseBlock.clauses;
+const features = featureKinds.map(kind => {
+  const caseIndex = cases.findIndex(clause => ts.isCaseClause(clause) && ts.isStringLiteral(clause.expression) && clause.expression.text === kind);
+  if (caseIndex < 0) {
+    return {
+      kind, owner: relative(root, modelFile), delegated: false,
+      ownerLine: model.getLineAndCharacterOfPosition(Math.max(0, model.text.indexOf(`'${kind}'`))).line + 1,
+    };
+  }
+  let bodyIndex = caseIndex;
+  while (!cases[bodyIndex].statements.length && bodyIndex + 1 < cases.length) bodyIndex++;
+  const first = cases[bodyIndex].statements[0];
+  const expression = first && ts.isReturnStatement(first) ? first.expression : null;
+  const helper = expression && ts.isCallExpression(expression) && ts.isIdentifier(expression.expression) ? expression.expression.text : null;
+  const owner = imports.get(helper);
+  const dispatchLine = model.getLineAndCharacterOfPosition(cases[caseIndex].getStart(model)).line + 1;
+  return {
+    kind, owner: relative(root, owner ?? modelFile),
+    ownerLine: owner ? declarations(owner).get(helper)?.line ?? 1 : dispatchLine,
+    dispatch: `packages/barocss-cad/src/part/part-model.ts:${dispatchLine}`, helper,
+  };
+});
+const publicFile = resolve(root, 'packages/barocss-cad/src/index.ts');
+const values = [...exported(publicFile).values()].sort((a, b) => a.name.localeCompare(b.name));
+
+const ledger = JSON.parse(readFileSync(resolve(packageRoot, 'operations-coverage.json'), 'utf8'));
+assert.equal(ledger.schemaVersion, 1);
+const statuses = new Set(['current-pass', 'recorded-pass', 'historical-only', 'not-run', 'refused', 'not-projectable']);
+const evidence = new Map(ledger.evidence.map(entry => [entry.id, entry]));
+assert.equal(evidence.size, ledger.evidence.length, 'Evidence IDs must be unique.');
+for (const entry of evidence.values()) {
+    assert.ok(typeof entry.artifact === 'string' && entry.artifact.length);
+    assert.ok(typeof entry.scope === 'string' && entry.scope.length);
+}
+const unique = (rows, key, label) => { assert.equal(new Set(rows.map(row => row[key])).size, rows.length, `${label} cannot contain duplicates.`); };
+unique(ledger.features, 'kind', 'Authored feature inventory');
+assert.deepEqual(ledger.features.map(row => row.kind).sort(), [...featureKinds].sort(), 'Authored kind inventory drifted. Nested kind literals must not be counted.');
+assert.equal(ledger.inventorySource.featureKinds, featureKinds.length);
+function checkEntry(row, label) {
+    assert.ok(statuses.has(row.status), `${label}: invalid status ${row.status}`);
+    for (const field of ['owner', 'outputRoute', 'nextAction'])
+        assert.ok(typeof row[field] === 'string' && row[field].length, `${label}: missing ${field}`);
+    assert.ok(existsSync(resolve(root, row.owner)), `${label}: missing source owner`);
+    assert.ok(Array.isArray(row.evidence), `${label}: evidence must be an array`);
+    for (const id of row.evidence)
+        assert.ok(evidence.has(id), `${label}: unknown evidence ${id}`);
+    if (['current-pass', 'recorded-pass', 'historical-only', 'refused'].includes(row.status)) {
+        assert.ok(row.evidence.length > 0, `${label}: status requires actual scoped evidence`);
+        assert.ok(row.evidenceCases?.length > 0, `${label}: exact evidence cases are required`);
+    }
+    for (const ref of row.evidenceCases ?? []) {
+        assert.ok(row.evidence.includes(ref.evidence), `${label}: case evidence is not attached`);
+        assert.ok(evidence.get(ref.evidence)?.caseIds?.includes(ref.case), `${label}: unknown exact evidence case ${ref.case}`);
+    }
+}
+const actualFeatures = new Map(features.map(feature => [feature.kind, feature]));
+for (const row of ledger.features) {
+    const actual = actualFeatures.get(row.kind);
+    assert.equal(row.owner, actual.owner, `${row.kind}: authored operation owner drifted`);
+    assert.equal(row.helper, actual.helper, `${row.kind}: dispatch helper drifted`);
+    assert.equal(row.dispatch, actual.dispatch, `${row.kind}: dispatch location drifted`);
+    checkEntry(row, row.kind);
+    assert.ok(row.representative && ['recorded', 'selected-not-run', 'not-yet-selected', 'planned', 'current'].includes(row.representative.state));
+    assert.ok(typeof row.verificationOwner === 'string' && row.verificationOwner.length);
+    assert.ok(Number.isInteger(row.executionStage) && row.executionStage >= 1);
+    if (row.representative.state === 'not-yet-selected')
+        assert.equal(row.representative.source, null);
+    else
+        assert.ok(typeof row.representative.source === 'string' && row.representative.source.length);
+    for (const variant of row.variants ?? []) {
+        assert.ok(typeof variant.id === 'string' && variant.id.length);
+        assert.ok(statuses.has(variant.status));
+        assert.ok(typeof variant.nextAction === 'string' && variant.nextAction.length);
+        if (variant.status === 'current-pass')
+            assert.ok(variant.evidence?.every(id => evidence.has(id)) && variant.evidence.length);
+    }
+}
+unique(ledger.publicRuntimeExports, 'name', 'Public runtime export inventory');
+assert.deepEqual(ledger.publicRuntimeExports.map(row => row.name).sort(), values.map(row => row.name).sort(), 'Explicit or export-star public runtime exports drifted.');
+assert.equal(ledger.inventorySource.runtimeExports, values.length);
+const actualValues = new Map(values.map(row => [row.name, row]));
+for (const row of ledger.publicRuntimeExports) {
+    checkEntry(row, row.name);
+    assert.equal(row.owner, actualValues.get(row.name).owner, `${row.name}: source owner drifted`);
+    assert.equal(row.signature, actualValues.get(row.name).signature, `${row.name}: captured return signature drifted`);
+}
+unique(ledger.publicBuilderFamilies, 'id', 'Public builder families');
+const members = ledger.publicBuilderFamilies.flatMap(family => { assert.ok(family.coverageRule && Array.isArray(family.outputRoutes)); return family.members.map(name => ({ name, family: family.id })); });
+unique(members, 'name', 'Family member inventory');
+assert.deepEqual(members.map(row => row.name).sort(), values.map(row => row.name).sort());
+const familyByName = new Map(members.map(row => [row.name, row.family]));
+for (const row of ledger.publicRuntimeExports)
+    assert.equal(familyByName.get(row.name), row.family, `${row.name}: family membership differs`);
+for (const name of ['evaluateCadPart', 'finishBrepEdges', 'loftSolid', 'revolveProfile', 'sweepSolid', 'subdBrep', 'booleanAnalytic', 'facetBoolean', 'buildBrep', 'readObj', 'readStl'])
+    assert.ok(actualValues.has(name), `Required modeling boundary missing: ${name}`);
+const markdown = readFileSync(resolve(packageRoot, 'OPERATION_COVERAGE.md'), 'utf8');
+const start = markdown.indexOf('| Kind | Owner |'), end = markdown.indexOf('## Public export boundaries', start), rows = [...markdown.slice(start, end).matchAll(/^\| `([^`]+)` \|/gm)].map(match => match[1]);
+assert.deepEqual(rows.sort(), [...featureKinds].sort(), 'Readable feature table must match the machine ledger and source exactly.');
+const publicRows = new Map(ledger.publicRuntimeExports.map(row => [row.name, row]));
+for (const [name, route] of [['splitFaceAlongCurve', 'result.brep'], ['splitFaceAlongIsocline', 'result.brep'], ['extractSurfaceIsoCurve', 'result.curve'], ['evaluateCurveCurvature', 'none-report'], ['evaluateSurfaceCurvature', 'none-report']])
+    assert.equal(publicRows.get(name)?.outputRoute, route, `${name}: return shape must take priority over its name`);
+for (const row of ledger.publicRuntimeExports) {
+    if (row.outputRoute === 'native-curve')
+        assert.equal(row.signature, 'Curve');
+    if (row.outputRoute === 'native-surface')
+        assert.equal(row.signature, 'Surface');
+    if (row.outputRoute === 'native-brep')
+        assert.equal(row.signature, 'Brep');
+    for (const [route, field, type] of [['result.brep', 'brep', 'Brep'], ['result.curve', 'curve', 'Curve'], ['result.surface', 'surface', 'Surface']])
+        if (row.outputRoute === route)
+            assert.ok(row.returnFields?.some(member => member.name === field && member.type === type), `${row.name}: native extraction field is missing`);
+}
+
+console.log(`Coverage inventory passed: ${featureKinds.length} authored kinds, ${values.length} runtime public exports, ${ledger.publicBuilderFamilies.length} explicit families. Coverage statuses remain scoped; inventory membership is not a Projection pass.`);

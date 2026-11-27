@@ -12,7 +12,7 @@ This plan extends `@barocss/cad-projection` verification in an ordered sequence.
 
 At the start of this plan, commit `68210f756` has a recorded scoped validation: 54 package tests, 67 Model/Drawings tests, six exact Agent image comparisons, package/build/type/consumer checks, and unchanged default robot image bytes. The in-progress reducer fixture is not covered by that result. The reducer now has a complete production colored render and a reviewed full/inspection image. Its frozen-source final validation is tracked separately below; the earlier commit result does not cover the new geometry or changed fill backend.
 
-Three saved native fillet projection cases exist from an earlier Node run: `rb3/fillet-all-edges.json`, `r10/coaxial-cone-rim.json`, and `r10/rounded-box-corner-balls.json`. They produced finite nonempty SVG/PNG output. Their receipt does not pin the source commit or source manifest. Treat them as historical only. No dedicated native chamfer or native loft Projection verification was found in the reviewed package tests and saved representation evidence.
+Three saved native fillet projection cases exist from an earlier Node run: `rb3/fillet-all-edges.json`, `r10/coaxial-cone-rim.json`, and `r10/rounded-box-corner-balls.json`. They produced finite nonempty SVG/PNG output. Their receipt does not pin the source commit or source manifest. Treat them as historical only. At that earlier audit there was no dedicated native chamfer or loft Projection evidence. This stage now adds fresh bounded cases,as recorded below; their passing variants do not certify all modes.
 
 The historical Model PDF golden mismatch and kernel code-shape failures remain recorded failures. They are not passing checks and are not rerun unless affected work requires them.
 
@@ -84,13 +84,17 @@ The actual production runner then rendered all 56 items at `segmentsPerQuarter: 
 
 Final validation status, exact source hashes, default-image comparisons, actual selected-fill serialization differences if any, independent geometry checks, Agent/Model/Drawings reruns and preserved failures belong to the external receipt at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/reducer-robot/validation/validation-receipt.json`. That durable path is populated only after successful scoped checks. The operation audit and original failure/capacity logs are preserved beside it. Later steps below remain pending until executed and recorded.
 
-### 2. Finish the operation coverage ledger — source inventory read, execution not run
+### 2. Finish the operation coverage ledger — inventory checked; per-entry qualification continues
 
 Turn the 78-kind inventory and relevant public modeling exports into a source-controlled coverage ledger. For each entry record the owning implementation, admitted representative input, actual output representation, positive/refusal status, evidence path and source manifest. Mark shared routes without treating them as independent test passes. Record helpers that return only reports, profiles or manufacturing data.
 
 Acceptance: no authored kind is missing or counted twice; every relevant public geometry builder maps to a native B-rep, Curve, Surface or Mesh route, or has a documented nonprojectable/refused result. Use bounded representative cases. Do not promise all real numbers, arbitrary topology or every parameter chain.
 
-### 3. Add fresh native fillet, chamfer and loft projection cases — not run
+`OPERATION_COVERAGE.md` and `operations-coverage.json` now enumerate every one of the78 authored kinds and747 runtime public exports,including export-star declarations. `scripts/check-coverage.mjs` verifies exact inventories,source owner/dispatch/helper mapping,public owner/return signatures,status/evidence IDs,exact evidence cases and readable-table agreement. Return signatures and named native result members take priority over function-name guesses. Structured unknown results remain pending route qualification; report/profile/math entries are not mislabeled unsupported3D geometry.
+
+### 3. Add fresh native fillet, chamfer and loft projection cases — initial three variants passed; further variants pending
+
+The initial stage passed sequential native validation and actual CLI images for: one convex vertical-edge constant-radius R3 fillet; three named convex chamfer edges at distance1; and a two-section ruled20-to10 square loft over12mm. Analytic volume/actual surfaces,fillet quarter-circle projection,invalid native controls,real foreground occlusion and one/four/small-view outputs are covered by7 focused tests. Variable-radius/conic/G2 fillets and smooth/framed/single-guide/two-guide lofts remain explicit ledger gaps. The full frozen-source check outcome belongs to `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/validation/validation-receipt.json`;do not infer that future test result from the focused pass.
 
 Construct small independent native examples with actual `fillet`, `chamfer` and `loft` operations. Use kernel-admitted inputs. Cover one clear positive case per operation before adding further variants. Keep historical fillet examples as references, not substitutes for fresh checks.
 
@@ -131,3 +135,5 @@ Acceptance: the packed package imports in Node with no TypeScript loader or DOM 
 Use the installed Node 22.19.0 and existing dependencies. Serialize heavy work through the existing lane gate. Snapshot all modified and untracked source file hashes before and after final checks; a moving source tree cannot have a final passing manifest. Preserve other sessions and unrelated WIP. Do not add projection code to `App.tsx` or make the public caller depend on CAD Model/Studio.
 
 Use simple direct implementation for routine work. Delegate difficult Boolean/B-rep/tolerance/geometry judgments at the user's requested higher reasoning level. A test is needed when it proves meaningful behavior; avoid implementation-mirroring tests and unrelated cleanup.
+
+The broad CAD2D-expression goal remains active. Completing this ledger and three standalone cases does not complete the operation matrix,variant queue or all feature chains. Continue the ordered pending gaps without replacing explicit refusals with successful-looking images.
