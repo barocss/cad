@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, projectBrepHiddenLines, transformBrep } from '../dist/index.js';
+import { evaluateCadPart, projectBrepHiddenLines, transformBrep, subdBrep, checkBrep } from '../dist/index.js';
 import { hiddenGeneratorAlias } from '../dist/brep/brep-hidden-alias.js';
 
 const part = features => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features }).outputs.map(o => o.brep);
@@ -120,6 +120,92 @@ test('tangent edges on request: the fillet boundary with the top, not the seams 
 
 test('an up direction along the view direction is refused', () => {
   assert.throws(() => projectBrepHiddenLines(cylinder(), { toward: [0, 0, 1], up: [0, 0, 2] }), /parallel/);
+});
+
+// A supported closed quad cage: wide flat end patches, rounded edges, G1 corner caps.
+// Kept local to this kernel regression; no application or projection-package dependency.
+function roundedHousing() {
+  const c35 = Math.cos(35 * Math.PI / 180), s35 = Math.sin(35 * Math.PI / 180), c12 = Math.cos(12 * Math.PI / 180), s12 = Math.sin(12 * Math.PI / 180);
+  const wrist = [80 * c35 + 65 * c12, 0, 47 + 80 * s35 + 65 * s12], origin = [wrist[0] + 18 * c12, 0, wrist[2] + 18 * s12];
+  const coordinates = [[0, 1, 13, 14], [-6, -5, 5, 6], [-7, -6, 6, 7]], positions = [], faces = [], seen = new Map();
+  const vertex = q => {
+    const key = q.join(','); let index = seen.get(key);
+    if (index === undefined) {
+      index = positions.length / 3; seen.set(key, index);
+      const x = coordinates[0][q[0]], y = coordinates[1][q[1]], z = coordinates[2][q[2]];
+      positions.push(origin[0] + x * c12 - z * s12, y, origin[2] + x * s12 + z * c12);
+    }
+    return index;
+  };
+  const side = (axis, fixed, u, v, reverse) => {
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const face = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]].map(([a, b]) => { const q = [0, 0, 0]; q[axis] = fixed; q[u] = a; q[v] = b; return vertex(q); });
+      faces.push(reverse ? face.reverse() : face);
+    }
+  };
+  side(0, 0, 1, 2, true); side(0, 3, 1, 2, false); side(1, 0, 0, 2, false); side(1, 3, 0, 2, true); side(2, 0, 0, 1, true); side(2, 3, 0, 1, false);
+  return subdBrep({ positions, faces }, { id: 'housing' });
+}
+const HOUSING_VIEW = { toward: [275, -420, 235], up: [0, 0, 1] };
+function curvePolyline(c) {
+  if (c.kind === 'line') return [c.a, c.b];
+  if (c.kind === 'polyline') return c.points;
+  const n = Math.max(2, Math.ceil(Math.abs(c.t1 - c.t0) / (Math.PI / 32)));
+  return Array.from({ length: n + 1 }, (_, i) => { const t = c.t0 + (c.t1 - c.t0) * i / n; return [c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t), c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t)]; });
+}
+function inkLength(pr, visible, prefix = '') {
+  let length = 0;
+  for (const edge of pr.edges) if (edge.name.startsWith(prefix)) for (const piece of edge.pieces) if (piece.visible === visible && piece.ink !== false) {
+    const pts = curvePolyline(piece.curve); for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  }
+  return length;
+}
+
+test('an exposed rounded SubD housing has no outer-contour gaps at smooth native patch seams', () => {
+  const body = roundedHousing(), pr = projectBrepHiddenLines([body], HOUSING_VIEW), nodes = [], links = [];
+  assert.equal(checkBrep(body).valid, true);
+  for (const edge of pr.edges) for (const piece of edge.pieces) if (piece.visible && piece.ink !== false) {
+    const pts = curvePolyline(piece.curve);
+    const ends = [];
+    for (const p of [pts[0], pts.at(-1)]) {
+      let index = nodes.findIndex(n => Math.hypot(n.p[0] - p[0], n.p[1] - p[1]) < 1e-5);
+      if (index < 0) { index = nodes.length; nodes.push({ p, degree: 0 }); }
+      nodes[index].degree++; ends.push(index);
+    }
+    links.push(ends);
+  }
+  assert.ok(nodes.length > 4);
+  assert.equal(nodes.filter(n => n.degree === 1).length, 0, 'the exposed closed solid must not lose short silhouette ends to its smooth adjacent patch facets');
+  assert.ok(nodes.every(n => n.degree === 2), 'one closed exterior, without artificial tangent seam lines');
+  const seen = new Set([0]), queue = [0];
+  for (const node of queue) for (const [a, b] of links) {
+    const next = a === node ? b : b === node ? a : undefined;
+    if (next !== undefined && !seen.has(next)) { seen.add(next); queue.push(next); }
+  }
+  assert.equal(seen.size, nodes.length, 'the convex housing has exactly one connected exterior contour');
+});
+
+test('smooth patch support does not erase a genuinely nearer independent occluder', () => {
+  const body = roundedHousing(), solo = projectBrepHiddenLines([body], HOUSING_VIEW), R = solo.right, U = solo.up, T = solo.toward;
+  const depth = Math.max(...body.vertices.map(v => v.point[0] * T[0] + v.point[1] * T[1] + v.point[2] * T[2]));
+  const [block] = part([{ id: 's', kind: 'sketch', profile: 'rectangle', min: [(solo.min[0] + solo.max[0]) / 2, solo.min[1] - 1], max: [solo.max[0] + 1, solo.max[1] + 1] }, { id: 'e', kind: 'extrude', sketch: 's', from: depth + .03, height: .01 }]);
+  const front = transformBrep(block, { matrix: [R[0], U[0], T[0], R[1], U[1], T[1], R[2], U[2], T[2]] });
+  const together = projectBrepHiddenLines([body, front], HOUSING_VIEW, { prefixes: ['housing/', 'front/'] });
+  assert.ok(inkLength(together, false, 'housing/') > 5, 'the external plate still hides real housing strokes');
+  assert.ok(inkLength(together, true, 'housing/') < .8 * inkLength(solo, true), 'local smooth-neighbour support is not whole-body or all-face exclusion');
+});
+
+test('a concave native SubD torus retains genuine same-body self-occlusion', () => {
+  const n = 24, m = 12, positions = [], faces = [];
+  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
+    const a = 2 * Math.PI * i / n, b = 2 * Math.PI * j / m, r = 20 + 6 * Math.cos(b);
+    positions.push(r * Math.cos(a), r * Math.sin(a), 6 * Math.sin(b));
+    faces.push([i * m + j, ((i + 1) % n) * m + j, ((i + 1) % n) * m + (j + 1) % m, i * m + (j + 1) % m]);
+  }
+  const body = subdBrep({ positions, faces }, { id: 'concave' }), report = checkBrep(body), pr = projectBrepHiddenLines([body], HOUSING_VIEW);
+  assert.equal(report.valid, true); assert.equal(report.topology[0].genus, 1);
+  assert.ok(inkLength(pr, true) > 10);
+  assert.ok(inkLength(pr, false) > 1, 'front regions of the same concave body continue to hide its back silhouette');
 });
 
 test('hidden cylinder aliases retain raw sources while only native generators paint, across input owners', () => {

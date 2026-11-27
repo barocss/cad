@@ -101,7 +101,8 @@ interface Candidate {
 }
 
 const dist2 = (a: XY, b: XY) => Math.hypot(b[0] - a[0], b[1] - a[1]);
-type Own = { face: number; eps: number; rho: number };
+interface SmoothSupport { face: number; eps: number; rho: number; seam: Float64Array }
+type Own = { face: number; eps: number; rho: number; smooth?: readonly SmoothSupport[] };
 
 // Each face's plane or cylinder (or neither), read once per face object: every view asks for it.
 const faceGeometries = new WeakMap<object, ReturnType<typeof faceGeometry>>();
@@ -163,6 +164,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const hidden = (p: Point, c: Candidate) => occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null);
 
   const candidates: Candidate[] = [], silhouettes: Candidate[] = [];
+  const smoothNeighbors = new Map<number, SmoothSupport[]>();
   const h = size / 300; // sampling step along a curve (view units)
   breps.forEach((brep, bi) => {
     const mesh = meshes[bi];
@@ -171,6 +173,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const facesOf = new Map<string, string[]>();
     for (const c of brep.coedges) facesOf.set(c.edge, [...(facesOf.get(c.edge) ?? []), loopFace.get(c.loop)!]);
     const meshFace = new Map(mesh.faces.map(f => [f.faceId, f]));
+    const faceIndexOf = new Map(mesh.faces.map((f, k) => [f.faceId, faceBase[bi] + k]));
     const X = mesh.positions, N = mesh.normals;
     // A face's tessellation normal at one of its vertices (by position).
     const normalAt = (faceId: string, p: Point): Point | null => {
@@ -196,6 +199,31 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       if (fs.length === 2 && fs[0] === fs[1]) continue; // a seam
       const pts = polylineOf.get(edge.id);
       if (!pts || pts.length < 6) continue;
+      // Native G1 adjacency, not spatial coincidence or a whole-body exclusion. Store
+      // the specific shared seam; the occluder query also checks both local 3D distances.
+      if (fs.length === 2 && !meshy(faceById.get(fs[0])!) && !meshy(faceById.get(fs[1])!)) {
+        let smooth = true, regularSamples = 0;
+        for (let probe = 0; probe <= 4; probe++) {
+          const k = Math.floor((pts.length / 3 - 1) * probe / 4) * 3, point: Point = [pts[k], pts[k + 1], pts[k + 2]];
+          const na = normalAt(fs[0], point), nb = normalAt(fs[1], point);
+          if (!na || !nb) { smooth = false; break; }
+          // A pole has no native normal; it cannot qualify or disqualify a regular
+          // seam by itself. Require agreement at every available regular sample.
+          if (len(na) < .5 || len(nb) < .5) continue;
+          regularSamples++;
+          if (dot(unit(na), unit(nb)) <= 1 - 1e-8) { smooth = false; break; }
+        }
+        if (smooth && regularSamples) {
+          const a = faceIndexOf.get(fs[0])!, b = faceIndexOf.get(fs[1])!;
+          // Same local tessellation sag factor as cylinder support. The span is a
+          // triangle-edge length, never the size of a packed multi-span face.
+          const eps = 4 * (faceSag[a] + faceSag[b]) + 1e-5 * size, rho = 2.5 * Math.max(faceSpan[a], faceSpan[b]);
+          let neighbors = smoothNeighbors.get(a); if (!neighbors) smoothNeighbors.set(a, neighbors = []);
+          neighbors.push({ face: b, eps, rho, seam: pts });
+          neighbors = smoothNeighbors.get(b); if (!neighbors) smoothNeighbors.set(b, neighbors = []);
+          neighbors.push({ face: a, eps, rho, seam: pts });
+        }
+      }
       let kind: 'edge' | 'silhouette' | 'tangent' = 'edge';
       if (fs.length === 2) {
         const ga = geomOf(fs[0]), gb = geomOf(fs[1]);
@@ -332,7 +360,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       chains.forEach((ch, k) => {
         const name = `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}~sil${k}`;
         // A silhouette lies on facets turning edge-on, which their neighbours fold over.
-        const eps = 1e-5 * size, own: Own = cyl ? { face: faceIndex, eps: 4 * faceSag[faceIndex] + eps, rho: 0 } : { face: faceIndex, eps: 0, rho: 2.5 * faceSpan[faceIndex] };
+        const eps = 1e-5 * size, own: Own = cyl ? { face: faceIndex, eps: 4 * faceSag[faceIndex] + eps, rho: 0 } : { face: faceIndex, eps: 0, rho: 2.5 * faceSpan[faceIndex], smooth: smoothNeighbors.get(faceIndex) };
         if (ch.length === 2) {
           const [A, B] = ch, L = dist2(P(A), P(B));
           if (L <= 1e-6 * size) return;
@@ -675,6 +703,17 @@ function simplify(chain: Point[], tol: number): Point[] {
   return out;
 }
 
+/** Local 3D distance to the actual shared native seam, sampled by the common tessellator. */
+function nearSeam(x: number, y: number, z: number, seam: Float64Array, radius: number): boolean {
+  for (let k = 3; k < seam.length; k += 3) {
+    const ax = seam[k - 3], ay = seam[k - 2], az = seam[k - 1], dx = seam[k] - ax, dy = seam[k + 1] - ay, dz = seam[k + 2] - az;
+    const squared = dx * dx + dy * dy + dz * dz;
+    const t = squared ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / squared)) : 0;
+    if (Math.hypot(x - ax - t * dx, y - ay - t * dy, z - az - t * dz) <= radius) return true;
+  }
+  return false;
+}
+
 /** Projected triangles (x, y, depth per corner) in a uniform grid: `covers(p, …, depth)` — any triangle over p nearer than depth. */
 function triangleGrid(t: number[], face: number[], at: number[]) {
   const n = t.length / 9;
@@ -709,6 +748,17 @@ function triangleGrid(t: number[], face: number[], at: number[]) {
         const z = l0 * t[o + 2] + l1 * t[o + 5] + l2 * t[o + 8];
         if (z <= depth) continue;
         if (own && face[k] === own.face && (z <= depth + own.eps || Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) < own.rho)) continue;
+        // A smooth silhouette can cross into its adjacent native patch's local facet
+        // envelope. Keep only that bounded seam support; real distant/deeper surface
+        // folds, nonadjacent faces and all other bodies remain occluders.
+        let supported = false;
+        for (const neighbor of own?.smooth ?? []) {
+          if (face[k] !== neighbor.face || z > depth + neighbor.eps) continue;
+          const x = at[k * 3], y = at[k * 3 + 1], z3 = at[k * 3 + 2];
+          if (Math.hypot(x - p3[0], y - p3[1], z3 - p3[2]) > neighbor.rho) continue;
+          if (nearSeam(p3[0], p3[1], p3[2], neighbor.seam, neighbor.rho) && nearSeam(x, y, z3, neighbor.seam, neighbor.rho)) { supported = true; break; }
+        }
+        if (supported) continue;
         return true;
       }
       return false;
