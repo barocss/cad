@@ -8,7 +8,9 @@ export type ProjectionItem =
   | (ProjectionItemIdentity & { kind: 'curve'; curve: Curve; interval?: readonly [number, number] })
   | (ProjectionItemIdentity & { kind: 'surface'; surface: Surface; trims?: readonly ProjectionTrimLoop[] })
   | (ProjectionItemIdentity & { kind: 'mesh'; positions: ArrayLike<number>; indices: ArrayLike<number> | null; open?: boolean })
-  | { kind: 'hidden'; id: string };
+  | { kind: 'hidden'; id: string }
+  /** An explicit operation result with no geometry; the reason is required. */
+  | { kind: 'empty'; id: string; reason: string };
 export interface SceneFillSelection { item: string; face?: string; color: string }
 export interface SceneProjectionOptions extends Omit<ProjectionOptions, 'prefixes' | 'curves' | 'fills'> {
   /** Throw on failed adaptation or unexpectedly missing output. Default: true. */

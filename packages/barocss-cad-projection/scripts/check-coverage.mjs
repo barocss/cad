@@ -240,4 +240,41 @@ for (const row of ledger.publicRuntimeExports) {
             assert.ok(row.returnFields?.some(member => member.name === field && member.type === type), `${row.name}: native extraction field is missing`);
 }
 
+for (const registry of ledger.projectionCaseRegistries ?? []) {
+  const file = resolve(root, registry.source);
+  assert.ok(existsSync(file), `Missing projection fixture registry: ${registry.source}`);
+  const src = source(file);
+  const declaration = src.statements.filter(ts.isVariableStatement)
+    .flatMap(statement => [...statement.declarationList.declarations])
+    .find(declaration => declaration.name.getText(src) === registry.exportName);
+  assert.ok(declaration?.initializer, `Missing fixture case tuple: ${registry.exportName}`);
+  let initializer = declaration.initializer;
+  while (ts.isAsExpression(initializer) || ts.isParenthesizedExpression(initializer)) initializer = initializer.expression;
+  assert.ok(ts.isArrayLiteralExpression(initializer), 'Fixture IDs must remain an explicit auditable tuple.');
+  const ids = initializer.elements.map(element => { assert.ok(ts.isStringLiteral(element)); return element.text; });
+  unique(registry.cases, 'id', registry.exportName);
+  assert.deepEqual(registry.cases.map(row => row.id).sort(), ids.sort(), `${registry.exportName}: projection cases drifted`);
+  for (const row of registry.cases) {
+    assert.ok(statuses.has(row.status));
+    assert.ok(['evaluateCadPart', 'booleanAnalytic', 'booleanPolyhedra', 'facetBoolean'].includes(row.route));
+    for (const id of row.evidence) assert.ok(evidence.has(id));
+  }
+}
+
+const projectionCases = new Map((ledger.projectionCaseRegistries ?? []).flatMap(registry => registry.cases.map(row => [row.id, row])));
+for (const feature of ledger.features) {
+  for (const variant of feature.variants ?? []) {
+    if (!variant.projectionCase) continue;
+    const row = projectionCases.get(variant.projectionCase);
+    assert.ok(row, `${feature.kind}: unknown projection case`);
+    assert.equal(row.route, 'evaluateCadPart', 'Authored feature coverage must use the authored evaluator.');
+    assert.equal(row.authoredKind, feature.kind, 'A direct engine case cannot establish a different authored kind.');
+  }
+}
+for (const entry of ledger.publicRuntimeExports) {
+  for (const variant of entry.variants ?? []) {
+    if (variant.projectionCase) assert.equal(projectionCases.get(variant.projectionCase)?.route, entry.name, 'Direct API case route must match its public entry point.');
+  }
+}
+
 console.log(`Coverage inventory passed: ${featureKinds.length} authored kinds, ${values.length} runtime public exports, ${ledger.publicBuilderFamilies.length} explicit families. Coverage statuses remain scoped; inventory membership is not a Projection pass.`);

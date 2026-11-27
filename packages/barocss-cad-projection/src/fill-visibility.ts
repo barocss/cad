@@ -1,4 +1,5 @@
 import { checkBrep, meshVolume, tessellateBrep, type Brep, type BrepProjection, type ProjectedXY } from '@barocss/cad';
+import { polygonAreaSign, roundedZeroAreaHull } from './polygon-area.js';
 
 /** Opaque final-color unions. Each convex polygon is counter-clockwise in view coordinates.
  * These are visibility-clipped tessellation polygons, not exact curved face boundaries.
@@ -101,13 +102,17 @@ function area(polygon: readonly XY[]): number {
   for (let i = 1; i + 1 < polygon.length; i++) sum += (polygon[i][0] - origin[0]) * (polygon[i + 1][1] - origin[1]) - (polygon[i][1] - origin[1]) * (polygon[i + 1][0] - origin[0]);
   return sum;
 }
-function compact(polygon: XY[]): XY[] {
+function distinctConsecutive(polygon: XY[]): XY[] {
   const result: XY[] = [];
   for (const point of polygon) {
     const previous = result[result.length - 1];
     if (!previous || point[0] !== previous[0] || point[1] !== previous[1]) result.push(point);
   }
   if (result.length > 1 && result[0][0] === result[result.length - 1][0] && result[0][1] === result[result.length - 1][1]) result.pop();
+  return result;
+}
+function compact(polygon: XY[]): XY[] {
+  const result = distinctConsecutive(polygon);
   return result.length >= 3 && area(result) > 0 ? result : [];
 }
 /** Split a convex polygon by one affine half-plane, retaining identical shared crossing coordinates. */
@@ -265,15 +270,24 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     let polygons = grouped.get(target.color); if (!polygons) grouped.set(target.color, polygons = []);
     for (const piece of pieces.polygons()) {
       spend(piece.length);
-      const polygon = piece.map(point => [origin[0] + point[0] * scale, origin[1] + point[1] * scale] as XY);
+      let polygon = distinctConsecutive(piece.map(point => [origin[0] + point[0] * scale, origin[1] + point[1] * scale] as XY));
       if (!polygon.every(point => point.every(Number.isFinite))) fail('NUMERIC', 'an output polygon is not representable.');
-      const signedArea = area(polygon);
-      if (!Number.isFinite(signedArea)) fail('NUMERIC', 'an output polygon area is not representable.');
-      if (signedArea === 0) continue; // Rounded-back coordinates cover exactly no represented area.
-      if (signedArea < 0) polygon.reverse();
+      let sign = polygonAreaSign(polygon);
+      if (sign === 0) {
+        // Multiply/add rounding can turn a microscopically thin convex piece
+        // into a bowtie with cancelling signed area but two nonempty lobes.
+        // Certify its convex source and preserve the represented vertex hull;
+        // omit only genuinely collinear returned coordinates.
+        try { polygon = roundedZeroAreaHull(piece, polygon, spend); }
+        catch (cause) { if (cause instanceof RangeError) fail('NUMERIC', cause.message); throw cause; }
+        if (!polygon.length) continue;
+        sign = polygonAreaSign(polygon);
+        if (sign === 0) fail('NUMERIC', 'a noncollinear output hull has no represented area.');
+      }
+      if (sign < 0) polygon.reverse();
       polygonCount++;
       if (polygonCount > limits.fragments) fail('BUDGET', 'output polygon budget exceeded.');
-      polygons.push(compact(polygon));
+      polygons.push(polygon);
     }
     pieces.dispose();
   }

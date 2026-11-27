@@ -1,6 +1,6 @@
 import type { Brep, HiddenLineCurve, ProjectedCurve } from '@barocss/cad';
 import { fillColor, resolveFillSelections, type ProjectionFillSelection } from './fill-selection.js';
-import { adaptProjectionItem } from './geometry.js';
+import { adaptProjectionItem, projectionEmptyReason } from './geometry.js';
 import { projectSceneInputs, type ProjectionDiagnostic } from './project.js';
 import type { GeometryProjectionDocument, ProjectionCoverage, ProjectionItem, SceneProjectionOptions, SceneFillSelection } from './scene-types.js';
 export type { GeometryProjectionDocument, ProjectionCoverage, ProjectionItem, SceneProjectionOptions } from './scene-types.js';
@@ -32,6 +32,7 @@ function sceneFillRequests(items: readonly ProjectionItem[], selections: readonl
     if (!selection || typeof selection !== 'object' || typeof selection.item !== 'string') throw new Error('Fill item must identify an input area item.');
     const item = items.find(candidate => candidate.id === selection.item);
     if (!item) throw new Error(`Fill item ${selection.item} does not exist.`);
+    if (item.kind === 'empty') throw new Error(`Fill item ${selection.item} is an empty result with no area to fill.`);
     if (item.kind === 'curve' || item.kind === 'hidden' || item.hidden) throw new Error(`Fill item ${selection.item} has no visible area to fill.`);
     if (selection.face !== undefined && (typeof selection.face !== 'string' || !selection.face.length)) throw new Error('Fill face must be a nonempty native face ID or name.');
     return { item: selection.item, color: fillColor(selection.color), ...(selection.face === undefined ? {} : { face: selection.face }) };
@@ -43,6 +44,7 @@ function projectScene(items: readonly ProjectionItem[], options: SceneProjection
   const ids = new Set<string>();
   for (const item of items) {
     if (!item || typeof item.id !== 'string' || !item.id.length || ids.has(item.id)) throw new Error('Each projection item requires a unique, nonempty id.');
+    if (item.kind === 'empty') projectionEmptyReason(item.reason);
     if ('hidden' in item && item.hidden !== undefined && typeof item.hidden !== 'boolean') throw new Error('An item hidden flag must be boolean.');
     try { encodeURIComponent(item.id); } catch { throw new Error('An item id must contain valid Unicode text.'); }
     ids.add(item.id);
@@ -58,6 +60,7 @@ function projectScene(items: readonly ProjectionItem[], options: SceneProjection
   for (const item of items) {
     const receipt: ProjectionCoverage = { id: item.id, kind: item.kind, status: 'projected', views: [], diagnostics: [] };
     coverage.push(receipt);
+    if (item.kind === 'empty') { receipt.status = 'empty'; receipt.reason = projectionEmptyReason(item.reason); continue; }
     if (item.kind === 'hidden' || item.hidden) {
       Object.assign(receipt, { status: 'empty', skipped: true, reason: 'The input item is deliberately hidden.' }); continue;
     }

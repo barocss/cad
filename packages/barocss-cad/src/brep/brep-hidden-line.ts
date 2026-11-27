@@ -15,7 +15,8 @@ import type { Brep } from './brep-core.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guides.js';
-import type { Curve, Point } from '../types.js';
+import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
+import type { Curve, Point, Surface } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
 import { cross, dot, len, lerp as lerp3, sub, unit } from '../core/vec3.js';
 
@@ -176,6 +177,14 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const hidden = (p: Point, c: Candidate) => occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null);
 
   const candidates: Candidate[] = [], silhouettes: Candidate[] = [], faceGuideCandidates: Candidate[] = [];
+  const boundaryProbeGrids = new Map<Surface, SurfaceSeedGrid>();
+  let boundaryProbeWork = 0;
+  const boundaryProbeCharge = (amount: number) => {
+    boundaryProbeWork += amount;
+    // Six ordinary translated mixed sphere quarters require 8.9m bounded work
+    // units in the aligned right view (~0.35s); 2m refused even two copies.
+    if (boundaryProbeWork > 16000000) throw new Error('Approximate boundary visibility probe work budget exceeded.');
+  };
   const smoothNeighbors = new Map<number, SmoothSupport[]>();
   const h = size / 300; // sampling step along a curve (view units)
   breps.forEach((brep, bi) => {
@@ -310,6 +319,38 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       }
       const poly: Point[] = []; for (let k = 0; k < pts.length; k += 3) poly.push([pts[k], pts[k + 1], pts[k + 2]]);
       const cand = polylineCandidate(name, kind === 'silhouette' ? 'silhouette' : 'curve', poly, P, h, 1e-5 * size);
+      // A declared approximate polyline on a plane/curved-face intersection can
+      // lie just inside its exact surface. At tangency that chord error becomes
+      // a much larger apparent depth, so its own surface can hide the outline.
+      // Probe the actual supporting surface within the native edge binding;
+      // retain the original polyline output and every real occluder triangle.
+      if (cand && c.degree === 1 && c.controlPoints.length > 2 && Number.isFinite(edge.tolerance) && edge.tolerance > 0 && fs.length === 2) {
+        const ga = geomOf(fs[0]), gb = geomOf(fs[1]), a = faceById.get(fs[0])!, b = faceById.get(fs[1])!;
+        const plane = ga.kind === 'plane' ? ga : gb.kind === 'plane' ? gb : null;
+        // Analytic cylinder handling stays on its existing dedicated path.
+        const curved = ga.kind === 'plane' && gb.kind === 'other' && b.surface.kind === 'surface' ? b.surface
+          : gb.kind === 'plane' && ga.kind === 'other' && a.surface.kind === 'surface' ? a.surface : null;
+        if (plane && curved) {
+          const cache = new Map<number, Point>(), nativeAt = cand.at, eps = 1e-5 * size;
+          cand.probe = s => {
+            const previous = cache.get(s); if (previous) return previous;
+            const point = nativeAt(s); let probe = point;
+            if (Math.abs(dot(sub(point, plane.o), plane.n)) <= eps) {
+              let grid = boundaryProbeGrids.get(curved);
+              if (!grid) { boundaryProbeCharge(625); grid = surfaceSeedGrid(curved); boundaryProbeGrids.set(curved, grid); }
+              // Charge 625 seed-grid nodes and one query before the solve, then
+              // a conservative 40 line-search units per observed iteration plus
+              // its initial/break step. This bounds work, not CPU instructions.
+              // Repeated parameters are cached; a budget error never falls back.
+              boundaryProbeCharge(625 + 1);
+              const closest = closestPointOnSurface(curved, point, { grid });
+              boundaryProbeCharge(40 * (closest.iterations + 1));
+              if (closest.distance <= edge.tolerance && Math.abs(dot(sub(closest.point, plane.o), plane.n)) <= eps) probe = closest.point;
+            }
+            cache.set(s, probe); return probe;
+          };
+        }
+      }
       if (cand) into.push({ ...cand, ...tangent });
     }
 

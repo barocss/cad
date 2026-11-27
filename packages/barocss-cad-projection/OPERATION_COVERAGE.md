@@ -2,7 +2,7 @@
 
 This ledger records what was actually exercised. Native kernel availability does not establish a Projection pass. See `operations-coverage.json` for every authored kind and every runtime public export, with source owner, route, representative, status, evidence and next action.
 
-The AST inventory contains **78 authored feature kinds** and **747 runtime exports** from `packages/barocss-cad/src/index.ts`, including recursively expanded `export *` declarations. Type-only exports are excluded. Reports, math, errors, I/O and intermediate profiles/cages are explicitly classified; they are not all claimed as geometry builders.
+The AST inventory contains **78 authored feature kinds** and **748 runtime exports** from `packages/barocss-cad/src/index.ts`, including recursively expanded `export *` declarations. Type-only exports are excluded. Reports, math, errors, I/O and intermediate profiles/cages are explicitly classified; they are not all claimed as geometry builders.
 
 ## Status and evidence
 
@@ -21,9 +21,9 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `sketch` | `packages/barocss-cad/src/part/part-model.ts` | profile-intermediate | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
 | `extrude` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/test/projection.test.ts` |
 | `revolve` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r10/coaxial-cone-rim.json` |
-| `union` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r10/cliff-tee-short-branch.json` |
-| `difference` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
-| `intersect` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/bp/bevel-6deg-corner.json` |
+| `union` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
+| `difference` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
+| `intersect` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
 | `rib` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `rectangular-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
 | `profile-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -45,7 +45,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `circular-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `split` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/mesh-split-y.json` |
 | `sweep` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `loft` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `loft` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
 | `import` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `mesh` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/perf3/mesh-frame-facets.json` |
 | `sweep-curve` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -94,8 +94,8 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `sheet-flange` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
 | `shell` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-conic-box-closed.json` |
 | `shell-walls` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `chamfer` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
-| `fillet` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `chamfer` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `fillet` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
 
 ## Public export boundaries
 
@@ -107,7 +107,7 @@ Every runtime symbol is individually listed in `publicRuntimeExports` and belong
 | `curve-builders-and-operations` | 31 | native-curve; result.curve |
 | `errors-constants-types` | 170 | none |
 | `io-persistence` | 33 | none-or-decoded-geometry-needs-adapter |
-| `math-core-helpers` | 16 | none-or-intermediate |
+| `math-core-helpers` | 17 | none-exact-arithmetic-helper; none-or-intermediate |
 | `mesh-array-adapters` | 13 | inspect-result-sampled-mesh-positions/indices; mesh-positions/indices |
 | `model-compilation` | 1 | compiled-model-to-tagged-scene |
 | `native-brep-builders` | 52 | native-brep; native-brep-array; result.below/above-nonnull-breps; result.brep |
@@ -139,3 +139,18 @@ Authored historical rows identify exact case IDs in `evidenceCases`; the saved r
 Public routes prioritize actual return signatures and named result fields. For example,`splitFaceAlongCurve` returns `FaceSplit.brep`,while `extractSurfaceIsoCurve` returns `SurfaceIsoCurveResult.curve`; curvature evaluators return numeric reports. Structured results without a qualified native member remain `needs-route-review`,not direct native inputs.
 
 Final frozen-source checks and source manifests are tracked at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/validation/validation-receipt.json`,populated only after successful scoped validation. Focused case evidence is not a claim that every ledger entry or the overall CAD-expression goal is complete.
+
+## Initial Boolean representatives
+
+The new case registry is ordered: `planar-union`, `planar-difference`, `planar-intersect`, then `analytic-difference`, `analytic-union`, `analytic-intersect`, then `facet-difference`, `facet-union`, `facet-intersect`. The nine exact native/public-image representatives and13 named semantic controls now have scoped evidence. Refusals remain refusal receipts,not successful geometry. Final frozen-source checks and copy-capacity evidence are recorded separately.
+
+The first three use explicit authored `union`/`difference`/`intersect` features through `evaluateCadPart`. The next three call `booleanAnalytic` directly; the final three call `facetBoolean` directly. A direct lower-level pass does not certify the matching authored dispatcher path. Sampled mixed facet/exact cut rims remain polylines with diagnostics; they are not relabeled analytic SVG arcs.
+
+Empty-result controls are separate from missing input. The implemented narrow public contract has a reasoned explicit empty item and genuine all-topology-empty native B-rep handling,while `[]` still rejects. Hidden items and fabricated geometry are not substitutes. Five focused explicit-empty controls and native/CLI empty semantics passed. Final packed Node/TypeScript and compatibility checks remain tied to the external receipt.
+
+The current export inventory is748 after exposing the existing `binary64Dyadic` arithmetic leaf from `core/dyadic.ts`. It is a nonprojectable math helper,not an additional CAD operation or geometry-builder pass. The authored feature inventory remains78.
+
+
+The three encountered defects are separate regression records: a fill-only raster shared-edge pinhole; two truly nonzero tiny fill polygons whose floating area sign was unstable; and a native sampled sphere-boundary chord hidden by its own exact incident surface. Fixes preserve the actual represented polygons/drawn polyline and all real occluders. The visibility probe stays within the declared edge binding and partner-plane check,with explicit bounded work. Numeric correctness here does not make sampled facet rims analytic.
+
+Overall Boolean coverage is still incomplete. The authored pass is the rotated-box planar U/D/I group. Direct analytic/facet cases do not establish authored curved/facet combinations. Extra contacts,larger scenes and feature chains remain executable gaps. Final current-stage evidence is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/booleans/validation/validation-receipt.json`,populated only after scoped checks complete.

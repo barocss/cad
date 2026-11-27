@@ -1,5 +1,6 @@
 import type { Brep, ProjectedXY } from '@barocss/cad';
 import type { ProjectedFill } from './fill-visibility.js';
+import { polygonAreaSign } from './polygon-area.js';
 
 export interface ProjectionFillSelection { bodyIndex: number; face?: string; color: string }
 /** Effective final colors, retained even when every selected face is occluded. */
@@ -52,10 +53,9 @@ export function checkedProjectedFills(fills: readonly ProjectedFill[]): readonly
     const color = fillColor(fill.color);
     const polygons = fill.polygons.map((polygon: readonly ProjectedXY[]) => {
       if (!Array.isArray(polygon) || polygon.length < 3 || polygon.length > 256 || !polygon.every(point => Array.isArray(point) && point.length === 2 && point.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e12))) throw new Error('Projected fill polygons require 3 to 256 finite XY vertices.');
-      const origin = polygon[0]; let area = 0;
-      for (let i = 1; i + 1 < polygon.length; i++) area += (polygon[i][0] - origin[0]) * (polygon[i + 1][1] - origin[1]) - (polygon[i][1] - origin[1]) * (polygon[i + 1][0] - origin[0]);
-      if (!Number.isFinite(area) || area === 0) throw new Error('Projected fill polygons must have nonzero area.');
-      const points = area > 0 ? polygon : [...polygon].reverse();
+      const sign = polygonAreaSign(polygon);
+      if (sign === 0) throw new Error('Projected fill polygons must have nonzero area.');
+      const points = sign > 0 ? polygon : [...polygon].reverse();
       for (let i = 0; i < points.length; i++) {
         const a = points[i], b = points[(i + 1) % points.length], dx = b[0] - a[0], dy = b[1] - a[1];
         for (let j = 0; j < points.length; j++) {

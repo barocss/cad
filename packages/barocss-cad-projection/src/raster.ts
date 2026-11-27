@@ -19,13 +19,17 @@ export function rasterSegment(img: Uint8ClampedArray, W: number, H: number, x0: 
 /** Shared triangle depth/ID primitive. Larger depth wins; ties keep the previous ID.
  * Keep Float32 depth storage and arithmetic identical to the existing Agent renderer.
  */
-export function rasterDepthTriangle(ids: Int32Array, depth: Float32Array, W: number, H: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number): void {
+export function rasterDepthTriangle(ids: Int32Array, depth: Float32Array, W: number, H: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number, independentThirdEdge = false): void {
   const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx))), xb = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
   const ya = Math.max(0, Math.floor(Math.min(ay, by, cy))), yb = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
   const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(area) < 1e-12) return;
   for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
     const px = x + 0.5, py = y + 0.5;
-    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area, w2 = 1 - w0 - w1;
+    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
+    // A fill's shared edge must use the same determinant with opposite signs on both triangles.
+    // Reconstructing it as 1-w0-w1 can reject both triangles at an exactly covered pixel center.
+    // Keep the original Agent depth path unchanged unless fill coverage explicitly opts in.
+    const w2 = independentThirdEdge ? ((ax - px) * (by - py) - (ay - py) * (bx - px)) / area : 1 - w0 - w1;
     if (w0 < 0 || w1 < 0 || w2 < 0) continue;
     const z = w0 * az + w1 * bz + w2 * cz, k = y * W + x;
     if (z > depth[k]) { depth[k] = z; ids[k] = id; }
@@ -43,7 +47,7 @@ export function rasterFillPolygons(img: Uint8ClampedArray, W: number, H: number,
       for (let i = 1; i + 1 < polygon.length; i++) {
         const b = polygon[i], c = polygon[i + 1];
         // All polygons are already visibility-clipped. Paint order only resolves shared raster boundaries.
-        rasterDepthTriangle(ids, depth, W, H, ax, ay, id, ox + scale * b[0], oy - scale * b[1], id, ox + scale * c[0], oy - scale * c[1], id, id);
+        rasterDepthTriangle(ids, depth, W, H, ax, ay, id, ox + scale * b[0], oy - scale * b[1], id, ox + scale * c[0], oy - scale * c[1], id, id, true);
       }
     }
   });

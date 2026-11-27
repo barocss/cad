@@ -1,12 +1,13 @@
 {
   "schemaVersion": 1,
   "inventorySource": {
-    "baselineCommit": "77f6864fb2593bcd7011b857f6a8620ba4f79b45",
+    "baselineCommit": "97d4484499aaed71ec24bc250c201ff6ee894924",
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
-    "runtimeExports": 747,
-    "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries."
+    "runtimeExports": 748,
+    "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
+    "sourceChangeNotes": "The current stage adds only an existing binary64Dyadic arithmetic leaf to the root export inventory; the helper itself is not new geometry."
   },
   "scope": "Bounded representative end-to-end native geometry projection. Kernel availability, historical smoke output, current scoped evidence, nonprojectable helpers and unrun cases are separate. No all-parameter/all-topology guarantee.",
   "statusDefinitions": {
@@ -53,15 +54,62 @@
     },
     {
       "id": "operations-focused-20261128",
-      "state": "current-focused",
-      "artifact": "/tmp/cad-projection-operations-preview/focused.log",
+      "state": "recorded",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/focused/focused.log",
       "durableArtifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/focused/focused.log",
       "caseIds": [
         "fillet",
         "chamfer",
         "loft"
       ],
-      "scope": "7/7 focused tests plus independent native oracles and actual one/four/small-view CLI renders for these three bounded variants. Current full frozen-source package/baseline checks are tracked by the final external validation receipt,not claimed here."
+      "scope": "7/7 focused tests plus independent native oracles and actual one/four/small-view CLI renders for these three bounded variants. Current full frozen-source package/baseline checks are tracked by the final external validation receipt,not claimed here.",
+      "sourceCommit": "97d4484499aaed71ec24bc250c201ff6ee894924"
+    },
+    {
+      "id": "booleans-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/tmp/cad-projection-booleans-preview/focused.log",
+      "durableArtifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/booleans/focused/focused.log",
+      "caseIds": [
+        "planar-union",
+        "planar-difference",
+        "planar-intersect",
+        "analytic-difference",
+        "analytic-union",
+        "analytic-intersect",
+        "facet-difference",
+        "facet-union",
+        "facet-intersect",
+        "disjoint-union",
+        "disjoint-difference",
+        "disjoint-intersect",
+        "empty-union",
+        "empty-difference",
+        "empty-target-difference",
+        "empty-intersect",
+        "full-removal",
+        "multi-body-difference",
+        "native-empty-intersection",
+        "polyhedral-edge-refusal",
+        "facet-open-refusal",
+        "facet-budget-refusal",
+        "explicit-empty-contract"
+      ],
+      "scope": "27 focused Boolean/empty assertions and13 native semantic controls passed. Actual nine production image cases were reviewed after the separate raster/sliver/native-boundary corrections. This is bounded case evidence; final frozen-source full tests/compatibility are recorded separately."
+    },
+    {
+      "id": "boolean-numeric-regressions-20261128",
+      "state": "current-scoped",
+      "artifact": "/tmp/cad-projection-booleans-20261128/fill-tests.log",
+      "caseIds": [
+        "represented-nonzero-sliver",
+        "actual-facet-union-slivers",
+        "facet-shared-edge-pixels",
+        "approx-boundary-contour",
+        "foreign-occlusion-controls",
+        "out-of-binding-control"
+      ],
+      "scope": "Three focused area/raster tests and five kernel approximate-boundary/capacity tests passed on their stated witnesses. Two true represented slivers are retained;fill-only shared-edge coverage preserves legacy Agent arithmetic;drawn polylines and foreign occluders remain unchanged. Fresh production2/6-copy capacity12/12 passed under the actual16m cap."
     }
   ],
   "features": [
@@ -156,16 +204,35 @@
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r10/cliff-tee-short-branch.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
+        "note": "Authored rotated-box planar union only; analytic/facet direct APIs are separate."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "booleans-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Run the selected union case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Add the next admitted authored curved/facet variant or short chain,keeping direct API evidence separate.",
+      "evidenceCases": [
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "planar-union"
+        }
+      ],
+      "variants": [
+        {
+          "id": "authored-rotated-box-union",
+          "projectionCase": "planar-union",
+          "status": "current-pass",
+          "nextAction": "Run the exact authored rotated-box representative;validate volume/topology/membership before same-camera projection. This does not certify direct analytic/facet engines.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        }
+      ],
+      "scopeNotes": "The current pass is one authored nonupright planar representative. Authored analytic/facet combinations and other contacts/parameters remain pending."
     },
     {
       "kind": "difference",
@@ -176,17 +243,18 @@
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
-        "source": "packages/barocss-cad-projection/examples/robot-reducer-fixture.ts",
-        "note": "Observed authored feature in the prior scoped projection fixture; representative only."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
+        "note": "Authored rotated-box planar difference only; analytic/facet direct APIs are separate."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "projection-77f6864fb"
+        "projection-77f6864fb",
+        "booleans-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Retain baseline coverage; add a chained representative only when its predecessor passes.",
+      "nextAction": "Add the next admitted authored curved/facet variant or short chain,keeping direct API evidence separate.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
@@ -195,8 +263,24 @@
         {
           "evidence": "projection-77f6864fb",
           "case": "independent-reducer-proof"
+        },
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "planar-difference"
         }
-      ]
+      ],
+      "variants": [
+        {
+          "id": "authored-rotated-box-difference",
+          "projectionCase": "planar-difference",
+          "status": "current-pass",
+          "nextAction": "Run the exact authored rotated-box representative;validate volume/topology/membership before same-camera projection. This does not certify direct analytic/facet engines.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        }
+      ],
+      "scopeNotes": "The current pass is one authored nonupright planar representative. Authored analytic/facet combinations and other contacts/parameters remain pending."
     },
     {
       "kind": "intersect",
@@ -207,16 +291,35 @@
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/bp/bevel-6deg-corner.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
+        "note": "Authored rotated-box planar intersect only; analytic/facet direct APIs are separate."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "booleans-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Run the selected intersect case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Add the next admitted authored curved/facet variant or short chain,keeping direct API evidence separate.",
+      "evidenceCases": [
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "planar-intersect"
+        }
+      ],
+      "variants": [
+        {
+          "id": "authored-rotated-box-intersect",
+          "projectionCase": "planar-intersect",
+          "status": "current-pass",
+          "nextAction": "Run the exact authored rotated-box representative;validate volume/topology/membership before same-camera projection. This does not certify direct analytic/facet engines.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        }
+      ],
+      "scopeNotes": "The current pass is one authored nonupright planar representative. Authored analytic/facet combinations and other contacts/parameters remain pending."
     },
     {
       "kind": "rib",
@@ -672,11 +775,11 @@
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "current",
+        "state": "recorded",
         "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
         "note": "Two-section ruled square frustum20-to10 over12mm height; actual corners,UV middle section and volume checked."
       },
-      "status": "current-pass",
+      "status": "recorded-pass",
       "evidence": [
         "operations-focused-20261128"
       ],
@@ -686,7 +789,7 @@
       "variants": [
         {
           "id": "two-section-ruled",
-          "status": "current-pass",
+          "status": "recorded-pass",
           "nextAction": "Retain current geometry/one-four-small-view regression; do not generalize to all variants.",
           "evidence": [
             "operations-focused-20261128"
@@ -1754,11 +1857,11 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "current",
+        "state": "recorded",
         "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
         "note": "Distance1 chamfer on three named convex edges; actual three45-degree planes and planar volume checked."
       },
-      "status": "current-pass",
+      "status": "recorded-pass",
       "evidence": [
         "operations-focused-20261128"
       ],
@@ -1768,7 +1871,7 @@
       "variants": [
         {
           "id": "named-convex-edges-constant-distance",
-          "status": "current-pass",
+          "status": "recorded-pass",
           "nextAction": "Retain current geometry/one-four-small-view regression; do not generalize to all variants.",
           "evidence": [
             "operations-focused-20261128"
@@ -1802,11 +1905,11 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "current",
+        "state": "recorded",
         "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
         "note": "Constant-radius R3 fillet on one named convex vertical edge; actual cylindrical face/volume and analytic quarter-circle projection checked."
       },
-      "status": "current-pass",
+      "status": "recorded-pass",
       "evidence": [
         "native-families-historical",
         "operations-focused-20261128"
@@ -1817,7 +1920,7 @@
       "variants": [
         {
           "id": "constant-radius-single-edge",
-          "status": "current-pass",
+          "status": "recorded-pass",
           "nextAction": "Retain current geometry/one-four-small-view regression; do not generalize to all variants.",
           "evidence": [
             "operations-focused-20261128"
@@ -2143,6 +2246,7 @@
     {
       "id": "math-core-helpers",
       "members": [
+        "binary64Dyadic",
         "buildOrthogonalRectangleAdjacency",
         "buildRectangleAdjacency",
         "copyPreviewPacket",
@@ -2161,6 +2265,7 @@
         "surfaceEvaluator"
       ],
       "outputRoutes": [
+        "none-exact-arithmetic-helper",
         "none-or-intermediate"
       ],
       "coverageRule": "Per-entry evidence only; family membership does not confer a Projection pass."
@@ -3098,6 +3203,21 @@
       "evidenceCases": []
     },
     {
+      "name": "binary64Dyadic",
+      "owner": "packages/barocss-cad/src/core/dyadic.ts",
+      "line": 4,
+      "declaration": "FunctionDeclaration",
+      "signature": "{ readonly m: bigint; readonly k: number }",
+      "family": "math-core-helpers",
+      "outputRoute": "none-exact-arithmetic-helper",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve exact represented-number arithmetic; projection geometry regressions exercise its bounded fallback consumer.",
+      "evidenceCases": [],
+      "scopeNotes": "New public export of an existing arithmetic leaf; the kernel leaf implementation is unchanged. It returns integers/exponents,not native geometry."
+    },
+    {
       "name": "blindDrillPointHeight",
       "owner": "packages/barocss-cad/src/part/part-blind-drill-hole.ts",
       "line": 12,
@@ -3119,11 +3239,56 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "booleans-scoped-20261128"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Add admitted contact/parameter/chain variants only after each current representative remains a regression.",
+      "evidenceCases": [
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "analytic-difference"
+        },
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "analytic-union"
+        },
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "analytic-intersect"
+        }
+      ],
+      "variants": [
+        {
+          "id": "analytic-difference",
+          "projectionCase": "analytic-difference",
+          "status": "current-pass",
+          "nextAction": "Run the exact direct-engine representative and preserve actual native membership/topology/volume and approximation diagnostics.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        },
+        {
+          "id": "analytic-union",
+          "projectionCase": "analytic-union",
+          "status": "current-pass",
+          "nextAction": "Run the exact direct-engine representative and preserve actual native membership/topology/volume and approximation diagnostics.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        },
+        {
+          "id": "analytic-intersect",
+          "projectionCase": "analytic-intersect",
+          "status": "current-pass",
+          "nextAction": "Run the exact direct-engine representative and preserve actual native membership/topology/volume and approximation diagnostics.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        }
+      ],
+      "scopeNotes": "Only three exact direct-engine representatives passed. Authored feature dispatch is not certified by these calls."
     },
     {
       "name": "booleanCoplanarFaces",
@@ -3189,11 +3354,43 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "booleans-scoped-20261128"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Select nonempty direct polyhedral U/D/I representatives; current evidence is empty/refusal semantics only.",
+      "evidenceCases": [
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "native-empty-intersection"
+        },
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "polyhedral-edge-refusal"
+        }
+      ],
+      "scopeNotes": "Only a genuine empty direct intersection and an explicit nonmanifold edge-union refusal; no blanket nonempty direct engine pass.",
+      "variants": [
+        {
+          "id": "native-empty-intersection",
+          "projectionCase": "native-empty-intersection",
+          "status": "current-pass",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain genuine native empty output-count/blank-render control."
+        },
+        {
+          "id": "polyhedral-edge-refusal",
+          "projectionCase": "polyhedral-edge-refusal",
+          "status": "refused",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "nextAction": "Preserve explicit TOPOLOGY refusal; do not generalize it to other engines."
+        }
+      ]
     },
     {
       "name": "booleanPrismatic",
@@ -6840,11 +7037,56 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "booleans-scoped-20261128"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Add admitted contact/parameter/chain variants only after each current representative remains a regression.",
+      "evidenceCases": [
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "facet-difference"
+        },
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "facet-union"
+        },
+        {
+          "evidence": "booleans-scoped-20261128",
+          "case": "facet-intersect"
+        }
+      ],
+      "variants": [
+        {
+          "id": "facet-difference",
+          "projectionCase": "facet-difference",
+          "status": "current-pass",
+          "nextAction": "Run the exact direct-engine representative and preserve actual native membership/topology/volume and approximation diagnostics.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        },
+        {
+          "id": "facet-union",
+          "projectionCase": "facet-union",
+          "status": "current-pass",
+          "nextAction": "Run the exact direct-engine representative and preserve actual native membership/topology/volume and approximation diagnostics.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        },
+        {
+          "id": "facet-intersect",
+          "projectionCase": "facet-intersect",
+          "status": "current-pass",
+          "nextAction": "Run the exact direct-engine representative and preserve actual native membership/topology/volume and approximation diagnostics.",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ]
+        }
+      ],
+      "scopeNotes": "Only three exact direct-engine representatives passed. Authored feature dispatch is not certified by these calls."
     },
     {
       "name": "facetBooleanError",
@@ -8175,7 +8417,7 @@
       "signature": "{ brep: Brep; mass: (density: number) => MassProperties }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "current-pass",
+      "status": "recorded-pass",
       "evidence": [
         "operations-focused-20261128"
       ],
@@ -13873,7 +14115,7 @@
         "loft"
       ],
       "owner": "geometry-high + implementation-medium",
-      "status": "current-pass",
+      "status": "recorded-pass",
       "acceptance": "Fresh native fixtures, actual geometry oracles,SVG/PNG one/four/small views,selected fill/real occlusion,invalid controls,public packed consumer.",
       "scope": "Only three initial variants passed focused geometry/projection controls; all additional modes remain pending."
     },
@@ -13885,8 +14127,9 @@
         "intersect"
       ],
       "owner": "geometry-high + implementation-medium",
-      "status": "not-run",
-      "acceptance": "Admitted prismatic,analytic and facet representatives;overlap/disjoint/contained/holes;actual membership/topology before projection."
+      "status": "current-pass",
+      "acceptance": "Admitted prismatic,analytic and facet representatives;overlap/disjoint/contained/holes;actual membership/topology before projection.",
+      "scope": "Nine initial bounded cases and13 semantic controls only. Additional authored analytic/facet paths,contacts,parameters and arbitrary feature chains remain pending."
     },
     {
       "stage": 5,
@@ -13907,5 +14150,488 @@
       "acceptance": "One admitted bounded representative per remaining feature,then short operation chains; preserve explicit refusals and representation diagnostics."
     }
   ],
-  "publicRouteQualification": "Return signatures and explicitly captured native geometry extraction members take priority over symbol names. Structured unknown geometry results stay needs-route-review. Report/helper internals are not snapshotted and do not create individual rendering tasks."
+  "publicRouteQualification": "Return signatures and explicitly captured native geometry extraction members take priority over symbol names. Structured unknown geometry results stay needs-route-review. Report/helper internals are not snapshotted and do not create individual rendering tasks.",
+  "projectionCaseRegistries": [
+    {
+      "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
+      "exportName": "operationKinds",
+      "scope": "Three previously validated bounded finish/loft variants.",
+      "cases": [
+        {
+          "id": "fillet",
+          "status": "recorded-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "operations-focused-20261128"
+          ]
+        },
+        {
+          "id": "chamfer",
+          "status": "recorded-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "operations-focused-20261128"
+          ]
+        },
+        {
+          "id": "loft",
+          "status": "recorded-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "operations-focused-20261128"
+          ]
+        }
+      ]
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
+      "exportName": "booleanCaseIds",
+      "scope": "Nine bounded Boolean cases; authored planar, direct analytic and direct facet routes stay distinct.",
+      "cases": [
+        {
+          "id": "planar-union",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "union",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "planar-union"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "planar-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "difference",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "planar-difference"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "planar-intersect",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "intersect",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "planar-intersect"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "analytic-difference",
+          "status": "current-pass",
+          "route": "booleanAnalytic",
+          "authoredKind": null,
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "analytic-difference"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "analytic-union",
+          "status": "current-pass",
+          "route": "booleanAnalytic",
+          "authoredKind": null,
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "analytic-union"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "analytic-intersect",
+          "status": "current-pass",
+          "route": "booleanAnalytic",
+          "authoredKind": null,
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "analytic-intersect"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "facet-difference",
+          "status": "current-pass",
+          "route": "facetBoolean",
+          "authoredKind": null,
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "facet-difference"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "facet-union",
+          "status": "current-pass",
+          "route": "facetBoolean",
+          "authoredKind": null,
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "facet-union"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "facet-intersect",
+          "status": "current-pass",
+          "route": "facetBoolean",
+          "authoredKind": null,
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "facet-intersect"
+            }
+          ],
+          "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        }
+      ]
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
+      "exportName": "booleanSemanticCaseIds",
+      "scope": "Actual native disjoint/empty/multiple-body/refusal controls,not nonempty-image substitutes.",
+      "cases": [
+        {
+          "id": "disjoint-union",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "disjoint-union"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "disjoint-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "disjoint-difference"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "disjoint-intersect",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "disjoint-intersect"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "empty-union",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "empty-union"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "empty-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "empty-difference"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "empty-target-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "empty-target-difference"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "empty-intersect",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "empty-intersect"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "full-removal",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "full-removal"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "multi-body-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "multi-body-difference"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "native-empty-intersection",
+          "status": "current-pass",
+          "route": "booleanPolyhedra",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "native-empty-intersection"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "polyhedral-edge-refusal",
+          "status": "refused",
+          "route": "booleanPolyhedra",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "polyhedral-edge-refusal"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "facet-open-refusal",
+          "status": "refused",
+          "route": "facetBoolean",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "facet-open-refusal"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        },
+        {
+          "id": "facet-budget-refusal",
+          "status": "refused",
+          "route": "facetBoolean",
+          "evidence": [
+            "booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "booleans-scoped-20261128",
+              "case": "facet-budget-refusal"
+            }
+          ],
+          "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
+        }
+      ]
+    }
+  ],
+  "emptyResultContract": {
+    "status": "current-pass",
+    "sourceOwners": [
+      "packages/barocss-cad-projection/src/scene-types.ts",
+      "packages/barocss-cad-projection/src/scene.ts",
+      "packages/barocss-cad-projection/src/geometry.ts"
+    ],
+    "nextAction": "Retain external packed Node/TS empty-union checks and final source-frozen compatibility validation.",
+    "evidence": [
+      "booleans-scoped-20261128"
+    ],
+    "evidenceCases": [
+      {
+        "evidence": "booleans-scoped-20261128",
+        "case": "explicit-empty-contract"
+      }
+    ],
+    "scope": "Five explicit-empty focused controls and actual native empty algebra/blank CLI cases;missing[]still refuses.",
+    "behavior": [
+      "An explicit empty scene item requires a nonempty reason and yields status:empty without skipped:hidden semantics.",
+      "A valid native B-rep with all topology arrays empty represents a genuine empty result.",
+      "An empty input list remains missing input and must reject.",
+      "No dummy solid,surface,hidden placeholder or global allowEmpty flag."
+    ]
+  },
+  "projectionRobustnessRegressions": [
+    {
+      "id": "exact-represented-area-sign",
+      "status": "current-pass",
+      "evidence": [
+        "boolean-numeric-regressions-20261128"
+      ],
+      "scope": "Retain exact represented nonzero slivers under cyclic order/reversal; fill geometry remains tessellated."
+    },
+    {
+      "id": "fill-only-shared-edge-coverage",
+      "status": "current-pass",
+      "evidence": [
+        "boolean-numeric-regressions-20261128"
+      ],
+      "scope": "Nine measured interior pixels are colored; legacy rasterDepthTriangle strict arithmetic remains default."
+    },
+    {
+      "id": "native-approximate-boundary-probe",
+      "status": "current-pass",
+      "evidence": [
+        "boolean-numeric-regressions-20261128"
+      ],
+      "scope": "Binding-qualified plane/general-curved incident faces only; original polyline drawn unchanged;independent/same-BRep covers remain opaque;tighter binding denies probe. Copy-capacity and final probe budget remain separate."
+    }
+  ],
+  "nativeApproximateBoundaryProbeBudget": {
+    "limit": 16000000,
+    "unit": "per-view charged seed-grid/query/refinement work",
+    "scope": "Only binding-qualified native plane/general-curved approximate boundary visibility probes;drawn polylines and all occluders retained. Independent-curve/fill budgets unchanged.",
+    "measurement": {
+      "actualTypedConstructors": true,
+      "twoCopyRightWorkApprox": 2435000,
+      "twoCopyRightMsApprox": 130,
+      "sixCopyRightWorkApprox": 8894000,
+      "sixCopyRightMsApprox": 348,
+      "sixCopyOtherViewWorkMaxApprox": 1320000,
+      "sixCopyFourViewsMsApprox": 575
+    },
+    "evidence": "/tmp/cad-projection-booleans-20261128/copy-budget-full.json",
+    "priorTwoMillionFailuresPreserved": true,
+    "rawJsonZeroWorkAttempt": "Invalid measurement harness,not success evidence.",
+    "finalProductionCapacity": {
+      "status": "current-pass",
+      "actualTypedFixtureConstructor": true,
+      "callsPassed": 12,
+      "cases": "2/6 translated copies:camera,each canonical view,and four-view call.",
+      "maxView": "6-copy right",
+      "maxChargedWork": 8894194,
+      "maxViewQueries": 10374,
+      "maxViewMsObserved": 354,
+      "sixCopyFourViewsMsObserved": 587,
+      "evidence": "/tmp/cad-projection-booleans-20261128/copy-budget-production.json",
+      "kernelRegressionTestsPassed": 5,
+      "existingHiddenLineTestsPassed": 22,
+      "finalStageChecks": "See the separate frozen-source final validation receipt;this capacity result does not substitute for it."
+    }
+  },
+  "worldMappingCanonicalization": {
+    "status": "current-pass",
+    "scope": "Internal output only:exactly convex normalized source certificate +zero-signed noncollinear rounded ring;convex envelope uses only the same represented vertices. No added coordinate/tolerance margin;nonconvex source refuses;manual selfcross still rejects.",
+    "evidence": "/tmp/cad-projection-booleans-20261128/bowtie-after-proof.json",
+    "sourceProvenance": "/tmp/cad-projection-booleans-20261128/bowtie-provenance-exact.json",
+    "focusedTestsPassed": 4,
+    "reducerPngByteExact": true,
+    "reducerNonFillSvgExact": true,
+    "orangeVertexMultisetsExact": true,
+    "oldNonzeroLobesRetained": true,
+    "exactOldSvgRegionEquivalent": false,
+    "originalFailurePreserved": "initial-strict-reducer-svg-failure in final external validation evidence",
+    "finalValidation": "New source hashes require fresh projection checks;unchanged kernel4 checks are reusable only with scoped SHA proof;Agent/Model must still run fresh."
+  }
 }

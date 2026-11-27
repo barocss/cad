@@ -13,13 +13,21 @@ type Segment = { a: UV; b: UV };
 const cross = (a: UV, b: UV) => a[0] * b[1] - a[1] * b[0];
 const delta = (a: UV, b: UV): UV => [a[0] - b[0], a[1] - b[1]];
 
+/** Empty results carry an explicit explanation, independent of hidden objects. */
+export function projectionEmptyReason(reason: unknown): string {
+  if (typeof reason !== 'string' || !reason.trim()) throw new Error('An empty projection item requires a nonempty textual reason.');
+  return reason.trim();
+}
+
 /** Adapt actual geometry; free curves remain curves, and open surfaces remain sheets. */
 export function adaptProjectionItem(item: ProjectionItem, options: GeometryAdapterOptions = {}): AdaptedProjectionItem {
   const result: AdaptedProjectionItem = { breps: [], curves: [], diagnostics: [] }, name = encodeURIComponent(item.id);
+  if (item.kind === 'empty') return { ...result, empty: projectionEmptyReason(item.reason) };
   if (item.kind === 'hidden' || item.hidden) return { ...result, empty: 'The item is hidden.' };
   if (item.kind === 'brep') {
     const report = checkBrep(item.brep);
     if (!report.valid) throw new Error(`Invalid native B-rep: ${report.issues.join('; ')}`);
+    if ([item.brep.bodies, item.brep.shells, item.brep.faces, item.brep.loops, item.brep.coedges, item.brep.edges, item.brep.vertices].every(topology => topology.length === 0)) return { ...result, empty: 'The valid native B-rep is an empty result.' };
     if (!item.brep.faces.length && !item.brep.edges.length) throw new Error('The native B-rep contains no geometry.');
     result.breps.push(item.brep); return result;
   }

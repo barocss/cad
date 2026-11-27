@@ -1,5 +1,6 @@
 export * from './types.js';
 export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, sampleCurve, sampleSurface } from './core/math.js';
+export { binary64Dyadic } from './core/dyadic.js';
 export * from './io/iges.js';
 export * from './core/packet.js';
 export * from './core/preview.js';

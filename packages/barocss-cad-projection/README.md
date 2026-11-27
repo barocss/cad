@@ -124,6 +124,11 @@ The native B-rep must carry a representation that the kernel recognizes as circu
 
 Visibility uses the kernel's tessellated faces, sampled curve probes, and tolerance policy. Exact SVG arc geometry does not make visibility boundaries exact. Increase `segmentsPerQuarter` when suitable; this does not certify a geometric tolerance. PNG rasterizes strokes on the CPU and uses the existing Agent curve sampler (64 steps per turn, at least four per arc). PNG pixels are not an exact curve representation. Optional selected-area fills use visible tessellation polygons. Fill boundaries have tessellation accuracy; they are not analytic surface trims. Stroke geometry retains the arc behavior described above.
 
+Selected fill polygons use the exact sign of their represented binary64 area when floating arithmetic cannot determine that sign safely. Tiny nonzero polygons remain present. This improves winding and validation consistency; fill boundaries still come from tessellated geometry. If an exactly certified convex normalized source becomes a zero-signed-area but noncollinear ring only through rounded world mapping, internal output normalization may form a convex envelope from the same represented vertices. It adds no coordinate or tolerance margin. Truly collinear output can be omitted; an uncertified nonconvex source fails. Manual self-crossing polygon inputs retain strict rejection. This roundoff-envelope correction does not promise identical old SVG fill regions.
+
+For an approximate native polyline edge bound to one plane and one general curved incident face, visibility can use a point on that curved surface when the displacement stays within the native edge's declared tolerance and agrees with the partner plane. The drawn polyline remains unchanged and sampled. All incident and foreign occluders remain active. This per-view boundary-probe path has a 16-million charged-work limit, including bounded seed-grid/query/refinement work, and fails explicitly when that limit is exceeded. It is separate from independent-curve and fill-work budgets. The probe does not certify exact global visibility or a manufacturing tolerance.
+
+
 Empty input, invalid view directions, invalid output dimensions, and kernel failures throw errors. They do not produce a successful blank result. Unsupported geometry is subject to the kernel's own refusal or sampled-output behavior. This package does not create sections or repair geometry.
 
 ## Workspace checks
@@ -265,3 +270,38 @@ The main image uses the existing custom camera, position `[340, -420, 300]`, tar
 For each operation name, the example writes `<name>-camera.png` / `.svg`, `<name>-four.png` / `.svg`, `<name>-small.png` / `.svg`, and `<name>-receipt.json`. Receipts include native geometry checks, volume oracles, changed-face IDs, projection bounds, analytic-arc and sampled-polyline counts, visible/hidden counts, selected fills, timings, and input-immutability checks. SVG uses vector paths and CPU PNG uses the same prepared geometry. Analytic fillet arcs remain analytic where the kernel supplies them; fill visibility remains tessellation-based.
 
 The [operation coverage ledger](./OPERATION_COVERAGE.md) records tested cases and refusals. Its machine-readable data is in [operations-coverage.json](./operations-coverage.json).
+
+## Boolean examples and result semantics
+
+```sh
+pnpm --filter @barocss/cad-projection example:booleans planar-union /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection example:booleans planar /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection example:booleans analytic /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection example:booleans facet /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection example:booleans all /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection example:booleans semantics /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection test:booleans
+```
+
+Select one case ID, a group, `all`, or `semantics` before an output directory. No arguments means `all` in `/tmp/cad-projection-booleans`. Unknown names and flags fail explicitly. The fixed order is `planar-union`, `planar-difference`, `planar-intersect`, then `analytic-difference`, `analytic-union`, `analytic-intersect`, then `facet-difference`, `facet-union`, `facet-intersect`.
+
+The planar group uses authored `evaluateCadPart` features. The analytic group calls `booleanAnalytic` directly. The facet group calls `facetBoolean` on an actual gridded facet cube and native curved tools; its results can retain both facet and parametric faces. These routes have separate coverage records. The examples do not claim that arbitrary Boolean inputs, contacts, or feature chains are supported.
+
+Each nonempty main case writes `<id>-camera`, `<id>-four`, and `<id>-small` in SVG and PNG, plus `<id>-receipt.json`. Dimensions and padding match the operation examples: 900 × 700 / 40, 1000 × 1000 / 40, and 320 × 240 / 16. The custom camera is unchanged, hidden lines are off, and images have no labels. Union results are pale blue, differences orange, and intersections pale green. This optional whole-result color does not identify which faces changed.
+
+Receipts record the native route, analytic volume formula and tolerance, actual volume and topology, original inputs, input preservation, sample-point oracles, projection counts, and approximation notes. Recognized analytic circles remain vector arcs. Facet cut rims can be sampled polylines even where the adjoining tool face is analytic. Test containment probes use the actual output tessellation at points away from boundaries; they are sampled checks, not a new exact CSG classifier.
+
+The `all` mode then runs the semantic controls. `semantics` runs only those controls: disjoint algebra, empty operands, full removal, a two-body cut in one output, a genuine native empty B-rep, and explicit native refusals. Valid solid or empty controls write one camera SVG/PNG and a receipt. Expected refusals write a receipt with the native error and no success image. Authored `outputs: []` and a lower-level `outputs: [emptyBrep]` retain distinct output counts.
+
+### Explicit empty projection results
+
+```ts
+const empty = projectGeometry([
+  { id: 'intersection-result', kind: 'empty', reason: 'The native Boolean returned no material.' },
+]);
+// empty.complete === true; empty.coverage[0].status === 'empty'
+await writeFile('empty.svg', renderSvg(empty));
+await writeFile('empty.png', await renderPng(empty));
+```
+
+An explicit empty item requires a nonempty textual reason. It is distinct from a hidden item and has no `skipped` flag. A native B-rep is also accepted as an empty scene result when it passes `checkBrep` and all seven topology arrays are empty. Vertex-only or invalid partial topology is not discarded as empty. Both one-view and four-view scenes retain these empty receipts and render a blank white image without substitute geometry. Empty items cannot receive a fill. Missing input arrays, `projectGeometry([])` and `projectBreps([])`, still fail; an absent request is not an authored empty result.

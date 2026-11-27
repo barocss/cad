@@ -41,6 +41,8 @@
     "test:robot-reducer": "node scripts/test.mjs reducer-robot",
     "example:operations": "node scripts/example.mjs operations",
     "test:operations": "node scripts/test.mjs operations",
+    "example:booleans": "node scripts/example.mjs booleans",
+    "test:booleans": "node scripts/test.mjs booleans",
     "check:coverage": "node scripts/check-coverage.mjs",
     "test:robot-mixed": "node scripts/test.mjs mixed-robot"
   },
