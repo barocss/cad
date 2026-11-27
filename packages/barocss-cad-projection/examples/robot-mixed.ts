@@ -1,0 +1,14 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { projectGeometry, renderPng, renderSvg } from '@barocss/cad-projection';
+import { buildMixedRobot } from './robot-mixed-fixture.js';
+const directory = resolve(process.argv[2] ?? '/tmp/cad-projection-robot-mixed');
+await mkdir(directory, { recursive: true });
+const fixture = buildMixedRobot();
+const document = projectGeometry(fixture.items, { camera: fixture.camera, surfaceSegments: 16, chordTolerance: .03 });
+const render = { width: 1400, height: 1100, padding: 50, hiddenLines: false } as const;
+await writeFile(resolve(directory, 'robot-mixed-camera.svg'), renderSvg(document, render));
+await writeFile(resolve(directory, 'robot-mixed-camera.png'), await renderPng(document, render));
+const inkByRepresentation = Object.fromEntries(['brep', 'curve', 'surface', 'mesh'].map(kind => [kind, { items: document.coverage.filter(receipt => receipt.kind === kind).length, visiblePieces: document.coverage.filter(receipt => receipt.kind === kind).reduce((sum, receipt) => sum + receipt.views.reduce((n, view) => n + view.visiblePieces, 0), 0), hiddenPieces: document.coverage.filter(receipt => receipt.kind === kind).reduce((sum, receipt) => sum + receipt.views.reduce((n, view) => n + view.hiddenPieces, 0), 0) }]));
+await writeFile(resolve(directory, 'robot-mixed-receipt.json'), JSON.stringify({ ...fixture.metadata, camera: fixture.camera, render, inkByRepresentation, complete: document.complete, partial: document.partial, coverage: document.coverage, diagnostics: document.diagnostics, notes: [...fixture.metadata.notes, ...(document.notes ?? [])] }, null, 2) + '\n');
+process.stdout.write(JSON.stringify({ directory, complete: document.complete, counts: fixture.metadata.counts }) + '\n');

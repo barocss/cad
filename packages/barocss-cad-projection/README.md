@@ -156,3 +156,14 @@ pnpm --filter @barocss/cad-projection example:mixed /tmp/cad-projection-mixed
 ```
 
 The example combines a native bored solid, a free line behind a UV-trimmed sheet, a trimmed analytic circular arc, a sampled cubic curve, an indexed mesh, and a deliberately hidden item. It writes single-camera and explicit-four-view SVG/PNG pairs, optional-hidden comparisons, and item-level coverage outside the repository. Tests check numerical visibility inside/outside the trimmed opening, retained circular trim endpoints, pointlike projections, strict/report failure handling, and deliberate empty/hidden receipts.
+
+## Attached mixed-representation robot
+
+```sh
+pnpm --filter @barocss/cad-projection test:robot-mixed
+pnpm --filter @barocss/cad-projection example:robot-mixed /tmp/cad-projection-robot-mixed
+```
+
+The pure `examples/robot-mixed-fixture.ts` builder extends the 21-body robot in its reach pose with two attached cubic NURBS cables, one curved upper-link guard with four UV vent openings, and one indexed-mesh elbow gearbox cover. The cables use the native Model and structural Direct-source adapters. Cables are centerline traces; the guard is an unthickened surface. The guard's ends contact the link plate, the cover contacts the elbow cap, and cable ends connect the shoulder, elbow cover, and wrist.
+
+The example writes exactly one custom-camera view as `robot-mixed-camera.png` and `.svg` at 1400 × 1100, with `hiddenLines: false`. It adds no captions, numbers, legend, or surface fills. `robot-mixed-receipt.json` records the 21 B-reps, 2 curves, 1 trimmed surface, 1 mesh, camera, coverage, and sampling diagnostics. All four representation families must contribute visible ink in the same image. Hidden pieces remain in coverage metadata. The fixture is for visual projection checks and makes no engineering or collision certification claim.
