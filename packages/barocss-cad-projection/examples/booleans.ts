@@ -6,8 +6,8 @@ import { projectBreps, projectFourViews, projectGeometry, renderPng, renderSvg, 
 import { buildBooleanCase, booleanCaseIds, booleanSemanticCaseIds, evaluateBooleanSemanticCase, type BooleanCaseId } from './boolean-fixtures.js';
 
 const args = process.argv.slice(2), requested = args[0] ?? 'all';
-const groups = ['planar', 'analytic', 'facet'];
-if (args.length > 2 || ![...booleanCaseIds, ...groups, 'all', 'semantics'].some(mode => mode === requested) || args.some(arg => arg.startsWith('--'))) throw new Error('Use [case-id|planar|analytic|facet|all|semantics] [output-directory]. Use all before an output directory.');
+const groups = ['planar', 'analytic', 'facet', 'authored'];
+if (args.length > 2 || ![...booleanCaseIds, ...groups, 'all', 'semantics'].some(mode => mode === requested) || args.some(arg => arg.startsWith('--'))) throw new Error('Use [case-id|planar|analytic|facet|authored|all|semantics] [output-directory]. Use all before an output directory.');
 const ids: readonly BooleanCaseId[] = requested === 'semantics' ? [] : requested === 'all' ? booleanCaseIds : groups.includes(requested) ? booleanCaseIds.filter(id => id.startsWith(`${requested}-`)) : [requested as BooleanCaseId];
 const directory = resolve(args[1] ?? '/tmp/cad-projection-booleans');
 await mkdir(directory, { recursive: true });
@@ -26,7 +26,7 @@ function visibility(document: ProjectionDocument) {
     return { id: view.id, bounds: { min: view.projection.min, max: view.projection.max }, visiblePieces: pieces.filter(piece => piece.visible).length, hiddenPieces: pieces.filter(piece => !piece.visible).length, analyticArcPieces: pieces.filter(piece => piece.curve.kind === 'arc').length, polylinePieces: pieces.filter(piece => piece.curve.kind === 'polyline').length, fills: view.fills?.map(fill => ({ color: fill.color, polygons: fill.polygons.length })) ?? [] };
   });
 }
-// Keep all nine native construction and projection cases in the documented order.
+// Keep native construction and projection cases in the documented order.
 for (const id of ids) {
   const buildStart = performance.now(), fixture = buildBooleanCase(id), buildMs = performance.now() - buildStart;
   const before = JSON.stringify([fixture.brep, ...fixture.metadata.inputBreps]), projectionOptions = { camera: fixture.camera, fills: fixture.fillSelections, segmentsPerQuarter: 12 };

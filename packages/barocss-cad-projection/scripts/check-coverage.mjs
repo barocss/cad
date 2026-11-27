@@ -244,20 +244,43 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
   const file = resolve(root, registry.source);
   assert.ok(existsSync(file), `Missing projection fixture registry: ${registry.source}`);
   const src = source(file);
-  const declaration = src.statements.filter(ts.isVariableStatement)
+  const tuples = new Map(src.statements.filter(ts.isVariableStatement)
     .flatMap(statement => [...statement.declarationList.declarations])
-    .find(declaration => declaration.name.getText(src) === registry.exportName);
-  assert.ok(declaration?.initializer, `Missing fixture case tuple: ${registry.exportName}`);
-  let initializer = declaration.initializer;
-  while (ts.isAsExpression(initializer) || ts.isParenthesizedExpression(initializer)) initializer = initializer.expression;
-  assert.ok(ts.isArrayLiteralExpression(initializer), 'Fixture IDs must remain an explicit auditable tuple.');
-  const ids = initializer.elements.map(element => { assert.ok(ts.isStringLiteral(element)); return element.text; });
+    .map(declaration => [declaration.name.getText(src), declaration]));
+  function tupleIds(name, visiting = new Set()) {
+    assert.ok(!visiting.has(name), `Circular fixture tuple: ${name}`);
+    const declaration = tuples.get(name);
+    assert.ok(declaration?.initializer, `Missing fixture case tuple: ${name}`);
+    let initializer = declaration.initializer;
+    while (ts.isAsExpression(initializer) || ts.isParenthesizedExpression(initializer)) {
+      initializer = initializer.expression;
+    }
+    assert.ok(ts.isArrayLiteralExpression(initializer), 'Fixture IDs must remain explicit auditable tuples.');
+    const active = new Set([...visiting, name]);
+    return initializer.elements.flatMap(element => {
+      if (ts.isStringLiteral(element)) return [element.text];
+      assert.ok(ts.isSpreadElement(element) && ts.isIdentifier(element.expression),
+        'Only local explicit tuple references may expand fixture IDs.');
+      return tupleIds(element.expression.text, active);
+    });
+  }
+  const ids = tupleIds(registry.exportName);
+  assert.equal(new Set(ids).size, ids.length, `${registry.exportName}: duplicate source case IDs`);
   unique(registry.cases, 'id', registry.exportName);
   assert.deepEqual(registry.cases.map(row => row.id).sort(), ids.sort(), `${registry.exportName}: projection cases drifted`);
   for (const row of registry.cases) {
     assert.ok(statuses.has(row.status));
     assert.ok(['evaluateCadPart', 'booleanAnalytic', 'booleanPolyhedra', 'facetBoolean'].includes(row.route));
     for (const id of row.evidence) assert.ok(evidence.has(id));
+    if (['current-pass', 'recorded-pass', 'refused'].includes(row.status)) {
+      assert.ok(row.evidence.length && row.evidenceCases?.length,
+        `${row.id}: an earned case status requires exact evidence cases`);
+    }
+    for (const ref of row.evidenceCases ?? []) {
+      assert.ok(row.evidence.includes(ref.evidence), `${row.id}: unattached evidence case`);
+      assert.ok(evidence.get(ref.evidence)?.caseIds?.includes(ref.case),
+        `${row.id}: unknown exact evidence case ${ref.case}`);
+    }
   }
 }
 

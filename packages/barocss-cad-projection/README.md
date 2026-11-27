@@ -278,14 +278,15 @@ pnpm --filter @barocss/cad-projection example:booleans planar-union /tmp/cad-pro
 pnpm --filter @barocss/cad-projection example:booleans planar /tmp/cad-projection-booleans
 pnpm --filter @barocss/cad-projection example:booleans analytic /tmp/cad-projection-booleans
 pnpm --filter @barocss/cad-projection example:booleans facet /tmp/cad-projection-booleans
+pnpm --filter @barocss/cad-projection example:booleans authored /tmp/cad-projection-authored-booleans
 pnpm --filter @barocss/cad-projection example:booleans all /tmp/cad-projection-booleans
 pnpm --filter @barocss/cad-projection example:booleans semantics /tmp/cad-projection-booleans
 pnpm --filter @barocss/cad-projection test:booleans
 ```
 
-Select one case ID, a group, `all`, or `semantics` before an output directory. No arguments means `all` in `/tmp/cad-projection-booleans`. Unknown names and flags fail explicitly. The fixed order is `planar-union`, `planar-difference`, `planar-intersect`, then `analytic-difference`, `analytic-union`, `analytic-intersect`, then `facet-difference`, `facet-union`, `facet-intersect`.
+Select one case ID, `planar`, `analytic`, `facet`, `authored`, `all`, or `semantics` before an output directory. No arguments means `all` in `/tmp/cad-projection-booleans`. Unknown names and flags fail explicitly. The fixed order is `planar-union`, `planar-difference`, `planar-intersect`, then `analytic-difference`, `analytic-union`, `analytic-intersect`, then `facet-difference`, `facet-union`, `facet-intersect`. The six `authored-analytic-*` and `authored-facet-*` cases follow in difference, union, intersection order for each family.
 
-The planar group uses authored `evaluateCadPart` features. The analytic group calls `booleanAnalytic` directly. The facet group calls `facetBoolean` on an actual gridded facet cube and native curved tools; its results can retain both facet and parametric faces. These routes have separate coverage records. The examples do not claim that arbitrary Boolean inputs, contacts, or feature chains are supported.
+The planar group uses authored `evaluateCadPart` features. The analytic group calls `booleanAnalytic` directly. The facet group calls `facetBoolean` on an actual gridded facet cube and native curved tools; its results can retain both facet and parametric faces. The `authored` group uses actual `evaluateCadPart` sketch/extrude or mesh/revolve inputs for six distinct curved/facet cases. Its receipts retain complete authored features, actual operand bounds and face families, Boolean profile counts, source dispatch predicates and final representation. Profile counts alone do not identify an engine. These routes have separate coverage records. The examples do not claim that arbitrary Boolean inputs, contacts, or feature chains are supported.
 
 Each nonempty main case writes `<id>-camera`, `<id>-four`, and `<id>-small` in SVG and PNG, plus `<id>-receipt.json`. Dimensions and padding match the operation examples: 900 × 700 / 40, 1000 × 1000 / 40, and 320 × 240 / 16. The custom camera is unchanged, hidden lines are off, and images have no labels. Union results are pale blue, differences orange, and intersections pale green. This optional whole-result color does not identify which faces changed.
 
@@ -305,3 +306,5 @@ await writeFile('empty.png', await renderPng(empty));
 ```
 
 An explicit empty item requires a nonempty textual reason. It is distinct from a hidden item and has no `skipped` flag. A native B-rep is also accepted as an empty scene result when it passes `checkBrep` and all seven topology arrays are empty. Vertex-only or invalid partial topology is not discarded as empty. Both one-view and four-view scenes retain these empty receipts and render a blank white image without substitute geometry. Empty items cannot receive a fill. Missing input arrays, `projectGeometry([])` and `projectBreps([])`, still fail; an absent request is not an authored empty result.
+
+The six authored representatives passed actual native checks and camera/four-view image review. This covers only those fixed inputs; other Boolean contacts, parameters and chains remain pending. Native physical-input equivalence to a direct-engine example does not require identical image bytes when native identities or sampling order differ. Same-input CLI/API images must agree; the previous nine images must remain unchanged. Its scoped proof and final frozen-source checks are recorded outside git at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/authored-booleans` after execution.

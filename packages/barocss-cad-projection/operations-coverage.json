@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "inventorySource": {
-    "baselineCommit": "97d4484499aaed71ec24bc250c201ff6ee894924",
+    "baselineCommit": "30a437fab85ee1f23b0f62584673697cd73eae85",
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
     "runtimeExports": 748,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
-    "sourceChangeNotes": "The current stage adds only an existing binary64Dyadic arithmetic leaf to the root export inventory; the helper itself is not new geometry."
+    "sourceChangeNotes": "The prior Boolean stage added the existing binary64Dyadic arithmetic leaf. This authored-six extension plans no kernel or public geometry API change."
   },
   "scope": "Bounded representative end-to-end native geometry projection. Kernel availability, historical smoke output, current scoped evidence, nonprojectable helpers and unrun cases are separate. No all-parameter/all-topology guarantee.",
   "statusDefinitions": {
@@ -110,6 +110,21 @@
         "out-of-binding-control"
       ],
       "scope": "Three focused area/raster tests and five kernel approximate-boundary/capacity tests passed on their stated witnesses. Two true represented slivers are retained;fill-only shared-edge coverage preserves legacy Agent arithmetic;drawn polylines and foreign occluders remain unchanged. Fresh production2/6-copy capacity12/12 passed under the actual16m cap."
+    },
+    {
+      "id": "authored-booleans-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/authored-booleans/validation/validation-receipt.json",
+      "nativeArtifacts": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/authored-booleans/native-proof-and-controls",
+      "caseIds": [
+        "authored-analytic-difference",
+        "authored-analytic-union",
+        "authored-analytic-intersect",
+        "authored-facet-difference",
+        "authored-facet-union",
+        "authored-facet-intersect"
+      ],
+      "scope": "Six actual authored evaluateCadPart native cases passed native oracles and reviewed camera/four-view images. Actual operand families/bounds, source predicates, Boolean profile counts and output families qualify analytic versus F2 dispatch. Full frozen-source checks are tracked by the final receipt; no all-variant Boolean claim."
     }
   ],
   "features": [
@@ -206,19 +221,28 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
-        "note": "Authored rotated-box planar union only; analytic/facet direct APIs are separate."
+        "note": "Authored planar, analytic and facet/exact representatives; bounded physical inputs only, with direct-engine coverage separate."
       },
       "status": "current-pass",
       "evidence": [
-        "booleans-scoped-20261128"
+        "booleans-scoped-20261128",
+        "authored-booleans-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Add the next admitted authored curved/facet variant or short chain,keeping direct API evidence separate.",
+      "nextAction": "Select the next admitted short authored chain or missing contact/parameter variant with an independent native oracle.",
       "evidenceCases": [
         {
           "evidence": "booleans-scoped-20261128",
           "case": "planar-union"
+        },
+        {
+          "evidence": "authored-booleans-scoped-20261128",
+          "case": "authored-analytic-union"
+        },
+        {
+          "evidence": "authored-booleans-scoped-20261128",
+          "case": "authored-facet-union"
         }
       ],
       "variants": [
@@ -230,9 +254,27 @@
           "evidence": [
             "booleans-scoped-20261128"
           ]
+        },
+        {
+          "id": "authored-analytic-union",
+          "projectionCase": "authored-analytic-union",
+          "status": "current-pass",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
+        },
+        {
+          "id": "authored-facet-union",
+          "projectionCase": "authored-facet-union",
+          "status": "current-pass",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
         }
       ],
-      "scopeNotes": "The current pass is one authored nonupright planar representative. Authored analytic/facet combinations and other contacts/parameters remain pending."
+      "scopeNotes": "Authored rotated-box planar plus one authored analytic and one authored facet/exact representative passed. Direct engine evidence remains separate. Other contacts, parameters, variants and chains are not certified."
     },
     {
       "kind": "difference",
@@ -245,16 +287,17 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
-        "note": "Authored rotated-box planar difference only; analytic/facet direct APIs are separate."
+        "note": "Authored planar, analytic and facet/exact representatives; bounded physical inputs only, with direct-engine coverage separate."
       },
       "status": "current-pass",
       "evidence": [
         "projection-77f6864fb",
-        "booleans-scoped-20261128"
+        "booleans-scoped-20261128",
+        "authored-booleans-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Add the next admitted authored curved/facet variant or short chain,keeping direct API evidence separate.",
+      "nextAction": "Select the next admitted short authored chain or missing contact/parameter variant with an independent native oracle.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
@@ -267,6 +310,14 @@
         {
           "evidence": "booleans-scoped-20261128",
           "case": "planar-difference"
+        },
+        {
+          "evidence": "authored-booleans-scoped-20261128",
+          "case": "authored-analytic-difference"
+        },
+        {
+          "evidence": "authored-booleans-scoped-20261128",
+          "case": "authored-facet-difference"
         }
       ],
       "variants": [
@@ -278,9 +329,27 @@
           "evidence": [
             "booleans-scoped-20261128"
           ]
+        },
+        {
+          "id": "authored-analytic-difference",
+          "projectionCase": "authored-analytic-difference",
+          "status": "current-pass",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
+        },
+        {
+          "id": "authored-facet-difference",
+          "projectionCase": "authored-facet-difference",
+          "status": "current-pass",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
         }
       ],
-      "scopeNotes": "The current pass is one authored nonupright planar representative. Authored analytic/facet combinations and other contacts/parameters remain pending."
+      "scopeNotes": "Authored rotated-box planar plus one authored analytic and one authored facet/exact representative passed. Direct engine evidence remains separate. Other contacts, parameters, variants and chains are not certified."
     },
     {
       "kind": "intersect",
@@ -293,19 +362,28 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
-        "note": "Authored rotated-box planar intersect only; analytic/facet direct APIs are separate."
+        "note": "Authored planar, analytic and facet/exact representatives; bounded physical inputs only, with direct-engine coverage separate."
       },
       "status": "current-pass",
       "evidence": [
-        "booleans-scoped-20261128"
+        "booleans-scoped-20261128",
+        "authored-booleans-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Add the next admitted authored curved/facet variant or short chain,keeping direct API evidence separate.",
+      "nextAction": "Select the next admitted short authored chain or missing contact/parameter variant with an independent native oracle.",
       "evidenceCases": [
         {
           "evidence": "booleans-scoped-20261128",
           "case": "planar-intersect"
+        },
+        {
+          "evidence": "authored-booleans-scoped-20261128",
+          "case": "authored-analytic-intersect"
+        },
+        {
+          "evidence": "authored-booleans-scoped-20261128",
+          "case": "authored-facet-intersect"
         }
       ],
       "variants": [
@@ -317,9 +395,27 @@
           "evidence": [
             "booleans-scoped-20261128"
           ]
+        },
+        {
+          "id": "authored-analytic-intersect",
+          "projectionCase": "authored-analytic-intersect",
+          "status": "current-pass",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
+        },
+        {
+          "id": "authored-facet-intersect",
+          "projectionCase": "authored-facet-intersect",
+          "status": "current-pass",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
         }
       ],
-      "scopeNotes": "The current pass is one authored nonupright planar representative. Authored analytic/facet combinations and other contacts/parameters remain pending."
+      "scopeNotes": "Authored rotated-box planar plus one authored analytic and one authored facet/exact representative passed. Direct engine evidence remains separate. Other contacts, parameters, variants and chains are not certified."
     },
     {
       "kind": "rib",
@@ -14132,6 +14228,18 @@
       "scope": "Nine initial bounded cases and13 semantic controls only. Additional authored analytic/facet paths,contacts,parameters and arbitrary feature chains remain pending."
     },
     {
+      "stage": "4-authored-curved-facet",
+      "kinds": [
+        "union",
+        "difference",
+        "intersect"
+      ],
+      "owner": "geometry-high + independent-validation",
+      "status": "current-pass",
+      "acceptance": "Six authored analytic/F2 cases sequentially; native physical oracles plus route predicates/profile counts; reviewed actual one/four/small images; old nine byte baselines unchanged.",
+      "scope": "Six native/actual reviewed image representatives passed; final frozen-source checks remain external. No authored/direct byte equality claim and no all-Boolean completion."
+    },
+    {
       "stage": 5,
       "groups": [
         "sketch",
@@ -14163,6 +14271,12 @@
           "route": "evaluateCadPart",
           "evidence": [
             "operations-focused-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "operations-focused-20261128",
+              "case": "fillet"
+            }
           ]
         },
         {
@@ -14171,6 +14285,12 @@
           "route": "evaluateCadPart",
           "evidence": [
             "operations-focused-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "operations-focused-20261128",
+              "case": "chamfer"
+            }
           ]
         },
         {
@@ -14179,6 +14299,12 @@
           "route": "evaluateCadPart",
           "evidence": [
             "operations-focused-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "operations-focused-20261128",
+              "case": "loft"
+            }
           ]
         }
       ]
@@ -14186,7 +14312,7 @@
     {
       "source": "packages/barocss-cad-projection/examples/boolean-fixtures.ts",
       "exportName": "booleanCaseIds",
-      "scope": "Nine bounded Boolean cases; authored planar, direct analytic and direct facet routes stay distinct.",
+      "scope": "Fifteen bounded cases: three authored planar, six direct engine and six authored curved/facet routes remain distinct.",
       "cases": [
         {
           "id": "planar-union",
@@ -14331,6 +14457,102 @@
             }
           ],
           "scope": "Only the exact native input/API/one-four-small-view representative; no arbitrary-input or authored-other-engine claim."
+        },
+        {
+          "id": "authored-analytic-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "difference",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "authored-booleans-scoped-20261128",
+              "case": "authored-analytic-difference"
+            }
+          ],
+          "scope": "Only this admitted actual authored feature sequence and its reviewed public outputs. Dispatch combines actual operands, source predicates, profile counts and output family. Additional contacts, parameters and chains remain unrun."
+        },
+        {
+          "id": "authored-analytic-union",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "union",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "authored-booleans-scoped-20261128",
+              "case": "authored-analytic-union"
+            }
+          ],
+          "scope": "Only this admitted actual authored feature sequence and its reviewed public outputs. Dispatch combines actual operands, source predicates, profile counts and output family. Additional contacts, parameters and chains remain unrun."
+        },
+        {
+          "id": "authored-analytic-intersect",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "intersect",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "authored-booleans-scoped-20261128",
+              "case": "authored-analytic-intersect"
+            }
+          ],
+          "scope": "Only this admitted actual authored feature sequence and its reviewed public outputs. Dispatch combines actual operands, source predicates, profile counts and output family. Additional contacts, parameters and chains remain unrun."
+        },
+        {
+          "id": "authored-facet-difference",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "difference",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "authored-booleans-scoped-20261128",
+              "case": "authored-facet-difference"
+            }
+          ],
+          "scope": "Only this admitted actual authored feature sequence and its reviewed public outputs. Dispatch combines actual operands, source predicates, profile counts and output family. Additional contacts, parameters and chains remain unrun."
+        },
+        {
+          "id": "authored-facet-union",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "union",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "authored-booleans-scoped-20261128",
+              "case": "authored-facet-union"
+            }
+          ],
+          "scope": "Only this admitted actual authored feature sequence and its reviewed public outputs. Dispatch combines actual operands, source predicates, profile counts and output family. Additional contacts, parameters and chains remain unrun."
+        },
+        {
+          "id": "authored-facet-intersect",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "intersect",
+          "evidence": [
+            "authored-booleans-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "authored-booleans-scoped-20261128",
+              "case": "authored-facet-intersect"
+            }
+          ],
+          "scope": "Only this admitted actual authored feature sequence and its reviewed public outputs. Dispatch combines actual operands, source predicates, profile counts and output family. Additional contacts, parameters and chains remain unrun."
         }
       ]
     },

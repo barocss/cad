@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
-import { brepMassProperties, checkBrep, classifyPointInFacets, facetBrepFromTriangles, tessellateBrep } from '@barocss/cad';
+import { brepMassProperties, checkBrep, classifyPointInFacets, evaluateSurface, faceGeometry, facetBrepFromTriangles, surfaceDomain, tessellateBrep } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectGeometry, renderPng, renderSvg, type ProjectionDocument } from '../src/index.js';
 import { booleanCaseIds, booleanSemanticCaseIds, buildBooleanCase, evaluateBooleanSemanticCase } from '../examples/boolean-fixtures.js';
 const volumes: Record<typeof booleanCaseIds[number], number> = {
@@ -9,6 +9,9 @@ const volumes: Record<typeof booleanCaseIds[number], number> = {
   'analytic-difference': 4000 - 180 * Math.PI, 'analytic-union': 4000 + 180 * Math.PI,
   'analytic-intersect': 8 * (3 * Math.sqrt(91) + 100 * Math.asin(.3)),
   'facet-difference': 8000 - 180 * Math.PI, 'facet-union': 8000 + 45 * Math.PI, 'facet-intersect': 36 * Math.PI,
+  'authored-analytic-difference': 4000 - 180 * Math.PI, 'authored-analytic-union': 4000 + 180 * Math.PI,
+  'authored-analytic-intersect': 8 * (3 * Math.sqrt(91) + 100 * Math.asin(.3)),
+  'authored-facet-difference': 8000 - 180 * Math.PI, 'authored-facet-union': 8000 + 45 * Math.PI, 'authored-facet-intersect': 36 * Math.PI,
 };
 function image(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), chunks: Uint8Array[] = [];
@@ -40,6 +43,47 @@ for (const id of booleanCaseIds) test(`${id}: actual native material, topology, 
   close(brepMassProperties(fixture.brep, 1).volume, volumes[id], fixture.group === 'analytic' ? 2e-4 : fixture.group === 'facet' ? 1e-9 : 1e-10);
   assert.equal(fixture.metadata.inputUnchanged, true);
   assert.deepEqual(fixture.camera, { position: [340, -420, 300], target: [65, 0, 65], up: [0, 0, 1] });
+  if (id.startsWith('authored-')) {
+    assert.equal(fixture.metadata.route.api, 'evaluateCadPart');
+    assert.equal(fixture.metadata.route.authoredKind, fixture.operation === 'intersection' ? 'intersect' : fixture.operation);
+    assert.equal(fixture.metadata.features?.at(-1)?.kind, fixture.metadata.route.authoredKind);
+    const dispatch = fixture.metadata.dispatchEvidence; assert.ok(dispatch);
+    assert.equal(dispatch.sourcePredicateMatched, true); assert.equal(dispatch.booleanCalls, 1); assert.equal(dispatch.planarBooleanCalls, 0);
+    assert.equal(dispatch.engine, fixture.group === 'facet' ? 'facet-F2' : 'analytic');
+    assert.equal(dispatch.resultFamily, fixture.group === 'facet' ? 'mesh' : 'analytic-boolean');
+    if (fixture.group === 'facet') { assert.ok(dispatch.operands[0].facets > 0); assert.equal(dispatch.operands[1].facets, 0); }
+    else { assert.ok(dispatch.operands.every(operand => !operand.facets)); assert.ok(dispatch.operands.some(operand => operand.cylinders > 0)); assert.ok(dispatch.operands.some(operand => operand.representation !== 'upright')); }
+    for (const operand of dispatch.operands) for (const side of ['min', 'max'] as const) for (let k = 0; k < 3; k++) close(operand.bounds[side][k], operand.expectedBounds[side][k], 1e-10);
+    const inputs = fixture.metadata.inputBreps, isIntersection = fixture.operation === 'intersection';
+    const inputVolumes = fixture.group === 'analytic' ? isIntersection ? [2000 * Math.PI, 960] : [4000, (fixture.operation === 'union' ? 270 : 198) * Math.PI] : [8000, (isIntersection ? 288 : fixture.operation === 'union' ? 90 : 270) * Math.PI];
+    inputs.forEach((input, i) => close(brepMassProperties(input, 1).volume, inputVolumes[i], 1e-8));
+    if (fixture.group === 'facet' && isIntersection) {
+      for (const face of inputs[1].faces) {
+        assert.equal(face.surface.kind, 'surface'); if (face.surface.kind !== 'surface') continue;
+        const domain = surfaceDomain(face.surface);
+        for (const u of [.17, .41, .83]) for (const v of [.23, .67]) {
+          const point = evaluateSurface(face.surface, domain.u[0] + u * (domain.u[1] - domain.u[0]), domain.v[0] + v * (domain.v[1] - domain.v[0]));
+          close(Math.hypot(point[0] - 20, point[1] - 20, point[2] - 20), 6, 1e-9);
+        }
+      }
+    } else {
+      const cylinder = inputs[fixture.group === 'analytic' && isIntersection ? 0 : 1].faces.map(face => faceGeometry(face)).filter(geometry => geometry.kind === 'cylinder');
+      assert.ok(cylinder.length > 0);
+      const axis = fixture.group === 'analytic' && !isIntersection ? 0 : 2, line = fixture.group === 'analytic' ? isIntersection ? [0, 0, 0] : [0, 10, fixture.operation === 'union' ? 10 : 5] : [10, 10, 0];
+      for (const surface of cylinder) { close(surface.r, fixture.group === 'analytic' && isIntersection ? 10 : 3); close(Math.abs(surface.a[axis]), 1); for (let k = 0; k < 3; k++) if (k !== axis) close(surface.c[k], line[k]); }
+    }
+    if (fixture.group === 'facet') {
+      const meshFeature = fixture.metadata.features!.find(feature => feature.kind === 'mesh'); assert.ok(meshFeature && meshFeature.kind === 'mesh');
+      assert.equal(meshFeature.positions.length / 3, 98); assert.equal(meshFeature.indices.length / 3, 192);
+      let nativeTriangles = 0;
+      for (const face of inputs[0].faces) {
+        assert.equal(face.surface.kind, 'facets'); if (face.surface.kind !== 'facets') continue;
+        nativeTriangles += face.surface.indices.length / 3;
+        for (const value of face.surface.positions) assert.ok([0, 5, 10, 15, 20].includes(value), 'actual cube vertices stay on the admitted exact lattice');
+      }
+      assert.equal(nativeTriangles, 192); assert.equal(fixture.metadata.inputGeometryProof?.mesh?.triangleCoordinatesExact, true);
+    }
+  }
   // Classification uses the actual output tessellation; probes are away from its boundaries.
   // This sampled test oracle is not supplied to the projector as replacement geometry.
   const mesh = tessellateBrep(fixture.brep, { segmentsPerQuarter: 16 }), sampled = facetBrepFromTriangles(mesh.positions, mesh.indices, { id: 'point-oracle' });
