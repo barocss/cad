@@ -48,7 +48,9 @@
     "check:coverage": "node scripts/check-coverage.mjs",
     "test:robot-mixed": "node scripts/test.mjs mixed-robot",
     "example:mixed-chain": "node scripts/example.mjs mixed-chain",
-    "test:mixed-chain": "node scripts/test.mjs mixed-chain"
+    "test:mixed-chain": "node scripts/test.mjs mixed-chain",
+    "example:features": "node scripts/example.mjs features",
+    "test:features": "node scripts/test.mjs features feature-geometry"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*"

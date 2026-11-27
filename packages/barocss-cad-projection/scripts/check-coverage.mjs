@@ -240,6 +240,67 @@ for (const row of ledger.publicRuntimeExports) {
             assert.ok(row.returnFields?.some(member => member.name === field && member.type === type), `${row.name}: native extraction field is missing`);
 }
 
+function authoredInputSnapshot(src, functionName, caseId) {
+  const builder = src.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === functionName);
+  assert.ok(builder?.body, `Missing authored input function: ${functionName}`);
+  const declarations = builder.body.statements.filter(ts.isVariableStatement)
+    .flatMap(statement => [...statement.declarationList.declarations]);
+  function choose(node) {
+    while (ts.isAsExpression(node) || ts.isParenthesizedExpression(node)) node = node.expression;
+    if (!ts.isConditionalExpression(node)) return node;
+    const condition = node.condition;
+    assert.ok(ts.isBinaryExpression(condition) && ts.isIdentifier(condition.left)
+      && condition.left.text === 'id' && ts.isStringLiteral(condition.right)
+      && condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken,
+    'Authored fixture branches must use explicit id literals.');
+    return choose(condition.right.text === caseId ? node.whenTrue : node.whenFalse);
+  }
+  function literal(node) {
+    node = choose(node);
+    if (ts.isStringLiteral(node)) return node.text;
+    if (ts.isNumericLiteral(node)) return Number(node.text);
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+    if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken) {
+      assert.ok(ts.isNumericLiteral(node.operand));
+      return -Number(node.operand.text);
+    }
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(element => literal(element));
+    assert.ok(ts.isObjectLiteralExpression(node), 'Fixture values must remain explicit JSON-compatible literals.');
+    return Object.fromEntries(node.properties.map(property => {
+      assert.ok(ts.isPropertyAssignment(property)
+        && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)),
+      'Fixture objects cannot contain computed properties or executable spreads.');
+      return [property.name.text, literal(property.initializer)];
+    }));
+  }
+  const value = name => {
+    const initializer = declarations.find(node => node.name.getText(src) === name)?.initializer;
+    assert.ok(initializer, `Missing authored input ${name}.`);
+    return literal(initializer);
+  };
+  const features = value('features'), parameters = value('parameters');
+  assert.ok(Array.isArray(features) && features.length);
+  assert.ok(features.every(feature => typeof feature.id === 'string' && featureKinds.includes(feature.kind)));
+  assert.equal(new Set(features.map(feature => feature.id)).size, features.length, 'Authored feature IDs must be unique.');
+  const returned = builder.body.statements.find(ts.isReturnStatement)?.expression;
+  assert.ok(returned && ts.isObjectLiteralExpression(returned), 'Authored input must return its explicit document.');
+  const protocol = {};
+  for (const key of ['format', 'version', 'units']) {
+    const property = returned.properties.find(node => ts.isPropertyAssignment(node) && node.name.getText(src) === key);
+    assert.ok(property, `Missing authored document field: ${key}`);
+    protocol[key] = literal(property.initializer);
+  }
+  for (const key of ['features', 'parameters']) {
+    const property = returned.properties.find(node => node.name?.getText(src) === key);
+    assert.ok(property && (ts.isShorthandPropertyAssignment(property)
+      || (ts.isPropertyAssignment(property) && ts.isIdentifier(property.initializer) && property.initializer.text === key)),
+    'The document must return the verified feature and parameter declarations.');
+  }
+  return { features, parameters, protocol };
+}
+
 for (const registry of ledger.projectionCaseRegistries ?? []) {
   const file = resolve(root, registry.source);
   assert.ok(existsSync(file), `Missing projection fixture registry: ${registry.source}`);
@@ -299,6 +360,35 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
     // Sketch profiles are dependencies, not solid-operation membership in chain receipts.
     return { kinds: [...new Set(kinds)].filter(kind => kind !== 'sketch'), finalKind: kinds.at(-1) };
   }
+  if (registry.evaluationSource) {
+    const evaluation = source(resolve(root, registry.evaluationSource));
+    const builder = evaluation.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === registry.evaluationFunction);
+    assert.ok(builder?.body, 'Missing actual native evaluation builder.');
+    const cadImports = new Set();
+    for (const statement of evaluation.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)
+        || statement.moduleSpecifier.text !== '@barocss/cad') continue;
+      const bindings = statement.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      for (const element of bindings.elements) {
+        const exportedName = element.propertyName?.text ?? element.name.text;
+        if (!element.isTypeOnly && exportedName === element.name.text) cadImports.add(exportedName);
+      }
+    }
+    const calls = new Set();
+    function visitCall(node) {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) calls.add(node.expression.text);
+      ts.forEachChild(node, visitCall);
+    }
+    visitCall(builder.body);
+    for (const row of registry.cases) {
+      assert.deepEqual(row.evaluationApis, ['evaluateCadPart', 'reevaluate']);
+      for (const api of row.evaluationApis) {
+        assert.ok(cadImports.has(api), `${api} must resolve to the actual public CAD import.`);
+        assert.ok(calls.has(api), `Missing actual ${api} call in the declared builder.`);
+      }
+    }
+  }
   for (const row of registry.cases) {
     assert.ok(statuses.has(row.status));
     assert.ok(['evaluateCadPart', 'booleanAnalytic', 'booleanPolyhedra', 'facetBoolean'].includes(row.route));
@@ -320,7 +410,17 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
           `${row.id}: final feature ${key} differs from its bounded ledger case`);
       }
     }
-    if (row.authoredKinds) {
+    if (registry.featureInputFunction) {
+      const actualInput = authoredInputSnapshot(src, registry.featureInputFunction, row.id);
+      assert.deepEqual(registry.inputProtocol, actualInput.protocol, `${row.id}: authored document protocol drifted`);
+      assert.deepEqual(row.inputFeatures, actualInput.features, `${row.id}: authored feature input drifted`);
+      assert.deepEqual(row.inputParameters, actualInput.parameters, `${row.id}: authored parameter input drifted`);
+      const qualified = actualInput.features.find(feature => feature.id === row.qualifiedFeatureId);
+      assert.equal(qualified?.kind, row.authoredKind, `${row.id}: qualified feature is not an actual input member`);
+      assert.equal(row.finalAuthoredKind, actualInput.features.at(-1).kind, `${row.id}: final operation differs`);
+      assert.deepEqual(row.authoredKinds, [...new Set(actualInput.features.map(feature => feature.kind).filter(kind => kind !== 'sketch'))]);
+    }
+    if (row.authoredKinds && !registry.featureInputFunction) {
       assert.equal(row.route, 'evaluateCadPart', 'Authored chain membership requires the authored evaluator.');
       assert.ok(row.authoredKinds.length && row.authoredKinds.every(kind => featureKinds.includes(kind)));
       assert.equal(new Set(row.authoredKinds).size, row.authoredKinds.length, 'Chain authored kinds must be unique.');
@@ -354,6 +454,7 @@ for (const feature of ledger.features) {
 for (const entry of ledger.publicRuntimeExports) {
   for (const variant of entry.variants ?? []) {
     if (variant.projectionCase) assert.equal(projectionCases.get(variant.projectionCase)?.route, entry.name, 'Direct API case route must match its public entry point.');
+    for (const id of variant.evaluationCases ?? []) assert.ok(projectionCases.get(id)?.evaluationApis?.includes(entry.name), 'Cached-evaluation evidence must use the actual public API.');
   }
 }
 

@@ -35,11 +35,11 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `blind-drill-hole` | `packages/barocss-cad/src/part/part-blind-drill-hole.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `translate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r11/shell-inside-corner-225.json` |
 | `rotate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/chain-fixtures.ts` |
-| `mirror` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `scale` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `mirror` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
+| `scale` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `linear-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/repeated-loft-fixture.ts` |
-| `linear-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `rectangular-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `linear-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
+| `rectangular-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `fill-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `curve-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `circular-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -50,9 +50,9 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `mesh` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/perf3/mesh-frame-facets.json` |
 | `sweep-curve` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `draft` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `offset-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `replace-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `delete-face` | `packages/barocss-cad/src/part/part-delete-face.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `offset-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
+| `replace-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
+| `delete-face` | `packages/barocss-cad/src/part/part-delete-face.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `split-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/sf/cone-isocline.json` |
 | `thicken` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `band-surface` | `packages/barocss-cad/src/part/part-band.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -180,3 +180,22 @@ Reusing public adapters does not earn a new native chain scene automatically. Ke
 Native admission for the pending repetition observed one B-rep output with two closed genus0 bodies,volume5600 and planar-exact mass. The actual copied top name is`L.top@1`. The native Boolean rebuilds opaque IDs: the required contract is preserved face names,deterministic current name/ID maps,equivalent current-name/current-ID selection and stale pre-pattern ID refusal. Old IDs are not claimed to survive. Full native identity, physical mixed-scene probes and actual camera/four/small image checks passed for this representative.
 
 The corrected production scene passed actual image review. The generated nonzero triangle remains with identical binary64 coordinates after exact reverse-edge cancellation. Current name/ID selector equivalence, actual stale-ID refusal, opaque sheet/window behavior and three-visible/two-hidden line intervals are scoped to this scene. Final package/consumer/compatibility checks are recorded in the frozen-source receipt. Other patterns, arrangements and the remaining feature/gallery queue stay open.
+
+## Eight authored variants — bounded native/image pass
+
+All eight exact variants now have native owner proof and reviewed CPU outputs. Their exact authored features and parameter dictionaries are recorded in the machine ledger and checked against `examples/feature-inputs.ts` with the TypeScript AST. Nested profile discriminants are not extra authored kinds. `examples/feature-fixtures.ts` evaluates the first prefix with `evaluateCadPart` and appends later prefixes with the actual public `reevaluate` API. Admission alone does not establish a native-to-Projection pass.
+
+| Case | Qualified input feature | Final operation | Verified bounded scope |
+| --- | --- | --- | --- |
+| `mirror` | `m: mirror` | mirror | Reflected polygon joined with its source; actual surviving names and rebuilt/retained IDs were measured. |
+| `scale` | `k: scale` | `r: rotate` | Factor2, then translate and Z30° rotation. Scale is an actual input member, not the final operation. |
+| `linear-pattern-touching` | `p: linear-pattern` | linear-pattern | Three touching bored bodies. Distinct from the earned separated two-copy loft pattern. |
+| `linear-feature-pattern` | `repeat: linear-feature-pattern` | linear-feature-pattern | Three rectangular through cuts with the exact two source parameters. |
+| `rectangular-feature-pattern` | `repeat: rectangular-feature-pattern` | rectangular-feature-pattern | Three-by-two rectangular cuts with the exact four source parameters. |
+| `offset-face` | `offset: offset-face` | offset-face | Move the named box top by5mm; actual native geometry and identity checks passed. |
+| `replace-face` | `replace: replace-face` | replace-face | Replace the named box wall by the admitted tilted plane; no general face replacement claim. |
+| `delete-face-heal-bore` | `heal: delete-face` | delete-face | One admitted cylindrical half heals the sole whole bore; no arbitrary-face deletion claim. |
+
+Identity is operation-specific. The native proof must distinguish retained topology/support references from Boolean-rebuilt opaque IDs. Measure actual names and current ID maps; do not claim universal ID retention. Whole-output blue color identifies a native output, not a changed-face set. New evidence belongs at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/features` after native proof, reviewed actual CPU images and frozen-source checks. All other modes and parameter ranges remain pending.
+
+Actual identity is measured against each case's declared source prefix. The first five case contexts retained0 face IDs; they have10,6,16,18 and30 final faces respectively. Offset and replace retained all6 face IDs and1/2 identical surface objects respectively. Bore healing retained6 face IDs and6 surface objects. Scale's comparison is from prefix`t` to final`r`,not a standalone claim about the scale step alone. The exact maps, native geometry and source references are retained in each proof. Full source-frozen validation is recorded separately.

@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "inventorySource": {
-    "baselineCommit": "fc46d26dc02548bd8566f19d92802884773ddab4",
+    "baselineCommit": "a83584ffc0af612cab7edfcff2943bb9bb26dc33",
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
     "runtimeExports": 748,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
-    "sourceChangeNotes": "The preceding chain stage qualified private circular/torus HLR support without changing748 root exports. This mixed stage now requires a narrow generated-fill exact spur correction under validation. CAD source is expected unchanged; projection-core changes require fresh Agent/Model compatibility."
+    "sourceChangeNotes": "The mixed stage qualified exact generated-fill spur cancellation. The next eight authored feature variants plan no core change; previous evidence requires unchanged owning-source proof."
   },
   "scope": "Bounded representative end-to-end native geometry projection. Kernel availability, historical smoke output, current scoped evidence, nonprojectable helpers and unrun cases are separate. No all-parameter/all-topology guarantee.",
   "statusDefinitions": {
@@ -147,6 +147,22 @@
         "loft-rotate-linear-pattern-mixed"
       ],
       "scope": "Actual native two-copy proof, corrected same-camera mixed scene, physical line/window/opacity and selector controls passed owner checks and actual camera/four/small image review. Exact represented spur cancellation retains the nonzero triangle. Full frozen-source package/consumer/Agent/Model checks are recorded separately."
+    },
+    {
+      "id": "features-eight-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/features/validation/validation-receipt.json",
+      "caseIds": [
+        "mirror",
+        "scale",
+        "linear-pattern-touching",
+        "linear-feature-pattern",
+        "rectangular-feature-pattern",
+        "offset-face",
+        "replace-face",
+        "delete-face-heal-bore"
+      ],
+      "scope": "Eight actual native documents/prefix snapshots passed independent native owner proofs and reviewed camera/four/small CPU outputs. Same-context identity policies are per case; all48 images matched the accepted sequential renders. Full frozen-source package/consumer/baseline checks are recorded separately."
     }
   ],
   "features": [
@@ -779,16 +795,35 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted mirror input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "mirror"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-mirror",
+          "projectionCase": "mirror",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "scale",
@@ -799,16 +834,35 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted scale input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "scale"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-scale",
+          "projectionCase": "scale",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "linear-pattern",
@@ -825,15 +879,20 @@
       },
       "status": "current-pass",
       "evidence": [
-        "mixed-chain-scoped-20261128"
+        "mixed-chain-scoped-20261128",
+        "features-eight-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Retain this exact count2/spacing30/X-axis rotated-loft representative. Select other admitted pattern variants separately; no all-pattern claim.",
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
       "evidenceCases": [
         {
           "evidence": "mixed-chain-scoped-20261128",
           "case": "loft-rotate-linear-pattern"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "linear-pattern-touching"
         }
       ],
       "variants": [
@@ -845,8 +904,18 @@
           ],
           "nextAction": "Preserve this admitted variant and measured name/current-ID contract; all other pattern variants remain separate gaps.",
           "projectionCase": "loft-rotate-linear-pattern"
+        },
+        {
+          "id": "feature-linear-pattern-touching",
+          "projectionCase": "linear-pattern-touching",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
         }
-      ]
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "linear-feature-pattern",
@@ -857,16 +926,35 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted linear-feature-pattern input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "linear-feature-pattern"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-linear-feature-pattern",
+          "projectionCase": "linear-feature-pattern",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "rectangular-feature-pattern",
@@ -877,16 +965,35 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted rectangular-feature-pattern input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "rectangular-feature-pattern"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-rectangular-feature-pattern",
+          "projectionCase": "rectangular-feature-pattern",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "fill-feature-pattern",
@@ -1182,16 +1289,35 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted offset-face input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "offset-face"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-offset-face",
+          "projectionCase": "offset-face",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "replace-face",
@@ -1202,16 +1328,35 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted replace-face input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "replace-face"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-replace-face",
+          "projectionCase": "replace-face",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "delete-face",
@@ -1222,16 +1367,35 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+        "note": "Actual exact admitted feature input and cached-prefix native geometry passed reviewed CPU projection; per-case identity map is recorded."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted delete-face input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this bounded authored variant. Select remaining modes/parameters separately with actual native-to-projection proof.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "delete-face-heal-bore"
+        }
+      ],
+      "variants": [
+        {
+          "id": "feature-delete-face-heal-bore",
+          "projectionCase": "delete-face-heal-bore",
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Preserve this literal case and actual identity contract; additional modes/parameters stay separate gaps."
+        }
+      ],
+      "scopeNotes": "Only the exact identified variant(s) passed. Qualified feature membership and final operation differ in the scale case. Do not infer a universal topology/reference identity rule."
     },
     {
       "kind": "split-face",
@@ -10087,11 +10251,66 @@
       "signature": "CadPartSnapshot",
       "family": "authored-native-evaluation",
       "outputRoute": "native-output[].brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "features-eight-scoped-20261128"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain actual cached prefix-append use in these eight fixtures; other edit/recalculation modes remain pending.",
+      "evidenceCases": [
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "mirror"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "scale"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "linear-pattern-touching"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "linear-feature-pattern"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "rectangular-feature-pattern"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "offset-face"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "replace-face"
+        },
+        {
+          "evidence": "features-eight-scoped-20261128",
+          "case": "delete-face-heal-bore"
+        }
+      ],
+      "variants": [
+        {
+          "id": "cached-prefix-eight-feature-fixtures",
+          "evaluationCases": [
+            "mirror",
+            "scale",
+            "linear-pattern-touching",
+            "linear-feature-pattern",
+            "rectangular-feature-pattern",
+            "offset-face",
+            "replace-face",
+            "delete-face-heal-bore"
+          ],
+          "status": "current-pass",
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "nextAction": "Retain this actual public cached prefix workflow; additional reevaluation modes require separate proof."
+        }
+      ]
     },
     {
       "name": "refineCurveWide",
@@ -14469,6 +14688,23 @@
       "owner": "root-sequenced geometry-high/implementation-medium",
       "status": "not-run",
       "acceptance": "One admitted bounded representative per remaining feature,then short operation chains; preserve explicit refusals and representation diagnostics."
+    },
+    {
+      "stage": "next-eight-authored-features",
+      "owner": "implementation-medium + geometry-high + independent-validation",
+      "status": "current-pass",
+      "caseIds": [
+        "mirror",
+        "scale",
+        "linear-pattern-touching",
+        "linear-feature-pattern",
+        "rectangular-feature-pattern",
+        "offset-face",
+        "replace-face",
+        "delete-face-heal-bore"
+      ],
+      "scope": "Eight exact ordered representatives passed native/image acceptance; full frozen-source outcome external. Other variants and the broad goal remain open.",
+      "acceptance": "Actual document/snapshot membership, qualified operation vs final operation, independent native geometry/material and per-operation identity, one/four/small CPU SVG/PNG, stable invalid controls, prior outputs unchanged."
     }
   ],
   "publicRouteQualification": "Return signatures and explicitly captured native geometry extraction members take priority over symbol names. Structured unknown geometry results stay needs-route-review. Report/helper internals are not snapshotted and do not create individual rendering tasks.",
@@ -15089,6 +15325,700 @@
         }
       ],
       "finalFeatureFunction": "repeatedLoftFeatures"
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/feature-inputs.ts",
+      "exportName": "featureCaseIds",
+      "featureInputFunction": "featureInput",
+      "scope": "Eight pending literal authored variants. Qualified input membership and final operation are distinct; identity contracts must be observed per operation.",
+      "cases": [
+        {
+          "id": "mirror",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "mirror",
+          "qualifiedFeatureId": "m",
+          "finalAuthoredKind": "mirror",
+          "authoredKinds": [
+            "extrude",
+            "mirror"
+          ],
+          "inputFeatures": [
+            {
+              "id": "s",
+              "kind": "sketch",
+              "profile": "polygon",
+              "points": [
+                [
+                  0,
+                  0
+                ],
+                [
+                  10,
+                  0
+                ],
+                [
+                  10,
+                  5
+                ],
+                [
+                  5,
+                  10
+                ],
+                [
+                  0,
+                  10
+                ]
+              ]
+            },
+            {
+              "id": "a",
+              "kind": "extrude",
+              "sketch": "s",
+              "height": 3
+            },
+            {
+              "id": "m",
+              "kind": "mirror",
+              "target": "a",
+              "plane": "yz",
+              "keep": true
+            }
+          ],
+          "inputParameters": {},
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "mirror"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "a",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 10,
+            "preservedFaceIds": 0,
+            "sameSurfaceObjects": 0,
+            "policy": "Record actual native IDs/names after the operation; no blanket retention claim.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "scale",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "scale",
+          "qualifiedFeatureId": "k",
+          "finalAuthoredKind": "rotate",
+          "authoredKinds": [
+            "extrude",
+            "scale",
+            "translate",
+            "rotate"
+          ],
+          "inputFeatures": [
+            {
+              "id": "s",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                10,
+                10
+              ]
+            },
+            {
+              "id": "a",
+              "kind": "extrude",
+              "sketch": "s",
+              "height": 5
+            },
+            {
+              "id": "k",
+              "kind": "scale",
+              "target": "a",
+              "factor": 2
+            },
+            {
+              "id": "t",
+              "kind": "translate",
+              "target": "k",
+              "offset": [
+                1,
+                2,
+                3
+              ]
+            },
+            {
+              "id": "r",
+              "kind": "rotate",
+              "target": "t",
+              "axis": "z",
+              "angle": 30
+            }
+          ],
+          "inputParameters": {},
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "scale"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "t",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 6,
+            "preservedFaceIds": 0,
+            "sameSurfaceObjects": 0,
+            "policy": "Record actual native IDs/names after the operation; no blanket retention claim.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "linear-pattern-touching",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "linear-pattern",
+          "qualifiedFeatureId": "p",
+          "finalAuthoredKind": "linear-pattern",
+          "authoredKinds": [
+            "extrude",
+            "hole",
+            "linear-pattern"
+          ],
+          "inputFeatures": [
+            {
+              "id": "s",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                10,
+                10
+              ]
+            },
+            {
+              "id": "e",
+              "kind": "extrude",
+              "sketch": "s",
+              "height": 2
+            },
+            {
+              "id": "h",
+              "kind": "hole",
+              "target": "e",
+              "center": [
+                5,
+                5
+              ],
+              "radius": 1
+            },
+            {
+              "id": "p",
+              "kind": "linear-pattern",
+              "target": "h",
+              "axis": "x",
+              "spacing": 10,
+              "count": 3
+            }
+          ],
+          "inputParameters": {},
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "linear-pattern-touching"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "h",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 16,
+            "preservedFaceIds": 0,
+            "sameSurfaceObjects": 0,
+            "policy": "Record actual native IDs/names after the operation; no blanket retention claim.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "linear-feature-pattern",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "linear-feature-pattern",
+          "qualifiedFeatureId": "repeat",
+          "finalAuthoredKind": "linear-feature-pattern",
+          "authoredKinds": [
+            "extrude",
+            "translate",
+            "difference",
+            "linear-feature-pattern"
+          ],
+          "inputFeatures": [
+            {
+              "id": "baseSketch",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                60,
+                30
+              ]
+            },
+            {
+              "id": "base",
+              "kind": "extrude",
+              "sketch": "baseSketch",
+              "height": 10
+            },
+            {
+              "id": "toolSketch",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                8
+              ],
+              "max": [
+                4,
+                12
+              ]
+            },
+            {
+              "id": "tool",
+              "kind": "extrude",
+              "sketch": "toolSketch",
+              "height": 10
+            },
+            {
+              "id": "seedPosition",
+              "kind": "translate",
+              "target": "tool",
+              "offset": [
+                {
+                  "parameter": "seedX"
+                },
+                0,
+                0
+              ]
+            },
+            {
+              "id": "seed",
+              "kind": "difference",
+              "target": "base",
+              "tool": "seedPosition"
+            },
+            {
+              "id": "repeat",
+              "kind": "linear-feature-pattern",
+              "target": "seed",
+              "axis": "x",
+              "spacing": {
+                "parameter": "spacing"
+              },
+              "count": 3
+            }
+          ],
+          "inputParameters": {
+            "seedX": 8,
+            "spacing": 16
+          },
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "linear-feature-pattern"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "seed",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 18,
+            "preservedFaceIds": 0,
+            "sameSurfaceObjects": 0,
+            "policy": "Record actual native IDs/names after the operation; no blanket retention claim.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "rectangular-feature-pattern",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "rectangular-feature-pattern",
+          "qualifiedFeatureId": "repeat",
+          "finalAuthoredKind": "rectangular-feature-pattern",
+          "authoredKinds": [
+            "extrude",
+            "translate",
+            "difference",
+            "rectangular-feature-pattern"
+          ],
+          "inputFeatures": [
+            {
+              "id": "baseSketch",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                60,
+                40
+              ]
+            },
+            {
+              "id": "base",
+              "kind": "extrude",
+              "sketch": "baseSketch",
+              "height": 10
+            },
+            {
+              "id": "toolSketch",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                8
+              ],
+              "max": [
+                {
+                  "parameter": "width"
+                },
+                12
+              ]
+            },
+            {
+              "id": "tool",
+              "kind": "extrude",
+              "sketch": "toolSketch",
+              "height": 10
+            },
+            {
+              "id": "seedPosition",
+              "kind": "translate",
+              "target": "tool",
+              "offset": [
+                {
+                  "parameter": "seedX"
+                },
+                0,
+                0
+              ]
+            },
+            {
+              "id": "seed",
+              "kind": "difference",
+              "target": "base",
+              "tool": "seedPosition"
+            },
+            {
+              "id": "repeat",
+              "kind": "rectangular-feature-pattern",
+              "target": "seed",
+              "axis": "x",
+              "spacing": {
+                "parameter": "spacing"
+              },
+              "count": 3,
+              "axis2": "y",
+              "spacing2": {
+                "parameter": "spacing2"
+              },
+              "count2": 2
+            }
+          ],
+          "inputParameters": {
+            "seedX": 8,
+            "width": 4,
+            "spacing": 16,
+            "spacing2": 16
+          },
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "rectangular-feature-pattern"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "seed",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 30,
+            "preservedFaceIds": 0,
+            "sameSurfaceObjects": 0,
+            "policy": "Record actual native IDs/names after the operation; no blanket retention claim.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "offset-face",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "offset-face",
+          "qualifiedFeatureId": "offset",
+          "finalAuthoredKind": "offset-face",
+          "authoredKinds": [
+            "extrude",
+            "offset-face"
+          ],
+          "inputFeatures": [
+            {
+              "id": "sketch",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                10,
+                20
+              ]
+            },
+            {
+              "id": "b",
+              "kind": "extrude",
+              "sketch": "sketch",
+              "height": 30,
+              "from": 0
+            },
+            {
+              "id": "offset",
+              "kind": "offset-face",
+              "target": "b",
+              "face": "b.top",
+              "distance": 5
+            }
+          ],
+          "inputParameters": {},
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "offset-face"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "b",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 6,
+            "preservedFaceIds": 6,
+            "sameSurfaceObjects": 1,
+            "policy": "Native rectangular face edit retains all topology, curve and pcurve IDs; geometry is checked separately.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "replace-face",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "replace-face",
+          "qualifiedFeatureId": "replace",
+          "finalAuthoredKind": "replace-face",
+          "authoredKinds": [
+            "extrude",
+            "replace-face"
+          ],
+          "inputFeatures": [
+            {
+              "id": "sketch",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                40,
+                30
+              ]
+            },
+            {
+              "id": "b",
+              "kind": "extrude",
+              "sketch": "sketch",
+              "height": 10,
+              "from": 0
+            },
+            {
+              "id": "replace",
+              "kind": "replace-face",
+              "target": "b",
+              "face": "b.side1",
+              "plane": {
+                "origin": [
+                  37,
+                  60,
+                  0
+                ],
+                "normal": [
+                  2,
+                  0,
+                  -1
+                ]
+              }
+            }
+          ],
+          "inputParameters": {},
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "replace-face"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "b",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 6,
+            "preservedFaceIds": 6,
+            "sameSurfaceObjects": 2,
+            "policy": "Native rectangular face edit retains all topology, curve and pcurve IDs; geometry is checked separately.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        },
+        {
+          "id": "delete-face-heal-bore",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "delete-face",
+          "qualifiedFeatureId": "heal",
+          "finalAuthoredKind": "delete-face",
+          "authoredKinds": [
+            "extrude",
+            "hole",
+            "delete-face"
+          ],
+          "inputFeatures": [
+            {
+              "id": "s",
+              "kind": "sketch",
+              "profile": "rectangle",
+              "min": [
+                0,
+                0
+              ],
+              "max": [
+                40,
+                30
+              ]
+            },
+            {
+              "id": "b",
+              "kind": "extrude",
+              "sketch": "s",
+              "height": 10,
+              "from": 0
+            },
+            {
+              "id": "h",
+              "kind": "hole",
+              "target": "b",
+              "center": [
+                11,
+                9
+              ],
+              "radius": 3
+            },
+            {
+              "id": "heal",
+              "kind": "delete-face",
+              "target": "h",
+              "face": "h.side0#1"
+            }
+          ],
+          "inputParameters": {},
+          "evidence": [
+            "features-eight-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "features-eight-scoped-20261128",
+              "case": "delete-face-heal-bore"
+            }
+          ],
+          "scope": "Only this exact document and its actual prefix API/qualified member/native output and reviewed CPU projections. Other modes/parameters remain unqualified.",
+          "evaluationApis": [
+            "evaluateCadPart",
+            "reevaluate"
+          ],
+          "identityContract": {
+            "sourceStage": "h",
+            "comparedTo": "final output in the same cached evaluation context",
+            "nativeFacesObserved": 6,
+            "preservedFaceIds": 6,
+            "sameSurfaceObjects": 6,
+            "policy": "Healing one selected cylindrical half removes the whole sole bore; surviving native support/entity objects retain identity.",
+            "proofSource": "packages/barocss-cad-projection/examples/feature-oracles.ts#verifyFeatureGeometry"
+          }
+        }
+      ],
+      "inputProtocol": {
+        "format": "barocss-cad-part",
+        "version": 1,
+        "units": "mm"
+      },
+      "evaluationSource": "packages/barocss-cad-projection/examples/feature-fixtures.ts",
+      "evaluationFunction": "buildFeatureCase"
     }
   ],
   "emptyResultContract": {

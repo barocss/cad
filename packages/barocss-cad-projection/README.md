@@ -345,3 +345,20 @@ The next bounded example combines the actual loft→rotate→two-copy linear-pat
 This repetition invokes a native Boolean that rebuilds opaque IDs. It preserves measured face names such as`L.top` and`L.top@1`; deterministic current name/ID maps and selector equivalence must be checked on the actual result. A pre-pattern ID is stale and must not silently select a new face. This is one count2/spacing30 pattern variant,not every pattern mode. Physical UV-window, line/color occlusion, item identity, input preservation and actual Node SVG/PNG checks cover this one scene. The full frozen-source result is recorded at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain/validation/validation-receipt.json`.
 
 Internally generated fill rings can remove exact adjacent/cyclic repeated points and exactly reversible backtracking spurs. This cleanup keeps the existing coordinates, nonzero region and signed area, with work charged to the existing limit. It uses no distance threshold. The public manual-polygon checks remain strict. The mixed example exposed a nonzero triangle with a zero-area spur; removing the whole polygon would lose valid vector geometry. Its exact coordinate/edge proof and original failed render are preserved with the external evidence.
+
+## Eight authored feature examples
+
+```sh
+pnpm --filter @barocss/cad-projection example:features mirror /tmp/cad-projection-features
+pnpm --filter @barocss/cad-projection example:features placement /tmp/cad-projection-features
+pnpm --filter @barocss/cad-projection example:features pattern /tmp/cad-projection-features
+pnpm --filter @barocss/cad-projection example:features face-edit /tmp/cad-projection-features
+pnpm --filter @barocss/cad-projection example:features all /tmp/cad-projection-features
+pnpm --filter @barocss/cad-projection test:features
+```
+
+The ordered case IDs are `mirror`, `scale`, `linear-pattern-touching`, `linear-feature-pattern`, `rectangular-feature-pattern`, `offset-face`, `replace-face` and `delete-face-heal-bore`. No arguments selects `all` and `/tmp/cad-projection-features`. Unknown cases, flags and extra arguments fail explicitly. Each case writes `<id>-camera`, `<id>-four` and `<id>-small` SVG/PNG plus `<id>-receipt.json`, at 900 × 700 / 40, 1000 × 1000 / 40 and 320 × 240 / 16 pixels/padding. The fixed custom camera and hidden lines off remain unchanged. Images contain no labels.
+
+These inputs use the actual authored evaluator and cached `reevaluate` prefix appends. Receipts keep the full input document, qualified feature ID/kind, final operation/output IDs, native proof, invalid controls and measured timings. The scale case qualifies feature `k: scale` within its input, then ends with `r: rotate`. A qualified feature need not be the final operation. Blue selects every actual native output; it does not mark changed faces.
+
+All eight bounded inputs passed actual native geometry, operation-specific identity and reviewed CPU image checks. The full frozen-source result is recorded separately in `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/features/validation/validation-receipt.json`. The touching three-bore body pattern is separate from the already qualified disjoint two-copy loft pattern. Native operations may retain topology/support references or rebuild opaque IDs. Only the observed per-case contract is recorded. Healing a sole cylindrical bore does not imply arbitrary-face deletion. Other modes, parameters and feature combinations remain untested.
