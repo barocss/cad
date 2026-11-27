@@ -16,7 +16,7 @@ import { VIEW_IDS, type ViewId, type XY } from '../drawing/types';
 import type { DirectDisplay } from '../engine/direct';
 import { loadDirect } from '../engine/directModule';
 import type { DisplayMesh } from '../engine/mesh';
-import { curvePoints, rasterSegment, encodePng as png } from '@barocss/cad-projection';
+import { curvePoints, rasterSegment, rasterDepthTriangle, encodePng as png } from '@barocss/cad-projection';
 
 const CELL = 500, MARGIN = 28, W = CELL * 2, H = CELL * 2;
 const LAYOUT = 'one 1000 × 1000 PNG, four views: front (top left), top (top right), right (bottom left), isometric (bottom right); third-angle';
@@ -54,18 +54,8 @@ function label(x: number, y: number, n: number, hot: boolean): void {
 // The id buffer of one cell: the nearest face at each pixel (−1: none), and its depth.
 const ids = new Int32Array(CELL * CELL), depth = new Float32Array(CELL * CELL);
 function triangle(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number): void {
-  const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx))), xb = Math.min(CELL - 1, Math.ceil(Math.max(ax, bx, cx)));
-  const ya = Math.max(0, Math.floor(Math.min(ay, by, cy))), yb = Math.min(CELL - 1, Math.ceil(Math.max(ay, by, cy)));
-  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(area) < 1e-12) return;
-  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
-    const px = x + 0.5, py = y + 0.5;
-    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area, w2 = 1 - w0 - w1;
-    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-    const z = w0 * az + w1 * bz + w2 * cz, k = y * CELL + x;
-    if (z > depth[k]) { depth[k] = z; ids[k] = id; }
-  }
+  rasterDepthTriangle(ids, depth, CELL, CELL, ax, ay, az, bx, by, bz, cx, cy, cz, id);
 }
-
 /**
  * Each pixel's distance (chamfer 1, √2) to the nearest pixel of another face or of none: a label goes where its
  * face's is largest, the point deepest inside what shows (not the centre of a face with a hole in it).

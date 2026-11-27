@@ -9,9 +9,12 @@ export type ProjectionItem =
   | (ProjectionItemIdentity & { kind: 'surface'; surface: Surface; trims?: readonly ProjectionTrimLoop[] })
   | (ProjectionItemIdentity & { kind: 'mesh'; positions: ArrayLike<number>; indices: ArrayLike<number> | null; open?: boolean })
   | { kind: 'hidden'; id: string };
-export interface SceneProjectionOptions extends Omit<ProjectionOptions, 'prefixes' | 'curves'> {
+export interface SceneFillSelection { item: string; face?: string; color: string }
+export interface SceneProjectionOptions extends Omit<ProjectionOptions, 'prefixes' | 'curves' | 'fills'> {
   /** Throw on failed adaptation or unexpectedly missing output. Default: true. */
   strict?: boolean;
+  /** Optional opaque colors for a visible area item or one of its native faces. */
+  fills?: readonly SceneFillSelection[];
   /** Sampling control in model millimetres. Not a certified global error bound. */
   chordTolerance?: number;
   surfaceSegments?: number;

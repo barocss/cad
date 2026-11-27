@@ -148,17 +148,38 @@ writeFileSync('face-guides.svg',renderSvg(boundaryRounded));
 writeFileSync('face-guides.png',await renderPng(boundaryRounded));
 
 
-writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), faceGuideEdges: faceGuideEdges.length, circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
-console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, SVG, PNG, and small view.');
+const fillDocument = projectBreps(breps, { view: 'top', fills: [{bodyIndex:0,color:'#dbeafe'}] });
+assert.match(renderSvg(fillDocument), /fill="#dbeafe"/);
+assert.doesNotMatch(renderSvg(fillDocument), /<image|data:image|stroke-dasharray/);
+assert.notDeepEqual(await renderPng(fillDocument), await renderPng(projectBreps(breps,{view:'top'})));
+assert.deepEqual(projectBreps(breps,{fills:[]}),projectBreps(breps));
+writeFileSync('selected-fill.svg',renderSvg(fillDocument));
+writeFileSync('selected-fill.png',await renderPng(fillDocument));
+const face = breps[0].faces[0];
+const fillFace = projectBreps(breps,{fills:[{bodyIndex:0,face:face.name??face.id,color:'#dbeafe'}]});
+assert.equal(fillFace.views.length,1);
+const mixedFilled = projectGeometry([{id:'plate',kind:'brep',brep:breps[0]},{id:'sheet',kind:'surface',surface:plane}],{view:'top',fills:[{item:'plate',color:'#dbeafe'},{item:'sheet',color:'#fed7aa'}]});
+assert.equal(mixedFilled.complete,true);
+assert.match(renderSvg(mixedFilled),/fill="#dbeafe"/);
+assert.match(renderSvg(mixedFilled),/fill="#fed7aa"/);
+assert.equal(projectFourViews(breps,{fills:[{bodyIndex:0,color:'#dbeafe'}]}).views.length,4);
+assert.equal(projectGeometryFourViews([{id:'plate',kind:'brep',brep:breps[0]}],{fills:[{item:'plate',color:'#dbeafe'}]}).views.length,4);
+assert.throws(()=>projectBreps(breps,{fills:[{bodyIndex:0,color:'blue'}]}));
+assert.throws(()=>projectGeometry([{id:'plate',kind:'brep',brep:breps[0]}],{fills:[{item:'missing',color:'#dbeafe'}]}));
+
+writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), faceGuideEdges: faceGuideEdges.length, selectedFills: true, circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
+console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, selected fills, SVG, PNG, and small view.');
 `;
   writeFileSync(join(temp, 'smoke.mjs'), smoke);
   execFileSync(process.execPath, [join(temp, 'smoke.mjs')], { cwd: temp, stdio: 'inherit' });
   writeFileSync(join(temp, 'types.mts'), `
 import { evaluateCadPart, type Brep } from '@barocss/cad';
-import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, renderPng, renderSvg, type ProjectionItem, type SceneProjectionOptions, type ProjectionCamera, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
+import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, renderPng, renderSvg, type ProjectionItem, type SceneProjectionOptions, type ProjectionCamera, type ProjectionDocument, type ProjectionOptions, type RenderOptions, type ProjectionFillSelection, type SceneFillSelection } from '@barocss/cad-projection';
 const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [] });
 const breps: Brep[] = part.outputs.map(output => output.brep);
-const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true, faceGuides: true };
+const nativeFill: ProjectionFillSelection = {bodyIndex:0,color:'#dbeafe'};
+const sceneFill: SceneFillSelection = {item:'0',color:'#dbeafe'};
+const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true, faceGuides: true, fills: [nativeFill] };
 const camera: ProjectionCamera = { position: [320, -440, 280], target: [100, 0, 100], up: [0, 0, 1] };
 const doc: ProjectionDocument = projectBreps(breps, { camera });
 const four: ProjectionDocument = projectFourViews(breps, { orientation: options.orientation });
@@ -167,7 +188,7 @@ const render: RenderOptions = { width: 160, height: 120, padding: 12, hiddenLine
 const svg: string = renderSvg(doc, render);
 const png: Promise<Uint8Array> = renderPng(doc, render);
 const items: ProjectionItem[] = breps.map((brep,i)=>({id:String(i),kind:'brep',brep}));
-const sceneOptions: SceneProjectionOptions = {camera,strict:false,chordTolerance:.05,surfaceSegments:12,faceGuides:true};
+const sceneOptions: SceneProjectionOptions = {camera,strict:false,chordTolerance:.05,surfaceSegments:12,faceGuides:true,fills:[sceneFill]};
 const scene = projectGeometry(items,sceneOptions);
 const sceneFour = projectGeometryFourViews(items,{strict:false});
 for (const view of scene.views) for (const edge of view.projection.edges) {
@@ -180,13 +201,15 @@ for (const view of scene.views) for (const edge of view.projection.edges) {
     void [face,directions,sampling,bodyIndex];
   }
 }
-void [svg,png,scene.coverage,sceneFour.complete];
+const faceDocument = projectBreps(breps,{fills:[{bodyIndex:0,face:'native-face-id',color:'#dbeafe'}]});
+const filledFour = projectGeometryFourViews(items,{fills:[{item:'0',face:'native-face-id',color:'#dbeafe'}]});
+void [svg,png,scene.coverage,sceneFour.complete,faceDocument,filledFour];
 `);
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(temp, 'types.mts')], { cwd: temp, stdio: 'inherit' });
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
-    for (const name of ['face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
+    for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
 } finally {

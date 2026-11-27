@@ -15,3 +15,40 @@ export function rasterSegment(img: Uint8ClampedArray, W: number, H: number, x0: 
   return phase + l;
 }
 
+
+/** Shared triangle depth/ID primitive. Larger depth wins; ties keep the previous ID.
+ * Keep Float32 depth storage and arithmetic identical to the existing Agent renderer.
+ */
+export function rasterDepthTriangle(ids: Int32Array, depth: Float32Array, W: number, H: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number): void {
+  const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx))), xb = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
+  const ya = Math.max(0, Math.floor(Math.min(ay, by, cy))), yb = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
+  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(area) < 1e-12) return;
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+    const px = x + 0.5, py = y + 0.5;
+    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area, w2 = 1 - w0 - w1;
+    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+    const z = w0 * az + w1 * bz + w2 * cz, k = y * W + x;
+    if (z > depth[k]) { depth[k] = z; ids[k] = id; }
+  }
+}
+
+/** Paint already-visible convex fill polygons with the shared CPU triangle mask. */
+export function rasterFillPolygons(img: Uint8ClampedArray, W: number, H: number, fills: readonly import('./fill-visibility.js').ProjectedFill[], scale: number, ox: number, oy: number): void {
+  if (!fills.length) return;
+  const ids = new Int32Array(W * H).fill(-1), depth = new Float32Array(W * H).fill(-Infinity);
+  const colors = fills.map(fill => [parseInt(fill.color.slice(1, 3), 16), parseInt(fill.color.slice(3, 5), 16), parseInt(fill.color.slice(5, 7), 16)]);
+  fills.forEach((fill, id) => {
+    for (const polygon of fill.polygons) {
+      const a = polygon[0], ax = ox + scale * a[0], ay = oy - scale * a[1];
+      for (let i = 1; i + 1 < polygon.length; i++) {
+        const b = polygon[i], c = polygon[i + 1];
+        // All polygons are already visibility-clipped. Paint order only resolves shared raster boundaries.
+        rasterDepthTriangle(ids, depth, W, H, ax, ay, id, ox + scale * b[0], oy - scale * b[1], id, ox + scale * c[0], oy - scale * c[1], id, id);
+      }
+    }
+  });
+  for (let pixel = 0; pixel < ids.length; pixel++) {
+    const id = ids[pixel]; if (id < 0) continue;
+    const color = colors[id], at = pixel * 4; img[at] = color[0]; img[at + 1] = color[1]; img[at + 2] = color[2];
+  }
+}

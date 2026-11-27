@@ -122,7 +122,7 @@ SVG preserves the kernel's lines and analytic projected circular arcs as vectors
 
 The native B-rep must carry a representation that the kernel recognizes as circular. Other curves, including unsupported circular representations and general NURBS, can be returned as sampled polylines. Each such edge produces `POLYLINE_APPROXIMATION` in `diagnostics`. General silhouettes can also derive from tessellation, even when simplified to a straight segment. See `notes` for the general fidelity boundary.
 
-Visibility uses the kernel's tessellated faces, sampled curve probes, and tolerance policy. Exact SVG arc geometry does not make visibility boundaries exact. Increase `segmentsPerQuarter` when suitable; this does not certify a geometric tolerance. PNG rasterizes strokes on the CPU and uses the existing Agent curve sampler (64 steps per turn, at least four per arc). PNG pixels are not an exact curve representation. There is no surface fill in this package.
+Visibility uses the kernel's tessellated faces, sampled curve probes, and tolerance policy. Exact SVG arc geometry does not make visibility boundaries exact. Increase `segmentsPerQuarter` when suitable; this does not certify a geometric tolerance. PNG rasterizes strokes on the CPU and uses the existing Agent curve sampler (64 steps per turn, at least four per arc). PNG pixels are not an exact curve representation. Optional selected-area fills use visible tessellation polygons. Fill boundaries have tessellation accuracy; they are not analytic surface trims. Stroke geometry retains the arc behavior described above.
 
 Empty input, invalid view directions, invalid output dimensions, and kernel failures throw errors. They do not produce a successful blank result. Unsupported geometry is subject to the kernel's own refusal or sampled-output behavior. This package does not create sections or repair geometry.
 
@@ -187,3 +187,37 @@ pnpm --filter @barocss/cad-projection example:robot-mixed /tmp/cad-projection-ro
 ```
 
 This saves separate `robot-tube-subd-face-guides-camera.png` / `.svg` and `robot-tube-subd-face-guides-receipt.json` files. The default command and its existing filenames remain unchanged. For complete guide curves, add `--continuous-guides`; this enables guides and saves separate `robot-tube-subd-face-guides-continuous-*` files. Both receipts record `projectionFlags` and `render.faceGuideStyle`; the camera, 1400 × 1100 size, 50-pixel padding, and `hiddenLines: false` are unchanged.
+
+## Selective color fills
+
+Set `fills` during projection to color selected parts or faces. This is an optional illustration layer beneath all outlines and face guides. Hidden lines remain off unless enabled at render time. Omitting `fills`, or passing `fills: []`, preserves the existing projection and rendered output.
+
+```ts
+// Mixed scenes select an item by its stable ID. Omit face to color the whole part.
+const highlighted = projectGeometry(items, {
+  camera,
+  faceGuides: true,
+  fills: [{ item: 'housing', color: '#dbeafe' }],
+});
+await writeFile('highlighted.svg', renderSvg(highlighted));
+await writeFile('highlighted.png', await renderPng(highlighted));
+
+// Native B-rep convenience functions select the input body index.
+const face = brep.faces[0];
+const selectedFace = projectBreps([brep], {
+  view: 'iso',
+  fills: [{ bodyIndex: 0, face: face.name ?? face.id, color: '#dbeafe' }],
+});
+```
+
+Both one-view and four-view functions accept fills. Colors must use six hexadecimal digits (`#rrggbb`). A face selector accepts the native face name or ID; use IDs from the current B-rep. Missing or ambiguous bodies, items, or faces, invalid colors, and selections without supported area geometry are errors. The last matching selector sets the color for each face. Free curves and deliberately hidden items cannot receive a fill.
+
+Unselected geometry still occludes selected areas. Selected color therefore cannot show through a foreground part or cover a real hole. SVG contains vector paths, not an embedded image. PNG uses the same visible polygon regions on the CPU. Fills use the shared tessellation and its approximation limits, including for raw surfaces, meshes, and SubD output. They do not convert sampled geometry into exact analytic boundaries.
+
+To color the robot hand pale blue while keeping short face-guide strokes, the existing camera, and hidden lines off:
+
+```sh
+pnpm --filter @barocss/cad-projection example:robot-mixed /tmp/cad-projection-robot-highlight --highlight-hand
+```
+
+This writes separate `robot-tube-subd-highlight-hand-camera.svg`, `.png`, and `robot-tube-subd-highlight-hand-receipt.json` files. The receipt records the fill selector and rendering options. The image is 1400 × 1100 with 50-pixel padding. The camera remains position `[340, -420, 300]`, target `[65, 0, 65]`, and up `[0, 0, 1]`. Add `--continuous-guides` only to inspect full guide curves; that comparison uses a separate filename.
