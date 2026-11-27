@@ -1,0 +1,109 @@
+// Verify packed JavaScript and declarations from an external Node process. No install or network access.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '../../..');
+const require = createRequire(join(process.env.REPO_DEPS_ROOT ?? root, 'package.json'));
+const temp = mkdtempSync(join(tmpdir(), 'cad-projection-consumer-'));
+try {
+  for (const name of ['cad', 'cad-projection']) {
+    const source = join(root, `packages/barocss-${name}`);
+    const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
+    execFileSync('pnpm', ['pack', '--pack-destination', temp], { cwd: source, stdio: 'pipe', encoding: 'utf8' });
+    const destination = join(temp, `node_modules/@barocss/${name}`);
+    mkdirSync(destination, { recursive: true });
+    execFileSync('tar', ['-xzf', join(temp, `barocss-${name}-${manifest.version}.tgz`), '-C', destination, '--strip-components=1']);
+    const packed = JSON.parse(readFileSync(join(destination, 'package.json'), 'utf8'));
+    assert.equal(packed.exports['.'].import, './dist/index.js');
+    assert.equal(packed.exports['.'].types, './dist/index.d.ts');
+    // A source export must not mask a missing compiled file or declaration.
+    rmSync(join(destination, 'src'), { recursive: true, force: true });
+  }
+  const smoke = `
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { evaluateCadPart } from '@barocss/cad';
+import { projectBreps, renderSvg, renderPng } from '@barocss/cad-projection';
+assert.equal(typeof document, 'undefined');
+assert.equal(typeof window, 'undefined');
+assert.equal(typeof OffscreenCanvas, 'undefined');
+Object.defineProperty(globalThis, 'navigator', { configurable: true, get() { throw new Error('No navigator or GPU is allowed'); } });
+const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
+  { id: 'outline', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 48] },
+  { id: 'plate', kind: 'extrude', sketch: 'outline', height: 6 },
+  { id: 'bore-a', kind: 'hole', target: 'plate', center: [20, 24], radius: 4 },
+  { id: 'bore-b', kind: 'hole', target: 'bore-a', center: [56, 24], radius: 6 },
+] });
+assert.equal(part.outputs.length, 1);
+const breps = part.outputs.map(output => output.brep);
+const sheet = projectBreps(breps);
+assert.deepEqual(sheet.views.map(view => view.id), ['front', 'top', 'right', 'iso']);
+const top = sheet.views.find(view => view.id === 'top').projection;
+const rims = new Map();
+for (const edge of top.edges) if (edge.circle) for (const piece of edge.pieces) {
+  if (!piece.visible || piece.ink === false || piece.curve.kind !== 'arc') continue;
+  const key = [...edge.circle.center, edge.circle.radius].map(n => n.toFixed(9)).join(',');
+  const rim = rims.get(key) ?? { center: edge.circle.center, radius: edge.circle.radius, normal: edge.circle.normal, sweep: 0 };
+  rim.sweep += Math.abs(piece.curve.t1 - piece.curve.t0);
+  rims.set(key, rim);
+}
+const circles = [...rims.values()];
+assert.equal(circles.length, 2, 'both top bore rims retain circular geometry');
+circles.sort((a, b) => a.radius - b.radius);
+for (const [i, circle] of circles.entries()) {
+  assert.ok(Math.abs(circle.radius - [4, 6][i]) < 1e-9);
+  assert.ok(Math.abs(circle.sweep - 2 * Math.PI) < 1e-9, 'each rim covers one complete circle');
+}
+assert.ok(sheet.views.find(view => view.id === 'front').projection.edges.some(edge => edge.pieces.some(piece => !piece.visible && piece.ink !== false)), 'the bore walls have hidden ink');
+const svg = renderSvg(sheet);
+assert.match(svg, /stroke-dasharray="4 4"/);
+assert.match(svg, / A 1 1 /);
+assert.doesNotMatch(svg, /<text|<foreignObject|<canvas/);
+writeFileSync('plate-four.svg', svg);
+const dimensions = bytes => [new DataView(bytes.buffer, bytes.byteOffset).getUint32(16), new DataView(bytes.buffer, bytes.byteOffset).getUint32(20)];
+const png = await renderPng(sheet);
+assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+assert.deepEqual(dimensions(png), [1000, 1000]);
+writeFileSync('plate-four.png', png);
+for (const view of ['front', 'top', 'right', 'iso']) {
+  const single = projectBreps(breps, { view });
+  assert.equal(single.views.length, 1);
+  const bytes = await renderPng(single, { width: 320, height: 240 });
+  assert.deepEqual(dimensions(bytes), [320, 240]);
+  writeFileSync('plate-' + view + '.png', bytes);
+  writeFileSync('plate-' + view + '.svg', renderSvg(single, { width: 320, height: 240 }));
+}
+const small = await renderPng(projectBreps(breps, { view: 'top' }), { width: 160, height: 120, padding: 12 });
+assert.deepEqual(dimensions(small), [160, 120]);
+writeFileSync('plate-small.png', small);
+writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, sheet: dimensions(png), single: [320, 240], small: dimensions(small), circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
+console.log('Packed Node consumer passed: four views, two exact circular rims, hidden ink, SVG, PNG, and small view.');
+`;
+  writeFileSync(join(temp, 'smoke.mjs'), smoke);
+  execFileSync(process.execPath, [join(temp, 'smoke.mjs')], { cwd: temp, stdio: 'inherit' });
+  writeFileSync(join(temp, 'types.mts'), `
+import { evaluateCadPart, type Brep } from '@barocss/cad';
+import { projectBreps, renderPng, renderSvg, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
+const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [] });
+const breps: Brep[] = part.outputs.map(output => output.brep);
+const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true };
+const doc: ProjectionDocument = projectBreps(breps, options);
+const render: RenderOptions = { width: 160, height: 120, padding: 12, hiddenLines: true };
+const svg: string = renderSvg(doc, render);
+const png: Promise<Uint8Array> = renderPng(doc, render);
+void [svg, png];
+`);
+  execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(temp, 'types.mts')], { cwd: temp, stdio: 'inherit' });
+  if (process.env.PROJECTION_OUT) {
+    const destination = resolve(process.env.PROJECTION_OUT);
+    mkdirSync(destination, { recursive: true });
+    for (const name of ['plate-four.svg', 'plate-four.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
+  }
+  process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}

@@ -20,6 +20,7 @@ Open [Studio](http://127.0.0.1:52020) to sketch and model parts, edit feature hi
 | Package | Use it to |
 | --- | --- |
 | [`@barocss/cad`](packages/barocss-cad) | Build and inspect solids, evaluate NURBS geometry, and exchange CAD files. |
+| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Project native B-reps into SVG vectors and CPU PNG images without a browser or GPU. |
 | [`@barocss/cad-model`](packages/barocss-cad-model) | Work with editable Studio documents, assemblies, drawings, engineering checks, and agent tools. |
 | [`@barocss/cad-react`](packages/barocss-cad-react) | Compose CAD profiles and solids with React and display results through an existing Viewer. |
 | [`@barocss/cad-interop`](packages/barocss-cad-interop) | Load native assets, adapt geometry to other renderers, and export GLB previews. |
