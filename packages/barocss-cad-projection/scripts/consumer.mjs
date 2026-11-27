@@ -26,7 +26,7 @@ try {
   const smoke = `
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { evaluateCadPart } from '@barocss/cad';
+import { evaluateCadPart, subdBrep } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, projectModel, projectDirectGeometry, renderSvg, renderPng } from '@barocss/cad-projection';
 assert.equal(typeof document, 'undefined');
 assert.equal(typeof window, 'undefined');
@@ -117,8 +117,38 @@ assert.equal(direct.complete,true);
 assert.equal(direct.coverage[1].skipped,true);
 const mixedFour = projectGeometryFourViews([{id:'wire',kind:'curve',curve:line}]);
 assert.equal(mixedFour.views.length,4);
+const supportCoordinates = [[0,1,13,14],[-6,-5,5,6],[-7,-6,6,7]], supportPositions = [], supportFaces = [], supportVertices = new Map();
+const supportVertex = indices => {
+  const key=indices.join(',');let id=supportVertices.get(key);
+  if(id===undefined){id=supportPositions.length/3;supportVertices.set(key,id);supportPositions.push(...indices.map((index,axis)=>supportCoordinates[axis][index]));}
+  return id;
+};
+const supportSide = (axis,fixed,u,v,reverse) => {
+  for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+    const corners=[[i,j],[i+1,j],[i+1,j+1],[i,j+1]].map(([a,b])=>{const indices=[0,0,0];indices[axis]=fixed;indices[u]=a;indices[v]=b;return supportVertex(indices);});
+    supportFaces.push(reverse?corners.reverse():corners);
+  }
+};
+supportSide(0,0,1,2,true);supportSide(0,3,1,2,false);supportSide(1,0,0,2,false);supportSide(1,3,0,2,true);supportSide(2,0,0,1,true);supportSide(2,3,0,1,false);
+const rounded = subdBrep({positions:supportPositions,faces:supportFaces},{id:'rounded'});
+const boundaryItems = [{id:'rounded',kind:'brep',brep:rounded}];
+const defaultRounded = projectGeometry(boundaryItems);
+assert.deepEqual(projectGeometry(boundaryItems,{faceGuides:false}),defaultRounded);
+const boundaryRounded = projectGeometry(boundaryItems,{faceGuides:true});
+const faceGuideEdges = boundaryRounded.views[0].projection.edges.filter(edge=>edge.faceGuide);
+assert.ok(faceGuideEdges.length>0,'packed public option retains illustrative SubD normal-region face guides');
+assert.ok(faceGuideEdges.some(edge=>edge.pieces.some(piece=>piece.ink!==false&&piece.visible)));
+assert.ok(faceGuideEdges.some(edge=>edge.guideSource?.kind==='normal-region-guide'));
+assert.ok(faceGuideEdges.every(edge=>edge.guideSource?.kind==='normal-region-guide'||edge.guideSource?.kind==='native-tangent-join'));
+assert.doesNotMatch(renderSvg(boundaryRounded),/stroke-dasharray/);
+assert.equal(renderSvg(boundaryRounded),renderSvg(boundaryRounded,{faceGuideStyle:'illustration'}));
+assert.notEqual(renderSvg(boundaryRounded,{faceGuideStyle:'continuous'}),renderSvg(boundaryRounded));
+writeFileSync('face-guides-continuous.svg',renderSvg(boundaryRounded,{faceGuideStyle:'continuous'}));
+writeFileSync('face-guides.svg',renderSvg(boundaryRounded));
+writeFileSync('face-guides.png',await renderPng(boundaryRounded));
 
-writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
+
+writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), faceGuideEdges: faceGuideEdges.length, circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
 console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, SVG, PNG, and small view.');
 `;
   writeFileSync(join(temp, 'smoke.mjs'), smoke);
@@ -128,25 +158,35 @@ import { evaluateCadPart, type Brep } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, renderPng, renderSvg, type ProjectionItem, type SceneProjectionOptions, type ProjectionCamera, type ProjectionDocument, type ProjectionOptions, type RenderOptions } from '@barocss/cad-projection';
 const part = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [] });
 const breps: Brep[] = part.outputs.map(output => output.brep);
-const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true };
+const options: ProjectionOptions = { view: 'top', orientation: 'y-', tangentEdges: true, faceGuides: true };
 const camera: ProjectionCamera = { position: [320, -440, 280], target: [100, 0, 100], up: [0, 0, 1] };
 const doc: ProjectionDocument = projectBreps(breps, { camera });
 const four: ProjectionDocument = projectFourViews(breps, { orientation: options.orientation });
 void four;
-const render: RenderOptions = { width: 160, height: 120, padding: 12, hiddenLines: true };
+const render: RenderOptions = { width: 160, height: 120, padding: 12, hiddenLines: true, faceGuideStyle: 'illustration' };
 const svg: string = renderSvg(doc, render);
 const png: Promise<Uint8Array> = renderPng(doc, render);
 const items: ProjectionItem[] = breps.map((brep,i)=>({id:String(i),kind:'brep',brep}));
-const sceneOptions: SceneProjectionOptions = {camera,strict:false,chordTolerance:.05,surfaceSegments:12};
+const sceneOptions: SceneProjectionOptions = {camera,strict:false,chordTolerance:.05,surfaceSegments:12,faceGuides:true};
 const scene = projectGeometry(items,sceneOptions);
 const sceneFour = projectGeometryFourViews(items,{strict:false});
+for (const view of scene.views) for (const edge of view.projection.edges) {
+  const provenance = edge.guideSource;
+  if (provenance?.kind === 'normal-region-guide') {
+    const face: string = provenance.face;
+    const directions: readonly [readonly [number,number,number],readonly [number,number,number]] = provenance.directions;
+    const sampling: 'tessellation' = provenance.sampling;
+    const bodyIndex: number = provenance.bodyIndex;
+    void [face,directions,sampling,bodyIndex];
+  }
+}
 void [svg,png,scene.coverage,sceneFour.complete];
 `);
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(temp, 'types.mts')], { cwd: temp, stdio: 'inherit' });
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
-    for (const name of ['mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
+    for (const name of ['face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
 } finally {

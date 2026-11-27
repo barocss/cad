@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, projectBrepHiddenLines, transformBrep, subdBrep, checkBrep } from '../dist/index.js';
+import { evaluateCadPart, projectBrepHiddenLines, transformBrep, subdBrep, checkBrep, buildBrep, lineCurve, brepFromTriangles, tessellateBrep } from '../dist/index.js';
 import { hiddenGeneratorAlias } from '../dist/brep/brep-hidden-alias.js';
 
 const part = features => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features }).outputs.map(o => o.brep);
@@ -183,6 +183,165 @@ test('an exposed rounded SubD housing has no outer-contour gaps at smooth native
     if (next !== undefined && !seen.has(next)) { seen.add(next); queue.push(next); }
   }
   assert.equal(seen.size, nodes.length, 'the convex housing has exactly one connected exterior contour');
+});
+
+function guideNetwork(projection) {
+  const nodes = [], links = [];
+  // Smaller than0.05 pixels at the700px housing closeup; admits the existing
+  // coincident-ink endpoint cover without claiming exact tessellated visibility.
+  const tolerance = 1e-3;
+  for (const edge of projection.edges) if (edge.faceGuide) for (const piece of edge.pieces) if (piece.visible && piece.ink !== false) {
+    const points = curvePolyline(piece.curve), ends = [];
+    let length = 0; for (let i = 1; i < points.length; i++) length += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    if (length < tolerance) continue; // contract subpixel zero-length strokes, not actual loops
+    for (const point of [points[0], points.at(-1)]) {
+      let index = nodes.findIndex(node => Math.hypot(node.point[0] - point[0], node.point[1] - point[1]) < tolerance);
+      if (index < 0) { index = nodes.length; nodes.push({ point, degree: 0 }); }
+      nodes[index].degree++; ends.push(index);
+    }
+    links.push(ends);
+  }
+  const seen = new Set([0]), queue = [0];
+  for (const node of queue) for (const [a, b] of links) {
+    const next = a === node ? b : b === node ? a : undefined;
+    if (next !== undefined && !seen.has(next)) { seen.add(next); queue.push(next); }
+  }
+  return { nodes, links, connected: seen.size === nodes.length };
+}
+function onTriangle(point, a, b, c) {
+  const u = b.map((x, i) => x - a[i]), v = c.map((x, i) => x - a[i]), w = point.map((x, i) => x - a[i]);
+  const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const length = Math.hypot(...n); if (!(length > 0)) return null;
+  if (Math.abs(n.reduce((sum, value, i) => sum + value * w[i], 0)) / length > 1e-8) return null;
+  let drop = 0; for (let axis = 1; axis < 3; axis++) if (Math.abs(n[axis]) > Math.abs(n[drop])) drop = axis;
+  const i = (drop + 1) % 3, j = (drop + 2) % 3, determinant = u[i] * v[j] - u[j] * v[i];
+  const x = (w[i] * v[j] - w[j] * v[i]) / determinant, y = (u[i] * w[j] - u[j] * w[i]) / determinant;
+  return x >= -1e-7 && y >= -1e-7 && x + y <= 1 + 1e-7 ? { x, y } : null;
+}
+
+test('face guides reveal three logical rounded-box faces, not native patch seams or inset flat-region windows', () => {
+  const body = roundedHousing(), before = JSON.stringify(body);
+  const plain = projectBrepHiddenLines([body], HOUSING_VIEW), explicitOff = projectBrepHiddenLines([body], HOUSING_VIEW, { faceGuides: false });
+  assert.deepEqual(explicitOff, plain);
+  assert.deepEqual(projectBrepHiddenLines([body], HOUSING_VIEW, { tangentEdges: true, faceGuides: false }), projectBrepHiddenLines([body], HOUSING_VIEW, { tangentEdges: true }));
+  const enabled = projectBrepHiddenLines([body], HOUSING_VIEW, { faceGuides: true }), guides = enabled.edges.filter(edge => edge.faceGuide);
+  assert.ok(guides.length > 0);
+  assert.ok(inkLength(enabled, true) > inkLength(plain, true) + 1);
+  // Rounded portions may expose short mixed front/back prototype-region strokes.
+  // The three front-facing logical directions define the primary large-face Y.
+  const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
+  const primary = { ...enabled, edges: guides.filter(edge => edge.guideSource.directions.every(normal => dot(normal, enabled.toward) > 0)) };
+  const graph = guideNetwork(primary);
+  assert.equal(graph.connected, true, 'the three primary front-facing logical regions form one connected guide network');
+  assert.equal(graph.nodes.filter(node => node.degree === 3).length, 1, 'one three-face junction');
+  assert.equal(graph.nodes.filter(node => node.degree === 1).length, 3, 'three guide branches terminate at the visible outer contour');
+  assert.ok(graph.nodes.every(node => node.degree >= 1 && node.degree <= 3), 'no patch-grid intersections');
+  assert.equal(graph.links.length, graph.nodes.length - 1, 'no inset rectangles or extra closed guide loops');
+  const mesh = tessellateBrep(body, { segmentsPerQuarter: 12 }), point = index => Array.from(mesh.positions.subarray(index * 3, index * 3 + 3));
+  const groups = new Map();
+  for (let vertex = 0; vertex < mesh.positions.length / 3; vertex++) {
+    const key = point(vertex).join(','); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(vertex);
+  }
+  const smooth = Array.from({ length: mesh.positions.length / 3 }, (_, vertex) => {
+    const own = Array.from(mesh.normals.subarray(3 * vertex, 3 * vertex + 3)), sum = [0, 0, 0];
+    for (const other of groups.get(point(vertex).join(','))) {
+      const normal = Array.from(mesh.normals.subarray(3 * other, 3 * other + 3));
+      if (dot(own, normal) >= Math.cos(Math.PI / 8) * Math.hypot(...own) * Math.hypot(...normal)) for (let axis = 0; axis < 3; axis++) sum[axis] += normal[axis];
+    }
+    const length = Math.hypot(...sum); return sum.map(value => value / (length || 1));
+  });
+  for (const guide of guides) {
+    const source = guide.guideSource;
+    assert.equal(source.kind, 'normal-region-guide'); assert.equal(source.sampling, 'tessellation'); assert.equal(source.bodyIndex, 0);
+    const face = body.faces.find(item => (item.name ?? item.id) === source.face), meshFace = mesh.faces.find(item => item.faceId === face?.id);
+    assert.ok(meshFace, 'qualified source identifies the actual native face');
+    for (const normal of source.directions) assert.ok(near(Math.hypot(...normal), 1, 1e-10));
+    assert.ok(Math.abs(source.directions[0].reduce((sum, x, i) => sum + x * source.directions[1][i], 0)) < 1e-10, 'adjacent logical directions come from the six actual outward flat-region normals');
+    for (const endpoint of guide.ends) {
+      let supported = false, frontFacing = false;
+      for (let t = meshFace.indexOffset; t < meshFace.indexOffset + meshFace.indexCount; t += 3) {
+        const barycentric = onTriangle(endpoint, point(mesh.indices[t]), point(mesh.indices[t + 1]), point(mesh.indices[t + 2]));
+        if (!barycentric) continue;
+        supported = true;
+        const weights = [1 - barycentric.x - barycentric.y, barycentric.x, barycentric.y], normal = [0, 0, 0];
+        for (let corner = 0; corner < 3; corner++) for (let axis = 0; axis < 3; axis++) normal[axis] += weights[corner] * smooth[mesh.indices[t + corner]][axis];
+        if (dot(normal, enabled.toward) >= -1e-7) { frontFacing = true; break; }
+      }
+      assert.equal(supported, true, `sampled guide endpoint ${guide.name} ${endpoint} lies on its reported actual tessellation, not a screen overlay`);
+      assert.equal(frontFacing, true, 'guide endpoints face the camera in the documented interpolated silhouette normal field of a closed SubD solid');
+    }
+    assert.equal(guide.tangent, undefined, 'illustrative guides do not claim native tangent-edge identity');
+  }
+  assert.ok(plain.edges.every(edge => edge.faceGuide === undefined && edge.guideSource === undefined));
+  assert.equal(JSON.stringify(body), before);
+  for (const faceGuides of ['true', 1, null]) assert.throws(() => projectBrepHiddenLines([body], HOUSING_VIEW, { faceGuides }), /faceGuides must be a boolean/);
+});
+
+test('face guides stay absent when a native SubD body has no qualifying planar directions', () => {
+  const cage = { positions: [-1,-1,-1, 1,-1,-1, 1,1,-1, -1,1,-1, -1,-1,1, 1,-1,1, 1,1,1, -1,1,1], faces: [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]] };
+  const body = subdBrep(cage, { id: 'soft_cube' });
+  assert.deepEqual(projectBrepHiddenLines([body], ISO, { faceGuides: true }), projectBrepHiddenLines([body], ISO));
+});
+
+test('illustrative face guides retain genuine nearer-body occlusion', () => {
+  const body = roundedHousing(), solo = projectBrepHiddenLines([body], HOUSING_VIEW, { faceGuides: true }), R = solo.right, U = solo.up, T = solo.toward;
+  const depth = Math.max(...body.vertices.map(v => v.point[0] * T[0] + v.point[1] * T[1] + v.point[2] * T[2]));
+  const [block] = part([{ id: 's', kind: 'sketch', profile: 'rectangle', min: [(solo.min[0] + solo.max[0]) / 2, solo.min[1] - 1], max: [solo.max[0] + 1, solo.max[1] + 1] }, { id: 'e', kind: 'extrude', sketch: 's', from: depth + .03, height: .01 }]);
+  const front = transformBrep(block, { matrix: [R[0], U[0], T[0], R[1], U[1], T[1], R[2], U[2], T[2]] });
+  const together = projectBrepHiddenLines([body, front], HOUSING_VIEW, { faceGuides: true, prefixes: ['housing/', 'front/'] });
+  const onlyGuides = projection => ({ ...projection, edges: projection.edges.filter(edge => edge.faceGuide) });
+  assert.ok(inkLength(onlyGuides(together), false, 'housing/') > 1, 'real occluders hide guide strokes');
+  assert.ok(inkLength(onlyGuides(together), true, 'housing/') < .8 * inkLength(onlyGuides(solo), true), 'guide strokes are not unoccluded overlays');
+});
+
+test('face guides retain real native tangent joins without exposing same-surface seams', () => {
+  const box = part([{ id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] }, { id: 'n1', kind: 'extrude', sketch: 'n0', height: 20 }, { id: 'n2', kind: 'fillet', target: 'n1', edges: ['n1.side0|n1.top'], radius: 6 }]);
+  const legacy = projectBrepHiddenLines(box, TOP, { tangentEdges: true }).edges.filter(edge => edge.tangent);
+  const boundaries = projectBrepHiddenLines(box, TOP, { faceGuides: true }).edges.filter(edge => edge.faceGuide);
+  assert.deepEqual(boundaries.map(edge => edge.name), legacy.map(edge => edge.name));
+  assert.ok(boundaries.length > 0);
+  assert.ok(boundaries.every(edge => edge.guideSource.kind === 'native-tangent-join' && !edge.tangent));
+});
+
+test('native tangent face guides defer to real silhouette ink', () => {
+  const original = roundedHousing();
+  // Distinct authored surface names enable the existing native tangent-join
+  // policy. Only provenance/names change; the valid native geometry is retained.
+  const body = { ...original, source: { family: 'native-tangent-test', id: 'joins' }, faces: original.faces.map((face, i) => ({ ...face, name: `region${i}.surface` })) };
+  assert.equal(checkBrep(body).valid, true);
+  const plain = projectBrepHiddenLines([body], HOUSING_VIEW), enabled = projectBrepHiddenLines([body], HOUSING_VIEW, { faceGuides: true });
+  assert.ok(enabled.edges.some(edge => edge.faceGuide && edge.guideSource.kind === 'native-tangent-join'));
+  const silhouetteInk = projection => projection.edges.filter(edge => edge.kind === 'silhouette').map(edge => ({ name: edge.name, pieces: edge.pieces.filter(piece => piece.visible && piece.ink !== false) }));
+  assert.deepEqual(silhouetteInk(enabled), silhouetteInk(plain), 'optional native tangent guides must not remove or split a real visible silhouette');
+});
+
+test('face guides preserve analytic cylinder split suppression and do not expose mesh facets', () => {
+  const native = cylinder();
+  for (const view of [FRONT, TOP, ISO]) assert.deepEqual(projectBrepHiddenLines(native, view, { faceGuides: true }), projectBrepHiddenLines(native, view));
+  const n = 24, positions = [0, 0, 0, 0, 0, 10], indices = [];
+  for (const z of [0, 10]) for (let i = 0; i < n; i++) positions.push(5 * Math.cos(i * 2 * Math.PI / n), 5 * Math.sin(i * 2 * Math.PI / n), z);
+  for (let i = 0; i < n; i++) {
+    const a = 2 + i, b = 2 + (i + 1) % n, c = 2 + n + i, d = 2 + n + (i + 1) % n;
+    indices.push(0, b, a, 1, c, d, a, b, d, a, d, c);
+  }
+  const mesh = brepFromTriangles(positions, indices, { id: 'faceted_cylinder' });
+  assert.deepEqual(projectBrepHiddenLines([mesh], ISO, { faceGuides: true }), projectBrepHiddenLines([mesh], ISO));
+});
+
+test('face guides still omit a coplanar native sheet subdivision', () => {
+  const points = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]];
+  const ends = [[0, 1], [1, 4], [4, 3], [3, 0], [1, 2], [2, 5], [5, 4]];
+  const plane = (id, x0, x1) => ({ kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[[x0, 0, 0], [x0, 1, 0]], [[x1, 0, 0], [x1, 1, 0]]], weights: [[1, 1], [1, 1]] });
+  const sheet = buildBrep({ source: { family: 'test-sheet', id: 'sheet' }, vertices: points.map((point, i) => ({ id: `v${i}`, point })),
+    edges: ends.map(([a, b], i) => ({ id: `e${i}`, name: `edge${i}`, vertices: [`v${a}`, `v${b}`], curve: lineCurve(`c${i}`, points[a], points[b]) })),
+    bodies: [{ id: 'sheet', kind: 'sheet', shells: [{ id: 'open', closed: false, faces: [
+      { id: 'left', surface: plane('left', 0, 1), sense: 'forward', loops: [{ kind: 'outer', uses: [0, 1, 2, 3].map(i => ({ edge: `e${i}`, sense: 'forward' })) }] },
+      { id: 'right', surface: plane('right', 1, 2), sense: 'forward', loops: [{ kind: 'outer', uses: [...[4, 5, 6].map(i => ({ edge: `e${i}`, sense: 'forward' })), { edge: 'e1', sense: 'reversed' }] }] },
+    ] }] }] });
+  assert.equal(checkBrep(sheet).valid, true);
+  const enabled = projectBrepHiddenLines([sheet], TOP, { faceGuides: true });
+  assert.deepEqual(enabled, projectBrepHiddenLines([sheet], TOP));
+  assert.ok(!enabled.edges.some(edge => edge.name === 'edge1'));
 });
 
 test('smooth patch support does not erase a genuinely nearer independent occluder', () => {

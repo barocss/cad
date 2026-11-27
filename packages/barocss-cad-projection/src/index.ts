@@ -1,8 +1,10 @@
-import type { BrepProjection, ProjectedCurve } from '@barocss/cad';
+import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
 import type { ProjectionDocument } from './project.js';
 import { curvePoints, validateCurve } from './curves.js';
 import { encodePng } from './png.js';
 import { rasterSegment } from './raster.js';
+import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
+export type { FaceGuideStyle } from './face-guide-strokes.js';
 export { rasterSegment } from './raster.js';
 export { VIEW_IDS, VIEWS, viewsFor, ORIENTATIONS, type Orientation, type ViewId } from './views.js';
 export { curvePoints } from './curves.js';
@@ -22,6 +24,8 @@ export interface RenderOptions {
   padding?: number;
   /** Include dashed hidden edges. Default: false. Projection data always retains them. */
   hiddenLines?: boolean;
+  /** Sparse shape hints by default; continuous displays all visible face-guide data. */
+  faceGuideStyle?: FaceGuideStyle;
 }
 interface Cell { id: string; projection: BrepProjection; x: number; y: number; scale: number; ox: number; oy: number }
 function layout(doc: ProjectionDocument, options: RenderOptions) {
@@ -69,14 +73,20 @@ export function curveSvg(curve: ProjectedCurve): string {
   for (let i = 1; i <= n; i++) { const t = i === n ? t1 : t0 + sweep * i / n; d += ` A 1 1 0 0 ${sweep > 0 ? 1 : 0} ${Math.cos(t)} ${Math.sin(t)}`; }
   return `<path transform="matrix(${u[0]} ${u[1]} ${v[0]} ${v[1]} ${c[0]} ${c[1]})" d="${d}"/>`;
 }
+/** Region annotations go below ordinary visible outlines; a coincident region never lightens an outline. */
+const inkOrder = (edges: BrepProjection['edges']) => edges.some(edge => edge.faceGuide)
+  ? [...edges.filter(edge => edge.faceGuide), ...edges.filter(edge => !edge.faceGuide)] : edges;
+const inkCurves = (edge: ProjectedEdge, visible: boolean, guides: ReadonlyMap<ProjectedEdge, readonly ProjectedCurve[]>): readonly ProjectedCurve[] =>
+  visible && edge.faceGuide ? guides.get(edge) ?? [] : edge.pieces.filter(piece => piece.ink !== false && piece.visible === visible).map(piece => piece.curve);
 /** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
 export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
   const { width, height, cells } = layout(doc, options);
   const groups = cells.map(cell => {
+    const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
     let paths = '';
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;
-      const ink = cell.projection.edges.flatMap(edge => edge.pieces.filter(p => p.ink !== false && p.visible === visible).map(p => `<g data-edge="${xml(edge.name)}">${curveSvg(p.curve)}</g>`)).join('');
+      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
     return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${paths}</g>`;
@@ -86,15 +96,17 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
 /** CPU image, with antialiased lines and 64-step-per-turn arc samples. No DOM, GPU, or canvas. */
 export async function renderPng(doc: ProjectionDocument, options: RenderOptions = {}): Promise<Uint8Array> {
   const { width, height, cells } = layout(doc, options), rgba = new Uint8ClampedArray(width * height * 4).fill(255);
-  for (const cell of cells) for (const visible of [false, true]) {
-    if (!visible && options.hiddenLines !== true) continue;
-    for (const edge of cell.projection.edges) for (const piece of edge.pieces) {
-      if (piece.ink === false || piece.visible !== visible) continue;
-      const points = curvePoints(piece.curve), color = visible ? [30, 32, 38] : [150, 155, 165], lineWidth = visible ? 1.6 : 0.9;
-      let phase = 0;
-      for (let k = 0; k + 1 < points.length; k++) {
-        const a = points[k], b = points[k + 1], x0 = cell.ox + a[0] * cell.scale, y0 = cell.oy - a[1] * cell.scale, x1 = cell.ox + b[0] * cell.scale, y1 = cell.oy - b[1] * cell.scale;
-        phase = rasterSegment(rgba, width, height, x0, y0, x1, y1, lineWidth, color[0], color[1], color[2], visible ? 0 : 4, phase);
+  for (const cell of cells) {
+    const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
+    for (const visible of [false, true]) {
+      if (!visible && options.hiddenLines !== true) continue;
+      for (const edge of visible ? inkOrder(cell.projection.edges) : cell.projection.edges) for (const curve of inkCurves(edge, visible, guides)) {
+        const points = curvePoints(curve), color = visible ? edge.faceGuide ? [111, 117, 128] : [30, 32, 38] : [150, 155, 165], lineWidth = visible && !edge.faceGuide ? 1.6 : 0.9;
+        let phase = 0;
+        for (let k = 0; k + 1 < points.length; k++) {
+          const a = points[k], b = points[k + 1], x0 = cell.ox + a[0] * cell.scale, y0 = cell.oy - a[1] * cell.scale, x1 = cell.ox + b[0] * cell.scale, y1 = cell.oy - b[1] * cell.scale;
+          phase = rasterSegment(rgba, width, height, x0, y0, x1, y1, lineWidth, color[0], color[1], color[2], visible ? 0 : 4, phase);
+        }
       }
     }
   }

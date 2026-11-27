@@ -14,6 +14,7 @@ import { faceGeometry } from './analytic-boolean.js';
 import type { Brep } from './brep-core.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
+import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guides.js';
 import type { Curve, Point } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
 import { cross, dot, len, lerp as lerp3, sub, unit } from '../core/vec3.js';
@@ -47,6 +48,11 @@ export interface ProjectedEdge {
   readonly kind: 'line' | 'circle' | 'curve' | 'silhouette';
   /** A tangent edge: a smooth joint between two different surfaces (only with `tangentEdges`). */
   readonly tangent?: true;
+  /** An opt-in native tangent join or sampled illustrative native SubD face guide. */
+  readonly faceGuide?: true;
+  readonly guideSource?:
+    | { readonly kind: 'native-tangent-join'; readonly bodyIndex: number }
+    | { readonly kind: 'normal-region-guide'; readonly bodyIndex: number; readonly face: string; readonly directions: readonly [Point, Point]; readonly sampling: 'tessellation' };
   readonly ends: readonly [Point, Point] | null;
   readonly circle: { readonly center: Point; readonly radius: number; readonly normal: Point; readonly full: boolean; readonly sweep: number } | null;
   /** Analytic cylinder provenance for exact cylinder side silhouettes (absent on non-cylindrical edges). */
@@ -73,11 +79,16 @@ export interface HiddenLineCurve {
   /** Adaptive display sampling estimate for non-circular curves, not a certified tolerance. */
   readonly chordTolerance?: number;
 }
-export interface HiddenLineOptions { readonly segmentsPerQuarter?: number; readonly prefixes?: readonly string[]; readonly tangentEdges?: boolean; readonly curves?: readonly HiddenLineCurve[] }
+export interface HiddenLineOptions {
+  readonly segmentsPerQuarter?: number; readonly prefixes?: readonly string[]; readonly tangentEdges?: boolean; readonly curves?: readonly HiddenLineCurve[];
+  /** Native tangent joins plus illustrative normal-region guides in native SubD outputs.
+   * Not a patch grid or semantic segmentation of arbitrary freeform faces. Default false. */
+  readonly faceGuides?: boolean;
+}
 
 type XY = [number, number];
 interface Candidate {
-  name: string; kind: ProjectedEdge['kind']; tangent?: true; ends: [Point, Point] | null; circle: ProjectedEdge['circle'];
+  name: string; kind: ProjectedEdge['kind']; tangent?: true; faceGuide?: true; guideSource?: ProjectedEdge['guideSource']; ends: [Point, Point] | null; circle: ProjectedEdge['circle'];
   s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number): ProjectedCurve;
   /** Where visibility is tested at s (default `at`): a circle's chord on the tessellation, so its own faces' facets do not stand in front of it. */
   probe?(s: number): Point;
@@ -95,7 +106,7 @@ interface Candidate {
   generator?: HiddenGenerator;
   /** Analytic cylinder provenance when this candidate is a straight cylinder silhouette. */
   cylinder?: ProjectedCylinderSource;
-  /** Independent scene curves preserve short real occlusion intervals. */
+  /** Independent scene curves and illustrative guides preserve short real occlusion intervals. */
   independent?: true;
   parameterArc?: { center: XY; u: XY; v: XY };
 }
@@ -119,6 +130,7 @@ function meshOf(b: Brep, perQuarter: number): ReturnType<typeof tessellateBrep> 
   return m;
 }
 export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineView, options: HiddenLineOptions = {}): BrepProjection {
+  if (options.faceGuides !== undefined && typeof options.faceGuides !== 'boolean') throw new Error('faceGuides must be a boolean.');
   const toward = unit(view.toward), right = unit(cross(view.up, toward));
   if (len(right) < 0.5) throw new Error('The view up direction is parallel to the view direction.');
   const up = cross(toward, right);
@@ -163,7 +175,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const occluder = triangleGrid(tris, triFace, triAt);
   const hidden = (p: Point, c: Candidate) => occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null);
 
-  const candidates: Candidate[] = [], silhouettes: Candidate[] = [];
+  const candidates: Candidate[] = [], silhouettes: Candidate[] = [], faceGuideCandidates: Candidate[] = [];
   const smoothNeighbors = new Map<number, SmoothSupport[]>();
   const h = size / 300; // sampling step along a curve (view units)
   breps.forEach((brep, bi) => {
@@ -224,7 +236,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           neighbors.push({ face: a, eps, rho, seam: pts });
         }
       }
-      let kind: 'edge' | 'silhouette' | 'tangent' = 'edge';
+      let kind: 'edge' | 'silhouette' | 'tangent' | 'boundary' = 'edge';
       if (fs.length === 2) {
         const ga = geomOf(fs[0]), gb = geomOf(fs[1]);
         if (ga.kind === 'plane' && gb.kind === 'plane' && Math.abs(dot(ga.n, gb.n)) > 1 - 1e-9 && Math.abs(dot(sub(ga.o, gb.o), ga.n)) < 1e-6 * size) continue;
@@ -247,11 +259,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
           if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
           else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
+          else if (options.faceGuides && !facets && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'boundary';
           else continue;
         }
       }
-      const name = (options.prefixes?.[bi] ?? '') + (edge.name ?? edge.id) + (kind === 'silhouette' ? '~sil' : ''), c = edge.curve, into = kind === 'silhouette' ? silhouettes : candidates;
-      const tangent = kind === 'tangent' ? { tangent: true as const } : {};
+      const name = (options.prefixes?.[bi] ?? '') + (edge.name ?? edge.id) + (kind === 'silhouette' ? '~sil' : ''), c = edge.curve, into = kind === 'silhouette' ? silhouettes : kind === 'boundary' ? faceGuideCandidates : candidates;
+      const tangent = kind === 'tangent' ? { tangent: true as const } : kind === 'boundary' ? { faceGuide: true as const, guideSource: { kind: 'native-tangent-join' as const, bodyIndex: bi } } : {};
       const a = vertex.get(edge.vertices[0])!, b = vertex.get(edge.vertices[1])!;
       if (c.degree === 1 && c.controlPoints.length === 2) {
         const A = c.controlPoints[0] as Point, B = c.controlPoints[1] as Point;
@@ -303,7 +316,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     // Silhouettes: where the tessellation's vertex normals turn edge-on, face by face. Off cylinders
     // the normals are averaged with smooth neighbours' at shared points, so a silhouette crossing from
     // one face to the next meets itself there.
-    const I = mesh.indices;
+    const I = mesh.indices, guideDirections = options.faceGuides ? nativeSubdFaceDirections(brep) : [];
     // (Each vertex's group of vertices at the same point, keyed once; the groups in vertex order.)
     const together = new Map<string, number[]>(), groupOf: number[][] = [];
     for (let v = 0; v < X.length / 3; v++) {
@@ -375,7 +388,36 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         } else { const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps); if (cand) silhouettes.push({ ...cand, own }); }
       });
     });
+    const guideVertices = guideDirections.length ? Array.from({ length: X.length / 3 }, (_, v) => ({ point: [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]] as Point, normal: unit(smoothNormal(v)) })) : [];
+    let guideWork = 0;
+    const front = brep.bodies.every(body => body.kind === 'solid') && brep.shells.every(shell => shell.closed) ? toward : null;
+    if (guideDirections.length) for (const f of mesh.faces) {
+      const face = faceById.get(f.faceId)!, faceIndex = faceIndexOf.get(f.faceId)!;
+      for (let a = 0; a < guideDirections.length; a++) for (let b = a + 1; b < guideDirections.length; b++) {
+        const segments: [Point, Point][] = [];
+        for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
+          if (++guideWork > 2000000) throw new Error(`Face guides ${face.id}: triangle-pair work budget exceeded.`);
+          const vertices = [guideVertices[I[t]], guideVertices[I[t + 1]], guideVertices[I[t + 2]]];
+          const segment = normalRegionSegment(vertices, guideDirections, a, b, front);
+          if (segment) segments.push(segment);
+        }
+        const chains = chainSegments(segments, 1e-7 * size).map(chain => simplify(chain, 1e-9 * size));
+        for (let k = 0; k < chains.length; k++) {
+          const source = { kind: 'normal-region-guide' as const, bodyIndex: bi, face: `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}`, directions: [guideDirections[a], guideDirections[b]] as [Point, Point], sampling: 'tessellation' as const };
+          const candidate = polylineCandidate(`${source.face}~guide${a}-${b}-${k}`, 'curve', chains[k], P, h, 1e-5 * size);
+          if (!candidate) continue;
+          candidate.faceGuide = true; candidate.guideSource = source; candidate.independent = true;
+          // These marks already lie on actual triangles: do not borrow the
+          // silhouette sag/radius exclusion and reveal locally occluded back marks.
+          candidate.own = { face: faceIndex, eps: 0, rho: 0 };
+          faceGuideCandidates.push(candidate);
+        }
+      }
+    }
   });
+  // Native creases and real silhouettes own their existing ink. Illustrative face
+  // guides use the same visibility path, with coincident native ink suppressed.
+  for (const boundary of faceGuideCandidates) silhouettes.push(boundary);
 
   // Independent curves use these same candidates, occluders and visibility intervals.
   for (const trace of options.curves ?? []) {
@@ -405,7 +447,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   let edgeInk = segmentGrid(visibleInk);
   for (const c of silhouettes) {
     const runs = runsOf(c).flatMap(([s0, s1, vis]): [number, number, boolean][] => vis
-      ? intervals({ ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) }, s => !onInk(c, s), P, minRun).filter(r => r[2]).map(r => [r[0], r[1], true])
+      ? intervals({ ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) }, s => !onInk(c, s), P, c.independent ? 0 : minRun).filter(r => r[2]).map(r => [r[0], r[1], true])
       : [[s0, s1, false]]);
     visibleRuns.set(c, runs);
     for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1), 2e-6 * size));
@@ -433,7 +475,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const out: ProjectedEdge[] = [];
   const min: XY = [Infinity, Infinity], max: XY = [-Infinity, -Infinity];
   for (const [c, pieces] of edges) {
-    out.push({ name: c.name, kind: c.kind, ...(c.tangent ? { tangent: true as const } : {}), ends: c.ends, circle: c.circle, ...(c.cylinder ? { cylinder: c.cylinder } : {}), pieces });
+    out.push({ name: c.name, kind: c.kind, ...(c.tangent ? { tangent: true as const } : {}), ...(c.faceGuide ? { faceGuide: true as const, guideSource: c.guideSource } : {}), ends: c.ends, circle: c.circle, ...(c.cylinder ? { cylinder: c.cylinder } : {}), pieces });
     for (const p of pieces) for (const q of flatten(p.curve, 1e-6 * size)) for (const k of [0, 1]) { min[k] = Math.min(min[k], q[k]); max[k] = Math.max(max[k], q[k]); }
   }
   if (!out.length) { min[0] = min[1] = max[0] = max[1] = 0; }
