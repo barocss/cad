@@ -12,6 +12,7 @@
 //                are dropped (visible lines take precedence), as are silhouettes along a visible edge.
 import { faceGeometry } from './analytic-boolean.js';
 import { circleSilhouetteSupport } from './brep-hidden-circle-support.js';
+import { cubicExtrusionSilhouette } from './brep-hidden-extrusion-support.js';
 import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
 import type { Brep } from './brep-core.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
@@ -139,7 +140,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const toward = unit(view.toward), right = unit(cross(view.up, toward));
   if (len(right) < 0.5) throw new Error('The view up direction is parallel to the view direction.');
   const up = cross(toward, right);
-  const circularSilhouette = circleSilhouetteSupport(toward), torusVisibility = torusSilhouetteVisibility(toward, circularSilhouette);
+  const circularSilhouette = circleSilhouetteSupport(toward), torusVisibility = torusSilhouetteVisibility(toward, circularSilhouette), extrusionSilhouette = cubicExtrusionSilhouette(toward);
   const P = (p: Point): XY => [dot(p, right), dot(p, up)];
   const D = (p: Point) => dot(p, toward);
 
@@ -273,6 +274,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
           if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
           else if (circularSilhouette(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!)) { kind = 'silhouette'; exactCircleProbe = circularSilhouette.exactProbe(edge.curve); }
+          else if (ga.kind === 'other' && gb.kind === 'other' && extrusionSilhouette(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!)) kind = 'silhouette';
           else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
           else if (options.faceGuides && !facets && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'boundary';
           else continue;
@@ -307,6 +309,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const extent = Math.max(Math.hypot(...U), Math.hypot(...V));
         if (extent <= 1e-9 * size) continue;
         const normal = cross(circle.e1, circle.e2);
+        const rim = !exactCircleProbe && fs.length === 2 ? circularSilhouette.convexRim(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!) : null;
         // The tessellation's samples of the arc, by their parameter s along it.
         let poly: Point[] = []; for (let k = 0; k < pts.length; k += 3) poly.push([pts[k], pts[k + 1], pts[k + 2]]);
         const sOf = (p: Point) => { const q = sub(p, circle.c), t = Math.atan2(dot(q, circle.e2), dot(q, circle.e1)); let x = (circle.sign * (t - circle.a0)) % (2 * Math.PI); if (x < -1e-9) x += 2 * Math.PI; return Math.max(0, x); };
@@ -318,7 +321,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           let k = 0; while (k < ps.length - 2 && ps[k + 1] < s) k++;
           const d = ps[k + 1] - ps[k]; return lerp3(poly[k], poly[k + 1], d > 0 ? Math.min(1, Math.max(0, (s - ps[k]) / d)) : 0);
         };
-        into.push({ name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps: 1e-5 * size, at, probe: exactCircleProbe ? at : probe,
+        into.push({ name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps: 1e-5 * size, at, probe: exactCircleProbe ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)))) });
         continue;

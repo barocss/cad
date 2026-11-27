@@ -6,6 +6,7 @@ import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { BrepFace } from './brep-core.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { circleOf } from './brep-tessellate.js';
+import { convexCylinderRimSupport } from './brep-hidden-rim-support.js';
 
 type Circle = NonNullable<ReturnType<typeof circleOf>>;
 type Geometry = ReturnType<typeof faceGeometry>;
@@ -15,6 +16,7 @@ export interface CircleSilhouetteSupport {
   (curve: Curve, a: BrepFace, b: BrepFace): boolean;
   torus(face: BrepFace): CircularTorusSupport | null;
   exactProbe(curve: Curve): boolean;
+  readonly convexRim: ReturnType<typeof convexCylinderRimSupport>;
 }
 type Support = Geometry | Torus;
 const ANGULAR = 1024 * Number.EPSILON;
@@ -63,6 +65,10 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     } else result = checkedTorus(S, circle);
     supports.set(face, result); return result;
   };
+  const convexRim = convexCylinderRimSupport(toward, { circle, charge,
+    primitive(face) { const g = support(face); return g?.kind === 'plane' || g?.kind === 'cylinder' ? g : null; },
+    inPlane(c, plane) { return tangentCircle(c, plane, c.e1); },
+  });
   const qualifies = (curve: Curve, a: BrepFace, b: BrepFace) => {
     charge(1);
     const c = circle(curve); if (!c) return false;
@@ -73,7 +79,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     else exactProbes.delete(curve);
     return result;
   };
-  return Object.assign(qualifies, { exactProbe(curve: Curve) { return exactProbes.has(curve); }, torus(face: BrepFace): CircularTorusSupport | null {
+  return Object.assign(qualifies, { convexRim, exactProbe(curve: Curve) { return exactProbes.has(curve); }, torus(face: BrepFace): CircularTorusSupport | null {
     if (face.surface.kind !== 'surface' || face.surface.degreeU !== 2 || face.surface.degreeV !== 2) return null;
     const g = support(face); return g?.kind === 'torus' ? g : null;
   } });
