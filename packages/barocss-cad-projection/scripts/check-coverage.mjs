@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve, relative } from 'node:path';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 
 const packageRoot = resolve(import.meta.dirname, '..');
@@ -301,6 +302,32 @@ function authoredInputSnapshot(src, functionName, caseId) {
   return { features, parameters, protocol };
 }
 
+function literalRecord(src, declarationName) {
+  const declaration = src.statements.filter(ts.isVariableStatement)
+    .flatMap(node => [...node.declarationList.declarations])
+    .find(node => node.name.getText(src) === declarationName);
+  assert.ok(declaration?.initializer, `Missing literal declaration: ${declarationName}`);
+  function read(node) {
+    while (ts.isAsExpression(node) || ts.isParenthesizedExpression(node)) node = node.expression;
+    if (ts.isStringLiteral(node)) return node.text;
+    if (ts.isNumericLiteral(node)) return Number(node.text);
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+    if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken) {
+      assert.ok(ts.isNumericLiteral(node.operand));
+      return -Number(node.operand.text);
+    }
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(read);
+    assert.ok(ts.isObjectLiteralExpression(node), 'Generator records must remain JSON-compatible literal data.');
+    return Object.fromEntries(node.properties.map(property => {
+      assert.ok(ts.isPropertyAssignment(property) && (ts.isStringLiteral(property.name) || ts.isIdentifier(property.name)));
+      return [property.name.text, read(property.initializer)];
+    }));
+  }
+  return read(declaration.initializer);
+}
+
 for (const registry of ledger.projectionCaseRegistries ?? []) {
   const file = resolve(root, registry.source);
   assert.ok(existsSync(file), `Missing projection fixture registry: ${registry.source}`);
@@ -381,12 +408,81 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
       ts.forEachChild(node, visitCall);
     }
     visitCall(builder.body);
+    if (registry.oneShot) assert.ok(!calls.has('reevaluate'), 'A one-shot generator cannot claim cached reevaluation.');
+    if (registry.separateCachedAppendCaseIds) {
+      const branch = builder.body.statements.find(node => ts.isIfStatement(node)
+        && node.thenStatement.getText(evaluation).includes('reevaluate('));
+      assert.ok(branch, 'Missing separate cached append control branch.');
+      function selectedCases(expression) {
+        if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+          return [...selectedCases(expression.left), ...selectedCases(expression.right)];
+        }
+        assert.ok(ts.isBinaryExpression(expression)
+          && expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+          && ts.isIdentifier(expression.left) && expression.left.text === 'id'
+          && ts.isStringLiteral(expression.right), 'Cached controls need explicit case-ID predicates.');
+        return [expression.right.text];
+      }
+      assert.deepEqual(selectedCases(branch.expression).sort(), [...registry.separateCachedAppendCaseIds].sort());
+      assert.ok(cadImports.has('reevaluate') && calls.has('reevaluate'));
+    }
+
     for (const row of registry.cases) {
-      assert.deepEqual(row.evaluationApis, ['evaluateCadPart', 'reevaluate']);
+      assert.deepEqual(row.evaluationApis, registry.evaluationApis ?? ['evaluateCadPart', 'reevaluate']);
       for (const api of row.evaluationApis) {
         assert.ok(cadImports.has(api), `${api} must resolve to the actual public CAD import.`);
         assert.ok(calls.has(api), `Missing actual ${api} call in the declared builder.`);
       }
+    }
+  }
+  if (registry.literalDocuments) {
+    const documents = literalRecord(src, registry.literalDocuments);
+    const provenance = literalRecord(src, registry.literalSources);
+    assert.deepEqual(Object.keys(documents).sort(), [...ids].sort());
+    assert.deepEqual(Object.keys(provenance).sort(), [...ids].sort());
+    const builder = src.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === registry.inputFunction);
+    const returned = builder?.body?.statements.find(ts.isReturnStatement)?.expression;
+    assert.ok(returned && ts.isCallExpression(returned) && returned.expression.getText(src) === 'structuredClone'
+      && returned.arguments.length === 1 && returned.arguments[0].getText(src) === 'document',
+    'Generator inputs must clone the verified document without transformation.');
+    const selected = builder.body.statements.filter(ts.isVariableStatement)
+      .flatMap(node => [...node.declarationList.declarations])
+      .find(node => node.name.getText(src) === 'document')?.initializer;
+    assert.ok(selected && ts.isElementAccessExpression(selected)
+      && selected.expression.getText(src) === registry.literalDocuments && selected.argumentExpression.getText(src) === 'id');
+    for (const row of registry.cases) {
+      const document = documents[row.id], origin = provenance[row.id];
+      assert.deepEqual(row.inputDocument, document, `${row.id}: literal generator input drifted`);
+      assert.deepEqual(row.source, origin, `${row.id}: source provenance drifted`);
+      const bytes = readFileSync(resolve(root, origin.source));
+      const bodyInput = registry.provenanceContract === 'body-operation-portable-input-v1';
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), bodyInput ? origin.sourceSha256 : origin.sha256, 'Pinned source bytes changed.');
+      assert.deepEqual({ format: document.format, version: document.version, units: document.units }, registry.inputProtocol);
+      if (bodyInput) {
+        assert.ok(['conformance-part-document', 'literal-test-helper-expansion'].includes(origin.selection));
+        assert.ok(typeof origin.selectionBasis === 'string' && origin.selectionBasis.length > 0);
+        assert.ok(existsSync(resolve(root, origin.owner.replace(/:\d+$/, ''))), 'Missing native operation owner.');
+        for (const field of ['sourceSha256', 'preparedInputSha256', 'portableInputSha256']) assert.match(origin[field], /^[a-f0-9]{64}$/);
+        assert.equal(createHash('sha256').update(JSON.stringify(document)).digest('hex'), origin.portableInputSha256, 'Compact portable input bytes drifted.');
+        // Prepared snapshots use two-space JSON plus one final newline.
+        // This pins reviewed helper expansion, not a new geometric proof.
+        assert.equal(createHash('sha256').update(JSON.stringify(document, null, 2) + '\n').digest('hex'), origin.preparedInputSha256, 'Prepared literal input drifted.');
+        if (origin.selection === 'conformance-part-document') {
+          assert.deepEqual(document, JSON.parse(bytes).input.partDocument, 'Conformance document differs from the actual source.');
+        } else {
+          assert.match(origin.source, /\/test\/.*\.test\.mjs$/);
+          assert.match(origin.sourceLines, /^\d+[–-]\d+$/);
+        }
+        assert.equal(document.features.at(-1).id, row.qualifiedFeatureId);
+        assert.equal(document.features.at(-1).kind, row.authoredKind);
+        assert.equal(row.cachedAppendControlPlanned, registry.separateCachedAppendCaseIds.includes(row.id));
+      } else {
+        assert.deepEqual(document, JSON.parse(bytes).input.partDocument, 'Generator input differs from its reviewed source document.');
+        assert.equal(document.features.length, 1, 'This standalone stage requires one actual authored generator.');
+        assert.equal(document.features[0].id, row.qualifiedFeatureId);
+        assert.equal(document.features[0].kind, row.authoredKind);
+      }
+      assert.equal(origin.kind, row.authoredKind);
     }
   }
   for (const row of registry.cases) {

@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "inventorySource": {
-    "baselineCommit": "a83584ffc0af612cab7edfcff2943bb9bb26dc33",
+    "baselineCommit": "575f37eacb0f47eb611ba89f6656a1184b47ee5f",
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
     "runtimeExports": 748,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
-    "sourceChangeNotes": "The mixed stage qualified exact generated-fill spur cancellation. The next eight authored feature variants plan no core change; previous evidence requires unchanged owning-source proof."
+    "sourceChangeNotes": "Committed kernel milestone575f37eac contains the bounded cam extrusion and convex outer cylinder rim corrections. Its fresh scoped compatibility receipt is separate from unfinished generator qualification. Later core changes require fresh affected checks or exact owning-source reuse proof. Spring exact-field/C0 experiments remain outside production."
   },
   "scope": "Bounded representative end-to-end native geometry projection. Kernel availability, historical smoke output, current scoped evidence, nonprojectable helpers and unrun cases are separate. No all-parameter/all-topology guarantee.",
   "statusDefinitions": {
@@ -163,6 +163,18 @@
         "delete-face-heal-bore"
       ],
       "scope": "Eight actual native documents/prefix snapshots passed independent native owner proofs and reviewed camera/four/small CPU outputs. Same-context identity policies are per case; all48 images matched the accepted sequential renders. Full frozen-source package/consumer/baseline checks are recorded separately."
+    },
+    {
+      "id": "body-operations-four-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/body-operations/validation/final-check-summary.json",
+      "caseIds": [
+        "prep-tagged-revolve",
+        "prep-shell-open-box",
+        "prep-thicken-flat-both",
+        "prep-draft-one-wall"
+      ],
+      "scope": "Only four exact authored body-operation representatives passed13 owner tests,reviewed camera/four/small outputs,180 whole-package tests,106 independent physical vector/SVG/PNG checks,24CLI/API image equality and packed actualCAD\u2192Projection/noDOM. Same-source runtime/type/build results from the first attempt are retained after an external JSON-wire comparison correction; no all-variant or pending-generator image qualification."
     }
   ],
   "features": [
@@ -259,24 +271,40 @@
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
-        "source": "packages/barocss-cad/conformance/r10/coaxial-cone-rim.json",
-        "note": "Only the exact historical authored revolve+fillet fixture is evidence here. Direct/internal bearing generator use is not substituted for a fresh authored revolve Projection case."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-tagged-revolve",
+        "note": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "body-operations-four-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Retain baseline coverage; add a chained representative only when its predecessor passes.",
+      "nextAction": "Retain this exact bounded body representative; select and independently qualify other modes before adding their pass status.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r10/coaxial-cone-rim.json"
+        },
+        {
+          "evidence": "body-operations-four-scoped-20261128",
+          "case": "prep-tagged-revolve"
         }
       ],
-      "scopeNotes": "Only the exact historical authored revolve+fillet fixture is evidence here. Direct/internal bearing generator use is not substituted for a fresh authored revolve Projection case."
+      "scopeNotes": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending.",
+      "historicalOrSelectedRepresentativeBeforeBodyStage": {
+        "state": "recorded",
+        "source": "packages/barocss-cad/conformance/r10/coaxial-cone-rim.json",
+        "note": "Only the exact historical authored revolve+fillet fixture is evidence here. Direct/internal bearing generator use is not substituted for a fresh authored revolve Projection case."
+      },
+      "bodyRepresentative": {
+        "case": "prep-tagged-revolve",
+        "status": "current-pass",
+        "evidence": "body-operations-four-scoped-20261128",
+        "scope": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending."
+      }
     },
     {
       "kind": "union",
@@ -1269,16 +1297,35 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-draft-one-wall",
+        "note": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "body-operations-four-scoped-20261128"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Retain this exact bounded body representative; select and independently qualify other modes before adding their pass status.",
+      "evidenceCases": [
+        {
+          "evidence": "body-operations-four-scoped-20261128",
+          "case": "prep-draft-one-wall"
+        }
+      ],
+      "historicalOrSelectedRepresentativeBeforeBodyStage": {
         "state": "not-yet-selected",
         "source": null,
         "note": "Select a small admitted native case from this owner before implementation."
       },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Select one admitted draft input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "scopeNotes": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending.",
+      "bodyRepresentative": {
+        "case": "prep-draft-one-wall",
+        "status": "current-pass",
+        "evidence": "body-operations-four-scoped-20261128",
+        "scope": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending."
+      }
     },
     {
       "kind": "offset-face",
@@ -1426,16 +1473,35 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-thicken-flat-both",
+        "note": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "body-operations-four-scoped-20261128"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Retain this exact bounded body representative; select and independently qualify other modes before adding their pass status.",
+      "evidenceCases": [
+        {
+          "evidence": "body-operations-four-scoped-20261128",
+          "case": "prep-thicken-flat-both"
+        }
+      ],
+      "historicalOrSelectedRepresentativeBeforeBodyStage": {
         "state": "not-yet-selected",
         "source": null,
         "note": "Select a small admitted native case from this owner before implementation."
       },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Select one admitted thicken input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "scopeNotes": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending.",
+      "bodyRepresentative": {
+        "case": "prep-thicken-flat-both",
+        "status": "current-pass",
+        "evidence": "body-operations-four-scoped-20261128",
+        "scope": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending."
+      }
     },
     {
       "kind": "band-surface",
@@ -1553,14 +1619,23 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected spur-rack case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12b-rack-filleted-m2-n10",
+          "projectionCase": "r12b-rack-filleted-m2-n10",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "internal-gear",
@@ -1592,15 +1667,24 @@
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
         "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/bp/bevel-6deg-corner.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "source": "packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json",
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected bevel-gear case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12b-bevel-m2-z20-z40",
+          "projectionCase": "r12b-bevel-m2-z20-z40",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "worm",
@@ -1652,15 +1736,24 @@
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
         "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-plunger.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "source": "packages/barocss-cad/conformance/r12c/spring-open.json",
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected spring case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12c-spring-open",
+          "projectionCase": "r12c-spring-open",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "cam",
@@ -1673,14 +1766,23 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/cam-flat-345.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected cam case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12c-cam-flat-345",
+          "projectionCase": "r12c-cam-flat-345",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "sprocket",
@@ -1693,14 +1795,23 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/sprocket-z17.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected sprocket case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12c-sprocket-z17",
+          "projectionCase": "r12c-sprocket-z17",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "pulley",
@@ -1713,14 +1824,23 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected pulley case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12c-pulley-v-two-grooves",
+          "projectionCase": "r12c-pulley-v-two-grooves",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "belt",
@@ -1733,14 +1853,23 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/belt-flat-open.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected belt case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12c-belt-flat-open",
+          "projectionCase": "r12c-belt-flat-open",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "coupling",
@@ -1753,14 +1882,23 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/coupling-stepped-sleeve.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
       "nextAction": "Run the selected coupling case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "evidenceCases": [],
+      "variants": [
+        {
+          "id": "r12c-coupling-stepped-sleeve",
+          "projectionCase": "r12c-coupling-stepped-sleeve",
+          "status": "not-run",
+          "evidence": [],
+          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+        }
+      ]
     },
     {
       "kind": "connector-opening",
@@ -2236,23 +2374,40 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r11/shell-conic-box-closed.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-shell-open-box",
+        "note": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "body-operations-four-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected shell case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain this exact bounded body representative; select and independently qualify other modes before adding their pass status.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r11/shell-subd-cube.json"
+        },
+        {
+          "evidence": "body-operations-four-scoped-20261128",
+          "case": "prep-shell-open-box"
         }
-      ]
+      ],
+      "historicalOrSelectedRepresentativeBeforeBodyStage": {
+        "state": "selected-not-run",
+        "source": "packages/barocss-cad/conformance/r11/shell-conic-box-closed.json",
+        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+      },
+      "scopeNotes": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified.",
+      "bodyRepresentative": {
+        "case": "prep-shell-open-box",
+        "status": "current-pass",
+        "evidence": "body-operations-four-scoped-20261128",
+        "scope": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified."
+      }
     },
     {
       "kind": "shell-walls",
@@ -14705,6 +14860,39 @@
       ],
       "scope": "Eight exact ordered representatives passed native/image acceptance; full frozen-source outcome external. Other variants and the broad goal remain open.",
       "acceptance": "Actual document/snapshot membership, qualified operation vs final operation, independent native geometry/material and per-operation identity, one/four/small CPU SVG/PNG, stable invalid controls, prior outputs unchanged."
+    },
+    {
+      "stage": "next-eight-standalone-generators",
+      "status": "not-run",
+      "owner": "geometry-high + implementation-medium + independent-validation",
+      "caseIds": [
+        "r12c-coupling-stepped-sleeve",
+        "r12c-pulley-v-two-grooves",
+        "r12c-belt-flat-open",
+        "r12b-rack-filleted-m2-n10",
+        "r12c-sprocket-z17",
+        "r12c-cam-flat-345",
+        "r12c-spring-open",
+        "r12b-bevel-m2-z20-z40"
+      ],
+      "scope": "Eight exact standalone one-feature documents, one-shot evaluateCadPart. Earlier spring assembly/bevel Boolean corner do not qualify these or vice versa.",
+      "acceptance": "Independent native material/topology/witness and honest fitting/numerical error, real source report, currentcamera/hiddenOFF CPU3sizes, actualimages and frozen-source checks."
+    },
+    {
+      "stage": "next-four-independent-body-operations",
+      "owner": "implementation-medium + geometry-high-readonly-review + independent-validation",
+      "status": "current-pass",
+      "caseIds": [
+        "prep-tagged-revolve",
+        "prep-shell-open-box",
+        "prep-thicken-flat-both",
+        "prep-draft-one-wall"
+      ],
+      "scope": "Four exact independent body representatives qualified; other modes and pending generator image quality remain open.",
+      "acceptance": "Exact source/selection/protocol/features and three checksum meanings; independent native support/material/trim proof and wrong-geometry controls; current fixed camera,three image sizes,actual SVG/PNG physical witnesses; source freeze,all package/types/lint/build/inventory,packed actual CAD\u2192Projection imports and prior output preservation. Reuse575 compatibility only by full owning-source membership/bytes.",
+      "evidence": [
+        "body-operations-four-scoped-20261128"
+      ]
     }
   ],
   "publicRouteQualification": "Return signatures and explicitly captured native geometry extraction members take priority over symbol names. Structured unknown geometry results stay needs-route-review. Report/helper internals are not snapshotted and do not create individual rendering tasks.",
@@ -16019,6 +16207,797 @@
       },
       "evaluationSource": "packages/barocss-cad-projection/examples/feature-fixtures.ts",
       "evaluationFunction": "buildFeatureCase"
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/generator-inputs.ts",
+      "exportName": "generatorCaseIds",
+      "literalDocuments": "documents",
+      "literalSources": "generatorSources",
+      "inputFunction": "generatorInput",
+      "evaluationSource": "packages/barocss-cad-projection/examples/generator-fixtures.ts",
+      "evaluationFunction": "buildGeneratorCase",
+      "evaluationApis": [
+        "evaluateCadPart"
+      ],
+      "inputProtocol": {
+        "format": "barocss-cad-part",
+        "version": 1,
+        "units": "mm"
+      },
+      "scope": "Eight pending standalone one-shot source documents. No cached reevaluate or cross-operation identity claim.",
+      "cases": [
+        {
+          "id": "r12c-coupling-stepped-sleeve",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "coupling",
+          "qualifiedFeatureId": "k",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "k",
+                "kind": "coupling",
+                "row": {
+                  "kind": "coupling",
+                  "id": "R20",
+                  "type": "rigid sleeve",
+                  "bore": [
+                    12,
+                    14
+                  ],
+                  "outside": 30,
+                  "length": 40,
+                  "boreStep": 18,
+                  "estimate": true
+                }
+              }
+            ]
+          },
+          "source": {
+            "kind": "coupling",
+            "source": "packages/barocss-cad/conformance/r12c/coupling-stepped-sleeve.json",
+            "sha256": "9d3f6ae4da59bc6f430a47dc7e6c7be179151ab3cbfde205d6f03ba5a7ae5c51"
+          },
+          "oracleQualification": "Two annuli: \u03c0(15\u00b2 \u2212 6\u00b2)\u00b718 + \u03c0(15\u00b2 \u2212 7\u00b2)\u00b722; the centroid their volumes' weighted mid-heights.",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12c-pulley-v-two-grooves",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "pulley",
+          "qualifiedFeatureId": "v",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "v",
+                "kind": "pulley",
+                "row": {
+                  "kind": "v-belt",
+                  "id": "v-a",
+                  "angle": 38,
+                  "datumWidth": 8.5,
+                  "aboveDatum": 2,
+                  "belowDatum": 9,
+                  "spacing": 12,
+                  "edge": 8,
+                  "thickness": 8,
+                  "estimate": true
+                },
+                "diameter": 100,
+                "grooves": 2,
+                "bore": 20
+              }
+            ]
+          },
+          "source": {
+            "kind": "pulley",
+            "source": "packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json",
+            "sha256": "5dae778f21aefbfd2377df6fa6ff014f09df087296c2a8612c296faa50462365"
+          },
+          "oracleQualification": "Pappus: the \u00d8104 \u00d7 28 rim less the bore, less two trapezoids (wb at r 41, wt at r 52) turned about the axis at their centroids.",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12c-belt-flat-open",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "belt",
+          "qualifiedFeatureId": "b",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "b",
+                "kind": "belt",
+                "row": {
+                  "kind": "flat-belt",
+                  "id": "flat-a",
+                  "width": 40,
+                  "thickness": 3,
+                  "estimate": true
+                },
+                "pitchRadii": [
+                  40,
+                  25
+                ],
+                "centerDistance": 150
+              }
+            ]
+          },
+          "source": {
+            "kind": "belt",
+            "source": "packages/barocss-cad/conformance/r12c/belt-flat-open.json",
+            "sha256": "c480686a43022446d34327c7b9824636c0de20a0cc185b09239589b6ba579524"
+          },
+          "oracleQualification": "L = 2\u221a(C\u00b2 \u2212 (R1 \u2212 R2)\u00b2) + 2R1(\u03c0 \u2212 acos((R1 \u2212 R2)/C)) + 2R2 acos((R1 \u2212 R2)/C); the band between the path's offsets at \u00b1t/2 has area L\u00b7t (Steiner), \u00d7 w. The centroid: the straight runs' rectangles at their midpoints, the arcs' annular sectors (2/3)(r_o\u00b3 \u2212 r_i\u00b3)/(r_o\u00b2 \u2212 r_i\u00b2)\u00b7sin(\u03b1/2)/(\u03b1/2) along their bisectors.",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12b-rack-filleted-m2-n10",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "spur-rack",
+          "qualifiedFeatureId": "k",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "k",
+                "kind": "spur-rack",
+                "module": 2,
+                "teeth": 10,
+                "faceWidth": 10,
+                "height": 8,
+                "generator": "spur-rack@1"
+              }
+            ]
+          },
+          "source": {
+            "kind": "spur-rack",
+            "source": "packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json",
+            "sha256": "d7aa490d0183f2f458642af8b11904fc551f20f6023d317c87bb16473fa4ec62"
+          },
+          "oracleQualification": "volume: closed form (test/gear-generated-root-helical.test.mjs rackArea); centroid: symmetric along the rack and the width, its height by Green's theorem over the exact outline, 20 000 points an arc (an independent script, recorded in D131)",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12c-sprocket-z17",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "sprocket",
+          "qualifiedFeatureId": "s",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "s",
+                "kind": "sprocket",
+                "row": {
+                  "kind": "chain",
+                  "id": "chain-a",
+                  "pitch": 12.7,
+                  "rollerDiameter": 8.51,
+                  "innerWidth": 7.75,
+                  "plateHeight": 11.8,
+                  "estimate": true
+                },
+                "teeth": 17,
+                "tip": 75,
+                "width": 7,
+                "seat": 8.8,
+                "bore": 20
+              }
+            ]
+          },
+          "source": {
+            "kind": "sprocket",
+            "source": "packages/barocss-cad/conformance/r12c/sprocket-z17.json",
+            "sha256": "43eadb4fcc5296681c0fe864c2d2d52e3aeed0c79e09db48126bd4640c51a2ad"
+          },
+          "oracleQualification": "The region's membership (the tip disc less each seat's circle and the gap above its tangent line outside both flank circles) integrated ray by ray, 6000 rays a tooth, transitions bisected; \u00d7 7.",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12c-cam-flat-345",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "cam",
+          "qualifiedFeatureId": "f",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "f",
+                "kind": "cam",
+                "base": 20,
+                "follower": "flat",
+                "thickness": 8,
+                "segments": [
+                  {
+                    "angle": 120,
+                    "to": 8,
+                    "law": "polynomial-345"
+                  },
+                  {
+                    "angle": 60
+                  },
+                  {
+                    "angle": 120,
+                    "to": 0,
+                    "law": "modified-trapezoid"
+                  },
+                  {
+                    "angle": 60
+                  }
+                ]
+              }
+            ]
+          },
+          "source": {
+            "kind": "cam",
+            "source": "packages/barocss-cad/conformance/r12c/cam-flat-345.json",
+            "sha256": "01224d9ebf75f4e74d7a8d5517d734ad66c876425a208ed10bed53fcc7f83873"
+          },
+          "oracleQualification": "The envelope Rot(\u2212\u03b8)(s', r_b + s) (Norton: the contact at s' along the face) by Green's theorem; the modified trapezoid's f from its acceleration shape integrated twice (A = 8\u03c0/(\u03c0 + 2)).",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12c-spring-open",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "spring",
+          "qualifiedFeatureId": "s",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "s",
+                "kind": "spring",
+                "wire": 2,
+                "diameter": 20,
+                "activeCoils": 6,
+                "pitch": 5,
+                "ends": "open",
+                "generator": "spring@0"
+              }
+            ]
+          },
+          "source": {
+            "kind": "spring",
+            "source": "packages/barocss-cad/conformance/r12c/spring-open.json",
+            "sha256": "49cb222d301efd9925a3033a90ae1a33bba308491726349cc78881a9b2e80b48"
+          },
+          "oracleQualification": "V = \u03c0a\u00b2\u00b7S, S = 2\u03c0n\u221a(R\u00b2 + (p/2\u03c0)\u00b2) (a tube square to its path, Pappus\u2013Guldin; relTol 4e-4 is the 1e-4\u00b7d fit's bound 2\u03c0a\u00b7S\u00b7tol / \u03c0a\u00b2S); the centroid at (0, 0, L0/2), L0 = n p + 2aR/\u221a(R\u00b2 + h\u00b2), the turns whole (the curvature term \u222be1 ds vanishes).",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        },
+        {
+          "id": "r12b-bevel-m2-z20-z40",
+          "status": "not-run",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "bevel-gear",
+          "qualifiedFeatureId": "p",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "p",
+                "kind": "bevel-gear",
+                "module": 2,
+                "teeth": 20,
+                "mateTeeth": 40,
+                "faceWidth": 10
+              }
+            ]
+          },
+          "source": {
+            "kind": "bevel-gear",
+            "source": "packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json",
+            "sha256": "7d3547dd05b0322c9be312c1fda4c502d691bc4e163ab24a7cf16ee753ac8314"
+          },
+          "oracleQualification": "test/gear-bevel.test.mjs sectionArea (\u222e(1 \u2212 cos \u03b8) d\u03c6 over the spherical involute outline, 20000 points a flank) \u00d7 (Re\u00b3 \u2212 Ri\u00b3)/3; the centroid by \u222e sin\u00b2\u03b8/2 d\u03c6 \u00d7 (Re\u2074 \u2212 Ri\u2074)/4",
+          "evidence": [],
+          "evidenceCases": [],
+          "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
+        }
+      ],
+      "oneShot": true,
+      "preliminaryObservations": [
+        {
+          "case": "r12c-coupling-stepped-sleeve",
+          "nativeAndThreeImageReview": "accepted preliminary",
+          "scope": "Bounded actual native/camera/four/small acceptance only. Final eight-case/source-frozen checks remain pending."
+        },
+        {
+          "case": "r12c-pulley-v-two-grooves",
+          "nativeAndThreeImageReview": "accepted preliminary",
+          "scope": "Bounded actual native/camera/four/small acceptance only. Final eight-case/source-frozen checks remain pending."
+        },
+        {
+          "case": "r12c-belt-flat-open",
+          "nativeAndThreeImageReview": "accepted preliminary",
+          "scope": "Bounded actual native/camera/four/small acceptance only. Final eight-case/source-frozen checks remain pending."
+        },
+        {
+          "case": "r12b-rack-filleted-m2-n10",
+          "nativeAndThreeImageReview": "accepted preliminary",
+          "scope": "Bounded actual native/camera/four/small acceptance only. Final eight-case/source-frozen checks remain pending."
+        },
+        {
+          "case": "r12c-sprocket-z17",
+          "nativeAndThreeImageReview": "accepted preliminary",
+          "scope": "Bounded actual native/camera/four/small acceptance only. Final eight-case/source-frozen checks remain pending."
+        },
+        {
+          "case": "r12c-cam-flat-345",
+          "nativeAndThreeImageReview": "accepted preliminary",
+          "scope": "Bounded actual native/camera/four/small acceptance only. Final eight-case/source-frozen checks remain pending."
+        },
+        {
+          "case": "r12b-bevel-m2-z20-z40",
+          "nativeAndThreeImageReview": "accepted preliminary external trial",
+          "review": "/tmp/cad-projection-bevel-trial-20261128/root-visual-review.json",
+          "scope": "One standalone whole gear only. Final eight-case/source-frozen checks remain pending; no mating or assembly qualification."
+        }
+      ],
+      "renderFinding": {
+        "case": "r12c-cam-flat-345",
+        "state": "bounded-production-repair-reviewed",
+        "correction": "Private coefficient/full-native-edge cubic-by-linear extrusion silhouette certificate. Not general NURBS/G1 restoration. Native geometry and all occluders remain unchanged; shared per-call2m work budget.",
+        "review": "/tmp/cad-projection-generators-20261128/review/cam-extrusion-independent-review.md",
+        "regressions": "Seven cam regressions passed, then the separate committed575f37eac kernel milestone passed54 HLR/7sweep/146committed Projection/isolated cam1/Agent6/Model67 checks. This is not final generator qualification.",
+        "imageComparison": {
+          "firstFiveFilesExact": 30,
+          "camCameraSmallFilesExact": 4,
+          "changedCamFourFiles": 2,
+          "acceptedBaselineFiles": 36
+        }
+      },
+      "springFinding": {
+        "case": "r12c-spring-open",
+        "nativeProof": "Passed separately.",
+        "visualState": "failed actual hidden-interval gaps",
+        "actualMeshContourPoint": "Inside the native surface by0.00074\u20130.02013mm; actual forward hits from p are0.075\u20130.256mm.",
+        "outsidePrototype": "Native-UV q refinement is approved for outside experiments only. No production fix or final pass. Newton null does not prove no hit.",
+        "constraints": "No epsilon/rho/quality/cap growth; preserve all failures and p/q evidence.",
+        "outsideExactFieldC0": "Outside predicate/partition counts only; no approved production repair or image qualification. Preserve all failure and null-Newton provenance."
+      },
+      "kernelMilestone": {
+        "head": "575f37eacb0f47eb611ba89f6656a1184b47ee5f",
+        "receipt": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/kernel-contours/audit/final-audit-summary.json",
+        "commitProof": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/kernel-contours/commit-verification.json",
+        "scope": "Six frozen native contour paths only; generator WIP remains uncommitted. Exact owning-source proof is required for later reuse."
+      }
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts",
+      "exportName": "bodyOperationCaseIds",
+      "literalDocuments": "documents",
+      "literalSources": "bodyOperationSources",
+      "inputFunction": "bodyOperationInput",
+      "evaluationSource": "packages/barocss-cad-projection/examples/body-operation-fixtures.ts",
+      "evaluationFunction": "buildBodyOperationCase",
+      "evaluationApis": [
+        "evaluateCadPart"
+      ],
+      "inputProtocol": {
+        "format": "barocss-cad-part",
+        "version": 1,
+        "units": "mm"
+      },
+      "provenanceContract": "body-operation-portable-input-v1",
+      "scope": "Four bounded authored body representatives earned native/physical-image and frozen-source package/packed qualification. Rendered results are one-shot outputs; shell/draft cached append remains a separate actual-prefix control.",
+      "separateCachedAppendCaseIds": [
+        "prep-shell-open-box",
+        "prep-draft-one-wall"
+      ],
+      "preliminaryExternalTrials": {
+        "summary": "/tmp/cad-projection-next-operations-trial-20261128/after-production-rim/PUBLIC_RERENDER_SUMMARY.json",
+        "independentReview": "/tmp/cad-projection-body-operation-review-20261128/independent-formulas-and-native-witnesses.md",
+        "scope": "Actual575 public native/24-image trials only; final four-case package/source-freeze/witness qualification pending."
+      },
+      "cases": [
+        {
+          "id": "prep-tagged-revolve",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "revolve",
+          "qualifiedFeatureId": "r",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "s",
+                "kind": "sketch",
+                "profile": "polygon",
+                "points": [
+                  [
+                    15,
+                    0
+                  ],
+                  [
+                    15,
+                    10
+                  ],
+                  [
+                    5,
+                    10
+                  ],
+                  [
+                    5,
+                    0
+                  ]
+                ],
+                "sideTags": {
+                  "outer": [
+                    "d",
+                    "c",
+                    "b",
+                    "a"
+                  ]
+                }
+              },
+              {
+                "id": "r",
+                "kind": "revolve",
+                "sketch": "s",
+                "axis": {
+                  "origin": [
+                    0,
+                    0
+                  ],
+                  "direction": "y"
+                }
+              }
+            ]
+          },
+          "source": {
+            "kind": "revolve",
+            "source": "packages/barocss-cad/conformance/r10a/tagged-revolve.json",
+            "sourceSha256": "870f221a4690f5051c67b4285701c9550374f9cb4becea5bcf85e311d4742dc0",
+            "selection": "conformance-part-document",
+            "selectionBasis": "Exact existing conformance input.partDocument",
+            "owner": "packages/barocss-cad/src/part/part-profile-solid.ts:48",
+            "preparedInputSha256": "67c2cb7c8ab6b40dda8f16cc517c372657041d56b1b291e0af7078c8b078f21a",
+            "portableInputSha256": "dc32959142bb9049db5fdc706ca8ba43812d2560d99c0dee1a5443e68d705ef7"
+          },
+          "oracleQualification": "Closed form: an annulus of radii 5 and 15, 10 high.",
+          "evidence": [
+            "body-operations-four-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "body-operations-four-scoped-20261128",
+              "case": "prep-tagged-revolve"
+            }
+          ],
+          "scope": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending.",
+          "cachedAppendControlPlanned": false
+        },
+        {
+          "id": "prep-shell-open-box",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "shell",
+          "qualifiedFeatureId": "sh",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "s",
+                "kind": "sketch",
+                "profile": "rectangle",
+                "min": [
+                  0,
+                  0
+                ],
+                "max": [
+                  40,
+                  30
+                ]
+              },
+              {
+                "id": "e",
+                "kind": "extrude",
+                "sketch": "s",
+                "height": 20
+              },
+              {
+                "id": "sh",
+                "kind": "shell",
+                "target": "e",
+                "thickness": 2,
+                "open": [
+                  "e.top"
+                ]
+              }
+            ]
+          },
+          "source": {
+            "kind": "shell",
+            "source": "packages/barocss-cad/test/part-model.test.mjs",
+            "sourceSha256": "21e2e53465bc5cc7ece42016dcb48751fcdc656d61192e5327f5d46000562c6a",
+            "selection": "literal-test-helper-expansion",
+            "selectionBasis": "Literal test helper expansion of the admitted open-box case",
+            "owner": "packages/barocss-cad/src/part/part-shell.ts:63",
+            "preparedInputSha256": "e2d4113ea047584caa73d84973f4d03d1dbcdadfcb25ed19bade2b79c0cd518c",
+            "portableInputSha256": "fcaa70cb58de3baa63dbcff6baa413ebd915e8a03759154eb62fffa46cb53b69",
+            "sourceLines": "113\u2013137"
+          },
+          "oracleQualification": "Independent outer box minus rectangular hollow:40*30*20-36*26*18.",
+          "evidence": [
+            "body-operations-four-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "body-operations-four-scoped-20261128",
+              "case": "prep-shell-open-box"
+            }
+          ],
+          "scope": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified.",
+          "cachedAppendControlPlanned": true
+        },
+        {
+          "id": "prep-thicken-flat-both",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "thicken",
+          "qualifiedFeatureId": "t",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "t",
+                "kind": "thicken",
+                "surface": {
+                  "degreeU": 1,
+                  "degreeV": 1,
+                  "knotsU": [
+                    0,
+                    0,
+                    1,
+                    1
+                  ],
+                  "knotsV": [
+                    0,
+                    0,
+                    1,
+                    1
+                  ],
+                  "controlPoints": [
+                    [
+                      [
+                        0,
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        10,
+                        0
+                      ]
+                    ],
+                    [
+                      [
+                        20,
+                        0,
+                        0
+                      ],
+                      [
+                        20,
+                        10,
+                        0
+                      ]
+                    ]
+                  ],
+                  "weights": [
+                    [
+                      1,
+                      1
+                    ],
+                    [
+                      1,
+                      1
+                    ]
+                  ]
+                },
+                "thickness": 2,
+                "side": "both"
+              }
+            ]
+          },
+          "source": {
+            "kind": "thicken",
+            "source": "packages/barocss-cad/test/thicken-solid.test.mjs",
+            "sourceSha256": "0c117595d9e0849353d327f35201c7ea9b49366a4c13870eb48a49ac537508a1",
+            "selection": "literal-test-helper-expansion",
+            "selectionBasis": "Exact FLAT literal and admitted side-both input",
+            "owner": "packages/barocss-cad/src/part/part-shell.ts:40",
+            "preparedInputSha256": "6e6396f5c12ecca6a192af9a0368f74155dc38fd3a9dc60f9edadaa69ca3745f",
+            "portableInputSha256": "c7348c674dff682aeef4661394f026b2cdea1d29331257d3a1e63692db91863e",
+            "sourceLines": "8\u201317"
+          },
+          "oracleQualification": "Independent flat patch area20*10 times total thickness2=400; source both-side test explicitly checks z[-1,1].",
+          "evidence": [
+            "body-operations-four-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "body-operations-four-scoped-20261128",
+              "case": "prep-thicken-flat-both"
+            }
+          ],
+          "scope": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending.",
+          "cachedAppendControlPlanned": false
+        },
+        {
+          "id": "prep-draft-one-wall",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "draft",
+          "qualifiedFeatureId": "d",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "s",
+                "kind": "sketch",
+                "profile": "rectangle",
+                "min": [
+                  0,
+                  0
+                ],
+                "max": [
+                  20,
+                  20
+                ]
+              },
+              {
+                "id": "e",
+                "kind": "extrude",
+                "sketch": "s",
+                "height": 10
+              },
+              {
+                "id": "d",
+                "kind": "draft",
+                "target": "e",
+                "faces": [
+                  "e.side0"
+                ],
+                "angle": 10
+              }
+            ]
+          },
+          "source": {
+            "kind": "draft",
+            "source": "packages/barocss-cad/test/part-model.test.mjs",
+            "sourceSha256": "21e2e53465bc5cc7ece42016dcb48751fcdc656d61192e5327f5d46000562c6a",
+            "selection": "literal-test-helper-expansion",
+            "selectionBasis": "Literal test helper expansion of the admitted one-wall positive-angle case",
+            "owner": "packages/barocss-cad/src/part/part-face-finish.ts:177",
+            "preparedInputSha256": "b57a091daf1552311d01e80d703a71d4961f7b2a464b781ef2bf922824108e74",
+            "portableInputSha256": "5a19f3d05ae78a1c40f19a6c87aac565420ce30e6d003a2262db9b505b1a3f76",
+            "sourceLines": "682\u2013696"
+          },
+          "oracleQualification": "Independent removed wedge:4000-0.5*10*(10*tan(10deg))*20.",
+          "evidence": [
+            "body-operations-four-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "body-operations-four-scoped-20261128",
+              "case": "prep-draft-one-wall"
+            }
+          ],
+          "scope": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending.",
+          "cachedAppendControlPlanned": true
+        }
+      ],
+      "ownerFocusedObservations": {
+        "tests": 13,
+        "strictSixFileTypes": "passed",
+        "affectedLint": "passed",
+        "actualCliCases": 4,
+        "images": 24,
+        "imageBytesMatchPreliminary575PublicTrial": true,
+        "receipt": "/tmp/cad-projection-body-operations-validation-20261128/BODY_VALIDATION_SUMMARY.json",
+        "scope": "Owner13/24-image checks were followed by the separate independent frozen-source final receipt; only these four variants qualify."
+      },
+      "finalQualification": {
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/body-operations/validation/final-check-summary.json",
+        "scope": "Four cases only; source commit does not qualify pending generator images.",
+        "firstAttemptFailurePreserved": true,
+        "rootAcceptance": "/tmp/cad-projection-body-operations-validation-20261128/root-scoped-source-image-verification.json"
+      }
     }
   ],
   "emptyResultContract": {
@@ -16267,5 +17246,12 @@
       "compatibility": "CAD835 source hashes remain equal to the previous validated owner manifest. Final affected projection/Agent/Model checks run fresh and are recorded in the external receipt.",
       "approvedCorrection": "Output-only exact adjacent/cyclic duplicate and prev==next spur canonicalization, charged to existing work. No epsilon, general hull extension, manual validator relaxation or nonzero polygon drop."
     }
+  },
+  "fixtureCheckpointPolicy": {
+    "scope": "A tested fixture-source checkpoint may include source-selected generator fixtures whose final image qualification remains pending.",
+    "qualificationIsSeparateFromCommit": true,
+    "generatorFinalRowsRemain": "not-run",
+    "SpringProductionImageFailureUnresolved": true,
+    "broadGoalComplete": false
   }
 }

@@ -61,10 +61,10 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `spur-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r12b/accept-planetary.json` |
 | `spur-rack` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json` |
 | `internal-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-planetary.json` |
-| `bevel-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/bp/bevel-6deg-corner.json` |
+| `bevel-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json` |
 | `worm` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-worm-reducer.json` |
 | `worm-wheel` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-worm-reducer.json` |
-| `spring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-plunger.json` |
+| `spring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/spring-open.json` |
 | `cam` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/cam-flat-345.json` |
 | `sprocket` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/sprocket-z17.json` |
 | `pulley` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json` |
@@ -199,3 +199,30 @@ All eight exact variants now have native owner proof and reviewed CPU outputs. T
 Identity is operation-specific. The native proof must distinguish retained topology/support references from Boolean-rebuilt opaque IDs. Measure actual names and current ID maps; do not claim universal ID retention. Whole-output blue color identifies a native output, not a changed-face set. New evidence belongs at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/features` after native proof, reviewed actual CPU images and frozen-source checks. All other modes and parameter ranges remain pending.
 
 Actual identity is measured against each case's declared source prefix. The first five case contexts retained0 face IDs; they have10,6,16,18 and30 final faces respectively. Offset and replace retained all6 face IDs and1/2 identical surface objects respectively. Bore healing retained6 face IDs and6 surface objects. Scale's comparison is from prefix`t` to final`r`,not a standalone claim about the scale step alone. The exact maps, native geometry and source references are retained in each proof. Full source-frozen validation is recorded separately.
+
+## Standalone generator inputs — pending
+
+The next eight inputs are exact literal copies of reviewed `input.partDocument` source data. The checker pins the complete documents, protocol, parameters, qualified feature IDs/kinds and source JSON SHA-256. The source inventory is preparation, not a native or Projection pass. All eight new variants remain `not-run`. Each uses one actual `evaluateCadPart` call for its model; no cached `reevaluate` workflow or previous-operand identity is claimed.
+
+| Order | Source case | Qualified kind | Oracle and accuracy scope |
+| --- | --- | --- | --- |
+| 1 | `r12c-coupling-stepped-sleeve` | coupling | Closed-form two-annulus material and centroid. This is an estimated sleeve envelope. |
+| 2 | `r12c-pulley-v-two-grooves` | pulley | Closed-form revolution integral; preserve real conical flanks, cylindrical floors and estimate provenance. |
+| 3 | `r12c-belt-flat-open` | belt | Closed-form tangent/arc length and offset-band area; this one open flat-belt path only. |
+| 4 | `r12b-rack-filleted-m2-n10` | spur-rack | Closed-form area; centroid reference uses independent numerical Green integration. |
+| 5 | `r12c-sprocket-z17` | sprocket | Independent radial numerical integration, not exact analytic mass. |
+| 6 | `r12c-cam-flat-345` | cam | Independent envelope/Green integral. Native cubic fit tolerance0.002mm includes dwells; no exact-circle claim for those fitted curves. |
+| 7 | `r12c-spring-open` | spring | One open-end-style solid spring with real end discs. Native0.0002mm fit is distinct from relative volume tolerance4e-4. |
+| 8 | `r12b-bevel-m2-z20-z40` | bevel-gear | One whole straight bevel gear with spherical ends and fitted flanks. Independent numerical spherical integration is not exact analytic mass or mating-contact proof. |
+
+This standalone spring does not qualify the earlier plunger assembly or closed-ground spring. This whole bevel gear does not qualify the earlier two-gear Boolean corner or a mating assembly. Actual generator reports must come from the same native output. Numerical integration, source fitting, HLR/tessellation and raster sampling limits remain separate. Native genus/material/support and visible-contour witnesses, actual CPU images and final source-frozen checks must precede an earned status.
+
+Current preliminary evidence: coupling,pulley,belt,rack,sprocket and repaired cam have bounded native/three-size review. The whole bevel gear also has native numerical/support evidence and preliminary six-image review at `/tmp/cad-projection-bevel-trial-20261128/root-visual-review.json`. Spring native material/fit checks are separate from its unresolved production visibility failure. Outside exact-field/C0 predicate or cell counts do not earn a native-to-Projection pass. The six-file kernel milestone `575f37eac` passed scoped compatibility independently; all eight final generator ledger statuses remain `not-run`. External revolve/shell/thicken/draft public trials likewise do not change their ledger statuses.
+
+## Four independent body-operation representatives — bounded pass
+
+The machine ledger pins `bodyOperationCaseIds` and the complete portable inputs from `examples/body-operation-inputs.ts`: tagged Y revolve,open-box shell,both-side flat thicken and positive10° one-wall draft. All four exact rows are `current-pass`,with identified durable evidence. Only the corresponding authored revolve/shell/thicken/draft representative rows are promoted; historical inputs and all other modes remain separate. Only revolve is an existing conformance document. The other three are literal expansions of admitted kernel test helpers. Raw source,prepared input and compact portable input checksums have distinct meanings.
+
+The external575 trials already produced actual native evidence and24 public SVG/PNG files. They establish preliminary observations,not package passes. The independent source/native-oracle review is `/tmp/cad-projection-body-operation-review-20261128`. Current qualification passed fixed physical SVG/PNG witnesses,wrong-geometry controls,reviewed actual package images,source freeze and package/import checks. The durable final summary is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/body-operations/validation/final-check-summary.json`. Shell and draft alone have separate actual-prefix cached append controls. Thicken must retain its real mesh-backed output. Profile/sketch dependencies and internal revolve use are not standalone authored qualification. Area-only/open-sheet band,other shell/thicken/draft modes and all unresolved Spring production visibility remain open.
+
+The final record includes180 actual whole-package tests,13 owner tests,106 independent physical checks and24 CLI/API image byte comparisons. The first attempt stopped on external JSON/live negative-zero comparison; its failure remains preserved and the corrected wire comparison did not alter production geometry or probes. Runtime/type/build results were reused only on identical source19 and the unchanged actual test script. All eight generator final rows remain `not-run`; Spring production image visibility is unresolved.
