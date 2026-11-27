@@ -308,3 +308,25 @@ await writeFile('empty.png', await renderPng(empty));
 An explicit empty item requires a nonempty textual reason. It is distinct from a hidden item and has no `skipped` flag. A native B-rep is also accepted as an empty scene result when it passes `checkBrep` and all seven topology arrays are empty. Vertex-only or invalid partial topology is not discarded as empty. Both one-view and four-view scenes retain these empty receipts and render a blank white image without substitute geometry. Empty items cannot receive a fill. Missing input arrays, `projectGeometry([])` and `projectBreps([])`, still fail; an absent request is not an authored empty result.
 
 The six authored representatives passed actual native checks and camera/four-view image review. This covers only those fixed inputs; other Boolean contacts, parameters and chains remain pending. Native physical-input equivalence to a direct-engine example does not require identical image bytes when native identities or sampling order differ. Same-input CLI/API images must agree; the previous nine images must remain unchanged. Its scoped proof and final frozen-source checks are recorded outside git at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/authored-booleans` after execution.
+
+## Short authored chain examples
+
+```sh
+pnpm --filter @barocss/cad-projection example:chains extrude-hole-fillet /tmp/cad-projection-chains
+pnpm --filter @barocss/cad-projection example:chains all /tmp/cad-projection-chains
+pnpm --filter @barocss/cad-projection test:chains
+```
+
+The fixed order is `extrude-hole-fillet`, `boolean-fillet`, `loft-rotate`, `sweep-rotate`. No arguments selects `all` and `/tmp/cad-projection-chains`. Each case uses actual authored `evaluateCadPart` outputs. Native geometry and operation provenance are checked before projection; the round sweep has a solid circular section. The loft and sweep cases apply a rigid X quarter-turn about `[1,2,3]`.
+
+Each writes `<id>-camera`, `<id>-four` and `<id>-small` SVG/PNG plus `<id>-receipt.json`. Sizes/padding are 900 × 700 / 40, 1000 × 1000 / 40 and 320 × 240 / 16. The custom camera remains `{position:[340,-420,300],target:[65,0,65],up:[0,0,1]}`; hidden lines are off and there are no labels. Receipts separate native input preservation, authored feature preservation across projection and native projection-input preservation. They retain native geometry/identity proofs, actual profile counters, approximation notes and measured timings. A missing loft/placement profile counter does not imply that the operation was bypassed.
+
+The four bounded chain representatives passed actual native checks and reviewed production images after scoped native contour corrections. Source plans and existing standalone or mixed-representation tests do not establish complete chain coverage. The scoped native/image checks and final frozen-source outcome belong to `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/chains`. All other operation variants and chains remain separately pending.
+
+### Native circular contour scope
+
+The kernel can retain a whole circular contour at a smooth native join when it verifies the complete rational circle and both incident supports. This includes the admitted view-tangent circular boundaries used by these chain examples. The additional actual-curve-point visibility probe is narrower: a certified outer torus equator, with view parallel to its axis. Inner, cap and meridian cases keep the earlier chord-probe path. Native curve intervals remain unchanged. This does not turn every smooth join into a visible line.
+
+A separate native torus witness can reject a hidden part of a sampled internal contour only after its retained chart and topology pass the private certificate. It keeps the original drawn contour points and every triangle/foreign occluder test. A real visible cusp remains visible; short strokes are not removed merely because they look unusual. Unsupported or partial charts do not gain this qualification.
+
+Circular coefficient checks and torus self-visibility each have a separate 2-million-unit work cap per projection call. Each category shares its own cap across all input B-reps; neither resets per body. The two independent caps are not one combined 2-million-unit allowance. Exhaustion fails explicitly. These limits do not increase the native geometry tolerance or promise exact general visibility. Fill boundaries remain tessellated vector polygons shared by SVG and CPU PNG. The independent black-outline evidence checks actual projected pieces, SVG strokes and black PNG pixels at fixed physical samples; it is separate from fill coverage and is a finite check.

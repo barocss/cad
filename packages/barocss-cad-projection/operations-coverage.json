@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "inventorySource": {
-    "baselineCommit": "30a437fab85ee1f23b0f62584673697cd73eae85",
+    "baselineCommit": "96271ff53693b5210fdcca677df544e309d44dbc",
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
     "runtimeExports": 748,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
-    "sourceChangeNotes": "The prior Boolean stage added the existing binary64Dyadic arithmetic leaf. This authored-six extension plans no kernel or public geometry API change."
+    "sourceChangeNotes": "The existing binary64Dyadic root leaf remains in the inventory. The four-chain extension now includes narrowly scoped private native hidden-line support changes under validation; root runtime exports remain748. Kernel/Agent/Model evidence must match the final owning-source hashes."
   },
   "scope": "Bounded representative end-to-end native geometry projection. Kernel availability, historical smoke output, current scoped evidence, nonprojectable helpers and unrun cases are separate. No all-parameter/all-topology guarantee.",
   "statusDefinitions": {
@@ -125,6 +125,18 @@
         "authored-facet-intersect"
       ],
       "scope": "Six actual authored evaluateCadPart native cases passed native oracles and reviewed camera/four-view images. Actual operand families/bounds, source predicates, Boolean profile counts and output families qualify analytic versus F2 dispatch. Full frozen-source checks are tracked by the final receipt; no all-variant Boolean claim."
+    },
+    {
+      "id": "chains-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/chains/validation/validation-receipt.json",
+      "caseIds": [
+        "extrude-hole-fillet",
+        "boolean-fillet",
+        "loft-rotate",
+        "sweep-rotate"
+      ],
+      "scope": "Four complete authored native chain representatives passed native proofs and actual production camera/four/small output; reviewed corrected images retain the real cusp. Fixed independent305 black-contour samples pass actual pieces, SVG and PNG. Final frozen-source tests/compatibility are recorded separately."
     }
   ],
   "features": [
@@ -168,19 +180,49 @@
         "source": "packages/barocss-cad-projection/test/projection.test.ts",
         "note": "Observed authored feature in the prior scoped projection fixture; representative only."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "projection-77f6864fb"
+        "projection-77f6864fb",
+        "chains-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Retain baseline coverage; add a chained representative only when its predecessor passes.",
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
           "case": "projection-all-tests"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "extrude-hole-fillet"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "boolean-fillet"
         }
-      ]
+      ],
+      "variants": [
+        {
+          "id": "extrude-hole-fillet-member-extrude",
+          "projectionCase": "extrude-hole-fillet",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        },
+        {
+          "id": "boolean-fillet-member-extrude",
+          "projectionCase": "boolean-fillet",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        }
+      ],
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     },
     {
       "kind": "revolve",
@@ -226,11 +268,12 @@
       "status": "current-pass",
       "evidence": [
         "booleans-scoped-20261128",
-        "authored-booleans-scoped-20261128"
+        "authored-booleans-scoped-20261128",
+        "chains-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 4,
-      "nextAction": "Select the next admitted short authored chain or missing contact/parameter variant with an independent native oracle.",
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
       "evidenceCases": [
         {
           "evidence": "booleans-scoped-20261128",
@@ -243,6 +286,10 @@
         {
           "evidence": "authored-booleans-scoped-20261128",
           "case": "authored-facet-union"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "boolean-fillet"
         }
       ],
       "variants": [
@@ -272,9 +319,18 @@
             "authored-booleans-scoped-20261128"
           ],
           "nextAction": "Retain the admitted case baseline; continue separately selected contacts, parameters and short chains. Final source-frozen validation is recorded externally."
+        },
+        {
+          "id": "boolean-fillet-member-union",
+          "projectionCase": "boolean-fillet",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
         }
       ],
-      "scopeNotes": "Authored rotated-box planar plus one authored analytic and one authored facet/exact representative passed. Direct engine evidence remains separate. Other contacts, parameters, variants and chains are not certified."
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     },
     {
       "kind": "difference",
@@ -581,19 +637,36 @@
         "source": "packages/barocss-cad-projection/test/fills.test.ts",
         "note": "Observed authored feature in the prior scoped projection fixture; representative only."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "projection-77f6864fb"
+        "projection-77f6864fb",
+        "chains-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Retain baseline coverage; add a chained representative only when its predecessor passes.",
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
           "case": "projection-all-tests"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "extrude-hole-fillet"
         }
-      ]
+      ],
+      "variants": [
+        {
+          "id": "extrude-hole-fillet-member-hole",
+          "projectionCase": "extrude-hole-fillet",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        }
+      ],
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     },
     {
       "kind": "blind-drill-hole",
@@ -644,16 +717,48 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r10/general-oblique-groove.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/chain-fixtures.ts",
+        "note": "Actual native sweep/rigid-placement chain representative; not all parameter or placement variants."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "chains-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected rotate case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
+      "evidenceCases": [
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "loft-rotate"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "sweep-rotate"
+        }
+      ],
+      "variants": [
+        {
+          "id": "loft-rotate-member-rotate",
+          "projectionCase": "loft-rotate",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        },
+        {
+          "id": "sweep-rotate-member-rotate",
+          "projectionCase": "sweep-rotate",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        }
+      ],
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     },
     {
       "kind": "mirror",
@@ -851,16 +956,35 @@
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/chain-fixtures.ts",
+        "note": "Actual native sweep/rigid-placement chain representative; not all parameter or placement variants."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "chains-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted sweep input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
+      "evidenceCases": [
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "sweep-rotate"
+        }
+      ],
+      "variants": [
+        {
+          "id": "sweep-rotate-member-sweep",
+          "projectionCase": "sweep-rotate",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        }
+      ],
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     },
     {
       "kind": "loft",
@@ -875,13 +999,14 @@
         "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
         "note": "Two-section ruled square frustum20-to10 over12mm height; actual corners,UV middle section and volume checked."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "operations-focused-20261128"
+        "operations-focused-20261128",
+        "chains-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 3,
-      "nextAction": "Advance the next pending variant only after the bounded Boolean matrix; preserve this fixture as a regression.",
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
       "variants": [
         {
           "id": "two-section-ruled",
@@ -910,15 +1035,28 @@
           "id": "two-guides",
           "status": "not-run",
           "nextAction": "Select an admitted two/three-section ruled two-guide case; preserve owner restrictions."
+        },
+        {
+          "id": "loft-rotate-member-loft",
+          "projectionCase": "loft-rotate",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
         }
       ],
       "evidenceCases": [
         {
           "evidence": "operations-focused-20261128",
           "case": "loft"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "loft-rotate"
         }
       ],
-      "scopeNotes": "Only this representative variant has passed. Other modes in variants remain pending."
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     },
     {
       "kind": "import",
@@ -2005,14 +2143,15 @@
         "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
         "note": "Constant-radius R3 fillet on one named convex vertical edge; actual cylindrical face/volume and analytic quarter-circle projection checked."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
         "native-families-historical",
-        "operations-focused-20261128"
+        "operations-focused-20261128",
+        "chains-scoped-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 3,
-      "nextAction": "Advance the next pending variant only after the bounded Boolean matrix; preserve this fixture as a regression.",
+      "nextAction": "Continue the separately selected chain-plus-mixed-assembly/repetition gap or another admitted missing variant with a native oracle.",
       "variants": [
         {
           "id": "constant-radius-single-edge",
@@ -2041,6 +2180,24 @@
           "id": "g2-section",
           "status": "not-run",
           "nextAction": "Select kernel-admitted G2 tension and preserve approximation/report limits."
+        },
+        {
+          "id": "extrude-hole-fillet-member-fillet",
+          "projectionCase": "extrude-hole-fillet",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
+        },
+        {
+          "id": "boolean-fillet-member-fillet",
+          "projectionCase": "boolean-fillet",
+          "status": "current-pass",
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "nextAction": "Retain this bounded complete-chain representative; additional variants and chain-plus-mixed-assembly coverage remain pending."
         }
       ],
       "evidenceCases": [
@@ -2059,9 +2216,17 @@
         {
           "evidence": "operations-focused-20261128",
           "case": "fillet"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "extrude-hole-fillet"
+        },
+        {
+          "evidence": "chains-scoped-20261128",
+          "case": "boolean-fillet"
         }
       ],
-      "scopeNotes": "Only this representative variant has passed. Other modes in variants remain pending."
+      "scopeNotes": "Recorded standalone/other cases and these exact complete-chain member cases stay distinct. No arbitrary sequence or parameter/variant coverage is inferred."
     }
   ],
   "publicBuilderFamilies": [
@@ -14225,7 +14390,7 @@
       "owner": "geometry-high + implementation-medium",
       "status": "current-pass",
       "acceptance": "Admitted prismatic,analytic and facet representatives;overlap/disjoint/contained/holes;actual membership/topology before projection.",
-      "scope": "Nine initial bounded cases and13 semantic controls only. Additional authored analytic/facet paths,contacts,parameters and arbitrary feature chains remain pending."
+      "scope": "Nine initial bounded cases and13 semantic controls. The additional six authored analytic/facet representatives are recorded separately below. Other contacts, parameters and arbitrary chains remain pending."
     },
     {
       "stage": "4-authored-curved-facet",
@@ -14238,6 +14403,19 @@
       "status": "current-pass",
       "acceptance": "Six authored analytic/F2 cases sequentially; native physical oracles plus route predicates/profile counts; reviewed actual one/four/small images; old nine byte baselines unchanged.",
       "scope": "Six native/actual reviewed image representatives passed; final frozen-source checks remain external. No authored/direct byte equality claim and no all-Boolean completion."
+    },
+    {
+      "stage": "5-short-authored-chains",
+      "caseIds": [
+        "extrude-hole-fillet",
+        "boolean-fillet",
+        "loft-rotate",
+        "sweep-rotate"
+      ],
+      "owner": "geometry-high + implementation-medium + independent-validation",
+      "status": "current-pass",
+      "acceptance": "Actual evaluateCadPart chains; changed native face and rigid-placement identity/geometry oracles before same-camera hidden-OFF one/four/small SVG/PNG. Preserve existing15Boolean+13control images and prior101 source/test baselines.",
+      "scope": "Four bounded native chain representatives and reviewed production outputs passed. Entire Step5 mixed assembly/repetition acceptance remains open; final frozen-source checks are recorded separately."
     },
     {
       "stage": 5,
@@ -14757,6 +14935,95 @@
           "scope": "Only the named native output-count/algebra/refusal and actual public empty-result contract; no dummy geometry."
         }
       ]
+    },
+    {
+      "source": "packages/barocss-cad-projection/examples/chain-fixtures.ts",
+      "exportName": "chainCaseIds",
+      "scope": "Four bounded complete authored chains with actual native geometry/identity and reviewed production images. No all-chain/mixed-assembly closure.",
+      "cases": [
+        {
+          "id": "extrude-hole-fillet",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "fillet",
+          "authoredKinds": [
+            "extrude",
+            "hole",
+            "fillet"
+          ],
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "chains-scoped-20261128",
+              "case": "extrude-hole-fillet"
+            }
+          ],
+          "scope": "Only this actual authored sequence and its native geometry/identity plus reviewed production output. Final source-frozen checks are recorded externally."
+        },
+        {
+          "id": "boolean-fillet",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "fillet",
+          "authoredKinds": [
+            "extrude",
+            "union",
+            "fillet"
+          ],
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "chains-scoped-20261128",
+              "case": "boolean-fillet"
+            }
+          ],
+          "scope": "Only this actual authored sequence and its native geometry/identity plus reviewed production output. Final source-frozen checks are recorded externally."
+        },
+        {
+          "id": "loft-rotate",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "rotate",
+          "authoredKinds": [
+            "loft",
+            "rotate"
+          ],
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "chains-scoped-20261128",
+              "case": "loft-rotate"
+            }
+          ],
+          "scope": "Only this actual authored sequence and its native geometry/identity plus reviewed production output. Final source-frozen checks are recorded externally."
+        },
+        {
+          "id": "sweep-rotate",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "authoredKind": "rotate",
+          "authoredKinds": [
+            "sweep",
+            "rotate"
+          ],
+          "evidence": [
+            "chains-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "chains-scoped-20261128",
+              "case": "sweep-rotate"
+            }
+          ],
+          "scope": "Only this actual authored sequence and its native geometry/identity plus reviewed production output. Final source-frozen checks are recorded externally."
+        }
+      ]
     }
   ],
   "emptyResultContract": {
@@ -14855,5 +15122,63 @@
     "exactOldSvgRegionEquivalent": false,
     "originalFailurePreserved": "initial-strict-reducer-svg-failure in final external validation evidence",
     "finalValidation": "New source hashes require fresh projection checks;unchanged kernel4 checks are reusable only with scoped SHA proof;Agent/Model must still run fresh."
+  },
+  "chainImageReview": {
+    "status": "reviewed-current-bounded",
+    "nativeGeometry": "Four actual native chain proofs passed; this alone is not an image pass.",
+    "acceptedCases": [
+      "extrude-hole-fillet",
+      "boolean-fillet",
+      "loft-rotate",
+      "sweep-rotate"
+    ],
+    "heldCases": [],
+    "positiveSweepTip": "Confirmed genuine locally visible internal contour by actual native UV/normal/forward-ray evidence; retain it. Do not require a tip-free image.",
+    "remainingIssue": "The demonstrated cap/circular gaps and hidden negative branch were corrected; the real positive cusp remains. Future variants and exact general visibility are not certified.",
+    "diagnosticScope": "Higher-resolution analytic masks, quality48 and snap experiments are external diagnostics only; no final production pass claimed.",
+    "finalEvidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/chains"
+  },
+  "nativeCircularContourBudgets": {
+    "coefficientQualification": {
+      "limit": 2000000,
+      "unit": "explicit charged coefficient/setup work",
+      "scope": "One projection call, shared across all input B-reps; no per-body reset.",
+      "owner": "packages/barocss-cad/src/brep/brep-hidden-circle-support.ts"
+    },
+    "torusSelfVisibility": {
+      "limit": 2000000,
+      "unit": "explicit charged topology/setup/query work",
+      "scope": "Separate category for one projection call, shared across all input B-reps; no per-body reset.",
+      "owner": "packages/barocss-cad/src/brep/brep-hidden-torus-support.ts"
+    },
+    "failure": "Each category fails explicitly on its own cap. These are two independent caps, not a combined2m allowance and not geometry tolerances.",
+    "validation": "Final capacity and exact owning-source proof are recorded with the scoped chain-stage receipt.",
+    "productionCapacity": {
+      "copies": [
+        2,
+        6
+      ],
+      "views": [
+        "camera",
+        "front",
+        "top",
+        "right",
+        "iso"
+      ],
+      "maximumProjectionMs": [
+        97.376375,
+        196.53720900000002
+      ],
+      "coefficientWork": [
+        8032,
+        24096
+      ],
+      "selfVisibilityWork": [
+        165612,
+        178884
+      ],
+      "scope": "Actual production native B-rep projection only; no PNG in this capacity measurement. Separate actual CLI produced all four image sets.",
+      "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/chains/outline-regression-proof/capacity.json"
+    }
   }
 }

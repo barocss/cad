@@ -268,10 +268,50 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
   assert.equal(new Set(ids).size, ids.length, `${registry.exportName}: duplicate source case IDs`);
   unique(registry.cases, 'id', registry.exportName);
   assert.deepEqual(registry.cases.map(row => row.id).sort(), ids.sort(), `${registry.exportName}: projection cases drifted`);
+  function nativeChainFeatures(caseId) {
+    const builder = src.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'chainFeatures');
+    assert.ok(builder?.body, 'The authored chain fixture must expose its auditable chainFeatures function.');
+    const branch = builder.body.statements.find(node => ts.isIfStatement(node)
+      && ts.isBinaryExpression(node.expression)
+      && ts.isStringLiteral(node.expression.right) && node.expression.right.text === caseId);
+    assert.ok(branch && ts.isReturnStatement(branch.thenStatement), `${caseId}: missing explicit authored feature array`);
+    const array = branch.thenStatement.expression;
+    assert.ok(array && ts.isArrayLiteralExpression(array), `${caseId}: chain features must be an explicit array`);
+    function kindOf(expression, visiting = new Set()) {
+      if (ts.isIdentifier(expression)) {
+        assert.ok(!visiting.has(expression.text), 'Circular local chain feature reference.');
+        const initializer = tuples.get(expression.text)?.initializer;
+        assert.ok(initializer, `Missing local feature: ${expression.text}`);
+        return kindOf(initializer, new Set([...visiting, expression.text]));
+      }
+      assert.ok(ts.isObjectLiteralExpression(expression), 'Chain members must be explicit authored feature objects.');
+      const direct = expression.properties.find(property => ts.isPropertyAssignment(property)
+        && property.name.getText(src) === 'kind');
+      if (direct) {
+        assert.ok(ts.isStringLiteral(direct.initializer), 'Authored kind must remain a literal.');
+        return direct.initializer.text;
+      }
+      const inherited = expression.properties.filter(ts.isSpreadAssignment).map(property => kindOf(property.expression, visiting));
+      assert.equal(inherited.length, 1, 'A feature without a direct kind needs one explicit local feature spread.');
+      return inherited[0];
+    }
+    const kinds = array.elements.map(element => kindOf(element));
+    // Sketch profiles are dependencies, not solid-operation membership in chain receipts.
+    return { kinds: [...new Set(kinds)].filter(kind => kind !== 'sketch'), finalKind: kinds.at(-1) };
+  }
   for (const row of registry.cases) {
     assert.ok(statuses.has(row.status));
     assert.ok(['evaluateCadPart', 'booleanAnalytic', 'booleanPolyhedra', 'facetBoolean'].includes(row.route));
     for (const id of row.evidence) assert.ok(evidence.has(id));
+    if (row.authoredKinds) {
+      assert.equal(row.route, 'evaluateCadPart', 'Authored chain membership requires the authored evaluator.');
+      assert.ok(row.authoredKinds.length && row.authoredKinds.every(kind => featureKinds.includes(kind)));
+      assert.equal(new Set(row.authoredKinds).size, row.authoredKinds.length, 'Chain authored kinds must be unique.');
+      assert.ok(row.authoredKinds.includes(row.authoredKind), 'The final authored kind must belong to its chain.');
+      const actualChain = nativeChainFeatures(row.id);
+      assert.deepEqual(row.authoredKinds, actualChain.kinds, `${row.id}: chain membership differs from actual authored feature kinds`);
+      assert.equal(row.authoredKind, actualChain.finalKind, `${row.id}: final authored kind differs from its actual final feature`);
+    }
     if (['current-pass', 'recorded-pass', 'refused'].includes(row.status)) {
       assert.ok(row.evidence.length && row.evidenceCases?.length,
         `${row.id}: an earned case status requires exact evidence cases`);
@@ -291,7 +331,7 @@ for (const feature of ledger.features) {
     const row = projectionCases.get(variant.projectionCase);
     assert.ok(row, `${feature.kind}: unknown projection case`);
     assert.equal(row.route, 'evaluateCadPart', 'Authored feature coverage must use the authored evaluator.');
-    assert.equal(row.authoredKind, feature.kind, 'A direct engine case cannot establish a different authored kind.');
+    assert.ok((row.authoredKinds ?? [row.authoredKind]).includes(feature.kind), 'A direct engine or unrelated chain case cannot establish a different authored kind.');
   }
 }
 for (const entry of ledger.publicRuntimeExports) {

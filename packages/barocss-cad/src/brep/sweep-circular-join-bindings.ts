@@ -8,7 +8,7 @@ import type { Brep, BrepCoedge } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
 
 /** Compare the complete rational coefficients, allowing only reconstruction roundoff and edge reversal. */
-function directionOf(edge: Curve, boundary: Curve, roundoff: number): 1 | -1 | undefined {
+export function directionOf(edge: Curve, boundary: Curve, roundoff: number): 1 | -1 | undefined {
   if (edge.degree !== 2 || boundary.degree !== 2 || edge.knots.length !== boundary.knots.length
     || edge.controlPoints.length !== boundary.controlPoints.length || edge.weights.length !== boundary.weights.length) return;
   const [a, b] = curveDomain(edge), [c, d] = curveDomain(boundary);

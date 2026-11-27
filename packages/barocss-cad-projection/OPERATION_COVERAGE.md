@@ -19,7 +19,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | Kind | Owner | Route | Status | Representative / next selection |
 | --- | --- | --- | --- | --- |
 | `sketch` | `packages/barocss-cad/src/part/part-model.ts` | profile-intermediate | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
-| `extrude` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/test/projection.test.ts` |
+| `extrude` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/test/projection.test.ts` |
 | `revolve` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r10/coaxial-cone-rim.json` |
 | `union` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
 | `difference` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
@@ -31,10 +31,10 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `full-round` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `face-thread` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `face-fillet` | `packages/barocss-cad/src/part/part-face-fillet.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `hole` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/test/fills.test.ts` |
+| `hole` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/test/fills.test.ts` |
 | `blind-drill-hole` | `packages/barocss-cad/src/part/part-blind-drill-hole.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `translate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r11/shell-inside-corner-225.json` |
-| `rotate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r10/general-oblique-groove.json` |
+| `rotate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/chain-fixtures.ts` |
 | `mirror` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `scale` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `linear-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -44,8 +44,8 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `curve-feature-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `circular-pattern` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `split` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/mesh-split-y.json` |
-| `sweep` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `loft` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `sweep` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/chain-fixtures.ts` |
+| `loft` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
 | `import` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `mesh` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/perf3/mesh-frame-facets.json` |
 | `sweep-curve` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -95,7 +95,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `shell` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-conic-box-closed.json` |
 | `shell-walls` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `chamfer` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
-| `fillet` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
+| `fillet` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
 
 ## Public export boundaries
 
@@ -160,3 +160,13 @@ Overall Boolean coverage is still incomplete. The authored pass is the rotated-b
 The committed `30a437fab` stage records nine Boolean representatives and 13 semantic controls. The next six cases use `evaluateCadPart`: `authored-analytic-{difference,union,intersect}` and `authored-facet-{difference,union,intersect}`. Each has a distinct earned registry/feature-variant entry after actual native checks and camera/four-view review. Actual operand families and source dispatch predicates must agree with profile counters; counts alone cannot identify the engine. The old direct-engine cases retain their own evidence.
 
 Independent physical-input/volume/topology/probe checks compare with admitted direct references. Image bytes across distinct authored/direct native identities are not an equality oracle. New same-input CLI/API output must agree, and the old nine outputs must remain byte-exact. The six native/render representatives passed; the full frozen-source outcome is recorded separately at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/authored-booleans`.
+
+## Short authored chains — bounded native/image pass
+
+The next four case IDs are `extrude-hole-fillet`, `boolean-fillet`, `loft-rotate` and `sweep-rotate`. Their route is the actual authored evaluator. Changed-face and rigid-placement geometry/identity oracles must qualify the final result before one/four/small-view projection. Existing standalone operation cases and mixed representation adapter tests do not establish these chains. All four now have actual native proof and reviewed production images. Their earned entries cover those complete sequences only; preparation alone was not promoted.
+
+The preceding authored Boolean commit `96271ff536` records 101 package tests and 19 scoped validation groups. New chain results will be recorded separately at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/chains`. Additional variants and feature chains remain pending after these four bounded representatives.
+
+Completing these four representatives will not close the entire chained/mixed-representation stage. A same-camera chain-plus-Curve/UV-trimmed-Surface/raw-Mesh assembly and identity through supported repetition remain explicit next gaps.
+
+The initial chain images exposed missing outer cap/circular contours and a hidden negative sweep branch. The corrected production outputs passed review and all305 fixed black-outline samples passed native pieces, SVG and PNG. The genuine positive cusp remains. Accepted chain1/3 output retained all12 earlier image bytes. Final frozen-source package/kernel/compatibility results belong to the external receipt; Step5 mixed assembly and repetition remain open.

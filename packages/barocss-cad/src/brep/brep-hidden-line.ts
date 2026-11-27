@@ -11,6 +11,8 @@
 //                changes between samples are found by bisection. Hidden runs that lie on visible ink
 //                are dropped (visible lines take precedence), as are silhouettes along a visible edge.
 import { faceGeometry } from './analytic-boolean.js';
+import { circleSilhouetteSupport } from './brep-hidden-circle-support.js';
+import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
 import type { Brep } from './brep-core.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
@@ -93,6 +95,8 @@ interface Candidate {
   s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number): ProjectedCurve;
   /** Where visibility is tested at s (default `at`): a circle's chord on the tessellation, so its own faces' facets do not stand in front of it. */
   probe?(s: number): Point;
+  /** A certified same-face self-hit can only reject a sampled torus contour run. */
+  selfHidden?(point: Point): boolean;
   /** Sample parameters (increasing, from s0 to s1). */
   samples(): number[];
   /** Depth margin below which a nearer face does not hide this curve. */
@@ -135,6 +139,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const toward = unit(view.toward), right = unit(cross(view.up, toward));
   if (len(right) < 0.5) throw new Error('The view up direction is parallel to the view direction.');
   const up = cross(toward, right);
+  const circularSilhouette = circleSilhouetteSupport(toward), torusVisibility = torusSilhouetteVisibility(toward, circularSilhouette);
   const P = (p: Point): XY => [dot(p, right), dot(p, up)];
   const D = (p: Point) => dot(p, toward);
 
@@ -174,7 +179,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     }
   }
   const occluder = triangleGrid(tris, triFace, triAt);
-  const hidden = (p: Point, c: Candidate) => occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null);
+  const hidden = (p: Point, c: Candidate) => (c.selfHidden?.(p) ?? false) || occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null);
 
   const candidates: Candidate[] = [], silhouettes: Candidate[] = [], faceGuideCandidates: Candidate[] = [];
   const boundaryProbeGrids = new Map<Surface, SurfaceSeedGrid>();
@@ -245,7 +250,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           neighbors.push({ face: a, eps, rho, seam: pts });
         }
       }
-      let kind: 'edge' | 'silhouette' | 'tangent' | 'boundary' = 'edge';
+      let kind: 'edge' | 'silhouette' | 'tangent' | 'boundary' = 'edge', exactCircleProbe = false;
       if (fs.length === 2) {
         const ga = geomOf(fs[0]), gb = geomOf(fs[1]);
         if (ga.kind === 'plane' && gb.kind === 'plane' && Math.abs(dot(ga.n, gb.n)) > 1 - 1e-9 && Math.abs(dot(sub(ga.o, gb.o), ga.n)) < 1e-6 * size) continue;
@@ -267,6 +272,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         if (kind === 'edge' && na && nb && Math.abs(dot(unit(na), unit(nb))) > Math.cos(within)) {
           // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
           if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
+          else if (circularSilhouette(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!)) { kind = 'silhouette'; exactCircleProbe = circularSilhouette.exactProbe(edge.curve); }
           else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
           else if (options.faceGuides && !facets && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'boundary';
           else continue;
@@ -312,7 +318,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           let k = 0; while (k < ps.length - 2 && ps[k + 1] < s) k++;
           const d = ps[k + 1] - ps[k]; return lerp3(poly[k], poly[k + 1], d > 0 ? Math.min(1, Math.max(0, (s - ps[k]) / d)) : 0);
         };
-        into.push({ name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps: 1e-5 * size, at, probe,
+        into.push({ name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps: 1e-5 * size, at, probe: exactCircleProbe ? at : probe,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)))) });
         continue;
@@ -382,6 +388,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const aw = cross(g.a, toward); if (len(aw) < 1e-6) return; // seen along its axis: no silhouette
         w = unit(aw);
       }
+      // Use only the existing facet envelope as the correction bound. This is not
+      // a larger visibility tolerance, and foreign triangle queries retain p.
+      const selfHidden = g.kind === 'other' ? torusVisibility(brep, face, Math.min(faceSpan[faceIndex], 4 * faceSag[faceIndex] + 1e-5 * size)) : undefined;
       const normals = new Map<number, Point>();
       const s = (v: number) => {
         let n = normals.get(v);
@@ -421,12 +430,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const cylinder: ProjectedCylinderSource | undefined = cyl
             ? { face: `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}`, axis: cyl.a, origin: cyl.c, radius: cyl.r }
             : undefined;
-          silhouettes.push({ name, kind: 'silhouette', ends: [A, B], circle: null, s0: 0, s1: 1, eps, own,
+          silhouettes.push({ name, kind: 'silhouette', ends: [A, B], circle: null, s0: 0, s1: 1, eps, own, selfHidden,
             generator: cyl ? { body: bi, faces: [face.id], native: false } : undefined,
             ...(cylinder ? { cylinder } : {}),
             at: s => lerp3(A, B, s), out: (s0, s1) => ({ kind: 'line', a: P(lerp3(A, B, s0)), b: P(lerp3(A, B, s1)) }),
             samples: () => steps(0, 1, Math.ceil(L / h)) });
-        } else { const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps); if (cand) silhouettes.push({ ...cand, own }); }
+        } else { const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps); if (cand) { cand.selfHidden = selfHidden; silhouettes.push({ ...cand, own }); } }
       });
     });
     const guideVertices = guideDirections.length ? Array.from({ length: X.length / 3 }, (_, v) => ({ point: [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]] as Point, normal: unit(smoothNormal(v)) })) : [];

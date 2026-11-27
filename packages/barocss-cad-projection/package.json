@@ -43,6 +43,8 @@
     "test:operations": "node scripts/test.mjs operations",
     "example:booleans": "node scripts/example.mjs booleans",
     "test:booleans": "node scripts/test.mjs booleans",
+    "example:chains": "node scripts/example.mjs chains",
+    "test:chains": "node scripts/test.mjs chains",
     "check:coverage": "node scripts/check-coverage.mjs",
     "test:robot-mixed": "node scripts/test.mjs mixed-robot"
   },
