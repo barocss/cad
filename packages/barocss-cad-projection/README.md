@@ -157,13 +157,19 @@ pnpm --filter @barocss/cad-projection example:mixed /tmp/cad-projection-mixed
 
 The example combines a native bored solid, a free line behind a UV-trimmed sheet, a trimmed analytic circular arc, a sampled cubic curve, an indexed mesh, and a deliberately hidden item. It writes single-camera and explicit-four-view SVG/PNG pairs, optional-hidden comparisons, and item-level coverage outside the repository. Tests check numerical visibility inside/outside the trimmed opening, retained circular trim endpoints, pointlike projections, strict/report failure handling, and deliberate empty/hidden receipts.
 
-## Attached mixed-representation robot
+## Attached robot with hollow cable tubes and SubD housing
 
 ```sh
 pnpm --filter @barocss/cad-projection test:robot-mixed
-pnpm --filter @barocss/cad-projection example:robot-mixed /tmp/cad-projection-robot-mixed
+pnpm --filter @barocss/cad-projection example:robot-mixed /tmp/cad-projection-robot-tube-subd
 ```
 
-The pure `examples/robot-mixed-fixture.ts` builder extends the 21-body robot in its reach pose with two attached cubic NURBS cables, one curved upper-link guard with four UV vent openings, and one indexed-mesh elbow gearbox cover. The cables use the native Model and structural Direct-source adapters. Cables are centerline traces; the guard is an unthickened surface. The guard's ends contact the link plate, the cover contacts the elbow cap, and cable ends connect the shoulder, elbow cover, and wrist.
+The pure `examples/robot-mixed-fixture.ts` builder uses the reach pose and retains the same custom camera: position `[340, -420, 300]`, target `[65, 0, 65]`, up `[0, 0, 1]`. The output remains one 1400 × 1100 image with 50-pixel padding and `hiddenLines: false`.
 
-The example writes exactly one custom-camera view as `robot-mixed-camera.png` and `.svg` at 1400 × 1100, with `hiddenLines: false`. It adds no captions, numbers, legend, or surface fills. `robot-mixed-receipt.json` records the 21 B-reps, 2 curves, 1 trimmed surface, 1 mesh, camera, coverage, and sampling diagnostics. All four representation families must contribute visible ink in the same image. Hidden pieces remain in coverage metadata. The fixture is for visual projection checks and makes no engineering or collision certification claim.
+The two rerouted C2 cubic NURBS cable paths (seven poles each) generate real hollow tubes through the kernel's annular `sweepSolid` operation. Default outer radius is 1.6 mm (diameter 3.2 mm), inner radius 0.9 mm (diameter 1.8 mm), and wall thickness 0.7 mm. Both ends have annular rims and an open bore. End tangents follow the mating Y-face normal, and annular cuts lie 0.4 mm inside the cap or cover. The two elbow ports have separate centers with explicit wall clearance; their full outer disks fit inside the mesh cover face. Paths and circular profiles are sampled into a faceted B-rep; this is physical wall geometry, not an exact analytic swept surface. Source paths are construction data and are not drawn as thin centerlines over the tubes.
+
+The original gripper box is replaced by a genuine closed quad SubD cage passed to `subdBrep`. The recorded source family is `subd`; the resulting projection item is a native B-rep. Support loops preserve the flange and jaw attachment faces while rounding the housing. The previous robot fixture did not include a SubD part; this version adds one explicitly.
+
+The curved upper-link guard with four UV vent openings and the indexed-mesh elbow cover remain attached. The guard is an unthickened surface. Output counts are 23 B-reps (including two tube solids and one SubD-generated housing), zero free Curve items, one trimmed Surface, and one raw Mesh: 25 items total. Generator counts and source paths are recorded separately from output representation counts.
+
+The example writes `robot-tube-subd-camera.png`, `.svg`, and `robot-tube-subd-receipt.json` in a new output directory. The receipt includes tube radii, diameters, walls, annular end conditions, actual SubD cage data, camera, item coverage, source-generator counts, visible/hidden counts, and sampling diagnostics. It adds no captions, numbers, legend, or surface fills. Tests check genus-one closed walls, actual cap triangles that exclude the bore and cover the annular wall, endpoint radii, genuine SubD provenance and cage, separate embedded ports, hidden annular end-cut edges in the assembled camera, visible ink for both tubes and the housing, one unchanged camera, no dashed output, and image dimensions. This visual fixture makes no engineering or collision certification claim.
