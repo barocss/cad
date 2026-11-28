@@ -155,7 +155,8 @@ const values = [...exported(publicFile).values()].sort((a, b) => a.name.localeCo
 
 const ledger = JSON.parse(readFileSync(resolve(packageRoot, 'operations-coverage.json'), 'utf8'));
 assert.equal(ledger.schemaVersion, 1);
-const statuses = new Set(['current-pass', 'recorded-pass', 'historical-only', 'not-run', 'refused', 'not-projectable']);
+const statuses = new Set(['current-pass', 'recorded-pass', 'recorded-failure', 'historical-only', 'not-run', 'refused', 'not-projectable']);
+assert.deepEqual(Object.keys(ledger.statusDefinitions).sort(), [...statuses].sort(), 'Every coverage status needs one definition.');
 const evidence = new Map(ledger.evidence.map(entry => [entry.id, entry]));
 assert.equal(evidence.size, ledger.evidence.length, 'Evidence IDs must be unique.');
 for (const entry of evidence.values()) {
@@ -174,7 +175,7 @@ function checkEntry(row, label) {
     assert.ok(Array.isArray(row.evidence), `${label}: evidence must be an array`);
     for (const id of row.evidence)
         assert.ok(evidence.has(id), `${label}: unknown evidence ${id}`);
-    if (['current-pass', 'recorded-pass', 'historical-only', 'refused'].includes(row.status)) {
+    if (['current-pass', 'recorded-pass', 'recorded-failure', 'historical-only', 'refused'].includes(row.status)) {
         assert.ok(row.evidence.length > 0, `${label}: status requires actual scoped evidence`);
         assert.ok(row.evidenceCases?.length > 0, `${label}: exact evidence cases are required`);
     }
@@ -201,8 +202,15 @@ for (const row of ledger.features) {
         assert.ok(typeof variant.id === 'string' && variant.id.length);
         assert.ok(statuses.has(variant.status));
         assert.ok(typeof variant.nextAction === 'string' && variant.nextAction.length);
-        if (variant.status === 'current-pass')
+        if (['current-pass', 'recorded-failure'].includes(variant.status))
             assert.ok(variant.evidence?.every(id => evidence.has(id)) && variant.evidence.length);
+        if (variant.status === 'recorded-failure') {
+            assert.ok(variant.evidenceCases?.length, 'A failed variant requires exact observed cases.');
+            for (const ref of variant.evidenceCases) {
+                assert.ok(variant.evidence.includes(ref.evidence));
+                assert.ok(evidence.get(ref.evidence)?.caseIds?.includes(ref.case));
+            }
+        }
     }
 }
 unique(ledger.publicRuntimeExports, 'name', 'Public runtime export inventory');

@@ -16,7 +16,8 @@
     "historical-only": "Saved prior smoke artifacts exist; current source equivalence or full oracle was not established.",
     "not-run": "No end-to-end Projection pass is claimed for this exact feature/export.",
     "refused": "The recorded representative explicitly refused; no omitted/substitute successful geometry.",
-    "not-projectable": "Report/error/query/profile/intermediate or helper; not a direct tagged scene input. Geometry-bearing result extraction may still need review."
+    "not-projectable": "Report/error/query/profile/intermediate or helper; not a direct tagged scene input. Geometry-bearing result extraction may still need review.",
+    "recorded-failure": "An actual bounded run failed a stated acceptance check. Preserve the failure evidence; this is not a pass or an input refusal."
   },
   "evidence": [
     {
@@ -211,6 +212,16 @@
         "r12c-bearing-6204-seat"
       ],
       "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
+    },
+    {
+      "id": "loft-smooth3-outline-failure-20261128",
+      "state": "recorded-failure",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/loft-smooth3-5a149344f/actual-geometry-review/REVIEW.md",
+      "scope": "One actual authored three-circle smooth Loft at commit5a149344f, Node22.19.0, quality12. Complete native tensor/trims/caps/topology, live/direct-q12 mass and six controls passed. FRONT/RIGHT expected-visible contours contain three false-hidden spans per side, propagated through SVG and CPU PNG. Eighteen provisional SVG/PNG files are not image qualification. Exact blocker/support guard and main reproduction remain unobserved.",
+      "caseIds": [
+        "smooth-three-circle-6-10-5-z0-6-14"
+      ],
+      "issue": "https://github.com/barocss/cad/issues/769"
     }
   ],
   "features": [
@@ -1217,8 +1228,20 @@
         },
         {
           "id": "multi-section-smooth",
-          "status": "not-run",
-          "nextAction": "Select three or more admitted sections and verify actual smooth sides."
+          "status": "recorded-failure",
+          "nextAction": "Resolve #769 with a saved-native byte-exact replay and passive candidate/cover diagnostics; rerun complete native/raw/SVG/CPU acceptance before any pass.",
+          "evidence": [
+            "loft-smooth3-outline-failure-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "loft-smooth3-outline-failure-20261128",
+              "case": "smooth-three-circle-6-10-5-z0-6-14"
+            }
+          ],
+          "issue": "https://github.com/barocss/cad/issues/769",
+          "observedFailure": "FRONT/RIGHT: three expected-visible contour spans are hidden per side, about1.1509733561mm missing height; native construction/mass passed.",
+          "scope": "Only R6/R10/R5 at Z0/6/14, smooth:true, quality12; other smooth Loft variants remain unqualified."
         },
         {
           "id": "framed-sections",

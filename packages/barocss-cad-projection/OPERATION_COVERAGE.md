@@ -6,7 +6,7 @@ The AST inventory contains **78 authored feature kinds** and **748 runtime expor
 
 ## Status and evidence
 
-`recorded-pass` refers to the scoped implementation at `77f6864fb`, not a new run after later source changes. `historical-only` refers to saved smoke artifacts without a pinned source manifest. `not-run` means no pass is claimed for that exact feature/export. `current-pass` requires a fresh identified representative and scoped evidence. `refused` preserves an explicit failure. `not-projectable` identifies a helper/report/intermediate instead of a direct scene input.
+`recorded-pass` refers to the scoped implementation at `77f6864fb`, not a new run after later source changes. `historical-only` refers to saved smoke artifacts without a pinned source manifest. `not-run` means no pass is claimed for that exact feature/export. `current-pass` requires a fresh identified representative and scoped evidence. `recorded-failure` preserves an actual acceptance failure with its exact case and evidence. `refused` preserves an explicit input refusal. `not-projectable` identifies a helper/report/intermediate instead of a direct scene input.
 
 The prior stage passed 57 package tests,67 Model/Drawings tests and six Agent image comparisons. Its real reducer uses authored extrusion,holes,rectangular relief and difference; bearing revolution is recorded as an internal public generator path, plus direct native gear/thread/SubD/sweep generators. A direct `spurGear` call does not certify the authored `spur-gear` evaluator route.
 
@@ -261,3 +261,11 @@ Native tensor-product quarter rounds, complete trims/pcurves, sensed normals, ac
 The literal calls `seatedBearing` and `bearingEnvelope` indirectly through the authored evaluator. This bounds those routes to this assembly; it does not qualify their standalone option matrices. The missing housing outer shoulder warning, `notForStructuralCalculation=true` and shaft `manufacturingValidated=false` remain explicit. No fit, load, manufacturing, STEP, general torus/arc or all-mode qualification is claimed. Record: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json`.
 
 The 78 authored-kind rows now contain 25 `current-pass`, 43 `not-run`, seven `historical-only` and three `recorded-pass` entries. This change promotes only the bearing literal above.
+
+### Three-circle smooth Loft: native pass, outline failure
+
+The existing R6/R10/R5, Z0/6/14, `smooth:true` literal ran once on commit `5a149344f` in Node22.19.0 without GPU or browser APIs. Complete native tensors, boundaries, caps, senses, closed genus-0 topology, independent volume/centroid and six controls passed. Nine layouts produced eighteen provisional SVG/PNG files, with the existing camera and hidden lines disabled.
+
+FRONT and RIGHT each contain three false-hidden spans on both outer profiles, about1.1509733561mm of missing height per side. Independent raw-to-SVG parsing and CPU observations confirm the omission. The complete native meridians are visible by a whole-body ray proof. Inward sampled chords and visibility integration are implicated; the exact covering triangle/support guard is not yet observed. [Core issue #769](https://github.com/barocss/cad/issues/769) was shared with the designated handoff chat. Main reproduction remains unperformed.
+
+The `multi-section-smooth` variant is `recorded-failure`; the passing two-section ruled representative is unchanged. No new whole-package, types, packed consumer or full-image qualification follows from this external trial. Resolve the core issue and rerun the stated acceptance before promoting this variant. Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/loft-smooth3-5a149344f/actual-geometry-review/REVIEW.md`.
