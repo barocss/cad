@@ -6,6 +6,7 @@ import { inflateSync } from 'node:zlib';
 import { projectBreps, projectFourViews, renderSvg, renderPng, type ProjectionDocument } from '../src/index.js';
 import { admitCoupling, verifyCouplingTop } from './operation-matrix-coupling.js';
 import { verifyTableReports } from './operation-matrix-weldment.js';
+import { verifyFrame, type TslotSource } from './operation-matrix-tslot.js';
 // Existing checks from owning test/conformance.test.mjs; no new mass solver or geometry oracle.
 import assert from 'node:assert/strict';
 import { evaluateCadPart, checkOutput, checkBrep, massPropertiesOf, surfaceAreaOf, flatPatternOf, tessellateBrep, type CadPartOutput, type CadPartDocument, type Brep } from '@barocss/cad';
@@ -228,7 +229,7 @@ function buildOriginalCase(item: { readonly id: string; readonly file: string; r
     assert.ok(ids.has(output.feature), 'Retain every actual authored output producer, not only the selected intermediate kind.');
     verifySourceOutput(output, source.expect.outputs[i]);
   });
-  return { input, snapshot, breps: snapshot.outputs.map(output => output.brep) };
+  return { input, snapshot, source, breps: snapshot.outputs.map(output => output.brep) };
 }
 
 function pngImage(bytes:Uint8Array) {
@@ -471,4 +472,31 @@ for (const item of couplingWeldmentCases) test(`original authored ${item.id}: co
     }
   }
   assert.equal(wire(fixture.breps), nativeBefore); assert.equal(wire(fixture.input), inputBefore);
+});
+
+test('original authored fr-accept-tslot-frame: all twelve slotted members retain cut-list and native section checks', async () => {
+  const fixture = buildOriginalCase({ id: 'fr-accept-tslot-frame', file: 'fr/accept-tslot-frame.json', sha256: '141452f4a52a015646264bf8d72a1a62c43da0837e99e44b94a58ca2945f2f6e', qualifiedMembers: [{ id: 'n0', kind: 'frame' }] });
+  const before = wire(fixture.breps), inputBefore = wire(fixture.input);
+  assert.deepEqual(fixture.input.features.map(feature => ({ id: feature.id, kind: feature.kind })), [{ id: 'n0', kind: 'frame' }]);
+  assert.deepEqual(fixture.snapshot.recomputation.evaluated, ['n0']);
+  assert.deepEqual(fixture.snapshot.recomputation.reused, []);
+  assert.equal(fixture.snapshot.outputs.length, 12);
+  const proof = verifyFrame(fixture.snapshot, fixture.source as unknown as TslotSource);
+  assert.equal(proof.bodyCount, 12);
+  assert.equal(proof.nativeMembers.length, 12);
+  // Original cut-list density and wants are checked in verifyFrame; supplemental slot/bore geometry is separate.
+  await checkRenderedFixture(fixture);
+  const four = projectFourViews(fixture.breps, { segmentsPerQuarter: 12, fills: fixture.breps.map((_body, bodyIndex) => ({ bodyIndex, color: '#dbeafe' })) });
+  assert.deepEqual(four.views.map(view => view.id), ['front', 'top', 'right', 'iso']);
+  assert.deepEqual(four.fillSelections?.map(row => ({ bodyIndex: row.bodyIndex, faces: [...row.faces].sort(), color: row.color })), fixture.breps.map((brep, bodyIndex) => ({ bodyIndex, faces: brep.faces.map(face => face.id).sort(), color: '#dbeafe' })));
+  for (const view of four.views) {
+    const p = view.projection;
+    assert.ok([...p.min, ...p.max, ...p.right, ...p.up, ...p.toward].every(Number.isFinite));
+    assert.ok(p.max.every((value, i) => value > p.min[i]));
+    assert.ok(p.edges.some(edge => edge.pieces.some(piece => piece.visible && piece.ink !== false)));
+  }
+  const size = { width: 1000, height: 1000, padding: 40, hiddenLines: false }, svg = renderSvg(four, size), image = pngImage(await renderPng(four, size));
+  assert.deepEqual([image.width, image.height], [1000, 1000]);
+  assert.ok(image.hasBlack); assert.ok(!/NaN|Infinity|stroke-dasharray/.test(svg));
+  assert.equal(wire(fixture.breps), before); assert.equal(wire(fixture.input), inputBefore);
 });

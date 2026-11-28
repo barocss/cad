@@ -270,6 +270,14 @@
         "frk-accept-weldment-table"
       ],
       "scope": "External session 41401 passed two exact complete originals, native/source predicates and 24 SVG/PNG files. Fresh public session 83531 passed focused 12 / full Projection 232, strict four-file types, four-file lint, package types/build/coverage 78/748 and clear source postguards. Supplemental table reports are distinct from original source wants; coupling complete native/raw/TOP-only SVG and 72 fixed-angle ink witnesses / 3 material CPU witnesses passed. STEP excluded; exact Root base compatibility qualifies prior CAD/Model/Agent/types/strict-packed reuse only. No standalone/all-mode, pairwise bead intersection or manufacturing theorem."
+    },
+    {
+      "id": "original-tslot-frame-8e4fafe2c",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/tslot-frame-8e4fafe2c/final-check-summary.json",
+      "caseIds": [
+        "fr-accept-tslot-frame"
+      ],
+      "scope": "External session 77784 passed one exact original frame document with 12 ordered outputs/bodies, original volume/centroid/topology and density-2.7 cut-list predicates, supplemental 48 slot-floor faces, 24 inward R2.1 core faces, source poses and six SVG/PNG files. Fresh public session 75452 passed focused 13 / full Projection 233, strict two-file types, two-file lint, package types/build/coverage 78/748 and clear postguards. Opaque fixed camera/main/small/default-four scope; no per-slot pixel/RGB, all-frame, STEP or manufacturing theorem."
     }
   ],
   "features": [
@@ -2599,21 +2607,26 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "recorded",
         "source": "packages/barocss-cad/conformance/fr/accept-tslot-frame.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Exact original T-slot frame retained: one authored feature, twelve ordered native outputs, original cut-list/source predicates and bounded fixed-camera main/small/four regression."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "original-tslot-frame-8e4fafe2c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected frame case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the exact selected T-slot source and cut-list/native/Projection regression; other frame variants remain unqualified.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "frk/frame-arc-hollow.json"
+        },
+        {
+          "evidence": "original-tslot-frame-8e4fafe2c",
+          "case": "fr-accept-tslot-frame"
         }
       ]
     },
@@ -18707,7 +18720,8 @@
     "additionalFrameCompound": {
       "case": "frk-accept-weldment-table",
       "replacesSelectedFrame": false,
-      "selectedOriginalStillPending": "packages/barocss-cad/conformance/fr/accept-tslot-frame.json"
+      "selectedOriginalStillPending": "packages/barocss-cad/conformance/fr/accept-tslot-frame.json",
+      "historicalContext": "At the coupling/weldment checkpoint the selected original remained pending. The later exact T-slot qualification is recorded in originalTslotFrameCheckpoint; the table did not replace it."
     },
     "capDisplay": {
       "orangePolygons": 16,
@@ -18741,5 +18755,70 @@
       "typesAndStrictPackedConsumers": "reused, not rerun",
       "knownPolicyAndPdfFailures": "not passed"
     }
+  },
+  "originalTslotFrameCheckpoint": {
+    "status": "validated-local-branch",
+    "case": "fr-accept-tslot-frame",
+    "source": "packages/barocss-cad/conformance/fr/accept-tslot-frame.json",
+    "sourceSha256": "141452f4a52a015646264bf8d72a1a62c43da0837e99e44b94a58ca2945f2f6e",
+    "externalSession": 77784,
+    "sourceFreeze": "940a1883e620c8a255e8bf26e7af6c100e6d5c5bfa5196a23bbc0b4cdded4dc6",
+    "sourcePins": 463,
+    "features": 1,
+    "orderedOutputs": 12,
+    "nativeBodies": 12,
+    "originalCutListDensity": 2.7,
+    "originalMassTopologyAndCutListPredicates": true,
+    "supplementalNativeGeometry": {
+      "slotFloorFaces": 48,
+      "inwardCoreFaces": 24,
+      "coreRadius": 2.1,
+      "sourcePosesAndBounds": true
+    },
+    "rawDocuments": 2,
+    "renderLayouts": 3,
+    "svgPngFiles": 6,
+    "publicValidation": {
+      "session": 75452,
+      "phases": 7,
+      "focusedTests": 13,
+      "fullProjectionTests": 233,
+      "strictChangedFiles": 2,
+      "lintChangedFiles": 2,
+      "packageTypes": true,
+      "coverageKinds": 78,
+      "coverageExports": 748,
+      "packageBuild": true,
+      "postguards": []
+    },
+    "nativeIdentityScope": [
+      "actual output/bodyIndex",
+      "native ID within its B-rep"
+    ],
+    "smallDisplayLimit": "Exact blue pixels0 due dense physical strokes; no slot image-owner, per-slot resolution or flat-RGB guarantee.",
+    "runtimeCompatibilityReuse": {
+      "baseReceiptSha256": "00f583d8f559b33d25b9c1347c3f0da54b6b4c928f2821a65e616893fdc301e9",
+      "runtimeSources": 434,
+      "distFiles": 868,
+      "priorCadTests": 88,
+      "priorModelTests": 67,
+      "priorAgentImages": 6,
+      "typesAndStrictPackedConsumers": "reused, not freshly rerun"
+    },
+    "primaryCounts": {
+      "current-pass": 37,
+      "not-run": 32,
+      "historical-only": 6,
+      "recorded-pass": 3
+    },
+    "notQualified": [
+      "STEP",
+      "rigid-transform and negative controls",
+      "manufacturing or structural validation",
+      "arbitrary frame variants",
+      "exact continuous contours"
+    ],
+    "historicalEvidenceRetained": "frk/frame-arc-hollow.json",
+    "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/tslot-frame-8e4fafe2c/final-check-summary.json"
   }
 }
