@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2282: [D2282](notes/closed-triangle-cavity-rim-fillet-2026-11-29/README.md), #12. Qualify the original triangular ring Fillet and retain its sealed cavity through native editing and reopen.
+
 - D2281: [D2281](notes/shared-studio-origin-routing-2026-11-29/README.md), #321. Share pre-navigation Studio-origin routing in two existing desktop pilots and compare their native output.
 
 - D2280: [D2280](notes/browser-box-height-match-2026-11-29/README.md), #204. Add the dedicated one-use Height proposal and verify original approval and reopened geometry through real WebMCP.
