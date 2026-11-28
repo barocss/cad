@@ -1,10 +1,12 @@
 import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
+import { readInwardAnnularBoundary } from '../brep/annular-void-boundary.js';
 import { brepQuadratureIntegrals } from '../brep/brep-mass-quadrature.js';
 import { planarShellRelation, preparePlanarShell } from '../brep/polyhedral-boolean.js';
 import { polyhedralIntegrals } from '../brep/solid-mass.js';
 
 type StepShell = { readonly ref: number; readonly voidShell: boolean; readonly planar: boolean };
 type PlanarStepShell = { ref: number; shell: NonNullable<ReturnType<typeof preparePlanarShell>> };
+type AnnularStepVoid = NonNullable<ReturnType<typeof readInwardAnnularBoundary>> & { ref: number };
 
 function signedVolume(shell: Brep): number | null {
   const planar = polyhedralIntegrals(shell);
@@ -50,7 +52,18 @@ function verifyPlanarPlacement(brep: Brep, planar: ReadonlyMap<string, PlanarSte
   }
 }
 
-/** Check individual shell direction, then spatial placement for pairs of exact planar boundaries. */
+function verifyAnnularVoidSeparation(brep: Brep, annular: ReadonlyMap<string, AnnularStepVoid>): void {
+  for (const body of brep.bodies) {
+    const voids = body.shells.slice(1).flatMap(id => annular.get(id) ?? []).sort((a, b) => a.low - b.low);
+    for (const [i, a] of voids.entries()) for (let j = i + 1; j < voids.length && voids[j].low <= a.high; j++) {
+      const b = voids[j], overlap = Math.min(a.highRadius, b.highRadius) - Math.max(a.lowRadius, b.lowRadius);
+      if (overlap > a.radialError + b.radialError)
+        throw new BrepError('INPUT', `STEP: BREP_WITH_VOIDS void shells #${a.ref} and #${b.ref} touch or intersect`);
+    }
+  }
+}
+
+/** Check individual shell direction and spatial placement for the certified boundary families. */
 export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<string, StepShell>): void {
   if (!stepShells.size) return;
   const faces = new Map(brep.faces.map(face => [face.id, face]));
@@ -59,6 +72,7 @@ export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<strin
   const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
   const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex]));
   const planar = new Map<string, PlanarStepShell>();
+  const annular = new Map<string, AnnularStepVoid>();
 
   for (const shell of brep.shells) {
     const source = stepShells.get(shell.id);
@@ -87,7 +101,11 @@ export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<strin
     if (source.planar) {
       const prepared = preparePlanarShell(view);
       if (prepared) planar.set(shell.id, { ref: source.ref, shell: prepared });
+    } else if (source.voidShell && report.topology[0]?.genus === 1) {
+      const bounds = readInwardAnnularBoundary(view);
+      if (bounds) annular.set(shell.id, { ...bounds, ref: source.ref });
     }
   }
   verifyPlanarPlacement(brep, planar);
+  verifyAnnularVoidSeparation(brep, annular);
 }

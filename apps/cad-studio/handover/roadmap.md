@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2288 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2289 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2288](notes/paired-trapezoidal-cavity-step-2026-11-29/README.md), P2 rows 13 and 30. Studio STEP roundtrip preserves the original two independently owned cavities, their signed volumes and the axial wall.
-- **Next MAIN:** D2289, P2 rows 13, 16 and 30. For [#16](https://github.com/barocss/cad/issues/16), check whether two distinct coaxial annular void shells can overlap after STEP import. Reproduce the actual Studio behavior and fix the bounded case if it admits invalid material.
+- **Current position:** [D2289](notes/step-coaxial-void-separation-2026-11-29/README.md), P2 rows 13, 16 and 30. Studio refuses touching and intersecting certified STEP annular cavities and retains the accepted original part.
+- **Next MAIN:** D2290, P5 rows 07 and 30. For [#14](https://github.com/barocss/cad/issues/14), carry three consecutive original hexagon Draft walls through one interior neutral plane and verify both shared edges.
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
 - **Evidence correction:** D482 records2167 PASS/0 FAIL/2 existing SKIP in a later full-kernel run than D433. Neither result is a new full-suite PASS at this audit HEAD. [D482 record](notes/vertical-contact-refusal-2026-11-04/README.md).

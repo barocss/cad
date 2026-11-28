@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2289: [D2289](notes/step-coaxial-void-separation-2026-11-29/README.md), #16. Refuse certified annular STEP voids that touch or overlap along their common axial interval.
+
 - D2288: [D2288](notes/paired-trapezoidal-cavity-step-2026-11-29/README.md), #16. Verify both original cavity owners, signed volumes and the remaining wall in actual Studio STEP exchange.
 
 - D2287: [D2287](notes/agent-fixed-neutral-draft-2026-11-29/README.md), #14. Use the Agent's explicit Draft neutral coordinate and verify the same named two-wall result through Studio approval and reopen.
