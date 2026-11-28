@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import { projectBreps, renderSvg, renderPng, type ProjectionDocument } from '../src/index.js';
+import { projectBreps, projectFourViews, renderSvg, renderPng, type ProjectionDocument } from '../src/index.js';
+import { admitCoupling, verifyCouplingTop } from './operation-matrix-coupling.js';
+import { verifyTableReports } from './operation-matrix-weldment.js';
 // Existing checks from owning test/conformance.test.mjs; no new mass solver or geometry oracle.
 import assert from 'node:assert/strict';
 import { evaluateCadPart, checkOutput, checkBrep, massPropertiesOf, surfaceAreaOf, flatPatternOf, tessellateBrep, type CadPartOutput, type CadPartDocument, type Brep } from '@barocss/cad';
@@ -196,7 +198,7 @@ const originalVariantCases = [
     ]
   }
 ] as const;
-function buildOriginalCase(item: typeof originalVariantCases[number]) {
+function buildOriginalCase(item: { readonly id: string; readonly file: string; readonly sha256: string; readonly qualifiedMembers: readonly { readonly id: string; readonly kind: string }[] }) {
   const bytes = readFileSync(resolve('../barocss-cad/conformance', item.file));
   assert.equal(createHash('sha256').update(bytes).digest('hex'), item.sha256);
   const source = JSON.parse(bytes.toString()) as { id: string; input: { partDocument: CadPartDocument }; expect: { outputs: ExpectedOutput[] } };
@@ -318,4 +320,155 @@ test('authored split-face: exact native left trim alone changes opaque material 
     }
   }
   assert.equal(wire(fixture.breps),before);assert.equal(wire(fixture.input),inputBefore);
+});
+
+const couplingWeldmentCases = [
+  {
+    "id": "r12c-coupling-stepped-sleeve",
+    "file": "r12c/coupling-stepped-sleeve.json",
+    "sha256": "9d3f6ae4da59bc6f430a47dc7e6c7be179151ab3cbfde205d6f03ba5a7ae5c51",
+    "qualifiedMembers": [
+      {
+        "id": "k",
+        "kind": "coupling"
+      }
+    ],
+    "highlights": [
+      {
+        "id": "coupling",
+        "featureIds": [
+          "k"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "frk-accept-weldment-table",
+    "file": "frk/accept-weldment-table.json",
+    "sha256": "ff1a41c14dca63351644b344433f2774556fec017026f108e52effdd171745cb",
+    "qualifiedMembers": [
+      {
+        "id": "n1",
+        "kind": "gusset"
+      },
+      {
+        "id": "n2",
+        "kind": "gusset"
+      },
+      {
+        "id": "n3",
+        "kind": "gusset"
+      },
+      {
+        "id": "n4",
+        "kind": "gusset"
+      },
+      {
+        "id": "n5",
+        "kind": "end-cap"
+      },
+      {
+        "id": "n6",
+        "kind": "end-cap"
+      },
+      {
+        "id": "n7",
+        "kind": "end-cap"
+      },
+      {
+        "id": "n8",
+        "kind": "end-cap"
+      },
+      {
+        "id": "bead_b0_part8_start",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part8_end",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part9_start",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part9_end",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part10_start",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part10_end",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part11_start",
+        "kind": "weld-bead"
+      },
+      {
+        "id": "bead_b0_part11_end",
+        "kind": "weld-bead"
+      }
+    ],
+    "highlights": [
+      {
+        "id": "gusset",
+        "featureIds": [
+          "n1",
+          "n2",
+          "n3",
+          "n4"
+        ]
+      },
+      {
+        "id": "end-cap",
+        "featureIds": [
+          "n5",
+          "n6",
+          "n7",
+          "n8"
+        ]
+      }
+    ]
+  }
+] as const;
+
+for (const item of couplingWeldmentCases) test(`original authored ${item.id}: complete native scene, four views and selected opaque material`, async () => {
+  const fixture = buildOriginalCase(item), nativeBefore = wire(fixture.breps), inputBefore = wire(fixture.input);
+  const ids = fixture.input.features.map(feature => feature.id);
+  assert.deepEqual(fixture.snapshot.recomputation.evaluated, ids);
+  assert.deepEqual(fixture.snapshot.recomputation.reused, []);
+  // Supplemental literal metadata/trim checks are distinct from the original source wants above.
+  const coupling = item.id === 'r12c-coupling-stepped-sleeve' ? admitCoupling(fixture.snapshot.outputs[0]) : undefined;
+  if (!coupling) verifyTableReports(fixture.snapshot);
+  await checkRenderedFixture(fixture);
+  const fills = fixture.breps.map((_body, bodyIndex) => ({ bodyIndex, color: '#dbeafe' }));
+  const baseline = projectBreps(fixture.breps, { camera, segmentsPerQuarter: 12, fills });
+  const four = projectFourViews(fixture.breps, { segmentsPerQuarter: 12, fills });
+  assert.deepEqual(four.views.map(view => view.id), ['front', 'top', 'right', 'iso']);
+  for (const view of four.views) {
+    assert.ok([...view.projection.min, ...view.projection.max].every(Number.isFinite));
+    assert.ok(view.projection.edges.some(edge => edge.pieces.some(piece => piece.visible && piece.ink !== false)));
+  }
+  const fourSize = { width: 1000, height: 1000, padding: 40, hiddenLines: false };
+  const fourSvg = renderSvg(four, fourSize), fourBytes = await renderPng(four, fourSize), fourImage = pngImage(fourBytes);
+  assert.deepEqual([fourImage.width, fourImage.height], [1000, 1000]);
+  assert.ok(fourImage.hasBlack); assert.ok(!/NaN|Infinity|stroke-dasharray/.test(fourSvg));
+  if (coupling) verifyCouplingTop(coupling, four, fourSvg, fourBytes);
+  for (const selection of item.highlights) {
+    const indices = fixture.snapshot.outputs.flatMap((output, index) => selection.featureIds.some(id => id === output.feature) ? [index] : []);
+    assert.ok(indices.length > 0);
+    assert.ok(selection.featureIds.every(id => fixture.snapshot.outputs.some(output => output.feature === id)));
+    const selected = projectBreps(fixture.breps, { camera, segmentsPerQuarter: 12, fills: fixture.snapshot.outputs.flatMap((output, bodyIndex) => output.brep.faces.map(face => ({ bodyIndex, face: face.id, color: indices.includes(bodyIndex) ? '#fed7aa' : '#ffffff' }))) });
+    assert.equal(wire(selected.views.map(view => view.projection)), wire(baseline.views.map(view => view.projection)));
+    assert.deepEqual(selected.fillSelections?.map(row => ({ bodyIndex: row.bodyIndex, faces: [...row.faces].sort(), color: row.color })), fixture.breps.map((brep, bodyIndex) => ({ bodyIndex, faces: brep.faces.map(face => face.id).sort(), color: indices.includes(bodyIndex) ? '#fed7aa' : '#ffffff' })));
+    for (const size of sizes) {
+      const svg = renderSvg(selected, size), image = pngImage(await renderPng(selected, size));
+      assert.deepEqual([image.width, image.height], [size.width, size.height]);
+      assert.ok(image.hasBlack); assert.ok(!/NaN|Infinity|stroke-dasharray/.test(svg));
+    }
+  }
+  assert.equal(wire(fixture.breps), nativeBefore); assert.equal(wire(fixture.input), inputBefore);
 });

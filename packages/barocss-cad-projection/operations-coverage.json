@@ -261,6 +261,15 @@
         "smooth-three-circle-6-10-5-z0-6-14"
       ],
       "scope": "Fresh session 53150:25 phases, CAD types/build and8 new / 59 HLR / 14 tessellation / 7 Sweep tests, changed-file lint; Projection 230/types/build/coverage 78/748; Model 67/types; Agent 6 metadata/images exact; packed strict ES2022/noDOM. Six complete V1 raw docs and24 fresh packed SVG/PNG bytes/sizes exact, native inputs unchanged. Six historical code-shape findings remain unpassed with zero new; PDF goldens not rerun. Bounded literal/saved-scene scope, not main adoption or exact continuous contour."
+    },
+    {
+      "id": "coupling-full-weldment-8c590f819",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/coupling-weldment-8c590f819/final-check-summary.json",
+      "caseIds": [
+        "r12c-coupling-stepped-sleeve",
+        "frk-accept-weldment-table"
+      ],
+      "scope": "External session 41401 passed two exact complete originals, native/source predicates and 24 SVG/PNG files. Fresh public session 83531 passed focused 12 / full Projection 232, strict four-file types, four-file lint, package types/build/coverage 78/748 and clear source postguards. Supplemental table reports are distinct from original source wants; coupling complete native/raw/TOP-only SVG and 72 fixed-angle ink witnesses / 3 material CPU witnesses passed. STEP excluded; exact Root base compatibility qualifies prior CAD/Model/Agent/types/strict-packed reuse only. No standalone/all-mode, pairwise bead intersection or manufacturing theorem."
     }
   ],
   "features": [
@@ -2036,23 +2045,32 @@
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "recorded",
         "source": "packages/barocss-cad/conformance/r12c/coupling-stepped-sleeve.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Exact selected original retained with complete authored chain/all native outputs; bounded operation-matrix regression, not all-mode or manufacturing qualification."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "coupling-full-weldment-8c590f819"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected coupling case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": [],
+      "nextAction": "Retain this exact original source/native/profile/render regression; additional variants remain unqualified.",
+      "evidenceCases": [
+        {
+          "evidence": "coupling-full-weldment-8c590f819",
+          "case": "r12c-coupling-stepped-sleeve"
+        }
+      ],
       "variants": [
         {
           "id": "r12c-coupling-stepped-sleeve",
           "projectionCase": "r12c-coupling-stepped-sleeve",
-          "status": "not-run",
-          "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "status": "current-pass",
+          "evidence": [
+            "coupling-full-weldment-8c590f819"
+          ],
+          "nextAction": "Retain exact test-only native/Projection regression; unrelated generator-gallery stage remains unchanged."
         }
       ]
     },
@@ -2119,16 +2137,23 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "recorded",
         "source": "packages/barocss-cad/conformance/frk/accept-weldment-table.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Exact selected original retained with complete authored chain/all native outputs; bounded operation-matrix regression, not all-mode or manufacturing qualification."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "coupling-full-weldment-8c590f819"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected gusset case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact original source/native/profile/render regression; additional variants remain unqualified.",
+      "evidenceCases": [
+        {
+          "evidence": "coupling-full-weldment-8c590f819",
+          "case": "frk-accept-weldment-table"
+        }
+      ]
     },
     {
       "kind": "end-cap",
@@ -2139,16 +2164,23 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "recorded",
         "source": "packages/barocss-cad/conformance/frk/accept-weldment-table.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Exact selected original retained with complete authored chain/all native outputs; bounded operation-matrix regression, not all-mode or manufacturing qualification."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "coupling-full-weldment-8c590f819"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected end-cap case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact original source/native/profile/render regression; additional variants remain unqualified.",
+      "evidenceCases": [
+        {
+          "evidence": "coupling-full-weldment-8c590f819",
+          "case": "frk-accept-weldment-table"
+        }
+      ]
     },
     {
       "kind": "weld-bead",
@@ -2159,16 +2191,23 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "recorded",
         "source": "packages/barocss-cad/conformance/frk/accept-weldment-table.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Exact selected original retained with complete authored chain/all native outputs; bounded operation-matrix regression, not all-mode or manufacturing qualification."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "coupling-full-weldment-8c590f819"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected weld-bead case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact original source/native/profile/render regression; additional variants remain unqualified.",
+      "evidenceCases": [
+        {
+          "evidence": "coupling-full-weldment-8c590f819",
+          "case": "frk-accept-weldment-table"
+        }
+      ]
     },
     {
       "kind": "shaft",
@@ -18626,5 +18665,81 @@
       "STEP/manufacturing"
     ],
     "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/native-seam-public-beab53cc/final-check-summary.json"
+  },
+  "couplingWeldmentCheckpoint": {
+    "status": "validated-local-branch",
+    "externalSession": 41401,
+    "sourceFreeze": "2e9cd070d3bc5e0e9b1cf18084ff2bc65dcadbec6f97bd4a6e5445ed8a5bfc60",
+    "sourcePins": 482,
+    "owningRuntimeSources": 434,
+    "originalCases": [
+      "r12c-coupling-stepped-sleeve",
+      "frk-accept-weldment-table"
+    ],
+    "features": [
+      1,
+      17
+    ],
+    "outputs": [
+      1,
+      28
+    ],
+    "tableNativeBodies": 44,
+    "projectionDocuments": 7,
+    "renderLayouts": 12,
+    "svgPngFiles": 24,
+    "stepRoundTrip": "EXCLUDED_NOT_RUN",
+    "publicValidation": {
+      "session": 83531,
+      "result": "COUPLING_AND_FULL_WELDMENT_PUBLIC_TEST_VALIDATION_PASS_BOUNDED_ONLY",
+      "phases": 7,
+      "focusedTests": 12,
+      "fullProjectionTests": 232,
+      "strictChangedFiles": 4,
+      "lintChangedFiles": 4,
+      "packageTypes": true,
+      "packageBuild": true,
+      "coverageKinds": 78,
+      "coverageExports": 748,
+      "postguards": [],
+      "runtimeAnd868DistUnchanged": true
+    },
+    "additionalFrameCompound": {
+      "case": "frk-accept-weldment-table",
+      "replacesSelectedFrame": false,
+      "selectedOriginalStillPending": "packages/barocss-cad/conformance/fr/accept-tslot-frame.json"
+    },
+    "capDisplay": {
+      "orangePolygons": 16,
+      "mainTintPixels": 29,
+      "smallTintPixels": 0,
+      "scope": "Aggregate display observation only; no flat-color/owner-exclusive CPU guarantee."
+    },
+    "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/coupling-weldment-8c590f819/final-check-summary.json",
+    "promotedKinds": [
+      "coupling",
+      "gusset",
+      "end-cap",
+      "weld-bead"
+    ],
+    "primaryCounts": {
+      "current-pass": 36,
+      "not-run": 32,
+      "historical-only": 7,
+      "recorded-pass": 3
+    },
+    "minimumCouplingMaterialStrokeClearancePx": 7,
+    "rootViewedPngFiles": 7,
+    "runtimeCompatibilityReuse": {
+      "runtimeSources": 434,
+      "distFiles": 868,
+      "baseReceipt": "BASE_COMPATIBILITY.json",
+      "baseReceiptSha256": "00f583d8f559b33d25b9c1347c3f0da54b6b4c928f2821a65e616893fdc301e9",
+      "priorCadTests": 88,
+      "priorModelTests": 67,
+      "priorAgentImages": 6,
+      "typesAndStrictPackedConsumers": "reused, not rerun",
+      "knownPolicyAndPdfFailures": "not passed"
+    }
   }
 }
