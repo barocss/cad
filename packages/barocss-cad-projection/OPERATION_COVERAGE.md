@@ -262,13 +262,13 @@ The literal calls `seatedBearing` and `bearingEnvelope` indirectly through the a
 
 At the bearing checkpoint, the 78 authored-kind rows contained 25 `current-pass`, 43 `not-run`, seven `historical-only` and three `recorded-pass` entries. That change promoted only the bearing literal above.
 
-### Three-circle smooth Loft: native pass, outline failure
+### Historical three-circle smooth Loft: native pass, original outline failure
 
 The existing R6/R10/R5, Z0/6/14, `smooth:true` literal ran once on commit `5a149344f` in Node22.19.0 without GPU or browser APIs. Complete native tensors, boundaries, caps, senses, closed genus-0 topology, independent volume/centroid and six controls passed. Nine layouts produced eighteen provisional SVG/PNG files, with the existing camera and hidden lines disabled.
 
 FRONT and RIGHT each contain three false-hidden spans on both outer profiles, about1.1509733561mm of missing height per side. Independent raw-to-SVG parsing and CPU observations confirm the omission. The complete native meridians are visible by a whole-body ray proof. Inward sampled chords and visibility integration are implicated; the exact covering triangle/support guard is not yet observed. [Core issue #769](https://github.com/barocss/cad/issues/769) was shared with the designated handoff chat. Main reproduction remains unperformed.
 
-The `multi-section-smooth` variant is `recorded-failure`; the passing two-section ruled representative is unchanged. No new whole-package, types, packed consumer or full-image qualification follows from this external trial. Resolve the core issue and rerun the stated acceptance before promoting this variant. Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/loft-smooth3-5a149344f/actual-geometry-review/REVIEW.md`.
+At that checkpoint, the `multi-section-smooth` variant was `recorded-failure`; the passing two-section ruled representative was unchanged. No new whole-package, types, packed consumer or full-image qualification follows from this external trial. That checkpoint required a core fix and renewed acceptance before promotion; the bounded local branch result is recorded below. Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/loft-smooth3-5a149344f/actual-geometry-review/REVIEW.md`.
 
 ## Five additional authored representatives — bounded source regression
 
@@ -290,6 +290,19 @@ The four preserved original documents now have bounded variant evidence: cone is
 
 Only two additional authored kinds are promoted: `sheet-corner-relief` members `n2`–`n5` and `sheet-flange` members `n6`–`n9`, solely inside the unchanged 17-feature `r12-accept-pcb-enclosure` document and its final `n16` difference output. All eight members had real feature/profile entries and fresh recomputation. The final result passed original volume/centroid tolerances, genus 5, six flat loops and four named bends, and its actual corner slots/walls were reviewed. Profile call counts are observations, not test constants. This is compound authored-to-native-to-image evidence, not a standalone/all-mode/direct-builder or manufacturing theorem.
 
-The primary counts are now 32 `current-pass`, 36 `not-run`, seven `historical-only` and three `recorded-pass`. Every other status and the smooth Loft recorded failure remain unchanged. Four added public regressions reuse the same render/native checks; the original five strict final-feature predicates are preserved. Fresh focused 10 / full Projection 230 and affected strict types/lint/build/coverage checks passed in session 66597; all 78 primary MD/JSON rows agree and the 1397 source/runtime/dist pins are unchanged. STEP round-trip, exact continuous visibility, all parameter ranges and manufacturing remain unqualified.
+The primary counts are now 32 `current-pass`, 36 `not-run`, seven `historical-only` and three `recorded-pass`. At that checkpoint, every other status and the smooth Loft recorded failure remained unchanged. Four added public regressions reuse the same render/native checks; the original five strict final-feature predicates are preserved. Fresh focused 10 / full Projection 230 and affected strict types/lint/build/coverage checks passed in session 66597; all 78 primary MD/JSON rows agree and the 1397 source/runtime/dist pins are unchanged. STEP round-trip, exact continuous visibility, all parameter ranges and manufacturing remain unqualified.
 
 Final scoped evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json`. Prior CAD HLR 59 / Sweep 7, Model 67, six Agent images and the prior packed four-case / 48-image ES2022/noDOM checks remain explicitly reused through `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json`; no fresh execution of those checks or resolution of known policy/PDF failures is claimed.
+
+
+## Smooth three-circle native seam — bounded local branch pass
+
+The exact R6/R10/R5, Z0/6/14, `smooth:true`, quality-12 Loft variant now passes the bounded public native-seam regression. The original native success and FRONT/RIGHT image failure remain preserved as history. [Issue #769](https://github.com/barocss/cad/issues/769) remains OPEN; this local branch fix is not yet adopted on main. Other smooth Loft variants remain unqualified.
+
+Fresh session 53150 completed 25 validation phases with exact source postguards: CAD types/full build, eight new kernel tests, existing HLR 59, tessellation 14, Sweep 7, changed-file lint, Projection 230 tests/types/build/coverage, Model 67 scoped tests/types, six Agent images with exact metadata/image bytes, and packed strict ES2022/noDOM consumers. The six historical code-shape findings remain failures with zero new or increased findings; historical PDF goldens were not rerun or passed. Coverage remains 78 kinds / 748 exports.
+
+The earlier external wire diagnostic checked six saved native scenes in four modes, saved 24 raw documents and reused 24 accepted image references without new rendering. The fresh source-removed packed replay now matches all six complete V1 raw documents and 24 newly rendered main/small SVG/CPU PNG files, including sizes and unchanged native inputs. Packed CAD 838 / Projection 30 dist members and bytes match the current builds. No browser, DOM or GPU API was required.
+
+The new tests cover the exact Loft display chains, four real foreign-cover arrangements, same-object and structured-clone calls, one proper quarter-turn with a matching camera, long-identifier optional decline, query leases, metadata lifetime and cleanup/error identity. Logical work/reference/query/mesh admission budgets are not measured heap ceilings. Existing public B-rep/projector primitives, default views, hidden-line options and admitted circle/cylinder behavior remain unchanged. No all-smooth, all-transform, arbitrarily large valid-input, connected self-cover, exact continuous native contour, STEP or manufacturing pass is claimed. Primary counts remain 32 current-pass, 36 not-run, seven historical-only and three recorded-pass.
+
+Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/native-seam-public-beab53cc/final-check-summary.json`. Status: `validated-local-branch`.

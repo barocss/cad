@@ -253,6 +253,14 @@
         "fr-member-angle-heel"
       ],
       "scope": "Actual session 67664 passed four complete original conformance documents, original native/flat/member predicates, all outputs/profile records and 16 fixed-camera main/small SVG/CPU PNG files. Root viewed all four main images. Full 17-feature PCB compound alone qualifies authored relief n2..5 and flange n6..9 with final output n16. Fresh public 10/230 tests, strict changed-test types, lint, package types/build and coverage 78/748 passed with clear postguards in 66597; no standalone/all-mode/direct-builder, STEP or manufacturing qualification."
+    },
+    {
+      "id": "native-seam-public-beab53cc",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/native-seam-public-beab53cc/final-check-summary.json",
+      "caseIds": [
+        "smooth-three-circle-6-10-5-z0-6-14"
+      ],
+      "scope": "Fresh session 53150:25 phases, CAD types/build and8 new / 59 HLR / 14 tessellation / 7 Sweep tests, changed-file lint; Projection 230/types/build/coverage 78/748; Model 67/types; Agent 6 metadata/images exact; packed strict ES2022/noDOM. Six complete V1 raw docs and24 fresh packed SVG/PNG bytes/sizes exact, native inputs unchanged. Six historical code-shape findings remain unpassed with zero new; PDF goldens not rerun. Bounded literal/saved-scene scope, not main adoption or exact continuous contour."
     }
   ],
   "features": [
@@ -1259,20 +1267,29 @@
         },
         {
           "id": "multi-section-smooth",
-          "status": "recorded-failure",
-          "nextAction": "Resolve #769 with a saved-native byte-exact replay and passive candidate/cover diagnostics; rerun complete native/raw/SVG/CPU acceptance before any pass.",
+          "status": "current-pass",
+          "nextAction": "Retain the exact smooth-three-circle and six saved-scene regressions; track OPEN #769 until main adoption. Additional smooth/transform/large-input and connected-self variants remain unqualified.",
           "evidence": [
-            "loft-smooth3-outline-failure-20261128"
+            "loft-smooth3-outline-failure-20261128",
+            "native-seam-public-beab53cc"
           ],
           "evidenceCases": [
             {
               "evidence": "loft-smooth3-outline-failure-20261128",
               "case": "smooth-three-circle-6-10-5-z0-6-14"
+            },
+            {
+              "evidence": "native-seam-public-beab53cc",
+              "case": "smooth-three-circle-6-10-5-z0-6-14"
             }
           ],
           "issue": "https://github.com/barocss/cad/issues/769",
           "observedFailure": "FRONT/RIGHT: three expected-visible contour spans are hidden per side, about1.1509733561mm missing height; native construction/mass passed.",
-          "scope": "Only R6/R10/R5 at Z0/6/14, smooth:true, quality12; other smooth Loft variants remain unqualified."
+          "scope": "Only R6/R10/R5 at Z0/6/14, smooth:true, quality12; other smooth Loft variants remain unqualified.",
+          "historicalFailurePreserved": true,
+          "currentScope": "Only R6/R10/R5 at Z0/6/14, smooth:true, quality12; six fixed saved native scenes and tested clone/quarter-turn/identifier/lifetime controls. No exact continuous native contour or all-variant theorem.",
+          "issueState": "OPEN",
+          "adoption": "local branch only; not adopted on main"
         },
         {
           "id": "framed-sections",
@@ -18539,5 +18556,75 @@
     "finalEvidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json",
     "sourceQualifiedReuse": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json",
     "runtimeChanged": false
+  },
+  "nativeSeamPublicQualification": {
+    "status": "validated-local-branch",
+    "issue": "https://github.com/barocss/cad/issues/769",
+    "issueState": "OPEN",
+    "adoption": "local branch only; not adopted on main",
+    "case": "smooth-three-circle-6-10-5-z0-6-14",
+    "originalFailurePreserved": true,
+    "literalScope": {
+      "radii": [
+        6,
+        10,
+        5
+      ],
+      "stationsZ": [
+        0,
+        6,
+        14
+      ],
+      "smooth": true,
+      "segmentsPerQuarter": 12
+    },
+    "externalWire": {
+      "session": 64722,
+      "scenes": 6,
+      "modes": 4,
+      "rawDocuments": 24,
+      "imageReferencesReused": 24,
+      "newRenders": 0
+    },
+    "freshPublicValidation": {
+      "session": 53150,
+      "phases": 25,
+      "newKernelTests": 8,
+      "existingHLRTests": 59,
+      "tessellationTests": 14,
+      "sweepTests": 7,
+      "projectionTests": 230,
+      "modelTests": 67,
+      "agentImages": 6,
+      "agentMetadataAndImagesExact": true,
+      "coverageKinds": 78,
+      "coverageExports": 748,
+      "packedRawDocuments": 6,
+      "freshPackedImages": 24,
+      "packedDistMembers": {
+        "cad": 838,
+        "projection": 30
+      },
+      "packedDistExact": true,
+      "sourceRemoved": true,
+      "strictES2022NoDOM": true,
+      "nativeInputUnchanged": true,
+      "sourceAfterExact": true
+    },
+    "knownNotPassed": {
+      "historicalCodeShapeFindings": 6,
+      "newOrIncreasedPolicyFindings": 0,
+      "pdfGoldens": "not rerun or passed"
+    },
+    "accounting": "Logical admission counters, not measured heap ceilings.",
+    "notQualified": [
+      "all smooth Loft variants",
+      "all transforms",
+      "arbitrarily large valid inputs",
+      "connected self-cover",
+      "exact continuous native contours",
+      "STEP/manufacturing"
+    ],
+    "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/native-seam-public-beab53cc/final-check-summary.json"
   }
 }

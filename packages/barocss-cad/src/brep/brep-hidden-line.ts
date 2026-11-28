@@ -13,6 +13,8 @@
 import { faceGeometry } from './analytic-boolean.js';
 import { circleSilhouetteSupport } from './brep-hidden-circle-support.js';
 import { cubicExtrusionSilhouette } from './brep-hidden-extrusion-support.js';
+import { createNativeSeamSupport, type NativePolylineSampling, type NativeSeamDescriptor } from './brep-hidden-native-seam-support.js';
+import { runNativeProbeCleanup } from './brep-hidden-native-probe-budget.js';
 import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
 import type { Brep } from './brep-core.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
@@ -117,6 +119,8 @@ interface Candidate {
   /** Independent scene curves and illustrative guides preserve short real occlusion intervals. */
   independent?: true;
   parameterArc?: { center: XY; u: XY; v: XY };
+  /** Internal owning-factory record. Generic marched chains only; no visibility permission. */
+  nativePolylineSampling?: NativePolylineSampling;
 }
 
 const dist2 = (a: XY, b: XY) => Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -150,6 +154,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
   const perQuarter = options.segmentsPerQuarter ?? 12;
   const meshes = breps.map(b => meshOf(b, perQuarter));
+  const nativeSeam = createNativeSeamSupport({ breps, meshes, frame: { right, up, toward }, quality: perQuarter });
+  const nativeSeamSources = new WeakMap<Candidate, NativeSeamDescriptor>();
+  return runNativeProbeCleanup(() => {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const m of meshes) {
     const X = m.positions;
@@ -442,7 +449,16 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
             ...(cylinder ? { cylinder } : {}),
             at: s => lerp3(A, B, s), out: (s0, s1) => ({ kind: 'line', a: P(lerp3(A, B, s0)), b: P(lerp3(A, B, s1)) }),
             samples: () => steps(0, 1, Math.ceil(L / h)) });
-        } else { const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps); if (cand) { cand.selfHidden = selfHidden; silhouettes.push({ ...cand, own }); } }
+        } else {
+          const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps, false, true);
+          if (cand) {
+            cand.selfHidden = selfHidden;
+            const candidate: Candidate = { ...cand, own };
+            const binding = nativeSeam.bind({ candidate, sampling: cand.nativePolylineSampling, brep, face, chain: ch, ordinaryMesh: mesh });
+            if (binding.kind === 'ready') nativeSeamSources.set(candidate, binding.descriptor);
+            silhouettes.push(candidate);
+          }
+        }
       });
     });
     const guideVertices = guideDirections.length ? Array.from({ length: X.length / 3 }, (_, v) => ({ point: [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]] as Point, normal: unit(smoothNormal(v)) })) : [];
@@ -488,7 +504,15 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const edges = new Map<Candidate, ProjectedPiece[]>();
   const visibleInk: XY[][] = [];
   const minRun = 2e-3 * size;
-  const runsOf = (c: Candidate) => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden((c.probe ?? c.at)(s), c), P, c.independent ? 0 : minRun);
+  const runsOf = (c: Candidate) => {
+    const descriptor = nativeSeamSources.get(c), activation = descriptor ? nativeSeam.activate(descriptor, c) : undefined;
+    const probe = activation?.kind === 'active' ? activation.probe : c.probe ?? c.at;
+    return runNativeProbeCleanup(
+      () => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c), P, c.independent ? 0 : minRun),
+      activation?.kind === 'active' ? () => activation.finish() : undefined,
+      'Native seam visibility failed and its lease cleanup also failed.',
+    );
+  };
   const visibleRuns = new Map<Candidate, [number, number, boolean][]>();
   for (const c of candidates) {
     const runs = runsOf(c); visibleRuns.set(c, runs);
@@ -537,6 +561,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   }
   if (!out.length) { min[0] = min[1] = max[0] = max[1] = 0; }
   return { right, up, toward, edges: out, min, max };
+  }, () => nativeSeam.close(), 'Native seam request failed and its cleanup also failed.');
 }
 
 /**
@@ -704,14 +729,20 @@ function independentVisibilitySamples(c: Candidate, P: (p: Point) => XY, D: (p: 
   return result;
 }
 
-function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[], P: (p: Point) => XY, h: number, eps: number, keepPoint = false): Candidate | null {
-  const q = poly.map(P); let L = 0; for (let k = 1; k < q.length; k++) L += Math.hypot(q[k][0] - q[k - 1][0], q[k][1] - q[k - 1][1]);
+function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[], P: (p: Point) => XY, h: number, eps: number, keepPoint = false, captureNativeSampling = false): Candidate | null {
+  const q = poly.map(P); let L = 0, nativeSampleCount = 1;
+  for (let k = 1; k < q.length; k++) {
+    const length = Math.hypot(q[k][0] - q[k - 1][0], q[k][1] - q[k - 1][1]); L += length;
+    if (captureNativeSampling) nativeSampleCount += Math.max(1, Math.ceil(length / h));
+  }
   if (L <= 1e-9 * h * 300 && !keepPoint) return null;
   const n = poly.length - 1;
   const at = (s: number): Point => { const i = Math.min(n - 1, Math.max(0, Math.floor(s))); return lerp3(poly[i], poly[i + 1], s - i); };
-  return { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
+  const candidate: Candidate = { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
     out: (s0, s1) => { const pts: XY[] = [P(at(s0))]; for (let k = Math.floor(s0) + 1; k < s1; k++) pts.push(q[k]); pts.push(P(at(s1))); return { kind: 'polyline', points: pts }; },
     samples: () => { const out: number[] = []; for (let k = 0; k < n; k++) { const m = Math.max(1, Math.ceil(Math.hypot(q[k + 1][0] - q[k][0], q[k + 1][1] - q[k][1]) / h)); for (let j = 0; j < m; j++) out.push(k + j / m); } out.push(n); return out; } };
+  if (captureNativeSampling) candidate.nativePolylineSampling = Object.freeze({ kind: 'owning-polyline-samples', count: nativeSampleCount, samples: candidate.samples, s0: candidate.s0, s1: candidate.s1 });
+  return candidate;
 }
 
 /** An arc of the projected circle; seen edge-on (a degenerate ellipse) it is the line it covers. */

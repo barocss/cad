@@ -439,3 +439,16 @@ The original cone-isocline, PCB enclosure, holed L bracket and angle-heel member
 The only new primary-kind scope is the four relief members and four flange members inside the exact 17-feature PCB document with final `n16` output. Full feature/profile records, original native/flat predicates and the complete result support that compound scope. It does not qualify standalone or all-mode relief/flange calls, direct builders, exact visibility, STEP or manufacturing. The simpler primary inputs and existing failure states remain preserved.
 
 The exact cases and compound scopes are recorded in `OPERATION_COVERAGE.md`. Final evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json`. Prior CAD/Model/Agent and packed-consumer checks remain source-qualified reuse, not new executions.
+
+
+## Smooth three-circle native seam — bounded local branch pass
+
+The exact R6/R10/R5, Z0/6/14, `smooth:true`, quality-12 Loft variant now passes the bounded public native-seam regression. The original native success and FRONT/RIGHT image failure remain preserved as history. [Issue #769](https://github.com/barocss/cad/issues/769) remains OPEN; this local branch fix is not yet adopted on main. Other smooth Loft variants remain unqualified.
+
+Fresh session 53150 completed 25 validation phases with exact source postguards: CAD types/full build, eight new kernel tests, existing HLR 59, tessellation 14, Sweep 7, changed-file lint, Projection 230 tests/types/build/coverage, Model 67 scoped tests/types, six Agent images with exact metadata/image bytes, and packed strict ES2022/noDOM consumers. The six historical code-shape findings remain failures with zero new or increased findings; historical PDF goldens were not rerun or passed. Coverage remains 78 kinds / 748 exports.
+
+The earlier external wire diagnostic checked six saved native scenes in four modes, saved 24 raw documents and reused 24 accepted image references without new rendering. The fresh source-removed packed replay now matches all six complete V1 raw documents and 24 newly rendered main/small SVG/CPU PNG files, including sizes and unchanged native inputs. Packed CAD 838 / Projection 30 dist members and bytes match the current builds. No browser, DOM or GPU API was required.
+
+The new tests cover the exact Loft display chains, four real foreign-cover arrangements, same-object and structured-clone calls, one proper quarter-turn with a matching camera, long-identifier optional decline, query leases, metadata lifetime and cleanup/error identity. Logical work/reference/query/mesh admission budgets are not measured heap ceilings. Existing public B-rep/projector primitives, default views, hidden-line options and admitted circle/cylinder behavior remain unchanged. No all-smooth, all-transform, arbitrarily large valid-input, connected self-cover, exact continuous native contour, STEP or manufacturing pass is claimed. Primary counts remain 32 current-pass, 36 not-run, seven historical-only and three recorded-pass.
+
+Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/native-seam-public-beab53cc/final-check-summary.json`. Status: `validated-local-branch`.
