@@ -20,6 +20,7 @@ const pins = [
 const f = await createFlow({
   name: 'opposite-flange-radius-1711', output: process.argv[2], envFrozen: 'CAD27_RADIUS_FROZEN',
   initialFiles: pins, requiredFrozen: pins,
+  studioOriginOnly: true, headless: process.env.CAD_FLOW_HEADED !== '1',
   qualification: 'Desktop Studio: opposite 90° Flange, individually-owned terminal radius, preview and exact persistence.',
   limits: ['Synthetic 80 × 50 × 1.5 mm base, opposite exact edges, no bend table or manufacturing acceptance.',
     'Private OPFS project only; no export or browser download.'],
