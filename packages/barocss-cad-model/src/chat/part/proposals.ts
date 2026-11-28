@@ -341,8 +341,9 @@ export function partialDoc(base: StudioDoc, after: StudioDoc, parts: readonly Pr
     return { error: 'The Ruled surface and its Thicken must be accepted together.' };
   const out = new Set(leaveOut), nodes = [...after.nodes], boxSketches = new Set<string>();
   if (out.size && proposal) for (const [i, op] of proposal.ops.entries()) {
+    const dimension = boxVertexFootprintDimension(op);
     if (op.tool !== 'edit_feature' || (op.args?.part !== undefined && op.args.part !== 'base')
-      || (op.args?.retainBoxCommand !== true && !boxVertexFootprintDimension(op))) continue;
+      || (op.args?.retainBoxCommand !== true && dimension !== 'width' && dimension !== 'depth')) continue;
     const sketch = proposal.orders?.[i]?.[0];
     if (!sketch) return { error: 'The proposal has no saved sketch order for its Box edit.' };
     boxSketches.add(sketch);

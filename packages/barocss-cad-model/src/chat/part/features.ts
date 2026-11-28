@@ -3,7 +3,7 @@
 import { commandById, commands, givenValues, shownFields, type Ctx, type Values } from '../../app/commands';
 import { agentRotatePivot } from './agentRotatePivot';
 import { agentVertexMove } from './agentVertexMove';
-import { boxVertexFootprintSketch, hasBoxVertexFootprintValues } from './agentBoxVertexFootprint';
+import { boxVertexChange, boxVertexDimension, hasBoxVertexFootprintValues } from './agentBoxVertexFootprint';
 import { canSetAgentClosedShellCaps, canSetAgentShellCap, canSetAgentShellCorner } from '../../app/shellCorner';
 import { PIVOT_FACE } from '../../app/pivotFaceCommand';
 import { isEditableBox, isEditableCylinder, updateBoxFootprint } from '../../app/editCommand';
@@ -577,14 +577,17 @@ async function listFeatureEditFields(state: ChatState, args: Record<string, unkn
 async function editFeatureTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   const refusal = checkFeatureRevision(state, args.expectedRevision, 'EDIT');
   if (refusal) return refusal;
-  const given = isObj(args.values) ? args.values : {};
+  let given = isObj(args.values) ? args.values : {}, index = Number(args.index);
   let boxFeature: ModelNode | undefined;
   if (hasBoxVertexFootprintValues(given)) {
-    const dimension = given.boxVertexAxis === 'y' ? 'depth' : 'width';
+    const dimension = boxVertexDimension(given);
     if (!options.proposal) return fail(state, `Use proposals.propose and approve the Box vertex ${dimension} edit in Studio.`, { code: 'EDIT_INPUT' });
-    const box = boxVertexFootprintSketch(state, args, given);
+    const box = boxVertexChange(state, args, given);
     if ('error' in box) return fail(state, box.error, { code: 'EDIT_INPUT' });
-    boxFeature = box.feature;
+    if ('height' in box) {
+      index = 1;
+      given = { h: box.height };
+    } else boxFeature = box.feature;
   }
   const detach = Object.hasOwn(given, 'detachToDistance');
   if (detach && (given.detachToDistance !== true || args.expectedRevision === undefined || typeof args.index !== 'number'
@@ -609,7 +612,7 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
     || args.sketchChamfer !== undefined || args.sketchRound !== undefined || args.retainBoxCommand !== undefined
     || Object.keys(given).length !== 1))
     return fail(state, 'Edit a saved Pivot face with only values.hingeEdge, its index and the current expectedRevision.', { code: 'EDIT_INPUT' });
-  const index = Number(args.index), nodes = state.doc.nodes;
+  const nodes = state.doc.nodes;
   if (!Number.isInteger(index) || !nodes[index]) return fail(state, `There is no feature ${String(args.index)} (features 0–${nodes.length - 1}).`);
   const chamfer = args.sketchChamfer !== undefined;
   const round = args.sketchRound !== undefined;

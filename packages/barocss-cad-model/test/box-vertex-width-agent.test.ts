@@ -69,10 +69,10 @@ test('a box vertex edit refuses direct, stale, non-native, wrong side and no-op 
   }
 });
 
-async function independentBoxes() {
+async function independentBoxes(height = 4) {
   const first = await originalBox();
   const second = await dispatchTool(first, 'features', {
-    action: 'command', command: 'box', values: { x: 32.75, y: 9, z: -2, w: 7, d: 5, h: 4 },
+    action: 'command', command: 'box', values: { x: 32.75, y: 9, z: -2, w: 7, d: 5, h: height },
   }, evaluate);
   assert.ok(second.changed && !second.isError, second.content);
   return second.state;
@@ -173,6 +173,55 @@ test('a depth edit refuses absent or mismatched native owners and mixed scalar i
     { boxTargetVertexEdge: depthValues.boxVertexEdge, boxTargetVertexEndpoint: depthValues.boxVertexEndpoint },
   ]) {
     const result = await dispatchTool(state, 'proposals', propose({ ...request, values: { ...depthValues, ...patch } }), neverEvaluate);
+    assert.ok(result.isError && !result.changed, JSON.stringify(patch));
+    assert.equal(result.state.doc, state.doc);
+  }
+});
+
+const heightValues = {
+  boxVertexAxis: 'z',
+  boxVertexEdge: 'n1.side0|n1.top', boxVertexEndpoint: 'from',
+  boxTargetVertexEdge: 'n3.side0|n3.top', boxTargetVertexEndpoint: 'from',
+};
+
+test('a two-Box height proposal keeps the original bottom and the exact reference', async () => {
+  const state = await independentBoxes(15);
+  const staged = await dispatchTool(state, 'proposals', propose({ ...edit(state.doc), values: heightValues }), evaluate);
+  assert.ok(!staged.isError && staged.changed, staged.content);
+  assert.deepEqual(staged.state.doc.nodes, state.doc.nodes);
+  assert.deepEqual(staged.state.doc.proposals?.[0].risk.approval, ['Box vertex height edit']);
+  assert.ok('error' in await acceptProposal(staged.state, 'P1', evaluate, { by: { agent: 'chat' } }));
+  const preview = await previewProposal(staged.state, 'P1', evaluate);
+  assert.ok(!('error' in preview));
+  const exclusion = await acceptProposal(staged.state, 'P1', evaluate, { leaveOut: ['n1'] });
+  assert.ok(!('error' in exclusion));
+  assert.deepEqual(exclusion.state.doc.nodes, state.doc.nodes);
+  const accepted = await acceptProposal(staged.state, 'P1', evaluate);
+  assert.ok(!('error' in accepted));
+  assert.deepEqual(accepted.state.doc.nodes, preview.doc.nodes);
+  assert.deepEqual(accepted.state.doc.nodes[0], state.doc.nodes[0]);
+  assert.deepEqual(accepted.state.doc.nodes.slice(2), state.doc.nodes.slice(2));
+  const original = partBreps(state.doc), changed = partBreps(accepted.state.doc);
+  assert.deepEqual(changed[1], original[1]);
+  const expected = original[0].brep.vertices.map(({ point: [x, y, z] }) => [x, y, z === 8.125 ? 13 : z]);
+  for (const point of expected) assert.equal(changed[0].brep.vertices.filter(vertex =>
+    vertex.point.every((value, i) => value === point[i])).length, 1);
+  assert.ok(Math.abs(accepted.state.bodies[0].volume! - 1044) < 1e-9);
+  assert.ok(isEditableBox(accepted.state.doc.nodes, 0));
+});
+
+test('height proposals require a current native top corner and a compatible original reference', async () => {
+  const state = await independentBoxes(15), request = { ...edit(state.doc), values: heightValues };
+  const neverEvaluate = () => assert.fail('Invalid height selection must refuse before evaluation.');
+  assert.ok((await dispatchTool(state, 'features', request, neverEvaluate)).isError);
+  for (const patch of [
+    { index: 1 }, { expectedRevision: '0000000000000000' },
+    { values: { ...heightValues, boxVertexEdge: 'n1.bottom|n1.side0' } },
+    { values: { ...heightValues, boxTargetVertexEdge: 'n3.bottom|n3.side0' } },
+    { values: { ...heightValues, boxTargetVertexEdge: heightValues.boxVertexEdge } },
+    { values: { ...heightValues, h: 11 } },
+  ]) {
+    const result = await dispatchTool(state, 'proposals', propose({ ...request, ...patch }), neverEvaluate);
     assert.ok(result.isError && !result.changed, JSON.stringify(patch));
     assert.equal(result.state.doc, state.doc);
   }

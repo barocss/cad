@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2279: [D2279](notes/agent-box-height-from-corners-2026-11-29/README.md), #629. Propose the exact Box height match from original native endpoints and verify Studio approval and reopen.
+
 - D2278: [D2278](notes/studio-box-height-from-corners-2026-11-29/README.md), #629. Match an original Box height to the second Box corner and retain both native owners through Studio reopen.
 
 - D2277: [D2277](notes/gearbox-gland-rim-reconstruction-2026-11-29/README.md), #780. Restore the original no-pcurve gland rim in raw projection, SVG, CPU PNG and actual Studio Drawing.

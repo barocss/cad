@@ -10,16 +10,18 @@ const sourceFields = ['boxVertexEdge', 'boxVertexEndpoint'] as const;
 const scalarFields = [...sourceFields, 'boxMaxX'] as const;
 const targetFields = ['boxTargetVertexEdge', 'boxTargetVertexEndpoint'] as const;
 const referenceFields = [...sourceFields, ...targetFields] as const;
-const depthFields = [...referenceFields, 'boxVertexAxis'] as const;
+const axisFields = [...referenceFields, 'boxVertexAxis'] as const;
 
 const hasTarget = (values: Record<string, unknown>) => targetFields.some(key => Object.hasOwn(values, key));
 export const hasBoxVertexFootprintValues = (values: Record<string, unknown>) =>
   scalarFields.some(key => Object.hasOwn(values, key)) || hasTarget(values) || Object.hasOwn(values, 'boxVertexAxis');
 
-export function boxVertexFootprintDimension(op: Op): 'width' | 'depth' | undefined {
+export const boxVertexDimension = (values: Record<string, unknown>): 'width' | 'depth' | 'height' =>
+  values.boxVertexAxis === 'z' ? 'height' : values.boxVertexAxis === 'y' ? 'depth' : 'width';
+
+export function boxVertexFootprintDimension(op: Op): ReturnType<typeof boxVertexDimension> | undefined {
   const values = op.args?.values;
-  if (op.tool === 'edit_feature' && isObj(values) && hasBoxVertexFootprintValues(values))
-    return values.boxVertexAxis === 'y' ? 'depth' : 'width';
+  if (op.tool === 'edit_feature' && isObj(values) && hasBoxVertexFootprintValues(values)) return boxVertexDimension(values);
 }
 
 const isEdge = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
@@ -32,20 +34,20 @@ function originalCorner(box: OriginalBox, body: BodyResult, name: string, endpoi
   return point;
 }
 
-/** Resolve named corners of original Boxes, then pass one authored sketch to the ordinary Box editor. */
-export function boxVertexFootprintSketch(state: ChatState, args: Record<string, unknown>, values: Record<string, unknown>):
-{ feature: ModelNode } | { error: string } {
+/** Resolve named native corners before passing the change to the original Box editor. */
+export function boxVertexChange(state: ChatState, args: Record<string, unknown>, values: Record<string, unknown>):
+{ feature: ModelNode } | { height: number } | { error: string } {
   const { boxVertexEdge, boxVertexEndpoint, boxTargetVertexEdge, boxTargetVertexEndpoint, boxMaxX, boxVertexAxis } = values;
-  if (Object.hasOwn(values, 'boxVertexAxis') && boxVertexAxis !== 'y')
-    return { error: 'For a depth edit, set boxVertexAxis to y and pick a corner of the second Box.' };
-  const depth = boxVertexAxis === 'y', axis = depth ? 1 : 0;
-  const coordinate = depth ? 'Y' : 'X', dimension = depth ? 'depth' : 'width';
-  const reference = depth || hasTarget(values), fields = depth ? depthFields : reference ? referenceFields : scalarFields;
+  if (Object.hasOwn(values, 'boxVertexAxis') && boxVertexAxis !== 'y' && boxVertexAxis !== 'z')
+    return { error: 'Set boxVertexAxis to y for depth or z for height, with both original Box endpoints.' };
+  const dimension = boxVertexDimension(values), axis = dimension === 'height' ? 2 : dimension === 'depth' ? 1 : 0;
+  const coordinate = ['X', 'Y', 'Z'][axis], reference = axis !== 0 || hasTarget(values);
+  const fields = axis !== 0 ? axisFields : reference ? referenceFields : scalarFields;
   if (args.index !== 0 || typeof args.expectedRevision !== 'string' || args.feature !== undefined
     || args.retainBoxCommand !== undefined || args.sketchChamfer !== undefined || args.sketchRound !== undefined
     || Object.keys(values).length !== fields.length || !fields.every(field => Object.hasOwn(values, field))
     || !isEdge(boxVertexEdge) || !isEndpoint(boxVertexEndpoint)) {
-    if (depth) return { error: 'A Box vertex depth edit needs index 0, the current expectedRevision, boxVertexAxis y, and both original edge endpoints.' };
+    if (axis !== 0) return { error: `A Box vertex ${dimension} edit needs index 0, the current expectedRevision, boxVertexAxis ${boxVertexAxis}, and both original edge endpoints.` };
     return { error: 'A Box vertex width edit needs index 0, the current expectedRevision, one original boxVertexEdge, boxVertexEndpoint from or to, and either boxMaxX in mm or both target vertex fields.' };
   }
 
@@ -56,8 +58,11 @@ export function boxVertexFootprintSketch(state: ChatState, args: Record<string, 
     return { error: reference ? `A target vertex ${dimension} edit needs two independent original authored Boxes.` : 'A Box vertex width edit needs one original standalone authored Box.' };
   }
 
-  const { sketch } = source;
-  const min = sketch.min[axis], maxCurrent = sketch.max[axis];
+  const { sketch, extrusion } = source, bottom = extrusion.from ?? 0;
+  const min = axis === 2 ? bottom : sketch.min[axis];
+  const maxCurrent = axis === 2
+    ? typeof bottom === 'number' && typeof extrusion.height === 'number' ? bottom + extrusion.height : undefined
+    : sketch.max[axis];
   const point = originalCorner(source, body, boxVertexEdge, boxVertexEndpoint);
   if (!point || point[axis] !== maxCurrent) {
     return { error: `Choose one exact native edge endpoint on the original +${coordinate} face of the Box.` };
@@ -80,6 +85,12 @@ export function boxVertexFootprintSketch(state: ChatState, args: Record<string, 
   if (targetCoordinate === maxCurrent) return { error: `The Box endpoint already lies on the requested ${coordinate} plane.` };
   if (typeof min !== 'number' || targetCoordinate < min + 1)
     return { error: `The requested ${coordinate} plane must leave at least 1 mm of Box ${dimension}.` };
+  if (axis === 2) {
+    const height = Math.max(1, targetCoordinate - min);
+    if (!Number.isFinite(height) || min + height !== targetCoordinate)
+      return { error: 'The requested Z plane cannot be represented by the original Box height.' };
+    return { height };
+  }
   const max = [...sketch.max] as typeof sketch.max;
   max[axis] = targetCoordinate;
   return { feature: { ...sketch, max } };
