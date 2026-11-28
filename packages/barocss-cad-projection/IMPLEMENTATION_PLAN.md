@@ -313,6 +313,16 @@ The additive scope is one `test/operation-matrix.test.ts` and these four documen
 
 Session 63081 completed all seven planned phases with clear postguards and unchanged runtime/dist pins. Prior CAD HLR (59) / Sweep (7), Model (67), six Agent images, and the prior packed four-case / 48-image strict ES2022/noDOM checks are reused through exact owning-source/runtime/config/dist identity, not rerun. The historical six code-shape findings and PDF golden failure remain not passed. Session 39486 passed the first six tests but stopped on a strict TypeScript optional-distance assertion; its original source/receipt is preserved and no native criterion was weakened. Bound the earned scope to these literal inputs and their existing source predicates; no new mass solver, global native theorem, exact-contour claim, STEP or manufacturing qualification is introduced.
 
-Final evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json`. All four original pending variant targets and the smooth Loft failure remain unchanged.
+Final evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json`. At this checkpoint, the four original variants remained pending. The smooth Loft failure remains unchanged.
 
 The exact membership/hash reuse record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json`.
+
+## Original four variants — bounded public validation passed
+
+Retain the full original 3/17/7/1-feature inputs for cone-isocline, PCB enclosure, L bracket and angle-heel member. Actual session 67664 passed all four original native/report predicates and 16 fixed-camera main/small SVG/CPU PNG files; Root viewed the complete results. Public tests add four exact-source regressions while preserving the old five strict final-feature predicates. Original variants use a separate full-chain/profile/all-output-producer builder, and all nine source cases share the unchanged render assertions. No exact Boolean call-count assertion is introduced.
+
+Bound the two new primary rows to relief `n2`–`n5` and flange `n6`–`n9` inside the complete unchanged 17-feature PCB compound, whose final output is `n16`. The original V/C/genus 5 and flat six-loop/four-bend promises remain the existing source gates. No native solver, runtime API, renderer, fixture copy, dependency, package script, checker change, standalone builder or all-mode theorem is added. Source flat reports are numerical regressions, not manufacturing qualification.
+
+Session 66597 passed focused 10, strict changed-test types, changed-file lint, package types/build/coverage with all 78 primary rows agreeing, and full Projection 230. All 1397 frozen source/runtime/dist pins and postguards passed. Shared runtime sources are unchanged, so prior CAD/Model/Agent/packed compatibility can be reused only through exact identified source/runtime/config/dist equality and must remain labeled reused. Retain prior failures, original source evidence and the smooth Loft failure.
+
+Final scoped evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json`. Primary counts are 32 current-pass, 36 not-run, seven historical-only and three recorded-pass; no overall CAD completion is claimed.

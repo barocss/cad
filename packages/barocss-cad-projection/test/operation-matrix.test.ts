@@ -114,6 +114,121 @@ function buildCase(item: typeof cases[number]) {
   snapshot.outputs.forEach((output,i)=>{assert.equal(output.feature,item.feature);verifySourceOutput(output,source.expect.outputs[i]);});
   return {input,snapshot,breps:snapshot.outputs.map(output=>output.brep)};
 }
+const originalVariantCases = [
+  {
+    "id": "sf-cone-isocline",
+    "originalVariantKind": "split-face",
+    "file": "sf/cone-isocline.json",
+    "sha256": "931d42a5e8b0e36c092f1749318aeb9d09bd7afb5f9d96d584fd221d9167baa6",
+    "qualifiedMembers": [
+      {
+        "id": "p",
+        "kind": "split-face"
+      }
+    ]
+  },
+  {
+    "id": "r12-accept-pcb-enclosure",
+    "originalVariantKind": "sheet-base",
+    "file": "r12/accept-pcb-enclosure.json",
+    "sha256": "291981ad8c859111e79dced1f55404408d8223699ecb3a77be4c19969807e559",
+    "qualifiedMembers": [
+      {
+        "id": "n1",
+        "kind": "sheet-base"
+      },
+      {
+        "id": "n2",
+        "kind": "sheet-corner-relief"
+      },
+      {
+        "id": "n3",
+        "kind": "sheet-corner-relief"
+      },
+      {
+        "id": "n4",
+        "kind": "sheet-corner-relief"
+      },
+      {
+        "id": "n5",
+        "kind": "sheet-corner-relief"
+      },
+      {
+        "id": "n6",
+        "kind": "sheet-flange"
+      },
+      {
+        "id": "n7",
+        "kind": "sheet-flange"
+      },
+      {
+        "id": "n8",
+        "kind": "sheet-flange"
+      },
+      {
+        "id": "n9",
+        "kind": "sheet-flange"
+      }
+    ]
+  },
+  {
+    "id": "r12-accept-l-bracket",
+    "originalVariantKind": "sheet-contour",
+    "file": "r12/accept-l-bracket.json",
+    "sha256": "961e5a90a2ea69d69b9a480ad8165cfbe322b1a9f2c1553d7498d4a4c277a45e",
+    "qualifiedMembers": [
+      {
+        "id": "n0",
+        "kind": "sheet-contour"
+      }
+    ]
+  },
+  {
+    "id": "fr-member-angle-heel",
+    "originalVariantKind": "frame-member",
+    "file": "fr/member-angle-heel.json",
+    "sha256": "bd849319c25676db77e142201fa6d2d2f3f42ea07e5c33ff14ccb981095ecec7",
+    "qualifiedMembers": [
+      {
+        "id": "m",
+        "kind": "frame-member"
+      }
+    ]
+  }
+] as const;
+function buildOriginalCase(item: typeof originalVariantCases[number]) {
+  const bytes = readFileSync(resolve('../barocss-cad/conformance', item.file));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), item.sha256);
+  const source = JSON.parse(bytes.toString()) as { id: string; input: { partDocument: CadPartDocument }; expect: { outputs: ExpectedOutput[] } };
+  const input = source.input.partDocument, before = wire(input);
+  assert.equal(source.id, item.id);
+  const snapshot = evaluateCadPart(input, undefined, { profile: true });
+  assert.equal(wire(input), before); assert.equal(wire(snapshot.document), before);
+  const authored = input.features.map(feature => ({ id: feature.id, kind: feature.kind }));
+  const actual = snapshot.features.map(feature => ({ id: feature.id, kind: feature.kind }));
+  const ids = new Set(authored.map(feature => feature.id));
+  assert.equal(ids.size, authored.length); assert.deepEqual(actual, authored);
+  assert.ok(snapshot.profile); assert.deepEqual(Object.keys(snapshot.profile).sort(), [...ids].sort());
+  for (const record of Object.values(snapshot.profile)) {
+    assert.ok(Number.isFinite(record.wallTime) && record.wallTime >= 0);
+    assert.ok(Object.values(record.calls).every(value => Number.isFinite(value) && value >= 0));
+  }
+  for (const member of item.qualifiedMembers) {
+    assert.ok(authored.some(feature => feature.id === member.id && feature.kind === member.kind));
+    assert.ok(actual.some(feature => feature.id === member.id && feature.kind === member.kind));
+    assert.ok(snapshot.recomputation.evaluated.includes(member.id), 'These qualified non-sketch members must be recomputed in the fresh full document.');
+  }
+  // Profile call counts are observations, not implementation-specific acceptance constants.
+  for (const feature of snapshot.features) assert.ok(feature.dependencies.every(id => ids.has(id)));
+  assert.ok([...snapshot.recomputation.evaluated, ...snapshot.recomputation.reused].every(id => ids.has(id)));
+  assert.equal(snapshot.outputs.length, source.expect.outputs.length); assert.ok(snapshot.outputs.length > 0);
+  snapshot.outputs.forEach((output, i) => {
+    assert.ok(ids.has(output.feature), 'Retain every actual authored output producer, not only the selected intermediate kind.');
+    verifySourceOutput(output, source.expect.outputs[i]);
+  });
+  return { input, snapshot, breps: snapshot.outputs.map(output => output.brep) };
+}
+
 function pngImage(bytes:Uint8Array) {
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),chunks:Uint8Array[]=[];assert.deepEqual([...bytes.subarray(0,8)],[137,80,78,71,13,10,26,10]);
   for(let at=8;at<bytes.length;){const n=v.getUint32(at);assert.ok(at+n+12<=bytes.length);if(String.fromCharCode(...bytes.subarray(at+4,at+8))==='IDAT')chunks.push(bytes.subarray(at+8,at+8+n));at+=n+12;}
@@ -130,12 +245,18 @@ function checkDocument(document:ProjectionDocument) {
   const up=[p.toward[1]*right[2]-p.toward[2]*right[1],p.toward[2]*right[0]-p.toward[0]*right[2],p.toward[0]*right[1]-p.toward[1]*right[0]];up.forEach((x,i)=>assert.ok(Math.abs(x-p.up[i])<=1e-12));
   assert.ok(p.edges.flatMap(edge=>edge.pieces).some(piece=>piece.visible&&piece.ink!==false));
 }
-for(const item of cases)test(`authored ${item.kind}: exact existing input projects headlessly at both sizes`,async()=>{
-  const fixture=buildCase(item),before=wire(fixture.breps),authored=wire(fixture.input);
+async function checkRenderedFixture(fixture: ReturnType<typeof buildCase>) {
+  const before=wire(fixture.breps),authored=wire(fixture.input);
   const document=projectBreps(fixture.breps,{camera,segmentsPerQuarter:12,fills:fixture.breps.map((_body,bodyIndex)=>({bodyIndex,color:'#dbeafe'}))});checkDocument(document);
   assert.deepEqual(document.fillSelections?.map(row=>({bodyIndex:row.bodyIndex,faces:[...row.faces].sort(),color:row.color})),fixture.breps.map((brep,bodyIndex)=>({bodyIndex,faces:brep.faces.map(face=>face.id).sort(),color:'#dbeafe'})));
   for(const size of sizes){const svg=renderSvg(document,size),png=pngImage(await renderPng(document,size));assert.match(svg,new RegExp(`width="${size.width}" height="${size.height}"`));assert.match(svg,/data-edge=/);assert.ok(!/NaN|Infinity|stroke-dasharray/.test(svg));assert.deepEqual([png.width,png.height],[size.width,size.height]);assert.ok(png.hasBlack);}
   assert.equal(wire(fixture.breps),before);assert.equal(wire(fixture.input),authored);
+}
+for (const item of cases) test(`authored ${item.kind}: exact existing input projects headlessly at both sizes`, async () => {
+  await checkRenderedFixture(buildCase(item));
+});
+for (const item of originalVariantCases) test(`original authored ${item.id}: full chain and all outputs project headlessly at both sizes`, async () => {
+  await checkRenderedFixture(buildOriginalCase(item));
 });
 // Existing fixed source predicates above are bounded regressions. They do not run STEP round-trip or qualify manufacturing.
 

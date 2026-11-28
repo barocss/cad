@@ -431,3 +431,11 @@ Development tests read the owning conformance JSON directly; no new public runti
 The scoped final evidence is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json`. Prior CAD HLR (59) / Sweep (7), Model (67), six Agent images, and the prior packed four-case / 48-image strict ES2022/noDOM checks are reused through exact source/runtime identity; they were not rerun for these examples. Known historical policy/PDF failures remain not passed.
 
 The exact membership/hash reuse record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json`.
+
+## Original compound operation variants
+
+The original cone-isocline, PCB enclosure, holed L bracket and angle-heel member documents passed bounded source predicates and fixed-camera main/small rendering without dropping any authored features or outputs. Their four added development regressions preserve the original five strict final-feature checks and reuse the same CPU renderer. Fresh validation passed all ten focused tests and 230 full Projection tests, strict changed-test types, changed-file lint, package types/build and coverage for 78 kinds / 748 exports.
+
+The only new primary-kind scope is the four relief members and four flange members inside the exact 17-feature PCB document with final `n16` output. Full feature/profile records, original native/flat predicates and the complete result support that compound scope. It does not qualify standalone or all-mode relief/flange calls, direct builders, exact visibility, STEP or manufacturing. The simpler primary inputs and existing failure states remain preserved.
+
+The exact cases and compound scopes are recorded in `OPERATION_COVERAGE.md`. Final evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json`. Prior CAD/Model/Agent and packed-consumer checks remain source-qualified reuse, not new executions.

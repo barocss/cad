@@ -242,6 +242,17 @@
         "sf-plane-line"
       ],
       "scope": "Saved actual sf-plane-line native B-rep; one actual left top trim selected orange, rest opaque blue. Visibility raw wire unchanged; main/small independent material SVG/CPU at fixed native interior points. Actual 9449 exited 0 and the fresh public selected-material regression passed within session 63081. No added coplanar stroke or reconstructed geometry."
+    },
+    {
+      "id": "original-operation-variants-65432c9d",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json",
+      "caseIds": [
+        "sf-cone-isocline",
+        "r12-accept-pcb-enclosure",
+        "r12-accept-l-bracket",
+        "fr-member-angle-heel"
+      ],
+      "scope": "Actual session 67664 passed four complete original conformance documents, original native/flat/member predicates, all outputs/profile records and 16 fixed-camera main/small SVG/CPU PNG files. Root viewed all four main images. Full 17-feature PCB compound alone qualifies authored relief n2..5 and flange n6..9 with final output n16. Fresh public 10/230 tests, strict changed-test types, lint, package types/build and coverage 78/748 passed with clear postguards in 66597; no standalone/all-mode/direct-builder, STEP or manufacturing qualification."
     }
   ],
   "features": [
@@ -1534,7 +1545,7 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad/conformance/sf/plane-line.json",
-        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+        "note": "This exact primary representative remains unchanged. Additional qualified original variants are listed separately; other modes and exact continuous visibility remain unqualified."
       },
       "status": "current-pass",
       "evidence": [
@@ -1543,7 +1554,7 @@
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/sf/cone-isocline.json remains an explicit not-run variant.",
+      "nextAction": "Retain the original simple primary and the qualified full original variant. Keep other modes, STEP, manufacturing and exact continuous visibility unqualified.",
       "evidenceCases": [
         {
           "evidence": "operation-matrix-five-429448405",
@@ -1557,11 +1568,19 @@
       "variants": [
         {
           "id": "sf-cone-isocline",
-          "status": "not-run",
+          "status": "current-pass",
           "source": "packages/barocss-cad/conformance/sf/cone-isocline.json",
-          "evidence": [],
-          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
-          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+          "evidence": [
+            "original-operation-variants-65432c9d"
+          ],
+          "nextAction": "Keep this exact full original document as a bounded regression; other parameters/modes and exact continuous visibility remain unqualified. Public focused 10/full 230 and package checks passed; retain this exact input.",
+          "scope": "Complete original authored chain and all actual outputs; original source predicates plus fixed-camera main/small opaque render. Selected kind may be intermediate, not the final output producer.",
+          "evidenceCases": [
+            {
+              "evidence": "original-operation-variants-65432c9d",
+              "case": "sf-cone-isocline"
+            }
+          ]
         }
       ],
       "previouslySelectedRepresentative": {
@@ -2426,7 +2445,7 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad/conformance/r12/base-plate-with-hole.json",
-        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+        "note": "This exact primary representative remains unchanged. Additional qualified original variants are listed separately; other modes and exact continuous visibility remain unqualified."
       },
       "status": "current-pass",
       "evidence": [
@@ -2434,7 +2453,7 @@
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json remains an explicit not-run variant.",
+      "nextAction": "Retain the original simple primary and the qualified full original variant. Keep other modes, STEP, manufacturing and exact continuous visibility unqualified.",
       "evidenceCases": [
         {
           "evidence": "operation-matrix-five-429448405",
@@ -2444,11 +2463,19 @@
       "variants": [
         {
           "id": "r12-accept-pcb-enclosure",
-          "status": "not-run",
+          "status": "current-pass",
           "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
-          "evidence": [],
-          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
-          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+          "evidence": [
+            "original-operation-variants-65432c9d"
+          ],
+          "nextAction": "Keep this exact full original document as a bounded regression; other parameters/modes and exact continuous visibility remain unqualified. Public focused 10/full 230 and package checks passed; retain this exact input.",
+          "scope": "Complete original authored chain and all actual outputs; original source predicates plus fixed-camera main/small opaque render. Selected kind may be intermediate, not the final output producer.",
+          "evidenceCases": [
+            {
+              "evidence": "original-operation-variants-65432c9d",
+              "case": "r12-accept-pcb-enclosure"
+            }
+          ]
         }
       ],
       "previouslySelectedRepresentative": {
@@ -2468,7 +2495,7 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad/conformance/r12/flat-l-bracket-120.json",
-        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+        "note": "This exact primary representative remains unchanged. Additional qualified original variants are listed separately; other modes and exact continuous visibility remain unqualified."
       },
       "status": "current-pass",
       "evidence": [
@@ -2476,7 +2503,7 @@
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/r12/accept-l-bracket.json remains an explicit not-run variant.",
+      "nextAction": "Retain the original simple primary and the qualified full original variant. Keep other modes, STEP, manufacturing and exact continuous visibility unqualified.",
       "evidenceCases": [
         {
           "evidence": "operation-matrix-five-429448405",
@@ -2486,11 +2513,19 @@
       "variants": [
         {
           "id": "r12-accept-l-bracket",
-          "status": "not-run",
+          "status": "current-pass",
           "source": "packages/barocss-cad/conformance/r12/accept-l-bracket.json",
-          "evidence": [],
-          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
-          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+          "evidence": [
+            "original-operation-variants-65432c9d"
+          ],
+          "nextAction": "Keep this exact full original document as a bounded regression; other parameters/modes and exact continuous visibility remain unqualified. Public focused 10/full 230 and package checks passed; retain this exact input.",
+          "scope": "Complete original authored chain and all actual outputs; original source predicates plus fixed-camera main/small opaque render. Selected kind may be intermediate, not the final output producer.",
+          "evidenceCases": [
+            {
+              "evidence": "original-operation-variants-65432c9d",
+              "case": "r12-accept-l-bracket"
+            }
+          ]
         }
       ],
       "previouslySelectedRepresentative": {
@@ -2537,7 +2572,7 @@
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad/conformance/fr/member-round-tube-vertical.json",
-        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+        "note": "This exact primary representative remains unchanged. Additional qualified original variants are listed separately; other modes and exact continuous visibility remain unqualified."
       },
       "status": "current-pass",
       "evidence": [
@@ -2545,7 +2580,7 @@
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/fr/member-angle-heel.json remains an explicit not-run variant.",
+      "nextAction": "Retain the original simple primary and the qualified full original variant. Keep other modes, STEP, manufacturing and exact continuous visibility unqualified.",
       "evidenceCases": [
         {
           "evidence": "operation-matrix-five-429448405",
@@ -2555,11 +2590,19 @@
       "variants": [
         {
           "id": "fr-member-angle-heel",
-          "status": "not-run",
+          "status": "current-pass",
           "source": "packages/barocss-cad/conformance/fr/member-angle-heel.json",
-          "evidence": [],
-          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
-          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+          "evidence": [
+            "original-operation-variants-65432c9d"
+          ],
+          "nextAction": "Keep this exact full original document as a bounded regression; other parameters/modes and exact continuous visibility remain unqualified. Public focused 10/full 230 and package checks passed; retain this exact input.",
+          "scope": "Complete original authored chain and all actual outputs; original source predicates plus fixed-camera main/small opaque render. Selected kind may be intermediate, not the final output producer.",
+          "evidenceCases": [
+            {
+              "evidence": "original-operation-variants-65432c9d",
+              "case": "fr-member-angle-heel"
+            }
+          ]
         }
       ],
       "previouslySelectedRepresentative": {
@@ -2577,16 +2620,29 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
+        "note": "Only authored sheet-corner-relief members n2,n3,n4,n5 within the unchanged 17-feature r12-accept-pcb-enclosure document, with final n16 difference output. Original V/C/genus5, flat six loops/four bend names, actual feature/profile/recomputation and whole-result main/small images passed. Not standalone/all-mode/direct-builder, STEP or manufacturing proof."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "original-operation-variants-65432c9d"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Keep the qualification inside this exact 17-feature compound chain. Maintain the tested compound regression; standalone calls, other corners/edges/modes, direct builders and manufacturing remain unqualified.",
+      "evidenceCases": [
+        {
+          "evidence": "original-operation-variants-65432c9d",
+          "case": "r12-accept-pcb-enclosure"
+        }
+      ],
+      "selectedRepresentativeBeforeCompoundQualification": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
       },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Run the selected sheet-corner-relief case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "scopeNotes": "Only authored sheet-corner-relief members n2,n3,n4,n5 within the unchanged 17-feature r12-accept-pcb-enclosure document, with final n16 difference output. Original V/C/genus5, flat six loops/four bend names, actual feature/profile/recomputation and whole-result main/small images passed. Not standalone/all-mode/direct-builder, STEP or manufacturing proof."
     },
     {
       "kind": "sheet-flange",
@@ -2597,16 +2653,29 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
+        "note": "Only authored sheet-flange members n6,n7,n8,n9 within the unchanged 17-feature r12-accept-pcb-enclosure document, with final n16 difference output. Original V/C/genus5, flat six loops/four bend names, actual feature/profile/recomputation and whole-result main/small images passed. Not standalone/all-mode/direct-builder, STEP or manufacturing proof."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "original-operation-variants-65432c9d"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Keep the qualification inside this exact 17-feature compound chain. Maintain the tested compound regression; standalone calls, other corners/edges/modes, direct builders and manufacturing remain unqualified.",
+      "evidenceCases": [
+        {
+          "evidence": "original-operation-variants-65432c9d",
+          "case": "r12-accept-pcb-enclosure"
+        }
+      ],
+      "selectedRepresentativeBeforeCompoundQualification": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
       },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Run the selected sheet-flange case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "scopeNotes": "Only authored sheet-flange members n6,n7,n8,n9 within the unchanged 17-feature r12-accept-pcb-enclosure document, with final n16 difference output. Original V/C/genus5, flat six loops/four bend names, actual feature/profile/recomputation and whole-result main/small images passed. Not standalone/all-mode/direct-builder, STEP or manufacturing proof."
     },
     {
       "kind": "shell",
@@ -18408,6 +18477,67 @@
     ],
     "reuseScope": "Prior compatibility evidence is reused through exact owning source/runtime/config/dist identity, not rerun for these examples. Old Projection217 is not counted as reused tests; Projection226 ran fresh.",
     "knownNotPassed": "Six historical code-shape findings and the known PDF golden failure remain not rerun and not passed.",
-    "compatibilityReuseRecord": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json"
+    "compatibilityReuseRecord": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json",
+    "originalTargetsAtThatCheckpoint": "The retained original sources were not-run at the five-case checkpoint; their later bounded qualification is recorded in originalOperationVariantCheckpoint."
+  },
+  "originalOperationVariantCheckpoint": {
+    "status": "bounded-original-variants-and-two-compound-primary-kinds-public-validation-pass",
+    "evidence": "original-operation-variants-65432c9d",
+    "caseIds": [
+      "sf-cone-isocline",
+      "r12-accept-pcb-enclosure",
+      "r12-accept-l-bracket",
+      "fr-member-angle-heel"
+    ],
+    "authoredCounts": [
+      3,
+      17,
+      7,
+      1
+    ],
+    "actualObservedOutputProducers": [
+      "p",
+      "n16",
+      "n6",
+      "m"
+    ],
+    "allOutputProducersRetained": true,
+    "qualifiedCompoundMembers": {
+      "sheet-corner-relief": [
+        "n2",
+        "n3",
+        "n4",
+        "n5"
+      ],
+      "sheet-flange": [
+        "n6",
+        "n7",
+        "n8",
+        "n9"
+      ]
+    },
+    "compoundDocument": "r12-accept-pcb-enclosure",
+    "compoundFinalOutput": "n16",
+    "sourcePredicates": "All original output expectations and tolerances retained; STEP round-trip explicitly excluded. Flat metadata regression is not manufacturing qualification.",
+    "profilePolicy": "Full feature/profile evidence and fresh recomputation of qualified non-sketch members; never assert exact implementation call counts.",
+    "publicTest": "test/operation-matrix.test.ts",
+    "expectedFocusedTests": 10,
+    "expectedFullProjectionTests": 230,
+    "publicChecks": {
+      "focusedTests": 10,
+      "fullProjectionTests": 230,
+      "strictChangedTestTypes": true,
+      "changedFileLint": true,
+      "packageTypesBuild": true,
+      "coverageKinds": 78,
+      "coverageExports": 748,
+      "primaryMdJsonAgreement": 78,
+      "session": 66597,
+      "postguardErrors": []
+    },
+    "limits": "No new runtime, renderer, API, fixture, dependency, script, direct-builder or universal native theorem qualification.",
+    "finalEvidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/original-four-variants-65432c9d7/final-check-summary.json",
+    "sourceQualifiedReuse": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json",
+    "runtimeChanged": false
   }
 }
