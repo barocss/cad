@@ -1,3 +1,4 @@
+import { blendPositiveHomogeneous } from './positive-rational-bezier.js';
 import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { compileCurveSource, requireCurveValue } from './curve-source.js';
@@ -104,7 +105,7 @@ export function insertCurveKnotCoefficientsTrusted(original: Curve, knot: number
       const alpha = numerator / denominator;
       check(Number.isFinite(alpha) && alpha > 0 && alpha < 1, 'strict convex insertion coefficient is not representable');
       const left = poles[i - 1].h, right = poles[i].h;
-      const h = right.map((value, axis) => alpha * value + (1 - alpha) * left[axis]) as HomogeneousPoint;
+      const h = blendPositiveHomogeneous(left, right, alpha);
       check(h.every(Number.isFinite) && h[3] > 0, 'generated homogeneous coefficients must be finite with positive weight');
       next[i] = { h, originalIndex: null }; generatedPoles.push({ refinedPoleIndex: i, leftPriorPoleIndex: i - 1, rightPriorPoleIndex: i, alpha });
       homogeneousPoles.push({ refinedPoleIndex: i, leftPriorPoleIndex: i - 1, rightPriorPoleIndex: i, alpha,

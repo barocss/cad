@@ -1,3 +1,4 @@
+import { extractPositiveBezierCoefficients } from '../curves/positive-rational-bezier.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { evaluateCurveD1 } from '../../core/derivatives.js';
@@ -215,98 +216,20 @@ function sourceCurve(curve: Curve, name: string): { curve: Curve; source: string
   return { curve: compiled.model.objects[0] as Curve, source, model: compiled.model };
 }
 
-/** Multiply Bernstein degree d-1 coefficients by a linear factor given at both span endpoints. */
-function linearProduct(q: number[], left: number, right: number, degree: number): number[] {
-  return Array.from({ length: degree + 1 }, (_, j) => {
-    const first = j < q.length ? product(product(left, (degree - j) / degree), q[j]) : 0;
-    const second = j > 0 ? product(product(right, j / degree), q[j - 1]) : 0;
-    const value = finite(first + second, 'Bernstein coefficient sum overflow');
-    check(value >= 0, CODE.REPRESENTABILITY, 'negative Bernstein coefficient');
-    return value;
-  });
-}
-function extractionLevel(degree: number, basisIndices: number[], coefficientMatrix: number[][]): WideAdaptiveCurveExtractionLevel {
-  const columnSums = Array.from({ length: degree + 1 }, (_, column) =>
-    coefficientMatrix.reduce((sum, row) => finite(sum + row[column], 'partition sum overflow'), 0));
-  const maximumPartitionResidual = Math.max(...columnSums.map(value => Math.abs(finite(value - 1, 'partition residual overflow'))));
-  check(maximumPartitionResidual <= EPS, CODE.REPRESENTABILITY, 'local Bernstein partition residual exceeds64epsilon');
-  return { degree, basisIndices, coefficientMatrix, columnSums, maximumPartitionResidual };
-}
 /** Analytic local basis extraction. No original Curve refinement or point fitting occurs here. */
 export function extractCurveBezierSpanTrusted(original: Curve, knotSpanIndex: number, index: number, curveId: string): WideAdaptiveCurveSpan {
-  const p = original.degree, a = original.knots[knotSpanIndex], b = original.knots[knotSpanIndex + 1];
-  const domain: [number, number] = [a, b];
-  const levels = [extractionLevel(0, [knotSpanIndex], [[1]])];
-  for (let degree = 1; degree <= p; degree++) {
-    const previous = levels[degree - 1], basisIndices = Array.from({ length: degree + 1 }, (_, i) => knotSpanIndex - degree + i);
-    const coefficientMatrix = basisIndices.map(basisIndex => {
-      const contributions: number[][] = [];
-      for (const side of [0, 1]) {
-        const previousRow = previous.basisIndices.indexOf(basisIndex + side);
-        if (previousRow < 0) continue;
-        const start = original.knots[basisIndex + side], end = original.knots[basisIndex + degree + side];
-        const denominator = finite(end - start, 'knot-ratio denominator overflow');
-        check(denominator >= 0, CODE.REPRESENTABILITY, 'negative knot-ratio denominator');
-        if (denominator === 0) {
-          check(end === start, CODE.REPRESENTABILITY, 'nonzero knot-ratio denominator collapsed');
-          continue;
-        }
-        const left = finite(side === 0 ? a - start : end - a, 'left knot-ratio numerator overflow');
-        const right = finite(side === 0 ? b - start : end - b, 'right knot-ratio numerator overflow');
-        check(left >= 0 && right >= 0, CODE.REPRESENTABILITY, 'negative active knot-ratio numerator');
-        contributions.push(linearProduct(previous.coefficientMatrix[previousRow], ratio(left, denominator), ratio(right, denominator), degree));
-      }
-      return Array.from({ length: degree + 1 }, (_, j) =>
-        contributions.reduce((sum, row) => finite(sum + row[j], 'native knot-ratio contribution sum overflow'), 0));
-    });
-    levels.push(extractionLevel(degree, basisIndices, coefficientMatrix));
-  }
-  const final = levels[p], activePoleIndices = final.basisIndices;
-  const coefficientMatrix = final.coefficientMatrix;
-  const originalActiveControlPoints = activePoleIndices.map(i => original.controlPoints[i]);
-  const originalActiveWeights = activePoleIndices.map(i => original.weights[i]);
-  const controlPoints: Point[] = [], weights: number[] = [];
-  const controlOrigins: WideAdaptiveCurveSpan['controlOrigins'] = [];
-  for (let column = 0; column <= p; column++) {
-    const coefficients = coefficientMatrix.map(row => row[column]);
-    const copyIndex = coefficients.findIndex((value, i) => value === 1 && coefficients.every((other, j) => j === i || other === 0));
-    let homogeneous: [number, number, number, number], control: Point, weight: number;
-    if (copyIndex >= 0) {
-      control = copyCadData(originalActiveControlPoints[copyIndex]); weight = originalActiveWeights[copyIndex];
-      homogeneous = [...control.map(value => product(value, weight)), weight] as [number, number, number, number];
-    } else {
-      homogeneous = [0, 0, 0, 0];
-      for (let row = 0; row <= p; row++) {
-        const factor = product(coefficients[row], originalActiveWeights[row]);
-        for (let axis = 0; axis < 3; axis++) homogeneous[axis] = finite(homogeneous[axis]
-          + product(factor, originalActiveControlPoints[row][axis]), 'homogeneous coordinate sum overflow');
-        homogeneous[3] = finite(homogeneous[3] + factor, 'homogeneous weight sum overflow');
-      }
-      weight = homogeneous[3];
-      check(weight > 0, CODE.REPRESENTABILITY, 'positive generated homogeneous weight required');
-      control = homogeneous.slice(0, 3).map(value => {
-        const projected = finite(value / weight, 'homogeneous projection overflow');
-        check(value === 0 || projected !== 0, CODE.REPRESENTABILITY, 'nonzero homogeneous projection underflow');
-        return projected;
-      }) as Point;
-    }
-    check(weight >= 1e-6 && weight <= 1e6 && control.every(value => Math.abs(value) <= 10000),
-      CODE.NATIVE, 'generated local control/weight outside admitted native profile');
-    controlPoints.push(control); weights.push(weight);
-    controlOrigins.push({ bezierPoleIndex: column, origin: copyIndex >= 0 ? 'original-copy' : 'generated-arithmetic',
-      originalPoleIndex: copyIndex >= 0 ? activePoleIndices[copyIndex] : null, coefficients, homogeneous });
-  }
-  const bezier: Curve = { kind: 'curve', id: curveId, degree: p,
-    knots: [...Array<number>(p + 1).fill(a), ...Array<number>(p + 1).fill(b)], controlPoints, weights };
+  const { controlPoints, weights, ...span } = extractPositiveBezierCoefficients(original, knotSpanIndex, index, {
+    finite, product, ratio, partitionTolerance: EPS, copyPoint: copyCadData,
+    check: (condition, category, detail) => check(condition, category === 'native' ? CODE.NATIVE : CODE.REPRESENTABILITY, detail),
+    validateGenerated: (weight, control) => check(weight >= 1e-6 && weight <= 1e6 && control.every(value => Math.abs(value) <= 10000),
+      CODE.NATIVE, 'generated local control/weight outside admitted native profile'),
+  });
+  const bezier: Curve = { kind: 'curve', id: curveId, degree: original.degree,
+    knots: [...Array<number>(original.degree + 1).fill(span.domain[0]), ...Array<number>(original.degree + 1).fill(span.domain[1])], controlPoints, weights };
   native(() => validateCurve(bezier), 'local analytic Curve admission');
   const file = sourceCurve(bezier, curveId);
-  check(same(curveDomain(file.curve), domain), CODE.NATIVE, 'local source0 original domain bits changed');
-  return { index, knotSpanIndex, domain, activePoleIndices,
-    activeKnotIndices: Array.from({ length: 2 * p + 2 }, (_, i) => knotSpanIndex - p + i),
-    originalActiveControlPoints, originalActiveWeights, levels, coefficientMatrix,
-    rowSums: coefficientMatrix.map(row => row.reduce((sum, value) => finite(sum + value, 'matrix row sum overflow'), 0)),
-    columnSums: final.columnSums, maximumPartitionResidual: Math.max(...levels.map(level => level.maximumPartitionResidual)),
-    controlOrigins, bezier: file.curve, nativeSpanSource: file.source, sourceVersion: 0, nativeSpanModel: file.model };
+  check(same(curveDomain(file.curve), span.domain), CODE.NATIVE, 'local source0 original domain bits changed');
+  return { ...span, bezier: file.curve, nativeSpanSource: file.source, sourceVersion: 0, nativeSpanModel: file.model };
 }
 
 function midpoint(interval: [number, number]): number {

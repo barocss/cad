@@ -1,3 +1,4 @@
+import { sampleHiddenLineCurve } from './brep-hidden-curve-sampling.js';
 // Hidden-line projection of B-rep solids for 2D drawings: an orthographic view of one or more B-reps
 // as exact 2D curves, each split into visible and hidden pieces.
 //
@@ -639,27 +640,7 @@ function freeCurveCandidate(trace: HiddenLineCurve, P: (p: Point) => XY, h: numb
   }
   const tolerance = trace.chordTolerance ?? Math.max(1e-7, size / 10000);
   if (!Number.isFinite(tolerance) || !(tolerance > 0)) throw new Error(`Curve ${trace.name}: a positive finite chord tolerance is required.`);
-  const points: Point[] = [A];
-  const distance = (q: Point, a: Point, b: Point) => {
-    const d = sub(b, a), l2 = dot(d, d), t = l2 ? Math.max(0, Math.min(1, dot(sub(q, a), d) / l2)) : 0;
-    return len(sub(q, lerp3(a, b, t)));
-  };
-  const visit = (a: number, b: number, pa: Point, pb: Point, depth: number) => {
-    const q1 = evaluate(a + (b - a) / 4), qm = evaluate(a + (b - a) / 2), q3 = evaluate(a + (b - a) * 3 / 4);
-    if (Math.max(distance(q1, pa, pb), distance(qm, pa, pb), distance(q3, pa, pb)) > tolerance) {
-      const mid = a + (b - a) / 2;
-      if (depth >= 16 || !(mid > a && mid < b)) throw new Error(`Curve ${trace.name}: adaptive sampling depth exhausted.`);
-      visit(a, mid, pa, qm, depth + 1); visit(mid, b, qm, pb, depth + 1);
-    } else {
-      if (points.length >= 16384) throw new Error(`Curve ${trace.name}: adaptive sampling point budget exhausted.`);
-      points.push(pb);
-    }
-  };
-  const knots = [...new Set([t0, ...c.knots.filter(t => t > t0 && t < t1), t1])];
-  for (let i = 1; i < knots.length; i++) for (let j = 0; j < 8; j++) {
-    const a = knots[i - 1] + (knots[i] - knots[i - 1]) * j / 8, b = j === 7 ? knots[i] : knots[i - 1] + (knots[i] - knots[i - 1]) * (j + 1) / 8;
-    visit(a, b, points[points.length - 1], evaluate(b), 0);
-  }
+  const points = sampleHiddenLineCurve(c, [t0, t1], tolerance, evaluate, A, B, trace.name);
   return polylineCandidate(trace.name, 'curve', points, P, h, eps, true)!;
 }
 
