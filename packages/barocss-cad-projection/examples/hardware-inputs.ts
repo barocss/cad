@@ -1,9 +1,9 @@
 import type { CadPartDocument } from '@barocss/cad';
 
-export const hardwareCaseIds = ['r12b-internal-m2-z40', 'r12c-connector-usb-c-opening'] as const;
+export const hardwareCaseIds = ['r12b-internal-m2-z40', 'r12c-connector-usb-c-opening', 'r12c-shaft-steps-fillets'] as const;
 export type HardwareCaseId = typeof hardwareCaseIds[number];
 
-/** Only the two specified literal cases are registered. Other hardware modes remain future work. */
+/** Only the three specified literal cases are registered. Other hardware modes remain future work. */
 export const hardwareSources = {
   "r12b-internal-m2-z40": {
     "kind": "internal-gear",
@@ -103,6 +103,57 @@ export const hardwareSources = {
   "preparedInputSha256": "5c7632a8b9a060e30a52fe1c0e587ad9314cbc6aba5a4b3b77dc02a8270ef380",
   "portableInputSha256": "29dfad14d0160a3b7154979581864cebfbdb5c21cc2c61343ba8461bc5316ef9"
 }
+, "r12c-shaft-steps-fillets": {
+  "kind": "shaft",
+  "source": "packages/barocss-cad/conformance/r12c/shaft-steps-fillets.json",
+  "sourceSha256": "c1eb7f005c6fa7d0790e17275e5956a7788f297b05e1380dc11b8c787946d5b3",
+  "oracle": "Pappus: \u03c0\u222br(z)\u00b2dz and \u03c0\u222bz\u00b7r(z)\u00b2dz over the half-section (the fillets r_s + \u03c1 \u2212 \u221a(\u03c1\u00b2 \u2212 (z \u2212 z_c)\u00b2), the chamfers linear), by Simpson on 200 000 intervals a piece.",
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 34356.43700341109,
+          "relTol": 1e-08
+        },
+        "centroid": {
+          "value": [
+            0,
+            0,
+            40.196651745497945
+          ],
+          "absTol": 1e-06
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ],
+        "faceNames": [
+          "sh.chamfer0",
+          "sh.chamfer1",
+          "sh.end0",
+          "sh.end1",
+          "sh.fillet1",
+          "sh.fillet2",
+          "sh.seat1",
+          "sh.seat2",
+          "sh.seat3",
+          "sh.shoulder1",
+          "sh.shoulder2"
+        ]
+      }
+    ],
+    "stepRoundTrip": {
+      "relTol": 1e-06
+    }
+  },
+  "selection": "conformance-part-document",
+  "selectionBasis": "Exact positive FINAL-feature literal input.partDocument",
+  "preparedInputSha256": "05d1a053488766cea22ff6b7e1fc7cccf29d601704345c30ad353919e49e49ef",
+  "portableInputSha256": "b845e953022721038d45fd3b45dba4fb619077fc6091a4cb35eb782441b3ef6e"
+}
 } as const;
 
 /** Portable authored inputs; consumer execution does not read conformance JSON or evidence files. */
@@ -184,6 +235,39 @@ const documents: Record<HardwareCaseId, CadPartDocument> = {
       "id": "b",
       "kind": "connector-body",
       "opening": "o"
+    }
+  ]
+}
+, "r12c-shaft-steps-fillets": {
+  "format": "barocss-cad-part",
+  "version": 1,
+  "units": "mm",
+  "parameters": {},
+  "features": [
+    {
+      "id": "sh",
+      "kind": "shaft",
+      "steps": [
+        {
+          "diameter": 25,
+          "length": 30,
+          "fillet": 1
+        },
+        {
+          "diameter": 20,
+          "length": 40,
+          "fillet": 1.5
+        },
+        {
+          "diameter": 30,
+          "length": 10
+        }
+      ],
+      "chamfers": [
+        1,
+        0.5
+      ],
+      "generator": "shaft@0"
     }
   ]
 }

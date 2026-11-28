@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
-import { projectBreps, projectFourViews, renderPng, renderSvg, curveSvg, type ProjectedCurve, type ProjectionDocument } from '../src/index.js';
+import { projectBreps, projectFourViews, renderPng, renderSvg, curveSvg, curvePoints, type ProjectedCurve, type ProjectionDocument } from '../src/index.js';
 import { buildHardwareCase } from '../examples/hardware-fixtures.js';
+import { shaftRadius, verifyShaftBrep, verifyShaftRightQuality } from '../examples/hardware-oracles.js';
 
 const render = { width: 900, height: 700, padding: 40, hiddenLines: false } as const;
 const smallRender = { width: 320, height: 240, padding: 16, hiddenLines: false } as const;
@@ -44,7 +45,7 @@ function curveContains(curve: ProjectedCurve, point: readonly number[]): boolean
   return theta + 2 * Math.PI * Math.ceil((lo - theta - tolerance) / (2 * Math.PI)) <= hi + tolerance;
 }
 function visibleCurves(document: ProjectionDocument) { return document.views[0].projection.edges.filter(edge => !edge.faceGuide).flatMap(edge => edge.pieces.filter(piece => piece.visible && piece.ink !== false).map(piece => piece.curve)); }
-async function outlineWitnesses(document: ProjectionDocument, points: readonly (readonly number[])[], output: WitnessRender) {
+async function outlineWitnesses(document: ProjectionDocument, points: readonly (readonly number[])[], output: WitnessRender, radiusPx = 2) {
   const curves = visibleCurves(document), svg = renderSvg(document, output), png = image(await renderPng(document, output));
   assert.match(svg, /<g fill="none" stroke="#1e2026" stroke-width="1.6">/);
   for (const point of points) {
@@ -62,7 +63,7 @@ async function outlineWitnesses(document: ProjectionDocument, points: readonly (
     // offset is below2px. Exact line witnesses have zero chord sag.
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
       const ix = Math.floor(px) + dx, iy = Math.floor(py) + dy;
-      if (Math.hypot(ix + .5 - px, iy + .5 - py) > 2) continue;
+      if (Math.hypot(ix + .5 - px, iy + .5 - py) > radiusPx) continue;
       if (png.pixel(ix, iy)?.every(value => value <= 128)) ink = true;
     }
     assert.equal(ink, true, `actual CPU raster must retain the exterior at world probe ${point}`);
@@ -139,4 +140,119 @@ test('literal connector: both fresh native outputs retain distinct stadium rims 
     await fillWitnesses(top, [[-1, 10, 10]], [255, 255, 255], output);
   }
   assert.equal(JSON.stringify(fixture.breps), before); assert.equal(JSON.stringify(fixture.input), inputBefore);
+});
+
+function segmentDistance(point: readonly number[], a: readonly number[], b: readonly number[]) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
+  const t = length2 ? Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2)) : 0;
+  return Math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy);
+}
+
+// Every saved raw vertex must be present in its owner-specific SVG path, not just near a physical probe.
+function serializedShaftChain(svg: string, owner: string, points: readonly (readonly number[])[]) {
+  const start = `<g data-edge="${owner}">`;
+  const at = svg.indexOf(start); assert.ok(at >= 0, `Missing sampled owner ${owner}`);
+  const group = /^<path d="([^"]+)"/.exec(svg.slice(at + start.length));
+  assert.ok(group);
+  assert.ok(/^[ML0-9eE+., -]+$/.test(group[1]));
+  const numbers = group[1].match(/[-+]?(?:[0-9]*[.][0-9]+|[0-9]+[.]?[0-9]*)(?:[eE][-+]?[0-9]+)?/g)!.map(Number);
+  assert.equal(numbers.length, points.length * 2);
+  assert.deepEqual(points.map((_, i) => numbers.slice(i * 2, i * 2 + 2)), points);
+}
+
+test('literal shaft: every RIGHT sampled owner has the reviewed full-chain envelope and retained defects', async () => {
+  const fixture = buildHardwareCase('r12c-shaft-steps-fillets'), before = JSON.stringify(fixture.breps);
+  const options = { fills: fixture.fillSelections, segmentsPerQuarter: 12 };
+  const right = projectBreps(fixture.breps, { ...options, view: 'right' });
+  const native = verifyShaftBrep(fixture.breps[0]), quality = verifyShaftRightQuality(native, right.views[0].projection);
+  assert.equal(quality.contract, 'POLYLINE_APPROXIMATION');
+  assert.equal(quality.exactRightContinuityQualified, false);
+  assert.equal(quality.rows.length, 8); assert.ok(quality.maximumEnvelopeMm <= .02120460);
+  assert.equal(quality.visibleInkInventory.length, 26);
+  assert.equal(new Set(quality.visibleInkInventory.map(item => item.nativeId)).size, 26);
+  for (const [kind, count] of [['sampled-profile', 8], ['native-cylinder', 6], ['native-crease', 12]] as const) assert.equal(quality.visibleInkInventory.filter(item => item.kind === kind).length, count);
+  assert.ok(quality.rows.some(row => row.backtracks.length > 0), 'The measured reverse tail is reported, not called ordered');
+  assert.ok(quality.rows.some(row => row.missingTrimTailLengthMm > 0));
+  assert.ok(quality.rows.some(row => row.joins.some(join => join.nearestEndpointGapMm > 1e-8)));
+  assert.ok(right.diagnostics.some(item => item.code === 'POLYLINE_APPROXIMATION'));
+
+  const first = quality.rows.find(row => row.family === 'fillet1')!;
+  const alter = (change: (points: readonly (readonly [number, number])[]) => readonly (readonly [number, number])[]) => ({
+    ...right.views[0].projection,
+    edges: right.views[0].projection.edges.map(edge => edge.name !== first.owner ? edge : {
+      ...edge, pieces: edge.pieces.map(piece => piece.curve.kind !== 'polyline' ? piece : { ...piece, curve: { ...piece.curve, points: change(piece.curve.points) } }),
+    }),
+  });
+  assert.throws(() => verifyShaftRightQuality(native, alter(points => points.map((point, i) => i === 2 ? [point[0] + .1, point[1]] as const : point))), /envelope/);
+  assert.throws(() => verifyShaftRightQuality(native, alter(points => [points[0], points.at(-1)!])), /envelope/, 'Deleting the middle of a quarter leaves an unacceptable whole chord');
+  const wrongOwner = { ...right.views[0].projection, edges: right.views[0].projection.edges.map(edge => edge.name === first.owner ? { ...edge, name: 'unrelated~sil0' } : edge) };
+  assert.throws(() => verifyShaftRightQuality(native, wrongOwner), /unique admitted native face/);
+  const opposite = quality.rows.find(row => row.family === first.family && row.sign !== first.sign)!;
+  const swappedOwners = { ...right.views[0].projection, edges: right.views[0].projection.edges.map(edge =>
+    edge.name === first.owner ? { ...edge, name: opposite.owner } : edge.name === opposite.owner ? { ...edge, name: first.owner } : edge) };
+  assert.throws(() => verifyShaftRightQuality(native, swappedOwners), /physical side.*native half/, 'Both swapped names are valid admitted faces, but the physical half is wrong');
+  const sourceEdge = right.views[0].projection.edges.find(edge => edge.name === first.owner)!;
+  const extraPiece = { visible: true, curve: { kind: 'line' as const, a: first.P[0], b: first.P.at(-1)! } };
+  const extraSameOwnerLine = { ...right.views[0].projection, edges: right.views[0].projection.edges.map(edge =>
+    edge.name === first.owner ? { ...edge, pieces: [...edge.pieces, extraPiece] } : edge) };
+  assert.throws(() => verifyShaftRightQuality(native, extraSameOwnerLine), /exactly one complete visible polyline/, 'A non-polyline extra piece cannot bypass the full ink inventory');
+  const extraForeignSeam = { ...right.views[0].projection, edges: [...right.views[0].projection.edges,
+    { ...sourceEdge, name: 'unrecognized-extra-seam', kind: 'line' as const, pieces: [extraPiece] }] };
+  assert.throws(() => verifyShaftRightQuality(native, extraForeignSeam), /Unrecognized visible ink owner/);
+
+
+  const p = right.views[0].projection;
+  const stations = { chamfer0: .5, fillet1: 30.5, fillet2: 69.25, chamfer1: 79.75 } as const;
+  for (const output of [render, smallRender]) {
+    const svg = renderSvg(right, output), png = image(await renderPng(right, output));
+    const screen = (point: readonly number[]) => pixelAt(right, [0, point[0], point[1]], output);
+    const strokes = p.edges.flatMap(edge => edge.pieces.filter(piece => piece.visible && piece.ink !== false).map(piece => {
+      const points = curvePoints(piece.curve).map(screen);
+      return { owner: edge.name, points };
+    }));
+    const distance = (q: readonly number[], owner: string, same: boolean) => Math.min(...strokes.filter(stroke => (stroke.owner === owner) === same)
+      .flatMap(stroke => stroke.points.slice(1).map((b, i) => segmentDistance(q, stroke.points[i], b))));
+    for (const row of quality.rows) {
+      serializedShaftChain(svg, row.owner, row.P);
+      const z = stations[row.family], physical = pixelAt(right, [0, row.sign * shaftRadius(z), z], output);
+      const candidates = [];
+      // The geometry chooses the pixel before its RGB is read. The renderer's actual
+      // segment footprint is 1.6/2+0.5=1.3px; the fixed physical-probe radius remains 2px.
+      for (let y = Math.max(0, Math.floor(physical[1] - 2)); y <= Math.min(output.height - 1, Math.ceil(physical[1] + 2)); y++) {
+        for (let x = Math.max(0, Math.floor(physical[0] - 2)); x <= Math.min(output.width - 1, Math.ceil(physical[0] + 2)); x++) {
+          const center = [x + .5, y + .5], probeDistance = Math.hypot(center[0] - physical[0], center[1] - physical[1]);
+          if (probeDistance > 2) continue;
+          const ownerDistance = distance(center, row.owner, true), otherDistance = distance(center, row.owner, false);
+          if (ownerDistance > 1.3) continue;
+          candidates.push({ x, y, probeDistance, ownerDistance, otherDistance, exclusive: otherDistance > 1.3 });
+        }
+      }
+      candidates.sort((a, b) => Number(b.exclusive) - Number(a.exclusive) || a.probeDistance - b.probeDistance);
+      const chosen = candidates[0]; assert.ok(chosen);
+      const aggregateOnly = output.width === 320 && row.family === 'chamfer1';
+      assert.equal(chosen.exclusive, !aggregateOnly, aggregateOnly ? 'The small upper-chamfer pixel proves aggregate ink only' : 'The fixed native probe has an owner-exclusive pixel');
+      assert.ok(png.pixel(chosen.x, chosen.y)!.every(channel => channel <= 128));
+    }
+  }
+  const single = projectBreps(fixture.breps, { ...options, camera: fixture.camera });
+  const top = projectBreps(fixture.breps, { ...options, view: 'top' });
+  const front = projectBreps(fixture.breps, { ...options, view: 'front' });
+  const four = projectFourViews(fixture.breps, options);
+  for (const [document, output] of [[single, render], [four, { width: 1000, height: 1000, padding: 40, hiddenLines: false }], [single, smallRender]] as const) {
+    const png = image(await renderPng(document, output)); assert.deepEqual([png.width, png.height], [output.width, output.height]);
+  }
+  for (const output of [render, smallRender]) {
+    const rims = [15, 14.5].flatMap(radius => Array.from({ length: 8 }, (_, k) => {
+      const angle = (k + .5) * Math.PI / 4; return [radius * Math.cos(angle), radius * Math.sin(angle), radius === 15 ? 79.5 : 80];
+    }));
+    const bounds = top.views[0].projection, scale = Math.min((output.width - 2 * output.padding) / (bounds.max[0] - bounds.min[0]), (output.height - 2 * output.padding) / (bounds.max[1] - bounds.min[1]));
+    const ringRadiusPx = Math.min(2, .25 * scale);
+    assert.ok(15 * (1 - Math.cos(Math.PI / 64)) * scale + Math.SQRT1_2 < ringRadiusPx);
+    await outlineWitnesses(top, rims, output, ringRadiusPx);
+    await fillWitnesses(top, [[0, 0, 80]], [219, 234, 254], output);
+    await fillWitnesses(top, [[17, 0, 80]], [255, 255, 255], output);
+    const frontPoints = [.5, 15, 30.5, 50, 69.25, 75, 79.75].flatMap(z => [-1, 1].map(sign => [sign * shaftRadius(z), 0, z]));
+    await outlineWitnesses(front, frontPoints, output);
+  }
+  assert.equal(JSON.stringify(fixture.breps), before);
 });

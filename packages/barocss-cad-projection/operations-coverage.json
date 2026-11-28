@@ -193,6 +193,15 @@
         "r12c-connector-usb-c-opening"
       ],
       "scope": "214 fresh package tests, types/build/inventory, fresh actual packed CAD-dist to Projection-dist both literal hardware cases with 16 accepted SVG/PNG files, strict ES2022/noDOM and 34 separate native/raw/SVG/CPU connector outline witnesses plus material probes passed. Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification."
+    },
+    {
+      "id": "hardware-shaft-bounded-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/shaft-package/validation/final-check-summary.json",
+      "caseIds": [
+        "r12c-shaft-steps-fillets"
+      ],
+      "scope": "217 fresh package tests, types/build/coverage, fresh packed actual CAD-dist to Projection-dist all three hardware cases with 34 accepted SVG/PNG files, strict ES2022/noDOM, exact camera/TOP/FRONT/cylinder witnesses, and separate eight complete sampled-chain/26 visible-ink checks passed. Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification."
     }
   ],
   "features": [
@@ -2055,23 +2064,40 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-shaft-steps-fillets",
+        "note": "Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "hardware-shaft-bounded-20261128"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected shaft case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain only this bounded approximate literal qualification. Exact RIGHT analytic silhouettes/continuity and other shaft documents or machining modes require separate work.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r12c/shaft-steps-fillets.json"
+        },
+        {
+          "evidence": "hardware-shaft-bounded-20261128",
+          "case": "r12c-shaft-steps-fillets"
         }
-      ]
+      ],
+      "priorRepresentative": {
+        "state": "selected-not-run",
+        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
+        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+      },
+      "scopeNotes": "Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification.",
+      "hardwareRepresentative": {
+        "case": "r12c-shaft-steps-fillets",
+        "status": "current-pass",
+        "evidence": "hardware-shaft-bounded-20261128",
+        "scope": "Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification."
+      }
     },
     {
       "kind": "key",
@@ -17063,7 +17089,7 @@
         "units": "mm"
       },
       "provenanceContract": "hardware-portable-input-v1",
-      "scope": "The exact internal-gear and complete four-feature/two-output connector literals are qualified. Other hardware modes and representatives remain pending.",
+      "scope": "The exact internal-gear and connector literals and the bounded approximate stepped-shaft literal are qualified. Other hardware modes/representatives remain pending; exact shaft RIGHT silhouette continuity is not qualified.",
       "cases": [
         {
           "id": "r12b-internal-m2-z40",
@@ -17284,6 +17310,110 @@
               "case": "r12c-connector-usb-c-opening"
             }
           ]
+        },
+        {
+          "id": "r12c-shaft-steps-fillets",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "shaft",
+          "qualifiedFeatureId": "sh",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "sh",
+                "kind": "shaft",
+                "steps": [
+                  {
+                    "diameter": 25,
+                    "length": 30,
+                    "fillet": 1
+                  },
+                  {
+                    "diameter": 20,
+                    "length": 40,
+                    "fillet": 1.5
+                  },
+                  {
+                    "diameter": 30,
+                    "length": 10
+                  }
+                ],
+                "chamfers": [
+                  1,
+                  0.5
+                ],
+                "generator": "shaft@0"
+              }
+            ]
+          },
+          "source": {
+            "kind": "shaft",
+            "source": "packages/barocss-cad/conformance/r12c/shaft-steps-fillets.json",
+            "sourceSha256": "c1eb7f005c6fa7d0790e17275e5956a7788f297b05e1380dc11b8c787946d5b3",
+            "oracle": "Pappus: \u03c0\u222br(z)\u00b2dz and \u03c0\u222bz\u00b7r(z)\u00b2dz over the half-section (the fillets r_s + \u03c1 \u2212 \u221a(\u03c1\u00b2 \u2212 (z \u2212 z_c)\u00b2), the chamfers linear), by Simpson on 200 000 intervals a piece.",
+            "expect": {
+              "outputs": [
+                {
+                  "volume": {
+                    "value": 34356.43700341109,
+                    "relTol": 1e-08
+                  },
+                  "centroid": {
+                    "value": [
+                      0,
+                      0,
+                      40.196651745497945
+                    ],
+                    "absTol": 1e-06
+                  },
+                  "bodies": 1,
+                  "topology": [
+                    {
+                      "shells": 1,
+                      "genus": 0
+                    }
+                  ],
+                  "faceNames": [
+                    "sh.chamfer0",
+                    "sh.chamfer1",
+                    "sh.end0",
+                    "sh.end1",
+                    "sh.fillet1",
+                    "sh.fillet2",
+                    "sh.seat1",
+                    "sh.seat2",
+                    "sh.seat3",
+                    "sh.shoulder1",
+                    "sh.shoulder2"
+                  ]
+                }
+              ],
+              "stepRoundTrip": {
+                "relTol": 1e-06
+              }
+            },
+            "selection": "conformance-part-document",
+            "selectionBasis": "Exact positive FINAL-feature literal input.partDocument",
+            "preparedInputSha256": "05d1a053488766cea22ff6b7e1fc7cccf29d601704345c30ad353919e49e49ef",
+            "portableInputSha256": "b845e953022721038d45fd3b45dba4fb619077fc6091a4cb35eb782441b3ef6e"
+          },
+          "evidence": [
+            "hardware-shaft-bounded-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "hardware-shaft-bounded-20261128",
+              "case": "r12c-shaft-steps-fillets"
+            }
+          ],
+          "scope": "Only the exact stepped-shaft literal. Native geometry uses 1e-8 mm checks; RIGHT generated silhouettes are sampled, with measured whole-chain envelopes and unresolved exact continuity. No optional machining/STEP/manufacturing qualification."
         }
       ],
       "ownerFocusedObservations": {
@@ -17328,6 +17458,37 @@
           "Historical PDF golden failures"
         ],
         "scope": "Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification."
+      },
+      "shaftFinalQualification": {
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/shaft-package/validation/final-check-summary.json",
+        "freshPackageTests": 217,
+        "freshPackedThreeCasesImages": 34,
+        "freshShaftCliImages": 18,
+        "freshOneShotAllThreeCases": true,
+        "exactCameraOwnersPerSize": 10,
+        "exactTopPerSize": 16,
+        "exactFrontPerSize": 14,
+        "exactRightCylindersPerSize": 6,
+        "sampledRightChains": 8,
+        "completeVisibleInkEntries": 26,
+        "maximumMeasuredEnvelopeMm": 0.021204595090682572,
+        "maximumMainGeometricEnvelopePx": 0.16433561195278992,
+        "nativeCriterionMm": 1e-08,
+        "boundedApproximation": true,
+        "exactRightContinuityQualified": false,
+        "smallUpperChamferCpu": "aggregate-only",
+        "legacyExactSideStatus": "The eight inherited per-size PENDING_HIGH_SAMPLED_PROFILE_REVIEW entries do not pass the 1e-8 exact-meridian sufficient condition. Separate independent-right-wholechain evidence accepts them only under the bounded POLYLINE_APPROXIMATION contract.",
+        "strictES2022NoDOM": true,
+        "sourceQualifiedReuse": [
+          "CAD 54 HLR/7sweep/build",
+          "Agent 6 images",
+          "Model 67 tests/types"
+        ],
+        "knownNotRerun": [
+          "Six code-policy findings",
+          "Historical PDF golden failures"
+        ],
+        "scope": "Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification."
       }
     }
   ],
@@ -17639,7 +17800,7 @@
       "selectedPriorColorImageBytesExact": 96,
       "packedDenseWheelImageBytesExact": 4,
       "strictES2022NoDOM": true,
-      "CAD54HLR7SweepBuild": "Referenced unchanged source/830dist only,not rerun",
+      "CAD 54 HLR7SweepBuild": "Referenced unchanged source/830dist only,not rerun",
       "knownSixPolicyAndPdfFindings": "Remain failures/not rerun",
       "capacityOnlyNotWheelVisibility": true
     }

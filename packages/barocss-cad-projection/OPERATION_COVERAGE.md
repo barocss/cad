@@ -75,7 +75,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `gusset` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/frk/accept-weldment-table.json` |
 | `end-cap` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/frk/accept-weldment-table.json` |
 | `weld-bead` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/frk/accept-weldment-table.json` |
-| `shaft` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `shaft` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-shaft-steps-fillets` |
 | `key` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
 | `keyway` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
 | `retaining-ring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
@@ -244,3 +244,7 @@ The measured Wheel with 404,464 triangles and 202,380 polygons is one capacity r
 ### Connector literal checkpoint (qualified scope)
 
 The registered `r12c-connector-usb-c-opening` retains its full panel/opening/insert document and both outputs. Plane/cylinder trims, rational semicircles, native stations, source mass/centroid tolerances and report contracts have accepted external evidence. Fresh owning construction, 214 package tests, types/build/coverage and actual packed CPU output checks passed. Both hardware cases produced 16 accepted SVG/PNG files; separate native/raw/SVG/CPU checks retained 34 connector outline witnesses plus material probes at main and small sizes. The floor and TOP center are material; no white subpixel-gap requirement or all-modes qualification is claimed. Shaft, bearing, Worm and Wheel status is unchanged.
+
+### Stepped shaft bounded-approximation qualification
+
+The exact original one-output shaft passed fresh owning package validation. Its native net, trims, senses, reports and valid rigid controls passed external review. RIGHT polyline silhouettes have a measured fixed-case whole-chain envelope; this is not a relaxed native tolerance or a universal accuracy guarantee. Chamfer spurs, microgaps, reverse tail and two resolution-limited small upper-chamfer CPU ownership probes remain explicit. The `shaft` global row is current-pass only for this bounded approximate literal: 217 tests/types/build/coverage, actual packed public output and independent witness validation passed. Prior historical evidence and other shaft documents are not promoted.

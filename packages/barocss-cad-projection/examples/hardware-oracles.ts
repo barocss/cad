@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep, curveDomain, evaluateCurve, evaluateSurface, faceGeometry, surfaceDomain, type Brep, type CadPartDocument, type CadPartSnapshot, type Curve, type Point } from '@barocss/cad';
+import { brepMassProperties, checkBrep, curveDomain, evaluateCurve, evaluateSurface, evaluateSurfaceD1, faceGeometry, surfaceDomain, type Brep, type BrepProjection, type BrepFace, type Surface, type CadPartDocument, type CadPartSnapshot, type Curve, type Point } from '@barocss/cad';
 import { hardwareInput, type HardwareCaseId } from './hardware-inputs.js';
 
 const teeth = 40, rim = 50, tip = 38, root = 42.5, height = 10;
@@ -346,11 +346,379 @@ function verifyConnectorFinal(input: CadPartDocument, final: CadPartSnapshot) {
   return { proofs, report, body, scope: 'Fixed literal only; no cached operand, STEP, fit, electrical, or manufacturing certification.' };
 }
 
-export type HardwareProof<T extends HardwareCaseId> = T extends 'r12c-connector-usb-c-opening'
-  ? ReturnType<typeof verifyConnectorFinal> & { authoredInputUnchanged: true }
-  : ReturnType<typeof verifyInternalGearGeometry>;
 
+// Exact fixed-literal shaft native checks.
+const shaftMm = 1e-8, shaftAxisTolerance = 1e-12;
+const shaftNear = (a: number, b: number, t = shaftMm) => assert.ok(Number.isFinite(a) && Math.abs(a - b) <= t, `${a} differs from ${b} at ${t}`);
+const shaftDistance = (a: number[], b: number[]) => Math.hypot(...a.map((v, k) => v - b[k]));
+const shaftNames = ['end0', 'chamfer0', 'seat1', 'shoulder1', 'fillet1', 'seat2', 'fillet2', 'shoulder2', 'seat3', 'chamfer1', 'end1'];
+const shaftFamily = (name: string | undefined) => { assert.ok(name); return name.replace(/#\d+$/, '').replace(/^sh\./, ''); };
+const shaftProfiles: Record<string, number[][]> = { chamfer0: [[11.5, 0], [12.5, 1]], seat1: [[12.5, 1], [12.5, 30]], fillet1: [[11, 30], [10, 30], [10, 31]], seat2: [[10, 31], [10, 68.5]], fillet2: [[10, 68.5], [10, 70], [11.5, 70]], seat3: [[15, 70], [15, 79.5]], chamfer1: [[15, 79.5], [14.5, 80]] };
+export function shaftRadius(z: number) {
+  if (z <= 1)
+    return 11.5 + z;
+  if (z <= 30)
+    return 12.5;
+  if (z <= 31)
+    return 11 - Math.sqrt(1 - (z - 31) ** 2);
+  if (z <= 68.5)
+    return 10;
+  if (z <= 70)
+    return 11.5 - Math.sqrt(2.25 - (z - 68.5) ** 2);
+  if (z <= 79.5)
+    return 15;
+  return 15 - (z - 79.5);
+}
+// Meridional radius at each fixed fixture station, not a replacement B-rep.
+function shaftBoundary(q: number[], f: string) {
+  const r = Math.hypot(q[0], q[1]), z = q[2];
+  if (f === 'end0' || f === 'end1' || f.startsWith('shoulder')) {
+    const data: Record<string, number[]> = { end0: [0, 0, 11.5], end1: [80, 0, 14.5], shoulder1: [30, 11, 12.5], shoulder2: [70, 11.5, 15] };
+    const [a, lo, hi] = data[f];
+    shaftNear(z, a);
+    assert.ok(r >= lo - shaftMm && r <= hi + shaftMm);
+    return;
+  }
+  const p = shaftProfiles[f];
+  assert.ok(p);
+  const lo = Math.min(p[0][1], p.at(-1)![1]), hi = Math.max(p[0][1], p.at(-1)![1]);
+  assert.ok(z >= lo - shaftMm && z <= hi + shaftMm);
+  const station = Math.min(hi, Math.max(lo, z));
+  const expected = f.startsWith('seat') ? p[0][0] : f === 'chamfer0' ? 11.5 + station : f === 'chamfer1' ? 15 - (station - 79.5) : f === 'fillet1' ? 11 - Math.sqrt(Math.max(0, 1 - (station - 31) ** 2)) : 11.5 - Math.sqrt(Math.max(0, 2.25 - (station - 68.5) ** 2));
+  shaftNear(r, expected);
+}
+function shaftSensedNormal(surface: Surface, sense: BrepFace['sense'], u: number, v: number) { const d = evaluateSurfaceD1(surface, u, v), a = d.du, b = d.dv, n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], length = Math.hypot(...n), sign = sense === 'forward' ? 1 : -1; return { point: d.point, normal: n.map(x => x * sign / length) }; }
+export function verifyShaftBrep(brep: Brep) {
+  assert.deepEqual([...new Set(brep.faces.map(f => shaftFamily(f.name)))].sort(), [...shaftNames].sort());
+  const inventory = [];
+  for (const face of brep.faces) {
+    const f = shaftFamily(face.name), S = face.surface;
+    assert.ok(S.kind === 'surface');
+    const geom = faceGeometry(face), profile = shaftProfiles[f];
+    let angularHalf: {
+      start: Point;
+      middle: Point;
+      end: Point;
+    } | undefined;
+    if (!profile) {
+      assert.ok(geom.kind === 'plane');
+      const z = f === 'end0' ? 0 : f === 'end1' ? 80 : f === 'shoulder1' ? 30 : 70, sign = f === 'end0' || f === 'shoulder2' ? -1 : 1;
+      shaftNear(geom.o[2], z);
+      shaftNear(geom.n[0], 0, shaftAxisTolerance);
+      shaftNear(geom.n[1], 0, shaftAxisTolerance);
+      shaftNear(geom.n[2], sign, shaftAxisTolerance);
+      for (const row of S.controlPoints)
+        for (const p of row)
+          shaftNear(p[2], z);
+    }
+    else {
+      assert.equal(S.degreeU, 2);
+      assert.equal(S.degreeV, profile.length - 1);
+      assert.equal(S.controlPoints.length, 5);
+      assert.deepEqual(S.knotsU, [0, 0, 0, .5, .5, 1, 1, 1]);
+      assert.deepEqual(S.knotsV, profile.length === 3 ? [0, 0, 0, 1, 1, 1] : [0, 0, 1, 1]);
+      const angular = S.controlPoints.map(row => [row[0][0] / profile[0][0], row[0][1] / profile[0][0]]), wa = [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1];
+      angularHalf = { start: [angular[0][0], angular[0][1], 0], middle: [angular[2][0], angular[2][1], 0], end: [angular[4][0], angular[4][1], 0] };
+      for (const i of [0, 2, 4])
+        shaftNear(Math.hypot(...angular[i]), 1, shaftAxisTolerance);
+      shaftNear(angular[0][0] + angular[4][0], 0, shaftAxisTolerance);
+      shaftNear(angular[0][1] + angular[4][1], 0, shaftAxisTolerance);
+      shaftNear(angular[0][0] * angular[2][0] + angular[0][1] * angular[2][1], 0, shaftAxisTolerance);
+      for (const [i, a, b] of [[1, 0, 2], [3, 2, 4]])
+        for (let k = 0; k < 2; k++)
+          shaftNear(angular[i][k], angular[a][k] + angular[b][k], shaftAxisTolerance);
+      for (let i = 0; i < 5; i++) {
+        assert.equal(S.controlPoints[i].length, profile.length);
+        for (let j = 0; j < profile.length; j++) {
+          const [r, z] = profile[j], q = S.controlPoints[i][j];
+          shaftNear(q[0], r * angular[i][0]);
+          shaftNear(q[1], r * angular[i][1]);
+          shaftNear(q[2], z);
+          shaftNear(S.weights[i][j], wa[i] * (profile.length === 3 && j === 1 ? Math.SQRT1_2 : 1), shaftAxisTolerance);
+        }
+      }
+      if (f.startsWith('seat')) {
+        assert.ok(geom.kind === 'cylinder');
+        shaftNear(geom.r, profile[0][0]);
+        shaftNear(geom.c[0], 0);
+        shaftNear(geom.c[1], 0);
+        shaftNear(Math.abs(geom.a[2]), 1, shaftAxisTolerance);
+        assert.equal(geom.out, 1);
+      }
+      const domain = surfaceDomain(S);
+      for (const t of [.25, .5, .75]) {
+        const s = shaftSensedNormal(S, face.sense, domain.u[0] + (domain.u[1] - domain.u[0]) * .37, domain.v[0] + (domain.v[1] - domain.v[0]) * t), q = s.point, r = Math.hypot(q[0], q[1]), er = [q[0] / r, q[1] / r, 0];
+        shaftBoundary(q, f);
+        let n: number[];
+        if (f.startsWith('fillet')) {
+          const R = f === 'fillet1' ? 11 : 11.5, zc = f === 'fillet1' ? 31 : 68.5, rho = f === 'fillet1' ? 1 : 1.5;
+          n = [(R - r) * er[0] / rho, (R - r) * er[1] / rho, (zc - q[2]) / rho];
+        }
+        else if (f.startsWith('chamfer'))
+          n = [er[0] * Math.SQRT1_2, er[1] * Math.SQRT1_2, (f === 'chamfer0' ? -1 : 1) * Math.SQRT1_2];
+        else
+          n = er;
+        assert.ok(shaftDistance(s.normal, n) <= shaftMm, 'Actual sensed normal differs from physical outward meridian normal');
+      }
+    }
+    for (const loopId of face.loops) {
+      const loop = brep.loops.find(l => l.id === loopId);
+      assert.ok(loop);
+      for (const id of loop.coedges) {
+        const use = brep.coedges.find(c => c.id === id);
+        assert.ok(use);
+        const edge = brep.edges.find(e => e.id === use.edge);
+        assert.ok(edge);
+        const d = curveDomain(edge.curve);
+        for (let k = 0; k <= 16; k++)
+          shaftBoundary(evaluateCurve(edge.curve, d[0] + (d[1] - d[0]) * k / 16), f);
+      }
+    }
+    inventory.push({ id: face.id, name: face.name, family: f, angularHalf, sense: face.sense, loops: face.loops, carrier: geom, degree: [S.degreeU, S.degreeV], net: [S.controlPoints.length, S.controlPoints[0].length] });
+  }
+  return { semanticFamilies: shaftNames, actualFaceCount: brep.faces.length, inventory, nativeMm: shaftMm, dimensionlessAxisWeight: shaftAxisTolerance, actualEdges: brep.edges.map(e => ({ id: e.id, name: e.name, tolerance: e.tolerance, curve: e.curve, ownerIds: brep.faces.filter(face => face.loops.some(loopId => brep.loops.find(loop => loop.id === loopId)?.coedges.some(useId => brep.coedges.find(use => use.id === useId)?.edge === e.id))).map(face => face.id) })) };
+}
+function verifyShaftFinal(input: CadPartDocument, final: CadPartSnapshot) {
+  assert.equal(final.outputs.length, 1);
+  const output = final.outputs[0], brep = output.brep;
+  const topology = checkBrep(brep, { strict: true }), mass = brepMassProperties(brep, 1);
+  assert.equal(topology.valid, true);
+  assert.equal(topology.counts.bodies, 1);
+  assert.deepEqual(topology.topology.map(({ shells, genus }) => ({ shells, genus })), [{ shells: 1, genus: 0 }]);
+  assert.ok(brep.bodies.every(body => body.kind === 'solid') && brep.shells.every(shell => shell.closed));
+  shaftNear(mass.volume, 34356.43700341109, 34356.43700341109 * 1e-8);
+  mass.centroid.forEach((value, axis) => shaftNear(value, [0, 0, 40.196651745497945][axis], 1e-6));
+  const geometry = verifyShaftBrep(brep), report = output.shaft;
+  assert.ok(report);
+  assert.equal(report.generator, 'shaft@0');
+  shaftNear(report.length, 80);
+  assert.equal(report.manufacturingValidated, false);
+  assert.deepEqual(report.steps, [{ index: 1, diameter: 25, from: 0, to: 30 }, { index: 2, diameter: 20, from: 30, to: 70 }, { index: 3, diameter: 30, from: 70, to: 80 }]);
+  assert.deepEqual(report.keyseats, []);
+  assert.deepEqual(report.grooves, []);
+  assert.deepEqual(report.holes, []);
+  assert.deepEqual(report.shoulders, [{ index: 1, at: 30, before: 25, after: 20, fillet: 1 }, { index: 2, at: 70, before: 20, after: 30, fillet: 1.5 }]);
+  const feature = input.features[0];
+  assert.equal(feature.id, 'sh');
+  assert.equal(feature.kind, 'shaft');
+  assert.equal('center' in feature ? feature.center : undefined, undefined);
+  assert.equal('from' in feature ? feature.from : undefined, undefined);
+  assert.equal('rotation' in feature ? feature.rotation : undefined, undefined);
+  return { id: 'r12c-shaft-steps-fillets' as const, topology, mass, geometry, report, nativeSource: brep.source, publicOutputKeys: Object.keys(output), authoredInputUnchanged: true as const,
+    reference: 'Source numerical Pappus/Simpson 200000 intervals per piece; not a new exact oracle.',
+    limits: ['Actual native axis/stations/senses prove authored placement; no private placement field is required.', 'Sampled RIGHT silhouette quality is measured separately; exact continuity is unqualified.', 'No optional machining, STEP or manufacturing certification.'] };
+}
+/** Fixed RIGHT sample quality, separate from the unchanged native 1e-8 predicates. */
+export function verifyShaftRightQuality(native: ReturnType<typeof verifyShaftBrep>, projection: BrepProjection) {
+  assert.deepEqual(projection.toward, [1, 0, 0]);
+  assert.deepEqual(projection.right, [0, 1, 0]);
+  assert.deepEqual(projection.up, [0, 0, 1]);
+  const physical = {
+    chamfer0: { from: 0, to: 1, limit: .01736930 },
+    fillet1: { major: 11, zc: 31, rho: 1, low: -Math.PI, high: -Math.PI / 2, limit: .00237529 },
+    fillet2: { major: 11.5, zc: 68.5, rho: 1.5, low: Math.PI / 2, high: Math.PI, limit: .00356355 },
+    chamfer1: { from: 79.5, to: 80, limit: .02120460 },
+  } as const;
+  type SampleFamily = keyof typeof physical;
+  const nativeOwners = new Map(native.inventory.map(face => [face.name, face]));
+  assert.equal(nativeOwners.size, native.inventory.length);
+  const nativeById = new Map(native.inventory.map(face => [face.id, face]));
+  assert.equal(nativeById.size, native.inventory.length);
+  const expectedCylinders = native.inventory.filter(face => face.family.startsWith('seat') && face.carrier.kind === 'cylinder');
+  const creasePairs = new Set(['chamfer0|end0', 'chamfer0|seat1', 'seat1|shoulder1', 'seat3|shoulder2', 'chamfer1|seat3', 'chamfer1|end1']);
+  const expectedCreases = native.actualEdges.filter(edge => {
+    const owners = edge.ownerIds.map(id => { const face = nativeById.get(id); assert.ok(face); return face.family; });
+    return owners.length === 2 && creasePairs.has(owners.sort().join('|'));
+  });
+  const creaseByKey = new Map(expectedCreases.map(edge => [edge.name ?? edge.id, edge]));
+  assert.equal(creaseByKey.size, expectedCreases.length);
+  const sampledIds = new Set<string>(), cylinderIds = new Set<string>(), creaseIds = new Set<string>();
+  const visibleInkInventory: {
+    owner: string;
+    kind: 'native-crease' | 'native-cylinder' | 'sampled-profile';
+    nativeId: string;
+  }[] = [];
+  const physicalSide = (face: typeof native.inventory[number]) => {
+    const half = face.angularHalf;
+    assert.ok(half, 'A sampled/cylinder owner needs an admitted angular half');
+    const dot = (a: readonly number[], b: readonly number[]) => a.reduce((sum, value, axis) => sum + value * b[axis], 0);
+    shaftNear(dot(half.start, projection.right), 0, shaftAxisTolerance);
+    shaftNear(dot(half.end, projection.right), 0, shaftAxisTolerance);
+    shaftNear(dot(half.middle, projection.toward), 0, shaftAxisTolerance);
+    const side = dot(half.middle, projection.right);
+    shaftNear(Math.abs(side), 1, shaftAxisTolerance);
+    return Math.sign(side);
+  };
+  const rows = [];
+  for (const edge of projection.edges) {
+    const visible = edge.pieces.filter(piece => piece.visible && piece.ink !== false);
+    if (!visible.length)
+      continue;
+    assert.ok(!edge.faceGuide && !edge.tangent, 'Unexpected visible guide/tangent ink is outside the fixed inventory');
+    if (edge.cylinder) {
+      const source = edge.cylinder, face = nativeOwners.get(source.face);
+      assert.ok(face && expectedCylinders.some(expected => expected.id === face.id), 'Unknown native cylinder source owner');
+      assert.ok(!cylinderIds.has(face.id), 'Duplicate native cylinder owner');
+      assert.equal(edge.kind, 'silhouette');
+      assert.ok(edge.name.startsWith(source.face) && /^~sil[0-9]+$/.test(edge.name.slice(source.face.length)));
+      assert.equal(visible.length, 1, 'A cylinder has exactly one visible line');
+      const line = visible[0].curve;
+      assert.ok(line.kind === 'line');
+      const carrier = face.carrier;
+      assert.ok(carrier.kind === 'cylinder');
+      shaftNear(source.radius, carrier.r);
+      source.origin.forEach((value, axis) => shaftNear(value, carrier.c[axis]));
+      source.axis.forEach((value, axis) => shaftNear(value, carrier.a[axis], shaftAxisTolerance));
+      const side = physicalSide(face), profile = shaftProfiles[face.family];
+      assert.ok(profile);
+      for (const point of [line.a, line.b])
+        shaftNear(point[0], side * carrier.r);
+      shaftNear(Math.min(line.a[1], line.b[1]), profile[0][1]);
+      shaftNear(Math.max(line.a[1], line.b[1]), profile.at(-1)![1]);
+      cylinderIds.add(face.id);
+      visibleInkInventory.push({ owner: edge.name, kind: 'native-cylinder', nativeId: face.id });
+      continue;
+    }
+    const crease = creaseByKey.get(edge.name);
+    if (crease) {
+      assert.ok(!creaseIds.has(crease.id), 'Duplicate native crease owner');
+      assert.equal(edge.kind, 'circle');
+      assert.ok(edge.circle);
+      assert.equal(visible.length, 1, 'A native crease half-circle has one projected line');
+      const line = visible[0].curve;
+      assert.ok(line.kind === 'line');
+      const curve = crease.curve, radius = Math.hypot(curve.controlPoints[0][0], curve.controlPoints[0][1]), z = curve.controlPoints[0][2];
+      verifyCircle(curve, radius, z);
+      assert.equal(curve.controlPoints.length, 5);
+      shaftNear(edge.circle.radius, radius);
+      shaftNear(edge.circle.center[0], 0);
+      shaftNear(edge.circle.center[1], 0);
+      shaftNear(edge.circle.center[2], z);
+      shaftNear(edge.circle.normal[0], 0, shaftAxisTolerance);
+      shaftNear(edge.circle.normal[1], 0, shaftAxisTolerance);
+      shaftNear(Math.abs(edge.circle.normal[2]), 1, shaftAxisTolerance);
+      const domain = curveDomain(curve), knot = curve.knots.find(value => value > domain[0] && value < domain[1]);
+      assert.notEqual(knot, undefined);
+      const extrema = [evaluateCurve(curve, domain[0]), evaluateCurve(curve, knot!), evaluateCurve(curve, domain[1])];
+      const angularOwner = crease.ownerIds.map(id => nativeById.get(id)!).find(face => face.angularHalf);
+      assert.ok(angularOwner);
+      const side = physicalSide(angularOwner);
+      shaftNear(extrema[1][1], side * radius);
+      const y = extrema.map(point => point[1]);
+      shaftNear(Math.min(line.a[0], line.b[0]), Math.min(...y));
+      shaftNear(Math.max(line.a[0], line.b[0]), Math.max(...y));
+      shaftNear(line.a[1], z);
+      shaftNear(line.b[1], z);
+      creaseIds.add(crease.id);
+      visibleInkInventory.push({ owner: edge.name, kind: 'native-crease', nativeId: crease.id });
+      continue;
+    }
+    assert.equal(edge.kind, 'silhouette', 'Unrecognized visible ink owner');
+    const nativeName = edge.name.replace(/~sil[0-9]+$/, '');
+    const face = nativeOwners.get(nativeName);
+    assert.ok(nativeName !== edge.name && face, 'Every sampled owner must bind to a unique admitted native face');
+    assert.ok(Object.hasOwn(physical, face.family), 'No unrelated sampled seam owner is admitted');
+    assert.ok(!sampledIds.has(face.id), 'Duplicate sampled native owner');
+    assert.equal(visible.length, 1, 'A sampled owner has exactly one complete visible polyline and no extra ink');
+    const curve = visible[0].curve;
+    assert.ok(curve.kind === 'polyline', 'A sampled owner cannot add or replace ink with a line/arc');
+    const P = curve.points;
+    assert.ok(P.length >= 2);
+    const sign = physicalSide(face);
+    assert.ok(P.every(point => Math.sign(point[0]) === sign), 'Sampled chain physical side must match its admitted native half');
+    sampledIds.add(face.id);
+    visibleInkInventory.push({ owner: edge.name, kind: 'sampled-profile', nativeId: face.id });
+    const family = face.family as SampleFamily, shape = physical[family];
+    const Q: [
+      number,
+      number
+    ][] = [];
+    const angles: number[] = [];
+    for (const point of P) {
+      assert.ok(point.every(Number.isFinite));
+      if ('rho' in shape) {
+        let angle = Math.atan2(point[1] - shape.zc, sign * point[0] - shape.major);
+        if (family === 'fillet1' && angle > 0)
+          angle -= 2 * Math.PI;
+        if (family === 'fillet2' && angle < 0)
+          angle += 2 * Math.PI;
+        angle = Math.max(shape.low, Math.min(shape.high, angle));
+        angles.push(angle);
+        Q.push([sign * (shape.major + shape.rho * Math.cos(angle)), shape.zc + shape.rho * Math.sin(angle)]);
+      }
+      else {
+        assert.ok(point[1] >= shape.from - shaftMm && point[1] <= shape.to + shaftMm);
+        const z = Math.max(shape.from, Math.min(shape.to, point[1]));
+        Q.push([sign * shaftRadius(z), z]);
+      }
+    }
+    const residuals = P.map((point, i) => Math.hypot(point[0] - Q[i][0], point[1] - Q[i][1]));
+    const vertexCorrectionMaxMm = Math.max(...residuals);
+    let circleSagMaxMm = 0, missingTrimTailLengthMm = 0;
+    const backtracks: {
+      index: number;
+      lengthMm: number;
+    }[] = [];
+    if ('rho' in shape) {
+      const direction = angles.at(-1)! >= angles[0] ? 1 : -1;
+      for (let i = 1; i < angles.length; i++) {
+        const delta = angles[i] - angles[i - 1];
+        circleSagMaxMm = Math.max(circleSagMaxMm, shape.rho * (1 - Math.cos(Math.abs(delta) / 2)));
+        if (delta * direction < 0)
+          backtracks.push({ index: i, lengthMm: Math.abs(delta) * shape.rho });
+      }
+      // Consecutive closed intervals share endpoints even when a terminal interval backtracks.
+      // Their union covers [min(angle),max(angle)]; only the two terminal tails can be missing.
+      missingTrimTailLengthMm = shape.rho * (Math.max(0, Math.min(...angles) - shape.low) + Math.max(0, shape.high - Math.max(...angles)));
+    }
+    else {
+      const z = Q.map(point => point[1]), direction = z.at(-1)! >= z[0] ? 1 : -1;
+      assert.ok(z.every((value, i) => !i || (value - z[i - 1]) * direction >= 0), 'Native comparison for the cone must cover its line in order');
+      missingTrimTailLengthMm = Math.SQRT2 * (Math.max(0, Math.min(...z) - shape.from) + Math.max(0, shape.to - Math.max(...z)));
+    }
+    const envelopeMm = vertexCorrectionMaxMm + circleSagMaxMm + missingTrimTailLengthMm + shaftMm;
+    assert.ok(envelopeMm <= shape.limit, `${edge.name}: measured full-chain envelope exceeds the reviewed fixed-case regression bound`);
+    const nativeJoins: [
+      number,
+      number
+    ][] = 'rho' in shape
+      ? [shape.low, shape.high].map(angle => [sign * (shape.major + shape.rho * Math.cos(angle)), shape.zc + shape.rho * Math.sin(angle)])
+      : [[sign * shaftRadius(shape.from), shape.from], [sign * shaftRadius(shape.to), shape.to]];
+    const joins = nativeJoins.map(point => ({
+      native: point,
+      nearestVertexGapMm: Math.min(...P.map(p => Math.hypot(p[0] - point[0], p[1] - point[1]))),
+      nearestEndpointGapMm: Math.min(...[P[0], P.at(-1)!].map(p => Math.hypot(p[0] - point[0], p[1] - point[1]))),
+    }));
+    rows.push({ owner: edge.name, nativeId: face.id, family, sign, P, Q, residuals, vertexCorrectionMaxMm,
+      circleSagMaxMm, missingTrimTailLengthMm, backtracks, joins, nativeReferenceAllowanceMm: shaftMm,
+      envelopeMm, reviewedRegressionLimitMm: shape.limit, exactContinuity: false as const });
+  }
+  assert.equal(rows.length, 8);
+  assert.equal(sampledIds.size, 8);
+  assert.equal(cylinderIds.size, expectedCylinders.length);
+  assert.equal(creaseIds.size, expectedCreases.length);
+  assert.equal(expectedCylinders.length, 6);
+  assert.equal(expectedCreases.length, 12);
+  for (const family of Object.keys(physical))
+    for (const sign of [-1, 1])
+      assert.equal(rows.filter(row => row.family === family && row.sign === sign).length, 1);
+  return { contract: 'POLYLINE_APPROXIMATION' as const, visibleInkInventory, rows, maximumEnvelopeMm: Math.max(...rows.map(row => row.envelopeMm)),
+    exactNativePredicatesUnchanged: true, exactRightContinuityQualified: false, rasterFootprintPx: 1.3,
+    limits: ['Measured fixed-case envelope, not a universal kernel accuracy guarantee.',
+      'Chamfer corner spurs, fillet-seat microgaps and terminal backtrack remain explicit.',
+      'Small upper-chamfer CPU probes prove aggregate ink only; distinct SVG/native owners remain separate.',
+      'Custom-camera torus contour completeness and exact analytic silhouettes remain unqualified.'] };
+}
+export type HardwareProof<T extends HardwareCaseId> = T extends 'r12c-shaft-steps-fillets' ? ReturnType<typeof verifyShaftFinal> : T extends 'r12c-connector-usb-c-opening' ? ReturnType<typeof verifyConnectorFinal> & {
+  authoredInputUnchanged: true;
+} : ReturnType<typeof verifyInternalGearGeometry>;
 export function verifyHardwareGeometry<T extends HardwareCaseId>(id: T, input: CadPartDocument, final: CadPartSnapshot, authoredInputBefore: string): HardwareProof<T> {
+  if (id === 'r12c-shaft-steps-fillets') {
+    assert.equal(JSON.stringify(input), authoredInputBefore, 'The actual authored input changed.');
+    assert.deepEqual(input, hardwareInput(id));
+    assert.deepEqual(final.document, input);
+    return verifyShaftFinal(input, final) as HardwareProof<T>;
+  }
   if (id === 'r12c-connector-usb-c-opening') {
     assert.equal(JSON.stringify(input), authoredInputBefore, 'The actual authored input changed.');
     assert.deepEqual(input, hardwareInput(id));
