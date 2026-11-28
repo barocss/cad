@@ -697,17 +697,35 @@ function hasUnequalRadialSides([a, b, c, d]: readonly XY[], radial: 0 | 1, toler
   return pair(a, b, c, d) || pair(b, c, d, a);
 }
 
-function rectangularRingCavity(profile: ExactSweepInput['outer'], holes: NonNullable<ExactSweepInput['holes']>,
-  cx: number, cy: number, tolerance: number, style: 'triangular' | 'trapezoidal', refuse: Refuse): readonly ProfileSegmentInput[] {
-  const opening = holes.length === 1 ? rectangularLoop(holes[0]) : undefined;
-  if (!opening) return refuse('CAPABILITY', `Exact closed-circle ${style} sweep accepts one axis-aligned rectangular cavity.`);
-  const points = opening.points.map(([x, y]): XY => [x - cx, y - cy]);
-  // The admitted outer section is convex. All four cavity corners must lie inside each inset side.
-  for (const { start: [x, y], end, length } of buildProfileLoop(profile).segments) {
-    if (points.some(([px, py]) => (end[0] - x) * (py - y) - (end[1] - y) * (px - x) <= 10 * tolerance * length))
-      return refuse('GEOMETRY', `Exact closed-circle ${style} sweep needs strictly positive wall clearance around the opening.`);
+function rectangularRingCavities(profile: ExactSweepInput['outer'], holes: NonNullable<ExactSweepInput['holes']>,
+  center: XY, axial: 0 | 1, tolerance: number, style: 'triangular' | 'trapezoidal', refuse: Refuse): ProfileSegmentInput[][] {
+  const triangular = style === 'triangular';
+  const supported = triangular ? 'one axis-aligned rectangular cavity' : 'one or two axis-aligned rectangular cavities';
+  const unsupported = () => refuse('CAPABILITY', `Exact closed-circle ${style} sweep accepts ${supported}.`);
+  if (holes.length > (triangular ? 1 : 2)) return unsupported();
+
+  const openings = holes.map(hole => rectangularLoop(hole) ?? unsupported());
+  const outerSides = buildProfileLoop(profile).segments;
+  const cover = 10 * tolerance;
+  const cavities = openings.map(({ points }) => {
+    const centered = points.map(([x, y]): XY => [x - center[0], y - center[1]]);
+    // The admitted outer section is convex. All four cavity corners must lie inside each inset side.
+    for (const { start: [x, y], end, length } of outerSides) {
+      if (centered.some(([px, py]) => (end[0] - x) * (py - y) - (end[1] - y) * (px - x) <= cover * length))
+        return refuse('GEOMETRY', `Exact closed-circle ${style} sweep needs strictly positive wall clearance around the opening.`);
+    }
+    return centered.map((start): ProfileSegmentInput => ({ kind: 'line', start }));
+  });
+  if (openings.length === 2) {
+    const [first, second] = openings;
+    const firstLow = first.low[axial] - center[axial], firstHigh = first.high[axial] - center[axial];
+    const secondLow = second.low[axial] - center[axial], secondHigh = second.high[axial] - center[axial];
+    const web = Math.max(secondLow - firstHigh, firstLow - secondHigh);
+    const roundoff = 8 * Number.EPSILON * Math.max(1, geometryScaleMM([center], first.points, second.points));
+    if (!(web > cover + 2 * roundoff))
+      return refuse('GEOMETRY', 'Exact closed-circle trapezoidal sweep needs strictly positive axial web clearance between the cavities.');
   }
-  return points.map(start => ({ kind: 'line', start }));
+  return cavities;
 }
 
 function closedStraightProfileRing(id: string, outer: ExactSweepInput['outer'], holes: NonNullable<ExactSweepInput['holes']>,
@@ -735,11 +753,11 @@ function closedStraightProfileRing(id: string, outer: ExactSweepInput['outer'], 
   const cx = minX + halfX, cy = minY + halfY, [dx, dy] = aligned.bendCentre;
   const profile: ProfileSegmentInput[] = corners.map(([x, y]) => ({ kind: 'line', start: [x - cx, y - cy] }));
   const clearance = () => refuse('PARAMETER', `Exact closed-circle ${style} sweep needs strictly positive radial clearance.`);
-  const cavity = holes.length ? rectangularRingCavity(profile, holes, cx, cy, tolerance, style, refuse) : undefined;
+  const cavities = holes.length ? rectangularRingCavities(profile, holes, [cx, cy], aligned.radial === 0 ? 1 : 0, tolerance, style, refuse) : [];
   const revolve: RevolveInput = { id, profile, axis: { origin: [dx, dy], direction: [-dy, dx] }, angle: 360, sideTags: sideTags?.outer,
-    ...(cavity ? { holes: [cavity], holeTags: sideTags?.holes } : {}) };
+    ...(cavities.length ? { holes: cavities, holeTags: sideTags?.holes } : {}) };
   const ring = revolveSweepProfile(revolve, { minimum: tolerance, refuse: clearance });
-  const sidesPerShell: readonly (3 | 4)[] = cavity ? [sectionSides, 4] : [sectionSides];
+  const sidesPerShell: readonly (3 | 4)[] = [sectionSides, ...cavities.map(() => 4 as const)];
   const brep = bindClosedStraightRing(ring, 128 * Number.EPSILON * Math.max(1, radius + extent), sidesPerShell);
   if (!brep) return refuse('GEOMETRY', `The exact closed-circle ${style} sweep could not bind the native ring seams.`);
   return { axes: aligned.axes, style, shellCount: sidesPerShell.length, local: { brep, mass: (density: number) => revolveMassProperties(revolve, density) } };

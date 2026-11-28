@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2283: [D2283](notes/exact-closed-trapezoid-paired-cavities-2026-11-29/README.md), #10. Carry two sealed offset rectangular cavities in the exact closed radial trapezoid and protect their axial web.
+
 - D2282: [D2282](notes/closed-triangle-cavity-rim-fillet-2026-11-29/README.md), #12. Qualify the original triangular ring Fillet and retain its sealed cavity through native editing and reopen.
 
 - D2281: [D2281](notes/shared-studio-origin-routing-2026-11-29/README.md), #321. Share pre-navigation Studio-origin routing in two existing desktop pilots and compare their native output.

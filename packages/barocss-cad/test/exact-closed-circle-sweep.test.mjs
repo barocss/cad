@@ -885,7 +885,7 @@ test('closed trapezoid supports a radial-Y frame and refuses false trapezoids, c
   refuse({ ...profile, points: profile.points.map(([x,y]) => [-y,x]) }, 'CAPABILITY', /or a radial trapezoid/);
   refuse({ ...profile, sideTags: { ...profile.sideTags, holes: [['bore']] },
     holes: [[{ kind: 'arc', center: [1, 2], start: [1.5, 2], direction: 'cw' }]] },
-    'CAPABILITY', /trapezoidal sweep accepts one axis-aligned rectangular cavity/);
+    'CAPABILITY', /trapezoidal sweep accepts one or two axis-aligned rectangular cavities/);
 });
 
 const lines = points => points.map(start => ({ kind: 'line', start }));
@@ -946,7 +946,49 @@ test('closed radial trapezoid binds an offset rectangular cavity with its origin
   }
 });
 
-test('closed trapezoid cavity requires clearance from the true sloped wall', () => {
+const upperVoid = (bottom = 4.5) => lines([[.75, bottom], [1.25, bottom], [1.25, 5.5], [.75, 5.5]]);
+
+test('closed radial trapezoid preserves two offset cavities across an axial wall', () => {
+  const path = joinedCircle(), upperTags = voidTags.map(tag => `${tag}-second`);
+  for (const width of [4, 6]) {
+    const section = hollowTrapezoid(width), [hole] = section.holes;
+    const outerFactor = 118 * width + 248 - width * width;
+    const firstFactor = 84 - 2 * width, secondFactor = 21 - width / 2;
+    const volumeFactor = outerFactor - firstFactor - secondFactor;
+    const pair = { ...section, holes: [hole, upperVoid()], sideTags: { ...section.sideTags, holes: [voidTags, upperTags] } };
+    const transpose = ([x, y]) => [y, x];
+    const reversedRadialY = { ...pair, points: pair.points.map(transpose),
+      holes: [...pair.holes].reverse().map(loop => lines(loop.map(({ start }) => transpose(start)))),
+      sideTags: { ...pair.sideTags, holes: [upperTags, voidTags] },
+      plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+    for (const profile of [pair, reversedRadialY]) {
+      const reversed = profile === reversedRadialY;
+      const snapshot = evaluateCadPart(document(path, profile)), [output] = snapshot.outputs;
+      const { brep } = output, report = checkBrep(brep, { strict: true });
+      assert.ok(report.valid, report.issues.join('\n'));
+      assert.equal(report.topology[0].genus, 3);
+      assert.deepEqual(report.counts, { bodies: 1, shells: 3, faces: 24, loops: 24, edges: 48, vertices: 24, coedges: 96 });
+      assert.ok(brep.coedges.every(use => use.pcurve));
+      assert.ok(report.maximumPcurveGap < 1e-8);
+      const z = (125 * width - 210) / volumeFactor * (reversed ? -1 : 1);
+      for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+        near(mass.volume, Math.PI * volumeFactor);
+        pointNear(mass.centroid, [0, 0, z]);
+      }
+      const factors = reversed ? [outerFactor, -secondFactor, -firstFactor] : [outerFactor, -firstFactor, -secondFactor];
+      for (const [i, shell] of brep.shells.entries()) {
+        const isolated = shellBrep(brep, shell), quadrature = brepQuadratureIntegrals(isolated, 8);
+        assert.equal(quadrature.meshed, false);
+        near(quadrature.integrals[0], Math.PI * factors[i]);
+        for (const tag of (i ? profile.sideTags.holes[i - 1] : profile.sideTags.outer))
+          assert.equal(isolated.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+      }
+      assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    }
+  }
+});
+
+test('closed trapezoid cavities require clearance from the sloped wall and a positive axial web', () => {
   const path = joinedCircle(), section = hollowTrapezoid(4);
   const refuse = (profile, code, detail) => assert.throws(() => evaluateCadPart(document(path, profile)),
     error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
@@ -955,9 +997,12 @@ test('closed trapezoid cavity requires clearance from the true sloped wall', () 
   for (const hole of [voidLoop(.5, 3), voidLoop(.5, 3, 3), voidLoop(1e-8)]) {
     refuse(withHoles([hole]), 'GEOMETRY', /trapezoidal sweep needs strictly positive wall clearance/);
   }
-  for (const holes of [[voidLoop(), voidLoop(1.6, 1.8)], [lines([[.5, 2], [1.5, 2], [1, 4]])],
+  for (const hole of [voidLoop(1.65, 1.85), upperVoid(4), upperVoid(4 + 1e-8)]) {
+    refuse(withHoles([voidLoop(), hole]), 'GEOMETRY', /trapezoidal sweep needs strictly positive axial web clearance/);
+  }
+  for (const holes of [[voidLoop(), upperVoid(), upperVoid()], [lines([[.5, 2], [1.5, 2], [1, 4]])],
     [lines([[.5, 2], [1.5, 4], [1.5, 2], [.5, 4]])], [lines([[.5, 3], [1, 2], [1.5, 3], [1, 4]])]]) {
-    refuse(withHoles(holes), 'CAPABILITY', /trapezoidal sweep accepts one axis-aligned rectangular cavity/);
+    refuse(withHoles(holes), 'CAPABILITY', /trapezoidal sweep accepts one or two axis-aligned rectangular cavities/);
   }
   refuse(hollowTrapezoid(40), 'PARAMETER', /trapezoidal sweep needs strictly positive radial clearance/);
 });
