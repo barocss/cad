@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2287: [D2287](notes/agent-fixed-neutral-draft-2026-11-29/README.md), #14. Use the Agent's explicit Draft neutral coordinate and verify the same named two-wall result through Studio approval and reopen.
+
 - D2286: [D2286](notes/nested-part-inspector-routing-2026-11-29/README.md), #44. Extract nested inspector routing and compare actual selection, face-diagnosis attachment and outgoing pin.
 
 - D2285: [D2285](notes/adjacent-hexagon-draft-2026-11-29/README.md), #14. Turn two original adjacent hexagonal prism walls about an interior neutral plane and retain the native common edge.

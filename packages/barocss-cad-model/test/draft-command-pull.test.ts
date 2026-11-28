@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateDoc, type BodyResult } from '../src/engine/evaluate';
-import { cylinderPart, rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
+import { cylinderPart, emptyDoc, rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
 import { verifyReferences } from '../src/engine/references';
 import { commands, patchValues, type Ctx } from '../src/app/commands';
 import { editSavedDraftCommand, editSavedPivotFaceCommand } from '../src/app/draftEdit';
 import { pivotFaceCommand } from '../src/app/pivotFaceCommand';
 import { part, type BodyQuery } from '../src/api';
-import { dispatchTool } from '../src/chat/tools';
+import { dispatchTool, previewProposal } from '../src/chat/tools';
 import { revisionOf } from '../src/util/revision';
 
 // The Studio Draft command's Pull choice (K05 in Studio). +Z keeps the old command's documents byte for byte;
@@ -239,6 +239,39 @@ test('Studio Draft creates a fixed neutral coordinate and preserves its binding 
   assert.ok(restored.kind === 'draft');
   assert.equal(restored.neutral, undefined);
   assert.throws(() => command.build!({ ...editContext, doc: { ...bound } }, values), /Open the current Draft in History again/);
+});
+
+test('Agent Draft treats a supplied neutral coordinate as fixed and preserves explicit modes', async () => {
+  const doc = withNode(withNode(emptyDoc(), { kind: 'sketch', profile: 'polygon',
+    points: [[0, 0], [40, 0], [40, 20], [30, 30], [10, 30], [0, 20]] }),
+  { kind: 'extrude', sketch: 0, height: 40 });
+  const evaluate = async (next: StudioDoc) => evaluateDoc(next, 1);
+  const base = { doc, bodies: bodiesOf(doc) };
+  const command = { action: 'command', command: 'draft', expectedRevision: revisionOf(doc), faces: ['n1.side0', 'n1.side1'] };
+  const authored = { deg: 10, pull: 'z', neutral: 4 };
+  const run = (values: Record<string, string | number>) => dispatchTool(base, 'features', { ...command, values }, evaluate);
+  const implicit = await run(authored), explicit = await run({ ...authored, neutralMode: 'fixed' });
+  assert.ok(!implicit.isError && !explicit.isError, implicit.content);
+  assert.deepEqual(implicit.state.doc, explicit.state.doc);
+  const node = implicit.state.doc.nodes.at(-1);
+  assert.ok(node?.kind === 'draft');
+  assert.deepEqual([node.neutral, node.faces], [4, command.faces]);
+  const slope = Math.tan(Math.PI / 18);
+  const expected = 1100 * 40 - 30 * slope * (36 ** 2 - 4 ** 2) + slope ** 2 * (36 ** 3 + 4 ** 3) / 6;
+  assert.ok(Math.abs(volume(implicit.state.doc) - expected) < 1e-7);
+
+  const pending = await dispatchTool(base, 'proposals', { action: 'propose', title: 'Draft the two hexagon walls',
+    ops: [{ tool: 'features', args: { ...command, values: authored } }] }, evaluate);
+  assert.ok(!pending.isError, pending.content);
+  assert.deepEqual(pending.state.doc.nodes, base.doc.nodes);
+  const shown = await previewProposal(pending.state, pending.state.doc.proposals![0].id, evaluate);
+  assert.ok('doc' in shown);
+  assert.deepEqual(shown.doc.nodes, implicit.state.doc.nodes);
+  for (const values of [{ ...authored, neutral: 'invalid' }, { ...authored, neutralMode: 'auto' }]) {
+    const refused = await run(values);
+    assert.ok(refused.isError);
+    assert.equal(refused.state, base);
+  }
 });
 
 test('Studio Draft binds both native halves of the original cylindrical wall', () => {
