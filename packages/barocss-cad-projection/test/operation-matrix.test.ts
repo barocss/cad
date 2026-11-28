@@ -1,3 +1,4 @@
+import {ORIGINAL_INPUT_SHA256 as blindInputSha256,BLIND_MODES,prepareBlindNativeProof,verifyBlindTop} from './operation-matrix-blind.js';
 import {verifyFiniteNative as verifyPrismaticNative} from './operation-matrix-prismatic-native.mjs';
 import {verifyPrismaticTop} from './operation-matrix-prismatic.js';
 import test from 'node:test';
@@ -504,7 +505,7 @@ test('original authored fr-accept-tslot-frame: all twelve slotted members retain
 });
 
 // These original positive documents come from the owning kernel tests, not conformance JSON.
-// Blind-drill-hole remains outside the registered set while its extra TOP ink is reviewed.
+// The original blind case has its separate four-mode positive/negative TOP regression below.
 const prismaticDetailCases = [
   {
     "kind": "rib",
@@ -540,4 +541,33 @@ for(const item of prismaticDetailCases)test(`original authored ${item.kind}: com
  const native=verifyPrismaticNative(item.kind,snapshot),fixture={input,snapshot,breps:snapshot.outputs.map(o=>o.brep)},nativeBefore=wire(fixture.breps);
  await checkRenderedFixture(fixture);
  const four=projectFourViews(fixture.breps,{segmentsPerQuarter:12,fills:fixture.breps.map((_b,bodyIndex)=>({bodyIndex,color:'#dbeafe'}))});assert.deepEqual(four.views.map(v=>v.id),['front','top','right','iso']);const size={width:1000,height:1000,padding:40,hiddenLines:false},svg=renderSvg(four,size),png=await renderPng(four,size),image=pngImage(png);assert.deepEqual([image.width,image.height],[1000,1000]);assert.ok(image.hasBlack);verifyPrismaticTop(item.kind,native,fixture.breps[0],four,svg,png);assert.equal(wire(input),before);assert.equal(wire(fixture.breps),nativeBefore);
+});
+
+const originalBlindCase = {
+  kind: 'blind-drill-hole', sha256: 'b5a3b8b0078e2287f057668b756b05a1c5fa693ad3069f904eb1819cfe90774e',
+  featureIds: ['s', 'stock', 'drill'], outputIds: ['drill'],
+} as const;
+test('original authored blind-drill-hole: complete native cone and four-mode TOP have no false radial ink', async () => {
+  const bytes = readFileSync(resolve('test/fixtures/operation-matrix-prismatic', originalBlindCase.kind + '.json'));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), originalBlindCase.sha256);
+  assert.equal(originalBlindCase.sha256, blindInputSha256);
+  const input = JSON.parse(bytes.toString()) as CadPartDocument, before = wire(input), snapshot = evaluateCadPart(input, undefined, { profile: true });
+  assert.equal(wire(input), before); assert.equal(wire(snapshot.document), before);
+  assert.deepEqual(snapshot.features.map(f => ({ id: f.id, kind: f.kind })), input.features.map(f => ({ id: f.id, kind: f.kind })));
+  assert.deepEqual(input.features.map(f => f.id), originalBlindCase.featureIds);
+  assert.deepEqual(snapshot.outputs.map(o => o.id), originalBlindCase.outputIds);
+  assert.deepEqual(snapshot.outputs.map(o => o.feature), ['drill']);
+  assert.deepEqual(snapshot.recomputation.evaluated, ['stock', 'drill']); assert.deepEqual(snapshot.recomputation.reused, []);
+  assert.ok(snapshot.profile); assert.deepEqual(Object.keys(snapshot.profile).sort(), [...originalBlindCase.featureIds].sort());
+  for (const record of Object.values(snapshot.profile)) { assert.ok(Number.isFinite(record.wallTime) && record.wallTime >= 0); assert.ok(Object.values(record.calls).every(n => Number.isFinite(n) && n >= 0)); }
+  const proof = prepareBlindNativeProof(snapshot, () => {}), fixture = { input, snapshot, breps: snapshot.outputs.map(o => o.brep) }, nativeBefore = wire(snapshot.outputs.map(o => o.brep));
+  // Existing helper checks default custom camera main/small. Physical absence proof is actual four TOP in every mode.
+  await checkRenderedFixture(fixture);
+  assert.equal(BLIND_MODES.length, 4);
+  for (const mode of BLIND_MODES) {
+    const four = projectFourViews(fixture.breps, { segmentsPerQuarter: 12, fills: fixture.breps.map((_b, bodyIndex) => ({ bodyIndex, color: '#dbeafe' })), ...mode });
+    const size = { width: 1000, height: 1000, padding: 40, hiddenLines: false }, svg = renderSvg(four, size), png = await renderPng(four, size);
+    verifyBlindTop(proof, four, svg, png, { width: 1000, height: 1000, padding: 40 });
+  }
+  assert.equal(wire(input), before); assert.equal(wire(fixture.breps), nativeBefore);
 });

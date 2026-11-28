@@ -5,7 +5,7 @@ import {faceGeometry,type Brep} from '@barocss/cad';
 import type {ProjectionDocument} from '../src/index.js';
 import {parseBlackArcs,parsedLines,onArc} from './operation-matrix-svg.js';
 type ProjectedFillRow=NonNullable<ProjectionDocument['views'][number]['fills']>[number];
-type LoopProof={loopId:string;points:number[][];box:number[];z:number;edgeIds:string[];edges:Array<{edgeId:string;edgeName?:string}>};
+type LoopProof={loopId:string;kind?:'outer'|'inner';area?:number;points:number[][];box:number[];z:number;edgeIds:string[];edges:Array<{edgeId:string;edgeName?:string}>};
 export interface PrismaticNativeProof {kind:string;outputId:string;topFaces:Array<{faceId:string;loops:LoopProof[]}>;topCircles:Array<{edgeId:string;edgeName?:string;center:number[];radius:number}>;originalThroughHoleBottom?:LoopProof}
 const eps=1e-8,near=(a:number,b:number,t=eps)=>assert.ok(Number.isFinite(a)&&Math.abs(a-b)<=t,`${a} vs ${b}`),distance=(a:readonly number[],b:readonly number[])=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 function group(svg:string){const start=svg.indexOf('<g data-view="top"');assert.ok(start>=0);let depth=0;for(const m of svg.slice(start).matchAll(/<\/?g\b[^>]*>/g)){depth+=m[0].startsWith('</')?-1:1;if(depth===0)return svg.slice(start,start+m.index!+m[0].length);}throw Error('Unterminated TOP group');}

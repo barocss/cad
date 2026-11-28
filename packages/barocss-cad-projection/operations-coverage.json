@@ -289,6 +289,21 @@
         "profile-relief",
         "blind-drill-hole-top-regular-halfcone-seam"
       ]
+    },
+    {
+      "id": "owning-core-originals-165da252f",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/owning-core-public-165da252f/final-check-summary.json",
+      "caseIds": [
+        "fixed-native-nine",
+        "seven-kernel-files-39",
+        "blind-drill-hole-original-four-option-modes",
+        "projection-full237",
+        "model-nine-files67",
+        "agent-six-images",
+        "packed-node-es2022-no-dom"
+      ],
+      "scope": "Validated local branch: narrow owning D2236/D2237/D2241 source hunks with existing local fallback/context preserved. Initial 9 fixed native controls and 39 kernel tests; original blind4modes/24images; focus16 qualified reuse; fresh strict/lint/types/build/Projection 237/Model 67/Agent 6 and source-removed packed Node/no-DOM consumer. Native GP fixed; generic legal non-GP issue 776 remains OPEN/unqualified. Known six policy findings remain failures; PDF unrun. Independent algorithm candidates were not adopted."
     }
   ],
   "features": [
@@ -861,24 +876,46 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
+        "state": "current",
         "source": "packages/barocss-cad/test/blind-drill-hole.test.mjs",
-        "note": "Exact original three-feature blind drill has valid native mass/cone/entrance checks, but named TOP raw/SVG/PNG draws an unphysical smooth half-cone seam; issue775."
+        "note": "Validated local branch: exact original s/stock/drill document, one native output, default/tangentEdges/faceGuides/both modes with complete native TOP boundary and fixed no-extra-ink blue-material checks."
       },
-      "status": "recorded-failure",
+      "status": "current-pass",
       "evidence": [
+        "owning-core-originals-165da252f",
         "prismatic-detail-originals-82c570cb9"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Preserve the original input and failure; repair the owning HLR seam classification and rerun fixed negative interior-ink witnesses before any image qualification.",
+      "nextAction": "Retain this exact original four-mode regression and historical failure; other axes, drill angles, parameters, STEP and manufacturing remain separate.",
       "evidenceCases": [
+        {
+          "evidence": "owning-core-originals-165da252f",
+          "case": "blind-drill-hole-original-four-option-modes"
+        },
         {
           "evidence": "prismatic-detail-originals-82c570cb9",
           "case": "blind-drill-hole-top-regular-halfcone-seam"
         }
       ],
-      "scopeNotes": "Issue https://github.com/barocss/cad/issues/775: actual native edge drill_e18 and owner drill.point#1|drill.point#2#1 draw a 52.5px TOP radial line. Fixed interior world points[7,9],[8,9],[9,9] have RGB[30,32,38]. Native regular half-cone join is smooth; its singular apex does not justify a full radial contour. Positive entrance circle/mass/trim evidence remains separate. No registered public blind test or image pass; exact mesh-callback cause is not yet measured."
+      "scopeNotes": "Owning D2241 correction restores the actual regular half-cone join classification. Four modes each retain exact six native TOP boundary owners, full entrance/stock intervals, 24 rim plus 4 stock ink witnesses, and six fixed \u00b1radial blue/no-black/no-gray witnesses. Default custom camera main/small is bounded to existing frame/size/ink checks. Fresh full Projection 237 passed after qualified focus16 reuse; no all-cone or complete continuous contour theorem. Prior recorded failure remains an explicit historical variant.",
+      "variants": [
+        {
+          "id": "original-blind-halfcone-top-before-owning-fix",
+          "status": "recorded-failure",
+          "evidence": [
+            "prismatic-detail-originals-82c570cb9"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "prismatic-detail-originals-82c570cb9",
+              "case": "blind-drill-hole-top-regular-halfcone-seam"
+            }
+          ],
+          "scopeNotes": "Issue https://github.com/barocss/cad/issues/775: actual native edge drill_e18 and owner drill.point#1|drill.point#2#1 draw a 52.5px TOP radial line. Fixed interior world points[7,9],[8,9],[9,9] have RGB[30,32,38]. Native regular half-cone join is smooth; its singular apex does not justify a full radial contour. Positive entrance circle/mass/trim evidence remains separate. No registered public blind test or image pass; exact mesh-callback cause is not yet measured.",
+          "nextAction": "Preserve the original saved 52.5 px radial-stroke failure, strict/native positive evidence and issue 775 handoff as history. The exact original is rerun by the current four-mode regression."
+        }
+      ]
     },
     {
       "kind": "translate",
