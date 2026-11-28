@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2290: [D2290](notes/three-hexagon-walls-draft-2026-11-29/README.md), #14. Draft three consecutive original hexagon walls about one interior neutral with both native common edges.
+
 - D2289: [D2289](notes/step-coaxial-void-separation-2026-11-29/README.md), #16. Refuse certified annular STEP voids that touch or overlap along their common axial interval.
 
 - D2288: [D2288](notes/paired-trapezoidal-cavity-step-2026-11-29/README.md), #16. Verify both original cavity owners, signed volumes and the remaining wall in actual Studio STEP exchange.

@@ -8,21 +8,23 @@ import {
 
 type Refuse = (code: 'GEOMETRY' | 'PARAMETER', detail: string) => never;
 
-/** Turn both original wall supports about their lines on an interior horizontal plane. */
+/** Turn two or three consecutive original wall supports about an interior horizontal plane. */
 export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], neutral: number,
   angle: number, pull: 'z' | '-z', id: string, refuse: Refuse): Brep | undefined {
   const sideCount = 6;
-  if (brep.faces.length !== sideCount + 2 || names.length !== 2 || names[0] === names[1] ||
+  if (brep.faces.length !== sideCount + 2 || (names.length !== 2 && names.length !== 3) ||
     brep.coedges.some(use => !use.pcurve)) return;
   const prism = admittedPrism(brep);
   if (!prism) return;
   const { lower, upper, walls, caps } = prism;
-  const [first, second] = names.map(name => walls.findIndex(wall => wall.face.original.name === name));
-  const separation = Math.abs(first - second);
-  if (first < 0 || second < 0 || (separation !== 1 && separation !== sideCount - 1)) return;
+  const previousSide = (i: number) => (i + sideCount - 1) % sideCount;
+  const matches = names.map(name => walls.filter(wall => wall.face.original.name === name));
+  if (matches.some(found => found.length !== 1)) return;
+  const selected = new Set(matches.map(([wall]) => wall));
+  if (selected.size !== names.length ||
+    walls.filter((wall, i) => selected.has(wall) && !selected.has(walls[previousSide(i)])).length !== 1) return;
   if (!(lower[0].point[2] < neutral && neutral < upper[0].point[2])) return;
 
-  const selected = new Set([walls[first], walls[second]]);
   const slope = Math.tan(angle) * (pull === 'z' ? 1 : -1);
   const shiftAt = (z: number) => -(z - neutral) * slope;
   const parallel = () => refuse('GEOMETRY', 'Draft cannot intersect the selected and adjacent wall supports.');
@@ -30,7 +32,7 @@ export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], 
     const shift = shiftAt(corners[0].point[2]);
     const supports = walls.map(wall => selected.has(wall) ? { ...wall, origin: add(wall.origin, scale(wall.normal, shift)) } : wall);
     const points = corners.map(({ point }, i) => {
-      const previous = (i + sideCount - 1) % sideCount;
+      const previous = previousSide(i);
       return selected.has(walls[previous]) || selected.has(walls[i])
         ? meetPrismSupports(supports[previous], supports[i], point, 0, parallel) : point;
     });

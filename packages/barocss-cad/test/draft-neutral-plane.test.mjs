@@ -217,6 +217,49 @@ test('adjacent hexagon Draft refuses a collapsed edge at either cap', () => {
       error => error.code === 'GEOMETRY' && /collapse or cross a wall of the hexagonal section/.test(error.message));
 });
 
+function threeHexagonWalls(options = {}) {
+  const input = hexagonDocument({ angle: 10, neutral: 4, faces: ['n1.side0', 'n1.side1', 'n1.side2'], ...options });
+  input.features[0].points = [[0, 0], [40, 0], [40, 20], [30, 30], [10, 30], [0, 20]];
+  input.features[1].height = 40;
+  return input;
+}
+
+test('three consecutive hexagon Draft walls retain both exact compound corners', () => {
+  for (const [angle, pull] of [[10, 'z'], [-12, 'z'], [10, '-z']]) {
+    const input = threeHexagonWalls({ angle, pull }), { outputs: [output] } = evaluateCadPart(input), { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, coedges: 36, edges: 18, vertices: 12 });
+    assert.ok(brep.coedges.every(use => use.pcurve));
+    const t = Math.tan(angle * Math.PI / 180) * (pull === '-z' ? -1 : 1);
+    // The clipped polygon area is 1100 − (60 + 10√2)q + (√2 − 1/2)q², with q = (z − 4)t.
+    const expected = 44000 - (60 + 10 * Math.SQRT2) * 640 * t + (Math.SQRT2 - .5) * (46720 / 3) * t ** 2;
+    close(massPropertiesOf(output).volume, expected, 1e-7, 'three-side hexagon Draft volume');
+    for (const [name, corner] of [
+      ['n1.side0|n1.side1', (q, z) => [40 - q, q, z]],
+      ['n1.side1|n1.side2', (q, z) => [40 - q, 20 + (1 - Math.SQRT2) * q, z]],
+    ]) {
+      const edge = brep.edges.find(candidate => candidate.name === name);
+      assert.ok(edge && edge.curve.degree === 1 && edge.curve.controlPoints.length === 2);
+      for (const z of [0, 40])
+        assert.ok(edge.curve.controlPoints.some(point => samePoint(point, corner((z - 4) * t, z))));
+    }
+    const reversed = threeHexagonWalls({ angle, pull, faces: [...input.features[2].faces].reverse() });
+    assert.deepEqual(evaluateCadPart(reversed).outputs[0].brep, brep);
+  }
+});
+
+test('three-wall hexagon Draft admits a chain across the wrap and refuses disconnected or collapsed walls', () => {
+  const wrapped = threeHexagonWalls({ faces: ['n1.side5', 'n1.side1', 'n1.side0'] });
+  const [output] = evaluateCadPart(wrapped).outputs;
+  assert.ok(checkBrep(output.brep, { strict: true }).valid);
+  const t = Math.tan(Math.PI / 18);
+  close(massPropertiesOf(output).volume, 44000 - 80 * 640 * t + (46720 / 3) * t ** 2, 1e-7, 'wrapped group volume');
+  const disconnected = threeHexagonWalls({ faces: ['n1.side0', 'n1.side2', 'n1.side4'] });
+  assert.throws(() => evaluateCadPart(disconnected), error => error.code === 'SELECTION' && /neutral plane/.test(error.message));
+  assert.throws(() => evaluateCadPart(threeHexagonWalls({ angle: 40 })), error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
+});
+
 test('adjacent box Draft locates the neutral edge at the translated negative-pull base', () => {
   const input = cornerDocument({ target: 'm', faces: [back, 'n1.top'], pull: '-x', neutral: 33 });
   input.features.splice(2, 0, { id: 'm', kind: 'translate', target: 'n1', offset: [-7, 11, -3] });
