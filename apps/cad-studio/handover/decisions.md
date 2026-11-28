@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2286: [D2286](notes/nested-part-inspector-routing-2026-11-29/README.md), #44. Extract nested inspector routing and compare actual selection, face-diagnosis attachment and outgoing pin.
+
 - D2285: [D2285](notes/adjacent-hexagon-draft-2026-11-29/README.md), #14. Turn two original adjacent hexagonal prism walls about an interior neutral plane and retain the native common edge.
 
 - D2284: [D2284](notes/agent-paired-trapezoidal-cavity-review-2026-11-29/README.md), #324. Pin the second cavity's axial wall edit, retained first shell and web through local Agent review and explicit Studio approval.

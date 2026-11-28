@@ -146,8 +146,7 @@ import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { commands, refOf, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import type { PlacedMeasureSource } from './app/measureTargets';
-import { hostsOf, nestedCard, renderKeysOf, singleNested, singleTop, viewportInstanceSelection } from './assembly/nestedSelection';
-import { NestedPartPanel } from './ui/NestedPartPanel';
+import { hostsOf, renderKeysOf, singleTop, viewportInstanceSelection } from './assembly/nestedSelection';
 import { snapshotInstanceIsolation, type SketchState, type ViewportHandle } from './viewport/Viewport';
 import { countRender, onBlockRender } from './devRenders';
 import { AssemblyCutHud } from './ui/AssemblyCutHud';
@@ -185,7 +184,7 @@ import { useWorkingVersionComparison } from './storage/useWorkingVersionComparis
 import type { CheckpointReview } from './files/taskCheckpoint';
 import { isLocalTaskRunHost, retiresTaskRunReview, type TaskRunLaunch, type TaskRunStatus } from './chat/taskRunOffer';
 import { useApprovalEvidenceAttachment } from './chat/useApprovalEvidenceAttachment';
-import { useFaceDiagnosisAttachment } from './chat/useFaceDiagnosisAttachment';
+import { useStudioNestedPartInspector } from './app/useStudioNestedPartInspector';
 import type { CandidateReview } from './files/taskCandidateReview';
 import { linkSource } from './storage/linked';
 import { partCutList } from '@barocss/cad-model/app/cutList';
@@ -1609,10 +1608,13 @@ export function App() {
     : shownDoc !== doc || marker !== null || inPlace || jointTree || exploded || stepsDisp || cutDraft || workingComparison
       || section || previewMode !== 'none' || routePanelOpen || isolatedInstances
       ? 'Return to the current master Model without a pose, section, isolation or step preview to move parts.' : null;
-  const nestedSelected = singleNested(instanceSel);
-  const canAttachFaceDiagnosis = approvalAttachmentsEnabled && shownDoc === doc && marker === null && !cutDraft && !rendering && !drawing && !sketch;
-  const faceDiagnosis = useFaceDiagnosisAttachment({ enabled: canAttachFaceDiagnosis, part: nestedSelected ?? null, project: project.view.store,
-    owner: () => project.opening() ? undefined : openIntent.current });
+  const { panel: nestedPartPanel, diagnosis: faceDiagnosis } = useStudioNestedPartInspector({
+    model: { doc, shown: shownDoc, evaluate: evaluateVersion, workerSession },
+    instances: { selection: instanceSel, bodies: instanceBodies, sources: instanceSources },
+    view: { rendering, drawing, sketching: !!sketch, measuring: !!measure, cutting: !!cutDraft },
+    approval: { enabled: approvalAttachmentsEnabled, working: marker === null, chatRunning, project: project.view.store,
+      owner: () => project.opening() ? undefined : openIntent.current, openChat: () => setChat(true) },
+  });
   // (A nested path lights only the host's bodies from that part; a top-level id, the whole placed part.)
   const viewportInstanceSel = useMemo(() => viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies]) as string[];
   const { threads, instancesStepped, hasInstances } = useViewportBodyDetails({
@@ -1868,17 +1870,7 @@ export function App() {
       {measurementReadouts.panel}
       {cutDraft && !rendering && !sketch && !measure && <AssemblyCutHud draft={cutDraft} instances={doc.instances ?? NO_INSTANCES} problem={cutEditor.problem()}
         onChange={cutEditor.change} onAddSelected={cutEditor.addSelected} onApply={cutEditor.apply} onCancel={cutEditor.cancel} />}
-      {!rendering && !sketch && !measure && !!nestedSelected && (() => {
-        const host = hostsOf(instanceSel)[0], entry = instanceBodies.get(host);
-        // The card describes the displayed variant/context, just like its evaluated bodies.
-        const inst = shownDoc.instances?.find(i => i.id === host), source = instanceSources.get(host);
-        const current = entry && inst && source?.ok ? entry.sourceKey === source.key && samePlacement(entry.inst, inst) : false;
-        const card = nestedCard(shownDoc, nestedSelected, entry, current);
-        return card ? <NestedPartPanel key={workerSession} card={card} doc={shownDoc} evaluate={cutDraft ? undefined : evaluateVersion}
-          onAttachFaceDiagnosis={canAttachFaceDiagnosis && !chatRunning ? selection => {
-            if (faceDiagnosis.attach(selection, doc)) setChat(true);
-          } : undefined} /> : null;
-      })()}
+      {nestedPartPanel}
       {!rendering && !drawing && !sketch && !measure && !active && !assembly.draft && !bomOpen && !libraryOpen && !paramsOpen && instanceSel.length > 1
         && instanceSel.every(id => !id.includes('/') && doc.instances?.some(i => i.id === id)) && <SelectedInstancesPanel
           doc={doc} moveBlocked={groupMoveBlocked} instances={doc.instances!.filter(i => instanceSel.includes(i.id))}
