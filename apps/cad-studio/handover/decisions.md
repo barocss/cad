@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2278: [D2278](notes/studio-box-height-from-corners-2026-11-29/README.md), #629. Match an original Box height to the second Box corner and retain both native owners through Studio reopen.
+
 - D2277: [D2277](notes/gearbox-gland-rim-reconstruction-2026-11-29/README.md), #780. Restore the original no-pcurve gland rim in raw projection, SVG, CPU PNG and actual Studio Drawing.
 
 - D2276: [D2276](notes/app-history-preview-routing-2026-11-29/README.md), #44. Extract Align and opposite Flange preview routing and compare the original desktop state and native outputs.
