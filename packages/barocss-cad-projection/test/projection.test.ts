@@ -69,7 +69,7 @@ test('polyline SVG keeps sampled points and invalid input is refused', () => {
   assert.equal(curveSvg({ kind: 'polyline', points: [[0, 0], [1, 2], [4, 3]] }), '<path d="M 0 0 L 1 2 L 4 3"/>');
   assert.throws(() => projectBreps([]), /no B-rep/);
   assert.throws(() => projectBreps(breps(), { view: { toward: [0, 0, 0], up: [0, 1, 0] } }), /nonzero/);
-  for (const up of [[0, 0, 0], [0, 0, 1]] as const) assert.throws(() => projectBreps(breps(), { view: { toward: [0, 0, 1], up } }));
+  for (const up of [[0, 0, 0], [0, 0, 1]] as [number, number, number][]) assert.throws(() => projectBreps(breps(), { view: { toward: [0, 0, 1], up } }));
   assert.throws(() => curveSvg({ kind: 'arc', center: [0, 0], u: [1, 0], v: [0, 0], t0: 0, t1: 1e12 }), /render limit/);
   assert.throws(() => renderSvg(fixture({ kind: 'line', a: [0, 0], b: [1, 1] }), { width: 0 }), /dimensions/);
 });
@@ -115,13 +115,13 @@ test('a native occluded bottom rim keeps its genuinely clipped analytic interval
   assert.ok(coordinates);
   for (const [t, offset] of [[arc.t0, 1], [arc.t1, 3]]) {
     const x = Number(coordinates[offset]), y = Number(coordinates[offset + 1]);
-    const transformed = [arc.center[0] + arc.u[0] * x + arc.v[0] * y, arc.center[1] + arc.u[1] * x + arc.v[1] * y];
-    const expected = [arc.center[0] + arc.u[0] * Math.cos(t) + arc.v[0] * Math.sin(t), arc.center[1] + arc.u[1] * Math.cos(t) + arc.v[1] * Math.sin(t)];
+    const transformed: [number, number] = [arc.center[0] + arc.u[0] * x + arc.v[0] * y, arc.center[1] + arc.u[1] * x + arc.v[1] * y];
+    const expected: [number, number] = [arc.center[0] + arc.u[0] * Math.cos(t) + arc.v[0] * Math.sin(t), arc.center[1] + arc.u[1] * Math.cos(t) + arc.v[1] * Math.sin(t)];
     assert.ok(Math.hypot(transformed[0] - expected[0], transformed[1] - expected[1]) < 1e-12);
   }
 });
 
-test('an equivalent reweighted circle representation reports polyline degradation', () => {
+test('a common positive weight scale preserves the native plate and its analytic circles', () => {
   const bodies = structuredClone(breps());
   let changed = 0;
   for (const body of bodies) for (const edge of body.edges) if (edge.curve.degree === 2 && edge.curve.weights) {
@@ -129,9 +129,12 @@ test('an equivalent reweighted circle representation reports polyline degradatio
     changed++;
   }
   assert.ok(changed > 0);
+  const before = JSON.stringify(bodies);
   const doc = projectBreps(bodies, { view: 'top' });
-  assert.ok(doc.diagnostics.some(d => d.code === 'POLYLINE_APPROXIMATION'));
-  assert.ok(doc.views[0].projection.edges.some(e => e.pieces.some(p => p.curve.kind === 'polyline')));
+  assert.deepEqual(doc, projectBreps(breps(), { view: 'top' }), 'The complete reweighted solid scene keeps the canonical geometry and visibility.');
+  assert.ok(doc.views[0].projection.edges.some(e => e.pieces.some(p => p.visible && p.curve.kind === 'arc')));
+  assert.ok(!doc.diagnostics.some(d => d.code === 'POLYLINE_APPROXIMATION'));
+  assert.equal(JSON.stringify(bodies), before);
 });
 
 
@@ -172,5 +175,5 @@ test('invalid or ambiguous camera definitions are refused', () => {
   assert.throws(() => projectBreps(bodies, { camera: { ...camera, up: [1, -1, 1] } }), /parallel/);
   assert.throws(() => projectBreps(bodies, { camera: { ...camera, position: [NaN, 0, 0] } }), /finite/);
   assert.throws(() => projectBreps(bodies, { camera: { ...camera, target: [0, Infinity, 0] } }), /finite/);
-  assert.throws(() => projectBreps(bodies, { camera: { position: [1, 0, 0], up: [0, 0, 1] } as ProjectionCamera }), /finite/);
+  assert.throws(() => projectBreps(bodies, { camera: { position: [1, 0, 0], up: [0, 0, 1] } as unknown as ProjectionCamera }), /finite/);
 });
