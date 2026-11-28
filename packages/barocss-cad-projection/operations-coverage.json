@@ -303,7 +303,25 @@
         "agent-six-images",
         "packed-node-es2022-no-dom"
       ],
-      "scope": "Validated local branch: narrow owning D2236/D2237/D2241 source hunks with existing local fallback/context preserved. Initial 9 fixed native controls and 39 kernel tests; original blind4modes/24images; focus16 qualified reuse; fresh strict/lint/types/build/Projection 237/Model 67/Agent 6 and source-removed packed Node/no-DOM consumer. Native GP fixed; generic legal non-GP issue 776 remains OPEN/unqualified. Known six policy findings remain failures; PDF unrun. Independent algorithm candidates were not adopted."
+      "scope": "Validated local branch: narrow owning D2236/D2237/D2241 source hunks with existing local fallback/context preserved. Initial 9 fixed native controls and 39 kernel tests; original blind4modes/24images; focus16 qualified reuse; fresh strict/lint/types/build/Projection 237/Model 67/Agent 6 and source-removed packed Node/no-DOM consumer. Native GP fixed; generic legal non-GP issue 776 was unqualified at that checkpoint; its original failure evidence remains, with later D2246 follow-up recorded separately. Known six policy findings remain failures; PDF unrun. Independent algorithm candidates were not adopted."
+    },
+    {
+      "id": "d2246-original-non-gp-7df50d864",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/d2246-7df50d864/final-check-summary.json",
+      "caseIds": [
+        "original-legal-non-gp",
+        "original-native-nine",
+        "canonical-typed-two",
+        "seven-kernel-files41",
+        "projection-full237",
+        "model-nine-files67",
+        "agent-six-images",
+        "packed-node-es2022-no-dom",
+        "provided-degree-elevated-cubic",
+        "provided-full-knot-inserted-five-pole"
+      ],
+      "scope": "Validated local branch: exact owning D2246 three-file correction. Mandatory 66618 CAD types/fullbuild and 12 fixed native cases/kernel 41 pass, qualified reuse through exact 439 runtime/config/tools/dist. Broad 11414 fresh 237 / Model 67 / Agent 6/packed consumer pass. Two additional representations are recorded unqualified failures under issue777, not primary coverage. Known six policy findings remain failures; PDF unrun."
     }
   ],
   "features": [
@@ -18892,5 +18910,61 @@
     ],
     "historicalEvidenceRetained": "frk/frame-arc-hollow.json",
     "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/tslot-frame-8e4fafe2c/final-check-summary.json"
+  },
+  "d2246OwningCheckpoint": {
+    "status": "validated-local-branch",
+    "evidence": "d2246-original-non-gp-7df50d864",
+    "owningCommit": "6b22a5461576dcc6ac16821dd82c1281468cee86",
+    "changedKernelAndTestFiles": 3,
+    "runtimeSources": 439,
+    "primaryRowsChanged": 0,
+    "mandatorySession": 66618,
+    "mandatoryNativeCases": 12,
+    "kernelTestFiles": 7,
+    "kernelTests": 41,
+    "existingImagesByteExact": 18,
+    "qualifiedReuse": [
+      "mandatory-CAD-types-fullbuild",
+      "mandatory-native12-kernel41"
+    ],
+    "freshBroadSession": 11414,
+    "freshProjectionTests": 237,
+    "freshModelTests": 67,
+    "freshAgentImages": 6,
+    "freshPackedConsumer": "source-removed Node/strict ES2022/no-DOM",
+    "original776Variant": {
+      "status": "current-pass-bounded",
+      "weights": [
+        2e-06,
+        1,
+        1000000.0
+      ],
+      "strictValid": true,
+      "fixedPeakRawDistanceMM": 0,
+      "fixedPeakSvgDistanceMM": 0,
+      "cpuInk": true,
+      "priorFailureHistoryRetained": true
+    },
+    "additionalRepresentationVariants": [
+      {
+        "id": "provided-degree-elevated-cubic",
+        "status": "recorded-failure",
+        "qualification": "UNQUALIFIED",
+        "issue": "https://github.com/barocss/cad/issues/777"
+      },
+      {
+        "id": "provided-full-knot-inserted-five-pole",
+        "status": "recorded-failure",
+        "qualification": "UNQUALIFIED",
+        "issue": "https://github.com/barocss/cad/issues/777"
+      }
+    ],
+    "limits": [
+      "No general native representation or q-error certificate",
+      "Parametric lineage captured, not fully independently proved",
+      "Six historical code-shape failures remain; no new/increased finding",
+      "PDF not run"
+    ],
+    "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/d2246-7df50d864/final-check-summary.json"
   }
 }
