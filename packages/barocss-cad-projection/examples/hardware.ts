@@ -23,13 +23,16 @@ for (const id of ids) {
   const before = JSON.stringify(fixture.breps), inputBefore = JSON.stringify(fixture.input), projectionOptions = { fills: fixture.fillSelections, segmentsPerQuarter: 12 };
   const singleStart = performance.now(), single = projectBreps(fixture.breps, { ...projectionOptions, camera: fixture.camera }), singleMs = performance.now() - singleStart;
   const fourStart = performance.now(), four = projectFourViews(fixture.breps, projectionOptions), fourMs = performance.now() - fourStart;
+  const top = id === 'r12c-connector-usb-c-opening' ? projectBreps(fixture.breps, { ...projectionOptions, view: 'top' }) : undefined;
   const outputs = {
     single: await save(`${id}-camera`, single, { width: 900, height: 700, padding: 40, hiddenLines: false }),
     four: await save(`${id}-four`, four, { width: 1000, height: 1000, padding: 40, hiddenLines: false }),
     small: await save(`${id}-small`, single, { width: 320, height: 240, padding: 16, hiddenLines: false }),
+    ...(top ? { topMain: await save(`${id}-top-main`, top, { width: 900, height: 700, padding: 40, hiddenLines: false }),
+      topSmall: await save(`${id}-top-small`, top, { width: 320, height: 240, padding: 16, hiddenLines: false }) } : {}),
   };
   const projectionInputUnchanged = JSON.stringify(fixture.breps) === before && JSON.stringify(fixture.input) === inputBefore;
   if (!projectionInputUnchanged) throw new Error(`${id}: projection mutated the native input.`);
-  await writeFile(resolve(directory, `${id}-receipt.json`), JSON.stringify({ id, ...fixture.metadata, input: fixture.input, camera: fixture.camera, projectionOptions, timings: { buildMs, singleMs, fourMs }, outputs, projectionInputUnchanged, single: receipt(single), four: receipt(four) }, null, 2) + '\n');
+  await writeFile(resolve(directory, `${id}-receipt.json`), JSON.stringify({ id, ...fixture.metadata, input: fixture.input, camera: fixture.camera, projectionOptions, timings: { buildMs, singleMs, fourMs }, outputs, projectionInputUnchanged, single: receipt(single), four: receipt(four), top: top ? receipt(top) : undefined }, null, 2) + '\n');
   process.stdout.write(JSON.stringify({ id, directory, projectionInputUnchanged, outputs }) + '\n');
 }

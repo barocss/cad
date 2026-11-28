@@ -184,6 +184,15 @@
         "r12b-internal-m2-z40"
       ],
       "scope": "Only literal direct internal-gear m2/z40 width10 rim100.184 fresh package tests,types/build/coverage,actual packed CAD-dist to Projection-dist and packaged hardware CLI six accepted image bytes,strict ES2022/noDOM,and independent40 native TOP tip arcs with separate actual SVG parser/PNG checks at main and small sizes passed. Numerical N/2N area and sampled fitted-flank checks remain distinct; schematic root/manufacturingValidated=false retained. Other hardware modes and unresolved Spring remain pending."
+    },
+    {
+      "id": "hardware-connector-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/connector-package/validation/final-check-summary.json",
+      "caseIds": [
+        "r12c-connector-usb-c-opening"
+      ],
+      "scope": "214 fresh package tests, types/build/inventory, fresh actual packed CAD-dist to Projection-dist both literal hardware cases with 16 accepted SVG/PNG files, strict ES2022/noDOM and 34 separate native/raw/SVG/CPU connector outline witnesses plus material probes passed. Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification."
     }
   ],
   "features": [
@@ -1952,16 +1961,30 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-connector-usb-c-opening",
+        "note": "Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "hardware-connector-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected connector-body case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact two-output literal representative. Qualify other connector modes independently before adding pass status.",
+      "evidenceCases": [
+        {
+          "evidence": "hardware-connector-scoped-20261128",
+          "case": "r12c-connector-usb-c-opening"
+        }
+      ],
+      "scopeNotes": "Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification.",
+      "hardwareRepresentative": {
+        "case": "r12c-connector-usb-c-opening",
+        "status": "current-pass",
+        "evidence": "hardware-connector-scoped-20261128",
+        "scope": "Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification."
+      }
     },
     {
       "kind": "gusset",
@@ -17040,7 +17063,7 @@
         "units": "mm"
       },
       "provenanceContract": "hardware-portable-input-v1",
-      "scope": "Only the exact literal direct internal-gear representative earned frozen-source package,packed public CPU output and independent40TOPwitness qualification. Other seven hardware cases are not registered or qualified.",
+      "scope": "The exact internal-gear and complete four-feature/two-output connector literals are qualified. Other hardware modes and representatives remain pending.",
       "cases": [
         {
           "id": "r12b-internal-m2-z40",
@@ -17117,6 +17140,150 @@
             }
           ],
           "scope": "Literal direct schematic-root m2/z40,width10,rim100 only; exact rational circular carriers and40native tooth phases/cap trims; fitted involutes remain numerical sampled checks. manufacturingValidated=false. Other modes remain pending."
+        },
+        {
+          "id": "r12c-connector-usb-c-opening",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "connector-body",
+          "qualifiedFeatureId": "b",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "ps",
+                "kind": "sketch",
+                "profile": "rectangle",
+                "min": [
+                  0,
+                  0
+                ],
+                "max": [
+                  40,
+                  20
+                ]
+              },
+              {
+                "id": "p",
+                "kind": "extrude",
+                "sketch": "ps",
+                "height": 10
+              },
+              {
+                "id": "o",
+                "kind": "connector-opening",
+                "target": "p",
+                "face": "p.top",
+                "row": {
+                  "id": "usb-c",
+                  "name": "USB-C receptacle opening",
+                  "opening": {
+                    "shape": "stadium",
+                    "width": 8.34,
+                    "height": 2.56,
+                    "depth": 6.2
+                  },
+                  "body": {
+                    "shape": "stadium",
+                    "width": 8.25,
+                    "height": 2.4,
+                    "length": 6.51
+                  },
+                  "keepOut": {
+                    "margin": 1,
+                    "depth": 15
+                  },
+                  "source": "U1 (D139): Wikipedia, \"USB hardware\", the connector dimensions table"
+                },
+                "center": [
+                  20,
+                  10,
+                  10
+                ]
+              },
+              {
+                "id": "b",
+                "kind": "connector-body",
+                "opening": "o"
+              }
+            ]
+          },
+          "source": {
+            "kind": "connector-body",
+            "source": "packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json",
+            "sourceSha256": "027d8082d141611ef3903b3a06f8d66ef0561844f0f229a6fecee197992f9a0e",
+            "oracle": "The stadium (w \u2212 h)h + \u03c0h\u00b2/4: the panel 8000 less A_o\u00b76.2, its centroid by moments; the body A_b\u00b76.51 from z 3.8 to 10.31 (0.31 out of the face).",
+            "expect": {
+              "outputs": [
+                {
+                  "volume": {
+                    "value": 7876.347290497422,
+                    "relTol": 1e-10
+                  },
+                  "centroid": {
+                    "value": [
+                      20,
+                      10,
+                      4.970171433611321
+                    ],
+                    "absTol": 1e-07
+                  },
+                  "bodies": 1,
+                  "topology": [
+                    {
+                      "shells": 1,
+                      "genus": 0
+                    }
+                  ]
+                },
+                {
+                  "volume": {
+                    "value": 120.85094617181214,
+                    "relTol": 1e-10
+                  },
+                  "centroid": {
+                    "value": [
+                      20,
+                      10,
+                      7.055
+                    ],
+                    "absTol": 1e-07
+                  },
+                  "bodies": 1,
+                  "topology": [
+                    {
+                      "shells": 1,
+                      "genus": 0
+                    }
+                  ]
+                }
+              ],
+              "stepRoundTrip": {
+                "relTol": 1e-06
+              }
+            },
+            "selection": "conformance-part-document",
+            "selectionBasis": "Exact positive FINAL-feature literal input.partDocument; retain both native outputs",
+            "preparedInputSha256": "5c7632a8b9a060e30a52fe1c0e587ad9314cbc6aba5a4b3b77dc02a8270ef380",
+            "portableInputSha256": "29dfad14d0160a3b7154979581864cebfbdb5c21cc2c61343ba8461bc5316ef9"
+          },
+          "externalAcceptance": "High accepted saved-native continuation 79781. Fresh package construction and final qualification subsequently passed as recorded in connectorFinalQualification.",
+          "scope": "Exact four-feature panel/opening/insert document; both native outputs retained. Blind floor contact; row-defined envelope only. No STEP/electrical/manufacturing/fit certification.",
+          "evidence": [
+            "hardware-connector-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "hardware-connector-scoped-20261128",
+              "case": "r12c-connector-usb-c-opening"
+            }
+          ]
         }
       ],
       "ownerFocusedObservations": {
@@ -17143,6 +17310,24 @@
         "coreCompatibility": "Referenced2261exact owning files,not rerun",
         "old212Images": "Retained exact-source records,no rerender",
         "scope": "This one literal representative only."
+      },
+      "connectorFinalQualification": {
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/connector-package/validation/final-check-summary.json",
+        "freshPackageTests": 214,
+        "freshPackedBothCasesImages": 16,
+        "freshConnectorCliImages": 10,
+        "independentConnectorOutlineWitnesses": 34,
+        "independentSvgAndPngSizes": [
+          "900x700",
+          "320x240"
+        ],
+        "strictES2022NoDOM": true,
+        "sourceQualifiedCompatibilityReuse": "CAD 54 HLR / 7 sweep / build, Agent 6 images, Model 67 tests/types; exact ed58725 source/dist/config evidence, not rerun.",
+        "knownNotRerun": [
+          "Six code-policy findings",
+          "Historical PDF golden failures"
+        ],
+        "scope": "Exact four-feature panel/opening/insert literal only, retaining both actual native outputs. Plane/cylinder supports and rational semicircle trims, blind floor contact, native clearances and report contracts checked. No general connector, STEP, electrical, manufacturing or fit certification."
       }
     }
   ],

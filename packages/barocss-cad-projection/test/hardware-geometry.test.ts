@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { brepMassProperties, checkBrep, transformBrep } from '@barocss/cad';
 import { hardwareCaseIds, hardwareInput, hardwareSources } from '../examples/hardware-inputs.js';
 import { buildHardwareCase } from '../examples/hardware-fixtures.js';
-import { verifyHardwareBrep, verifyHardwareGeometry } from '../examples/hardware-oracles.js';
+import { verifyConnectorBrep, verifyHardwareBrep, verifyHardwareGeometry } from '../examples/hardware-oracles.js';
 
 const id = 'r12b-internal-m2-z40';
 test('the literal internal gear retains native trims, phases, reports and independent numerical checks', () => {
@@ -42,7 +42,7 @@ test('a valid half-tooth rotation retains mass and topology but fails the author
 });
 
 test('one portable full document preserves exact source SHA and independent authored copies', () => {
-  assert.deepEqual(hardwareCaseIds, [id]);
+  assert.deepEqual(hardwareCaseIds, [id, 'r12c-connector-usb-c-opening']);
   const source = hardwareSources[id], bytes = readFileSync(resolve('../..', source.source));
   const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
   assert.equal(hash(bytes), source.sourceSha256);
@@ -52,4 +52,44 @@ test('one portable full document preserves exact source SHA and independent auth
   assert.deepEqual(input, JSON.parse(bytes.toString('utf8')).input.partDocument);
   assert.notEqual(input, next); assert.notEqual(input.features, next.features); assert.notEqual(input.features[0], next.features[0]);
   assert.throws(() => hardwareInput('worm' as typeof id), /Unknown hardware case/);
+});
+
+const connectorId = 'r12c-connector-usb-c-opening';
+test('literal connector preserves both native outputs, exact source and blind-pocket reports', () => {
+  const fixture = buildHardwareCase(connectorId), proof = fixture.metadata.proof;
+  assert.equal(proof.authoredInputUnchanged, true);
+  assert.deepEqual(fixture.final.outputs.map(output => output.id), ['o', 'b']);
+  assert.equal(fixture.breps.length, 2);
+  fixture.breps.forEach((brep, i) => assert.equal(brep, fixture.final.outputs[i].brep));
+  assert.equal(proof.report.envelopeOnly, true);
+  assert.equal(proof.body.overlap, 0);
+  proof.proofs[1].geometry.ranges.forEach((range, axis) => range.forEach((value, bound) => assert.ok(Math.abs(value - [[15.875, 24.125], [8.8, 11.2], [3.8, 10.31]][axis][bound]) <= 1e-8)));
+  const source = hardwareSources[connectorId], bytes = readFileSync(resolve('../..', source.source));
+  const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
+  assert.equal(hash(bytes), source.sourceSha256);
+  assert.equal(hash(JSON.stringify(fixture.input)), source.portableInputSha256);
+  assert.equal(hash(JSON.stringify(fixture.input, null, 2) + '\n'), source.preparedInputSha256);
+  assert.deepEqual(fixture.input, JSON.parse(bytes.toString('utf8')).input.partDocument);
+  const next = hardwareInput(connectorId);
+  assert.notEqual(next, fixture.input); assert.notEqual(next.features, fixture.input.features);
+  assert.throws(() => verifyHardwareGeometry(connectorId, fixture.input, fixture.final, '{}'), /authored input/);
+});
+
+test('valid connector translations and centered rotations fail placement despite invariant volume', () => {
+  const fixture = buildHardwareCase(connectorId), original = fixture.breps[1], before = JSON.stringify(original);
+  const mass = brepMassProperties(original, 1);
+  const controls = [
+    { name: 'translation', matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [.01, 0, 0] },
+    { name: 'centered-quarter-turn', matrix: [0, -1, 0, 1, 0, 0, 0, 0, 1], offset: [30, -10, 0] },
+  ] as const;
+  for (const control of controls) {
+    const wrong = transformBrep(original, control), wrongMass = brepMassProperties(wrong, 1);
+    const topology = checkBrep(wrong, { strict: true });
+    assert.equal(topology.valid, true);
+    assert.deepEqual(topology.topology.map(({ shells, genus }) => ({ shells, genus })), [{ shells: 1, genus: 0 }]);
+    assert.ok(Math.abs(wrongMass.volume - mass.volume) <= 1e-7);
+    wrongMass.centroid.forEach((value, axis) => assert.ok(Math.abs(value - mass.centroid[axis] - (control.name === 'translation' && axis === 0 ? .01 : 0)) <= 1e-9));
+    assert.throws(() => verifyConnectorBrep(wrong, true), /stadium axis|differs from/);
+  }
+  assert.equal(JSON.stringify(original), before);
 });

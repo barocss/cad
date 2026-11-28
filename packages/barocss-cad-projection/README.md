@@ -387,7 +387,7 @@ Fixture source may be saved in a tested checkpoint while its final image qualifi
 pnpm --filter @barocss/cad-projection example:hardware r12b-internal-m2-z40 /tmp/cad-projection-hardware
 ```
 
-This independent example retains the complete literal m2/z40 internal-gear input and all actual one-shot native outputs. It writes camera (900 × 700), four-view (1000 × 1000) and small (320 × 240) SVG and CPU PNG with hidden lines off and whole-output blue. Native rational circular boundaries remain vectors; the involute flanks are fitted cubics. The schematic root warning and `manufacturingValidated=false` remain explicit. Only this case is registered.
+This independent example retains the complete literal m2/z40 internal-gear input and all actual one-shot native outputs. It writes camera (900 × 700), four-view (1000 × 1000) and small (320 × 240) SVG and CPU PNG with hidden lines off and whole-output blue. Native rational circular boundaries remain vectors; the involute flanks are fitted cubics. The schematic root warning and `manufacturingValidated=false` remain explicit. Only this internal-gear case is qualified.
 
 The four focused tests and 184 fresh package tests passed, with types, builds and actual packed CPU consumers. All six image bytes equal the accepted external baseline. Forty native TOP tip arcs also passed a separate SVG parser and PNG checks at main and small sizes. Strict ES2022 consumers require no DOM. The final record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/internal-gear-package/validation/final-check-summary.json`. This qualification covers only this literal case; unresolved Spring and other hardware generators remain separate.
 
@@ -400,3 +400,7 @@ When every input triangle has the same defined normalized color, active targets 
 The measured Wheel has 404,464 triangles and 202,380 output polygons. This does not guarantee capacity for arbitrary assemblies. Its known black line fragments remain unresolved; color capacity does not qualify the WormWheel feature or pending generator gallery.
 
 The applied policy passed 47 focused and 211 whole-package tests, strict types/build/inventory, six Agent image comparisons, 67 Model drawing/printing tests and 96 selected prior color-image comparisons. Actual packed CPU Wheel outputs match four reference bytes and strict ES2022 imports require no DOM. The final record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/fill-capacity/validation/final-check-summary.json`. Historical code-policy and PDF findings remain failures, not fresh passes.
+
+### Connector literal
+
+`pnpm --filter @barocss/cad-projection example:hardware r12c-connector-usb-c-opening /tmp/connector-example` runs the complete four-feature panel/opening/insert document. Both native outputs are retained. The CLI writes camera, four-view, small, TOP main and TOP small SVG/PNG files (ten files). The blind pocket floor touches the insert at Z=3.8 mm; lateral gaps are 0.045/0.08 mm. This is a row-defined envelope, with no electrical, fit, manufacturing or STEP certification. The literal passed fresh package construction, 214 package tests, packed Node/noDOM checks and all ten accepted connector image-byte comparisons. Other modes remain pending.

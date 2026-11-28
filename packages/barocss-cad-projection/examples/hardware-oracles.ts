@@ -165,7 +165,7 @@ export function verifyHardwareBrep(brep: Brep) {
       limit: 'Finite same-radius cubic/involute samples; no uniform analytic equality or global error theorem.' } };
 }
 
-export function verifyHardwareGeometry(id: HardwareCaseId, input: CadPartDocument, final: CadPartSnapshot, authoredInputBefore: string) {
+function verifyInternalGearGeometry(id: 'r12b-internal-m2-z40', input: CadPartDocument, final: CadPartSnapshot, authoredInputBefore: string) {
   assert.equal(id, 'r12b-internal-m2-z40');
   assert.equal(JSON.stringify(input), authoredInputBefore, 'The actual authored input changed.');
   assert.deepEqual(input, hardwareInput(id)); assert.deepEqual(final.document, input);
@@ -196,4 +196,168 @@ export function verifyHardwareGeometry(id: HardwareCaseId, input: CadPartDocumen
       centroidDerivation: '40-fold XY symmetry and straight extrusion z in [0,10].' },
     geometry: verifyHardwareBrep(brep) };
 }
-export type HardwareNativeProof = ReturnType<typeof verifyHardwareGeometry>;
+
+
+// Fixed connector literal: certified semicircle extrema, not carrier poles or vertex-only bounds.
+const connectorEps = 1e-8;
+const connectorClose = (a: number, b: number) => assert.ok(Number.isFinite(a) && Math.abs(a - b) <= connectorEps, `${a} differs from ${b}`);
+const connectorDistance = (a: readonly number[], b: readonly number[]) => Math.hypot(...a.map((value, axis) => value - b[axis]));
+
+export function verifyConnectorBrep(brep: Brep, insert: boolean) {
+  const radius = insert ? 1.2 : 1.28;
+  const centers = insert ? [17.075, 22.925] : [17.11, 22.89];
+  const cylinders: {
+    id: string;
+    name: string | undefined;
+    g: Extract<ReturnType<typeof faceGeometry>, { kind: 'cylinder' }>;
+    loops: readonly string[];
+  }[] = [];
+  const planes: {
+    id: string;
+    name: string | undefined;
+    g: Extract<ReturnType<typeof faceGeometry>, { kind: 'plane' }>;
+    loops: readonly string[];
+  }[] = [];
+  const circles: {
+    id: string;
+    name: string | undefined;
+    center: Point;
+    radius: number;
+    curve: Curve;
+    midpoint: Point;
+  }[] = [];
+
+  for (const face of brep.faces) {
+    const g = faceGeometry(face);
+    assert.notEqual(g.kind, 'other', 'Unexpected non-plane/cylinder support');
+    if (g.kind === 'cylinder') {
+      connectorClose(g.r, radius);
+      connectorClose(Math.abs(g.a[2]), 1);
+      connectorClose(g.c[1], 10);
+      assert.ok(centers.some(x => Math.abs(g.c[0] - x) <= connectorEps), 'Wrong stadium axis or center');
+      assert.equal(g.out, insert ? 1 : -1);
+      cylinders.push({ id: face.id, name: face.name, g, loops: face.loops });
+    } else {
+      assert.ok(g.kind === 'plane');
+      planes.push({ id: face.id, name: face.name, g, loops: face.loops });
+    }
+  }
+  assert.ok(cylinders.length >= 2);
+  for (const x of centers) assert.ok(cylinders.some(face => Math.abs(face.g.c[0] - x) <= connectorEps));
+
+  for (const edge of brep.edges) {
+    const curve = edge.curve;
+    if (curve.degree === 1) continue;
+    assert.equal(curve.degree, 2);
+    const points = curve.controlPoints, weights = curve.weights;
+    assert.ok(weights && weights.length === points.length && points.length >= 3 && points.length % 2 === 1);
+    const domain = curveDomain(curve);
+    const internal = curve.knots.filter(k => k > domain[0] && k < domain[1]);
+    assert.equal(internal.length, points.length - 3);
+    assert.ok(internal.every((k, i) => k === internal[i % 2 ? i - 1 : i + 1]));
+
+    const z = points[0][2];
+    const cx = centers.find(x => Math.abs(Math.hypot(points[0][0] - x, points[0][1] - 10) - radius) <= connectorEps);
+    assert.notEqual(cx, undefined);
+    const center: Point = [cx!, 10, z];
+    assert.ok((insert ? [3.8, 10.31] : [3.8, 10]).some(station => Math.abs(station - z) <= connectorEps));
+    for (let i = 0; i < points.length; i += 2) {
+      connectorClose(connectorDistance(points[i], center), radius);
+      connectorClose(weights[i], 1);
+      connectorClose(points[i][2], z);
+    }
+    for (let i = 0; i + 2 < points.length; i += 2) {
+      const a = points[i].map((value, axis) => value - center[axis]);
+      const b = points[i + 2].map((value, axis) => value - center[axis]);
+      const dot = a.reduce((sum, value, axis) => sum + value * b[axis], 0);
+      const weight = Math.sqrt((1 + dot / radius ** 2) / 2);
+      assert.ok(weight > 0);
+      connectorClose(weights[i + 1], weight);
+      const expectedPole = center.map((value, axis) => value + (a[axis] + b[axis]) / (2 * weight ** 2));
+      assert.ok(connectorDistance(points[i + 1], expectedPole) <= connectorEps);
+    }
+    for (let k = 0; k <= 16; k++) {
+      const point = evaluateCurve(curve, domain[0] + (domain[1] - domain[0]) * k / 16);
+      connectorClose(Math.hypot(point[0] - cx!, point[1] - 10), radius);
+      assert.ok(cx! < 20 ? point[0] <= cx! + connectorEps : point[0] >= cx! - connectorEps, 'Wrong physical semicircle phase');
+    }
+    const midpoint = evaluateCurve(curve, (domain[0] + domain[1]) / 2);
+    const side = cx! < 20 ? -1 : 1;
+    assert.ok(connectorDistance(midpoint, [cx! + side * radius, 10, z]) <= connectorEps, 'Certified fixture semicircle midpoint must be its physical X extremum');
+    circles.push({ id: edge.id, name: edge.name, center, radius, curve, midpoint });
+  }
+  assert.ok(circles.length >= 4);
+  const vertices = [...brep.vertices.map(vertex => vertex.point), ...circles.map(circle => circle.midpoint)];
+  const ranges = [0, 1, 2].map(axis => [Math.min(...vertices.map(point => point[axis])), Math.max(...vertices.map(point => point[axis]))]);
+  const expected = insert ? [[15.875, 24.125], [8.8, 11.2], [3.8, 10.31]] : [[0, 40], [0, 20], [0, 10]];
+  ranges.forEach((range, axis) => range.forEach((value, bound) => connectorClose(value, expected[axis][bound])));
+
+  const horizontal = planes.filter(face => Math.abs(face.g.n[2]) > 1 - connectorEps);
+  assert.ok(horizontal.some(face => Math.abs(face.g.o[2] - 3.8) <= connectorEps), 'Actual pocket floor/insert bottom must exist');
+  if (!insert) {
+    assert.ok(horizontal.some(face => Math.abs(face.g.o[2] - 10) <= connectorEps && face.loops.length === 2), 'Panel top must retain outer trim and stadium pocket loop');
+    assert.ok(horizontal.some(face => Math.abs(face.g.o[2] - 3.8) <= connectorEps && face.g.n[2] > 0), 'Pocket floor must face upward');
+  }
+  return { cylinders, planes, circles, ranges, modelTolerance: connectorEps };
+}
+
+function verifyConnectorFinal(input: CadPartDocument, final: CadPartSnapshot) {
+  assert.equal(final.outputs.length, 2);
+  assert.deepEqual(final.outputs.map(output => output.id), ['o', 'b']);
+  const expected = [
+    { v: 7876.347290497422, c: [20, 10, 4.970171433611321] },
+    { v: 120.85094617181214, c: [20, 10, 7.055] },
+  ];
+  const proofs = final.outputs.map((output, index) => {
+    const check = checkBrep(output.brep, { strict: true });
+    assert.equal(check.valid, true);
+    assert.deepEqual(check.topology.map(({ shells, genus }) => ({ shells, genus })), [{ shells: 1, genus: 0 }]);
+    const mass = brepMassProperties(output.brep, 1);
+    assert.ok(Math.abs(mass.volume - expected[index].v) <= expected[index].v * 1e-10);
+    mass.centroid.forEach((value, axis) => assert.ok(Math.abs(value - expected[index].c[axis]) <= 1e-7));
+    assert.ok(output.brep.bodies.every(body => body.kind === 'solid') && output.brep.shells.every(shell => shell.closed));
+    return { id: output.id, check, geometry: verifyConnectorBrep(output.brep, index === 1), mass: brepMassProperties(output.brep, 1) };
+  });
+  const report = final.outputs[0].connector, body = final.outputs[1].connectorBody;
+  assert.ok(report && body);
+  const opening = input.features.find(feature => feature.id === 'o');
+  assert.ok(opening && opening.kind === 'connector-opening');
+  assert.equal(report.generator, 'connector@0');
+  assert.equal(report.row, 'usb-c');
+  assert.equal(report.estimate, false);
+  assert.equal(report.envelopeOnly, true);
+  assert.equal(report.source, opening.row.source);
+  assert.deepEqual(report.frame, { origin: [20, 10, 10], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] });
+  for (const key of ['width', 'height', 'depth'] as const) connectorClose(report.opening[key], { width: 8.34, height: 2.56, depth: 6.2 }[key]);
+  connectorClose(report.body!.gapWidth, .045);
+  connectorClose(report.body!.gapHeight, .08);
+  connectorClose(report.body!.standsOut, .31);
+  for (const [actual, expectedVector] of [
+    [report.keepOut!.frame.origin, [14.875, 7.8, 10.31]],
+    [report.keepOut!.size, [10.25, 4.4, 15]],
+  ] as const) {
+    assert.ok(Array.isArray(actual));
+    assert.equal(actual.length, 3);
+    actual.forEach((value: number, axis: number) => connectorClose(value, expectedVector[axis]));
+  }
+  connectorClose(report.keepOut!.clearance, 0);
+  assert.equal(body.row, 'usb-c');
+  connectorClose(body.overlap, 0);
+  return { proofs, report, body, scope: 'Fixed literal only; no cached operand, STEP, fit, electrical, or manufacturing certification.' };
+}
+
+export type HardwareProof<T extends HardwareCaseId> = T extends 'r12c-connector-usb-c-opening'
+  ? ReturnType<typeof verifyConnectorFinal> & { authoredInputUnchanged: true }
+  : ReturnType<typeof verifyInternalGearGeometry>;
+
+export function verifyHardwareGeometry<T extends HardwareCaseId>(id: T, input: CadPartDocument, final: CadPartSnapshot, authoredInputBefore: string): HardwareProof<T> {
+  if (id === 'r12c-connector-usb-c-opening') {
+    assert.equal(JSON.stringify(input), authoredInputBefore, 'The actual authored input changed.');
+    assert.deepEqual(input, hardwareInput(id));
+    assert.deepEqual(final.document, input);
+    return { ...verifyConnectorFinal(input, final), authoredInputUnchanged: true } as HardwareProof<T>;
+  }
+  assert.equal(id, 'r12b-internal-m2-z40');
+  return verifyInternalGearGeometry('r12b-internal-m2-z40', input, final, authoredInputBefore) as HardwareProof<T>;
+}
+export type HardwareNativeProof = HardwareProof<HardwareCaseId>;

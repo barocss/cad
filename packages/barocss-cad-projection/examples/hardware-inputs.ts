@@ -1,9 +1,9 @@
 import type { CadPartDocument } from '@barocss/cad';
 
-export const hardwareCaseIds = ['r12b-internal-m2-z40'] as const;
+export const hardwareCaseIds = ['r12b-internal-m2-z40', 'r12c-connector-usb-c-opening'] as const;
 export type HardwareCaseId = typeof hardwareCaseIds[number];
 
-/** Only this accepted literal case is registered. Other hardware modes remain future work. */
+/** Only the two specified literal cases are registered. Other hardware modes remain future work. */
 export const hardwareSources = {
   "r12b-internal-m2-z40": {
     "kind": "internal-gear",
@@ -44,6 +44,65 @@ export const hardwareSources = {
       }
     }
   }
+, "r12c-connector-usb-c-opening": {
+  "kind": "connector-body",
+  "source": "packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json",
+  "sourceSha256": "027d8082d141611ef3903b3a06f8d66ef0561844f0f229a6fecee197992f9a0e",
+  "oracle": "The stadium (w \u2212 h)h + \u03c0h\u00b2/4: the panel 8000 less A_o\u00b76.2, its centroid by moments; the body A_b\u00b76.51 from z 3.8 to 10.31 (0.31 out of the face).",
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 7876.347290497422,
+          "relTol": 1e-10
+        },
+        "centroid": {
+          "value": [
+            20,
+            10,
+            4.970171433611321
+          ],
+          "absTol": 1e-07
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      },
+      {
+        "volume": {
+          "value": 120.85094617181214,
+          "relTol": 1e-10
+        },
+        "centroid": {
+          "value": [
+            20,
+            10,
+            7.055
+          ],
+          "absTol": 1e-07
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ],
+    "stepRoundTrip": {
+      "relTol": 1e-06
+    }
+  },
+  "selection": "conformance-part-document",
+  "selectionBasis": "Exact positive FINAL-feature literal input.partDocument; retain both native outputs",
+  "preparedInputSha256": "5c7632a8b9a060e30a52fe1c0e587ad9314cbc6aba5a4b3b77dc02a8270ef380",
+  "portableInputSha256": "29dfad14d0160a3b7154979581864cebfbdb5c21cc2c61343ba8461bc5316ef9"
+}
 } as const;
 
 /** Portable authored inputs; consumer execution does not read conformance JSON or evidence files. */
@@ -64,6 +123,70 @@ const documents: Record<HardwareCaseId, CadPartDocument> = {
       }
     ]
   }
+, "r12c-connector-usb-c-opening": {
+  "format": "barocss-cad-part",
+  "version": 1,
+  "units": "mm",
+  "parameters": {},
+  "features": [
+    {
+      "id": "ps",
+      "kind": "sketch",
+      "profile": "rectangle",
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        40,
+        20
+      ]
+    },
+    {
+      "id": "p",
+      "kind": "extrude",
+      "sketch": "ps",
+      "height": 10
+    },
+    {
+      "id": "o",
+      "kind": "connector-opening",
+      "target": "p",
+      "face": "p.top",
+      "row": {
+        "id": "usb-c",
+        "name": "USB-C receptacle opening",
+        "opening": {
+          "shape": "stadium",
+          "width": 8.34,
+          "height": 2.56,
+          "depth": 6.2
+        },
+        "body": {
+          "shape": "stadium",
+          "width": 8.25,
+          "height": 2.4,
+          "length": 6.51
+        },
+        "keepOut": {
+          "margin": 1,
+          "depth": 15
+        },
+        "source": "U1 (D139): Wikipedia, \"USB hardware\", the connector dimensions table"
+      },
+      "center": [
+        20,
+        10,
+        10
+      ]
+    },
+    {
+      "id": "b",
+      "kind": "connector-body",
+      "opening": "o"
+    }
+  ]
+}
 };
 
 export function hardwareInput(id: HardwareCaseId): CadPartDocument {

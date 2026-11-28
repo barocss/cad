@@ -468,9 +468,9 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
         const original = JSON.parse(bytes);
         assert.deepEqual(document, original.input.partDocument);
         assert.deepEqual(origin.expect, original.expect); assert.equal(origin.oracle, original.oracle);
-        assert.equal(document.features.length, 1, 'This hardware row is one literal authored generator.');
-        assert.equal(document.features[0].id, row.qualifiedFeatureId);
-        assert.equal(document.features[0].kind, row.authoredKind);
+        // The complete literal document is pinned above, including assembly predecessors.
+        assert.equal(document.features.at(-1).id, row.qualifiedFeatureId);
+        assert.equal(document.features.at(-1).kind, row.authoredKind);
       } else if (bodyInput) {
         assert.ok(['conformance-part-document', 'literal-test-helper-expansion'].includes(origin.selection));
         assert.ok(typeof origin.selectionBasis === 'string' && origin.selectionBasis.length > 0);
