@@ -17,7 +17,14 @@ export function buildHardwareCase<T extends HardwareCaseId>(id:T) {
     qualifiedFeatureId: input.features.at(-1)!.id, finalKind: input.features.at(-1)!.kind,
     actualOutputs: final.outputs.map(output => ({ id: output.id, feature: output.feature, representation: output.representation, bodyCount: output.bodyCount })),
     proof, inputUnchanged: true, fillMode: 'whole-native-output', cachedPriorOperandClaim: false, stepRoundTripPerformed: false,
-    notes: id==='r12c-shaft-steps-fillets' ? [
+    notes: id==='r12c-bearing-6204-seat' ? [
+      'All seven authored features and all three native outputs are retained, opaque and together.',
+      'The four chamfer1 corners are circular rounds, not conical bevels.',
+      'Live public mass and direct q12 B-rep observations remain separate.',
+      'The housing has no locating outer shoulder; no ring or cover is added.',
+      'notForStructuralCalculation remains true; shaft manufacturingValidated remains false.',
+      'No fit, load, STEP, manufacturing or all-mode qualification.',
+    ] : id==='r12c-shaft-steps-fillets' ? [
       'The complete original shaft literal retains actual native fillets, chamfers and all reports.',
       'The source Simpson mass reference is numerical; manufacturingValidated remains false.',
       'RIGHT generated silhouettes are sampled. Measured full-chain envelopes are separate quality metadata.',

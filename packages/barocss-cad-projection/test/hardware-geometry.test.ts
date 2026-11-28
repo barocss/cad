@@ -42,7 +42,7 @@ test('a valid half-tooth rotation retains mass and topology but fails the author
 });
 
 test('one portable full document preserves exact source SHA and independent authored copies', () => {
-  assert.deepEqual(hardwareCaseIds, [id, 'r12c-connector-usb-c-opening', 'r12c-shaft-steps-fillets']);
+  assert.deepEqual(hardwareCaseIds, [id, 'r12c-connector-usb-c-opening', 'r12c-shaft-steps-fillets', 'r12c-bearing-6204-seat']);
   const source = hardwareSources[id], bytes = readFileSync(resolve('../..', source.source));
   const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
   assert.equal(hash(bytes), source.sourceSha256);
@@ -127,4 +127,49 @@ test('valid shaft rigid transforms preserve the admitted mass but fail authored 
     assert.throws(() => verifyShaftBrep(wrong));
   }
   assert.equal(JSON.stringify(original), before);
+});
+
+const bearingId = 'r12c-bearing-6204-seat';
+test('literal bearing retains the original seven features, three native outputs, public reports and contacts', () => {
+  const fixture = buildHardwareCase(bearingId), proof = fixture.metadata.proof;
+  assert.deepEqual(fixture.input.features.map(feature => feature.id), ['s', 'o', 'oe', 'c', 'ce', 'h', 'b']);
+  assert.deepEqual(fixture.final.outputs.map(output => output.id), ['s', 'h', 'b']);
+  assert.equal(fixture.breps.length, 3);
+  fixture.breps.forEach((brep, index) => assert.equal(brep, fixture.final.outputs[index].brep));
+  assert.deepEqual(proof.outputs.map(output => output.strict.topology[0].genus), [0, 1, 1]);
+  assert.equal(proof.authoredInputUnchanged, true);
+  assert.equal(proof.report.notForStructuralCalculation, true);
+  assert.equal(proof.shaft.manufacturingValidated, false);
+  assert.equal(proof.report.housing!.shoulder, null);
+  assert.equal(proof.report.warnings.length, 1);
+  assert.equal(proof.livePublicObservations[1].publicMass.method, 'closed-form');
+  assert.equal(proof.livePublicObservations[1].directBrepMass.method, 'quadrature');
+  assert.deepEqual(proof.contacts.shaftBearingRadial.z, [31, 43]);
+  assert.deepEqual(proof.contacts.shaftBearingAxial.radialInterval, [11, 12.5]);
+  assert.deepEqual(proof.contacts.housingBearingRadial.z, [31, 43]);
+  assert.equal(proof.contacts.shaftHousing.minimumRadialGap, 11);
+  assert.ok(proof.contacts.housingBearingRadial.housing.every(face => face.trimBindings?.length === 4));
+  const source = hardwareSources[bearingId], bytes = readFileSync(resolve('../..', source.source));
+  const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
+  assert.equal(hash(bytes), source.sourceSha256);
+  assert.equal(hash(JSON.stringify(fixture.input)), source.portableInputSha256);
+  assert.equal(hash(JSON.stringify(fixture.input, null, 2) + '\n'), source.preparedInputSha256);
+  assert.deepEqual(fixture.input, JSON.parse(bytes.toString()).input.partDocument);
+  assert.notEqual(hardwareInput(bearingId).features, fixture.input.features);
+  assert.throws(() => verifyHardwareGeometry(bearingId, fixture.input, fixture.final, '{}'), /actual authored input/);
+});
+
+test('actual bearing rigid controls retain measured mass and strict topology while violating native placement', () => {
+  const fixture = buildHardwareCase(bearingId), proof = fixture.metadata.proof;
+  assert.deepEqual(proof.negatives.map(control => control.name), ['Z+.01', 'centered-X-quarter-turn']);
+  for (const control of proof.negatives) {
+    assert.equal(control.strict.valid, true);
+    assert.deepEqual(control.strict.topology.map(({ shells, genus }) => ({ shells, genus })), [{ shells: 1, genus: 1 }]);
+    assert.ok(Math.abs(control.volumeResidual) <= proof.outputs[2].directMass.volume * 1e-9);
+    assert.ok(control.rejection);
+    assert.ok(!control.axisMatches || !control.stationMatches);
+  }
+  assert.equal(proof.negatives[0].axisMatches, true);
+  assert.equal(proof.negatives[0].stationMatches, false);
+  assert.equal(proof.negatives[1].axisMatches, false);
 });

@@ -81,7 +81,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `retaining-ring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
 | `oring-gland` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
 | `oring` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
-| `bearing` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json` |
+| `bearing` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-bearing-6204-seat` |
 | `pin` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/shaft-key-hub-ring-pin.json` |
 | `thread` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/thread-bolt-m8.json` |
 | `separate` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
@@ -248,3 +248,16 @@ The registered `r12c-connector-usb-c-opening` retains its full panel/opening/ins
 ### Stepped shaft bounded-approximation qualification
 
 The exact original one-output shaft passed fresh owning package validation. Its native net, trims, senses, reports and valid rigid controls passed external review. RIGHT polyline silhouettes have a measured fixed-case whole-chain envelope; this is not a relaxed native tolerance or a universal accuracy guarantee. Chamfer spurs, microgaps, reverse tail and two resolution-limited small upper-chamfer CPU ownership probes remain explicit. The `shaft` global row is current-pass only for this bounded approximate literal: 217 tests/types/build/coverage, actual packed public output and independent witness validation passed. Prior historical evidence and other shaft documents are not promoted.
+
+
+### Bearing 6204 literal (qualified bounded scope)
+
+The exact `r12c-bearing-6204-seat` literal passed fresh owning construction with all seven authored features and all three native outputs `s`, `h` and `b`. The command is `pnpm --filter @barocss/cad-projection example:hardware r12c-bearing-6204-seat /tmp/bearing-example`. Camera/four/small, TOP main/small and selected-bearing camera main/small produce fourteen SVG/PNG files. All bodies remain opaque in selected-bearing views.
+
+The 13 focused hardware tests, strict seven-file types/lint, 220 whole-package tests, package types/build/coverage, four fresh packed physical runtime tests and strict ES2022/noDOM consumers passed without GPU or browser APIs. All 48 SVG/PNG files across the four literal hardware cases match accepted bytes, including all 14 bearing files. Prior CAD HLR59/Sweep7 and Model67 checks plus six Agent images are reused through exact source/runtime identity; not rerun for this example. The six historical policy findings and PDF golden failure remain unpassed.
+
+Native tensor-product quarter rounds, complete trims/pcurves, sensed normals, actual contact intervals and valid rigid controls retain their reviewed criteria. Public live mass-provider observations and direct q12 clone mass measurements remain separate. The physical checks bind native source owners and rays before raw visible intervals, separate SVG parsing and CPU pixels: custom camera, default four views, 24 TOP station-circle probes, material and selected-bearing R20 occlusion controls. Removing either actual foreground body exposes the same fixed bearing target in the negative scene. The small restored lower-housing-rim pixel is aggregate ink only; exact native/raw/SVG ownership is still required. Grazing/affine and sampled-contour limitations remain open.
+
+The literal calls `seatedBearing` and `bearingEnvelope` indirectly through the authored evaluator. This bounds those routes to this assembly; it does not qualify their standalone option matrices. The missing housing outer shoulder warning, `notForStructuralCalculation=true` and shaft `manufacturingValidated=false` remain explicit. No fit, load, manufacturing, STEP, general torus/arc or all-mode qualification is claimed. Record: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json`.
+
+The 78 authored-kind rows now contain 25 `current-pass`, 43 `not-run`, seven `historical-only` and three `recorded-pass` entries. This change promotes only the bearing literal above.

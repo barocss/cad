@@ -24,12 +24,16 @@ for (const id of ids) {
   const before = JSON.stringify(fixture.breps), inputBefore = JSON.stringify(fixture.input), projectionOptions = { fills: fixture.fillSelections, segmentsPerQuarter: 12 };
   const singleStart = performance.now(), single = projectBreps(fixture.breps, { ...projectionOptions, camera: fixture.camera }), singleMs = performance.now() - singleStart;
   const fourStart = performance.now(), four = projectFourViews(fixture.breps, projectionOptions), fourMs = performance.now() - fourStart;
-  const top = id === 'r12c-connector-usb-c-opening' ? projectBreps(fixture.breps, { ...projectionOptions, view: 'top' }) : undefined;
+  const top = (id === 'r12c-connector-usb-c-opening' || id === 'r12c-bearing-6204-seat') ? projectBreps(fixture.breps, { ...projectionOptions, view: 'top' }) : undefined;
+  const bearingIndex = id === 'r12c-bearing-6204-seat' ? fixture.final.outputs.findIndex(output => output.id === 'b') : -1;
+  if (id === 'r12c-bearing-6204-seat' && bearingIndex < 0) throw new Error('Missing actual bearing output.');
+  const bearingSelected = bearingIndex >= 0 ? projectBreps(fixture.breps, { camera: fixture.camera, segmentsPerQuarter: 12, fills: [{ bodyIndex: bearingIndex, color: '#dbeafe' }] }) : undefined;
   const shaftCanonical = id === 'r12c-shaft-steps-fillets' ? {
     top: projectBreps(fixture.breps, { ...projectionOptions, view: 'top' }),
     front: projectBreps(fixture.breps, { ...projectionOptions, view: 'front' }),
     right: projectBreps(fixture.breps, { ...projectionOptions, view: 'right' }),
   } : undefined;
+  if (id === 'r12c-bearing-6204-seat') await writeFile(resolve(directory, `${id}-raw-documents.json`), JSON.stringify({ single, four, top, bearingSelected }, null, 2) + '\n');
   const shaftGeometricQuality = shaftCanonical ? verifyShaftRightQuality(verifyShaftBrep(fixture.breps[0]), shaftCanonical.right.views[0].projection) : undefined;
   const rightProjection = shaftCanonical?.right.views[0].projection;
   const rightScale = (width: number, height: number, padding: number) => rightProjection ? Math.min((width - 2 * padding) / (rightProjection.max[0] - rightProjection.min[0]), (height - 2 * padding) / (rightProjection.max[1] - rightProjection.min[1])) : 0;
@@ -46,11 +50,13 @@ for (const id of ids) {
     four: await save(`${id}-four`, four, { width: 1000, height: 1000, padding: 40, hiddenLines: false }),
     small: await save(`${id}-small`, single, { width: 320, height: 240, padding: 16, hiddenLines: false }),
     ...canonicalOutputs,
+    ...(bearingSelected ? { bearingSelectedMain: await save(`${id}-bearing-selected-main`, bearingSelected, { width: 900, height: 700, padding: 40, hiddenLines: false }),
+      bearingSelectedSmall: await save(`${id}-bearing-selected-small`, bearingSelected, { width: 320, height: 240, padding: 16, hiddenLines: false }) } : {}),
     ...(top ? { topMain: await save(`${id}-top-main`, top, { width: 900, height: 700, padding: 40, hiddenLines: false }),
       topSmall: await save(`${id}-top-small`, top, { width: 320, height: 240, padding: 16, hiddenLines: false }) } : {}),
   };
   const projectionInputUnchanged = JSON.stringify(fixture.breps) === before && JSON.stringify(fixture.input) === inputBefore;
   if (!projectionInputUnchanged) throw new Error(`${id}: projection mutated the native input.`);
-  await writeFile(resolve(directory, `${id}-receipt.json`), JSON.stringify({ id, ...fixture.metadata, input: fixture.input, camera: fixture.camera, projectionOptions, timings: { buildMs, singleMs, fourMs }, outputs, projectionInputUnchanged, single: receipt(single), four: receipt(four), top: top ? receipt(top) : undefined, shaftQuality, shaftCanonical: shaftCanonical ? Object.fromEntries(Object.entries(shaftCanonical).map(([view, document]) => [view, receipt(document)])) : undefined }, null, 2) + '\n');
+  await writeFile(resolve(directory, `${id}-receipt.json`), JSON.stringify({ id, ...fixture.metadata, input: fixture.input, camera: fixture.camera, projectionOptions, timings: { buildMs, singleMs, fourMs }, outputs, projectionInputUnchanged, single: receipt(single), four: receipt(four), top: top ? receipt(top) : undefined, bearingSelected: bearingSelected ? receipt(bearingSelected) : undefined, shaftQuality, shaftCanonical: shaftCanonical ? Object.fromEntries(Object.entries(shaftCanonical).map(([view, document]) => [view, receipt(document)])) : undefined }, null, 2) + '\n');
   process.stdout.write(JSON.stringify({ id, directory, projectionInputUnchanged, outputs }) + '\n');
 }

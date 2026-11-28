@@ -1,10 +1,100 @@
 import type { CadPartDocument } from '@barocss/cad';
 
-export const hardwareCaseIds = ['r12b-internal-m2-z40', 'r12c-connector-usb-c-opening', 'r12c-shaft-steps-fillets'] as const;
+export const hardwareCaseIds = ['r12b-internal-m2-z40', 'r12c-connector-usb-c-opening', 'r12c-shaft-steps-fillets', 'r12c-bearing-6204-seat'] as const;
 export type HardwareCaseId = typeof hardwareCaseIds[number];
 
-/** Only the three specified literal cases are registered. Other hardware modes remain future work. */
+/** Only the four specified literal cases are registered. Other hardware modes remain future work. */
 export const hardwareSources = {
+  "r12c-bearing-6204-seat": {
+  "kind": "bearing",
+  "source": "packages/barocss-cad/conformance/r12c/bearing-6204-seat.json",
+  "sourceSha256": "e171a9a3a135910805c0632b2b221ee89ad88c4da2c8847d0138c31112dfff53",
+  "selection": "conformance-part-document",
+  "selectionBasis": "Exact positive FINAL-feature literal input.partDocument, all seven features and three outputs",
+  "preparedInputSha256": "0dc8bb30e2e49b3183e4256969de1e40a94c010ad510f910546a175dc27d6f34",
+  "portableInputSha256": "6f2a9029a731ab5d46132ecae5b2cb17c8a4b4d0a0e76a6774f7ab87d5bdd631",
+  "oracle": "The envelope by Pappus on its rounded section (D139 S0's construction: 19800.6522 mm³), its centroid at the seat's 30 + B/2; the shaft π(12.5²·30 + 10²·50) less the groove π(10² − 9.5²)·1.3; the housing π(35² − 23.5²)·20; their centroids by their moments.",
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 30394.35914476687,
+          "relTol": 1e-09
+        },
+        "centroid": {
+          "value": [
+            0,
+            0,
+            35.633102019933176
+          ],
+          "absTol": 1e-07
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      },
+      {
+        "volume": {
+          "value": 42270.129154050665,
+          "relTol": 1e-09
+        },
+        "centroid": {
+          "value": [
+            0,
+            0,
+            38
+          ],
+          "absTol": 1e-07
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 1
+          }
+        ]
+      },
+      {
+        "volume": {
+          "value": 19800.652218059236,
+          "relTol": 1e-09
+        },
+        "centroid": {
+          "value": [
+            0,
+            0,
+            37
+          ],
+          "absTol": 1e-07
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 1
+          }
+        ],
+        "faceNames": [
+          "b.bore",
+          "b.corner1",
+          "b.corner2",
+          "b.corner3",
+          "b.corner4",
+          "b.face0",
+          "b.face1",
+          "b.outside"
+        ]
+      }
+    ],
+    "stepRoundTrip": {
+      "relTol": 1e-06
+    }
+  }
+},
   "r12b-internal-m2-z40": {
     "kind": "internal-gear",
     "source": "packages/barocss-cad/conformance/r12b/internal-m2-z40.json",
@@ -158,6 +248,129 @@ export const hardwareSources = {
 
 /** Portable authored inputs; consumer execution does not read conformance JSON or evidence files. */
 const documents: Record<HardwareCaseId, CadPartDocument> = {
+  "r12c-bearing-6204-seat": {
+  "format": "barocss-cad-part",
+  "version": 1,
+  "units": "mm",
+  "parameters": {},
+  "features": [
+    {
+      "id": "s",
+      "kind": "shaft",
+      "steps": [
+        {
+          "diameter": 25,
+          "length": 30
+        },
+        {
+          "diameter": 20,
+          "length": 50,
+          "grooves": [
+            {
+              "diameter": 19,
+              "width": 1.3,
+              "at": 14.2
+            }
+          ]
+        }
+      ],
+      "generator": "shaft@0"
+    },
+    {
+      "id": "o",
+      "kind": "sketch",
+      "profile": "circle",
+      "center": [
+        0,
+        0
+      ],
+      "radius": 35,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          28
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "oe",
+      "kind": "extrude",
+      "sketch": "o",
+      "height": 20
+    },
+    {
+      "id": "c",
+      "kind": "sketch",
+      "profile": "circle",
+      "center": [
+        0,
+        0
+      ],
+      "radius": 23.5,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "ce",
+      "kind": "extrude",
+      "sketch": "c",
+      "height": 100
+    },
+    {
+      "id": "h",
+      "kind": "difference",
+      "target": "oe",
+      "tool": "ce"
+    },
+    {
+      "id": "b",
+      "kind": "bearing",
+      "row": {
+        "id": "6204",
+        "designation": "6204",
+        "bore": 20,
+        "outside": 47,
+        "width": 14,
+        "chamfer": 1,
+        "daMin": 25,
+        "daMax": 26.5,
+        "DaMax": 42,
+        "raMax": 1,
+        "source": "B1 (D139): the NSK 6204 page"
+      },
+      "shaft": "s",
+      "step": 2,
+      "against": "start",
+      "housing": "h"
+    }
+  ]
+},
   "r12b-internal-m2-z40": {
     "format": "barocss-cad-part",
     "version": 1,

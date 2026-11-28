@@ -1,3 +1,4 @@
+import { verifyBearingFinal } from './hardware-bearing-oracles.js';
 import assert from 'node:assert/strict';
 import { brepMassProperties, checkBrep, curveDomain, evaluateCurve, evaluateSurface, evaluateSurfaceD1, faceGeometry, surfaceDomain, type Brep, type BrepProjection, type BrepFace, type Surface, type CadPartDocument, type CadPartSnapshot, type Curve, type Point } from '@barocss/cad';
 import { hardwareInput, type HardwareCaseId } from './hardware-inputs.js';
@@ -709,10 +710,14 @@ export function verifyShaftRightQuality(native: ReturnType<typeof verifyShaftBre
       'Small upper-chamfer CPU probes prove aggregate ink only; distinct SVG/native owners remain separate.',
       'Custom-camera torus contour completeness and exact analytic silhouettes remain unqualified.'] };
 }
-export type HardwareProof<T extends HardwareCaseId> = T extends 'r12c-shaft-steps-fillets' ? ReturnType<typeof verifyShaftFinal> : T extends 'r12c-connector-usb-c-opening' ? ReturnType<typeof verifyConnectorFinal> & {
+export type HardwareProof<T extends HardwareCaseId> = T extends 'r12c-bearing-6204-seat' ? ReturnType<typeof verifyBearingFinal> : T extends 'r12c-shaft-steps-fillets' ? ReturnType<typeof verifyShaftFinal> : T extends 'r12c-connector-usb-c-opening' ? ReturnType<typeof verifyConnectorFinal> & {
   authoredInputUnchanged: true;
 } : ReturnType<typeof verifyInternalGearGeometry>;
 export function verifyHardwareGeometry<T extends HardwareCaseId>(id: T, input: CadPartDocument, final: CadPartSnapshot, authoredInputBefore: string): HardwareProof<T> {
+  if (id === 'r12c-bearing-6204-seat') {
+    assert.deepEqual(input, hardwareInput(id));
+    return verifyBearingFinal(input, final, authoredInputBefore) as HardwareProof<T>;
+  }
   if (id === 'r12c-shaft-steps-fillets') {
     assert.equal(JSON.stringify(input), authoredInputBefore, 'The actual authored input changed.');
     assert.deepEqual(input, hardwareInput(id));

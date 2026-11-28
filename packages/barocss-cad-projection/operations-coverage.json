@@ -202,6 +202,15 @@
         "r12c-shaft-steps-fillets"
       ],
       "scope": "217 fresh package tests, types/build/coverage, fresh packed actual CAD-dist to Projection-dist all three hardware cases with 34 accepted SVG/PNG files, strict ES2022/noDOM, exact camera/TOP/FRONT/cylinder witnesses, and separate eight complete sampled-chain/26 visible-ink checks passed. Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification."
+    },
+    {
+      "id": "hardware-bearing-6204-scoped-20261128",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json",
+      "caseIds": [
+        "r12c-bearing-6204-seat"
+      ],
+      "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
     }
   ],
   "features": [
@@ -2208,16 +2217,35 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-bearing-6204-seat",
+        "note": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "hardware-bearing-6204-scoped-20261128"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected bearing case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain this literal-only qualification; other bearing rows, standalone options, fit/manufacturing/STEP and generic contour modes require separate evidence.",
+      "evidenceCases": [
+        {
+          "evidence": "hardware-bearing-6204-scoped-20261128",
+          "case": "r12c-bearing-6204-seat"
+        }
+      ],
+      "priorRepresentative": {
+        "state": "selected-not-run",
+        "source": "packages/barocss-cad/conformance/r12c/bearing-6204-seat.json",
+        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+      },
+      "scopeNotes": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification.",
+      "hardwareRepresentative": {
+        "case": "r12c-bearing-6204-seat",
+        "status": "current-pass",
+        "evidence": "hardware-bearing-6204-scoped-20261128",
+        "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
+      }
     },
     {
       "kind": "pin",
@@ -3717,18 +3745,35 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "projection-77f6864fb"
+        "projection-77f6864fb",
+        "hardware-bearing-6204-scoped-20261128"
       ],
-      "representative": null,
-      "nextAction": "Retain the recorded representative scope.",
+      "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-bearing-6204-seat",
+        "note": "Indirect authored-literal route only; no standalone option-matrix qualification."
+      },
+      "nextAction": "Retain the bounded indirect evaluator route; direct standalone options require separate qualification.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
           "case": "projection-all-tests"
+        },
+        {
+          "evidence": "hardware-bearing-6204-scoped-20261128",
+          "case": "r12c-bearing-6204-seat"
         }
-      ]
+      ],
+      "qualificationMode": "indirect-authored-literal",
+      "routeEvidence": {
+        "authoredKind": "bearing",
+        "case": "r12c-bearing-6204-seat",
+        "caller": "packages/barocss-cad/src/part/part-machine.ts:100",
+        "seatedBearingToEnvelope": "packages/barocss-cad/src/machine/bearing.ts:157",
+        "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
+      }
     },
     {
       "name": "bearingError",
@@ -10921,17 +10966,36 @@
       "signature": "{ readonly brep: Brep; readonly report: BearingReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
-      "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "status": "current-pass",
+      "evidence": [
+        "hardware-bearing-6204-scoped-20261128"
+      ],
+      "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad-projection/examples/hardware-inputs.ts#r12c-bearing-6204-seat",
+        "note": "Indirect authored-literal route only; no standalone option-matrix qualification."
+      },
+      "nextAction": "Retain the bounded indirect evaluator route; direct standalone options require separate qualification.",
+      "evidenceCases": [
+        {
+          "evidence": "hardware-bearing-6204-scoped-20261128",
+          "case": "r12c-bearing-6204-seat"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
           "type": "Brep"
         }
-      ]
+      ],
+      "qualificationMode": "indirect-authored-literal",
+      "routeEvidence": {
+        "authoredKind": "bearing",
+        "case": "r12c-bearing-6204-seat",
+        "caller": "packages/barocss-cad/src/part/part-machine.ts:100",
+        "seatedBearingToEnvelope": "packages/barocss-cad/src/machine/bearing.ts:157",
+        "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
+      }
     },
     {
       "name": "SectionExactSurfaceBindingError",
@@ -17089,7 +17153,7 @@
         "units": "mm"
       },
       "provenanceContract": "hardware-portable-input-v1",
-      "scope": "The exact internal-gear and connector literals and the bounded approximate stepped-shaft literal are qualified. Other hardware modes/representatives remain pending; exact shaft RIGHT silhouette continuity is not qualified.",
+      "scope": "The exact internal-gear, connector and full bearing literals and the bounded approximate stepped-shaft literal are qualified. Other hardware representatives and option matrices remain pending; exact shaft RIGHT silhouette continuity is not qualified.",
       "cases": [
         {
           "id": "r12b-internal-m2-z40",
@@ -17414,6 +17478,241 @@
             }
           ],
           "scope": "Only the exact stepped-shaft literal. Native geometry uses 1e-8 mm checks; RIGHT generated silhouettes are sampled, with measured whole-chain envelopes and unresolved exact continuity. No optional machining/STEP/manufacturing qualification."
+        },
+        {
+          "id": "r12c-bearing-6204-seat",
+          "status": "current-pass",
+          "route": "evaluateCadPart",
+          "evaluationApis": [
+            "evaluateCadPart"
+          ],
+          "authoredKind": "bearing",
+          "qualifiedFeatureId": "b",
+          "inputDocument": {
+            "format": "barocss-cad-part",
+            "version": 1,
+            "units": "mm",
+            "parameters": {},
+            "features": [
+              {
+                "id": "s",
+                "kind": "shaft",
+                "steps": [
+                  {
+                    "diameter": 25,
+                    "length": 30
+                  },
+                  {
+                    "diameter": 20,
+                    "length": 50,
+                    "grooves": [
+                      {
+                        "diameter": 19,
+                        "width": 1.3,
+                        "at": 14.2
+                      }
+                    ]
+                  }
+                ],
+                "generator": "shaft@0"
+              },
+              {
+                "id": "o",
+                "kind": "sketch",
+                "profile": "circle",
+                "center": [
+                  0,
+                  0
+                ],
+                "radius": 35,
+                "plane": {
+                  "origin": [
+                    0,
+                    0,
+                    28
+                  ],
+                  "normal": [
+                    0,
+                    0,
+                    1
+                  ],
+                  "xAxis": [
+                    1,
+                    0,
+                    0
+                  ]
+                }
+              },
+              {
+                "id": "oe",
+                "kind": "extrude",
+                "sketch": "o",
+                "height": 20
+              },
+              {
+                "id": "c",
+                "kind": "sketch",
+                "profile": "circle",
+                "center": [
+                  0,
+                  0
+                ],
+                "radius": 23.5,
+                "plane": {
+                  "origin": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "normal": [
+                    0,
+                    0,
+                    1
+                  ],
+                  "xAxis": [
+                    1,
+                    0,
+                    0
+                  ]
+                }
+              },
+              {
+                "id": "ce",
+                "kind": "extrude",
+                "sketch": "c",
+                "height": 100
+              },
+              {
+                "id": "h",
+                "kind": "difference",
+                "target": "oe",
+                "tool": "ce"
+              },
+              {
+                "id": "b",
+                "kind": "bearing",
+                "row": {
+                  "id": "6204",
+                  "designation": "6204",
+                  "bore": 20,
+                  "outside": 47,
+                  "width": 14,
+                  "chamfer": 1,
+                  "daMin": 25,
+                  "daMax": 26.5,
+                  "DaMax": 42,
+                  "raMax": 1,
+                  "source": "B1 (D139): the NSK 6204 page"
+                },
+                "shaft": "s",
+                "step": 2,
+                "against": "start",
+                "housing": "h"
+              }
+            ]
+          },
+          "source": {
+            "kind": "bearing",
+            "source": "packages/barocss-cad/conformance/r12c/bearing-6204-seat.json",
+            "sourceSha256": "e171a9a3a135910805c0632b2b221ee89ad88c4da2c8847d0138c31112dfff53",
+            "selection": "conformance-part-document",
+            "selectionBasis": "Exact positive FINAL-feature literal input.partDocument, all seven features and three outputs",
+            "preparedInputSha256": "0dc8bb30e2e49b3183e4256969de1e40a94c010ad510f910546a175dc27d6f34",
+            "portableInputSha256": "6f2a9029a731ab5d46132ecae5b2cb17c8a4b4d0a0e76a6774f7ab87d5bdd631",
+            "oracle": "The envelope by Pappus on its rounded section (D139 S0's construction: 19800.6522 mm\u00b3), its centroid at the seat's 30 + B/2; the shaft \u03c0(12.5\u00b2\u00b730 + 10\u00b2\u00b750) less the groove \u03c0(10\u00b2 \u2212 9.5\u00b2)\u00b71.3; the housing \u03c0(35\u00b2 \u2212 23.5\u00b2)\u00b720; their centroids by their moments.",
+            "expect": {
+              "outputs": [
+                {
+                  "volume": {
+                    "value": 30394.35914476687,
+                    "relTol": 1e-09
+                  },
+                  "centroid": {
+                    "value": [
+                      0,
+                      0,
+                      35.633102019933176
+                    ],
+                    "absTol": 1e-07
+                  },
+                  "bodies": 1,
+                  "topology": [
+                    {
+                      "shells": 1,
+                      "genus": 0
+                    }
+                  ]
+                },
+                {
+                  "volume": {
+                    "value": 42270.129154050665,
+                    "relTol": 1e-09
+                  },
+                  "centroid": {
+                    "value": [
+                      0,
+                      0,
+                      38
+                    ],
+                    "absTol": 1e-07
+                  },
+                  "bodies": 1,
+                  "topology": [
+                    {
+                      "shells": 1,
+                      "genus": 1
+                    }
+                  ]
+                },
+                {
+                  "volume": {
+                    "value": 19800.652218059236,
+                    "relTol": 1e-09
+                  },
+                  "centroid": {
+                    "value": [
+                      0,
+                      0,
+                      37
+                    ],
+                    "absTol": 1e-07
+                  },
+                  "bodies": 1,
+                  "topology": [
+                    {
+                      "shells": 1,
+                      "genus": 1
+                    }
+                  ],
+                  "faceNames": [
+                    "b.bore",
+                    "b.corner1",
+                    "b.corner2",
+                    "b.corner3",
+                    "b.corner4",
+                    "b.face0",
+                    "b.face1",
+                    "b.outside"
+                  ]
+                }
+              ],
+              "stepRoundTrip": {
+                "relTol": 1e-06
+              }
+            }
+          },
+          "oracleQualification": "Reviewed native tensor/trim/sense/contact proof and valid rigid controls composed with fresh one-shot source and packed construction, independent physical world/raw/SVG/CPU witnesses and R20 opaque controls.",
+          "evidence": [
+            "hardware-bearing-6204-scoped-20261128"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "hardware-bearing-6204-scoped-20261128",
+              "case": "r12c-bearing-6204-seat"
+            }
+          ],
+          "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification.",
+          "externalAcceptance": "Saved native proof84937 remained separate. Fresh owning and packed qualification are recorded in bearingFinalQualification."
         }
       ],
       "ownerFocusedObservations": {
@@ -17489,6 +17788,65 @@
           "Historical PDF golden failures"
         ],
         "scope": "Exact original three-step shaft literal only, with actual native fillets/chamfers and one full output. Native 1e-8 mm predicates and numerical Simpson source tolerances are unchanged. RIGHT generated silhouettes have a measured fixed-case full-chain envelope, not exact analytic continuity. Spurs, microgaps, terminal backtrack and small upper-chamfer aggregate-only CPU ink remain explicit. No optional machining, STEP, manufacturing or general accuracy qualification."
+      },
+      "bearingFinalQualification": {
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json",
+        "freshPackageTests": 220,
+        "focusedHardwareTests": 13,
+        "strictSevenFileTypes": "Source-qualified focused reuse; native module type-only erasure exact.",
+        "affectedSevenFileLint": "Source-qualified focused reuse.",
+        "freshPackedRuntimePhysicalTests": 4,
+        "freshOneShotAllFourCases": true,
+        "freshPackedFourCasesImages": 48,
+        "freshBearingCliImages": 14,
+        "features": [
+          "s",
+          "o",
+          "oe",
+          "c",
+          "ce",
+          "h",
+          "b"
+        ],
+        "outputs": [
+          "s",
+          "h",
+          "b"
+        ],
+        "nativeFaceCounts": [
+          18,
+          6,
+          16
+        ],
+        "sourceMassVolumeRelTol": 1e-09,
+        "sourceCentroidAbsTolMm": 1e-07,
+        "nativeCriterionMm": 1e-08,
+        "topStationCircleProbesPerSize": 24,
+        "independentSvgAndPngSizes": [
+          "900x700",
+          "320x240"
+        ],
+        "defaultFourViews": true,
+        "selectedBearingKeepsThreeOpaqueBodies": true,
+        "r20OccluderRemovalControls": [
+          "omit housing: same +20H bearing target becomes blue",
+          "omit shaft: same -20H bearing target becomes blue"
+        ],
+        "smallRestoredHousingRimCpu": "aggregate-only; native/raw/SVG owner mandatory",
+        "publicMassAndDirectQ12": "Public live provider observed separately; direct q12 mass uses structuredClone only as mass argument. Original bodies bind contacts and rendering.",
+        "strictES2022NoDOM": true,
+        "noGpuOrBrowser": true,
+        "sourceQualifiedReuse": "Prior CAD HLR59/Sweep7 and Model67 checks plus six Agent images are reused through exact source/runtime identity; not rerun for this example.",
+        "knownNotRerun": [
+          "Six historical code-policy findings",
+          "Historical PDF golden failure"
+        ],
+        "warnings": [
+          "notForStructuralCalculation=true",
+          "missing housing outer shoulder",
+          "shaft manufacturingValidated=false"
+        ],
+        "scope": "Only the exact seven-feature 6204 assembly and its three native outputs s/h/b, with all bodies opaque. Native tensor/trim/sense/contact and valid rigid controls, original source mass/centroid tolerances, fixed camera/default four/TOP source-bound vector/SVG/CPU witnesses and selected-bearing R20 occluder-removal controls passed. Small restored lower-housing-rim CPU evidence is aggregate-only; native/raw/SVG ownership remains required. No standalone option matrix, general torus/arc, fit/load/manufacturing/STEP or all-mode qualification."
       }
     }
   ],
