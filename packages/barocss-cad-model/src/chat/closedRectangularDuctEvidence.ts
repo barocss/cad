@@ -72,6 +72,14 @@ export function isolatedDuctShell(brep: Brep, shell: BrepShell): Brep {
     vertices: brep.vertices.filter(vertex => vertexIds.has(vertex.id)) };
 }
 
+/** Copy an isolated inward shell with outward orientation for positive volume integration. */
+export function outwardDuctCavity(brep: Brep): Brep {
+  const reverse = (sense: 'forward' | 'reversed') => sense === 'forward' ? 'reversed' as const : 'forward' as const;
+  return { ...brep, faces: brep.faces.map(face => ({ ...face, sense: reverse(face.sense) })),
+    loops: brep.loops.map(loop => ({ ...loop, coedges: loop.coedges.slice().reverse() })),
+    coedges: brep.coedges.map(use => ({ ...use, sense: reverse(use.sense), next: use.prev, prev: use.next })) };
+}
+
 function walls(brep: Brep, shell: BrepShell, names: Set<string>, expected: { radial: number; axial: number },
   frame: NonNullable<ReturnType<typeof closedDuctCircle>>, inward: boolean) {
   const native = isolatedDuctShell(brep, shell), report = checkBrep(native, { strict: true });
