@@ -322,6 +322,23 @@
         "provided-full-knot-inserted-five-pole"
       ],
       "scope": "Validated local branch: exact owning D2246 three-file correction. Mandatory 66618 CAD types/fullbuild and 12 fixed native cases/kernel 41 pass, qualified reuse through exact 439 runtime/config/tools/dist. Broad 11414 fresh 237 / Model 67 / Agent 6/packed consumer pass. Two additional representations are recorded unqualified failures under issue777, not primary coverage. Known six policy findings remain failures; PDF unrun."
+    },
+    {
+      "id": "d2251-native-consumers-33db12e8c",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/d2251-33db12e8c/final-check-summary.json",
+      "caseIds": [
+        "original-native-four-factories14",
+        "selected-kernel-seven-files49",
+        "additional-cad-five-files19",
+        "closed-degree-elevated-cubic",
+        "closed-full-knot-inserted-quadratic",
+        "projection237",
+        "model67",
+        "agent6",
+        "packed-node-no-dom"
+      ],
+      "scope": "Validated bounded source440 native-consumer checkpoint. Original777two strict/native/display recover;14 mandatory controls/kernel49,closed2 native/mass+fixedTOP/RIGHT only, freshCAD19/Projection237/Model67/Agent6/packed consumer. Known missing rails779 prevents wholeclosedprojection;778 priorruntime quality gap separate. No primary rows changed; policy6 remain failures; PDF unrun."
     }
   ],
   "features": [
@@ -18966,5 +18983,74 @@
       "PDF not run"
     ],
     "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/d2246-7df50d864/final-check-summary.json"
+  },
+  "d2251OwningCheckpoint": {
+    "status": "validated-local-branch-bounded",
+    "sourceFiles": 6,
+    "runtimeFilesChanged": 4,
+    "testFilesChanged": 2,
+    "runtimeSources": 440,
+    "primaryRowsChanged": 0,
+    "mandatorySession": 58231,
+    "mandatoryNativeControls": 14,
+    "mandatoryKernelTests": 49,
+    "baselineImagesByteExact": 20,
+    "original777Representations": "BOUNDED_PASS; original failure history retained",
+    "nativeBenchmark": "Existing q12 observation estimate; operator comparison is not global display bound; no forced zero peak",
+    "closedOwnerTwo": {
+      "session": 17234,
+      "status": "NATIVE_MASS_FIXED_TOP_RIGHT_WITNESSES_PASS_BOUNDED_ONLY",
+      "sourceInputsUnchanged": true,
+      "topQueryLayoutObservations": 30,
+      "rightMeshPoints": 5,
+      "actualTrianglesPerPoint": 2,
+      "maximumObservedQueryDistanceMM": 6.565726486761041e-06,
+      "rightMaterialInkClearancePixels": "approximately35",
+      "mainSmallFrame": "Explicit TOP diagnostic, not assembly custom camera",
+      "images": 12,
+      "wholeClosedProjection": "UNQUALIFIED; known missing sharp rails issue779",
+      "priorPrivateHarnessFailureRetained": true,
+      "step": "NOT_RUN"
+    },
+    "broadSession": 52818,
+    "additionalCadFiles": 5,
+    "additionalCadTests": 19,
+    "projectionTestsFresh": 237,
+    "modelTestsFresh": 67,
+    "agentImagesFresh": 6,
+    "packedConsumerFresh": "Source-removed Node/strict ES2022/no-DOM",
+    "mandatoryQualifiedReuse": "CAD types/FULLbuild/kernel49/native14 through exact440 runtime/config/tools/built bytes",
+    "quality778": "Separate priorruntime exactnativecircle/CPU pass plus extra sampledcontour circleonly gap; not transferred as source440 qualification",
+    "core779": {
+      "url": "https://github.com/barocss/cad/issues/779",
+      "status": "Unresolved locally; fullclosed projection not qualified",
+      "introducedByCurrentSixPaths": false
+    },
+    "noExportSchemaOptionChange": true,
+    "policy": {
+      "historicalFindings": 6,
+      "newOrIncreased": 0,
+      "cleanPass": false
+    },
+    "pdf": "NOT_RUN",
+    "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/d2251-33db12e8c/final-check-summary.json",
+    "owningCommits": {
+      "D2250": "230301da0ce564f93204832e5858cc4685f667d9",
+      "D2251": "dd0e06213a1b11b1c638fe1f55e459dcd5386435"
+    },
+    "adoptionScope": "Bounded adaptation, not whole-owner-file identity",
+    "explicitAdaptations": [
+      "Private pre-allocation callback",
+      "Scalar extrema loops",
+      "Local no-sphericalAreas mass signature and existing mesh-face area behavior"
+    ],
+    "inverseSourceProofs": [
+      "combined-candidate/SOURCE_PROOF.json",
+      "combined-candidate/HELPER_ADAPTATIONS.json",
+      "combined-candidate/MASS_COMPAT_ADAPTATIONS.json"
+    ],
+    "original777MaximumRawSvgQueryDistanceMM": 6.944559339934877e-05,
+    "original777InsertedPeakSvgDistanceMM": 8.751355027615207e-09,
+    "additionalCadCounting": "19 executed logical Node tests across five additional files; mass-translation14 includes five loop cases plus nine direct tests"
   }
 }
