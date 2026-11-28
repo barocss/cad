@@ -68,10 +68,11 @@ export function trimFits(chart: Chart, point: Point, roundoff: number): boolean 
 }
 
 /** Each nonincident corner must lie strictly inside every continued wall support. */
-function keepsSection(points: readonly Point[], walls: readonly Wall[], selected: number, distance: number, extent: number): boolean {
+export function keepsPrismSection(points: readonly Point[], walls: readonly Wall[], extent: number,
+  movedWall?: { readonly index: number; readonly distance: number }): boolean {
   const linear = linearToleranceMM(extent), roundoff = allowance(extent);
   return walls.every(({ origin: [ox, oy], normal: [nx, ny] }, i) => {
-    const j = next(i, walls.length), edge = sub(points[j], points[i]), shift = i === selected ? distance : 0;
+    const j = next(i, walls.length), edge = sub(points[j], points[i]), shift = movedWall?.index === i ? movedWall.distance : 0;
     return nx * edge[1] - ny * edge[0] > linear && points.every(([x, y], vertex) => {
       const signed = (x - ox) * nx + (y - oy) * ny - shift;
       return vertex === i || vertex === j ? Math.abs(signed) <= roundoff : signed < -linear;
@@ -80,7 +81,7 @@ function keepsSection(points: readonly Point[], walls: readonly Wall[], selected
 }
 
 /** Prove both straight cap rings and their matching wall loops from native incidence. */
-function admittedPrism(brep: Brep, includeRectangles = false): Prism | undefined {
+export function admittedPrism(brep: Brep, includeRectangles = false): Prism | undefined {
   const { bodies, shells, faces, loops, coedges, edges, vertices } = brep;
   const count = faces.length - 2;
   if (!supportsPrismSides(count) || bodies.length !== 1 || bodies[0].kind !== 'solid' || shells.length !== 1 || bodies[0].shells.length !== 1
@@ -171,7 +172,7 @@ function admittedPrism(brep: Brep, includeRectangles = false): Prism | undefined
   }
   // Replacement retains its separate rectangular path. Pivot alone also admits rectangular polygon stock.
   if (!includeRectangles && count === 4 && walls.every(({ normal }, i) => Math.abs(dot(normal, walls[next(i, count)].normal)) <= allowance(1))) return undefined;
-  if (!keepsSection(upper.map(vertex => vertex.point), walls, -1, 0, extent)
+  if (!keepsPrismSection(upper.map(vertex => vertex.point), walls, extent)
     || !checkBrep(brep, { strict: true }).valid) return undefined;
   return { caps: [caps[0], caps[1]], walls, lower, upper, extent };
 }
@@ -225,7 +226,7 @@ export function prismWallReplacementFrame(brep: Brep, faceName: string): { ancho
 }
 
 /** Intersect the two supports in coordinates local to their old corner. */
-function meet(a: Wall, b: Wall, corner: Point, offset: number, refuse = fail): Point {
+export function meetPrismSupports(a: Wall, b: Wall, corner: Point, offset: number, refuse = fail): Point {
   const [nx, ny] = a.normal, [mx, my] = b.normal, determinant = nx * my - ny * mx;
   if (Math.abs(determinant) <= 64 * Number.EPSILON) refuse('GEOMETRY', 'the selected wall and its neighbor are parallel');
   const p = offset - dot(sub(corner, a.origin), a.normal), q = -dot(sub(corner, b.origin), b.normal);
@@ -289,12 +290,12 @@ function offsetWall(brep: Brep, prism: WallPrism, distance: number): Brep {
   if (Math.abs(distance) <= allowance(prism.extent)) fail('GEOMETRY', 'distance is too small to move the wall');
   const { lower, upper, walls, selected, caps } = prism;
   const wall = walls[selected], end = next(selected, walls.length), previous = prev(selected, walls.length);
-  const a = meet(wall, walls[previous], upper[selected].point, distance);
-  const b = meet(wall, walls[end], upper[end].point, distance);
+  const a = meetPrismSupports(wall, walls[previous], upper[selected].point, distance);
+  const b = meetPrismSupports(wall, walls[end], upper[end].point, distance);
   const extent = Math.max(prism.extent, geometryScaleMM([a, b]));
   if (!Number.isFinite(extent) || extent > CadNumericPolicy.coordinateAbs) fail('GEOMETRY', 'the offset exceeds the modeling coordinate range');
   const section = upper.map((vertex, i) => i === selected ? a : i === end ? b : vertex.point);
-  if (!keepsSection(section, walls, selected, distance, extent))
+  if (!keepsPrismSection(section, walls, extent, { index: selected, distance }))
     fail('GEOMETRY', `the offset would collapse or cross a wall of the ${walls.length === HEXAGON_SIDE_COUNT ? 'hexagonal' : 'polygon'} section`);
 
   const moved = new Map<string, Point>();
@@ -504,7 +505,7 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
     // The fixed cap and hinge records never enter an intersection or roundoff-snap calculation.
     if (capIndex === fixedCap) return { corners, points: corners.map(vertex => vertex.point), supports };
     function fitCorner(index: number, neighbor: Wall): Point {
-      const old = corners[index].point, point = meet(support, neighbor, old, 0, refuseParallel);
+      const old = corners[index].point, point = meetPrismSupports(support, neighbor, old, 0, refuseParallel);
       return dist(point, old) <= allowance(sourceExtent) ? old : point;
     }
     const a = fitCorner(selected, walls[previous]), b = fitCorner(end, walls[end]);
@@ -520,7 +521,7 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
   const incident = (i: number) => i === selected || i === end;
   // Intersections and signed plane distances are affine in Z, so both certified end sections prove the entire slab.
   for (const { points, supports } of sections) {
-    if (!keepsSection(points, supports, selected, 0, extent)
+    if (!keepsPrismSection(points, supports, extent)
       || points.some((point, i) => !incident(i) && supportAt(point) >= -linear * horizontal))
       return refuse('GEOMETRY', 'the replacement would collapse or cross a wall of the polygon section.');
     if (points.some((point, i) => incident(i) && Math.abs(supportAt(point)) > roundoff))

@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2285: [D2285](notes/adjacent-hexagon-draft-2026-11-29/README.md), #14. Turn two original adjacent hexagonal prism walls about an interior neutral plane and retain the native common edge.
+
 - D2284: [D2284](notes/agent-paired-trapezoidal-cavity-review-2026-11-29/README.md), #324. Pin the second cavity's axial wall edit, retained first shell and web through local Agent review and explicit Studio approval.
 
 - D2283: [D2283](notes/exact-closed-trapezoid-paired-cavities-2026-11-29/README.md), #10. Carry two sealed offset rectangular cavities in the exact closed radial trapezoid and protect their axial web.

@@ -175,6 +175,48 @@ test('adjacent box Draft turns two supports and preserves their shared edge, in 
   }
 });
 
+function hexagonDocument(options = {}) {
+  const input = document({ angle: Math.atan(1 / 5) * 180 / Math.PI, neutral: 5, faces: ['n1.side0', 'n1.side1'], ...options });
+  input.features[0] = { id: 'n0', kind: 'sketch', profile: 'polygon', points: [[0, 0], [18, 0], [24, 8], [18, 16], [0, 16], [-6, 8]] };
+  input.features[1].height = 20;
+  return input;
+}
+
+test('adjacent hexagon Draft meets both turned supports and retains the three fixed corners per cap', () => {
+  const stock = hexagonDocument(), base = evaluateCadPart({ ...stock, features: stock.features.slice(0, -1) }).outputs[0].brep;
+  for (const [angleSign, pull] of [[1, 'z'], [-1, 'z'], [1, '-z']]) {
+    const angle = stock.features[2].angle * angleSign, input = hexagonDocument({ angle, pull });
+    const snapshot = evaluateCadPart(input), [output] = snapshot.outputs, { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, edges: 18, vertices: 12, coedges: 36 });
+    assert.equal(report.topology[0].genus, 0);
+    assert.deepEqual(brep.faces.map(face => [face.id, face.name, face.surface.id, face.loops]),
+      base.faces.map(face => [face.id, face.name, face.surface.id, face.loops]));
+    assert.ok(brep.coedges.every((use, i) => use.pcurve && use.pcurve.id === base.coedges[i].pcurve?.id));
+    const t = (pull === '-z' ? -angleSign : angleSign) / 5;
+    // The area is 384 − 28s − s²/48 at s = (z − 5)t.
+    const expectedVolume = 7680 - 2800 * t - 875 * t ** 2 / 36;
+    close(massPropertiesOf(output).volume, expectedVolume, 1e-7, 'integrated hexagon Draft');
+    for (const z of [0, 20]) {
+      const s = (z - 5) * t;
+      const expected = [[-3 * s / 4, s, z], [18 - s / 2, s, z], [24 - 5 * s / 8, 8 + 5 * s / 6, z],
+        [18, 16, z], [0, 16, z], [-6, 8, z]];
+      for (const corner of expected) assert.equal(brep.vertices.filter(vertex => samePoint(vertex.point, corner)).length, 1);
+    }
+    const flipped = evaluateCadPart(hexagonDocument({ angle, pull, faces: ['n1.side1', 'n1.side0'] })).outputs[0].brep;
+    assert.deepEqual(flipped, brep);
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('adjacent hexagon Draft refuses a collapsed edge at either cap', () => {
+  const angle = Math.atan(8 / 15) * 180 / Math.PI;
+  for (const options of [{ angle }, { angle: -angle, neutral: 15 }])
+    assert.throws(() => evaluateCadPart(hexagonDocument(options)),
+      error => error.code === 'GEOMETRY' && /collapse or cross a wall of the hexagonal section/.test(error.message));
+});
+
 test('adjacent box Draft locates the neutral edge at the translated negative-pull base', () => {
   const input = cornerDocument({ target: 'm', faces: [back, 'n1.top'], pull: '-x', neutral: 33 });
   input.features.splice(2, 0, { id: 'm', kind: 'translate', target: 'n1', offset: [-7, 11, -3] });

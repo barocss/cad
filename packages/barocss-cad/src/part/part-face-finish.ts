@@ -12,6 +12,7 @@ import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js'
 import type { CadPartDim, CadPartFeature, Part, Result, Solid } from './part-types.js';
 import type { Tools } from './part-model.js';
 import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
+import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
 import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
 import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { pivotPrismWall } from '../features/prism-wall-offset.js';
@@ -379,6 +380,12 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           if (pull !== 'z' && pull !== '-z') return fail('SELECTION', 'Pivot face on a polygon extrusion needs a signed world Z pull.');
           return one({ kind: 'brep', brep: pivotPrismWall(k.namedFaceTargetBrep(t, f.target, target[0]), names[0], hinge,
             (angle as number) * Math.PI / 180, pull, fail) });
+        }
+        if (hinge === undefined && neutral !== undefined && names.length === 2 && (pull === 'z' || pull === '-z') &&
+          k.originalPolygonPrism(f.target, target[0], t, 'Draft hexagon stock')) {
+          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const drafted = draftOriginalHexagonWalls(original, names, neutral, (angle as number) * Math.PI / 180, pull, at, fail);
+          if (drafted) return one({ kind: 'brep', brep: drafted });
         }
         // Signed permutations put the pull on local Z with determinant +1 and no trigonometric rotation.
         const negativePull = pull === '-x' || pull === '-y' || pull === '-z';
