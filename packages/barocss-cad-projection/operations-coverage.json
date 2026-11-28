@@ -222,6 +222,26 @@
         "smooth-three-circle-6-10-5-z0-6-14"
       ],
       "issue": "https://github.com/barocss/cad/issues/769"
+    },
+    {
+      "id": "operation-matrix-five-429448405",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json",
+      "caseIds": [
+        "r12-base-plate-with-hole",
+        "r12-flat-l-bracket-120",
+        "fr-member-round-tube-vertical",
+        "sf-plane-line",
+        "r9-decimate-grid-box"
+      ],
+      "scope": "Exact five positive authored conformance documents: original native output predicates, all outputs retained, q12 fixed-camera opaque main/small SVG/CPU PNG, frame/bounds/ink/input checks. Source trial 19620 passed five cases, Root viewed all five main images, and public validation 63081 passed six focused tests, 226 full Projection tests, strict new-test types, changed-test lint, package types/build and coverage for 78 kinds / 748 exports. Bounded representatives only."
+    },
+    {
+      "id": "operation-matrix-split-highlight-429448405",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json",
+      "caseIds": [
+        "sf-plane-line"
+      ],
+      "scope": "Saved actual sf-plane-line native B-rep; one actual left top trim selected orange, rest opaque blue. Visibility raw wire unchanged; main/small independent material SVG/CPU at fixed native interior points. Actual 9449 exited 0 and the fresh public selected-material regression passed within session 63081. No added coplanar stroke or reconstructed geometry."
     }
   ],
   "features": [
@@ -1512,16 +1532,43 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad/conformance/sf/plane-line.json",
+        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "operation-matrix-five-429448405",
+        "operation-matrix-split-highlight-429448405"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/sf/cone-isocline.json remains an explicit not-run variant.",
+      "evidenceCases": [
+        {
+          "evidence": "operation-matrix-five-429448405",
+          "case": "sf-plane-line"
+        },
+        {
+          "evidence": "operation-matrix-split-highlight-429448405",
+          "case": "sf-plane-line"
+        }
+      ],
+      "variants": [
+        {
+          "id": "sf-cone-isocline",
+          "status": "not-run",
+          "source": "packages/barocss-cad/conformance/sf/cone-isocline.json",
+          "evidence": [],
+          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
+          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+        }
+      ],
+      "previouslySelectedRepresentative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/sf/cone-isocline.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
-      },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Run the selected split-face case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      }
     },
     {
       "kind": "thicken",
@@ -2350,16 +2397,23 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "current",
         "source": "packages/barocss-cad/conformance/r9/decimate-grid-box.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "operation-matrix-five-429448405"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected decimate case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness.",
+      "evidenceCases": [
+        {
+          "evidence": "operation-matrix-five-429448405",
+          "case": "r9-decimate-grid-box"
+        }
+      ]
     },
     {
       "kind": "sheet-base",
@@ -2370,16 +2424,38 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad/conformance/r12/base-plate-with-hole.json",
+        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "operation-matrix-five-429448405"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json remains an explicit not-run variant.",
+      "evidenceCases": [
+        {
+          "evidence": "operation-matrix-five-429448405",
+          "case": "r12-base-plate-with-hole"
+        }
+      ],
+      "variants": [
+        {
+          "id": "r12-accept-pcb-enclosure",
+          "status": "not-run",
+          "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
+          "evidence": [],
+          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
+          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+        }
+      ],
+      "previouslySelectedRepresentative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
-      },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Run the selected sheet-base case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      }
     },
     {
       "kind": "sheet-contour",
@@ -2390,16 +2466,38 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad/conformance/r12/flat-l-bracket-120.json",
+        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "operation-matrix-five-429448405"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/r12/accept-l-bracket.json remains an explicit not-run variant.",
+      "evidenceCases": [
+        {
+          "evidence": "operation-matrix-five-429448405",
+          "case": "r12-flat-l-bracket-120"
+        }
+      ],
+      "variants": [
+        {
+          "id": "r12-accept-l-bracket",
+          "status": "not-run",
+          "source": "packages/barocss-cad/conformance/r12/accept-l-bracket.json",
+          "evidence": [],
+          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
+          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+        }
+      ],
+      "previouslySelectedRepresentative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12/accept-l-bracket.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
-      },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Run the selected sheet-contour case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      }
     },
     {
       "kind": "frame",
@@ -2437,16 +2535,38 @@
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
+        "state": "current",
+        "source": "packages/barocss-cad/conformance/fr/member-round-tube-vertical.json",
+        "note": "Only this exact existing positive authored document has bounded native-to-Projection smoke evidence. Original source output predicates retained; other modes and exact continuous visibility remain unqualified."
+      },
+      "status": "current-pass",
+      "evidence": [
+        "operation-matrix-five-429448405"
+      ],
+      "verificationOwner": "geometry-high + implementation-medium",
+      "executionStage": 5,
+      "nextAction": "Keep other inputs and modes unqualified. do not infer STEP, manufacturing or universal operation correctness. The originally selected packages/barocss-cad/conformance/fr/member-angle-heel.json remains an explicit not-run variant.",
+      "evidenceCases": [
+        {
+          "evidence": "operation-matrix-five-429448405",
+          "case": "fr-member-round-tube-vertical"
+        }
+      ],
+      "variants": [
+        {
+          "id": "fr-member-angle-heel",
+          "status": "not-run",
+          "source": "packages/barocss-cad/conformance/fr/member-angle-heel.json",
+          "evidence": [],
+          "nextAction": "Run this complete originally selected authored document as a separate bounded representative. The new simpler primary pass does not supersede this pending target.",
+          "scope": "Original selected target retained unchanged; no native or Projection pass is claimed."
+        }
+      ],
+      "previouslySelectedRepresentative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/fr/member-angle-heel.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
-      },
-      "status": "not-run",
-      "evidence": [],
-      "verificationOwner": "geometry-high + implementation-medium",
-      "executionStage": 5,
-      "nextAction": "Run the selected frame-member case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      }
     },
     {
       "kind": "sheet-corner-relief",
@@ -18185,5 +18305,109 @@
       "knownSixPolicyAndPdfFindings": "Remain failures/not rerun",
       "capacityOnlyNotWheelVisibility": true
     }
+  },
+  "operationMatrixCheckpoint": {
+    "status": "bounded-five-representatives-public-regression-qualified",
+    "cases": [
+      {
+        "id": "r12-base-plate-with-hole",
+        "kind": "sheet-base",
+        "qualifiedFeatureId": "b",
+        "source": "packages/barocss-cad/conformance/r12/base-plate-with-hole.json",
+        "sourceSha256": "1a99eb30434cd5e7f3ae26f1e11e89ea98d4b8db04357bb6d5f488bbf3b55892"
+      },
+      {
+        "id": "r12-flat-l-bracket-120",
+        "kind": "sheet-contour",
+        "qualifiedFeatureId": "c",
+        "source": "packages/barocss-cad/conformance/r12/flat-l-bracket-120.json",
+        "sourceSha256": "37e30fe1830b6f2158254191c7d8e6d5ee2d3f9d0d13dcdc4b1b98c2de6fe9da"
+      },
+      {
+        "id": "fr-member-round-tube-vertical",
+        "kind": "frame-member",
+        "qualifiedFeatureId": "m",
+        "source": "packages/barocss-cad/conformance/fr/member-round-tube-vertical.json",
+        "sourceSha256": "e9e92eea4cd9d84934b86398d4a5be5f08582c39f07548559b9335730d919c8c"
+      },
+      {
+        "id": "sf-plane-line",
+        "kind": "split-face",
+        "qualifiedFeatureId": "p",
+        "source": "packages/barocss-cad/conformance/sf/plane-line.json",
+        "sourceSha256": "3a61b7af316e00a49a1cb442d4db0fdeed16281400cc4b2e61c98c44c969e6ce"
+      },
+      {
+        "id": "r9-decimate-grid-box",
+        "kind": "decimate",
+        "qualifiedFeatureId": "d",
+        "source": "packages/barocss-cad/conformance/r9/decimate-grid-box.json",
+        "sourceSha256": "585beda3d8af3b130d2ac76843a6601c4f1d2daeba45651ff278ff7068e5e74f"
+      }
+    ],
+    "publicTest": "test/operation-matrix.test.ts",
+    "actualExternalCases": 5,
+    "actualExternalSvgPngFiles": 20,
+    "selectedSplitSvgPngFiles": 4,
+    "publicPackageChecks": {
+      "status": "passed",
+      "session": 63081,
+      "focused": 6,
+      "fullProjection": 226,
+      "strictNewTestTypes": "passed",
+      "changedTestLint": "passed",
+      "packageTypes": "passed",
+      "packageBuild": "passed",
+      "coverage": {
+        "authoredKinds": 78,
+        "runtimeExports": 748,
+        "primaryMdJsonAgreement": 78
+      }
+    },
+    "limitations": [
+      "No runtime/API changes or shipping fixture copies.",
+      "Original source flat-report checks are bounded metadata regression, not manufacturing qualification.",
+      "STEP round-trip, universal parameter coverage and exact continuous contour remain unqualified.",
+      "Loft multi-section-smooth recorded failure and every other authored status are unchanged."
+    ],
+    "retainedOriginalPendingSources": [
+      "packages/barocss-cad/conformance/sf/cone-isocline.json",
+      "packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json",
+      "packages/barocss-cad/conformance/r12/accept-l-bracket.json",
+      "packages/barocss-cad/conformance/fr/member-angle-heel.json"
+    ],
+    "publicTests": 6,
+    "finalEvidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json",
+    "preservedFirstFailure": {
+      "session": 39486,
+      "focusedTestsPassed": 6,
+      "failedStage": "strict-new-test",
+      "reason": "Optional decimate distance report required an explicit existence assertion before the unchanged Hausdorff criterion.",
+      "nativeFailure": false,
+      "subsequentPhasesNotRun": true
+    },
+    "sourceQualifiedReuse": [
+      {
+        "checks": "CAD types/build, 59 HLR tests and 7 Sweep tests",
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/convex-rim-kernel-package/validation/final-kernel/receipt.json",
+        "qualification": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json",
+        "fresh": false
+      },
+      {
+        "checks": "Model67 scoped tests/types and six Agent CPU images",
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json",
+        "qualification": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json",
+        "fresh": false
+      },
+      {
+        "checks": "Prior packed four cases / 48 images and strict ES2022/noDOM consumer",
+        "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json",
+        "qualification": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json",
+        "fresh": false
+      }
+    ],
+    "reuseScope": "Prior compatibility evidence is reused through exact owning source/runtime/config/dist identity, not rerun for these examples. Old Projection217 is not counted as reused tests; Projection226 ran fresh.",
+    "knownNotPassed": "Six historical code-shape findings and the known PDF golden failure remain not rerun and not passed.",
+    "compatibilityReuseRecord": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json"
   }
 }

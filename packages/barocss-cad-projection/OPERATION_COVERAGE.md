@@ -53,7 +53,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `offset-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `replace-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `delete-face` | `packages/barocss-cad/src/part/part-delete-face.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
-| `split-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/sf/cone-isocline.json` |
+| `split-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/conformance/sf/plane-line.json` |
 | `thicken` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-thicken-flat-both` |
 | `band-surface` | `packages/barocss-cad/src/part/part-band.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `subd` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-subd-cube-open-top.json` |
@@ -85,11 +85,11 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `pin` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12c/shaft-key-hub-ring-pin.json` |
 | `thread` | `packages/barocss-cad/src/part/part-machine.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/thread-bolt-m8.json` |
 | `separate` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `decimate` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r9/decimate-grid-box.json` |
-| `sheet-base` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
-| `sheet-contour` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-l-bracket.json` |
+| `decimate` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/conformance/r9/decimate-grid-box.json` |
+| `sheet-base` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/conformance/r12/base-plate-with-hole.json` |
+| `sheet-contour` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/conformance/r12/flat-l-bracket-120.json` |
 | `frame` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/fr/accept-tslot-frame.json` |
-| `frame-member` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/fr/member-angle-heel.json` |
+| `frame-member` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/conformance/fr/member-round-tube-vertical.json` |
 | `sheet-corner-relief` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
 | `sheet-flange` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
 | `shell` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-shell-open-box` |
@@ -260,7 +260,7 @@ Native tensor-product quarter rounds, complete trims/pcurves, sensed normals, ac
 
 The literal calls `seatedBearing` and `bearingEnvelope` indirectly through the authored evaluator. This bounds those routes to this assembly; it does not qualify their standalone option matrices. The missing housing outer shoulder warning, `notForStructuralCalculation=true` and shaft `manufacturingValidated=false` remain explicit. No fit, load, manufacturing, STEP, general torus/arc or all-mode qualification is claimed. Record: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/bearing-package/validation/final-check-summary.json`.
 
-The 78 authored-kind rows now contain 25 `current-pass`, 43 `not-run`, seven `historical-only` and three `recorded-pass` entries. This change promotes only the bearing literal above.
+At the bearing checkpoint, the 78 authored-kind rows contained 25 `current-pass`, 43 `not-run`, seven `historical-only` and three `recorded-pass` entries. That change promoted only the bearing literal above.
 
 ### Three-circle smooth Loft: native pass, outline failure
 
@@ -269,3 +269,17 @@ The existing R6/R10/R5, Z0/6/14, `smooth:true` literal ran once on commit `5a149
 FRONT and RIGHT each contain three false-hidden spans on both outer profiles, about1.1509733561mm of missing height per side. Independent raw-to-SVG parsing and CPU observations confirm the omission. The complete native meridians are visible by a whole-body ray proof. Inward sampled chords and visibility integration are implicated; the exact covering triangle/support guard is not yet observed. [Core issue #769](https://github.com/barocss/cad/issues/769) was shared with the designated handoff chat. Main reproduction remains unperformed.
 
 The `multi-section-smooth` variant is `recorded-failure`; the passing two-section ruled representative is unchanged. No new whole-package, types, packed consumer or full-image qualification follows from this external trial. Resolve the core issue and rerun the stated acceptance before promoting this variant. Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/loft-smooth3-5a149344f/actual-geometry-review/REVIEW.md`.
+
+## Five additional authored representatives — bounded source regression
+
+The exact positive documents `r12-base-plate-with-hole`, `r12-flat-l-bracket-120`, `fr-member-round-tube-vertical`, `sf-plane-line` and `r9-decimate-grid-box` now have bounded representative evidence. This promotes only `sheet-base`, `sheet-contour`, `frame-member`, `split-face` and `decimate`. The primary inventory is now 30 `current-pass`, 38 `not-run`, seven `historical-only` and three `recorded-pass` rows. Every other status, including the smooth three-section Loft recorded failure, is unchanged.
+
+Actual session 19620 retained all native outputs, checked the original source volume/centroid/topology/name/report predicates, and saved 20 fixed-camera main/small SVG/CPU PNG files with hidden lines OFF. Root reviewed the five main images. The flat-pattern report checks remain existing numerical source regressions, not manufacturing qualification. Session 9449 used only the saved actual split-face body: one real `b.top.left` face became orange while every other face stayed opaque blue. Its full visibility geometry matched the original all-blue raw projection; four additional files and fixed native-trim/SVG/CPU material checks preserve the coplanar partition without adding an edge.
+
+The originally selected `sf/cone-isocline.json`, `r12/accept-pcb-enclosure.json`, `r12/accept-l-bracket.json` and `fr/member-angle-heel.json` remain explicit `not-run` variants in the ledger. These new simpler primary passes do not replace or supersede those pending targets.
+
+The additive public test reads the existing owning conformance JSON in development; callers do not receive a new runtime API or copied fixture package. Fresh validation passed six focused tests and 226 full Projection tests, strict new-test types, changed-test lint, package types/build, coverage for 78 kinds / 748 exports and primary MD/JSON agreement for all 78 rows. The runtime and compiled outputs stayed byte-identical. No STEP round-trip, universal operation theorem, exact continuous silhouette, all-mode coverage or overall CAD completion follows from this bounded regression.
+
+Prior CAD HLR (59) / Sweep (7), Model (67), six Agent images, and the prior packed four-case / 48-image strict ES2022/noDOM checks are reused through exact source/runtime/config/dist identity; they were not rerun for these examples. Old Projection 217 is not reused as a fresh count. The initial TypeScript optional-distance failure remains preserved; its one existence assertion did not change native tolerances. Known policy/PDF failures remain not passed. Final scoped evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/final-check-summary.json`.
+
+The exact membership/hash reuse record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/five-authored-projections-429448405/compatibility-reuse.json`.
