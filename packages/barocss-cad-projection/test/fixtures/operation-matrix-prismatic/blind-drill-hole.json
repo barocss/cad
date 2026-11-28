@@ -1,0 +1,49 @@
+{
+  "format": "barocss-cad-part",
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "thickness": 20,
+    "radius": 4,
+    "depth": 9
+  },
+  "features": [
+    {
+      "id": "s",
+      "kind": "sketch",
+      "profile": "rectangle",
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        32,
+        24
+      ]
+    },
+    {
+      "id": "stock",
+      "kind": "extrude",
+      "sketch": "s",
+      "height": {
+        "parameter": "thickness"
+      }
+    },
+    {
+      "id": "drill",
+      "kind": "blind-drill-hole",
+      "target": "stock",
+      "center": [
+        10,
+        9
+      ],
+      "radius": {
+        "parameter": "radius"
+      },
+      "depth": {
+        "parameter": "depth"
+      },
+      "face": "stock.top"
+    }
+  ]
+}

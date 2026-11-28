@@ -278,6 +278,17 @@
         "fr-accept-tslot-frame"
       ],
       "scope": "External session 77784 passed one exact original frame document with 12 ordered outputs/bodies, original volume/centroid/topology and density-2.7 cut-list predicates, supplemental 48 slot-floor faces, 24 inward R2.1 core faces, source poses and six SVG/PNG files. Fresh public session 75452 passed focused 13 / full Projection 233, strict two-file types, two-file lint, package types/build/coverage 78/748 and clear postguards. Opaque fixed camera/main/small/default-four scope; no per-slot pixel/RGB, all-frame, STEP or manufacturing theorem."
+    },
+    {
+      "id": "prismatic-detail-originals-82c570cb9",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/prismatic-detail-82c570cb9/final-check-summary.json",
+      "scope": "Validated local branch: exact default rib and EMBOSS profile-relief owning-test inputs passed native and fixed TOP/raw/SVG/CPU plus public focused15/full236 tests. The original blind-drill-hole capture passed positive native/entrance checks but has a confirmed unphysical TOP half-cone seam, issue775; it is a recorded image failure, not a pass.",
+      "caseIds": [
+        "rib",
+        "profile-relief",
+        "blind-drill-hole-top-regular-halfcone-seam"
+      ]
     }
   ],
   "features": [
@@ -639,16 +650,24 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad/test/rib-regression.test.mjs",
+        "note": "Validated local branch: exact default original owning-test document, complete authored chain and single final output; original native and finite TOP source/raw/SVG/CPU checks passed."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "prismatic-detail-originals-82c570cb9"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted rib input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact bounded representative; other dimensions, modes, chains, STEP and manufacturing remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "prismatic-detail-originals-82c570cb9",
+          "case": "rib"
+        }
+      ],
+      "scopeNotes": "Default three-feature rib adds positive overlapping rectangular material; original mass/bounds and supplemental centroid/closed genus0/actual top rectangle retained. Public focused15 qualified reuse from50225 through byte-identical erased JavaScript; fresh strict/lint/types/full236/coverage/build passed in97556. No all-parameter or complete continuous contour theorem."
     },
     {
       "kind": "rectangular-relief",
@@ -690,16 +709,24 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad/test/profile-relief.test.mjs",
+        "note": "Validated local branch: exact default original owning-test document, complete authored chain and single final output; original native and finite TOP source/raw/SVG/CPU checks passed."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "prismatic-detail-originals-82c570cb9"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted profile-relief input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain this exact bounded representative; other dimensions, modes, chains, STEP and manufacturing remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "prismatic-detail-originals-82c570cb9",
+          "case": "profile-relief"
+        }
+      ],
+      "scopeNotes": "Default five-feature EMBOSS relief retains original through-hole, ring/counter and separate stroke; original native checks and supplemental centroid/closed genus1/actual top trims retained. Public focused15 qualified reuse from50225 through byte-identical erased JavaScript; fresh strict/lint/types/full236/coverage/build passed in97556. No all-parameter or complete continuous contour theorem."
     },
     {
       "kind": "cylindrical-wrap",
@@ -834,16 +861,24 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "recorded",
+        "source": "packages/barocss-cad/test/blind-drill-hole.test.mjs",
+        "note": "Exact original three-feature blind drill has valid native mass/cone/entrance checks, but named TOP raw/SVG/PNG draws an unphysical smooth half-cone seam; issue775."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "recorded-failure",
+      "evidence": [
+        "prismatic-detail-originals-82c570cb9"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted blind-drill-hole input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Preserve the original input and failure; repair the owning HLR seam classification and rerun fixed negative interior-ink witnesses before any image qualification.",
+      "evidenceCases": [
+        {
+          "evidence": "prismatic-detail-originals-82c570cb9",
+          "case": "blind-drill-hole-top-regular-halfcone-seam"
+        }
+      ],
+      "scopeNotes": "Issue https://github.com/barocss/cad/issues/775: actual native edge drill_e18 and owner drill.point#1|drill.point#2#1 draw a 52.5px TOP radial line. Fixed interior world points[7,9],[8,9],[9,9] have RGB[30,32,38]. Native regular half-cone join is smooth; its singular apex does not justify a full radial contour. Positive entrance circle/mass/trim evidence remains separate. No registered public blind test or image pass; exact mesh-callback cause is not yet measured."
     },
     {
       "kind": "translate",

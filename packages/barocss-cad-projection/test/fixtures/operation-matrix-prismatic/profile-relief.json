@@ -1,0 +1,136 @@
+{
+  "format": "barocss-cad-part",
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "Depth": 3
+  },
+  "features": [
+    {
+      "id": "s",
+      "kind": "sketch",
+      "profile": "rectangle",
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        40,
+        30
+      ],
+      "holes": [
+        [
+          {
+            "kind": "line",
+            "start": [
+              16,
+              13
+            ]
+          },
+          {
+            "kind": "line",
+            "start": [
+              24,
+              13
+            ]
+          },
+          {
+            "kind": "line",
+            "start": [
+              24,
+              17
+            ]
+          },
+          {
+            "kind": "line",
+            "start": [
+              16,
+              17
+            ]
+          }
+        ]
+      ]
+    },
+    {
+      "id": "base",
+      "kind": "extrude",
+      "sketch": "s",
+      "height": 10
+    },
+    {
+      "id": "ring",
+      "kind": "sketch",
+      "profile": "rectangle",
+      "min": [
+        10,
+        10
+      ],
+      "max": [
+        30,
+        20
+      ],
+      "holes": [
+        [
+          {
+            "kind": "line",
+            "start": [
+              14,
+              12
+            ]
+          },
+          {
+            "kind": "line",
+            "start": [
+              26,
+              12
+            ]
+          },
+          {
+            "kind": "line",
+            "start": [
+              26,
+              18
+            ]
+          },
+          {
+            "kind": "line",
+            "start": [
+              14,
+              18
+            ]
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stroke",
+      "kind": "sketch",
+      "profile": "rectangle",
+      "min": [
+        32,
+        10
+      ],
+      "max": [
+        34,
+        20
+      ]
+    },
+    {
+      "id": "relief",
+      "kind": "profile-relief",
+      "target": "base",
+      "faces": [
+        "base.top"
+      ],
+      "sketches": [
+        "ring",
+        "stroke"
+      ],
+      "depth": {
+        "parameter": "Depth"
+      },
+      "mode": "emboss",
+      "clearance": 0.25
+    }
+  ]
+}

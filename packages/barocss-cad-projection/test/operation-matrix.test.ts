@@ -1,3 +1,5 @@
+import {verifyFiniteNative as verifyPrismaticNative} from './operation-matrix-prismatic-native.mjs';
+import {verifyPrismaticTop} from './operation-matrix-prismatic.js';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -499,4 +501,43 @@ test('original authored fr-accept-tslot-frame: all twelve slotted members retain
   assert.deepEqual([image.width, image.height], [1000, 1000]);
   assert.ok(image.hasBlack); assert.ok(!/NaN|Infinity|stroke-dasharray/.test(svg));
   assert.equal(wire(fixture.breps), before); assert.equal(wire(fixture.input), inputBefore);
+});
+
+// These original positive documents come from the owning kernel tests, not conformance JSON.
+// Blind-drill-hole remains outside the registered set while its extra TOP ink is reviewed.
+const prismaticDetailCases = [
+  {
+    "kind": "rib",
+    "sha256": "1e870415f266a9f0a8900048b457807bccfbbab22e6dc1de3f7c74a4f8d1496a",
+    "featureIds": [
+      "s",
+      "base",
+      "rib"
+    ],
+    "outputIds": [
+      "rib"
+    ]
+  },
+  {
+    "kind": "profile-relief",
+    "sha256": "918e1bd06ff6f05caed5ea881b918925edef5bfff59afac07b4ffaae145a1fea",
+    "featureIds": [
+      "s",
+      "base",
+      "ring",
+      "stroke",
+      "relief"
+    ],
+    "outputIds": [
+      "relief"
+    ]
+  }
+] as const;
+for(const item of prismaticDetailCases)test(`original authored ${item.kind}: complete native prism and fixed TOP material`,async()=>{
+ const bytes=readFileSync(resolve('test/fixtures/operation-matrix-prismatic',item.kind+'.json'));assert.equal(createHash('sha256').update(bytes).digest('hex'),item.sha256);
+ const input=JSON.parse(bytes.toString()) as CadPartDocument,before=wire(input),snapshot=evaluateCadPart(input,undefined,{profile:true});
+ assert.equal(wire(input),before);assert.equal(wire(snapshot.document),before);assert.deepEqual(snapshot.features.map(f=>({id:f.id,kind:f.kind})),input.features.map(f=>({id:f.id,kind:f.kind})));assert.deepEqual(input.features.map(f=>f.id),item.featureIds);assert.deepEqual(snapshot.outputs.map(o=>o.id),item.outputIds);assert.deepEqual(snapshot.recomputation.evaluated,input.features.filter(f=>f.kind!=='sketch').map(f=>f.id));assert.deepEqual(snapshot.recomputation.reused,[]);assert.ok(snapshot.profile);assert.deepEqual(Object.keys(snapshot.profile).sort(),[...item.featureIds].sort());for(const record of Object.values(snapshot.profile)){assert.ok(Number.isFinite(record.wallTime)&&record.wallTime>=0);assert.ok(Object.values(record.calls).every(n=>Number.isFinite(n)&&n>=0));}
+ const native=verifyPrismaticNative(item.kind,snapshot),fixture={input,snapshot,breps:snapshot.outputs.map(o=>o.brep)},nativeBefore=wire(fixture.breps);
+ await checkRenderedFixture(fixture);
+ const four=projectFourViews(fixture.breps,{segmentsPerQuarter:12,fills:fixture.breps.map((_b,bodyIndex)=>({bodyIndex,color:'#dbeafe'}))});assert.deepEqual(four.views.map(v=>v.id),['front','top','right','iso']);const size={width:1000,height:1000,padding:40,hiddenLines:false},svg=renderSvg(four,size),png=await renderPng(four,size),image=pngImage(png);assert.deepEqual([image.width,image.height],[1000,1000]);assert.ok(image.hasBlack);verifyPrismaticTop(item.kind,native,fixture.breps[0],four,svg,png);assert.equal(wire(input),before);assert.equal(wire(fixture.breps),nativeBefore);
 });

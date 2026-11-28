@@ -24,15 +24,15 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `union` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
 | `difference` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
 | `intersect` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
-| `rib` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `rib` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/test/rib-regression.test.mjs` |
 | `rectangular-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
-| `profile-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `profile-relief` | `packages/barocss-cad/src/part/part-prismatic-detail.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad/test/profile-relief.test.mjs` |
 | `cylindrical-wrap` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `full-round` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `face-thread` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `face-fillet` | `packages/barocss-cad/src/part/part-face-fillet.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `hole` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/test/fills.test.ts` |
-| `blind-drill-hole` | `packages/barocss-cad/src/part/part-blind-drill-hole.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `blind-drill-hole` | `packages/barocss-cad/src/part/part-blind-drill-hole.ts` | native-brep-or-explicit-empty/refusal | recorded-failure | `packages/barocss-cad/test/blind-drill-hole.test.mjs` |
 | `translate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r11/shell-inside-corner-225.json` |
 | `rotate` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/chain-fixtures.ts` |
 | `mirror` | `packages/barocss-cad/src/part/part-transform.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
@@ -330,3 +330,13 @@ The full opaque scene uses the same custom camera, quality 12, hidden-lines OFF 
 Only `frame` changes from historical-only to current-pass for this exact selected source. The older `frk/frame-arc-hollow.json` evidence remains historical. Primary counts are now 37 current-pass, 32 not-run, six historical-only and three recorded-pass; all other 77 feature rows remain unchanged. This original T-slot case is distinct from the earlier weldment-table compound evidence. Prior CAD 88, Model 67, six Agent images, types and strict packed consumers remain source-qualified reuse through the exact base record: 434 runtime sources and 868 dist files are unchanged. They were not rerun for this example. The six historical policy findings and historical PDF failures remain not passed.
 
 STEP, rigid-transform and negative controls, manufacturing, arbitrary frame options and exact continuous contours were not qualified by this packet. Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/tslot-frame-8e4fafe2c/final-check-summary.json`.
+
+## Prismatic detail originals: bounded pass and recorded failure
+
+The exact default rib and EMBOSS profile-relief owning-test documents are validated on the local branch. Their complete three/five-feature chains and single final outputs retain original native assertions, supplemental mass/centroid/topology and fixed actual TOP native-owner → raw interval → independent SVG → CPU checks. Camera main/small and default four views retain all geometry opaque. Primary counts are 39 current-pass, 29 not-run, one recorded-failure, six historical-only and three recorded-pass. Other 75 primary rows are unchanged.
+
+Public session 97556 passed strict helper/test typing, changed-file lint, package types, all 236 Projection tests, coverage and build. Focused 15 tests from session 50225 are reused through exact source identity and a type-only helper correction with byte-identical erased JavaScript. Capture attempt 1 preserved a sketch-recomputation harness error; capture attempt 2 retained all originals and positive native/TOP witnesses. The first public strict-type failure is also preserved. Runtime 437 and Model/Agent/configuration identities are unchanged. Prior 82c CAD/native, Model 67, six Agent images and packed Node/no-DOM checks are source-qualified reuse, not fresh runs. Six known policy findings and historical PDF failures remain not passed.
+
+The original blind-drill-hole remains unregistered in the public test set and is recorded-failure for issue [#775](https://github.com/barocss/cad/issues/775). Its valid native cone, mass, trim and entrance circle checks do not excuse the extra TOP line: actual edge `drill_e18`, owner `drill.point#1|drill.point#2#1`, draws a 52.5px radial stroke along a regular smooth half-cone join. Fixed interior world witnesses `[7,9]`, `[8,9]`, `[9,9]` have RGB `[30,32,38]` in the saved image. Its apex is singular; the actual mesh-callback cause is not yet measured. Blind-hole center material may be blue and is not a through-white oracle. No image qualification, STEP, manufacturing or all-parameter claim is made.
+
+Evidence: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/prismatic-detail-82c570cb9/final-check-summary.json`.
