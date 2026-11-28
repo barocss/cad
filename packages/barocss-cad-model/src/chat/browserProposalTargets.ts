@@ -113,7 +113,7 @@ export function browserBoxWidthTargets(doc: StudioDoc, bodies: readonly BodyResu
   return { first, second, source, reference };
 }
 
-function nativeBoxCornerOnPlane(body: BodyResult, box: OriginalBox, axis: 0 | 1, at: number) {
+function nativeBoxCornerOnPlane(body: BodyResult, box: OriginalBox, axis: 0 | 1 | 2, at: number) {
   for (const [index, candidate] of body.mesh.edges.entries()) {
     if (candidate.a[axis] !== at && candidate.b[axis] !== at) continue;
     const edge = nativeSolidLine(body, index);
@@ -123,14 +123,22 @@ function nativeBoxCornerOnPlane(body: BodyResult, box: OriginalBox, axis: 0 | 1,
   }
 }
 
+function authoredBoxPlane({ sketch, extrusion }: OriginalBox, axis: 0 | 1 | 2, minimum: boolean) {
+  if (axis !== 2) return (minimum ? sketch.min : sketch.max)[axis];
+  const bottom = extrusion.from ?? 0;
+  if (minimum) return bottom;
+  if (typeof bottom === 'number' && typeof extrusion.height === 'number') return bottom + extrusion.height;
+}
+
 function browserBoxMatchValues(doc: StudioDoc, bodies: readonly BodyResult[], body: string,
-  referenceBody: string, axis: 0 | 1, minimum: boolean) {
+  referenceBody: string, axis: 0 | 1 | 2, minimum: boolean) {
   const targets = browserBoxWidthTargets(doc, bodies);
   if (!targets || targets.first.key !== body || targets.second.key !== referenceBody) return;
-  const current = targets.source.sketch.max[axis], fixed = targets.source.sketch.min[axis];
-  const target = (minimum ? targets.reference.sketch.min : targets.reference.sketch.max)[axis];
-  if (typeof current !== 'number' || typeof fixed !== 'number' || typeof target !== 'number'
-    || target === current || !validBoxDimension(target - fixed)) return;
+  const current = authoredBoxPlane(targets.source, axis, false), fixed = authoredBoxPlane(targets.source, axis, true);
+  const target = authoredBoxPlane(targets.reference, axis, minimum);
+  if (typeof current !== 'number' || typeof fixed !== 'number' || typeof target !== 'number' || target === current) return;
+  const size = axis === 2 ? Math.max(1, target - fixed) : target - fixed;
+  if (!validBoxDimension(size) || (axis === 2 && (target < fixed + 1 || fixed + size !== target))) return;
   const source = nativeBoxCornerOnPlane(targets.first, targets.source, axis, current);
   const reference = nativeBoxCornerOnPlane(targets.second, targets.reference, axis, target);
   if (source && reference) return { target, values: { boxVertexEdge: source.edge, boxVertexEndpoint: source.endpoint,
@@ -154,4 +162,17 @@ export function browserBoxDepthValues(doc: StudioDoc, bodies: readonly BodyResul
   referenceBody: string, side: BrowserBoxDepthReferenceSide) {
   const match = isBrowserBoxDepthReferenceSide(side) && browserBoxMatchValues(doc, bodies, body, referenceBody, 1, side === 'min-y');
   if (match) return { targetY: match.target, values: { ...match.values, boxVertexAxis: 'y' as const } };
+}
+
+export const browserBoxHeightReferenceSides = ['min-z', 'max-z'] as const;
+export type BrowserBoxHeightReferenceSide = typeof browserBoxHeightReferenceSides[number];
+
+export function isBrowserBoxHeightReferenceSide(value: unknown): value is BrowserBoxHeightReferenceSide {
+  return value === 'min-z' || value === 'max-z';
+}
+
+export function browserBoxHeightValues(doc: StudioDoc, bodies: readonly BodyResult[], body: string,
+  referenceBody: string, side: BrowserBoxHeightReferenceSide) {
+  const match = isBrowserBoxHeightReferenceSide(side) && browserBoxMatchValues(doc, bodies, body, referenceBody, 2, side === 'min-z');
+  if (match) return { targetZ: match.target, values: { ...match.values, boxVertexAxis: 'z' as const } };
 }

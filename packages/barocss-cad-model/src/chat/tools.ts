@@ -43,7 +43,7 @@ import { BATCHABLE, MUTATORS, PART_SCOPED, describe, unknownArguments } from './
 import { isObj, isVec3 } from '../util/guards';
 import { revisionOf } from '../util/revision';
 import { BROWSER_PROPOSAL_AUTHOR, browserExtrudeTarget, browserHoleTarget, canProposeBrowserPrimitive,
-  browserBoxDepthValues, browserBoxWidthValues, type BrowserBoxDepthReferenceSide, type BrowserBoxReferenceSide, browserCylinderTarget, validBoxDimension, validClosedShellDimensions, validCylinderRadius, validExtrudeDistance, validHoleDiameter } from './browserProposalTargets';
+  browserBoxDepthValues, browserBoxHeightValues, browserBoxWidthValues, type BrowserBoxDepthReferenceSide, type BrowserBoxHeightReferenceSide, type BrowserBoxReferenceSide, browserCylinderTarget, validBoxDimension, validClosedShellDimensions, validCylinderRadius, validExtrudeDistance, validHoleDiameter } from './browserProposalTargets';
 import { firstProblem, isRefusal } from '../engine/refusal';
 import { REFERENCE_CODES } from '../engine/schema/references';
 // ./outputs is loaded on first use: it reaches team/bundle → baseline → assembly → parts, which import this
@@ -159,6 +159,19 @@ export function proposeBrowserBoxDepth(state: ChatState, args: { body: string; r
   }
   return proposeWith(runProposalTool, state, {
     title: `Match Box depth to Y=${match.targetY} mm`,
+    ops: [{ tool: 'features', args: { action: 'edit', index: 0, values: match.values, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserBoxHeight(state: ChatState, args: { body: string; referenceBody: string;
+  referenceSide: BrowserBoxHeightReferenceSide; expectedRevision: string }, evaluate: Evaluate) {
+  const { body, referenceBody, referenceSide, expectedRevision } = args;
+  const match = browserBoxHeightValues(state.doc, state.bodies, body, referenceBody, referenceSide);
+  if (state.partOf || !match || revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser height proposal needs two current original Boxes and a different supported height.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Match Box height to Z=${match.targetZ} mm`,
     ops: [{ tool: 'features', args: { action: 'edit', index: 0, values: match.values, expectedRevision } }],
   }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
 }
