@@ -17399,5 +17399,64 @@
     "generatorFinalRowsRemain": "not-run",
     "SpringProductionImageFailureUnresolved": true,
     "broadGoalComplete": false
+  },
+  "fillCapacityPolicy": {
+    "owner": "packages/barocss-cad-projection/src/fill-visibility.ts",
+    "policyChange": {
+      "inputTriangles": {
+        "before": 200000,
+        "after": 500000
+      },
+      "coupledGeneratedFragmentsAndOutputPolygons": {
+        "before": 200000,
+        "after": 250000,
+        "accounting": "Generated fragments and output polygons each have the same 250,000 ceiling. The two counters are independent and are not summed."
+      }
+    },
+    "unchangedLimits": {
+      "gridReferences": 2000000,
+      "indexVisits": 2000000,
+      "candidateVisits": 16000000,
+      "trianglePairs": 2000000,
+      "vertices": 16000000
+    },
+    "measuredCase": {
+      "id": "r12b-worm-wheel-khk",
+      "meshTriangles": 404464,
+      "nativeFaces": 724,
+      "outputPolygons": 202380,
+      "capacityOnly": true,
+      "knownBlackLineGaps": "unresolved",
+      "featureOrVisibilityQualification": false
+    },
+    "algorithmScope": "All input triangles carry one defined validated normalized color; stream active targets using shared exact math. Any unselected/different-color input retains the original clipping path.",
+    "evidenceReferences": [
+      "/tmp/cad-projection-worm-wheel-blue-capacity-20261128/CAPACITY_FAILURE_SUMMARY.json",
+      "/tmp/cad-projection-worm-wheel-blue-capacity-second-20261128/SECOND_CAPACITY_SUMMARY.json",
+      "/tmp/cad-projection-worm-wheel-single-color-preparation-20261128/PROTOTYPE_RESULT_SUMMARY.json"
+    ],
+    "noQualificationStatusUpdates": [
+      "worm-wheel",
+      "worm",
+      "spring",
+      "other hardware modes"
+    ],
+    "noSvgCompaction": true,
+    "partialSuccessAllowed": false,
+    "status": "current-capacity-policy",
+    "finalEvidence": {
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/fill-capacity/validation/final-check-summary.json",
+      "freshPackageTests": 211,
+      "focusedTests": 47,
+      "freshAgentImages": 6,
+      "freshModelTests": 67,
+      "freshModelTypes": true,
+      "selectedPriorColorImageBytesExact": 96,
+      "packedDenseWheelImageBytesExact": 4,
+      "strictES2022NoDOM": true,
+      "CAD54HLR7SweepBuild": "Referenced unchanged source/830dist only,not rerun",
+      "knownSixPolicyAndPdfFindings": "Remain failures/not rerun",
+      "capacityOnlyNotWheelVisibility": true
+    }
   }
 }

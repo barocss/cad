@@ -22,7 +22,8 @@ export interface FillWorkLimits { triangles: number; gridReferences: number; ind
 // Dense native gear-cap clipping was measured at 14.66m vertex operations and
 // 12.60m spatial visits for a 56-part fixture. 16m bounds that CPU work separately
 // from resident grid references, triangle counts and fragment storage.
-export const FILL_VISIBILITY_LIMITS: Readonly<FillWorkLimits> = Object.freeze({ triangles: 200000, gridReferences: 2000000, indexVisits: 2000000, candidateVisits: 16000000, trianglePairs: 2000000, fragments: 200000, vertices: 16000000 });
+// Measured Wheel input:404464 triangles and202380 output polygons. Other work caps remain unchanged.
+export const FILL_VISIBILITY_LIMITS: Readonly<FillWorkLimits> = Object.freeze({ triangles: 500000, gridReferences: 2000000, indexVisits: 2000000, candidateVisits: 16000000, trianglePairs: 2000000, fragments: 250000, vertices: 16000000 });
 interface Triangle {
   points: [XY, XY, XY]; z: [number, number, number]; color?: string; target?: false; index: number;
   x0: number; y0: number; x1: number; y1: number; z0: number; z1: number;
@@ -166,9 +167,14 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
   if (!input.length) return { fills: [], triangleCount: 0, polygonCount: 0 };
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   let magnitude = 1;
+  let selectedColor: string | undefined, singleSelectedColor = true;
   for (const triangle of input) {
     if (triangle.points.length !== 3) fail('INPUT', 'three projected vertices are required per triangle.');
-    if (triangle.color !== undefined) colorOf(triangle.color);
+    if (triangle.color !== undefined) {
+      const color = colorOf(triangle.color);
+      if (selectedColor === undefined) selectedColor = color;
+      else if (color !== selectedColor) singleSelectedColor = false;
+    } else singleSelectedColor = false;
     for (const point of triangle.points) {
       if (point.length !== 3 || !point.every(Number.isFinite)) fail('INPUT', 'finite projected XYZ triangle vertices are required.');
       for (let axis = 0; axis < 3; axis++) { lo[axis] = Math.min(lo[axis], point[axis]); hi[axis] = Math.max(hi[axis], point[axis]); magnitude = Math.max(magnitude, Math.abs(point[axis])); }
@@ -179,32 +185,44 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
   if (!(scale > 0)) return { fills: [], triangleCount: 0, polygonCount: 0 };
   const tolerance = 64 * Number.EPSILON * Math.max(1, magnitude / scale), triangles: Triangle[] = [];
   if (!Number.isFinite(tolerance)) fail('NUMERIC', 'projected depth precision is not representable.');
-  for (let index = 0; index < input.length; index++) {
-    const entry = input[index], vertices = entry.points.map(point => point.map((value, axis) => (value - origin[axis]) / scale));
+  // Shared exact existing normalization; the eligible path does not retain its returned objects.
+  const normalizeTriangle = (entry: FillTriangle, index: number): Triangle | undefined => {
+    const vertices = entry.points.map(point => point.map((value, axis) => (value - origin[axis]) / scale));
     let points: [XY, XY, XY] = vertices.map(point => [point[0], point[1]] as XY) as [XY, XY, XY], z: [number, number, number] = vertices.map(point => point[2]) as [number, number, number];
     let determinant = area(points);
-    if (determinant === 0) continue; // An exactly edge-on projected triangle covers no area.
+    if (determinant === 0) return undefined; // An exactly edge-on projected triangle covers no area.
     if (!Number.isFinite(determinant)) fail('NUMERIC', 'a projected triangle area overflowed.');
     if (determinant < 0) { points = [points[0], points[2], points[1]]; z = [z[0], z[2], z[1]]; determinant = -determinant; }
     const dx1 = points[1][0] - points[0][0], dy1 = points[1][1] - points[0][1], dx2 = points[2][0] - points[0][0], dy2 = points[2][1] - points[0][1];
     const du = ((z[1] - z[0]) * dy2 - (z[2] - z[0]) * dy1) / determinant, dv = (dx1 * (z[2] - z[0]) - dx2 * (z[1] - z[0])) / determinant;
     if (!Number.isFinite(du) || !Number.isFinite(dv)) fail('NUMERIC', 'a projected triangle depth plane is not representable.');
-    triangles.push({ points, z, color: entry.color === undefined ? undefined : colorOf(entry.color), target: entry.target, index, du, dv,
+    return { points, z, color: entry.color === undefined ? undefined : colorOf(entry.color), target: entry.target, index, du, dv,
       x0: Math.min(points[0][0], points[1][0], points[2][0]), y0: Math.min(points[0][1], points[1][1], points[2][1]),
-      x1: Math.max(points[0][0], points[1][0], points[2][0]), y1: Math.max(points[0][1], points[1][1], points[2][1]), z0: Math.min(z[0], z[1], z[2]), z1: Math.max(z[0], z[1], z[2]) });
+      x1: Math.max(points[0][0], points[1][0], points[2][0]), y1: Math.max(points[0][1], points[1][1], points[2][1]), z0: Math.min(z[0], z[1], z[2]), z1: Math.max(z[0], z[1], z[2]) };
+  };
+  let normalizedCount = 0, hasActiveTarget = false;
+  // Validate EVERY normalized depth plane before output work, including inactive targets.
+  // This preserves the old precedence of a late numeric error over an earlier output budget.
+  for (let index = 0; index < input.length; index++) {
+    const triangle = normalizeTriangle(input[index], index);
+    if (!triangle) continue;
+    normalizedCount++;
+    if (triangle.color && triangle.target !== false) hasActiveTarget = true;
+    if (!singleSelectedColor) triangles.push(triangle);
   }
-  if (!triangles.length) return { fills: [], triangleCount: 0, polygonCount: 0 };
-  const gridSize = Math.max(4, Math.min(64, Math.ceil(Math.sqrt(triangles.length / 4))));
+  if (!normalizedCount) return { fills: [], triangleCount: 0, polygonCount: 0 };
+  const gridSize = Math.max(4, Math.min(64, Math.ceil(Math.sqrt(normalizedCount / 4))));
   const xmin = (lo[0] - origin[0]) / scale, ymin = (lo[1] - origin[1]) / scale, width = (hi[0] - lo[0]) / scale, height = (hi[1] - lo[1]) / scale;
   const gx = (x: number) => Math.max(0, Math.min(gridSize - 1, Math.floor((x - xmin) / (width || 1) * gridSize))), gy = (y: number) => Math.max(0, Math.min(gridSize - 1, Math.floor((y - ymin) / (height || 1) * gridSize)));
   const grids = new Map<string, { cells: number[][]; count: number }>();
   let references = 0, livePieceReferences = 0, indexVisits = 0, candidateVisits = 0;
+  const visitColorIndex = () => { if (++indexVisits > limits.indexVisits) fail('BUDGET', 'color-grid index visit budget exceeded.'); };
   const gridFor = (color: string) => {
     const existing = grids.get(color); if (existing) return existing;
     const cells = Array.from({ length: gridSize * gridSize }, () => [] as number[]);
     let count = 0;
     for (let index = 0; index < triangles.length; index++) {
-      if (++indexVisits > limits.indexVisits) fail('BUDGET', 'color-grid index visit budget exceeded.');
+      visitColorIndex();
       const triangle = triangles[index]; if (triangle.color === color) continue;
       count++;
       for (let y = gy(triangle.y0); y <= gy(triangle.y1); y++) for (let x = gx(triangle.x0); x <= gx(triangle.x1); x++) {
@@ -231,7 +249,49 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     if (livePieceReferences < 0) fail('NUMERIC', 'retained-piece reference accounting is inconsistent.');
     if (references + livePieceReferences > limits.gridReferences) fail('BUDGET', 'resident spatial-grid reference budget exceeded.');
   };
+  // Both routes share the original world mapping, hull/spur predicates and output charges.
+  const appendPolygon = (piece: XY[], polygons: XY[][]) => {
+    spend(piece.length);
+    let polygon = distinctConsecutive(piece.map(point => [origin[0] + point[0] * scale, origin[1] + point[1] * scale] as XY));
+    if (!polygon.every(point => point.every(Number.isFinite))) fail('NUMERIC', 'an output polygon is not representable.');
+    let sign = polygonAreaSign(polygon);
+    if (sign === 0) {
+      // Multiply/add rounding can turn a microscopically thin convex piece
+      // into a bowtie with cancelling signed area but two nonempty lobes.
+      // Certify its convex source and preserve the represented vertex hull;
+      // omit only genuinely collinear returned coordinates.
+      try { polygon = roundedZeroAreaHull(piece, polygon, spend); }
+      catch (cause) { if (cause instanceof RangeError) fail('NUMERIC', cause.message); throw cause; }
+      if (!polygon.length) return;
+      sign = polygonAreaSign(polygon);
+      if (sign === 0) fail('NUMERIC', 'a noncollinear output hull has no represented area.');
+    }
+    // Preserve the source/world pairing of the preceding zero-area hull proof.
+    // Only afterward cancel exact retraced output edges; no area-bearing loop is dropped.
+    polygon = removeExactPolygonSpurs(polygon, spend);
+    if (polygon.length < 3) fail('NUMERIC', 'nonzero fill collapsed during exact spur cancellation.');
+    if (sign < 0) polygon.reverse();
+    polygonCount++;
+    if (polygonCount > limits.fragments) fail('BUDGET', 'output polygon budget exceeded.');
+    polygons.push(polygon);
+  };
   const grouped = new Map<string, XY[][]>();
+  if (singleSelectedColor && selectedColor !== undefined) {
+    // A single defined normalized color has no differently-colored or unselected occluder.
+    // Preserve the old grid's full index charge even though its cells would all be empty.
+    if (!hasActiveTarget) return { fills: [], triangleCount: normalizedCount, polygonCount };
+    for (let index = 0; index < normalizedCount; index++) visitColorIndex();
+    const polygons: XY[][] = [];
+    grouped.set(selectedColor, polygons);
+    // A second pass streams one active target at a time; no normalized Triangle array is retained.
+    for (let index = 0; index < input.length; index++) {
+      if (input[index].target === false) continue;
+      const target = normalizeTriangle(input[index], index);
+      if (target) appendPolygon(target.points, polygons);
+    }
+    return { fills: Array.from(grouped, ([color, polygons]) => ({ color, polygons })).filter(fill => fill.polygons.length), triangleCount: normalizedCount, polygonCount };
+  }
+
   for (const target of triangles) {
     if (!target.color || target.target === false) continue;
     const pieces = retainedPieces(target.points, bounds, visitPieceIndex, reservePieceReferences);
@@ -269,29 +329,7 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     if (!pieces.size) { pieces.dispose(); continue; }
     let polygons = grouped.get(target.color); if (!polygons) grouped.set(target.color, polygons = []);
     for (const piece of pieces.polygons()) {
-      spend(piece.length);
-      let polygon = distinctConsecutive(piece.map(point => [origin[0] + point[0] * scale, origin[1] + point[1] * scale] as XY));
-      if (!polygon.every(point => point.every(Number.isFinite))) fail('NUMERIC', 'an output polygon is not representable.');
-      let sign = polygonAreaSign(polygon);
-      if (sign === 0) {
-        // Multiply/add rounding can turn a microscopically thin convex piece
-        // into a bowtie with cancelling signed area but two nonempty lobes.
-        // Certify its convex source and preserve the represented vertex hull;
-        // omit only genuinely collinear returned coordinates.
-        try { polygon = roundedZeroAreaHull(piece, polygon, spend); }
-        catch (cause) { if (cause instanceof RangeError) fail('NUMERIC', cause.message); throw cause; }
-        if (!polygon.length) continue;
-        sign = polygonAreaSign(polygon);
-        if (sign === 0) fail('NUMERIC', 'a noncollinear output hull has no represented area.');
-      }
-      // Preserve the source/world pairing of the preceding zero-area hull proof.
-      // Only afterward cancel exact retraced output edges; no area-bearing loop is dropped.
-      polygon = removeExactPolygonSpurs(polygon, spend);
-      if (polygon.length < 3) fail('NUMERIC', 'nonzero fill collapsed during exact spur cancellation.');
-      if (sign < 0) polygon.reverse();
-      polygonCount++;
-      if (polygonCount > limits.fragments) fail('BUDGET', 'output polygon budget exceeded.');
-      polygons.push(polygon);
+      appendPolygon(piece, polygons);
     }
     pieces.dispose();
   }
