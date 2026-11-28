@@ -456,9 +456,22 @@ for (const registry of ledger.projectionCaseRegistries ?? []) {
       assert.deepEqual(row.source, origin, `${row.id}: source provenance drifted`);
       const bytes = readFileSync(resolve(root, origin.source));
       const bodyInput = registry.provenanceContract === 'body-operation-portable-input-v1';
-      assert.equal(createHash('sha256').update(bytes).digest('hex'), bodyInput ? origin.sourceSha256 : origin.sha256, 'Pinned source bytes changed.');
+      const hardwareInput = registry.provenanceContract === 'hardware-portable-input-v1';
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), bodyInput || hardwareInput ? origin.sourceSha256 : origin.sha256, 'Pinned source bytes changed.');
       assert.deepEqual({ format: document.format, version: document.version, units: document.units }, registry.inputProtocol);
-      if (bodyInput) {
+      if (hardwareInput) {
+        assert.equal(origin.selection, 'conformance-part-document');
+        assert.ok(typeof origin.selectionBasis === 'string' && origin.selectionBasis.length > 0);
+        for (const field of ['sourceSha256', 'preparedInputSha256', 'portableInputSha256']) assert.match(origin[field], /^[a-f0-9]{64}$/);
+        assert.equal(createHash('sha256').update(JSON.stringify(document)).digest('hex'), origin.portableInputSha256);
+        assert.equal(createHash('sha256').update(JSON.stringify(document, null, 2) + '\n').digest('hex'), origin.preparedInputSha256);
+        const original = JSON.parse(bytes);
+        assert.deepEqual(document, original.input.partDocument);
+        assert.deepEqual(origin.expect, original.expect); assert.equal(origin.oracle, original.oracle);
+        assert.equal(document.features.length, 1, 'This hardware row is one literal authored generator.');
+        assert.equal(document.features[0].id, row.qualifiedFeatureId);
+        assert.equal(document.features[0].kind, row.authoredKind);
+      } else if (bodyInput) {
         assert.ok(['conformance-part-document', 'literal-test-helper-expansion'].includes(origin.selection));
         assert.ok(typeof origin.selectionBasis === 'string' && origin.selectionBasis.length > 0);
         assert.ok(existsSync(resolve(root, origin.owner.replace(/:\d+$/, ''))), 'Missing native operation owner.');

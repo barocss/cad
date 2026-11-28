@@ -54,7 +54,9 @@
     "example:generators": "node scripts/example.mjs generators",
     "test:generators": "node scripts/test.mjs generators generator-geometry",
     "example:body-operations": "node scripts/example.mjs body-operations",
-    "test:body-operations": "node scripts/test.mjs body-operations body-operation-geometry"
+    "test:body-operations": "node scripts/test.mjs body-operations body-operation-geometry",
+    "example:hardware": "node scripts/example.mjs hardware",
+    "test:hardware": "node scripts/test.mjs hardware"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*"

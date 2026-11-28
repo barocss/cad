@@ -20,7 +20,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | --- | --- | --- | --- | --- |
 | `sketch` | `packages/barocss-cad/src/part/part-model.ts` | profile-intermediate | recorded-pass | `packages/barocss-cad-projection/examples/robot-reducer-fixture.ts` |
 | `extrude` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/test/projection.test.ts` |
-| `revolve` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r10/coaxial-cone-rim.json` |
+| `revolve` | `packages/barocss-cad/src/part/part-profile-solid.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-tagged-revolve` |
 | `union` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
 | `difference` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
 | `intersect` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/boolean-fixtures.ts` |
@@ -49,18 +49,18 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `import` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `mesh` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/perf3/mesh-frame-facets.json` |
 | `sweep-curve` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
-| `draft` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `draft` | `packages/barocss-cad/src/part/part-face-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-draft-one-wall` |
 | `offset-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `replace-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `delete-face` | `packages/barocss-cad/src/part/part-delete-face.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/feature-inputs.ts` |
 | `split-face` | `packages/barocss-cad/src/part/part-model.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/sf/cone-isocline.json` |
-| `thicken` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
+| `thicken` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-thicken-flat-both` |
 | `band-surface` | `packages/barocss-cad/src/part/part-band.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `subd` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-subd-cube-open-top.json` |
 | `sew` | `packages/barocss-cad/src/part/part-mesh.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r2/sewn-cube.json` |
 | `spur-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r12b/accept-planetary.json` |
 | `spur-rack` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json` |
-| `internal-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-planetary.json` |
+| `internal-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/hardware-inputs.ts#r12b-internal-m2-z40` |
 | `bevel-gear` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json` |
 | `worm` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-worm-reducer.json` |
 | `worm-wheel` | `packages/barocss-cad/src/part/part-gears.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12b/accept-worm-reducer.json` |
@@ -92,7 +92,7 @@ Each kind appears once below. Source paths are relative to the repository. Candi
 | `frame-member` | `packages/barocss-cad/src/part/part-frame.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/fr/member-angle-heel.json` |
 | `sheet-corner-relief` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
 | `sheet-flange` | `packages/barocss-cad/src/part/part-sheet.ts` | native-brep-or-explicit-empty/refusal | not-run | `packages/barocss-cad/conformance/r12/accept-pcb-enclosure.json` |
-| `shell` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | historical-only | `packages/barocss-cad/conformance/r11/shell-conic-box-closed.json` |
+| `shell` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-shell-open-box` |
 | `shell-walls` | `packages/barocss-cad/src/part/part-shell.ts` | native-brep-or-explicit-empty/refusal | not-run | `not yet selected` |
 | `chamfer` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | recorded-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
 | `fillet` | `packages/barocss-cad/src/part/part-finish.ts` | native-brep-or-explicit-empty/refusal | current-pass | `packages/barocss-cad-projection/examples/operation-fixtures.ts` |
@@ -226,3 +226,9 @@ The machine ledger pins `bodyOperationCaseIds` and the complete portable inputs 
 The external575 trials already produced actual native evidence and24 public SVG/PNG files. They establish preliminary observations,not package passes. The independent source/native-oracle review is `/tmp/cad-projection-body-operation-review-20261128`. Current qualification passed fixed physical SVG/PNG witnesses,wrong-geometry controls,reviewed actual package images,source freeze and package/import checks. The durable final summary is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/body-operations/validation/final-check-summary.json`. Shell and draft alone have separate actual-prefix cached append controls. Thicken must retain its real mesh-backed output. Profile/sketch dependencies and internal revolve use are not standalone authored qualification. Area-only/open-sheet band,other shell/thicken/draft modes and all unresolved Spring production visibility remain open.
 
 The final record includes180 actual whole-package tests,13 owner tests,106 independent physical checks and24 CLI/API image byte comparisons. The first attempt stopped on external JSON/live negative-zero comparison; its failure remains preserved and the corrected wire comparison did not alter production geometry or probes. Runtime/type/build results were reused only on identical source19 and the unchanged actual test script. All eight generator final rows remain `not-run`; Spring production image visibility is unresolved.
+
+## Independent internal-gear candidate
+
+`hardwareCaseIds` registers only `r12b-internal-m2-z40`: the positive literal direct internal gear m2/z40, width 10, rim 100. Source protocol, parameters, features, raw/portable SHA and source expectations are pinned. External native and reviewed images are accepted. Applied package focused checks passed four tests, strict types, lint, inventory and the CLI, with six image bytes unchanged. Final frozen-source qualification passed 184 fresh package tests, types/build/coverage, actual packed public CPU output, strict ES2022/no-DOM consumers and all 40 independent native TOP tip witnesses through separate SVG parsing and PNG checks at main and small sizes. This exact row is `current-pass`. Other internal-gear modes and seven further hardware kinds are not qualified by this example.
+
+The proof separates numerical area convergence, sampled fitted-involute distance and actual rational circle, trim and phase checks. A valid half-tooth rotation retains mass, centroid and topology but fails the authored tooth phases. Package image tests retain real TOP outline, void and material probes at main and small sizes. The separate 40-tip final witness check also passed on fresh packed results. The final record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/internal-gear-package/validation/final-check-summary.json`. Prior 2261-file compatibility and 212-image records are retained by exact source proof, not rerun. No cache-prior, STEP, manufacturing or whole-stage pass is claimed.

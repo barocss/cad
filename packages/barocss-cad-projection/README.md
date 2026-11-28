@@ -380,3 +380,13 @@ Four bounded inputs passed separate qualification: a tagged Y-axis revolve,an op
 These four exact variants passed native geometry,physical line/fill witnesses,reviewed camera/four/small outputs and independent frozen-source package/packed checks. The final record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/body-operations/validation/final-check-summary.json`. Preliminary external trials remain separate historical observations. Shell/draft cached append checks use actual previous objects; no universal opaque-ID retention or STEP round-trip is claimed. This independent stage does not resolve Spring or complete the eight-generator gallery.
 
 Fixture source may be saved in a tested checkpoint while its final image qualification remains pending. Such a checkpoint does not certify the eight-generator gallery or resolve the known Spring visibility failure. Each bounded body's final result is recorded separately from source inclusion and from a release.
+
+## Literal internal gear
+
+```sh
+pnpm --filter @barocss/cad-projection example:hardware r12b-internal-m2-z40 /tmp/cad-projection-hardware
+```
+
+This independent example retains the complete literal m2/z40 internal-gear input and all actual one-shot native outputs. It writes camera (900 × 700), four-view (1000 × 1000) and small (320 × 240) SVG and CPU PNG with hidden lines off and whole-output blue. Native rational circular boundaries remain vectors; the involute flanks are fitted cubics. The schematic root warning and `manufacturingValidated=false` remain explicit. Only this case is registered.
+
+The four focused tests and 184 fresh package tests passed, with types, builds and actual packed CPU consumers. All six image bytes equal the accepted external baseline. Forty native TOP tip arcs also passed a separate SVG parser and PNG checks at main and small sizes. Strict ES2022 consumers require no DOM. The final record is `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/hardware/internal-gear-package/validation/final-check-summary.json`. This qualification covers only this literal case; unresolved Spring and other hardware generators remain separate.
