@@ -98,6 +98,8 @@ interface Candidate {
   probe?(s: number): Point;
   /** A certified same-face self-hit can only reject a sampled torus contour run. */
   selfHidden?(point: Point): boolean;
+  /** Own-rim certificate receives original nativeAt(s), never a displaced/chord probe. */
+  nativeHiddenAt?(s: number): boolean;
   /** Sample parameters (increasing, from s0 to s1). */
   samples(): number[];
   /** Depth margin below which a nearer face does not hide this curve. */
@@ -321,7 +323,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           let k = 0; while (k < ps.length - 2 && ps[k + 1] < s) k++;
           const d = ps[k + 1] - ps[k]; return lerp3(poly[k], poly[k + 1], d > 0 ? Math.min(1, Math.max(0, (s - ps[k]) / d)) : 0);
         };
-        into.push({ name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps: 1e-5 * size, at, probe: exactCircleProbe ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
+        const eps = 1e-5 * size;
+        into.push({ name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps, at,
+          ...(rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}), probe: exactCircleProbe ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)))) });
         continue;
@@ -484,7 +488,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const edges = new Map<Candidate, ProjectedPiece[]>();
   const visibleInk: XY[][] = [];
   const minRun = 2e-3 * size;
-  const runsOf = (c: Candidate) => intervals(c, s => !hidden((c.probe ?? c.at)(s), c), P, c.independent ? 0 : minRun);
+  const runsOf = (c: Candidate) => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden((c.probe ?? c.at)(s), c), P, c.independent ? 0 : minRun);
   const visibleRuns = new Map<Candidate, [number, number, boolean][]>();
   for (const c of candidates) {
     const runs = runsOf(c); visibleRuns.set(c, runs);
