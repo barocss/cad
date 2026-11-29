@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2292: [D2292](notes/agent-drafted-corner-fillet-review-2026-11-29/README.md), #12. Propose the upstream Draft angle with its original signed Fillet and require explicit Studio approval.
+
 - D2291: [D2291](notes/drafted-hexagon-corner-fillet-2026-11-29/README.md), #12. Keep the original signed Fillet through a bounded hexagon Draft angle edit.
 
 - D2290: [D2290](notes/three-hexagon-walls-draft-2026-11-29/README.md), #14. Draft three consecutive original hexagon walls about one interior neutral with both native common edges.

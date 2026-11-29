@@ -8,6 +8,7 @@ import { canSetAgentClosedShellCaps, canSetAgentShellCap, canSetAgentShellCorner
 import { PIVOT_FACE } from '../../app/pivotFaceCommand';
 import { isEditableBox, isEditableCylinder, updateBoxFootprint } from '../../app/editCommand';
 import { editFields, type BindableField } from '../../app/editFields';
+import { followDraftCornerFillet } from '../../app/draftCornerFinish';
 import { editSavedOffsetFaceCommand } from '../../app/offsetFaceEdit';
 import { currentOffsetBody } from '../../app/nativeOffsetFace';
 import { smoothScrewAngleField, smoothScrewAngleKey, smoothScrewWindingRule, smoothScrewPitchAdvance, smoothScrewPitchField, smoothScrewPitchKey, smoothScrewTurns, smoothTurnAngleKey, smoothTurnAngleLimit, smoothTurnWidthBounds, smoothTurnWidthInvalid, smoothTurnWidthKey } from '../../app/smoothLoftTurn';
@@ -722,8 +723,17 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
   if (held) return fail(state, held);
   const paired = preparePairedFixedSpanHoleEdit(state.doc, next, index);
   if ('error' in paired) return fail(state, `${paired.error.title}. ${paired.error.hint}`, { kept: 'the part is unchanged' });
+  const candidate = prefixDoc({ ...state.doc, nodes: paired.nodes }, paired.nodes.length);
+  if (!state.partOf && nodes[index].kind === 'draft' && args.feature === undefined && Object.keys(given).length === 1 && Object.hasOwn(given, 'deg')) {
+    const proved = followDraftCornerFillet(state.doc, candidate, index);
+    if (proved !== candidate) {
+      if (!options.proposal || args.expectedRevision === undefined)
+        return fail(state, 'Propose the Draft angle with the current expectedRevision and approve it in Studio to retain the original Fillet.', { code: 'EDIT_INPUT' });
+      return accept(state, proved, evaluate, options, `edited ${index}: ${featureLabel(proved.nodes[index], index, proved.nodes)} with its original Fillet`);
+    }
+  }
   // (Names later features store, renumbered by this edit, matched again by their geometry: engine/rematch.ts.)
-  const rm = await rematchNames(state.doc, prefixDoc({ ...state.doc, nodes: paired.nodes }, paired.nodes.length), evaluate);
+  const rm = await rematchNames(state.doc, candidate, evaluate);
   if ('error' in rm) return fail(state, rm.error, { kept: 'the part is unchanged' });
   const evaluateEdit: Evaluate = screwField === smoothScrewAngleKey ? async candidate => {
     const result = await evaluate(candidate, index);

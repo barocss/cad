@@ -3,6 +3,8 @@ import test from 'node:test';
 import { checkBrep, massPropertiesOf } from '@barocss/cad';
 import type { Ctx } from '../src/app/commands';
 import { editSavedDraftCommand, followDraftCornerFillet } from '../src/app/draftEdit';
+import { dispatchTool, previewProposal } from '../src/chat/tools';
+import { revisionOf } from '../src/util/revision';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
@@ -76,4 +78,31 @@ test('Draft corner proof keeps stale, different and unsigned finishing reference
   assert.equal(draft.kind, 'draft');
   edited.nodes[2] = { ...draft, neutral: 5 };
   assert.equal(followDraftCornerFillet(doc, edited, 2), edited);
+});
+
+test('the local Agent proposes the same Draft corner edit with a current revision and review', async () => {
+  const doc = fixture(), result = evaluateDoc(doc, 1);
+  assert.ok(result.ok);
+  const base = { doc, bodies: result.bodies }, evaluate = async (candidate: StudioDoc) => evaluateDoc(candidate, 2);
+  const values = { deg: -12 }, edit = { action: 'edit', index: 2, expectedRevision: revisionOf(doc), values };
+  const propose = (args: object) => ({ action: 'propose', title: 'Edit Draft and retain its original Fillet',
+    ops: [{ tool: 'features', args }] });
+  const direct = await dispatchTool(base, 'features', edit, evaluate);
+  assert.ok(direct.isError);
+  assert.match(direct.content, /approve it in Studio/);
+  const stale = await dispatchTool(base, 'proposals', propose({ ...edit, expectedRevision: '0'.repeat(16) }), evaluate);
+  assert.ok(stale.isError);
+  assert.match(stale.content, /changed since the requested revision/);
+  const unpinned = await dispatchTool(base, 'proposals', propose({ ...edit, expectedRevision: undefined }), evaluate);
+  assert.ok(unpinned.isError);
+  assert.match(unpinned.content, /current expectedRevision/);
+  const collapse = await dispatchTool(base, 'proposals', propose({ ...edit, values: { deg: 40 } }), evaluate);
+  assert.ok(collapse.isError);
+  const pending = await dispatchTool(base, 'proposals', propose(edit), evaluate);
+  assert.equal(pending.isError, false, pending.content);
+  assert.deepEqual(pending.state.doc.nodes, doc.nodes);
+  const id = pending.state.doc.proposals![0].id;
+  const shown = await previewProposal(pending.state, id, evaluate);
+  assert.ok('doc' in shown);
+  assert.deepEqual(shown.doc.nodes, followDraftCornerFillet(doc, angleEdit(doc), 2).nodes);
 });
