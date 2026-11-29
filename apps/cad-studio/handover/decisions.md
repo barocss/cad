@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2312: [D2312](notes/chamfered-ring-fillet-cylinder-contacts-2026-11-29/README.md), #10. Restore the two complete cylinder and blend contacts using the actual full-circle tool and both current native chart boundaries.
+
 - D2311: [D2311](notes/chamfered-ring-constant-fillet-2026-11-29/README.md), #10. Qualify the existing constant Fillet of one complete exterior chamfered-ring rim and isolate the missing bindings on the new blend contacts.
 
 - D2310: [D2310](notes/chamfered-ring-cap-joins-2026-11-29/README.md), #10. Restore original cone and cap circle bindings by mapping the full rational curve into each rebuilt affine plane chart.

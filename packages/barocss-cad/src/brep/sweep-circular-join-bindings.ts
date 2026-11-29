@@ -1,11 +1,11 @@
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
-import { faceGeometry } from './analytic-boolean.js';
-import type { Brep, BrepCoedge } from './brep-core.js';
+import { faceGeometry, type booleanAnalyticTraced } from './analytic-boolean.js';
+import type { Brep, BrepCoedge, BrepEdge, BrepFace } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
 
 /** Compare the complete rational coefficients, allowing only reconstruction roundoff and edge reversal. */
@@ -119,6 +119,68 @@ function circularOwnerBinding(edge: Curve, owner: NonNullable<ReturnType<typeof 
   return owner.kind === 'plane' ? affinePlaneQuadraticBinding(edge, owner.surface, roundoff) : circularBinding(edge, owner.surface, roundoff);
 }
 
+function applyCircularBindings(result: Brep, bindings: ReadonlyMap<string, Curve>): Brep {
+  if (!bindings.size) return result;
+  return { ...result, coedges: result.coedges.map((use): BrepCoedge => {
+    const pcurve = bindings.get(use.id);
+    return pcurve ? { ...use, pcurve } : use;
+  }) };
+}
+
+function circularHalf(edge: BrepEdge) {
+  const circle = circleOf(edge.curve);
+  if (!circle || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > 512 * Number.EPSILON) return;
+  const [lo, hi] = curveDomain(edge.curve);
+  return { edge, circle, middle: evaluateCurve(edge.curve, (lo + hi) / 2) };
+}
+
+function oppositeHalves(a: ReturnType<typeof circularHalf>, b: ReturnType<typeof circularHalf>, roundoff: number): boolean {
+  return !!a && !!b && a.edge.id !== b.edge.id && a.edge.vertices[0] !== a.edge.vertices[1]
+    && a.edge.vertices.every(vertex => b.edge.vertices.includes(vertex))
+    && len(sub(a.circle.c, b.circle.c)) <= roundoff && Math.abs(a.circle.r - b.circle.r) <= roundoff
+    && len(sub(add(a.middle, b.middle), scale(a.circle.c, 2))) <= 2 * roundoff;
+}
+
+/** Bind the two new whole cylinder and torus contacts of one traced full-circle Fillet. */
+export function retainCircularFilletCylinderContacts(trace: ReturnType<typeof booleanAnalyticTraced>,
+  originalRim: readonly BrepEdge[], cylinders: readonly BrepFace[], blends: readonly BrepFace[]): Brep {
+  const { brep, faceSources, complete } = trace;
+  if (!complete || originalRim.length !== 2 || cylinders.length !== 2 || blends.length !== 2) return brep;
+  const extent = Math.max(1, geometryScaleMM(brep.vertices.map(vertex => vertex.point)));
+  const roundoff = 512 * Number.EPSILON * extent;
+  if (!oppositeHalves(circularHalf(originalRim[0]), circularHalf(originalRim[1]), roundoff)) return brep;
+  const original = (face: BrepFace, operand: 0 | 1, allowed: readonly BrepFace[]) => {
+    const set = faceSources.get(face.id);
+    if (!set?.complete || set.sources.length !== 1 || set.sources[0].operand !== operand) return;
+    return allowed.find(candidate => candidate.id === set.sources[0].faceId);
+  };
+  const contacts = brep.edges.flatMap(edge => {
+    const half = circularHalf(edge);
+    if (!half) return [];
+    const owners = joinOwners(brep, edge.id, extent);
+    const cylinder = owners?.find(owner => owner.kind === 'cylinder'), torus = owners?.find(owner => owner.kind === 'torus');
+    if (!cylinder?.cylinder || !torus?.torus) return [];
+    const oldCylinder = original(cylinder.face, 0, cylinders), toolBlend = original(torus.face, 1, blends);
+    if (!oldCylinder || !toolBlend || toolBlend.surface.kind !== 'surface' || toolBlend.sense === torus.face.sense
+      || !sameSurfaceChart(toolBlend.surface, torus.surface)) return [];
+    const old = faceGeometry(oldCylinder, extent), current = cylinder.cylinder;
+    if (old.kind !== 'cylinder' || old.out !== current.out || Math.abs(old.r - current.r) > roundoff
+      || len(cross(old.a, current.a)) * old.r > roundoff || len(cross(sub(old.c, current.c), old.a)) > roundoff) return [];
+    const bindings = [cylinder, torus].map(owner => {
+      const binding = circularBinding(edge.curve, owner.surface, roundoff);
+      return binding && (!owner.use.pcurve || boundAs(owner.use.pcurve, binding)) ? [owner.use.id, binding] as const : undefined;
+    });
+    const [first, second] = bindings;
+    if (!first || !second) return [];
+    return [{ half, oldCylinder, toolBlend, bindings: [first, second] }];
+  });
+  if (contacts.length !== 2) return brep;
+  const [a, b] = contacts;
+  if (a.oldCylinder === b.oldCylinder || a.toolBlend === b.toolBlend
+    || !oppositeHalves(a.half, b.half, roundoff)) return brep;
+  return applyCircularBindings(brep, new Map([...a.bindings, ...b.bindings]));
+}
+
 /** Retain inherited whole circular joints on proved analytic face pairs after a native rebuild. */
 export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Brep {
   if (source.source.family !== 'sweep-curve') return result;
@@ -169,11 +231,5 @@ export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Bre
     if (bindings.every((binding): binding is Curve => !!binding))
       owners.forEach((owner, i) => keep.set(owner.use.id, bindings[i]));
   }
-  if (!keep.size) return result;
-  return { ...result, coedges: result.coedges.map((use): BrepCoedge => {
-    const pcurve = keep.get(use.id);
-    if (!pcurve) return use;
-    const { id, edge, sense, loop, next, prev, twin } = use;
-    return { id, edge, sense, loop, next, prev, twin, pcurve };
-  }) };
+  return applyCircularBindings(result, keep);
 }

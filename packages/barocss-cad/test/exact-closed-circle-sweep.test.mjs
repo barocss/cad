@@ -961,6 +961,46 @@ const chamferRims = (brep, radius, axial) => brep.edges.filter(({ curve }) => {
 const outerChamferRims = brep => chamferRims(brep, 23, 1);
 const chamferCapRims = brep => [...chamferRims(brep, 18, 2), ...chamferRims(brep, 22, 2)];
 
+test('a full chamfered-ring Fillet binds its two new cylinder and torus half-circles', () => {
+  const stock = document(joinedCircle(), chamferedSection);
+  const [{ brep: source }] = evaluateCadPart(stock).outputs;
+  const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
+  assert.equal(rims.length, 2);
+  for (const radius of [.25, .35]) {
+    const plan = { ...stock, features: [...stock.features,
+      { id: 'blend', kind: 'fillet', target: 'w', edges: rims.map(edge => edge.name), radius }] };
+    const snapshot = evaluateCadPart(plan), [{ brep }] = snapshot.outputs;
+    const check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid, check.issues.join('\n'));
+    assert.equal(check.topology[0].genus, 1);
+    const circles = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[right]'));
+    assert.equal(circles.length, 2);
+    for (const edge of circles) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      for (const use of uses) {
+        assert.ok(use.pcurve, edge.name);
+        const face = brep.faces.find(owner => owner.loops.includes(use.loop)), [lo, hi] = curveDomain(edge.curve);
+        assert.deepEqual(curveDomain(use.pcurve), [lo, hi]);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          const point = evaluateCurve(edge.curve, t);
+          pointNear(evaluateSurface(face.surface, u, v), point);
+          near(Math.hypot(point[0], point[1]), 23);
+          near(point[2], 1 - radius * Math.tan(Math.PI / 8));
+        }
+      }
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      assert.ok(continuity.maximumAngleDegrees < 1e-5);
+    }
+    const coneContacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[cut-lower-right]'));
+    assert.equal(coneContacts.length, 2);
+    assert.ok(brep.coedges.filter(use => coneContacts.some(edge => edge.id === use.edge)).every(use => !use.pcurve));
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
 test('a box notch preserves the four untouched exterior cylinder and cone joins', () => {
   for (const height of [1, 1.25]) {
     const snapshot = evaluateCadPart(chamferedNotch(height)), [output] = snapshot.outputs;

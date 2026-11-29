@@ -21,10 +21,10 @@
 // other edges are refused with a typed reason (TANGENT_FACES, RADIUS_EXCEEDS_FACE, RADIUS_EXCEEDS_CURVATURE,
 // NOT_ANALYTIC_PAIR). Every finish must fit on its faces: its contact at most each face's true reach across
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep } from '../brep/brep-core.js';
-import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { planHalfRingFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
+import { retainCircularFilletCylinderContacts, retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { revolveProfile } from '../features/revolve.js';
@@ -273,6 +273,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
 
   const convexTools: Brep[] = [], concaveTools: Brep[] = [], cornerTools: Brep[] = [], concaveCorners: Brep[] = [], handled = new Set<string>(), rings: { brep: Brep; convex: boolean; contactFaces: string[]; sides: string[]; report: FilletReport }[] = [];
+  let circularStock: BrepFace[] | undefined;
   // (Rings with an end square on a face, by that edge's name: a Boolean failing there is that end's refusal.)
   const squareEnds = new Map<object, string>();
   // Corner blends: where three filleted straight edges between three planes meet at a convex vertex,
@@ -516,6 +517,16 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, ends1[i] * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * len(sub(E1.x, E0.x)), 4 * size) });
     }
     (tool.convex ? convexTools : concaveTools).push(tool.brep);
+    if (kind === 'fillet' && pair === 'coaxial' && tool.convex && closedCircle.has(e.id) && chain.size === 2
+      && body.source.family === 'sweep-curve' && !options.radii && !options.shape && !options.phased) {
+      const cylinders = [...chain.values()].flatMap(edge => {
+        const owners = usesOf.get(edge.id) ?? [];
+        const cylinder = owners.find(use => use.geometry.kind === 'cylinder' && use.geometry.out === 1);
+        const cone = owners.find(use => use.geometry.kind === 'revolution' && use.geometry.R.profile.kind === 'line');
+        return cylinder && cone ? [cylinder.face] : [];
+      });
+      if (cylinders.length === 2 && cylinders[0].id !== cylinders[1].id) circularStock = cylinders;
+    }
   }
   // Tools apart from the others (touching at most along lines: a corner blend's trimmed tools) are applied
   // together, as one B-rep of several bodies; those sharing a face or volume with another (a tangent
@@ -548,7 +559,12 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     catch (cause) { throw square ? squareRefusal(cause, square) : cause; }
     if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`);
   }
-  apply(convexTools, 'difference');
+  if (circularStock && convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length) {
+    const tool = convexTools[0], blends = tool.faces.filter(face => face.name === `${id}.face`);
+    out = retainCircularFilletCylinderContacts(booleanAnalyticTraced(body, tool, 'difference', { id }), [...chain.values()], circularStock, blends);
+  } else {
+    apply(convexTools, 'difference');
+  }
   apply(cornerTools, 'difference');
   apply(concaveTools, 'union');
   apply(concaveCorners, 'union');
