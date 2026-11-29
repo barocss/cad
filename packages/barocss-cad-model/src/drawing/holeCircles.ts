@@ -23,7 +23,7 @@ export function holesOf(views: DrawingViews, callout: (edge: string) => string |
   for (const id of ORTHO) {
     const pr = views[id], circles = new Map<string, Circle>();
     for (const e of pr.edges) {
-      if (!e.circle || !roundIn(pr, e)) continue;
+      if (!e.circle || e.circle.exteriorSilhouette || !roundIn(pr, e)) continue;
       const owner = locationOwner?.(e.name) ?? undefined;
       const k = keyOf(e.circle.center, e.circle.radius) + (owner ?? ''), had = circles.get(k);
       if (had) had.sweep += e.circle.sweep;

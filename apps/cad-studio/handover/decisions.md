@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2301: [D2301](notes/imported-capsule-axial-silhouette-2026-11-29/README.md), #16. Restore the original capsule's external end circle and preserve the correct Drawing classification.
+
 - D2300: [D2300](notes/five-hexagon-walls-draft-2026-11-29/README.md), #14. Draft five consecutive original hexagon walls with the sixth planar support and four compound corners retained.
 
 - D2299: [D2299](notes/imported-capsule-top-silhouette-2026-11-29/README.md), #16. Check visibility on the proved native spherical meridians and retain both uncut TOP outlines.

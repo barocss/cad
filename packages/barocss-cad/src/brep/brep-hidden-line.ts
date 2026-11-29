@@ -18,7 +18,7 @@ import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, ty
 import { createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
 import { circularChainInterval } from './brep-hidden-circular-chain.js';
 import { convexCylinderRimSupport } from './brep-hidden-rim-support.js';
-import { createSphericalMeridianBinder, sphericalMeridianProbe } from './brep-hidden-spherical-meridian.js';
+import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
 import { circleOf, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import type { Point } from '../types.js';
@@ -54,6 +54,8 @@ interface ProjectedCircle {
   normal: Point;
   full: boolean;
   sweep: number;
+  /** An exterior silhouette on a smooth cap. It retains the circle for dimensions and centre marks. */
+  exteriorSilhouette?: true;
   /** Authored radius for dimension values, when the original producer identifies this exact edge. */
   nominalRadius?: number;
 }
@@ -219,8 +221,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const vertex = new Map(brep.vertices.map(v => [v.id, v.point]));
     const authoredRadii = authoredBrepEdgeRadii.get(brep);
     const axialRims = new Map<string, { owner: Candidate; circle: NonNullable<ReturnType<typeof circleOf>> }[]>();
-    const bindMeridian = createSphericalMeridianBinder(brep, toward);
-    const sphericalMeridians = new Map<string, NonNullable<ReturnType<typeof bindMeridian>>[]>();
+    const sphereSeams = createSphericalSeamBinder(brep, toward);
+    const sphericalMeridians = new Map<string, NonNullable<ReturnType<typeof sphereSeams.meridian>>[]>();
 
     for (const edge of brep.edges) {
       const fs = facesOf.get(edge.id) ?? [];
@@ -229,13 +231,17 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       if (!pts || pts.length < 6) continue;
       let kind: 'edge' | 'silhouette' | 'tangent' = 'edge';
       let axialRim: ReturnType<typeof proveAxialRim>;
+      let sphereRim: ReturnType<typeof sphereSeams.axialRim>;
       if (fs.length === 2) {
         const ga = geomOf(fs[0]), gb = geomOf(fs[1]);
         if (ga.kind === 'plane' && gb.kind === 'plane' && Math.abs(dot(ga.n, gb.n)) > 1 - 1e-9 && Math.abs(dot(sub(ga.o, gb.o), ga.n)) < 1e-6 * size) continue;
         const coneNormal = pts.length === 6 && ga.kind === 'other' && gb.kind === 'other'
           ? sharedConeMeridianNormal(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!, size) : undefined;
         axialRim = ga.kind === 'other' && gb.kind === 'other' ? proveAxialRim(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!) : undefined;
-        if (axialRim) kind = 'silhouette';
+        const sphereIndex = ga.kind === 'other' && gb.kind === 'cylinder' && gb.out === 1 ? 0
+          : gb.kind === 'other' && ga.kind === 'cylinder' && ga.out === 1 ? 1 : -1;
+        if (sphereIndex >= 0) sphereRim = sphereSeams.axialRim(edge, faceById.get(fs[sphereIndex])!, faceById.get(fs[1 - sphereIndex])!);
+        if (axialRim || sphereRim) kind = 'silhouette';
         else if (coneNormal) {
           if (Math.abs(dot(coneNormal, toward)) >= 1e-6) continue;
           kind = 'silhouette';
@@ -261,7 +267,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const alignment = na && nb ? dot(unit(na), unit(nb)) : 0;
           if (kind === 'edge' && na && nb && (planeToSampled ? alignment : Math.abs(alignment)) > Math.cos(within)) {
             if (!facets && alignment > Math.cos(within) && ga.kind === 'other' && gb.kind === 'other') {
-              const meridian = bindMeridian(edge, faceById.get(fs[0])!, faceById.get(fs[1])!);
+              const meridian = sphereSeams.meridian(edge, faceById.get(fs[0])!, faceById.get(fs[1])!);
               if (meridian) for (const faceId of fs) {
                 let seams = sphericalMeridians.get(faceId);
                 if (!seams) { seams = []; sphericalMeridians.set(faceId, seams); }
@@ -294,7 +300,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           samples: () => steps(0, 1, Math.ceil(L / h)) });
         continue;
       }
-      const circle = axialRim?.circle ?? circleOf(c);
+      const circle = axialRim?.circle ?? sphereRim ?? circleOf(c);
       if (circle) {
         const total = circle.spans.reduce((t, s) => t + s.phi, 0), full = total > 2 * Math.PI - 1e-9;
         const theta = (s: number) => circle.a0 + circle.sign * s;
@@ -328,10 +334,11 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const front = rim;
         const nominalRadius = authoredRadii?.get(edge.id);
         const projectedCircle: ProjectedCircle = { center: circle.c, radius: circle.r, normal, full, sweep: total };
+        if (sphereRim) projectedCircle.exteriorSilhouette = true;
         if (nominalRadius !== undefined) projectedCircle.nominalRadius = nominalRadius;
         const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b],
           circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
-          probe: axialRim?.outer ? at : front ? s => { const p = at(s); return front(p) ? p : probe(s); } : probe,
+          probe: axialRim?.outer || sphereRim ? at : front ? s => { const p = at(s); return front(p) ? p : probe(s); } : probe,
           rimHidden: nativeHidden ? s => nativeHidden(at(s), eps) : undefined,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, stepsCount) };

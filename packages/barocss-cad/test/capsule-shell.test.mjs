@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, importStep, massPropertiesOf, projectBrepHiddenLines, transformBrep } from '../dist/index.js';
-import { createSphericalMeridianBinder } from '../dist/brep/brep-hidden-spherical-meridian.js';
+import { createSphericalSeamBinder } from '../dist/brep/brep-hidden-spherical-seams.js';
 
 const sketch = { id: 'n0', kind: 'sketch', profile: 'loop', segments: [
   { kind: 'arc', start: [0, -10], center: [0, 0], direction: 'ccw' },
@@ -16,6 +16,7 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7
 
 const importedClosedCapsule = () => importStep(exportStep(evaluate(sketch, revolve, shell(2, [])).brep));
 const capsuleTop = { toward: [0, 0, 1], up: [0, 1, 0] };
+const capsuleFront = { toward: [0, -1, 0], up: [0, 0, 1] };
 const capOutline = (projection, side) => projection.edges.find(edge => edge.name === `n1.side${side}#2~sil0`);
 
 test('the STEP capsule has continuous TOP silhouettes and keeps its cavity hidden', () => {
@@ -63,17 +64,71 @@ test('spherical visibility declines an altered carrier, an unbound trim or an ob
   const body = importedClosedCapsule();
   const a = body.faces.find(face => face.name === 'n1.side0#1'), b = body.faces.find(face => face.name === 'n1.side0#2');
   const edge = body.edges.find(edge => edge.name === 'n1.side0#1|n1.side0#2#1');
-  const bind = createSphericalMeridianBinder(body, capsuleTop.toward);
+  const bind = createSphericalSeamBinder(body, capsuleTop.toward).meridian;
   assert.ok(bind(edge, a, b));
   const edited = structuredClone(body);
   const changed = edited.faces.find(face => face.id === a.id);
   changed.surface.controlPoints[1][1][0] += 1e-4;
-  assert.equal(createSphericalMeridianBinder(edited, capsuleTop.toward)(edge, changed, edited.faces.find(face => face.id === b.id)), undefined);
+  assert.equal(createSphericalSeamBinder(edited, capsuleTop.toward).meridian(edge, changed, edited.faces.find(face => face.id === b.id)), undefined);
   const broken = structuredClone(body);
   broken.coedges.find(use => use.edge === edge.id).twin = null;
-  assert.equal(createSphericalMeridianBinder(broken, capsuleTop.toward)(broken.edges.find(item => item.id === edge.id),
+  assert.equal(createSphericalSeamBinder(broken, capsuleTop.toward).meridian(broken.edges.find(item => item.id === edge.id),
     broken.faces.find(face => face.id === a.id), broken.faces.find(face => face.id === b.id)), undefined);
-  assert.equal(createSphericalMeridianBinder(body, [1, 0, 0])(edge, a, b), undefined);
+  assert.equal(createSphericalSeamBinder(body, [1, 0, 0]).meridian(edge, a, b), undefined);
+});
+
+test('the imported capsule has one exact external circle in each axial view', () => {
+  const body = importedClosedCapsule(), frozen = structuredClone(body);
+  for (const [toward, y] of [[[0, -1, 0], 0], [[0, 1, 0], 40]]) {
+    const projection = projectBrepHiddenLines([body], { toward, up: [0, 0, 1] });
+    const visible = projection.edges.flatMap(edge => edge.pieces.filter(piece => piece.visible && piece.ink !== false));
+    assert.equal(projection.edges.length, 2);
+    assert.equal(visible.length, 2);
+    for (const edge of projection.edges) {
+      assert.equal(edge.kind, 'silhouette');
+      close(edge.circle.center[1], y);
+      close(edge.circle.radius, 10);
+      close(edge.circle.sweep, Math.PI);
+    }
+    for (const { curve } of visible) {
+      assert.equal(curve.kind, 'arc');
+      for (const value of curve.center) close(value, 0);
+      close(Math.hypot(...curve.u), 10);
+      close(Math.hypot(...curve.v), 10);
+      close(curve.t1 - curve.t0, Math.PI);
+    }
+    for (const value of projection.min) close(value, -10);
+    for (const value of projection.max) close(value, 10);
+  }
+  assert.deepEqual(body, frozen);
+});
+
+test('an axial capsule rim keeps the real front occlusion and rejects a modified continuation', () => {
+  const body = importedClosedCapsule();
+  const box = evaluate({ id: 'blockSketch', kind: 'sketch', profile: 'rectangle', min: [8, -20], max: [12, -19] },
+    { id: 'block', kind: 'extrude', sketch: 'blockSketch', height: 4 }).brep;
+  const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const front = transformBrep(box, { matrix: identity, offset: [0, 0, -2] });
+  const back = transformBrep(box, { matrix: identity, offset: [0, 80, -2] });
+  const rims = bodies => projectBrepHiddenLines(bodies, capsuleFront).edges.filter(edge => edge.circle?.radius > 9);
+  assert.deepEqual(rims([body, back]), rims([body]));
+  for (const bodies of [[body, front], [front, body]]) {
+    const ranges = rims(bodies).flatMap(edge => edge.pieces).map(({ curve, visible }) => {
+      assert.equal(curve.kind, 'arc');
+      return { length: curve.t1 - curve.t0, visible };
+    });
+    const hidden = ranges.filter(range => !range.visible).reduce((sum, range) => sum + range.length, 0);
+    assert.ok(Math.abs(hidden - 2 * Math.asin(.2)) < 5e-4, `hidden angular range: ${hidden}`);
+    close(ranges.reduce((sum, range) => sum + range.length, 0), 2 * Math.PI);
+  }
+  const edited = structuredClone(body);
+  const sphere = edited.faces.find(face => face.name === 'n1.side0#1');
+  const cylinder = edited.faces.find(face => face.name === 'n1.side1#1');
+  const edge = edited.edges.find(edge => edge.name === 'n1.side0#1|n1.side1#1');
+  const bind = createSphericalSeamBinder(edited, capsuleFront.toward).axialRim;
+  assert.ok(bind(edge, sphere, cylinder));
+  cylinder.surface.controlPoints[1][0][0] += 1e-4;
+  assert.equal(bind(edge, sphere, cylinder), undefined);
 });
 
 for (const [opened, kept] of [['side2', 'side0'], ['side0', 'side2']]) {

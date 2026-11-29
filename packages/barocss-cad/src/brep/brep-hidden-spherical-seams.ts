@@ -8,6 +8,7 @@ type Circle = NonNullable<ReturnType<typeof circleOf>>;
 const ROUND = 256 * Number.EPSILON;
 const QUARTER_KNOTS = [0, 0, 0, 1, 1, 1];
 const HALF_KNOTS = [0, 0, 0, .5, .5, 1, 1, 1];
+const LINE_KNOTS = [0, 0, 1, 1];
 const QUARTER_WEIGHTS = [1, Math.SQRT1_2, 1];
 const HALF_WEIGHTS = [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1];
 
@@ -37,11 +38,12 @@ function sphereOf(surface: Surface, limit: number) {
     return Math.abs(weight - HALF_WEIGHTS[u] * QUARTER_WEIGHTS[v]) <= ROUND && dist(point, expected) <= limit;
   }))) return;
   const orientation = Math.sign(dot(cross(pole, mid), start)) * (tip === 0 ? 1 : -1);
-  return { centre, radius, mid, equator, orientation };
+  return { centre, radius, mid, pole, equator, orientation };
 }
 
-function sameBoundary(curve: Curve, points: readonly Point[], weights: readonly number[], knots: readonly number[], limit: number) {
-  return curve.degree === 2 && curve.controlPoints.length === points.length && followsKnots(curve.knots, knots)
+interface Boundary { points: readonly Point[]; weights: readonly number[]; knots: readonly number[] }
+function sameBoundary(curve: Curve, { points, weights, knots }: Boundary, limit: number) {
+  return curve.degree === (knots === LINE_KNOTS ? 1 : 2) && curve.controlPoints.length === points.length && followsKnots(curve.knots, knots)
     && curve.weights.length === weights.length && curve.weights.every(weight => weight > 0 && Number.isFinite(weight))
     && [false, true].some(reverse => curve.controlPoints.every((point, i) => {
       const j = reverse ? points.length - 1 - i : i;
@@ -50,19 +52,52 @@ function sameBoundary(curve: Curve, points: readonly Point[], weights: readonly 
     }));
 }
 
-function meridianSupport(face: BrepFace, edge: Curve, circle: Circle, limit: number) {
+function supportOf(face: BrepFace, circle: Circle, limit: number) {
   const surface = face.surface;
   if (surface.kind !== 'surface' || face.loops.length !== 1) return;
   const sphere = sphereOf(surface, limit);
   if (!sphere || dist(sphere.centre, circle.c) > limit || Math.abs(sphere.radius - circle.r) > limit) return;
-  if (![0, 4].some(row => sameBoundary(edge, surface.controlPoints[row], surface.weights[row], QUARTER_KNOTS, limit))) return;
   return { surface, ...sphere, orientation: sphere.orientation * (face.sense === 'forward' ? 1 : -1) };
 }
 
-/** Bind a face-on circular seam to the complete trims of the two opposed native patches. */
-export function createSphericalMeridianBinder(brep: Brep, toward: Point) {
+function rowOf(surface: Surface, row: number, knots: readonly number[]): Boundary {
+  return { points: surface.controlPoints[row], weights: surface.weights[row], knots };
+}
+
+function columnOf(surface: Surface, column: number): Boundary {
+  return { points: surface.controlPoints.map(row => row[column]), weights: surface.weights.map(row => row[column]), knots: HALF_KNOTS };
+}
+
+function sphereBoundaries({ surface, equator }: NonNullable<ReturnType<typeof supportOf>>) {
+  return [rowOf(surface, 0, QUARTER_KNOTS), rowOf(surface, 4, QUARTER_KNOTS), columnOf(surface, equator)];
+}
+
+function continuationOf(face: BrepFace, equator: Boundary, centre: Point, pole: Point, limit: number) {
+  const surface = face.surface;
+  if (surface.kind !== 'surface' || surface.degreeU !== 2 || surface.degreeV !== 1) return;
+  const { controlPoints: rows, weights } = surface;
+  if (rows.length !== 5 || rows.some(row => row.length !== 2)
+    || !followsKnots(surface.knotsU, HALF_KNOTS) || !followsKnots(surface.knotsV, LINE_KNOTS)) return;
+  const gauge = weights[0][0];
+  if (!(gauge > 0) || weights.some((row, u) => row.some(weight => !(Math.abs(weight / gauge - HALF_WEIGHTS[u]) <= ROUND)))) return;
+  for (const end of [0, 1]) for (const reversed of [false, true]) {
+    const shift = sub(rows[0][1 - end], rows[0][end]), length = -dot(shift, pole);
+    if (!(length > limit) || dist(shift, scale(pole, -length)) > limit) continue;
+    const matches = rows.every((row, i) => {
+      const rim = equator.points[reversed ? 4 - i : i];
+      return dist(row[end], rim) <= limit && dist(row[1 - end], add(rim, shift)) <= limit;
+    });
+    if (!matches) continue;
+    const start = unit(sub(rows[0][end], centre)), tangent = unit(sub(rows[2][end], centre));
+    const axis = unit(sub(rows[0][1], rows[0][0])), sign = face.sense === 'forward' ? 1 : -1;
+    if (sign * dot(cross(tangent, axis), start) > 1 - ROUND)
+      return [rowOf(surface, 0, LINE_KNOTS), rowOf(surface, 4, LINE_KNOTS), columnOf(surface, 0), columnOf(surface, 1)];
+  }
+}
+
+/** Bind face-on circular seams to the complete trims of their native supports. */
+export function createSphericalSeamBinder(brep: Brep, toward: Point) {
   const [body] = brep.bodies;
-  if (brep.bodies.length !== 1 || body.kind !== 'solid') return () => undefined;
   const index = () => ({
     shells: new Map(brep.shells.map(shell => [shell.id, shell])),
     faces: new Map(brep.faces.map(face => [face.id, face])),
@@ -72,53 +107,69 @@ export function createSphericalMeridianBinder(brep: Brep, toward: Point) {
     vertices: new Map(brep.vertices.map(vertex => [vertex.id, vertex])),
   });
   let topology: ReturnType<typeof index> | undefined;
-  const loopOf = (face: BrepFace, support: NonNullable<ReturnType<typeof meridianSupport>>, edge: BrepEdge, limit: number) => {
+  const loopOf = (face: BrepFace, boundaries: Boundary[], edge: BrepEdge, limit: number) => {
     const { loops, uses, edges, vertices } = topology!;
     const loop = loops.get(face.loops[0]);
-    if (loop?.kind !== 'outer' || loop.face !== face.id || loop.coedges.length !== 3) return;
-    const { surface, equator } = support;
-    // Two meridians and the equator. The fourth side is the collapsed pole.
-    const remaining = [
-      { points: surface.controlPoints[0], weights: surface.weights[0], knots: QUARTER_KNOTS },
-      { points: surface.controlPoints[4], weights: surface.weights[4], knots: QUARTER_KNOTS },
-      { points: surface.controlPoints.map(row => row[equator]), weights: surface.weights.map(row => row[equator]), knots: HALF_KNOTS },
-    ];
+    const count = boundaries.length;
+    if (face.loops.length !== 1 || loop?.kind !== 'outer' || loop.face !== face.id || loop.coedges.length !== count) return;
+    const remaining = [...boundaries];
     const corners: [string, string][] = [];
     let seam: Brep['coedges'][number] | undefined;
     for (const [i, id] of loop.coedges.entries()) {
       const use = uses.get(id), current = use && edges.get(use.edge);
       if (!use || !current || use.loop !== loop.id || use.pcurve !== null || (use.sense !== 'forward' && use.sense !== 'reversed')
-        || use.prev !== loop.coedges[(i + 2) % 3] || use.next !== loop.coedges[(i + 1) % 3]) return;
+        || use.prev !== loop.coedges[(i + count - 1) % count] || use.next !== loop.coedges[(i + 1) % count]) return;
       const [start, end] = current.vertices.map(vertex => vertices.get(vertex));
       if (!start || !end || dist(start.point, current.curve.controlPoints[0]) > limit
         || dist(end.point, current.curve.controlPoints.at(-1)!) > limit) return;
-      const match = remaining.findIndex(({ points, weights, knots }) => sameBoundary(current.curve, points, weights, knots, limit));
+      const match = remaining.findIndex(boundary => sameBoundary(current.curve, boundary, limit));
       if (match < 0) return;
       remaining.splice(match, 1);
       corners.push(use.sense === 'forward' ? [...current.vertices] : [current.vertices[1], current.vertices[0]]);
       if (current === edge) seam = use;
     }
-    return corners.every(([, end], i) => end === corners[(i + 1) % 3][0]) ? seam : undefined;
+    return corners.every(([, end], i) => end === corners[(i + 1) % count][0]) ? seam : undefined;
   };
-  return (edge: BrepEdge, first: BrepFace, second: BrepFace): Circle | undefined => {
-    const curve = edge.curve;
-    if (first.shell !== second.shell || curve.degree !== 2 || curve.controlPoints.length !== 3 || !followsKnots(curve.knots, QUARTER_KNOTS)) return;
-    const circle = circleOf(curve);
-    if (!circle || len(cross(cross(circle.e1, circle.e2), toward)) > ROUND) return;
-    const limit = ROUND * Math.max(1, ...curve.controlPoints.flat().map(Math.abs));
-    const a = meridianSupport(first, curve, circle, limit), b = meridianSupport(second, curve, circle, limit);
-    if (!a || !b || a.orientation !== b.orientation || dot(a.mid, b.mid) >= -1 + ROUND) return;
+  const sharesLoop = (edge: BrepEdge, first: BrepFace, firstTrim: Boundary[], second: BrepFace, secondTrim: Boundary[], limit: number) => {
+    if (brep.bodies.length !== 1 || body.kind !== 'solid' || first.shell !== second.shell) return false;
     const indexed = topology ??= index();
     if (indexed.shells.size !== brep.shells.length || indexed.faces.size !== brep.faces.length
       || indexed.loops.size !== brep.loops.length || indexed.uses.size !== brep.coedges.length
-      || indexed.edges.size !== brep.edges.length || indexed.vertices.size !== brep.vertices.length) return;
+      || indexed.edges.size !== brep.edges.length || indexed.vertices.size !== brep.vertices.length) return false;
     const shell = indexed.shells.get(first.shell);
     if (!shell?.closed || shell.body !== body.id || !body.shells.includes(shell.id)
       || indexed.faces.get(first.id) !== first || indexed.faces.get(second.id) !== second
-      || !shell.faces.includes(first.id) || !shell.faces.includes(second.id)) return;
-    const useA = loopOf(first, a, edge, limit), useB = loopOf(second, b, edge, limit);
-    if (useA && useB && useA.twin === useB.id && useB.twin === useA.id && useA.sense !== useB.sense) return circle;
+      || !shell.faces.includes(first.id) || !shell.faces.includes(second.id)) return false;
+    const useA = loopOf(first, firstTrim, edge, limit), useB = loopOf(second, secondTrim, edge, limit);
+    return !!useA && !!useB && useA.twin === useB.id && useB.twin === useA.id && useA.sense !== useB.sense;
   };
+  const faceOnCircle = (curve: Curve, points: number, knots: readonly number[]) => {
+    if (curve.degree !== 2 || curve.controlPoints.length !== points || !followsKnots(curve.knots, knots)) return;
+    const circle = circleOf(curve);
+    if (!circle || len(cross(cross(circle.e1, circle.e2), toward)) > ROUND) return;
+    const limit = ROUND * Math.max(1, ...curve.controlPoints.flat().map(Math.abs));
+    return { circle, limit };
+  };
+  const meridian = (edge: BrepEdge, first: BrepFace, second: BrepFace): Circle | undefined => {
+    const view = faceOnCircle(edge.curve, 3, QUARTER_KNOTS);
+    if (!view) return;
+    const { circle, limit } = view, curve = edge.curve;
+    const a = supportOf(first, circle, limit), b = supportOf(second, circle, limit);
+    if (!a || !b || a.orientation !== b.orientation || dot(a.mid, b.mid) >= -1 + ROUND) return;
+    for (const { surface } of [a, b]) if (![0, 4].some(row => sameBoundary(curve, rowOf(surface, row, QUARTER_KNOTS), limit))) return;
+    if (sharesLoop(edge, first, sphereBoundaries(a), second, sphereBoundaries(b), limit)) return circle;
+  };
+  const axialRim = (edge: BrepEdge, sphere: BrepFace, cylinder: BrepFace): Circle | undefined => {
+    const view = faceOnCircle(edge.curve, 5, HALF_KNOTS);
+    if (!view) return;
+    const { circle, limit } = view, support = supportOf(sphere, circle, limit);
+    if (!support || support.orientation !== 1 || len(sub(support.pole, toward)) > ROUND) return;
+    const equator = columnOf(support.surface, support.equator);
+    if (!sameBoundary(edge.curve, equator, limit)) return;
+    const cylinderTrim = continuationOf(cylinder, equator, support.centre, support.pole, limit);
+    if (cylinderTrim && sharesLoop(edge, sphere, sphereBoundaries(support), cylinder, cylinderTrim, limit)) return circle;
+  };
+  return { meridian, axialRim };
 }
 
 /** Use the source meridian for visibility without changing the tessellated ink. */
