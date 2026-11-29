@@ -381,7 +381,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           return one({ kind: 'brep', brep: pivotPrismWall(k.namedFaceTargetBrep(t, f.target, target[0]), names[0], hinge,
             (angle as number) * Math.PI / 180, pull, fail) });
         }
-        if (hinge === undefined && neutral !== undefined && names.length >= 2 && names.length <= 5 && (pull === 'z' || pull === '-z') &&
+        if (hinge === undefined && neutral !== undefined && names.length >= 2 && names.length <= 6 && (pull === 'z' || pull === '-z') &&
           k.originalPolygonPrism(f.target, target[0], t, 'Draft hexagon stock')) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
           const drafted = draftOriginalHexagonWalls(original, names, neutral, (angle as number) * Math.PI / 180, pull, at, fail);

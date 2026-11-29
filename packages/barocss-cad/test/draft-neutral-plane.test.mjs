@@ -335,7 +335,36 @@ test('five consecutive hexagon walls keep the sixth support and four native comp
   }
   for (const angle of [12, -34]) assert.throws(() => evaluateCadPart(threeHexagonWalls({ faces, angle })),
     error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
-  assert.throws(() => evaluateCadPart(threeHexagonWalls({ faces: [...faces, 'n1.side3'] })),
+});
+
+test('all six original hexagon walls Draft around the same interior datum', () => {
+  const faces = ['n1.side4', 'n1.side5', 'n1.side0', 'n1.side1', 'n1.side2', 'n1.side3'];
+  const input = threeHexagonWalls({ faces });
+  const base = evaluateCadPart({ ...input, features: input.features.slice(0, -1) }).outputs[0].brep;
+  const q = Math.SQRT2;
+  for (const [angle, pull] of [[10, 'z'], [-12, 'z'], [12, '-z']]) {
+    const result = evaluateCadPart(threeHexagonWalls({ faces, angle, pull }));
+    const [output] = result.outputs, { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, coedges: 36, edges: 18, vertices: 12 });
+    assert.deepEqual(brep.faces.map(face => [face.id, face.name]), base.faces.map(face => [face.id, face.name]));
+    assert.deepEqual(brep.coedges.map(use => use.pcurve.id), base.coedges.map(use => use.pcurve.id));
+    const t = Math.tan(angle * Math.PI / 180) * (pull === '-z' ? -1 : 1);
+    const expected = 44000 - (100 + 20 * q) * 640 * t + (4 * q - 2) * (46720 / 3) * t ** 2;
+    close(massPropertiesOf(output).volume, expected, 1e-7, 'six-side hexagon Draft volume');
+    for (const z of [0, 40]) {
+      const s = (z - 4) * t;
+      const expectedCorners = [[s, s], [40 - s, s], [40 - s, 20 + (1 - q) * s],
+        [30 + (1 - q) * s, 30 - s], [10 + (q - 1) * s, 30 - s], [s, 20 + (1 - q) * s]];
+      for (const [x, y] of expectedCorners) assert.equal(brep.vertices.filter(vertex => samePoint(vertex.point, [x, y, z])).length, 1);
+    }
+    assert.deepEqual(evaluateCadPart(threeHexagonWalls({ faces: [...faces].reverse(), angle, pull })).outputs[0].brep, brep);
+    assert.deepEqual(loadCadPart(saveCadPart(result)).outputs[0].brep, brep);
+  }
+  assert.throws(() => evaluateCadPart(threeHexagonWalls({ faces, angle: 25 })),
+    error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
+  assert.throws(() => evaluateCadPart(threeHexagonWalls({ faces, neutral: 41 })),
     error => error.code === 'SELECTION' && /neutral plane/.test(error.message));
 });
 

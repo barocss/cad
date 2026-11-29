@@ -15,13 +15,14 @@ import { signaturesOf } from '../src/engine/rematch';
 const name = 'n1.side0|n1.side1';
 const wrap = 'n1.side0|n1.side5';
 
-function fixture(wallCount: 3 | 4 | 5 = 3) {
+function fixture(wallCount: 3 | 4 | 5 | 6 = 3) {
   const polygon = withNode(emptyDoc(), { kind: 'sketch', profile: 'polygon',
     points: [[0, 0], [40, 0], [40, 20], [30, 30], [10, 30], [0, 20]] });
   const stock = withNode(polygon, { kind: 'extrude', sketch: 0, height: 40 });
   const faces = ['n1.side0', 'n1.side1', 'n1.side2'];
   if (wallCount >= 4) faces.push('n1.side5');
-  if (wallCount === 5) faces.push('n1.side4');
+  if (wallCount >= 5) faces.push('n1.side4');
+  if (wallCount === 6) faces.push('n1.side3');
   const owner = wallCount >= 4 ? wrap : name;
   const drafted = withNode(stock, { kind: 'draft', parent: { node: 1, side: 'solid' },
     faces, angle: 10, neutral: 4 });
@@ -112,7 +113,7 @@ test('the local Agent proposes the same Draft corner edit with a current revisio
   assert.deepEqual(shown.doc.nodes, followDraftCornerFillet(doc, angleEdit(doc), 2).nodes);
 });
 
-for (const [wallCount, draftVolume] of [[4, 57801.78995710815], [5, 60017.0762107153]] as const) test(`the ${wallCount}-wall Draft keeps the wraparound Fillet on its original corner`, async () => {
+for (const [wallCount, draftVolume] of [[4, 57801.78995710815], [5, 60017.0762107153], [6, 64024.29568805197]] as const) test(`the ${wallCount}-wall Draft keeps the wraparound Fillet on its original corner`, async () => {
   const doc = fixture(wallCount);
   const raw = angleEdit(doc);
   assert.throws(() => partSnapshot(raw), /REFERENCE_MOVED.*side0[|]n1[.]side5.*faces another way/);

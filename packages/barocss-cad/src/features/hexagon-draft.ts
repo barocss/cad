@@ -8,11 +8,11 @@ import {
 
 type Refuse = (code: 'GEOMETRY' | 'PARAMETER', detail: string) => never;
 
-/** Turn two to five consecutive original wall supports about an interior horizontal plane. */
+/** Turn a consecutive group or all six original wall supports about an interior horizontal plane. */
 export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], neutral: number,
   angle: number, pull: 'z' | '-z', id: string, refuse: Refuse): Brep | undefined {
   const sideCount = 6;
-  if (brep.faces.length !== sideCount + 2 || names.length < 2 || names.length >= sideCount ||
+  if (brep.faces.length !== sideCount + 2 || names.length < 2 || names.length > sideCount ||
     brep.coedges.some(use => !use.pcurve)) return;
   const prism = admittedPrism(brep);
   if (!prism) return;
@@ -21,8 +21,8 @@ export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], 
   const matches = names.map(name => walls.filter(wall => wall.face.original.name === name));
   if (matches.some(found => found.length !== 1)) return;
   const selected = new Set(matches.map(([wall]) => wall));
-  if (selected.size !== names.length ||
-    walls.filter((wall, i) => selected.has(wall) && !selected.has(walls[previousSide(i)])).length !== 1) return;
+  if (selected.size !== names.length) return;
+  if (selected.size < sideCount && walls.filter((wall, i) => selected.has(wall) && !selected.has(walls[previousSide(i)])).length !== 1) return;
   if (!(lower[0].point[2] < neutral && neutral < upper[0].point[2])) return;
 
   const slope = Math.tan(angle) * (pull === 'z' ? 1 : -1);
