@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2342 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2343 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2342](notes/fitted-helix-straight-cut-rim-2026-11-30/README.md), P5 rows 07 and 30. The four new edges of the fitted square helix terminal cut measure after full coefficient qualification. Studio edits the cutter and reopens the measured joint. The local Agent reads the same samples.
-- **Next MAIN:** D2343, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Test an edge Fillet at the end rim of the exact planar-arc circular Sweep. Use the accepted inlet Fillet as a control. Resolve the first reproducible blocker and verify both native contacts, the editable radius and fresh desktop Open.
+- **Current position:** [D2343](notes/quarter-sweep-fillet-radius-limit-2026-11-30/README.md), P5 rows 07 and 30. The complete rim of an exact circular quarter Sweep refuses an oversized Fillet before rolling. Studio applies a valid radius and reopens the edited part. Independent checks cover both geometric contacts and retained volume.
+- **Next MAIN:** D2344, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Qualify native parameter curves and continuity on the same Fillet contacts. Bind the fitted and original charts from their actual owners. The existing torus contact tangent exceeds the continuity tolerance, so verify a bounded fit before publishing its parameter curve. Preserve the radius refusal and verify the edited part in Studio and the local Agent.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

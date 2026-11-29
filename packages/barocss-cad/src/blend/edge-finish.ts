@@ -23,7 +23,7 @@
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
 import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { planHalfRingFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
+import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
 import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
@@ -198,6 +198,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // At the tube radius all inward normals meet the centerline. Beyond it the ball crosses the opposite tube wall.
   if (halfRing && !(size < halfRing.radius - halfRing.roundoff))
     refuseFillet('CONTACT_LEAVES_FACE', `A complete half-ring rim fillet needs a radius smaller than the ${+halfRing.radius.toPrecision(9)} mm tube radius.`);
+  const quarterRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 2
+    ? planQuarterSweepRimFillet(body, [...chain.values()].map(edge => edge.name ?? edge.id)) : undefined;
+  if (quarterRim && !(size < quarterRim.radius - quarterRim.roundoff))
+    refuseFillet('CONTACT_LEAVES_FACE', `A complete circular Sweep rim fillet needs a radius smaller than the ${+quarterRim.radius.toPrecision(9)} mm tube radius.`);
   // Capture the original body's scope. Phased passes can use newly generated names.
   if (options.tangentTargets) {
     options.tangentTargets.clear();

@@ -632,6 +632,105 @@ export function planHalfRingFillet(body: Brep, names: readonly string[]): HalfRi
   return { stock: body, rims, opposite, radius: proof.radius, roundoff: proof.roundoff };
 }
 
+/** Read only the two complete end rims of an authored, solid, circular quarter Sweep.
+ * This is a radius-refusal proof, not admission of another general fillet family. */
+export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]): { radius: number; roundoff: number } | undefined {
+  if (names.length !== 2 || new Set(names).size !== 2 || body.source.family !== 'sweep-curve'
+    || body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed
+    || body.faces.length !== 4 || body.loops.length !== 4 || body.coedges.length !== 12
+    || body.edges.length !== 6 || body.vertices.length !== 4
+    || body.faces.some(face => face.loops.length !== 1)) return;
+  const caps = body.faces.flatMap(face => {
+    const cap = halfRingCap(body, face);
+    return cap ? [cap] : [];
+  });
+  if (caps.length !== 2) return;
+  const selected = caps.filter(cap => cap.edges.every(edge => edge.name !== undefined && names.includes(edge.name)));
+  if (selected.length !== 1 || selected[0].edges.some(edge => body.edges.filter(peer => peer.name === edge.name).length !== 1)) return;
+  const walls = body.faces.filter(face => !caps.some(cap => cap.face === face));
+  if (walls.length !== 2 || walls.some(face => face.surface.kind !== 'surface')) return;
+  const size = Math.max(1, geometryScaleMM(body.faces.flatMap(face =>
+    face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
+  const roundoff = ANGULAR_ROUNDOFF * size, [first, last] = caps;
+  const radius = first.radius, R = dist(first.center, last.center) / Math.SQRT2;
+  if (!(radius > roundoff && R > radius + roundoff) || Math.abs(last.radius - radius) > roundoff
+    || Math.abs(dot(first.plane.normal, last.plane.normal)) > ANGULAR_ROUNDOFF) return;
+  // For a quarter bend each outward end normal is the negative radial direction of the other end.
+  const center = add(first.center, scale(last.plane.normal, R));
+  if (dist(center, add(last.center, scale(first.plane.normal, R))) > roundoff) return;
+  const radial = scale(last.plane.normal, -1), tangent = scale(first.plane.normal, -1), axis = unit(cross(radial, tangent));
+  const knotU = [0, 0, 0, 1, 1, 1], halfProfiles: Point[] = [];
+  const loopOf = new Map(body.loops.map(loop => [loop.id, loop]));
+  const useOf = new Map(body.coedges.map(use => [use.id, use]));
+  const edgeOf = new Map(body.edges.map(edge => [edge.id, edge]));
+  const owners = new Map(body.loops.map(loop => [loop.id, loop.face]));
+  const boundaryCurve = (knots: number[], controlPoints: Point[], weights: number[]): Curve =>
+    ({ kind: 'curve', id: 'quarter-rim-proof', degree: 2, knots, controlPoints, weights });
+  for (const face of walls) {
+    const surface = face.surface as Surface, grid = surface.controlPoints, weights = surface.weights;
+    if (surface.degreeU !== 2 || surface.degreeV !== 2 || grid.length !== 3 || grid.some(row => row.length !== 5)
+      || surface.knotsU.length !== knotU.length || surface.knotsU.some((knot, i) => knot !== knotU[i])
+      || surface.knotsV.length !== HALF_TURN_KNOTS.length || surface.knotsV.some((knot, i) => knot !== HALF_TURN_KNOTS[i])
+      || weights.length !== 3 || weights.some(row => row.length !== 5)) return;
+    const gauge = weights[0][0];
+    if (!(gauge > 0 && Number.isFinite(gauge)) || weights.some((row, i) => row.some((weight, j) =>
+      !(weight > 0 && Number.isFinite(weight))
+      || Math.abs(weight / gauge - (i === 1 ? QUARTER_WEIGHT : 1) * HALF_TURN_WEIGHTS[j]) > 64 * Number.EPSILON))) return;
+    const meridian = boundaryCurve(surface.knotsV, grid[0], weights[0]);
+    const circle = circleOf(boundaryCurve(surface.knotsV, grid[0], weights[0].map(weight => weight / gauge)));
+    if (!circle || circle.spans.length !== 2
+      || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > ANGULAR_ROUNDOFF
+      || Math.abs(circle.r - radius) > roundoff) return;
+    const atFirst = dist(circle.c, first.center) <= roundoff, atLast = dist(circle.c, last.center) <= roundoff;
+    if (atFirst === atLast) return;
+    const start = atFirst ? radial : tangent, end = atFirst ? tangent : radial;
+    const rays = [start, add(start, end), end];
+    // Every homogeneous tensor coefficient must be the same native meridian rotated through this quarter.
+    // Checking only revolutionOf's row circles or a few surface points would not establish this map.
+    for (const [j, pole] of grid[0].entries()) {
+      const offset = sub(pole, center), radialCoefficient = dot(offset, start), axialCoefficient = dot(offset, axis);
+      if (!(radialCoefficient > roundoff)) return;
+      for (let i = 0; i < 3; i++) {
+        const expected = add(center, add(scale(rays[i], radialCoefficient), scale(axis, axialCoefficient)));
+        if (dist(grid[i][j], expected) > roundoff) return;
+      }
+    }
+    // Match all four complete chart boundaries to this wall's actual native uses and peer owners.
+    const loop = loopOf.get(face.loops[0]);
+    if (!loop || loop.kind !== 'outer' || loop.coedges.length !== 4) return;
+    const seen = new Set<string>();
+    for (const [boundary, cap] of [
+      [meridian, atFirst ? first : last],
+      [boundaryCurve(surface.knotsV, grid[2], weights[2]), atFirst ? last : first],
+      [boundaryCurve(surface.knotsU, grid.map(row => row[0]), weights.map(row => row[0])), undefined],
+      [boundaryCurve(surface.knotsU, grid.map(row => row[4]), weights.map(row => row[4])), undefined],
+    ] as const) {
+      const matches = loop.coedges.flatMap(id => {
+        const use = useOf.get(id), edge = use && edgeOf.get(use.edge);
+        return use && edge && originalDirection(edge.curve, boundary) ? [{ use, edge }] : [];
+      });
+      if (matches.length !== 1 || seen.has(matches[0].edge.id)) return;
+      const { use, edge } = matches[0], twin = use.twin ? useOf.get(use.twin) : undefined;
+      const peer = twin ? owners.get(twin.loop) : undefined;
+      if (!peer || (cap ? peer !== cap.face.id || !cap.edges.includes(edge) : !walls.some(wall => wall.id === peer && wall !== face))) return;
+      seen.add(edge.id);
+    }
+    // The coefficient proof establishes a regular connected torus patch; one nondegenerate normal fixes its side.
+    const sample = surfaceD1Evaluator(surface)(.25, .25), offset = sub(sample.point, center);
+    const planar = sub(offset, scale(axis, dot(offset, axis)));
+    const outward = unit(sub(offset, scale(unit(planar), R)));
+    const normal = scale(unit(cross(sample.du, sample.dv)), face.sense === 'forward' ? 1 : -1);
+    if (dist(normal, outward) > ANGULAR_ROUNDOFF) return;
+    const middle = sub(grid[0][2], circle.c);
+    halfProfiles.push(add(first.center, add(scale(radial, dot(middle, start)), scale(axis, dot(middle, axis)))));
+  }
+  // The two meridians must be opposite halves, rather than duplicate covers of one half of the tube.
+  if (dist(add(halfProfiles[0], halfProfiles[1]), scale(first.center, 2)) > 2 * roundoff) return;
+  const report = checkBrep(body, { strict: true });
+  if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0) return;
+  return { radius, roundoff };
+}
+
 /** The positive-weight hulls of the two fitted tools must stay strictly apart across the two cap centers. */
 export function separateHalfRingFilletTools(plan: HalfRingFilletPlan, tools: readonly { brep: Brep; convex: boolean; report: { edges: readonly string[] } }[]): boolean {
   if (plan.rims.length !== 2 || tools.length !== 2) return false;
