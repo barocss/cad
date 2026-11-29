@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2346 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2347 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2346](notes/quarter-sweep-radial-box-charts-2026-11-30/README.md), P5 rows 07 and 30. A radial box Subtract on the admitted circular quarter Sweep retains the original charts and makes all six edges measurable. Studio verifies an upstream diameter edit and fresh Open. The local Agent reads the same samples.
-- **Next MAIN:** D2347, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Check the remaining edge Fillet case on the fitted square helix. Start with one original terminal rim edge, find the first gap and verify the authored result in Studio.
+- **Current position:** [D2347](notes/fitted-helix-terminal-fillet-2026-11-30/README.md), P5 rows 07 and 30. The authored fitted square helix resolves its original edge picks. Studio applies a constant Fillet on terminal edge 2, edits its radius and reopens the result. The local Agent reads the same edited feature.
+- **Next MAIN:** D2348, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Use the saved rolling tool and contact traces to qualify the first terminal Fillet's curved end. Prove the finite contact interval and carry its shared cut into both native domains before admitting the finished body.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   brepMassProperties, CadPartError, checkBrep, coedgeVertices, curveDomain, evaluateCadPart,
-  evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, saveCadPart, surfaceDomain, surfaceEvaluator,
+  evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, reevaluate, saveCadPart, surfaceDomain, surfaceEvaluator,
 } from '../dist/index.js';
 import { fittedSweepIsInjective } from '../dist/brep/open-rmf-jacobian.js';
 import { straightRimCurve } from '../dist/brep/open-rmf-end-cut-bindings.js';
@@ -285,6 +286,60 @@ test('the same rail refuses a square whose required fit exceeds the available to
   const narrow = { ...square, min: [-0.05, -0.05], max: [0.05, 0.05] };
   assert.throws(() => evaluateCadPart(document(path, narrow, { mode: 'exact' })), error =>
     error instanceof CadPartError && error.feature === 'w' && error.code === 'APPROX_TOLERANCE_NOT_MET');
+});
+
+test('fitted square Sweep publishes the existing edge picks across a section edit and reopen', () => {
+  const { path } = helixRail();
+  const initial = evaluateCadPart(document(path, square, { mode: 'exact' }));
+  const smaller = { ...square, min: [-.9, -.9], max: [.9, .9] };
+  const edited = reevaluate(initial, { document: document(path, smaller, { mode: 'exact' }) });
+  const before = initial.outputs[0].brep, after = edited.outputs[0].brep;
+  const names = body => body.edges.map(edge => edge.name);
+  assert.deepEqual(names(before), before.edges.map(edge => edge.id));
+  assert.equal(new Set(names(before)).size, 12);
+  assert.equal(names(before).filter(name => name.startsWith('w_ende')).length, 4);
+  assert.equal(names(before).filter(name => name.startsWith('w_starte')).length, 4);
+  assert.equal(names(before).filter(name => name.startsWith('w_track')).length, 4);
+  assert.deepEqual(names(after), names(before));
+  assert.notDeepEqual(after.vertices, before.vertices);
+  const reopened = loadCadPart(saveCadPart(edited));
+  assert.deepEqual(reopened.outputs[0].brep, after);
+});
+
+test('a named fitted Sweep end edge accepts an editable circular fillet', () => {
+  const input = JSON.parse(readFileSync(new URL('./fixtures/fitted-helix-terminal-fillet.json', import.meta.url), 'utf8'));
+  const [{ brep: stock }] = evaluateCadPart(input).outputs;
+  const cap = faceGeometry(stock.faces.find(face => face.name === 'w.end'));
+  assert.equal(cap.kind, 'plane');
+  const fillet = radius => ({ ...input, features: [...input.features,
+    { id: 'f', kind: 'fillet', target: 'w', edges: ['w_ende2'], radius }] });
+  const check = (snapshot, radius, volume) => {
+    const [output] = snapshot.outputs, { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 0);
+    assert.deepEqual(output.filletTargets, ['w_ende2']);
+    near(brepMassProperties(brep, 1, { quadratureSegments: 32 }).volume, volume, 1e-6, 'retained volume');
+    const faces = brep.faces.filter(face => face.name.startsWith('f.face'));
+    assert.equal(faces.length, 4);
+    for (const face of faces) for (const v of [.13, .38, .62, .87]) {
+      const centres = [.1, .27, .51, .69, .92].map(u => {
+        const { point, du, dv } = evaluateSurfaceD1(face.surface, u, v);
+        const normal = scale(unit(cross(du, dv)), face.sense === 'forward' ? 1 : -1);
+        const centre = sub(point, scale(normal, radius));
+        near(dot(sub(centre, cap.o), cap.n), -radius, 1e-8, 'ball centre distance to the original cap');
+        return centre;
+      });
+      for (const centre of centres) near(distance(centre, centres[0]), 0, 1e-8, 'common centre of one circular section');
+    }
+  };
+  const first = evaluateCadPart(fillet(.15));
+  check(first, .15, 512.5842946064523);
+  const edited = reevaluate(first, { document: fillet(.25) });
+  check(edited, .25, 512.567514155136);
+  const reopened = loadCadPart(saveCadPart(edited));
+  assert.deepEqual(reopened.outputs[0].brep, edited.outputs[0].brep);
+  check(reopened, .25, 512.567514155136);
 });
 
 function dSection(radius = 1, plane = sectionPlane) {

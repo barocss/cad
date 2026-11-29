@@ -324,10 +324,11 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined): 
   const vertices = capIndices.flatMap(end => four.map(i => ({ id: vertex(end, i), point: at(end, i) })));
   const rims = capIndices.flatMap(end => four.map(i => {
     const next = (i + 1) % 4, edge = rim(end, i);
-    return { id: edge, curve: makeLine(edge + 'c', at(end, i), at(end, next)), vertices: [vertex(end, i), vertex(end, next)] as const };
+    return { id: edge, name: edge, curve: makeLine(edge + 'c', at(end, i), at(end, next)), vertices: [vertex(end, i), vertex(end, next)] as const };
   }));
+  // Keep the same references that the mesh uses for picks and existing saved feature recipes.
   const edges: BrepBuildInput['edges'] = [...rims, ...tracks.map((curve, i) =>
-    ({ id: curve.id, curve, vertices: [vertex('start', i), vertex('end', i)] as const }))];
+    ({ id: curve.id, name: curve.id, curve, vertices: [vertex('start', i), vertex('end', i)] as const }))];
   const use = (id: string, edge: string, sense: 'forward' | 'reversed', a: Point, b: Point, lo?: number, hi?: number): BrepLoopInput['uses'][number] =>
     ({ edge, sense, pcurve: makeLine(id, a, b, lo, hi) });
   const faces: BrepFaceInput[] = four.map(i => {
