@@ -5,6 +5,7 @@ import {
   evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, saveCadPart, surfaceDomain, surfaceEvaluator,
 } from '../dist/index.js';
 import { fittedSweepIsInjective } from '../dist/brep/open-rmf-jacobian.js';
+import { straightRimCurve } from '../dist/brep/open-rmf-end-cut-bindings.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 
 const radiusMM = 20;
@@ -480,7 +481,7 @@ function terminalCutDocument(shift = 0) {
   ] };
 }
 
-test('terminal box subtraction keeps the native fitted walls and all boundary charts', () => {
+test('terminal box subtraction keeps the native fitted walls and measures all four straight cut edges', () => {
   const doc = terminalCutDocument(), source = evaluateCadPart({ ...doc, features: doc.features.slice(0, 2) }).outputs[0].brep;
   const snapshot = evaluateCadPart(doc), [{ brep }] = snapshot.outputs;
   const strict = checkBrep(brep, { strict: true });
@@ -509,17 +510,34 @@ test('terminal box subtraction keeps the native fitted walls and all boundary ch
       near(distance(evaluateSurface(face.surface, u, v), evaluateCurve(edge.curve, parameter)), 0, edgeToleranceMM, use.id);
     }
   }
+  let cutEdges = 0;
   for (const edge of brep.edges) {
     const continuity = measureBrepEdgeContinuity(brep, edge.id);
+    assert.equal(continuity.status, 'measured');
+    near(continuity.maximumAngleDegrees, 90, 0.02, edge.name);
     if (edge.name.includes('tool.bottom')) {
-      // The marched rim still has an exact C0 knot at a default D1 sample.
-      assert.equal(continuity.reason, 'derivative-unavailable');
-    } else {
-      assert.equal(continuity.status, 'measured');
-      near(continuity.maximumAngleDegrees, 90, 0.02, edge.name);
+      cutEdges++;
+      assert.equal(edge.curve.degree, 1);
+      assert.deepEqual(edge.curve.controlPoints, edge.vertices.map(id => brep.vertices.find(v => v.id === id).point));
+      assert.equal(continuity.sampleCount, 8);
     }
   }
+  assert.equal(cutEdges, 4);
   assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+});
+
+test('straight rim qualification rejects a bowed curve and a collinear backtrack', () => {
+  const a = [0, 0, 0], b = [2, 0, 0];
+  const curve = { kind: 'curve', id: 'rim', degree: 3, weights: [1, 1, 1, 1], knots: [2, 2, 2, 2, 5, 5, 5, 5],
+    controlPoints: [a, [0.5, 1e-10, 0], [1.5, 0, 0], b] };
+  const qualify = candidate => straightRimCurve(candidate, a, b, edgeToleranceMM / 8, 1e-12);
+  assert.deepEqual(qualify(curve), { ...curve, degree: 1, knots: [2, 2, 5, 5], controlPoints: [a, b], weights: [1, 1] });
+  assert.equal(qualify({ ...curve, controlPoints: [a, [0.5, 1e-5, 0], [1.5, 0, 0], b] }), undefined);
+  const backtrack = { ...curve, knots: [2, 2, 2, 2, 3, 3, 3, 5, 5, 5, 5], weights: Array(7).fill(1),
+    controlPoints: [a, [0.2, 0, 0], [0.9, 0, 0], [1, 0, 0], [0.9, 0, 0], [0.5, 0, 0], b] };
+  assert.ok(evaluateCurve(backtrack, 3.1)[0] < evaluateCurve(backtrack, 3)[0]);
+  assert.equal(qualify(backtrack), undefined);
+  assert.equal(qualify({ ...curve, weights: [1, 2, 1, 1] }), undefined);
 });
 
 test('an off-section cutter keeps the valid Boolean without assigning fixed-section pcurves', () => {
@@ -527,6 +545,9 @@ test('an off-section cutter keeps the valid Boolean without assigning fixed-sect
   assert.ok(checkBrep(brep, { strict: true }).valid);
   near(brepMassProperties(brep, 1).volume, 487.16354453783333, 2e-6, 'off-section retained volume');
   assert.equal(brep.coedges.filter(use => use.pcurve).length, 0);
+  const cut = brep.edges.filter(edge => edge.name.includes('tool.bottom'));
+  assert.equal(cut.length, 4);
+  assert.ok(cut.every(edge => edge.curve.degree === 3));
 });
 
 test('analytic straight and planar-arc circles keep strict topology and physical oracles', () => {

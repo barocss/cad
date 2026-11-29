@@ -5,7 +5,7 @@ import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneInverse } from './affine-plane-binding.js';
-import { checkBrep, type Brep, type BrepCoedge, type BrepFace } from './brep-core.js';
+import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
 
 interface Sources {
   readonly complete: boolean;
@@ -138,6 +138,59 @@ function keepOrBind(use: BrepCoedge, pcurve: Curve): BrepCoedge {
   return use.pcurve ? use : { ...use, pcurve };
 }
 
+/** Bound the geometric locus of a marched cubic. Its parameter speed can change. */
+export function straightRimCurve(curve: Curve, a: Point, b: Point, allowance: number, roundoff: number): Curve | undefined {
+  const poles = curve.controlPoints, [lo, hi] = curveDomain(curve);
+  if (curve.degree !== 3 || curve.weights.some(w => w !== 1)
+    || !sameNumbers(a, poles[0]) || !sameNumbers(b, poles[poles.length - 1])) return;
+  const chord = sub(b, a), length = len(chord);
+  if (!(length > allowance)) return;
+  const direction = scale(chord, 1 / length);
+  let previous = 0;
+  for (const pole of poles.slice(1, -1)) {
+    const offset = sub(pole, a), along = dot(offset, direction);
+    // The positive projected differences keep the spline monotone. The convex hull of
+    // the perpendicular residuals bounds the whole curve, including between knots.
+    if (!(along > previous + roundoff && along < length - roundoff
+      && len(sub(offset, scale(direction, along))) + roundoff <= allowance)) return;
+    previous = along;
+  }
+  return { ...lineCurve(curve.id, a, b), knots: [lo, lo, hi, hi] };
+}
+
+function straightenCutRim(rebound: Brep, original: Brep, cut: readonly BrepEdge[], cap: BrepFace,
+  owner: ReadonlyMap<string, BrepFace>, limits: { end: number; allowance: number; roundoff: number }): Brep | undefined {
+  const { end, allowance, roundoff } = limits;
+  const lines = new Map<string, Curve>();
+  for (const edge of cut) {
+    const [a, b] = edge.vertices.map(id => rebound.vertices.find(v => v.id === id)?.point);
+    const line = a && b && straightRimCurve(edge.curve, a, b, allowance, roundoff);
+    if (!line) return;
+    lines.set(edge.id, line);
+  }
+  const bindings = new Map<string, Curve>();
+  for (const use of original.coedges) {
+    const line = lines.get(use.edge);
+    if (!line) continue;
+    const face = owner.get(use.loop)!;
+    if (use.pcurve) return;
+    const pcurve = face === cap ? planeBinding(line, face.surface as Surface, allowance)
+      : rulingBinding(line, face.surface as Surface, end, allowance);
+    if (!pcurve) return;
+    bindings.set(use.id, pcurve);
+  }
+  const edges = rebound.edges.map(edge => {
+    const curve = lines.get(edge.id);
+    return curve ? Object.assign({}, edge, { curve }) : edge;
+  });
+  const coedges = rebound.coedges.map(use => {
+    const pcurve = bindings.get(use.id);
+    return pcurve ? Object.assign({}, use, { pcurve }) : use;
+  });
+  const result = { ...rebound, edges, coedges }, report = checkBrep(result, { strict: true });
+  if (report.valid && report.maximumPcurveGap <= allowance) return result;
+}
+
 /** Bernstein hulls cover all four bilinear volume-chart corners on every original span. */
 function terminalOnly(tracks: Curve[], end: number, planes: Plane[], active: Plane, allowance: number): boolean {
   const breaks = [...new Set([...tracks[0].knots, end])].sort((a, b) => a - b);
@@ -158,7 +211,7 @@ function terminalOnly(tracks: Curve[], end: number, planes: Plane[], active: Pla
   return kept > 0 && removed > 0;
 }
 
-/** Rebind a single terminal box cut. The Boolean result's geometry, topology and existing charts stay intact. */
+/** Rebind a single terminal box cut and straighten its rim when every new edge is qualified. */
 export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolerance: number, sources: Sources | undefined): Brep | undefined {
   if (!sources?.complete || !openRmfEndCutCandidate(a, b) || sources.faceSources.size !== result.faces.length
     || result.bodies.length !== 1 || result.shells.length !== 1 || !result.shells[0].closed
@@ -223,7 +276,8 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
     const list = edgeOwners.get(use.edge) ?? []; list.push(f); edgeOwners.set(use.edge, list);
   }
   const bindings = new Map<string, Curve>(), ends: number[] = [];
-  let seamEdges = 0, startEdges = 0, cutEdges = 0;
+  const cutEdges: BrepEdge[] = [];
+  let seamEdges = 0, startEdges = 0;
   for (const edge of result.edges) {
     const pair = edgeOwners.get(edge.id);
     if (!pair || pair.length !== 2 || pair[0] === pair[1]) return;
@@ -238,10 +292,10 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
         bindings.set(use.id, bound.pcurve);
       }
     } else if (pair.includes(oldCap) && pair.some(f => wallIds.has(f.id)) && edge.curve.degree === 1) startEdges++;
-    else if (pair.includes(newCap) && pair.some(f => wallIds.has(f.id)) && edge.curve.degree === 3) cutEdges++;
+    else if (pair.includes(newCap) && pair.some(f => wallIds.has(f.id)) && edge.curve.degree === 3) cutEdges.push(edge);
     else return;
   }
-  if (seamEdges !== 4 || startEdges !== 4 || cutEdges !== 4 || ends.length !== 8) return;
+  if (seamEdges !== 4 || startEdges !== 4 || cutEdges.length !== 4 || ends.length !== 8) return;
   const end = ends.reduce((sum, value) => sum + value, 0) / ends.length;
   const parameterGap = maxOf(ends.map(t => Math.abs(t - end)));
   const minSpan = minOf(first.knotsV.slice(6, count + 1).map((k, i) => k - first.knotsV[5 + i]).filter(w => w > 0));
@@ -263,5 +317,6 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
   // Existing user/operation bindings are never overwritten, even in an otherwise qualified result.
   const coedges = result.coedges.map(use => keepOrBind(use, bindings.get(use.id)!));
   const rebound = { ...result, coedges }, report = checkBrep(rebound, { strict: true });
-  if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= allowance) return rebound;
+  if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= allowance)
+    return straightenCutRim(rebound, result, cutEdges, newCap, owner, { end, allowance, roundoff }) ?? rebound;
 }
