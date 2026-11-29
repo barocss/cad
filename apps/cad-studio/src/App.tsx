@@ -171,10 +171,9 @@ import { InPlaceEditStatus } from './ui/InPlaceEditStatus';
 import { FlatPatternDialog } from './ui/FlatPatternDialog';
 import { CutListDialog } from './ui/CutListDialog';
 import { StudioTopBar } from './ui/StudioTopBar';
-import { BomPanel, bomHasLinkedHousing } from './ui/BomPanel';
-import { RebuildPanel, rebuildStoreOf } from './ui/RebuildPanel';
+import { bomHasLinkedHousing } from './ui/BomPanel';
+import { rebuildStoreOf } from './ui/RebuildPanel';
 import { useVariants } from './state/useVariants';
-import { VariantsPanel } from './ui/VariantsPanel';
 // (CG6: a project — a folder or one kept in this browser — its documents' versions and branches: src/storage/.)
 import { useProject } from './storage/useProject';
 import { VersionsPanel } from './storage/VersionsPanel';
@@ -201,8 +200,7 @@ import { indexedDbBlobStore } from './ui/blobStore';
 // (The recovery copy's blobs kept in this browser's IndexedDB: the store set before the studio reads or writes one — PKG-g2.)
 setBlobStore(indexedDbBlobStore());
 import { convexHull } from '@barocss/cad';
-import { ParametersPanel } from './ui/ParametersPanel';
-import { LibraryPanel } from './ui/LibraryPanel';
+import { StudioDocumentInspectorPanels } from './ui/StudioDocumentInspectorPanels';
 import { CagePanel } from './ui/CagePanel';
 import { useCageEditor } from './subd/useCageEditor';
 import { useSkeletonEditor } from './skeleton/useSkeletonEditor';
@@ -1829,21 +1827,22 @@ export function App() {
           recoverCoordinate: sketchViewportActions.recoverPanelCoordinate,
           onOffset: offsetSketch, onLinkedInset: linkSketchInset, onToCurves: sketchToCurves, onUseOutline: useFaceOutline,
           band: { make: makeSketchBand, edit: editSketchBand, remove: removeSketchBand } }} />}
-      {bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <BomPanel doc={doc} name={fileName} evaluate={d => engine.part(d, revision.current++, 'read')} onCommit={next => commit(next, false)} onClose={() => setBomOpen(false)} onError={(title, hint) => setToast({ title, hint, detail: '', documentSource: { doc, name: fileName } })} />}
-      {rebuildOpen && !bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <RebuildPanel store={rebuildStore} evaluated={evaluated} busy={busy} problems={assembly.problems} mode={effectiveDisplayMode} viewport={viewport} onClose={() => setRebuildOpen(false)} />}
-      {versionsVisible && <VersionsPanel project={project} projectOpenFocus={{ remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus }} doc={doc} onMakeVersion={makeVersion} comparing={compareBase} onCompare={setCompareBase} evaluate={evaluateVersion} checkpointReview={checkpointReview}
-        onPrepareFaceRepair={versionActions.prepareFaceRepair}
-        onAttachApprovalEvidence={versionActions.attachApprovalEvidence}
-        onCollapse={() => { cancelLocalCandidateReview(); hideCandidatePreview(); }}
-        candidate={candidateReview ? { ...candidateReview, available: candidateAvailable, toggle: toggleCandidatePreview,
-          decide: candidateReview.review.localRun ? decision => decideTaskRunCandidate(candidateReview.review, decision) : undefined } : undefined}
-        onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
-        onOpen={versionActions.openVersion} />}
-      {stepsShown && <AssemblyStepsPanel {...stepsPanel} />}
-      {variantsOpen && !bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <VariantsPanel doc={doc} variants={variants} onCommit={next => commit(next, false)} onError={hint => setToast({ title: 'Variants: refused', hint, detail: '' })} onClose={() => setVariantsOpen(false)} />}
-      {libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <LibraryPanel doc={doc} documentSession={docGeneration} onCommit={next => commit(next)} onFitTableCommit={next => { void commitFitTables(next); }} onClose={() => setLibraryOpen(false)} onError={(title, hint) => setToast({ title, hint, detail: '' })} onQuote={() => { void exportQuote(); }} />}
-      {paramsOpen && !rendering && !drawing && !sketch && !active && <ParametersPanel doc={doc} onClose={() => setParamsOpen(false)}
-        onChange={parameterActions.submit} onError={parameterActions.invalidInput} />}
+      <StudioDocumentInspectorPanels model={{ doc, name: fileName, session: docGeneration, showPanels: !rendering && !drawing && !sketch && !active }}
+        open={{ bom: bomOpen, rebuild: rebuildOpen, variants: variantsOpen, library: libraryOpen, parameters: paramsOpen }}
+        setOpen={{ bom: setBomOpen, rebuild: setRebuildOpen, variants: setVariantsOpen, library: setLibraryOpen, parameters: setParamsOpen }}
+        evaluate={d => engine.part(d, revision.current++, 'read')} commit={commit} notice={setToast} variants={variants}
+        rebuild={{ store: rebuildStore, evaluated, busy, problems: assembly.problems, mode: effectiveDisplayMode, viewport }}
+        parameters={{ onChange: parameterActions.submit, onError: parameterActions.invalidInput }} library={{ applyFitTables: commitFitTables, exportQuote }}>
+        {versionsVisible && <VersionsPanel project={project} projectOpenFocus={{ remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus }} doc={doc} onMakeVersion={makeVersion} comparing={compareBase} onCompare={setCompareBase} evaluate={evaluateVersion} checkpointReview={checkpointReview}
+          onPrepareFaceRepair={versionActions.prepareFaceRepair}
+          onAttachApprovalEvidence={versionActions.attachApprovalEvidence}
+          onCollapse={() => { cancelLocalCandidateReview(); hideCandidatePreview(); }}
+          candidate={candidateReview ? { ...candidateReview, available: candidateAvailable, toggle: toggleCandidatePreview,
+            decide: candidateReview.review.localRun ? decision => decideTaskRunCandidate(candidateReview.review, decision) : undefined } : undefined}
+          onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
+          onOpen={versionActions.openVersion} />}
+        {stepsShown && <AssemblyStepsPanel {...stepsPanel} />}
+      </StudioDocumentInspectorPanels>
       {rendering && !sketch && <Suspense fallback={null}><RenderPanel render={render} lookDisabled={renderKeysOf(instanceSel).mode === 'disabled' && !selectedBodies(selection).length} note={renderKeysOf(instanceSel).nested ? 'A part inside a sub-assembly is styled through its sub-assembly: select the sub-assembly.' : undefined} onError={m => {
         if (docNow.current === doc) setToast({ title: 'Could not use that image', hint: m, detail: '', documentSource: { doc } });
       }} available={viewport.current?.backend === 'webgpu'} geometryReady={renderGeometryReady}
