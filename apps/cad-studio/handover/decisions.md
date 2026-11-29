@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2315: [D2315](notes/notched-ring-circular-fillet-2026-11-29/README.md), #10. Qualify the existing Fillet after the box Subtract and isolate the loss of already bound untouched circular joints.
+
 - D2314: [D2314](notes/agent-circular-fillet-revision-review-2026-11-29/README.md), #324. Qualify one revision-pinned local Agent Fillet radius proposal against the manual Studio B-rep and read its four reopened native contacts.
 
 - D2313: [D2313](notes/chamfered-ring-fillet-cone-contacts-2026-11-29/README.md), #10. Bind the two new cone and Fillet contacts by proving the complete interior cone isocurves against the traced blend boundaries and checking the reconstructed endpoints against their stored allowances.
