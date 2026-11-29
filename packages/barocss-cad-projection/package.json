@@ -32,6 +32,7 @@
     "test": "node scripts/test.mjs",
     "test:consumer": "node scripts/consumer.mjs",
     "example": "node scripts/example.mjs",
+    "example:step-file": "node scripts/example.mjs step-file",
     "example:robot": "node scripts/example.mjs robot",
     "test:robot": "node scripts/test.mjs robot",
     "example:mixed": "node scripts/example.mjs mixed",

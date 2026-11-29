@@ -40,6 +40,19 @@ pnpm --filter @barocss/cad-projection example /tmp/cad-projection-example
 
 The example runner bundles `examples/plate.ts` with the existing esbuild installation. It does not download dependencies or start a browser. The output directory defaults to `/tmp/cad-projection-example`. Generated evidence files belong outside the repository.
 
+### Read a STEP file
+
+```sh
+pnpm --filter @barocss/cad-projection example:step-file /absolute/part.step /tmp/cad-projection-step-file
+pnpm --filter @barocss/cad-projection example:step-file /absolute/part.step /tmp/cad-projection-step-file --fill '#dbeafe'
+```
+
+This example reads the file with the public `importStep` from `@barocss/cad` and passes the returned whole B-rep to `projectBreps`. It writes `step-camera.svg` and CPU `step-camera.png`: one 500 × 500 view, hidden lines off, camera `[340, -420, 300]`, target `[65, 0, 65]`, up `[0, 0, 1]`, and quality 12. Fill is optional. The output directory defaults to `/tmp/cad-projection-step-file`. Use an absolute input path with the workspace runner. Parser and projection errors propagate; the example does not replace unsupported input or select one body from the imported B-rep. No browser or GPU is required.
+
+This file-input example is separate from the complete original STEP conformance tests; running it does not replace their direct imports, roundtrips, downstream operations or refusal checks.
+
+Run `pnpm --filter @barocss/cad-projection test step-public step-source-control` to repeat the complete original STEP callback and its 17 live result batches. The tests retain the original assertions, both awaited fixture imports, 62 native calls and every snapshot output. They check single/four/small SVG and CPU PNG output, selected fills, dimensions and sparse through-hole image points. `test:consumer` repeats these checks with compiled package exports and source files removed, then runs the packed file example from a fresh original producer string. These are bounded checks; general curve accuracy and all STEP input families remain unqualified. Mesh-derived silhouette faceting is tracked in [#820](https://github.com/barocss/cad/issues/820).
+
 ## API
 
 - `projectGeometry(items, options?)` projects a mixed scene and returns `{ views, diagnostics, notes, coverage, complete, partial }`.

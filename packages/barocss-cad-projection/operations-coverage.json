@@ -1461,15 +1461,15 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "selected-not-run",
+        "source": "packages/barocss-cad-projection/test/step-public.test.ts",
+        "note": "Whole original STEP callback selected for portable public conformance. Execution and qualification are pending; prior external captures do not qualify this ledger."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted import input from the owning source, then add a bounded native-to-Projection case.",
+      "nextAction": "Run the whole original STEP callback and all 17 live public projection cases under the repository test and packed consumer paths; review bounded image witnesses before any status promotion.",
       "evidenceCases": []
     },
     {
@@ -8657,7 +8657,7 @@
       "status": "not-run",
       "evidence": [],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
+      "nextAction": "Run packages/barocss-cad-projection/test/step-public.test.ts and packed whole-owner conformance; retain not-run until the portable case is qualified.",
       "evidenceCases": []
     },
     {
@@ -19053,5 +19053,57 @@
     "original777MaximumRawSvgQueryDistanceMM": 6.944559339934877e-05,
     "original777InsertedPeakSvgDistanceMM": 8.751355027615207e-09,
     "additionalCadCounting": "19 executed logical Node tests across five additional files; mass-translation14 includes five loop cases plus nine direct tests"
+  },
+  "stepImportConformanceCheckpoint": {
+    "status": "bounded-portable-tests-pass-general-qualification-pending",
+    "sourceOwner": "packages/barocss-cad/test/step.test.mjs",
+    "sourceOwnerSHA256": "8e18c1fc647ed77dffe8471b15a1385d5309bb0f3e440f084517f179f966df37",
+    "source": "packages/barocss-cad-projection/conformance/step-source.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/step-public.test.ts",
+      "packages/barocss-cad-projection/test/step-source-control.test.ts"
+    ],
+    "consumer": "packages/barocss-cad-projection/scripts/consumer.mjs",
+    "nativeCalls": 62,
+    "directImports": 7,
+    "roundtrips": 7,
+    "authoredDownstreamChains": 3,
+    "expectedRefusals": 3,
+    "resultBatches": 17,
+    "originalWholeCallbackAndAwaitedFixtures": true,
+    "allLiveSnapshotOutputsRetained": true,
+    "projectionCalls": 34,
+    "renderCalls": 102,
+    "sparseThroughHoleImageWitnesses": true,
+    "packedPublicES2022NoDOMConsumer": true,
+    "separateFreshSTEPFileCaller": true,
+    "hiddenLines": false,
+    "segmentsPerQuarter": 12,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "featureAndExportStatusesPromoted": false,
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "analyticArcQualification": "not-certified-by-this-import-test",
+    "remaining": [
+      "Per-family native source geometry and contour accuracy qualification.",
+      "Additional STEP entities, parameter variants and authored import modes.",
+      "Trim-safe native surface contours for diagnosed mesh-derived silhouette faceting; see https://github.com/barocss/cad/issues/820."
+    ]
   }
 }

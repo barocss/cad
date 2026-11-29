@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(join(process.env.REPO_DEPS_ROOT ?? root, 'package.json'));
@@ -206,9 +207,34 @@ const filledFour = projectGeometryFourViews(items,{fills:[{item:'0',face:'native
 void [svg,png,scene.coverage,sceneFour.complete,faceDocument,filledFour];
 `);
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(temp, 'types.mts')], { cwd: temp, stdio: 'inherit' });
+  // Execute the whole original owner with the same packed public CAD graph used by Projection.
+  const stepSmoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalStep} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/step-source.mjs')).href)};
+import {assertStepPublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/step-images.mjs')).href)};
+import {exerciseFreshStepFileCaller} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/step-file-caller.mjs')).href)};
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw new Error('No navigator or GPU is allowed');}});
+const capture=await runOriginalStep({repositoryRoot:${JSON.stringify(root)},nativeAPI});
+assert.equal(capture.nativePassed,true,'The original native callback and deferred checks must pass.');
+const output='step-conformance';mkdirSync(output,{recursive:true});
+const receipt=await assertStepPublicImages(capture,projection,{asset:(name,value)=>writeFileSync(join(output,name),value,{flag:'wx'})});
+writeFileSync(join(output,'receipt.json'),JSON.stringify({...receipt,sourceProof:capture.sourceProof},null,2)+String.fromCharCode(10),{flag:'wx'});
+const fileCaller=await exerciseFreshStepFileCaller(process.cwd(),capture.producers[0].text);
+writeFileSync(join(output,'file-caller-receipt.json'),JSON.stringify(fileCaller,null,2)+String.fromCharCode(10),{flag:'wx'});
+console.log('Packed public STEP owner and 17 projection cases returned; general image/physical qualification remains UNQUALIFIED.');
+`;
+  writeFileSync(join(temp,'step-smoke.mjs'),stepSmoke);
+  execFileSync(process.execPath,[join(temp,'step-smoke.mjs')],{cwd:temp,stdio:'inherit'});
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
+    cpSync(join(temp,'step-conformance'),join(destination,'step-conformance'),{recursive:true});
+    cpSync(join(temp,'file-caller'),join(destination,'step-file-caller'),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
