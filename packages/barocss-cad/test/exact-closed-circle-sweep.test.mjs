@@ -8,7 +8,7 @@ import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { circleOf } from '../dist/brep/brep-tessellate.js';
 import { locateInRegion } from '../dist/brep/curved-arrangement.js';
-import { circularBoundaryDirection, retainSweepCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
+import { circularBoundaryDirection, retainCircularFilletContacts, retainSweepCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
 
 const add = (a, b) => a.map((x, i) => x + b[i]);
 const sub = (a, b) => a.map((x, i) => x - b[i]);
@@ -961,7 +961,7 @@ const chamferRims = (brep, radius, axial) => brep.edges.filter(({ curve }) => {
 const outerChamferRims = brep => chamferRims(brep, 23, 1);
 const chamferCapRims = brep => [...chamferRims(brep, 18, 2), ...chamferRims(brep, 22, 2)];
 
-test('a full chamfered-ring Fillet binds its two new cylinder and torus half-circles', () => {
+test('a full chamfered-ring Fillet binds the cylinder and cone contacts on both native halves', () => {
   const stock = document(joinedCircle(), chamferedSection);
   const [{ brep: source }] = evaluateCadPart(stock).outputs;
   const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
@@ -973,9 +973,13 @@ test('a full chamfered-ring Fillet binds its two new cylinder and torus half-cir
     const check = checkBrep(brep, { strict: true });
     assert.ok(check.valid, check.issues.join('\n'));
     assert.equal(check.topology[0].genus, 1);
-    const circles = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[right]'));
-    assert.equal(circles.length, 2);
-    for (const edge of circles) {
+    const cylinder = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[right]'));
+    const cone = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[cut-lower-right]'));
+    assert.equal(cylinder.length, 2);
+    assert.equal(cone.length, 2);
+    const setback = radius * Math.tan(Math.PI / 8);
+    for (const edge of [...cylinder, ...cone]) {
+      const onCylinder = cylinder.includes(edge);
       const uses = brep.coedges.filter(use => use.edge === edge.id);
       assert.equal(uses.length, 2);
       for (const use of uses) {
@@ -986,19 +990,47 @@ test('a full chamfered-ring Fillet binds its two new cylinder and torus half-cir
           const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
           const point = evaluateCurve(edge.curve, t);
           pointNear(evaluateSurface(face.surface, u, v), point);
-          near(Math.hypot(point[0], point[1]), 23);
-          near(point[2], 1 - radius * Math.tan(Math.PI / 8));
+          near(Math.hypot(point[0], point[1]), onCylinder ? 23 : 23 - setback / Math.SQRT2);
+          near(point[2], onCylinder ? 1 - setback : 1 + setback / Math.SQRT2);
         }
       }
       const continuity = measureBrepEdgeContinuity(brep, edge.id);
       assert.equal(continuity.status, 'measured');
       assert.ok(continuity.maximumAngleDegrees < 1e-5);
     }
-    const coneContacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[cut-lower-right]'));
-    assert.equal(coneContacts.length, 2);
-    assert.ok(brep.coedges.filter(use => coneContacts.some(edge => edge.id === use.edge)).every(use => !use.pcurve));
     assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
   }
+});
+
+test('cone contact bindings are atomic if a rebuilt interior pole or endpoint fails its own allowance', () => {
+  const stock = document(joinedCircle(), chamferedSection);
+  const [{ brep: source }] = evaluateCadPart(stock).outputs;
+  const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
+  const plan = { ...stock, features: [...stock.features,
+    { id: 'blend', kind: 'fillet', target: 'w', edges: rims.map(edge => edge.name), radius: .25 }] };
+  const [{ brep }] = evaluateCadPart(plan).outputs;
+  const contacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[cut-lower-right]'));
+  const stockFaces = source.faces.filter(face => source.coedges.some(use => rims.some(edge => edge.id === use.edge) && face.loops.includes(use.loop)));
+  const cylinders = stockFaces.filter(face => faceGeometry(face).kind === 'cylinder');
+  const cones = stockFaces.filter(face => faceGeometry(face).kind === 'other');
+  const blends = brep.faces.filter(face => face.name.startsWith('blend.face')).map(face => ({ ...face, id: `tool/${face.id}`,
+    sense: face.sense === 'forward' ? 'reversed' : 'forward' }));
+  const chart = ({ degreeU, degreeV, knotsU, knotsV, controlPoints, weights }) => JSON.stringify([degreeU, degreeV, knotsU, knotsV, controlPoints, weights]);
+  const faceSources = new Map(brep.faces.flatMap(face => {
+    const original = cones.find(cone => chart(cone.surface) === chart(face.surface));
+    const tool = blends.find(blend => blend.id === `tool/${face.id}`);
+    return original || tool ? [[face.id, { complete: true, sources: [{ operand: original ? 0 : 1, faceId: (original ?? tool).id }] }]] : [];
+  }));
+  const unbound = { ...brep, coedges: brep.coedges.map(use => contacts.some(edge => edge.id === use.edge) ? { ...use, pcurve: null } : use) };
+  const retain = candidate => retainCircularFilletContacts({ brep: candidate, faceSources, complete: true }, rims, { cylinders, cones }, blends);
+  assert.deepEqual(retain(unbound), brep);
+
+  const edge = contacts[0], interior = edge.curve.controlPoints.map(([x, y, z], i) => [x, y, z + (i === 2 ? 1e-9 : 0)]);
+  const shifted = { ...unbound, edges: brep.edges.map(candidate => candidate.id === edge.id
+    ? { ...edge, curve: { ...edge.curve, controlPoints: interior } } : candidate) };
+  const tightVertex = { ...unbound, vertices: brep.vertices.map(vertex => edge.vertices.includes(vertex.id) ? { ...vertex, tolerance: 1e-16 } : vertex) };
+  assert.equal(retain(shifted), shifted);
+  assert.equal(retain(tightVertex), tightVertex);
 });
 
 test('a box notch preserves the four untouched exterior cylinder and cone joins', () => {

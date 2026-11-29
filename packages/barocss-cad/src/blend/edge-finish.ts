@@ -24,7 +24,7 @@
 import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { planHalfRingFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { retainCircularFilletCylinderContacts, retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
+import { retainCircularFilletContacts, retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { revolveProfile } from '../features/revolve.js';
@@ -273,7 +273,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
 
   const convexTools: Brep[] = [], concaveTools: Brep[] = [], cornerTools: Brep[] = [], concaveCorners: Brep[] = [], handled = new Set<string>(), rings: { brep: Brep; convex: boolean; contactFaces: string[]; sides: string[]; report: FilletReport }[] = [];
-  let circularStock: BrepFace[] | undefined;
+  let circularStock: { cylinders: BrepFace[]; cones: BrepFace[] } | undefined;
   // (Rings with an end square on a face, by that edge's name: a Boolean failing there is that end's refusal.)
   const squareEnds = new Map<object, string>();
   // Corner blends: where three filleted straight edges between three planes meet at a convex vertex,
@@ -519,13 +519,15 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     (tool.convex ? convexTools : concaveTools).push(tool.brep);
     if (kind === 'fillet' && pair === 'coaxial' && tool.convex && closedCircle.has(e.id) && chain.size === 2
       && body.source.family === 'sweep-curve' && !options.radii && !options.shape && !options.phased) {
-      const cylinders = [...chain.values()].flatMap(edge => {
+      const pairs = [...chain.values()].flatMap(edge => {
         const owners = usesOf.get(edge.id) ?? [];
         const cylinder = owners.find(use => use.geometry.kind === 'cylinder' && use.geometry.out === 1);
         const cone = owners.find(use => use.geometry.kind === 'revolution' && use.geometry.R.profile.kind === 'line');
-        return cylinder && cone ? [cylinder.face] : [];
+        return cylinder && cone ? [{ cylinder: cylinder.face, cone: cone.face }] : [];
       });
-      if (cylinders.length === 2 && cylinders[0].id !== cylinders[1].id) circularStock = cylinders;
+      if (pairs.length === 2 && pairs[0].cylinder.id !== pairs[1].cylinder.id) {
+        circularStock = { cylinders: pairs.map(pair => pair.cylinder), cones: pairs.map(pair => pair.cone) };
+      }
     }
   }
   // Tools apart from the others (touching at most along lines: a corner blend's trimmed tools) are applied
@@ -561,7 +563,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
   if (circularStock && convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length) {
     const tool = convexTools[0], blends = tool.faces.filter(face => face.name === `${id}.face`);
-    out = retainCircularFilletCylinderContacts(booleanAnalyticTraced(body, tool, 'difference', { id }), [...chain.values()], circularStock, blends);
+    out = retainCircularFilletContacts(booleanAnalyticTraced(body, tool, 'difference', { id }), [...chain.values()], circularStock, blends);
   } else {
     apply(convexTools, 'difference');
   }

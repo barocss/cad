@@ -5,7 +5,7 @@ import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
 import { faceGeometry, type booleanAnalyticTraced } from './analytic-boolean.js';
-import type { Brep, BrepCoedge, BrepEdge, BrepFace } from './brep-core.js';
+import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepVertex } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
 
 /** Compare the complete rational coefficients, allowing only reconstruction roundoff and edge reversal. */
@@ -27,29 +27,39 @@ export function circularBoundaryDirection(edge: Curve, boundary: Curve, roundoff
   if (forward !== reversed) return forward ? 1 : -1;
 }
 
-/** A whole circular boundary of a clamped chart. No inverse map, sampled fit or interior isocurve is admitted. */
-function circularBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
-  const { u, v } = surfaceDomain(surface), matches: Curve[] = [], grid = surface.controlPoints;
-  const [a, b] = curveDomain(edge);
-  const bind = (degree: number, knots: number[], points: Point[], weights: number[], fixed: number,
+interface ChartCurve { curve: Curve; fixed: number; domain: readonly [number, number]; varying: 'u' | 'v' }
+
+function clampedBoundaries(surface: Surface): ChartCurve[] {
+  const { u, v } = surfaceDomain(surface), boundaries: ChartCurve[] = [], grid = surface.controlPoints;
+  const boundary = (degree: number, knots: number[], controlPoints: Point[], weights: number[], fixed: number,
     domain: readonly [number, number], varying: 'u' | 'v') => {
-    const boundary: Curve = { kind: 'curve', id: 'boundary', degree, knots, controlPoints: points, weights };
-    const direction = circularBoundaryDirection(edge, boundary, roundoff);
-    if (!direction) return;
-    const range = direction === 1 ? domain : [domain[1], domain[0]];
-    const point = (at: number): Point => varying === 'u' ? [at, fixed, 0] : [fixed, at, 0];
-    matches.push({ kind: 'curve', id: 'pcurve', degree: 1, knots: [a, a, b, b],
-      controlPoints: [point(range[0]), point(range[1])], weights: [1, 1] });
+    boundaries.push({ curve: { kind: 'curve', id: 'boundary', degree, knots, controlPoints, weights }, fixed, domain, varying });
   };
   for (const end of [0, 1]) {
     const row = end ? grid.length - 1 : 0, col = end ? grid[0].length - 1 : 0;
     const clamped = (knots: number[], degree: number, at: number) =>
       (end ? knots.slice(-degree - 1) : knots.slice(0, degree + 1)).every(knot => knot === at);
     if (clamped(surface.knotsU, surface.degreeU, u[end]))
-      bind(surface.degreeV, surface.knotsV, grid[row], surface.weights[row], u[end], v, 'v');
+      boundary(surface.degreeV, surface.knotsV, grid[row], surface.weights[row], u[end], v, 'v');
     if (clamped(surface.knotsV, surface.degreeV, v[end]))
-      bind(surface.degreeU, surface.knotsU, grid.map(row => row[col]), surface.weights.map(row => row[col]), v[end], u, 'u');
+      boundary(surface.degreeU, surface.knotsU, grid.map(row => row[col]), surface.weights.map(row => row[col]), v[end], u, 'u');
   }
+  return boundaries;
+}
+
+function chartBinding(edge: Curve, { fixed, domain, varying }: ChartCurve, direction: 1 | -1): Curve {
+  const [a, b] = curveDomain(edge), range = direction === 1 ? domain : [domain[1], domain[0]];
+  const point = (at: number): Point => varying === 'u' ? [at, fixed, 0] : [fixed, at, 0];
+  return { kind: 'curve', id: 'pcurve', degree: 1, knots: [a, a, b, b],
+    controlPoints: [point(range[0]), point(range[1])], weights: [1, 1] };
+}
+
+/** A whole circular boundary of a clamped chart. No inverse map, sampled fit or interior isocurve is admitted. */
+function circularBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
+  const matches = clampedBoundaries(surface).flatMap(chart => {
+    const direction = circularBoundaryDirection(edge, chart.curve, roundoff);
+    return direction ? [chartBinding(edge, chart, direction)] : [];
+  });
   if (matches.length === 1) return matches[0];
 }
 
@@ -71,7 +81,7 @@ function sameSurfaceChart(a: Surface, b: Surface): boolean {
       row.length === b.controlPoints[i].length && row.every((point, j) => equal(point, b.controlPoints[i][j])));
 }
 
-function joinOwners(body: Brep, edge: string, scaleMM: number) {
+function joinOwners(body: Brep, edge: string, scaleMM: number, allowConeBlend = false) {
   const uses = body.coedges.filter(use => use.edge === edge);
   if (uses.length !== 2 || uses[0].twin !== uses[1].id || uses[1].twin !== uses[0].id || uses[0].sense === uses[1].sense) return;
   const owners = uses.map(use => {
@@ -104,6 +114,10 @@ function joinOwners(body: Brep, edge: string, scaleMM: number) {
     const roundoff = 512 * Number.EPSILON * scaleMM;
     if (cylinder && len(cross(cone.a, cylinder.a)) * cylinder.r <= roundoff
       && len(cross(sub(cone.c, cylinder.c), cylinder.a)) <= roundoff) return [first, second];
+    const torus = first.torus ?? second.torus;
+    if (allowConeBlend && torus && torus.major > torus.minor && torus.minor > 0
+      && len(cross(cone.a, torus.axis)) * torus.major <= roundoff
+      && len(cross(sub(cone.c, torus.center), torus.axis)) <= roundoff) return [first, second];
     return;
   }
   if (first.kind !== second.kind) return [first, second];
@@ -127,11 +141,11 @@ function applyCircularBindings(result: Brep, bindings: ReadonlyMap<string, Curve
   }) };
 }
 
-function circularHalf(edge: BrepEdge) {
-  const circle = circleOf(edge.curve);
+function circularHalf(edge: BrepEdge, authority = edge.curve) {
+  const circle = circleOf(authority);
   if (!circle || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > 512 * Number.EPSILON) return;
-  const [lo, hi] = curveDomain(edge.curve);
-  return { edge, circle, middle: evaluateCurve(edge.curve, (lo + hi) / 2) };
+  const [lo, hi] = curveDomain(authority);
+  return { edge, circle, middle: evaluateCurve(authority, (lo + hi) / 2) };
 }
 
 function oppositeHalves(a: ReturnType<typeof circularHalf>, b: ReturnType<typeof circularHalf>, roundoff: number): boolean {
@@ -141,44 +155,128 @@ function oppositeHalves(a: ReturnType<typeof circularHalf>, b: ReturnType<typeof
     && len(sub(add(a.middle, b.middle), scale(a.circle.c, 2))) <= 2 * roundoff;
 }
 
-/** Bind the two new whole cylinder and torus contacts of one traced full-circle Fillet. */
-export function retainCircularFilletCylinderContacts(trace: ReturnType<typeof booleanAnalyticTraced>,
-  originalRim: readonly BrepEdge[], cylinders: readonly BrepFace[], blends: readonly BrepFace[]): Brep {
+function sameNormalizedKnots(a: Curve, b: Curve, direction: 1 | -1): boolean {
+  if (a.degree !== 2 || b.degree !== 2 || a.knots.length !== b.knots.length) return false;
+  const [lo, hi] = curveDomain(a), [start, end] = curveDomain(b);
+  return a.knots.every((knot, i) => (knot - lo) / (hi - lo) === (direction === 1
+    ? (b.knots[i] - start) / (end - start) : (end - b.knots[b.knots.length - 1 - i]) / (end - start)));
+}
+
+/** Only reconstructed endpoints may use the original vertex and edge allowances. */
+function contactEdgeDirection(edge: BrepEdge, boundary: Curve, vertices: ReadonlyMap<string, BrepVertex>, roundoff: number): 1 | -1 | undefined {
+  const raw = edge.curve, last = raw.controlPoints.length - 1;
+  if (!Number.isFinite(edge.tolerance) || raw.controlPoints.length !== boundary.controlPoints.length
+    || [...raw.weights, ...boundary.weights].some(weight => !(weight > 0 && Number.isFinite(weight)))) return;
+  const start = vertices.get(edge.vertices[0]), end = vertices.get(edge.vertices[1]);
+  if (!start || !end || !Number.isFinite(start.tolerance) || !Number.isFinite(end.tolerance)) return;
+  const matches = ([1, -1] as const).filter(direction => {
+    if (!sameNormalizedKnots(raw, boundary, direction)) return false;
+    const points = direction === 1 ? boundary.controlPoints : [...boundary.controlPoints].reverse();
+    const weights = direction === 1 ? boundary.weights : [...boundary.weights].reverse();
+    const endpoints = [start, end].every((vertex, side) => {
+      const index = side === 0 ? 0 : last, tolerance = Math.min(vertex.tolerance, edge.tolerance);
+      const native = points[index], rebuilt = raw.controlPoints[index];
+      return len(sub(native, vertex.point)) <= tolerance && len(sub(rebuilt, vertex.point)) <= tolerance
+        && len(sub(native, rebuilt)) <= tolerance;
+    });
+    if (!endpoints) return false;
+    const gaps = points.map((point, i) => len(sub(point, raw.controlPoints[i])));
+    if (gaps.slice(1, -1).some(gap => gap > roundoff)) return false;
+    const weightError = Math.max(...weights.map((weight, i) => Math.abs((weight / weights[0]) / (raw.weights[i] / raw.weights[0]) - 1)));
+    if (!(weightError <= 64 * Number.EPSILON)) return false;
+    // Positive weights bound the positional residual by the pole gap and the change in normalized basis contributions.
+    const diameter = Math.max(...points.flatMap(a => points.map(b => len(sub(a, b)))));
+    return Math.max(...gaps) + 2 * weightError * diameter / (1 - weightError) + 4 * roundoff <= edge.tolerance;
+  });
+  if (matches.length === 1) return matches[0];
+}
+
+function coneInteriorChart(surface: Surface, axis: Point, boundary: Curve, roundoff: number): ChartCurve | undefined {
+  const { u, v } = surfaceDomain(surface);
+  if (surface.degreeU !== 2 || surface.degreeV !== 1 || surface.knotsV.length !== 4
+    || surface.knotsV.some((knot, i) => knot !== v[i < 2 ? 0 : 1])
+    || surface.controlPoints.some(row => row.length !== 2)
+    || surface.weights.some(row => row[0] !== row[1] || !(row[0] > 0))) return;
+  const [[start, end]] = surface.controlPoints, delta = dot(sub(end, start), axis);
+  if (Math.abs(delta) <= roundoff) return;
+  const t = dot(sub(boundary.controlPoints[0], start), axis) / delta;
+  if (!(t > 0 && t < 1)) return;
+  const curve: Curve = { kind: 'curve', id: 'cone-contact', degree: 2, knots: surface.knotsU,
+    controlPoints: surface.controlPoints.map(([a, b]) => add(a, scale(sub(b, a), t))), weights: surface.weights.map(row => row[0]) };
+  return { curve, fixed: v[0] + t * (v[1] - v[0]), domain: u, varying: 'u' };
+}
+
+function coneFilletBindings(edge: BrepEdge, cone: Surface, axis: Point, torus: Surface,
+  vertices: ReadonlyMap<string, BrepVertex>, roundoff: number) {
+  const matches = clampedBoundaries(torus).flatMap(boundary => {
+    const rawDirection = contactEdgeDirection(edge, boundary.curve, vertices, roundoff);
+    if (!rawDirection) return [];
+    const chart = coneInteriorChart(cone, axis, boundary.curve, roundoff);
+    if (!chart) return [];
+    const direction = circularBoundaryDirection(boundary.curve, chart.curve, roundoff);
+    if (!direction || !sameNormalizedKnots(boundary.curve, chart.curve, direction)) return [];
+    const weights = direction === 1 ? chart.curve.weights : [...chart.curve.weights].reverse();
+    if (!boundary.curve.weights.every((weight, i) => weight / boundary.curve.weights[0] === weights[i] / weights[0])) return [];
+    const coneDirection = rawDirection === direction ? 1 : -1;
+    if (contactEdgeDirection(edge, chart.curve, vertices, roundoff) !== coneDirection) return [];
+    return [{ half: circularHalf(edge, boundary.curve), bindings: [
+      chartBinding(edge.curve, chart, coneDirection), chartBinding(edge.curve, boundary, rawDirection),
+    ] }];
+  });
+  if (matches.length === 1 && matches[0].half) return matches[0];
+}
+
+/** Bind both native semicircles of each proved contact of one traced full-circle Fillet. */
+export function retainCircularFilletContacts(trace: ReturnType<typeof booleanAnalyticTraced>, originalRim: readonly BrepEdge[],
+  stock: { cylinders: readonly BrepFace[]; cones: readonly BrepFace[] }, blends: readonly BrepFace[]): Brep {
   const { brep, faceSources, complete } = trace;
-  if (!complete || originalRim.length !== 2 || cylinders.length !== 2 || blends.length !== 2) return brep;
+  if (!complete || originalRim.length !== 2 || stock.cylinders.length !== 2 || blends.length !== 2) return brep;
   const extent = Math.max(1, geometryScaleMM(brep.vertices.map(vertex => vertex.point)));
   const roundoff = 512 * Number.EPSILON * extent;
   if (!oppositeHalves(circularHalf(originalRim[0]), circularHalf(originalRim[1]), roundoff)) return brep;
+  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex]));
   const original = (face: BrepFace, operand: 0 | 1, allowed: readonly BrepFace[]) => {
     const set = faceSources.get(face.id);
     if (!set?.complete || set.sources.length !== 1 || set.sources[0].operand !== operand) return;
     return allowed.find(candidate => candidate.id === set.sources[0].faceId);
   };
   const contacts = brep.edges.flatMap(edge => {
-    const half = circularHalf(edge);
-    if (!half) return [];
-    const owners = joinOwners(brep, edge.id, extent);
-    const cylinder = owners?.find(owner => owner.kind === 'cylinder'), torus = owners?.find(owner => owner.kind === 'torus');
-    if (!cylinder?.cylinder || !torus?.torus) return [];
-    const oldCylinder = original(cylinder.face, 0, cylinders), toolBlend = original(torus.face, 1, blends);
-    if (!oldCylinder || !toolBlend || toolBlend.surface.kind !== 'surface' || toolBlend.sense === torus.face.sense
+    if (edge.curve.degree !== 2) return [];
+    const owners = joinOwners(brep, edge.id, extent, true);
+    const support = owners?.find(owner => owner.kind === 'cylinder' || owner.kind === 'cone'), torus = owners?.find(owner => owner.kind === 'torus');
+    if (!support || !torus?.torus) return [];
+    const kind = support.cone ? 'cone' : 'cylinder';
+    const oldSupport = original(support.face, 0, kind === 'cone' ? stock.cones : stock.cylinders), toolBlend = original(torus.face, 1, blends);
+    if (!oldSupport || !toolBlend || toolBlend.surface.kind !== 'surface' || toolBlend.sense === torus.face.sense
       || !sameSurfaceChart(toolBlend.surface, torus.surface)) return [];
-    const old = faceGeometry(oldCylinder, extent), current = cylinder.cylinder;
-    if (old.kind !== 'cylinder' || old.out !== current.out || Math.abs(old.r - current.r) > roundoff
-      || len(cross(old.a, current.a)) * old.r > roundoff || len(cross(sub(old.c, current.c), old.a)) > roundoff) return [];
-    const bindings = [cylinder, torus].map(owner => {
-      const binding = circularBinding(edge.curve, owner.surface, roundoff);
+    if (support.cone) {
+      if (oldSupport.surface.kind !== 'surface' || oldSupport.sense !== support.face.sense
+        || !sameSurfaceChart(oldSupport.surface, support.surface)) return [];
+    } else {
+      const old = faceGeometry(oldSupport, extent), current = support.cylinder;
+      if (!current || old.kind !== 'cylinder' || old.out !== current.out || Math.abs(old.r - current.r) > roundoff
+        || len(cross(old.a, current.a)) * old.r > roundoff || len(cross(sub(old.c, current.c), old.a)) > roundoff) return [];
+    }
+    const curves = support.cone ? coneFilletBindings(edge, support.surface, support.cone.a, torus.surface, vertices, roundoff) : {
+      half: circularHalf(edge), bindings: [circularBinding(edge.curve, support.surface, roundoff), circularBinding(edge.curve, torus.surface, roundoff)],
+    };
+    if (!curves?.half) return [];
+    const bindings = [support, torus].map((owner, i) => {
+      const binding = curves.bindings[i];
       return binding && (!owner.use.pcurve || boundAs(owner.use.pcurve, binding)) ? [owner.use.id, binding] as const : undefined;
     });
     const [first, second] = bindings;
     if (!first || !second) return [];
-    return [{ half, oldCylinder, toolBlend, bindings: [first, second] }];
+    return [{ kind, half: curves.half, oldSupport, toolBlend, bindings: [first, second] }];
   });
-  if (contacts.length !== 2) return brep;
-  const [a, b] = contacts;
-  if (a.oldCylinder === b.oldCylinder || a.toolBlend === b.toolBlend
-    || !oppositeHalves(a.half, b.half, roundoff)) return brep;
-  return applyCircularBindings(brep, new Map([...a.bindings, ...b.bindings]));
+  const proven = ['cylinder', 'cone'].flatMap(kind => {
+    const pair = contacts.filter(contact => contact.kind === kind);
+    if (pair.length !== 2) return [];
+    const [a, b] = pair;
+    if (a.oldSupport === b.oldSupport || a.toolBlend === b.toolBlend || !oppositeHalves(a.half, b.half, roundoff)) return [];
+    return [...a.bindings, ...b.bindings];
+  });
+  return applyCircularBindings(brep, new Map(proven));
 }
 
 /** Retain inherited whole circular joints on proved analytic face pairs after a native rebuild. */

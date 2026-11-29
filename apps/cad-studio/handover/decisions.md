@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2313: [D2313](notes/chamfered-ring-fillet-cone-contacts-2026-11-29/README.md), #10. Bind the two new cone and Fillet contacts by proving the complete interior cone isocurves against the traced blend boundaries and checking the reconstructed endpoints against their stored allowances.
+
 - D2312: [D2312](notes/chamfered-ring-fillet-cylinder-contacts-2026-11-29/README.md), #10. Restore the two complete cylinder and blend contacts using the actual full-circle tool and both current native chart boundaries.
 
 - D2311: [D2311](notes/chamfered-ring-constant-fillet-2026-11-29/README.md), #10. Qualify the existing constant Fillet of one complete exterior chamfered-ring rim and isolate the missing bindings on the new blend contacts.

@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2312 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2313 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2312](notes/chamfered-ring-fillet-cylinder-contacts-2026-11-29/README.md), P5 rows 07 and 30. Restore the two cylinder and blend contacts of the full-circle Fillet. Studio measures both original results after a radius edit and fresh Open.
-- **Next MAIN:** D2313, P5 rows 07 and 30. Resolve the two cone and blend contacts. Establish the actual interior isocurve and bound the complete coefficient residual from the existing producer and Boolean before changing the bindings.
+- **Current position:** [D2313](notes/chamfered-ring-fillet-cone-contacts-2026-11-29/README.md), P5 rows 07 and 30. All four new contact semicircles of the full circular Fillet are measurable in Studio after a radius edit and fresh Open.
+- **Next MAIN:** D2314, P5 rows 04, 07 and 30. Verify a revision-pinned local Agent radius proposal on the same circular Fillet. Match the user-approved native result and its four measured contacts to the manual Studio edit.
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
 - **Evidence correction:** D482 records2167 PASS/0 FAIL/2 existing SKIP in a later full-kernel run than D433. Neither result is a new full-suite PASS at this audit HEAD. [D482 record](notes/vertical-contact-refusal-2026-11-04/README.md).
