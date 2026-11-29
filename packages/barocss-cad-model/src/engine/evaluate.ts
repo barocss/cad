@@ -94,6 +94,7 @@ export interface BodyResult {
   cylindricalWrap?: CadPartOutput['cylindricalWrap'];
   /** B2: a band surface's report — exact ruled patches, closed or open, the measured boundary deviation, and the sentence shown (kernel `band`). */
   band?: CadPartOutput['band'];
+  sweepFit?: CadPartOutput['sweepFit'];
   /** 'infill' (O60): a print infill body (its node's role) — in the mass and 3MF, left out of STEP. */
   role?: 'infill';
   volume: number | null; mass: number | null;
@@ -315,7 +316,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   const nativeVerticalFillets = node?.kind === 'fillet' && typeof node.radius === 'number' && !node.radii && !node.section &&
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
   const halfRingFilletRims = node?.kind === 'intersect' ? halfRingFilletReferenceRims(o.brep) : undefined;
-  return { ...at, topology: nativeBodyTopology(o.brep), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh: meshOf(o.brep, revision, quality), ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, meshOf(o.brep, revision, quality)) } : {}),
+  return { ...at, topology: nativeBodyTopology(o.brep), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh: meshOf(o.brep, revision, quality), ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, meshOf(o.brep, revision, quality)) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };

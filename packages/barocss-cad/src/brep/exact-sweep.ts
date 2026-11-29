@@ -10,6 +10,7 @@ import { BrepError, checkBrep, type Brep, type BrepCoedge } from './brep-core.js
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { trimExactSweepEnd } from './exact-sweep-end-trim.js';
+import { openRmfSweep, type OpenSweepFitReport } from './open-rmf-sweep.js';
 import { closedRacetrackRail, racetrackSweep, rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
 import { glueAtSharedFace } from './brep-glue.js';
 import { transformBrep } from './brep-transform.js';
@@ -30,7 +31,7 @@ interface ExactSweepInput {
 }
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
-type SweepSolid = { brep: Brep; mass: (density: number) => MassProperties };
+type SweepSolid = { brep: Brep; mass: (density: number) => MassProperties; sweepFit?: OpenSweepFitReport };
 type Circle = Extract<ProfileSegmentInput, { kind: 'arc' }>;
 type SweepAxes = [Point, Point, Point];
 const identityAxes: SweepAxes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -1566,6 +1567,8 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     const offset = sub(start, add(scale(x, section.anchor[0]), scale(y, section.anchor[1])));
     return place({ brep: brepFromPrismatic(prism, { id }), mass: density => prismaticMassProperties(prism, density) }, axes, offset);
   }
+
+  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse);
 
   const perpendicularEnds = perpendicularQuarterEnds(path, refuse);
   if (perpendicularEnds) {

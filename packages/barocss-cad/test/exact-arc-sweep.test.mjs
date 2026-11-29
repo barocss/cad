@@ -166,7 +166,8 @@ test('exact sweep refuses unsupported paths and section topology and keeps omitt
   const closed = { ...path, controlPoints: [path.controlPoints[0], path.controlPoints[1], path.controlPoints[0]] };
   const general = { degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 10], [20, 2, 20], [20, 0, 30]], weights: [1, 1, 1, 1] };
   const refused = (doc, code, matches) => assert.throws(() => evaluateCadPart(doc), err => err instanceof CadPartError && err.code === code && err.feature === 'w' && matches.test(err.message));
-  for (const rail of [line, unequal, wrongHeight, misplaced, wrongWeight, closed, general]) refused(document(rail), 'CAPABILITY', /one open circular arc/);
+  for (const rail of [line, unequal, wrongHeight, misplaced, wrongWeight, closed]) refused(document(rail), 'CAPABILITY', /one open circular arc/);
+  refused(document(general), 'OPEN_SWEEP_PROFILE', /one square with straight sides/);
   refused(document(path, { ...sketch, radius: R }), 'PARAMETER', /path radius larger/);
   refused(document(path, { ...sketch, radius: R + 1 }), 'PARAMETER', /path radius larger/);
   const holed = { ...sketch, center: [0, 0], holes: [[{ kind: 'arc', start: [1, 0], center: [0, 0], direction: 'ccw' }]] };

@@ -52,6 +52,7 @@ export function describeBodies(doc: StudioDoc, bodies: BodyResult[], detail: boo
     const out: Record<string, unknown> = {
       key: b.key, made_by: node ? `${ref.node}: ${featureLabel(node, ref.node, doc.nodes)}` : undefined, ...(b.idealModel ? { ideal_model: b.idealModel } : {}),
       volume: b.volume === null ? null : r3(b.volume), bounds: { min: v3(m.bounds.min), max: v3(m.bounds.max) },
+      ...(b.sweepFit ? { sweep_fit: b.sweepFit } : {}),
       face_count: m.faces.length, edge_count: m.edges.length,
     };
     if (detail) {

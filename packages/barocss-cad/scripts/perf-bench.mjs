@@ -152,6 +152,28 @@ function straightPathCutFixture() {
 }
 function quadraticPathCutBrep(input) { return K.outputOf(K.evaluateCadPart(input), 'pattern').brep; }
 function straightPathCutBrep(input) { return K.outputOf(K.evaluateCadPart(input), 'pattern').brep; }
+function openSquareHelixFixture() {
+  const radius = 20, rise = 4, spans = 16, step = 2 * Math.PI / spans, speed = Math.hypot(radius, rise);
+  const point = t => [radius * Math.cos(t), radius * Math.sin(t), rise * t];
+  const velocity = t => [-radius * Math.sin(t), radius * Math.cos(t), rise];
+  const handle = (t, sign) => point(t).map((value, axis) => value + sign * (step / 3) * velocity(t)[axis]);
+  const knots = [0, 0, 0, 0], controlPoints = [point(0)];
+  for (let i = 0; i < spans; i++) {
+    controlPoints.push(handle(i * step, 1), handle((i + 1) * step, -1), point((i + 1) * step));
+    if (i) knots.push(i / spans, i / spans, i / spans);
+  }
+  knots.push(1, 1, 1, 1);
+  return doc([
+    { id: 'section', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [1, 1],
+      plane: { origin: [radius, 0, 0], normal: [0, radius / speed, rise / speed], xAxis: [-1, 0, 0] } },
+    { id: 'sweep', kind: 'sweep-curve', sketch: 'section', mode: 'exact',
+      path: { degree: 3, knots, controlPoints, weights: controlPoints.map(() => 1) } },
+  ]);
+}
+function openSquareHelixBrep(input) { return K.outputOf(K.evaluateCadPart(input), 'sweep').brep; }
+openSquareHelixBrep.prepare = openSquareHelixFixture;
+openSquareHelixBrep.batch = 1;
+openSquareHelixBrep.warmup = 3;
 quadraticPathCutBrep.prepare = quadraticPathCutFixture;
 straightPathCutBrep.prepare = straightPathCutFixture;
 quadraticPathCutBrep.batch = straightPathCutBrep.batch = 1;
@@ -171,6 +193,7 @@ const CASES = {
       weights: [1, 0.707106781, 1],
     } },
   ], 'sweep').brep,
+  'native-open-square-helix-sweep': openSquareHelixBrep,
   'quadratic-path-cut-3': quadraticPathCutBrep,
   'straight-path-cut-3': straightPathCutBrep,
   'native-cylinder-ordinary-first-mass': nativeCylinderFirstMass(5.00009),

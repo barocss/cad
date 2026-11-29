@@ -693,6 +693,7 @@ export function racetrackPathPattern({ degree, controlPoints, knots, weights }: 
 
 export function sweepRepresentationLabel(mode: unknown, path?: SweepRail): string {
   // Label the authored span patterns. The kernel checks the geometry.
+  if (mode === 'exact' && path?.degree === 3) return 'Fitted open path';
   if (mode === 'exact' && path?.degree === 2) {
     const { controlPoints, knots, weights } = path, first = weights[0];
     if (racetrackPathPattern(path)) return 'Exact closed racetrack';

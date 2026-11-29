@@ -1,6 +1,7 @@
 // Type contracts shared by the B-rep part evaluator and its feature families. No runtime imports or state.
 import type { AuthoredCircle } from '../brep/authored-circle-nominal.js';
 import type { Brep } from '../brep/brep-core.js';
+import type { OpenSweepFitReport } from '../brep/open-rmf-sweep.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { CylindricalWrapReport } from '../features/cylindrical-wrap-feature.js';
@@ -621,6 +622,8 @@ export interface CadPartOutput {
   readonly representation: 'upright' | 'planar' | 'curved' | 'faceted';
   readonly brep: Brep;
   readonly bodyCount: number;
+  /** Sampled fit of a native open-path Sweep, recomputed from its authored rail. */
+  readonly sweepFit?: OpenSweepFitReport;
   /** Closed-reference qualification; mass requires this evaluation's owned live provider. */
   readonly cylindricalWrap?: CylindricalWrapReport;
   // (R7.3b: its results are functions over it — massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, exportStep, flatPatternOf.)
@@ -699,6 +702,7 @@ export interface Finish { readonly kind: 'chamfer' | 'fillet'; readonly edges: r
 /** `moved`: the part this one is a moved (turned, mirrored, uniformly scaled) copy of, for shell. */
 export interface Part {
   readonly solid: Solid; brep?: Brep; readonly mass?: (density: number) => MassProperties;
+  readonly sweepFit?: OpenSweepFitReport;
   readonly cylindricalWrap?: CylindricalWrapReport;
   readonly history?: { readonly base: PrismaticSolid; readonly finishes: readonly Finish[] };
   readonly moved?: { readonly from: Part; readonly m: BrepAffine['matrix']; readonly o: Point };

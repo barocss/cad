@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  brepMassProperties, CadPartError, checkBrep, coedgeVertices, curveDomain, evaluateCadPart,
+  evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, saveCadPart, surfaceDomain, surfaceEvaluator,
+} from '../dist/index.js';
+import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
+
+const radiusMM = 20;
+const risePerRadianMM = 4;
+const turn = 2 * Math.PI;
+const pitchMM = risePerRadianMM * turn;
+const analyticSpeed = Math.hypot(radiusMM, risePerRadianMM);
+const analyticLengthMM = turn * analyticSpeed;
+const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+const expectedAreaMM2 = 4;
+const edgeToleranceMM = 1e-7;
+const add = (a, b) => a.map((value, axis) => value + b[axis]);
+const sub = (a, b) => a.map((value, axis) => value - b[axis]);
+const scale = (a, factor) => a.map(value => value * factor);
+const dot = (a, b) => a.reduce((sum, value, axis) => sum + value * b[axis], 0);
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const length = value => Math.hypot(...value);
+const unit = value => scale(value, 1 / length(value));
+const distance = (a, b) => length(sub(a, b));
+const mix = (a, b, t) => add(scale(a, 1 - t), scale(b, t));
+const lerp = ([a, b], t) => a + t * (b - a);
+const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance,
+  `${label}: ${actual} versus ${expected}, tolerance ${tolerance}`);
+
+const helix = angle => [radiusMM * Math.cos(angle), radiusMM * Math.sin(angle), risePerRadianMM * angle];
+const helixD1 = angle => [-radiusMM * Math.sin(angle), radiusMM * Math.cos(angle), risePerRadianMM];
+
+function normalFrame(center, tangent, angle) {
+  const normal = unit([-tangent[1], tangent[0], 0]);
+  const binormal = cross(tangent, normal);
+  return { center, tangent, x: add(scale(normal, Math.cos(angle)), scale(binormal, Math.sin(angle))),
+    y: add(scale(normal, -Math.sin(angle)), scale(binormal, Math.cos(angle))) };
+}
+
+function analyticFrame(t) {
+  const angle = turn * t;
+  // Torsion per unit arc length is h / (R² + h²). The opposite rotation cancels Frenet roll.
+  return normalFrame(helix(angle), scale(helixD1(angle), 1 / analyticSpeed), -risePerRadianMM * angle / analyticSpeed);
+}
+
+function helixRail(spanCount = 16, angle = turn) {
+  const step = angle / spanCount;
+  const spans = Array.from({ length: spanCount }, (_, i) => {
+    const a = i * step, b = (i + 1) * step;
+    return [helix(a), add(helix(a), scale(helixD1(a), step / 3)),
+      sub(helix(b), scale(helixD1(b), step / 3)), helix(b)];
+  });
+  const controlPoints = [spans[0][0], ...spans.flatMap(span => span.slice(1))];
+  const joins = spans.slice(1).flatMap((_, i) => Array(3).fill((i + 1) / spanCount));
+  return { spans, path: { degree: 3, knots: [0, 0, 0, 0, ...joins, 1, 1, 1, 1], controlPoints,
+    weights: Array(controlPoints.length).fill(1) } };
+}
+
+function bernsteinCoefficients([a, b, c, d]) {
+  const d1 = [scale(sub(b, a), 3), scale(sub(c, b), 3), scale(sub(d, c), 3)];
+  const d2 = [scale(sub(d1[1], d1[0]), 2), scale(sub(d1[2], d1[1]), 2)];
+  return t => {
+    const q = 1 - t;
+    const point = add(add(scale(a, q ** 3), scale(b, 3 * q ** 2 * t)), add(scale(c, 3 * q * t ** 2), scale(d, t ** 3)));
+    const velocity = add(add(scale(d1[0], q ** 2), scale(d1[1], 2 * q * t)), scale(d1[2], t ** 2));
+    return { point, velocity, acceleration: mix(...d2, t) };
+  };
+}
+
+function integrate(f, end = 1) {
+  // Eight-point Gauss integration of a single authored cubic Bezier span.
+  const nodes = [0.1834346424956498, 0.525532409916329, 0.7966664774136267, 0.9602898564975363];
+  const weights = [0.362683783378362, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
+  return nodes.reduce((sum, x, i) => sum + weights[i] * (f(end * (1 - x) / 2) + f(end * (1 + x) / 2)), 0) * end / 2;
+}
+
+function authoredReference(spans) {
+  let lengthMM = 0, roll = 0;
+  const cubics = spans.map(poles => {
+    const at = bernsteinCoefficients(poles);
+    // In the Z-referenced tangent basis, the Frenet rotation term is Tz times the tangent azimuth rate.
+    const rate = t => {
+      const { velocity, acceleration } = at(t);
+      const [x, y, z] = velocity;
+      return -(z / length(velocity)) * (x * acceleration[1] - y * acceleration[0]) / (x * x + y * y);
+    };
+    const initialRoll = roll;
+    roll += integrate(rate);
+    lengthMM += integrate(t => length(at(t).velocity));
+    return { at, initialRoll, rate };
+  });
+  return { lengthMM, frame(t) {
+    const station = t * cubics.length, i = Math.min(Math.floor(station), cubics.length - 1);
+    const span = cubics[i], local = station - i;
+    const { point, velocity } = span.at(local);
+    return normalFrame(point, unit(velocity), span.initialRoll + integrate(span.rate, local));
+  } };
+}
+
+const start = analyticFrame(0);
+const sectionPlane = { origin: start.center, normal: [0, start.tangent[1], start.tangent[2]], xAxis: start.x };
+const square = { id: 's', kind: 'sketch', profile: 'rectangle', min: corners[0], max: corners[2], plane: sectionPlane };
+const document = (path, section = square, sweep = {}) => ({
+  format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+  features: [section, { id: 'w', kind: 'sweep-curve', sketch: 's', path, ...sweep }],
+});
+
+const sectionPoint = ({ center, x, y }, [u, v]) => add(center, add(scale(x, u), scale(y, v)));
+
+function expectTopology(brep, startFrame, endFrame) {
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 6, loops: 6, coedges: 24, edges: 12, vertices: 8 });
+  assert.equal(report.topology[0].genus, 0);
+  assert.equal(brep.shells[0].closed, true);
+  assert.ok(report.maximumEdgeSurfaceGap <= edgeToleranceMM);
+  assert.ok(report.maximumPcurveGap <= edgeToleranceMM);
+
+  const faces = new Map(brep.faces.map(face => [face.id, face]));
+  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const uses = new Map(brep.coedges.map(use => [use.id, use]));
+  const incidences = new Map(brep.edges.map(edge => [edge.id, []]));
+  for (const loop of brep.loops) {
+    assert.equal(loop.kind, 'outer');
+    assert.equal(loop.coedges.length, 4);
+    const { surface } = faces.get(loop.face);
+    assert.equal(surface.kind, 'surface');
+    for (const [i, id] of loop.coedges.entries()) {
+      const use = uses.get(id), next = uses.get(use.next), twin = uses.get(use.twin);
+      const edge = edges.get(use.edge), domain = curveDomain(edge.curve);
+      assert.equal(use.loop, loop.id);
+      assert.equal(use.next, loop.coedges[(i + 1) % 4]);
+      assert.equal(next.prev, id);
+      assert.equal(coedgeVertices(brep, use)[1], coedgeVertices(brep, next)[0]);
+      assert.equal(twin.twin, id);
+      assert.equal(twin.edge, use.edge);
+      assert.notEqual(twin.loop, loop.id);
+      assert.notEqual(twin.sense, use.sense);
+      assert.ok(use.pcurve, id);
+      assert.deepEqual(curveDomain(use.pcurve), domain);
+      for (const fraction of [0, 0.173, 0.42, 0.719, 0.897, 1]) {
+        const t = lerp(domain, fraction), [u, v, z] = evaluateCurve(use.pcurve, t);
+        near(z, 0, edgeToleranceMM, id);
+        near(distance(evaluateCurve(edge.curve, t), evaluateSurface(surface, u, v)), 0, edgeToleranceMM, id);
+      }
+      incidences.get(use.edge).push(loop.face);
+    }
+  }
+  assert.ok([...incidences.values()].every(pair => pair.length === 2 && pair[0] !== pair[1]));
+
+  const caps = brep.faces.filter(({ surface }) => surface.degreeU === 1 && surface.degreeV === 1);
+  assert.equal(caps.length, 2);
+  const expectedCaps = [
+    { frame: startFrame, normal: scale(startFrame.tangent, -1) },
+    { frame: endFrame, normal: endFrame.tangent },
+  ];
+  for (const { frame, normal } of expectedCaps) {
+    const cap = caps.find(({ surface }) => {
+      const { u, v } = surfaceDomain(surface);
+      return distance(evaluateSurface(surface, lerp(u, 0.5), lerp(v, 0.5)), frame.center) < edgeToleranceMM;
+    });
+    assert.ok(cap, 'native cap at rail endpoint');
+    const { surface } = cap, { u, v } = surfaceDomain(surface);
+    for (const s of [0, 0.173, 0.5, 0.718, 1]) {
+      const { point, du, dv } = evaluateSurfaceD1(surface, lerp(u, s), lerp(v, 1 - s));
+      near(dot(sub(point, frame.center), normal), 0, edgeToleranceMM, 'cap plane');
+      const outward = scale(unit(cross(du, dv)), cap.sense === 'forward' ? 1 : -1);
+      near(distance(outward, normal), 0, edgeToleranceMM, 'cap outward normal');
+    }
+    for (const corner of corners) {
+      const expected = sectionPoint(frame, corner);
+      assert.ok(brep.vertices.some(({ point }) => distance(point, expected) < edgeToleranceMM),
+        `missing cap corner at ${expected}`);
+    }
+  }
+  const capIDs = new Set(caps.map(face => face.id));
+  assert.equal([...incidences.values()].filter(pair => pair.some(face => capIDs.has(face))).length, 8);
+  return brep.faces.filter(face => !capIDs.has(face.id));
+}
+
+function orderedWalls(faces, frame) {
+  const walls = faces.map(face => {
+    const { surface, id } = face;
+    assert.equal(surface.degreeU, 1, id);
+    const { u, v } = surfaceDomain(surface);
+    const at = surfaceEvaluator(surface);
+    const endpoints = u.map(a => at(a, v[0]));
+    const indices = endpoints.map(point => corners.findIndex(corner =>
+      distance(sectionPoint(frame, corner), point) <= edgeToleranceMM));
+    assert.ok(indices.every(i => i >= 0), `${id}: endpoints on start square`);
+    const side = indices.find(i => indices.includes((i + 1) % corners.length));
+    assert.ok(side !== undefined, `${id}: adjacent start vertices`);
+    return { side, at, u, v };
+  });
+  walls.sort((a, b) => a.side - b.side);
+  assert.deepEqual(walls.map(wall => wall.side), [0, 1, 2, 3]);
+  return walls;
+}
+
+function closestWallDistance({ at, u, v }, point, parameter) {
+  const distanceAt = t => {
+    const station = lerp(v, t);
+    const a = at(u[0], station), b = at(u[1], station);
+    const ruling = sub(b, a);
+    const fraction = Math.max(0, Math.min(1, dot(sub(point, a), ruling) / dot(ruling, ruling)));
+    return distance(mix(a, b, fraction), point);
+  };
+  // Minimise along the rail independently, with exact closest points on the linear rulings.
+  // Every returned distance has a witness on this native wall, even if a remote minimum is smaller.
+  const ratio = (Math.sqrt(5) - 1) / 2;
+  let lo = Math.max(0, parameter - 0.002), hi = Math.min(1, parameter + 0.002);
+  let a = hi - ratio * (hi - lo), b = lo + ratio * (hi - lo);
+  let dA = distanceAt(a), dB = distanceAt(b);
+  for (let i = 0; i < 32; i++) {
+    if (dA < dB) {
+      hi = b;
+      b = a;
+      dB = dA;
+      a = hi - ratio * (hi - lo);
+      dA = distanceAt(a);
+    } else {
+      lo = a;
+      a = b;
+      dA = dB;
+      b = lo + ratio * (hi - lo);
+      dB = distanceAt(b);
+    }
+  }
+  return Math.min(dA, dB, distanceAt(parameter));
+}
+
+test('square along an authored open helix passes independent RMF fit, mass and native bindings', t => {
+  const { path, spans } = helixRail();
+  const reference = authoredReference(spans);
+  const doc = document(path, square, { mode: 'exact' });
+  const snapshot = evaluateCadPart(doc);
+  const [output] = snapshot.outputs;
+  assert.equal(snapshot.outputs.length, 1);
+  assert.equal(output.representation, 'curved');
+  assert.deepEqual(output.brep.source, { family: 'sweep-curve', id: 'w' });
+  near(reference.frame(1).center[2] - reference.frame(0).center[2], pitchMM, 1e-12, 'pitch');
+  near(reference.lengthMM, analyticLengthMM, 0.0041, 'authored versus analytic rail length');
+
+  // In an RMF tube the Jacobian is linear in the two section offsets. The square's first moments vanish.
+  const volumeMM3 = expectedAreaMM2 * reference.lengthMM;
+  for (const native of [massPropertiesOf(output), brepMassProperties(output.brep, 1)]) {
+    assert.equal(native.method, 'quadrature');
+    near(native.volume, volumeMM3, 0.005, 'native versus authored sweep volume');
+  }
+
+  const receipt = output.sweepFit;
+  assert.ok(receipt && Number.isFinite(receipt.sampledDeviationMM) && receipt.sampledDeviationMM > 0);
+  assert.ok(receipt.sampledDeviationMM <= receipt.fitTargetMM && receipt.fitTargetMM <= 0.01);
+  const walls = orderedWalls(expectTopology(output.brep, reference.frame(0), reference.frame(1)), start);
+  let maxClosestMM = 0, maxRailDifferenceMM = 0;
+  const probesPerSide = 2500;
+  for (let i = 0; i < probesPerSide; i++) {
+    const parameter = (i + 0.5) / probesPerSide;
+    const across = ((i * 1597) % probesPerSide + 0.5) / probesPerSide;
+    const authored = reference.frame(parameter), analytic = analyticFrame(parameter);
+    for (const wall of walls) {
+      const local = mix(corners[wall.side], corners[(wall.side + 1) % corners.length], across);
+      const point = sectionPoint(authored, local);
+      maxRailDifferenceMM = Math.max(maxRailDifferenceMM, distance(point, sectionPoint(analytic, local)));
+      maxClosestMM = Math.max(maxClosestMM, closestWallDistance(wall, point, parameter));
+    }
+  }
+  assert.ok(maxRailDifferenceMM < 0.0015, `smooth versus authored mismatch: ${maxRailDifferenceMM} mm`);
+  assert.ok(maxClosestMM <= receipt.sampledDeviationMM + 2e-7,
+    `10,000 independent witnesses reach ${maxClosestMM} mm versus reported ${receipt.sampledDeviationMM} mm`);
+  t.diagnostic(JSON.stringify({ pitchMM, analyticLengthMM, authoredLengthMM: reference.lengthMM, volumeMM3,
+    maxRailDifferenceMM, maxClosestMM, reportedFitMM: receipt.sampledDeviationMM }));
+
+  const reopened = loadCadPart(saveCadPart(snapshot));
+  assert.deepEqual(reopened.document, snapshot.document);
+  assert.deepEqual(reopened.outputs[0].brep, output.brep);
+  assert.deepEqual(reopened.outputs[0].sweepFit, receipt);
+});
+
+test('the same rail refuses a square whose required fit exceeds the available tolerance', () => {
+  const { path } = helixRail();
+  const narrow = { ...square, min: [-0.05, -0.05], max: [0.05, 0.05] };
+  assert.throws(() => evaluateCadPart(document(path, narrow, { mode: 'exact' })), error =>
+    error instanceof CadPartError && error.feature === 'w' && error.code === 'APPROX_TOLERANCE_NOT_MET');
+});
+
+function shortHelixCurvature() {
+  const halfAngle = Math.PI / 16;
+  const short = helixRail(1, 2 * halfAngle);
+  // After rotating the span midpoint onto the X axis, its cubic has the form
+  // [constant + b*q², c*q + d*q³, z0 + e*q] for q in [-1,1].
+  const b = -radiusMM * halfAngle * Math.sin(halfAngle) / 2;
+  const c = radiusMM * (3 * Math.sin(halfAngle) - halfAngle * Math.cos(halfAngle)) / 2;
+  const d = radiusMM * (halfAngle * Math.cos(halfAngle) - Math.sin(halfAngle)) / 2;
+  const e = risePerRadianMM * halfAngle;
+  // With s=q², curvature squared is W(s)/S(s)³.
+  const S = s => 4 * b * b * s + (c + 3 * d * s) ** 2 + e * e;
+  const W = s => 36 * d * d * e * e * s + 4 * b * b * (e * e + (3 * d * s - c) ** 2);
+  const minS = (c + 3 * d) ** 2 + e * e;
+  const minWPrime = 36 * d * d * e * e - 24 * b * b * d * c;
+  const maxSPrime = 4 * b * b + 6 * d * (c + 3 * d);
+  assert.ok(d < 0 && c + 3 * d > 0 && minWPrime > 0);
+  assert.ok(minWPrime * minS > 3 * W(1) * Math.max(0, maxSPrime), 'curvature increases with s');
+  const minRadiusMM = Math.sqrt(S(1) ** 3 / W(1));
+  const { velocity, acceleration } = bernsteinCoefficients(short.spans[0])(0);
+  const tangent = unit(velocity);
+  const normal = unit(sub(acceleration, scale(tangent, dot(acceleration, tangent))));
+  const binormal = cross(tangent, normal);
+  near(length(velocity) ** 3 / length(cross(velocity, acceleration)), minRadiusMM, 1e-10, 'curvature radius');
+  const plane = { origin: start.center, normal: tangent, xAxis: scale(sub(normal, binormal), Math.SQRT1_2) };
+  return { path: short.path, minRadiusMM, plane };
+}
+
+test('a short authored helix distinguishes the two sides of its local cusp radius', t => {
+  const { path, minRadiusMM, plane } = shortHelixCurvature();
+  const makeSection = radialReach => {
+    const half = radialReach * Math.SQRT1_2;
+    return { ...square, plane, min: [-half, -half], max: [half, half] };
+  };
+  // With this initial frame the positive square corner points along the osculating normal.
+  const below = minRadiusMM - 1e-6, above = minRadiusMM + 1e-6;
+  assert.ok(1 - below / minRadiusMM > 0);
+  assert.ok(1 - above / minRadiusMM < 0);
+  const refusalFor = section => evaluateCadPart(document(path, section, { mode: 'exact' }));
+  assert.throws(() => refusalFor(makeSection(above)), error =>
+    error instanceof CadPartError && error.feature === 'w' && error.code === 'SWEEP_SELF_INTERSECTS');
+  t.diagnostic(JSON.stringify({ minRadiusMM, belowMM: below, aboveMM: above }));
+});
+
+test('analytic straight and planar-arc circles keep strict topology and physical oracles', () => {
+  const r = 2, rBend = 20, straightLength = 15;
+  const circle = { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: r };
+  const line = { degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [0, 0, straightLength]], weights: [1, 1] };
+  const arc = { degree: 2, knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[rBend, 0, 0], [rBend, rBend, 0], [0, rBend, 0]], weights: [1, Math.SQRT1_2, 1] };
+  const straight = evaluateCadPart(document(line, circle, { mode: 'exact-straight' })).outputs[0];
+  const bend = evaluateCadPart(document(arc, circle, { mode: 'exact' })).outputs[0];
+  for (const output of [straight, bend]) {
+    const check = checkBrep(output.brep, { strict: true });
+    assert.ok(check.valid, check.issues.join('\n'));
+    assert.equal(output.sweepFit, undefined);
+  }
+  const cylinders = straight.brep.faces.map(face => faceGeometry(face)).filter(geometry => geometry.kind === 'cylinder');
+  assert.equal(cylinders.length, 2);
+  for (const cylinder of cylinders) {
+    near(cylinder.r, r, 1e-9, 'cylinder radius');
+    near(Math.abs(cylinder.a[2]), 1, 1e-9, 'cylinder axis');
+  }
+  near(brepMassProperties(straight.brep, 1).volume, Math.PI * r * r * straightLength, 1e-7, 'straight volume');
+  const bentMass = brepMassProperties(bend.brep, 1);
+  near(bentMass.volume, Math.PI * r * r * (Math.PI * rBend / 2), 1e-7, 'Pappus volume');
+  const radialMoment = (rBend + r * r / (4 * rBend)) * 2 / Math.PI;
+  near(distance(bentMass.centroid, [radialMoment, radialMoment, 0]), 0, 1e-7, 'Pappus centroid');
+});

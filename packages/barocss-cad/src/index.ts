@@ -411,6 +411,7 @@ export { helicalSweep, compressionSpring, hookedSpring, springDimensions, spring
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh/mesh-repair.js';
 export { isoThreadRadius, threadSolid, type ThreadSolidRequest } from './machine/thread-solid.js';
 export { sweepSolid, type SweepSolidRequest } from './brep/sweep-solid.js';
+export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';
 // B2: a band surface's report (the output's `band`).
 export type { CadBandReport } from './features/band-surface.js';
