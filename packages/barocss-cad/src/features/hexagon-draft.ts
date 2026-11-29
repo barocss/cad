@@ -8,11 +8,11 @@ import {
 
 type Refuse = (code: 'GEOMETRY' | 'PARAMETER', detail: string) => never;
 
-/** Turn two to four consecutive original wall supports about an interior horizontal plane. */
+/** Turn two to five consecutive original wall supports about an interior horizontal plane. */
 export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], neutral: number,
   angle: number, pull: 'z' | '-z', id: string, refuse: Refuse): Brep | undefined {
   const sideCount = 6;
-  if (brep.faces.length !== sideCount + 2 || (names.length < 2 || names.length > 4) ||
+  if (brep.faces.length !== sideCount + 2 || names.length < 2 || names.length >= sideCount ||
     brep.coedges.some(use => !use.pcurve)) return;
   const prism = admittedPrism(brep);
   if (!prism) return;

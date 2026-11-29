@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2300: [D2300](notes/five-hexagon-walls-draft-2026-11-29/README.md), #14. Draft five consecutive original hexagon walls with the sixth planar support and four compound corners retained.
+
 - D2299: [D2299](notes/imported-capsule-top-silhouette-2026-11-29/README.md), #16. Check visibility on the proved native spherical meridians and retain both uncut TOP outlines.
 
 - D2298: [D2298](notes/imported-capsule-drawing-section-2026-11-29/README.md), #16. Verify the STEP-imported capsule centre section and material hatch in Studio and SVG.
