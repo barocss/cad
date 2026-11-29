@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { checkBrep, massPropertiesOf } from '@barocss/cad';
+import type { Ctx } from '../src/app/commands';
+import { editSavedDraftCommand, followDraftCornerFillet } from '../src/app/draftEdit';
+import { encodeStudioFile, readStudioFile } from '../src/engine/container';
+import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { evaluateDoc } from '../src/engine/evaluate';
+import { partSnapshot } from '../src/engine/part';
+import { toSig } from '../src/engine/references';
+import { signaturesOf } from '../src/engine/rematch';
+
+const name = 'n1.side0|n1.side1';
+
+function fixture() {
+  const polygon = withNode(emptyDoc(), { kind: 'sketch', profile: 'polygon',
+    points: [[0, 0], [40, 0], [40, 20], [30, 30], [10, 30], [0, 20]] });
+  const stock = withNode(polygon, { kind: 'extrude', sketch: 0, height: 40 });
+  const drafted = withNode(stock, { kind: 'draft', parent: { node: 1, side: 'solid' },
+    faces: ['n1.side0', 'n1.side1', 'n1.side2'], angle: 10, neutral: 4 });
+  const result = evaluateDoc(drafted, 1);
+  assert.ok(result.ok);
+  const sig = signaturesOf(result.bodies[0]).edges.get(name);
+  assert.ok(sig);
+  return withNode(drafted, { kind: 'fillet', parent: { node: 2, side: 'solid' },
+    edges: [name], radius: 0.5, sigs: { [name]: toSig(sig) } });
+}
+
+function angleEdit(doc: StudioDoc) {
+  const draft = doc.nodes[2];
+  assert.equal(draft.kind, 'draft');
+  return { ...doc, nodes: doc.nodes.map((node, i) => i === 2 ? { ...draft, angle: -12 } : node) };
+}
+
+test('Draft History keeps its original common edge and refreshes only the proven Fillet signature', async () => {
+  const doc = fixture(), before = structuredClone(doc);
+  const result = evaluateDoc(doc, 1);
+  assert.ok(result.ok);
+  const ctx: Ctx = { doc, bodies: result.bodies, selection: { edges: [], faces: [], bodies: [] } };
+  const edit = editSavedDraftCommand(doc, 2);
+  assert.ok(edit?.build && edit.defaults);
+  const values = edit.defaults(ctx);
+  assert.equal(edit.build(ctx, values), doc);
+  const raw = angleEdit(doc);
+  assert.throws(() => partSnapshot(raw), /REFERENCE_MOVED.*faces another way/);
+  const edited = edit.build(ctx, { ...values, deg: -12 });
+  assert.deepEqual(edited, followDraftCornerFillet(doc, raw, 2));
+  assert.deepEqual(edited.nodes.slice(0, 3), raw.nodes.slice(0, 3));
+  assert.deepEqual({ ...edited.nodes[3], sigs: undefined }, { ...doc.nodes[3], sigs: undefined });
+  assert.notDeepEqual(edited.nodes[3].sigs, doc.nodes[3].sigs);
+  assert.deepEqual(doc, before);
+  const [solid] = partSnapshot(edited).outputs;
+  assert.ok(checkBrep(solid.brep, { strict: true }).valid);
+  assert.ok(Math.abs(massPropertiesOf(solid).volume - 54727.23748782215) < 1e-6);
+  const opened = await readStudioFile(encodeStudioFile(edited));
+  assert.ok('doc' in opened);
+  assert.deepEqual(partSnapshot(opened.doc).outputs[0].brep, solid.brep);
+});
+
+test('Draft corner proof keeps stale, different and unsigned finishing references behind the existing guard', () => {
+  const doc = fixture(), finish = doc.nodes[3];
+  assert.equal(finish.kind, 'fillet');
+  const other = 'n1.side1|n1.side2';
+  const variants: (typeof finish)[] = [
+    { ...finish, sigs: undefined },
+    { ...finish, edges: [other], sigs: { [other]: finish.sigs![name] } },
+    { ...finish, sigs: { [name]: { ...finish.sigs![name], p: [1, 2, 3] as [number, number, number] } } },
+    { ...finish, rematched: { [name]: other } },
+  ];
+  for (const replacement of variants) {
+    const base = { ...doc, nodes: [...doc.nodes.slice(0, 3), replacement] };
+    const edited = angleEdit(base);
+    assert.equal(followDraftCornerFillet(base, edited, 2), edited);
+  }
+  const edited = angleEdit(doc), draft = edited.nodes[2];
+  assert.equal(draft.kind, 'draft');
+  edited.nodes[2] = { ...draft, neutral: 5 };
+  assert.equal(followDraftCornerFillet(doc, edited, 2), edited);
+});

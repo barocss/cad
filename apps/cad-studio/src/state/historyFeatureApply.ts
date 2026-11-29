@@ -13,6 +13,7 @@ import { canonical } from '@barocss/cad-model/util/revision';
 import { isFilletRadiusModeChange, proveFilletRadiusModeChange } from './filletRadiusModeHistory';
 import { isFilletSectionChange, proveFilletSectionChange } from './filletSectionHistory';
 import { isShellOpeningChange, proveShellOpeningChange } from './shellOpeningHistory';
+import { followDraftCornerFillet } from '@barocss/cad-model/app/draftEdit';
 import { smoothScrewAngleField } from '@barocss/cad-model/app/smoothLoftTurn';
 import { holeResultPieces } from '../app/holeResultPieces';
 import type { StudioNotice } from '../app/studioNotice';
@@ -317,6 +318,8 @@ export function createHistoryFeatureApply({ model, owner, worker, changes }: Opt
           request = nextRevision();
         } catch { if (current()) return failure; return; }
       }
+      if (current() && fresh && !busy && owner.marker() === null && !owner.variant() && owner.evaluated() === evaluated)
+        next = followDraftCornerFillet(doc, next, editNode);
       const windingField = smoothScrewAngleField(doc.nodes, editNode);
       const windingChanged = windingField && windingField.get(doc.nodes) !== windingField.get(next.nodes);
       const reply = windingChanged ? await engine.evaluate(next, request, editNode) : await engine.evaluate(next, request);

@@ -1,4 +1,5 @@
 import type { Command, Values } from './commands';
+import { followDraftCornerFillet } from './draftCornerFinish';
 import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, isDraftPull, type DraftPull } from './draftInputs';
 import { prefixDoc, type StudioDoc } from '../engine/doc';
 import type { BodyResult } from '../engine/evaluate';
@@ -9,6 +10,8 @@ import { refusal } from '../engine/refusal';
 import { signaturesOf } from '../engine/rematch';
 import { pivotAngle, pivotFaceCommand, pivotStockHinge } from './pivotFaceCommand';
 import { pivotFaceAngleHandle } from './pivotFaceHandle';
+
+export { followDraftCornerFillet } from './draftCornerFinish';
 
 export const DRAFT_EDIT = 'draft-history-edit';
 
@@ -122,7 +125,8 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
       }
       if (neutral === undefined) delete next.neutral;
       else if (neutral !== coordinate) next.neutral = neutral;
-      return { ...doc, nodes: doc.nodes.map((feature, i) => i === index ? next : feature) };
+      const candidate = { ...doc, nodes: doc.nodes.map((feature, i) => i === index ? next : feature) };
+      return followDraftCornerFillet(doc, candidate, index);
     }
   };
 }

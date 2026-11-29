@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2291: [D2291](notes/drafted-hexagon-corner-fillet-2026-11-29/README.md), #12. Keep the original signed Fillet through a bounded hexagon Draft angle edit.
+
 - D2290: [D2290](notes/three-hexagon-walls-draft-2026-11-29/README.md), #14. Draft three consecutive original hexagon walls about one interior neutral with both native common edges.
 
 - D2289: [D2289](notes/step-coaxial-void-separation-2026-11-29/README.md), #16. Refuse certified annular STEP voids that touch or overlap along their common axial interval.
