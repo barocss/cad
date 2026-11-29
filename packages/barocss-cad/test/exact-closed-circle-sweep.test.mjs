@@ -1067,7 +1067,7 @@ test('a box notch preserves the four untouched exterior cylinder and cone joins'
   }
 });
 
-test('a complete circular Fillet on a notched ring keeps the untouched native joints', () => {
+test('a complete circular Fillet on a notched ring binds its new contacts and keeps the untouched joints', () => {
   const stock = chamferedNotch(1.25), [{ brep: source }] = evaluateCadPart(stock).outputs;
   const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
   assert.equal(rims.length, 2);
@@ -1080,11 +1080,10 @@ test('a complete circular Fillet on a notched ring keeps the untouched native jo
     assert.ok(check.valid, check.issues.join('\n'));
     assert.equal(check.topology[0].genus, 1);
     const uses = brep.coedges.filter(use => use.pcurve);
-    const retained = brep.edges.filter(edge => uses.some(use => use.edge === edge.id));
-    assert.equal(uses.length, 28);
+    const retained = brep.edges.filter(edge => !edge.name.includes('blend.face') && uses.some(use => use.edge === edge.id));
+    assert.equal(uses.length, 36);
     assert.equal(retained.length, 14);
     for (const edge of retained) {
-      assert.ok(!edge.name.includes('blend.face'));
       assert.equal(measureBrepEdgeContinuity(brep, edge.id).status, 'measured');
       const peers = uses.filter(use => use.edge === edge.id);
       assert.equal(peers.length, 2);
@@ -1099,7 +1098,16 @@ test('a complete circular Fillet on a notched ring keeps the untouched native jo
     }
     const contacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('w.side['));
     assert.equal(contacts.length, 4);
-    assert.ok(contacts.every(edge => measureBrepEdgeContinuity(brep, edge.id).status === 'unsupported'));
+    assert.equal(contacts.filter(edge => edge.name.includes('w.side[right]')).length, 2);
+    assert.equal(contacts.filter(edge => edge.name.includes('w.side[cut-lower-right]')).length, 2);
+    for (const edge of contacts) {
+      assert.equal(uses.filter(use => use.edge === edge.id).length, 2);
+      const measured = measureBrepEdgeContinuity(brep, edge.id, { curvature: true });
+      assert.equal(measured.status, 'measured');
+      near(measured.maximumAngleDegrees, 0, 1e-8);
+      assert.equal(measured.curvature.status, 'measured');
+      near(measured.curvature.maximumDifference, 1 / radius, 1e-7);
+    }
     assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
     if (radius !== .25) continue;
 

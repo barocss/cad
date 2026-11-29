@@ -564,9 +564,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
   if (circularStock && convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length) {
     const tool = convexTools[0], trace = booleanAnalyticTraced(body, tool, 'difference', { id });
-    out = body.source.family === 'sweep-curve'
-      ? retainCircularFilletContacts(trace, [...chain.values()], circularStock, tool.faces.filter(face => face.name === `${id}.face`))
-      : retainTracedCircularJoinBindings(body, trace);
+    const brep = retainTracedCircularJoinBindings(body, trace);
+    const blends = tool.faces.filter(face => face.name === `${id}.face`);
+    out = retainCircularFilletContacts({ ...trace, brep }, [...chain.values()], circularStock, blends);
   } else {
     apply(convexTools, 'difference');
   }
