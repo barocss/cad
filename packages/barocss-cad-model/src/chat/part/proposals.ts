@@ -20,6 +20,7 @@ import { pairedElbowInletPlaneProposal, pairedElbowOutletPlaneProposal } from '.
 import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTiltedOutletProposal } from '../pairedTiltedOutletProposalReview';
 import { trapezoidalCavityProposal } from '../trapezoidalCavityProposalReview';
 import { racetrackBoreProposal } from '../racetrackBoreProposalReview';
+import { racetrackPathProposal } from '../racetrackPathProposalReview';
 import { rectangularDuctProposal } from '../rectangularDuctProposalReview';
 import { perpendicularAnnularOutletProposal } from '../perpendicularAnnularOutletProposalReview';
 import { rectangularDuctIntersectionProposal } from '../rectangularDuctIntersectionProposalReview';
@@ -456,7 +457,8 @@ async function listProposalsTool(state: ChatState, args: Record<string, unknown>
     const { ops, ...details } = p;
     const direct = directReviewRevision(p);
     const model = state.partOf ? undefined
-      : racetrackBoreProposal(state.doc, p)?.revision ?? trapezoidalCavityProposal(state.doc, p)?.revision
+      : racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
+        ?? trapezoidalCavityProposal(state.doc, p)?.revision
         ?? boredWallProposal(state.doc, p)?.revision ?? cornerBatchProposal(state.doc, p)?.revision
         ?? savedChamferResizeProposal(state.doc, p)?.revision ?? rectangularDuctProposal(state.doc, p)?.revision
         ?? rectangularDuctIntersectionProposal(state.doc, p)?.revision ?? pairedElbowOutletProposal(state.doc, p)?.revision

@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2325: [D2325](notes/pinned-annular-racetrack-path-review-2026-11-29/README.md), #324. Pin the pending path image and native review to the changed exterior and preserved bore. Match approval and reopen to the manual result.
+
 - D2324: [D2324](notes/agent-annular-racetrack-path-2026-11-29/README.md), #324. Propose the path replacement through local MCP, pin the source curve and model, and verify explicit Studio approval and fresh Open.
 
 - D2323: [D2323](notes/annular-racetrack-history-path-2026-11-29/README.md), #10. Replace the copied rail of the closed racetrack with a concentric bore while keeping the sketch, bore parameter and prior approvals.

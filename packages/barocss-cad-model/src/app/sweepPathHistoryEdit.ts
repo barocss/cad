@@ -13,7 +13,7 @@ const documentKeys = ['format', 'schema', 'units', 'parameters', 'nextId', 'node
 const circleKeys = ['id', 'kind', 'profile', 'center', 'radius'];
 
 /** Copy a visible world-mm curve so the Sweep owns its path. */
-function copiedPath(doc: StudioDoc, id: string, racetrack: boolean) {
+export function copiedSweepPath(doc: StudioDoc, id: string, racetrack: boolean) {
   const direct = doc.direct;
   if (!direct || !only(direct, ['sources', 'objects'])) return null;
   const [object, extra] = direct.objects.filter(candidate => candidate.id === id);
@@ -67,7 +67,7 @@ export function sweepPathHistoryEdit(doc: StudioDoc, index: number, scope: 'all'
   };
 
   const options = (doc.direct?.objects ?? []).flatMap(object => {
-    const copy = copiedPath(doc, object.id, racetrack);
+    const copy = copiedSweepPath(doc, object.id, racetrack);
     return copy ? [{ value: object.id, label: copy.name }] : [];
   });
   if (!options.length) return null;
@@ -87,7 +87,7 @@ export function sweepPathHistoryEdit(doc: StudioDoc, index: number, scope: 'all'
         throw refusal('VALUE', racetrack ? 'Choose a current closed racetrack path.' : 'Choose a current supported straight path.');
       prove(doc);
       if (values.path === '') return doc;
-      const copy = copiedPath(doc, values.path, racetrack);
+      const copy = copiedSweepPath(doc, values.path, racetrack);
       if (!copy) throw refusal('BAD_REFERENCE', 'The selected path is no longer available.');
       if (canonical(copy) === canonical({ name: sweep.name, path: sweep.path })) return doc;
       const next = { ...doc, nodes: [profile, { ...sweep, ...copy }] };

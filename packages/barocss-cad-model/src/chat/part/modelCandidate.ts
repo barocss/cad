@@ -13,6 +13,7 @@ import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTilte
 import { proposalIsStale } from '../proposals';
 import { perpendicularAnnularOutletProposal, reviewedPerpendicularAnnularOutletEvidence } from '../perpendicularAnnularOutletProposalReview';
 import { racetrackBoreProposal, reviewedRacetrackBoreEvidence } from '../racetrackBoreProposalReview';
+import { racetrackPathProposal, reviewedRacetrackPathEvidence } from '../racetrackPathProposalReview';
 import { trapezoidalCavityProposal, reviewedTrapezoidalCavityEvidence } from '../trapezoidalCavityProposalReview';
 import { rectangularDuctProposal, reviewedRectangularDuctEvidence } from '../rectangularDuctProposalReview';
 import { rectangularDuctIntersectionProposal, reviewedRectangularDuctIntersectionEvidence } from '../rectangularDuctIntersectionProposalReview';
@@ -53,6 +54,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
   const matches = (state.doc.proposals ?? []).filter(entry => entry.id === proposal);
   const pending = matches.length === 1 ? matches[0] : undefined;
   const racetrack = pending && racetrackBoreProposal(state.doc, pending);
+  const racetrackPath = pending && racetrackPathProposal(state.doc, pending);
   const cavityEdit = pending && trapezoidalCavityProposal(state.doc, pending);
   const rib = pending && attachedRibProposal(state.doc, pending);
   const lockedPlate = pending && lockedPlateProposal(state.doc, pending);
@@ -70,7 +72,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
   const tiltedOutlet = pending && pairedTiltedOutletProposal(state.doc, pending);
   const tiltedInlet = pending && !tiltedOutlet ? pairedTiltedInletProposal(state.doc, pending) : undefined;
   const tiltedOpposite = pending && !tiltedOutlet && !tiltedInlet ? pairedTiltedOppositeCapProposal(state.doc, pending) : undefined;
-  const proposalRevision = racetrack?.revision ?? cavityEdit?.revision ?? rib?.revision ?? lockedPlate?.revision ?? boreEdit?.revision ?? cornerEdit?.revision ?? resizeEdit?.revision ?? duct?.revision ?? ductCut?.revision ??
+  const proposalRevision = racetrack?.revision ?? racetrackPath?.revision ?? cavityEdit?.revision ?? rib?.revision ?? lockedPlate?.revision ?? boreEdit?.revision ?? cornerEdit?.revision ?? resizeEdit?.revision ?? duct?.revision ?? ductCut?.revision ??
     outlet?.revision ?? inlet?.revision ?? outletPlane?.revision ?? inletPlane?.revision ?? tiltedOutlet?.revision ?? tiltedInlet?.revision ?? tiltedOpposite?.revision ?? annularOutlet?.revision;
   if (!pending || !proposalRevision)
     return refuse('MODEL_REVIEW_UNAVAILABLE', 'Choose a unique open proposal with a modelReviewRevision from proposals.list.');
@@ -79,9 +81,11 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
 
   const preview = await previewProposalWith(dispatch, state, proposal, evaluate);
   if ('error' in preview) return refuse('MODEL_REVIEW_REPLAY_FAILED', preview.error);
-  const racetrackEvidence = racetrack && reviewedRacetrackBoreEvidence(state.doc, preview.doc, racetrack);
-  if (racetrack && !racetrackEvidence)
-    return refuse('MODEL_REVIEW_REPLAY_FAILED', 'The original exterior and revised native bore could not be verified.');
+  const racetrackEvidence = racetrackPath ? reviewedRacetrackPathEvidence(state.doc, preview.doc, racetrackPath)
+    : racetrack && reviewedRacetrackBoreEvidence(state.doc, preview.doc, racetrack);
+  if ((racetrack || racetrackPath) && !racetrackEvidence)
+    return refuse('MODEL_REVIEW_REPLAY_FAILED', racetrackPath ? 'The saved rail and preserved native bore could not be verified.'
+      : 'The original exterior and revised native bore could not be verified.');
   const evidence = racetrackEvidence ?? (cavityEdit ? reviewedTrapezoidalCavityEvidence(state.doc, preview.doc, cavityEdit)
     : rib ? reviewedAttachedRibEvidence(state.doc, preview.doc, rib)
     : lockedPlate ? reviewedLockedPlateEvidence(preview.doc, preview.bodies, lockedPlate.reference)

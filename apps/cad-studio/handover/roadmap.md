@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2324 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2325 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2324](notes/agent-annular-racetrack-path-2026-11-29/README.md), P5 rows 04, 07 and 30. The local Agent proposes a copied path replacement using the current Sweep and Direct curve revisions. Explicit Studio approval and fresh Open match the manual History edit.
-- **Next MAIN:** D2325, P5 rows 04, 07 and 30. Add pinned Agent review for the pending path proposal. Report the changed rail and exterior bounds, verify the bore radius and both closed shells, and compare the image and reopened native result with the manual replacement.
+- **Current position:** [D2325](notes/pinned-annular-racetrack-path-review-2026-11-29/README.md), P5 rows 04, 07 and 30. The local Agent reviews the pending path replacement with analytic exterior bounds and verified native bore dimensions. The candidate matches the manual image and the approved and reopened B-reps.
+- **Next MAIN:** D2326, P5 rows 07 and 30. Add an exact filled, bend-aligned rectangular section to the closed planar racetrack. Check native skin and closure, independent swept volume and fresh Open in desktop Studio.
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
 - **Evidence correction:** D482 records2167 PASS/0 FAIL/2 existing SKIP in a later full-kernel run than D433. Neither result is a new full-suite PASS at this audit HEAD. [D482 record](notes/vertical-contact-refusal-2026-11-04/README.md).
