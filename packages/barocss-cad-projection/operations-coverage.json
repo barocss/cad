@@ -1508,15 +1508,15 @@
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "recorded",
+        "source": "packages/barocss-cad-projection/test/sweep-public.test.ts",
+        "note": "The whole original first sweep-solid callback is retained. Portable and packed checks cover this default faceted B-rep, original native predicates and two FRONT material/void points; general family and whole-image qualification remain pending."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted sweep-curve input from the owning source, then add a bounded native-to-Projection case.",
+      "nextAction": "Qualify additional native sweep modes, parameter families and continuous contour accuracy. Preserve the default faceted source and original native assertions; do not replace it with an ideal torus.",
       "evidenceCases": []
     },
     {
@@ -19104,6 +19104,71 @@
       "Per-family native source geometry and contour accuracy qualification.",
       "Additional STEP entities, parameter variants and authored import modes.",
       "Trim-safe native surface contours for diagnosed mesh-derived silhouette faceting; see https://github.com/barocss/cad/issues/820."
+    ]
+  },
+  "sweepCurveConformanceCheckpoint": {
+    "status": "bounded-portable-tests-pass-general-qualification-pending",
+    "sourceOwner": "packages/barocss-cad/test/sweep-solid.test.mjs",
+    "sourceOwnerSHA256": "1a5aff6db94defdf7d0d9a41be88520777d40c20baacbceba7a9bbc839589637",
+    "source": "packages/barocss-cad-projection/conformance/sweep-source.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/sweep-public.test.ts",
+      "packages/barocss-cad-projection/test/sweep-source-control.test.ts"
+    ],
+    "consumer": "packages/barocss-cad-projection/scripts/consumer.mjs",
+    "wholeOriginalFirstCallbackAndPrelude": true,
+    "originalNativeCalls": [
+      "evaluateCadPart",
+      "checkBrep",
+      "massPropertiesOf"
+    ],
+    "allLiveSnapshotOutputsRetained": true,
+    "originalRelativeVolumeTolerance": 0.01,
+    "originalBoundingAssertionsUnchanged": true,
+    "projectionCalls": 2,
+    "renderCalls": 6,
+    "sparseFrontWorldWitnesses": {
+      "material": [
+        14,
+        0,
+        14
+      ],
+      "void": [
+        5,
+        0,
+        5
+      ]
+    },
+    "sparseRawFillAndPNGChecks": true,
+    "packedPublicES2022NoDOMConsumer": true,
+    "sourceRepresentation": "faceted-native-brep-default-mode",
+    "hiddenLines": false,
+    "segmentsPerQuarter": 12,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "featureAndExportStatusesPromoted": false,
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "exactTorusClaim": false,
+    "remaining": [
+      "Additional authored sweep modes and parameters.",
+      "Per-family physical geometry, trims and continuous contours.",
+      "A faceted source cannot gain an analytic surface through projection quality settings."
     ]
   }
 }

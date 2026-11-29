@@ -230,11 +230,34 @@ console.log('Packed public STEP owner and 17 projection cases returned; general 
 `;
   writeFileSync(join(temp,'step-smoke.mjs'),stepSmoke);
   execFileSync(process.execPath,[join(temp,'step-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+  // Sweep conformance uses the fresh source-removed public graph; the STEP flow above stays separate.
+  const sweepSmoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalSweep} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/sweep-source.mjs')).href)};
+import {assertSweepPublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/sweep-images.mjs')).href)};
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw new Error('No navigator or GPU is allowed');}});
+const capture=await runOriginalSweep({repositoryRoot:${JSON.stringify(root)},nativeAPI});
+assert.equal(capture.nativePassed,true,'The whole original sweep callback and deferred checks must pass.');
+const output='sweep-conformance';mkdirSync(output);const assets=[];
+const receipt=await assertSweepPublicImages(capture,projection,{asset:(name,value)=>{writeFileSync(join(output,name),value,{flag:'wx'});assets.push(name);}});
+assert.equal(receipt.nativeCalls,3);assert.equal(receipt.projectionCalls,2);assert.equal(receipt.renderCalls,6);assert.equal(receipt.sparseFrontWitnesses,true);assert.equal(receipt.wholeImageQualified,false);assert.equal(receipt.generalPhysicalQualified,false);assert.equal(receipt.exactTorusClaim,false);
+assert.deepEqual(assets.sort(),['four.png','four.svg','single.png','single.svg','small.png','small.svg']);
+writeFileSync(join(output,'receipt.json'),JSON.stringify({...receipt,sourceProof:capture.sourceProof,assets},null,2)+String.fromCharCode(10),{flag:'wx'});
+console.log('Packed public whole sweep owner and six assets passed bounded FRONT witnesses; whole-image and general physical scope remain unqualified.');
+`;
+  writeFileSync(join(temp,'sweep-smoke.mjs'),sweepSmoke);
+  execFileSync(process.execPath,[join(temp,'sweep-smoke.mjs')],{cwd:temp,stdio:'inherit'});
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
     cpSync(join(temp,'step-conformance'),join(destination,'step-conformance'),{recursive:true});
     cpSync(join(temp,'file-caller'),join(destination,'step-file-caller'),{recursive:true});
+    cpSync(join(temp,'sweep-conformance'),join(destination,'sweep-conformance'),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');

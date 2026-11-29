@@ -53,6 +53,12 @@ This file-input example is separate from the complete original STEP conformance 
 
 Run `pnpm --filter @barocss/cad-projection test step-public step-source-control` to repeat the complete original STEP callback and its 17 live result batches. The tests retain the original assertions, both awaited fixture imports, 62 native calls and every snapshot output. They check single/four/small SVG and CPU PNG output, selected fills, dimensions and sparse through-hole image points. `test:consumer` repeats these checks with compiled package exports and source files removed, then runs the packed file example from a fresh original producer string. These are bounded checks; general curve accuracy and all STEP input families remain unqualified. Mesh-derived silhouette faceting is tracked in [#820](https://github.com/barocss/cad/issues/820).
 
+### Repeat the original sweep case
+
+Run `pnpm --filter @barocss/cad-projection test sweep-public sweep-source-control` to repeat the complete first callback from `barocss-cad/test/sweep-solid.test.mjs`. The test retains its original circle and quarter-turn path, all live outputs, the 1% volume criterion and bounding-box assertions. It renders single, four-view and small SVG/CPU PNG images with the camera above, hidden lines off and selected blue fill. Two fixed FRONT points check material and empty space in raw fills and PNG pixels. `test:consumer` repeats this case against compiled package exports with source files removed.
+
+This default sweep produces a faceted native B-rep. The projector retains that geometry; it does not replace it with a smooth torus. These bounded tests do not qualify every sweep mode, continuous contour accuracy or the whole image.
+
 ## API
 
 - `projectGeometry(items, options?)` projects a mixed scene and returns `{ views, diagnostics, notes, coverage, complete, partial }`.
