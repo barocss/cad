@@ -260,6 +260,45 @@ test('three-wall hexagon Draft admits a chain across the wrap and refuses discon
   assert.throws(() => evaluateCadPart(threeHexagonWalls({ angle: 40 })), error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
 });
 
+test('four consecutive hexagon walls Draft about an interior neutral with the original three compound corners', () => {
+  const faces = ['n1.side5', 'n1.side0', 'n1.side1', 'n1.side2'];
+  const stock = threeHexagonWalls({ faces });
+  const base = evaluateCadPart({ ...stock, features: stock.features.slice(0, -1) }).outputs[0].brep;
+  for (const [angle, pull] of [[10, 'z'], [-12, 'z'], [12, '-z']]) {
+    const input = threeHexagonWalls({ faces, angle, pull }), result = evaluateCadPart(input);
+    const [output] = result.outputs, { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, coedges: 36, edges: 18, vertices: 12 });
+    assert.deepEqual(brep.coedges.map(use => use.pcurve.id), base.coedges.map(use => use.pcurve.id));
+    const t = Math.tan(angle * Math.PI / 180) * (pull === '-z' ? -1 : 1);
+    // The explicit polygon has area 1100 − (80 + 10√2)s + √2s², with s = (z − 4)t.
+    const expected = 44000 - (80 + 10 * Math.SQRT2) * 640 * t + Math.SQRT2 * (46720 / 3) * t ** 2;
+    close(massPropertiesOf(output).volume, expected, 1e-7, 'four-side hexagon Draft volume');
+    for (const [name, corner] of [
+      ['n1.side0|n1.side5', (s, z) => [s, s, z]],
+      ['n1.side0|n1.side1', (s, z) => [40 - s, s, z]],
+      ['n1.side1|n1.side2', (s, z) => [40 - s, 20 + (1 - Math.SQRT2) * s, z]],
+    ]) {
+      const edge = brep.edges.find(candidate => candidate.name === name);
+      assert.ok(edge && edge.curve.degree === 1 && edge.curve.controlPoints.length === 2);
+      for (const z of [0, 40])
+        assert.ok(edge.curve.controlPoints.some(point => samePoint(point, corner((z - 4) * t, z))));
+    }
+    const reversed = threeHexagonWalls({ faces: [...faces].reverse(), angle, pull });
+    assert.deepEqual(evaluateCadPart(reversed).outputs[0].brep, brep);
+    assert.deepEqual(loadCadPart(saveCadPart(result)).outputs[0].brep, brep);
+  }
+
+  const collapse = Math.atan(10 / 36) * 180 / Math.PI;
+  for (const options of [{ angle: collapse }, { angle: -collapse, neutral: 36 }]) {
+    assert.throws(() => evaluateCadPart(threeHexagonWalls({ faces, ...options })),
+      error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
+  }
+  const disconnected = threeHexagonWalls({ faces: ['n1.side0', 'n1.side1', 'n1.side3', 'n1.side4'] });
+  assert.throws(() => evaluateCadPart(disconnected), error => error.code === 'SELECTION' && /neutral plane/.test(error.message));
+});
+
 test('adjacent box Draft locates the neutral edge at the translated negative-pull base', () => {
   const input = cornerDocument({ target: 'm', faces: [back, 'n1.top'], pull: '-x', neutral: 33 });
   input.features.splice(2, 0, { id: 'm', kind: 'translate', target: 'n1', offset: [-7, 11, -3] });
