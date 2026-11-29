@@ -9,60 +9,8 @@ import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepVertex } from './brep-co
 import { circleOf } from './brep-tessellate.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
 
-/** Compare the complete rational coefficients, allowing only reconstruction roundoff and edge reversal. */
-export function circularBoundaryDirection(edge: Curve, boundary: Curve, roundoff: number): 1 | -1 | undefined {
-  if (edge.degree !== 2 || boundary.degree !== 2 || edge.knots.length !== boundary.knots.length
-    || edge.controlPoints.length !== boundary.controlPoints.length || edge.weights.length !== boundary.weights.length) return;
-  const [a, b] = curveDomain(edge), [c, d] = curveDomain(boundary);
-  if (!(a < b && c < d) || edge.weights.some(w => !(w > 0)) || boundary.weights.some(w => !(w > 0))) return;
-  const same = (reverse: boolean) => edge.knots.every((knot, i) => {
-    const j = reverse ? boundary.knots.length - 1 - i : i;
-    const at = (boundary.knots[j] - c) / (d - c);
-    return Math.abs((knot - a) / (b - a) - (reverse ? 1 - at : at)) <= 64 * Number.EPSILON;
-  }) && edge.weights.every((weight, i) => {
-    const j = reverse ? edge.weights.length - 1 - i : i, first = reverse ? boundary.weights.at(-1)! : boundary.weights[0];
-    return Math.abs(weight / edge.weights[0] - boundary.weights[j] / first) <= 64 * Number.EPSILON
-      && len(sub(edge.controlPoints[i], boundary.controlPoints[j])) <= roundoff;
-  });
-  const forward = same(false), reversed = same(true);
-  if (forward !== reversed) return forward ? 1 : -1;
-}
-
-interface ChartCurve { curve: Curve; fixed: number; domain: readonly [number, number]; varying: 'u' | 'v' }
-
-function clampedBoundaries(surface: Surface): ChartCurve[] {
-  const { u, v } = surfaceDomain(surface), boundaries: ChartCurve[] = [], grid = surface.controlPoints;
-  const boundary = (degree: number, knots: number[], controlPoints: Point[], weights: number[], fixed: number,
-    domain: readonly [number, number], varying: 'u' | 'v') => {
-    boundaries.push({ curve: { kind: 'curve', id: 'boundary', degree, knots, controlPoints, weights }, fixed, domain, varying });
-  };
-  for (const end of [0, 1]) {
-    const row = end ? grid.length - 1 : 0, col = end ? grid[0].length - 1 : 0;
-    const clamped = (knots: number[], degree: number, at: number) =>
-      (end ? knots.slice(-degree - 1) : knots.slice(0, degree + 1)).every(knot => knot === at);
-    if (clamped(surface.knotsU, surface.degreeU, u[end]))
-      boundary(surface.degreeV, surface.knotsV, grid[row], surface.weights[row], u[end], v, 'v');
-    if (clamped(surface.knotsV, surface.degreeV, v[end]))
-      boundary(surface.degreeU, surface.knotsU, grid.map(row => row[col]), surface.weights.map(row => row[col]), v[end], u, 'u');
-  }
-  return boundaries;
-}
-
-function chartBinding(edge: Curve, { fixed, domain, varying }: ChartCurve, direction: 1 | -1): Curve {
-  const [a, b] = curveDomain(edge), range = direction === 1 ? domain : [domain[1], domain[0]];
-  const point = (at: number): Point => varying === 'u' ? [at, fixed, 0] : [fixed, at, 0];
-  return { kind: 'curve', id: 'pcurve', degree: 1, knots: [a, a, b, b],
-    controlPoints: [point(range[0]), point(range[1])], weights: [1, 1] };
-}
-
-/** A whole circular boundary of a clamped chart. No inverse map, sampled fit or interior isocurve is admitted. */
-function circularBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
-  const matches = clampedBoundaries(surface).flatMap(chart => {
-    const direction = circularBoundaryDirection(edge, chart.curve, roundoff);
-    return direction ? [chartBinding(edge, chart, direction)] : [];
-  });
-  if (matches.length === 1) return matches[0];
-}
+import { chartBinding, circularChartBinding as circularBinding, circularBoundaryDirection, clampedBoundaries, type ChartCurve } from './native-chart-boundary.js';
+export { circularBoundaryDirection } from './native-chart-boundary.js';
 
 function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
   return !!actual && !!expected && actual.degree === expected.degree && actual.weights.length === expected.weights.length

@@ -24,9 +24,10 @@ import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as sur
 import { bindHalfRingIntersection } from './exact-ring-intersect.js';
 import { bindHalfRectangularDuctIntersection } from './exact-rectangular-duct-intersect.js';
 import { exactCoincidentGear } from './exact-coincident-gear.js';
-import { affinePlaneBinding } from './affine-plane-binding.js';
+import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
 import { bindRacetrackAccessBindings, racetrackAccessCandidate } from './racetrack-access-bindings.js';
 import { bindOpenRmfEndCutBindings, openRmfEndCutCandidate } from './open-rmf-end-cut-bindings.js';
+import { bindStraightSweepEndCutBindings, straightSweepEndCutCandidate } from './straight-sweep-end-cut-bindings.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf, tessellateBrep } from './brep-tessellate.js';
 import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
@@ -449,58 +450,6 @@ function curve3Of(f: { surf: Surf }, g: CurveSegment2): Curve3 {
   }
   const u = (g.a[0] + g.b[0]) / 2;
   return { kind: 'line', p: to3(f, [u, g.a[1]]), q: to3(f, [u, g.b[1]]) };
-}
-
-/** A complete linear edge, in either direction, agrees coefficient by coefficient. */
-function rulingDirection(edge: Curve, poles: readonly Point[], roundoff: number): 1 | -1 | undefined {
-  if (edge.degree !== 1 || edge.controlPoints.length !== 2 || edge.weights.length !== 2
-    || edge.weights[0] !== edge.weights[1] || edge.knots.length !== 4 || poles.length !== 2) return;
-  const [start, end] = curveDomain(edge);
-  if (!(start < end) || edge.knots[0] !== start || edge.knots[1] !== start || edge.knots[2] !== end || edge.knots[3] !== end) return;
-  const forward = edge.controlPoints.every((point, i) => len(sub(point, poles[i])) <= roundoff);
-  const reverse = edge.controlPoints.every((point, i) => len(sub(point, poles[1 - i])) <= roundoff);
-  if (forward !== reverse) return forward ? 1 : -1;
-}
-
-/** Bind only a whole boundary ruling of a rational cylinder chart; no projection or fitting. */
-function cylinderRulingBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
-  if (surface.degreeU !== 2 || surface.degreeV !== 1 || surface.knotsV.length !== 4
-    || surface.controlPoints.some(row => row.length !== 2)) return;
-  const { u, v } = surfaceDomain(surface), matches: Curve[] = [], [start, end] = curveDomain(edge);
-  if (!surface.knotsU.slice(0, 3).every(knot => knot === u[0]) || !surface.knotsU.slice(-3).every(knot => knot === u[1])
-    || surface.knotsV[0] !== v[0] || surface.knotsV[1] !== v[0] || surface.knotsV[2] !== v[1] || surface.knotsV[3] !== v[1]) return;
-  for (const side of [0, 1]) {
-    const row = side ? surface.controlPoints.length - 1 : 0, weights = surface.weights[row];
-    if (weights.length !== 2 || weights[0] !== weights[1]) continue;
-    const direction = rulingDirection(edge, surface.controlPoints[row], roundoff);
-    if (direction === undefined) continue;
-    const range = direction === 1 ? v : [v[1], v[0]];
-    matches.push({ kind: 'curve', id: 'pcurve', degree: 1, knots: [start, start, end, end],
-      controlPoints: [[u[side], range[0], 0], [u[side], range[1], 0]], weights: [1, 1] });
-  }
-  if (matches.length === 1) return matches[0];
-}
-
-function nativeRulingMatches(edge: Curve, surface: Surface, binding: Curve | null, roundoff: number): boolean {
-  if (!binding) return false;
-  const expected = cylinderRulingBinding(edge, surface, roundoff) ?? planarRulingBinding(edge, surface, roundoff);
-  return expected !== undefined && binding.degree === 1 && binding.controlPoints.length === 2
-    && binding.weights.length === 2 && binding.weights[0] === binding.weights[1]
-    && binding.knots.length === expected.knots.length && binding.knots.every((k, i) => k === expected.knots[i])
-    && binding.controlPoints.every((point, i) => len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON);
-}
-
-/** A whole inherited line in an affine planar chart. Solve its coefficients, without fitting a curve. */
-function planarRulingBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
-  if (rulingDirection(edge, edge.controlPoints, roundoff) !== 1
-    || surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2
-    || surface.controlPoints.some(row => row.length !== 2)
-    || surface.weights.some(row => row.some(weight => weight !== surface.weights[0][0]))) return;
-  const { u, v } = surfaceDomain(surface);
-  if (surface.knotsU.length !== 4 || surface.knotsV.length !== 4
-    || !surface.knotsU.every((k, i) => k === u[i < 2 ? 0 : 1])
-    || !surface.knotsV.every((k, i) => k === v[i < 2 ? 0 : 1])) return;
-  return affinePlaneBinding(edge, surface, roundoff);
 }
 
 function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false): GFace[] {
@@ -1640,7 +1589,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // Reuse a caller's trace and carry it through the existing retry paths.
   const racetrackAccess = operation === 'difference' && racetrackAccessCandidate(a, b);
   const fittedSweepEndCut = operation === 'difference' && options.exactEdges !== false && openRmfEndCutCandidate(a, b);
-  if (racetrackAccess || fittedSweepEndCut) trace ??= faceSourceTrace(a, b);
+  const straightSweepEndCut = operation === 'difference' && options.exactEdges !== false && straightSweepEndCutCandidate(a, b);
+  if (racetrackAccess || fittedSweepEndCut || straightSweepEndCut) trace ??= faceSourceTrace(a, b);
   if (options.edgeFitTolerance !== undefined && !(Number.isFinite(options.edgeFitTolerance) && options.edgeFitTolerance > 0)) throw new BrepError('INPUT', 'analytic Boolean: edge fit tolerance must be positive and finite');
   const edgeFit = options.edgeFitTolerance === undefined ? undefined : Math.min(tol / 4, options.edgeFitTolerance);
   if ((operation === 'intersection' || operation === 'union') && !exactDomainMap) {
@@ -1738,6 +1688,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       result = bindRacetrackAccessBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
     else if (fittedSweepEndCut)
       result = bindOpenRmfEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+    else if (straightSweepEndCut)
+      result = bindStraightSweepEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
   }
   if (trace && result !== stitched) {
     // Qualified rebinds preserve all stitched face IDs, including each face's source attribution.

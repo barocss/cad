@@ -1,11 +1,12 @@
 import { curveDomain, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { maxOf, minOf } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, dot, len, scale, sub } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneInverse } from './affine-plane-binding.js';
 import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
+import { readAffineBoxPlane as planeOf, readRectangularBox as readBox, signedPlaneDistance as signed, type Plane } from './finite-box-binding.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
 
 interface Sources {
@@ -15,7 +16,6 @@ interface Sources {
     readonly sources: readonly { readonly operand: 0 | 1; readonly faceId: string }[];
   }>;
 }
-interface Plane { origin: Point; normal: Point; face: BrepFace }
 interface Seam { pcurve: Curve; end: number }
 const angular = 1024 * Number.EPSILON;
 const distance = (a: Point, b: Point) => len(sub(a, b));
@@ -29,42 +29,6 @@ export function openRmfEndCutCandidate(a: Brep, b: Brep): boolean {
     && a.faces.filter(face => face.surface.kind === 'surface' && face.surface.degreeU === 1 && face.surface.degreeV === 5).length === 4
     && a.coedges.every(use => use.pcurve) && b.bodies.length === 1 && b.bodies[0].kind === 'solid' && b.shells.length === 1
     && b.faces.length === 6 && b.loops.length === 6 && b.coedges.length === 24 && b.edges.length === 12 && b.vertices.length === 8;
-}
-
-function planeOf(face: BrepFace, roundoff: number): Plane | undefined {
-  const s = face.surface;
-  if (s.kind !== 'surface' || s.degreeU !== 1 || s.degreeV !== 1 || s.controlPoints.length !== 2
-    || s.controlPoints.some(row => row.length !== 2) || s.weights.some(row => row.some(w => w !== 1))) return;
-  const [[o, v], [u, uv]] = s.controlPoints, a = sub(u, o), b = sub(v, o);
-  if (len(a) <= roundoff || len(b) <= roundoff || len(cross(a, b)) <= roundoff * Math.max(len(a), len(b))
-    || distance(sub(uv, v), a) > roundoff) return;
-  return { face, origin: o, normal: scale(unit(cross(a, b)), face.sense === 'forward' ? 1 : -1) };
-}
-const signed = (plane: Plane, p: Point) => dot(sub(p, plane.origin), plane.normal);
-
-/** Six complete, outward, rectangular box supports; no infinite halfspace replacement. */
-function readBox(b: Brep, roundoff: number): Plane[] | undefined {
-  if (!b.shells[0].closed || !checkBrep(b, { strict: true }).valid || b.faces.some(f => f.loops.length !== 1)) return;
-  const planes = b.faces.map(face => planeOf(face, roundoff));
-  if (planes.some(p => !p)) return;
-  const out = planes as Plane[];
-  for (const plane of out) {
-    const peers = out.filter(p => p !== plane).map(p => dot(p.normal, plane.normal));
-    if (peers.filter(v => Math.abs(v + 1) <= angular).length !== 1 || peers.filter(v => Math.abs(v) <= angular).length !== 4
-      || b.vertices.some(v => signed(plane, v.point) > roundoff)
-      || b.vertices.filter(v => Math.abs(signed(plane, v.point)) <= roundoff).length !== 4) return;
-    const loop = b.loops.find(l => l.id === plane.face.loops[0]);
-    if (!loop || loop.kind !== 'outer' || loop.coedges.length !== 4) return;
-    const s = plane.face.surface as Surface;
-    if (s.controlPoints.flat().some(p => !b.vertices.some(v => distance(v.point, p) <= roundoff))) return;
-  }
-  if (b.vertices.some(v => out.filter(p => Math.abs(signed(p, v.point)) <= roundoff).length !== 3)) return;
-  for (const edge of b.edges) {
-    const c = edge.curve;
-    if (c.degree !== 1 || c.controlPoints.length !== 2 || c.weights.some(w => w !== 1)
-      || !edge.vertices.every((id, i) => b.vertices.some(v => v.id === id && distance(v.point, c.controlPoints[i]) <= roundoff))) return;
-  }
-  return out;
 }
 
 function chartCurve(s: Surface, row: number): Curve {

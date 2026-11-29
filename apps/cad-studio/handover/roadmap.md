@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2344 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2345 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2344](notes/quarter-sweep-fillet-contact-charts-2026-11-30/README.md), P5 rows 07 and 30. Both contact types of the circular quarter Sweep end Fillet measure at the verified radii. Desktop Studio preserves the result through the radius edit and fresh Open. The local Agent reports the same samples.
-- **Next MAIN:** D2345, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Check the remaining box Subtract case on an exact straight circular Sweep. Verify the retained native owners, volume and editable result. Use existing acceptance evidence and fix the first reproduced gap.
+- **Current position:** [D2345](notes/straight-sweep-terminal-box-charts-2026-11-30/README.md), P5 rows 07 and 30. All six edges remain measurable when a finite box cuts the end of the exact straight circular Sweep. Studio and the local Agent verify the edited and reopened result.
+- **Next MAIN:** D2346, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Audit the circular-arc box flow against D1293 radial Intersect, then verify the terminal box Subtract case. Use independent retained volume and native chart checks to identify the first gap.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
