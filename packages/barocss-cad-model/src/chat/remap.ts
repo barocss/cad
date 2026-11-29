@@ -28,7 +28,7 @@ function copyOpaque(value: unknown): unknown {
 export function renameIds<T>(v: T, ids: ReadonlyMap<string, string>): T {
   if (!ids.size) return v;
   const str = (s: string) => s.replace(TOKEN, (all, kind: string, k: string) => { const to = ids.get(`n${k}`); return to ? `${kind}${to.slice(1)}` : all; });
-  const walk = (x: unknown, context?: 'text-command-args' | 'text-command-values' | 'sweep-command-args' | 'sweep-command-values'): unknown => {
+  const walk = (x: unknown, context?: 'text-command-args' | 'text-command-values' | 'sweep-path-args' | 'sweep-path-values'): unknown => {
     if (typeof x === 'string') return str(x);
     if (Array.isArray(x)) { const out: unknown[] = []; for (const item of x) out.push(walk(item)); return out; }
     if (isObj(x)) {
@@ -37,13 +37,15 @@ export function renameIds<T>(v: T, ids: ReadonlyMap<string, string>): T {
       const textCommand = x.tool === 'run_command' && (args?.command === 'text' || args?.command === 'text-relief') && isObj(args.values);
       const sweepCommand = (x.tool === 'run_command' || (x.tool === 'features' && args?.action === 'command'))
         && args?.command === 'sweep-curve' && isObj(args.values);
+      const sweepPathEdit = (x.tool === 'edit_feature' || (x.tool === 'features' && args?.action === 'edit'))
+        && isObj(args?.values) && Object.hasOwn(args.values, 'pathRevision');
       for (const [k, y] of Object.entries(x)) {
         if ((textNode || context === 'text-command-values') && (k === 'text' || k === 'font')) out[k] = copyOpaque(y);
         else if (textCommand && k === 'args') out[str(k)] = walk(y, 'text-command-args');
         else if (context === 'text-command-args' && k === 'values') out[str(k)] = walk(y, 'text-command-values');
-        else if (sweepCommand && k === 'args') out[str(k)] = walk(y, 'sweep-command-args');
-        else if (context === 'sweep-command-args' && k === 'values') out[str(k)] = walk(y, 'sweep-command-values');
-        else if (context === 'sweep-command-values' && (k === 'path' || k === 'pathRevision')) out[k] = copyOpaque(y);
+        else if ((sweepCommand || sweepPathEdit) && k === 'args') out[str(k)] = walk(y, 'sweep-path-args');
+        else if (context === 'sweep-path-args' && k === 'values') out[str(k)] = walk(y, 'sweep-path-values');
+        else if (context === 'sweep-path-values' && (k === 'path' || k === 'pathRevision')) out[k] = copyOpaque(y);
         else out[str(k)] = walk(y);
       }
       return out;

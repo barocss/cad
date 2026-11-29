@@ -35,13 +35,14 @@ function copiedPath(doc: StudioDoc, id: string, racetrack: boolean) {
   } catch { return null; }
 }
 
-export function sweepPathHistoryEdit(doc: StudioDoc, index: number): Command | null {
+export function sweepPathHistoryEdit(doc: StudioDoc, index: number, scope: 'all' | 'annular' = 'all'): Command | null {
   if (index !== 1 || doc.nodes.length !== 2) return null;
   const [profile, sweep] = doc.nodes;
   if (sweep.kind !== 'sweep-curve' || profile.kind !== 'sketch' || profile.profile !== 'circle') return null;
   const racetrack = sweep.mode === 'exact' && racetrackPathPattern(sweep.path);
   // The exact Sweep validates the complete rail, resolved bore and clearances during both builds.
   const annular = racetrack && profile.holes?.length === 1 && profile.holes[0].length === 1 && profile.holes[0][0].kind === 'arc';
+  if (scope === 'annular' && !annular) return null;
   if (!only(doc, annular ? [...documentKeys, 'history', 'proposals'] : documentKeys) ||
     !only(profile, annular ? [...circleKeys, 'holes', 'sideTags'] : circleKeys) ||
     !Array.isArray(profile.center) || profile.center.length !== 2 || !profile.center.every(finite) ||

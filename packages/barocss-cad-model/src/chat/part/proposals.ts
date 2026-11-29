@@ -36,9 +36,11 @@ import { nestedParameterChecks, nestedParameterOps } from '../nestedParameterPro
 import { hasNestedFaceRepair, nestedFaceRepairOp, replayNestedFaceRepair, type NestedFaceRepair } from '../nestedFaceRepair';
 import { BROWSER_PROPOSAL_AUTHOR } from '../browserProposalTargets';
 import { boxVertexFootprintDimension } from './agentBoxVertexFootprint';
+import { isSavedSweepPathOperation, SWEEP_PATH_APPROVAL, sweepPathNeedsApproval } from './sweepPathEdit';
 
 const browserApproval = 'A browser proposal needs approval by the user in Studio.';
-function boxVertexApproval(p: Proposal) {
+function savedFeatureApproval(p: Proposal) {
+  if (p.ops.some(isSavedSweepPathOperation)) return sweepPathNeedsApproval;
   const dimension = p.ops.map(boxVertexFootprintDimension).find(Boolean);
   return dimension ? `A Box vertex ${dimension} proposal needs approval by the user in Studio.` : undefined;
 }
@@ -116,8 +118,8 @@ export async function proposalNeededAtL2(base: StudioDoc, cur: ChatState, evalua
 /** Why an agent may not accept this proposal at this autonomy, or null (D41). */
 export function agentMayNotAccept(p: Proposal, level: number): string | null {
   if (p.by.agent === BROWSER_PROPOSAL_AUTHOR) return browserApproval;
-  const footprint = boxVertexApproval(p);
-  if (footprint) return footprint;
+  const savedEdit = savedFeatureApproval(p);
+  if (savedEdit) return savedEdit;
   if (level < 3) return `At autonomy L${level} the user accepts proposals in the studio: tell them ${p.id} is ready.`;
   if (p.risk.approval.length) return `${p.id} always needs the user's approval (${p.risk.approval.join(', ')}).`;
   const hard = new Set(p.risk.hard_requirements_changed), breaks = (p.checks?.newly_failing ?? []).filter(x => hard.has(x));
@@ -155,6 +157,7 @@ export async function proposalOfWith(dispatch: PartRun, state: ChatState, ops: u
   const local = nested === undefined ? undefined : await nestedParameterChecks(state.doc, cur.doc, nested, evaluate);
   const risk = riskOf(state.doc, cur.doc, diff, broken.length, [...hardChanged, ...(local?.hardChanged ?? [])]);
   if (run.ops.some(isDirectThickenOperation)) risk.approval.push(DIRECT_SNAPSHOT_APPROVAL);
+  if (run.ops.some(isSavedSweepPathOperation)) risk.approval.push(SWEEP_PATH_APPROVAL);
   for (const dimension of new Set(run.ops.map(boxVertexFootprintDimension))) {
     if (dimension) risk.approval.push(`Box vertex ${dimension} edit`);
   }
@@ -188,8 +191,8 @@ export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id
   const p = state.doc.proposals?.find(q => q.id === id), by = o.by ?? { agent: 'user' };
   if (!p || p.status !== 'open') return { error: p ? `${id} is ${p.status} already.` : `No proposal ${id}.` };
   if (p.by.agent === BROWSER_PROPOSAL_AUTHOR && by.agent !== 'user') return { error: browserApproval };
-  const footprint = by.agent !== 'user' && boxVertexApproval(p);
-  if (footprint) return { error: footprint };
+  const savedEdit = by.agent !== 'user' && savedFeatureApproval(p);
+  if (savedEdit) return { error: savedEdit };
   const nested = nestedParameterOps(p.ops);
   const faceRepair = hasNestedFaceRepair(p.ops);
   if (faceRepair && (by.agent !== 'user' || p.by.agent !== 'user' || p.ops.length !== 1 || state.partOf))
@@ -426,7 +429,7 @@ async function acceptProposalTool(state: ChatState, args: Record<string, unknown
   const env = typeof process !== 'undefined' ? process.env : undefined, by = { agent: 'chat', ...(env?.CAD_MODEL ? { model: env.CAD_MODEL } : {}) };
   const level = autonomy(state);
   const stale = proposalIsStale(p, requirementEvidenceRevision(state.doc));
-  const early = level < 3 || p.risk.approval.length ? agentMayNotAccept(p, level) : null;
+  const early = level < 3 || p.risk.approval.length || p.ops.some(isSavedSweepPathOperation) ? agentMayNotAccept(p, level) : null;
   if (early) {
     if (level < 3 && stale) return fail(state,
       `${id} is stale. Its source or requirements changed. Review the current document before making a new proposal. At autonomy L${level} the user accepts proposals in Studio.`,

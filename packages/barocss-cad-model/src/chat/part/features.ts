@@ -49,6 +49,7 @@ import { isReferencePlaneEdit } from '../../app/offsetPlanePick';
 import { preparePairedFixedSpanHoleEdit } from '../../app/patternHoleSpacing';
 import { editSketchCorner, sketchEditChamfers, sketchEditCorners, sketchEditFillets, sketchEditTwoDistanceChamfers } from './sketchCorner';
 import { editSavedPivotHinge, readSavedPivotHinge, savedPivotHingeKey } from './pivotHingeEdit';
+import { editSavedSweepPath, readSavedSweepPath } from './sweepPathEdit';
 import { extrudeReviewedDraft, extrudeToReviewedFace } from './reviewedExtrude';
 import { reviewedShellWallsProblem } from './reviewedShellWalls';
 
@@ -573,6 +574,8 @@ async function listFeatureEditFields(state: ChatState, args: Record<string, unkn
   if (wall) fields.push({ key: savedWallDistanceKey, label: 'Offset distance', kind: 'number', unit: 'mm', value: wall.distance });
   const pivot = await readSavedPivotHinge(state, index, evaluate);
   if (pivot) fields.push({ ...pivot.field, value: pivot.values[savedPivotHingeKey] });
+  const sweepPath = readSavedSweepPath(state, index);
+  if (sweepPath) fields.push({ ...sweepPath.field, value: '' });
   const label = featureLabel(nodes[index], index, nodes);
   const corners = args.includeSketchCorners === true ? { sketchCorners: sketchEditCorners(doc, index) } : {};
   const chamfers = args.includeSketchCorners === true ? sketchEditChamfers(doc, index) : [];
@@ -589,6 +592,8 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
   const refusal = checkFeatureRevision(state, args.expectedRevision, 'EDIT');
   if (refusal) return refusal;
   let given = isObj(args.values) ? args.values : {}, index = Number(args.index);
+  if (Object.hasOwn(given, 'pathRevision') || (Object.hasOwn(given, 'path') && state.doc.nodes[index]?.kind === 'sweep-curve'))
+    return editSavedSweepPath(state, args, given, evaluate, options);
   let boxFeature: ModelNode | undefined;
   if (hasBoxVertexFootprintValues(given)) {
     const dimension = boxVertexDimension(given);
