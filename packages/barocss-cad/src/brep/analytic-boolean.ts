@@ -27,7 +27,7 @@ import { exactCoincidentGear } from './exact-coincident-gear.js';
 import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
 import { bindRacetrackAccessBindings, racetrackAccessCandidate } from './racetrack-access-bindings.js';
 import { bindOpenRmfEndCutBindings, openRmfEndCutCandidate } from './open-rmf-end-cut-bindings.js';
-import { bindStraightSweepEndCutBindings, straightSweepEndCutCandidate } from './straight-sweep-end-cut-bindings.js';
+import { bindStraightSweepDisjointBoxBindings, bindStraightSweepEndCutBindings, straightSweepEndCutCandidate } from './straight-sweep-end-cut-bindings.js';
 import { bindQuarterSweepRadialCutBindings, quarterSweepRadialCutCandidate } from './quarter-sweep-radial-cut-bindings.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf, tessellateBrep } from './brep-tessellate.js';
@@ -1845,9 +1845,11 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       result = bindRacetrackAccessBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
     else if (fittedSweepEndCut)
       result = bindOpenRmfEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
-    else if (straightSweepEndCut)
-      result = bindStraightSweepEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
-    else if (quarterSweepRadialCut)
+    else if (straightSweepEndCut) {
+      const sources = trace?.results.get(stitched);
+      result = bindStraightSweepEndCutBindings(a, b, stitched, tol, sources)
+        ?? bindStraightSweepDisjointBoxBindings(a, b, stitched, tol, sources) ?? stitched;
+    } else if (quarterSweepRadialCut)
       result = bindQuarterSweepRadialCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
   }
   if (trace && result !== stitched) {

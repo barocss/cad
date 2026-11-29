@@ -5,7 +5,7 @@ import {
   loadCadPart, measureBrepEdgeContinuity, reevaluate, saveCadPart,
 } from '../dist/index.js';
 import { booleanAnalyticTraced } from '../dist/brep/analytic-boolean.js';
-import { bindStraightSweepEndCutBindings } from '../dist/brep/straight-sweep-end-cut-bindings.js';
+import { bindStraightSweepDisjointBoxBindings, bindStraightSweepEndCutBindings } from '../dist/brep/straight-sweep-end-cut-bindings.js';
 
 const start = [13, -7, 4], end = [25, 9, 30], xAxis = [-.8, .6, 0];
 const delta = end.map((coordinate, i) => coordinate - start[i]);
@@ -108,4 +108,54 @@ test('straight Sweep chart rebinding requires complete terminal cut ownership', 
   const disjoint = booleanAnalyticTraced(a, missed, 'difference', { id: 'cut' });
   assert.equal(bindStraightSweepEndCutBindings(a, missed, disjoint.brep, 1e-6, disjoint), undefined);
   near(brepMassProperties(disjoint.brep, 1).volume, Math.PI * 4 * length);
+});
+
+test('a separated box keeps both straight Sweep rims measurable after edit and reopen', () => {
+  for (const gap of [1, 2]) {
+    checkCut(evaluateCadPart(cutDoc(-gap, false)), 0, 'w.end');
+  }
+  const first = evaluateCadPart(cutDoc(-1));
+  checkCut(first, 0, 'w.end');
+  const edited = reevaluate(first, { document: cutDoc(-2) });
+  checkCut(edited, 0, 'w.end');
+  const reopened = loadCadPart(saveCadPart(edited));
+  assert.deepEqual(reopened.outputs[0].brep, edited.outputs[0].brep);
+});
+
+test('disjoint Sweep rebinding requires a positive clearance and all original face owners', () => {
+  const a = evaluateCadPart(doc(stock)).outputs[0].brep;
+  const b = evaluateCadPart(doc(cutter(-1, true))).outputs[0].brep;
+  const original = structuredClone(a);
+  const trace = booleanAnalyticTraced(a, b, 'difference', { id: 'cut' });
+  const bound = trace.brep;
+  assert.ok(trace.complete);
+  const faceIds = a.faces.map(face => face.id).sort();
+  assert.deepEqual([...trace.faceSources.values()].map(receipt => {
+    assert.ok(receipt.complete);
+    assert.equal(receipt.sources.length, 1);
+    assert.equal(receipt.sources[0].operand, 0);
+    return receipt.sources[0].faceId;
+  }).sort(), faceIds);
+
+  const stripped = { ...bound, coedges: bound.coedges.map(use => ({ ...use, pcurve: null })) };
+  const rebound = bindStraightSweepDisjointBoxBindings(a, b, stripped, 1e-6, trace);
+  assert.deepEqual(rebound, bound);
+  assert.deepEqual({ ...rebound, coedges: stripped.coedges }, stripped);
+  assert.deepEqual(a, original);
+  assert.equal(bindStraightSweepDisjointBoxBindings(a, b, stripped, 1e-6, { ...trace, complete: false }), undefined);
+
+  const [first, second] = bound.faces;
+  const duplicated = new Map(trace.faceSources);
+  duplicated.set(second.id, duplicated.get(first.id));
+  assert.equal(bindStraightSweepDisjointBoxBindings(a, b, stripped, 1e-6, { ...trace, faceSources: duplicated }), undefined);
+
+  const [use] = bound.coedges;
+  const wrongCurve = { ...use.pcurve, controlPoints: use.pcurve.controlPoints.map(([u, v, z]) => [u + 1e-9, v, z]) };
+  const conflicting = { ...stripped, coedges: [{ ...use, pcurve: wrongCurve }, ...stripped.coedges.slice(1)] };
+  assert.equal(bindStraightSweepDisjointBoxBindings(a, b, conflicting, 1e-6, trace), undefined);
+
+  for (const removed of [-1e-13, 0, 3]) {
+    const nearOrCrossing = evaluateCadPart(doc(cutter(removed, true))).outputs[0].brep;
+    assert.equal(bindStraightSweepDisjointBoxBindings(a, nearOrCrossing, stripped, 1e-6, trace), undefined);
+  }
 });
