@@ -12,6 +12,7 @@ import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { polynomialRunSurface } from './polynomial-run.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath, type QuarterSweepContactProof } from './rolling-contact-fit.js';
+import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
 export type { QuarterSweepContactProof } from './rolling-contact-fit.js';
 
 type XY = [number, number];
@@ -505,7 +506,8 @@ export interface FilletReport {
 }
 type Face = Brep['faces'][number];
 /** A face for the solve: its sheet, and its trimmed region in its (u, v) as polygons (outer first). */
-interface Side { readonly face: Face; readonly sheet: Sheet; readonly rings: XY[][]; readonly margin: number }
+interface Side { readonly face: Face; readonly sheet: Sheet; readonly rings: XY[][]; readonly margin: number;
+  readonly finiteContact?: { readonly chart: FiniteRuledContactChart; readonly rim: FiniteRuledContactChart['rims'][number]; used: boolean } }
 /** The surface carried on along each straight direction (degree 1, two rows: a plane, an extrusion, a cone's ruling) by k times its length either way — exactly the same surface, room for a tool running past the face. */
 export function extendedSurface(S: Surface, k = 2): Surface {
   let P = S.controlPoints.map(r => r.map(q => [...q] as Point));
@@ -626,6 +628,12 @@ function contactOk(side: Side, uv: XY, p: Point, check: Check): boolean {
   if (check === false || insideFace(side, uv)) return true;
   if (check === true) return false;
   for (const e of check) if (dot(sub(p, e.o), e.n) > e.tol) return true;
+  if (side.finiteContact) {
+    const { chart, rim } = side.finiteContact;
+    // extendedSurface's exact degree-one k=2 map; V keeps its original native parameter.
+    const original: XY = [5 * (uv[0] - chart.u[0]) / (chart.u[1] - chart.u[0]) - 2, uv[1]];
+    if (finiteRuledEndContact(chart, rim, original, check)) { side.finiteContact.used = true; return true; }
+  }
   return false;
 }
 /** Solves a station on any pair of the sides' faces (the last pair first), its contacts inside the faces they lie on. */
@@ -731,7 +739,13 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   const quarterContact = input.quarterSweepContact && closed && input.convex && !input.radii && !shaped
     ? input.quarterSweepContact : undefined;
   const solveSide = (face: Face): Side => {
-    const side = sideOf(body, face, !closed, scaleMM);
+    let side = sideOf(body, face, !closed, scaleMM);
+    if (!closed && input.convex && input.loop.length === 1 && !input.radii && !shaped && !input.clipped?.some(Boolean)) {
+      const chart = finiteRuledContactChart(body, face);
+      const rim = chart?.rims.find(r => r.edge.curve === input.loop[0].curve
+        && (input.sideA.includes(r.cap) || input.sideB.includes(r.cap)));
+      if (chart && rim) side = { ...side, finiteContact: { chart, rim, used: false } };
+    }
     if (!quarterContact || (face.id !== quarterContact.capId && !quarterContact.wallIds.includes(face.id))) return side;
     // The exact carrier normal avoids finite-difference noise in this certified station solve only.
     return { ...side, sheet: { ...side.sheet, normalAt: point => quarterSweepContactAt(quarterContact, face.id, point)?.normal } };
@@ -868,9 +882,14 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
     const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));
     const candidate = { brep, contactFaces, sides: [...As, ...Bs].map(sd => sd.face.name ?? sd.face.id), report: { edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
-    if (fixedStations) return candidate;
+    const finish = () => {
+      const contacts = [...As, ...Bs].flatMap(side => side.finiteContact?.used ? [side.finiteContact] : []);
+      registerFiniteRuledRollingTool(brep, body, contacts);
+      return candidate;
+    };
+    if (fixedStations) return finish();
     if (worst <= 1) {
-      if (!fit || (fit.contact <= tolMM && fit.tangent <= QUARTER_CONTACT_TANGENT)) return candidate;
+      if (!fit || (fit.contact <= tolMM && fit.tangent <= QUARTER_CONTACT_TANGENT)) return finish();
     }
     const positionalRate = Math.max(worst, fit ? fit.contact / tolMM : 0) ** 0.25;
     const tangentRate = fit ? (fit.tangent / QUARTER_CONTACT_TANGENT) ** (1 / 3) : 0;

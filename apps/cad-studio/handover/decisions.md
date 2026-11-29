@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2348: [Finish the fitted square helix end Fillets](notes/fitted-helix-end-contact-2026-11-30/README.md), #787. Retain the finite ruled-wall contact intervals, revisit the missed neighboring cut and verify two editable Fillets in Studio.
 - D2347: [Make fitted helix end edges addressable for Fillet](notes/fitted-helix-terminal-fillet-2026-11-30/README.md), #787. Use the original pick names and qualify the editable Fillet on one terminal edge in Studio.
 - D2346: [Bind the edges of a quarter Sweep radial box cut](notes/quarter-sweep-radial-box-charts-2026-11-30/README.md), #787. Prove the finite cut and keep the source torus charts with their rational seam parameters.
 - D2345: [Retain charts on a straight circular Sweep box cut](notes/straight-sweep-terminal-box-charts-2026-11-30/README.md), #787. Preserve the native Boolean result, measure all six edges and verify the edited cut after desktop Open.

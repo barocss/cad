@@ -42,6 +42,8 @@ import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { maxAt, minAt } from '../core/extent.js';
+import { finiteRuledContactIntervals, finiteRuledRollingTool, type FiniteRuledRollingTool } from './finite-ruled-contact.js';
+import { prepareFittedStockInteriorProof } from './fitted-stock-volume-proof.js';
 
 export type AnalyticBooleanOperation = 'union' | 'intersection' | 'difference';
 
@@ -135,7 +137,11 @@ interface GFace {
   id: string;
   /** Whole, natively bound cylinder joins inherited from an Exact Sweep, including their planar peers. */
   nativeRulings?: readonly Curve[];
+  /** Original tool contact subranges enclosed on this finite, coefficient-bound stock wall. */
+  finiteContacts?: ReadonlyMap<Curve, FiniteContactRange>;
+  clippedContactOwners?: Set<string>;
 }
+interface FiniteContactRange { readonly ranges: readonly [number, number][]; readonly owners: readonly string[] }
 /** A 3D curve piece: a segment, or an arc about c in the plane ⊥ n from u through `sweep` (≥ 0, CCW about n). */
 type Curve3 = { kind: 'line'; p: P3; q: P3 } | { kind: 'arc'; c: P3; n: P3; r: number; u: P3; sweep: number }
   /** A smooth curve on the parameter range t0 → t1 (either order). */
@@ -739,6 +745,86 @@ function edgeOnSurface(f: GFace, g: GFace, tol: number): boolean {
   }
   return false;
 }
+function finiteContactOn(stock: GFace, face: string): boolean {
+  if (!stock.finiteContacts) return false;
+  for (const record of stock.finiteContacts.values()) if (record.ranges.length && record.owners.includes(face)) return true;
+  return false;
+}
+
+function nativeEdgeOwners(brep: Brep): Map<string, string[]> {
+  const faces = new Map(brep.loops.map(loop => [loop.id, loop.face]));
+  const uses = new Map<string, Brep['coedges'][number][]>();
+  for (const use of brep.coedges) {
+    const list = uses.get(use.edge);
+    if (list) list.push(use); else uses.set(use.edge, [use]);
+  }
+  const result = new Map<string, string[]>();
+  for (const [id, list] of uses) {
+    if (list.length !== 2 || list[0].twin !== list[1].id || list[1].twin !== list[0].id || list[0].sense === list[1].sense) continue;
+    const a = faces.get(list[0].loop), b = faces.get(list[1].loop);
+    if (a && b && a !== b) result.set(id, [a, b]);
+  }
+  return result;
+}
+
+/** Bind a continued rolling tool to every blend patch's actual contact edge on its original stock wall. */
+function prepareFiniteContactCuts(receipt: FiniteRuledRollingTool, a: Brep, b: Brep, A: readonly GFace[], B: readonly GFace[],
+  contact: ReadonlySet<string>, rounded: ReadonlySet<string>, tol: number) {
+  const refuse = () => new Refused('the continued rolling-tool contact cannot be bound to its original finite boundary');
+  if (receipt.stock !== a || receipt.contacts.length !== 1 || b.source.family !== 'rolling-ball-tool') throw refuse();
+  const insideStock = prepareFittedStockInteriorProof(a);
+  if (!insideStock) throw refuse();
+  const { chart, rim } = receipt.contacts[0], stock = A.find(face => face.id === chart.face.id);
+  if (!stock || stock.surf.kind !== 'nurbs' || !rounded.has(baseName(chart.face.name ?? '')) || !rounded.has(baseName(rim.cap.name ?? ''))) throw refuse();
+  const toolFaces = new Map(B.map(face => [face.id, face])), toolOwners = nativeEdgeOwners(b);
+  const blendName = `${b.source.id}.face`, wallName = `${b.source.id}.wall`;
+  const blends = new Set(B.filter(face => face.name === blendName && contact.has(face.id)).map(face => face.id));
+  const bound = new Set<string>(), curves = new Map<Curve, FiniteContactRange>();
+  const seams: { curve: Curve3; a: GFace; b: GFace }[] = [];
+  for (const edge of b.edges) {
+    const owners = toolOwners.get(edge.id);
+    if (!owners || !owners.every(id => contact.has(id))) continue;
+    const blend = owners.find(id => blends.has(id));
+    if (!blend) continue;
+    const peer = owners.find(id => id !== blend)!;
+    if (blends.has(peer)) {
+      seams.push({ curve: curve3(edge.curve, true), a: toolFaces.get(blend)!, b: toolFaces.get(peer)! });
+    } else if (toolFaces.get(peer)?.name === wallName) {
+      const ranges = finiteRuledContactIntervals(chart, edge.curve, tol);
+      if (!ranges) continue;
+      if (bound.has(blend)) throw refuse();
+      bound.add(blend); curves.set(edge.curve, { ranges, owners });
+    }
+  }
+  if (!bound.size || bound.size !== blends.size) throw refuse();
+  const clippedOwners = new Set<string>();
+  stock.finiteContacts = curves;
+  stock.clippedContactOwners = clippedOwners;
+  const stockOwners = nativeEdgeOwners(a), neighbors = new Set<GFace>();
+  for (const track of chart.tracks) {
+    const peer = stockOwners.get(track.id)?.find(id => id !== stock.id), face = A.find(f => f.id === peer);
+    if (face?.surf.kind === 'nurbs') neighbors.add(face);
+  }
+  return { clippedOwners, blendName, blends, neighbors, seams, insideStock };
+}
+
+/** A cut can reach a shared blend seam after its next patch has already been visited. */
+function revisitFiniteContactSeams(plan: ReturnType<typeof prepareFiniteContactCuts>, uncut: ReadonlyMap<GFace, Set<GFace>>,
+  tol: number, span: number, touched: P3[]): void {
+  for (const [stock, remaining] of uncut) for (const seam of plan.seams) {
+    const target = remaining.has(seam.a) ? seam.a : remaining.has(seam.b) ? seam.b : undefined;
+    if (!target) continue;
+    const donor = target === seam.a ? seam.b : seam.a;
+    if (remaining.has(donor)) continue;
+    const reachesSeam = donor.cuts.some(cut => [0, 1].some(u => {
+      const point = to3(donor, segAtAny(cut, u));
+      return offSurface(stock, point, tol) <= tol && onCurve(seam.curve, point, tol) !== null;
+    }));
+    if (!reachesSeam) continue;
+    remaining.delete(target);
+    cutPair(stock, target, tol, span, false, touched);
+  }
+}
 /** A face's domain box for marching (its boundary's samples, padded; a patch's clamped to its domain), made once a face. */
 const marchBoxes = new WeakMap<GFace, [XY, XY]>();
 /**
@@ -777,6 +863,21 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) for (const ring of [f.region.outer, ...f.region.holes]) for (const seg of ring) {
       const k = curve3Of(f, seg), key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
       if (key && seen.has(key)) continue;
+      const finite = k.kind === 'param' && k.src ? g.finiteContacts?.get(k.src) : undefined;
+      if (finite && k.kind === 'param') {
+        let added = false, clipped = false;
+        for (const [a, b] of finite.ranges) {
+          const lo = Math.max(Math.min(k.t0, k.t1), a), hi = Math.min(Math.max(k.t0, k.t1), b);
+          if (!(hi > lo)) continue;
+          const piece = { ...k, t0: k.t1 > k.t0 ? lo : hi, t1: k.t1 > k.t0 ? hi : lo };
+          if (len(sub(startOf(piece), endOf(piece))) <= tol) continue;
+          g.cuts.push(curve2(g, piece, tol)); added = true;
+          clipped ||= lo > Math.min(k.t0, k.t1) || hi < Math.max(k.t0, k.t1);
+        }
+        if (key && added) { seen.add(key); contactCuts.set(g, seen); }
+        if (clipped) for (const owner of finite.owners) g.clippedContactOwners?.add(owner);
+        continue;
+      }
       if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) continue;
       const c2 = curve2(g, k, tol);
       if (g.surf.kind === 'plane' && INNER_3.every(u => locateInRegion(segAtAny(c2, u), g.region, 10 * tol) === 'out')) {
@@ -1611,8 +1712,23 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   if (trace) { registerFaceSources(A, trace); registerFaceSources(B, trace); }
   // 1. Cuts.
   const contact = new Set(options.contactFaces ?? []), rounded = new Set((options.contactWith ?? []).map(baseName));
-  const touchedAt: P3[] = [];
-  for (const fa of A) for (const fb of B) if (boxesMeet(fa, fb, tol)) cutPair(fa, fb, tol, span, contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? '')) && edgeOnSurface(fb, fa, tol), touchedAt);
+  const receipt = finiteRuledRollingTool(b);
+  if (receipt && operation !== 'difference') throw new Refused('a continued rolling tool requires a Difference');
+  const finite = receipt && prepareFiniteContactCuts(receipt, a, b, A, B, contact, rounded, tol);
+  const touchedAt: P3[] = [], uncut = new Map<GFace, Set<GFace>>();
+  for (const fa of A) for (const fb of B) if (boxesMeet(fa, fb, tol)) {
+    const before = fa.cuts.length;
+    const touching = contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? ''))
+      && (finiteContactOn(fa, fb.id) || edgeOnSurface(fb, fa, tol));
+    cutPair(fa, fb, tol, span, touching, touchedAt);
+    if (finite?.neighbors.has(fa) && finite.blends.has(fb.id) && fa.cuts.length === before) {
+      let candidates = uncut.get(fa);
+      if (!candidates) uncut.set(fa, candidates = new Set<GFace>());
+      candidates.add(fb);
+    }
+  }
+  if (finite) revisitFiniteContactSeams(finite, uncut, tol, span, touchedAt);
+  if (finite && !finite.clippedOwners.size) throw new Refused('the continued rolling tool has no admitted partial contact on its original wall');
   // A cut running along a face's own boundary (two finished edges meeting in a mitre already edged
   // there) adds nothing but slivers. (One that runs along it for most of its length and across the face for the rest —
   // a coplanar floor's line across a wall's foot, then along the floor's own edge — keeps the parts off the boundary,
@@ -1640,6 +1756,10 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       const p2 = regionInteriorPoint(region); if (!p2 || Math.abs(regionArea(region)) <= tol * tol) continue;
       const x = to3(f, p2), other = f.solid === 0 ? B : A;
       let where = classify(x, normalOut(f, x), other, tol);
+      // A narrow blend piece can fall between the sampled rays used for a fitted stock wall.
+      // Only reclassify an affected tool face when its actual region witness is certified inside the original shell.
+      if (where === 'out' && f.solid === 1 && finite?.clippedOwners.has(f.id)
+        && f.name === finite.blendName && finite.insideStock(x)) where = 'in';
       // (A piece whose point lies on the other solid's surface where that surface only touches it — a plane tangent to
       // a cylinder along a ruling, the domain's middle on that line — is judged at other points of it, the first clear
       // one deciding; a piece on a coincident surface stays on it. L4 fuzz 56, D205. Planar pieces too: a box's face
@@ -1699,6 +1819,11 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     // Qualified rebinds preserve all stitched face IDs, including each face's source attribution.
     const sources = trace.results.get(stitched);
     if (sources) trace.results.set(result, sources);
+  }
+  if (finite) {
+    const report = checkBrep(result, { strict: true });
+    if (!report.valid || result.bodies.length !== 1 || report.topology[0]?.genus !== 0 || openByBody(result))
+      throw new Refused(`the clipped rolling-tool contact does not leave one closed solid${report.issues[0] ? `: ${report.issues[0]}` : ''}`);
   }
   if (!touches.length) {
     const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;

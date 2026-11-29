@@ -306,22 +306,32 @@ test('fitted square Sweep publishes the existing edge picks across a section edi
   assert.deepEqual(reopened.outputs[0].brep, after);
 });
 
-test('a named fitted Sweep end edge accepts an editable circular fillet', () => {
+function checkTerminalFilletWorkflow(edge, faceCount, volumes, walls) {
   const input = JSON.parse(readFileSync(new URL('./fixtures/fitted-helix-terminal-fillet.json', import.meta.url), 'utf8'));
   const [{ brep: stock }] = evaluateCadPart(input).outputs;
   const cap = faceGeometry(stock.faces.find(face => face.name === 'w.end'));
   assert.equal(cap.kind, 'plane');
   const fillet = radius => ({ ...input, features: [...input.features,
-    { id: 'f', kind: 'fillet', target: 'w', edges: ['w_ende2'], radius }] });
+    { id: 'f', kind: 'fillet', target: 'w', edges: [edge], radius }] });
   const check = (snapshot, radius, volume) => {
     const [output] = snapshot.outputs, { brep } = output;
     const report = checkBrep(brep, { strict: true });
     assert.ok(report.valid, report.issues.join('\n'));
     assert.equal(report.topology[0].genus, 0);
-    assert.deepEqual(output.filletTargets, ['w_ende2']);
+    assert.deepEqual(output.filletTargets, [edge]);
     near(brepMassProperties(brep, 1, { quadratureSegments: 32 }).volume, volume, 1e-6, 'retained volume');
     const faces = brep.faces.filter(face => face.name.startsWith('f.face'));
-    assert.equal(faces.length, 4);
+    assert.equal(faces.length, faceCount);
+    const blends = new Set(faces.map(face => face.id));
+    const faceByLoop = new Map(brep.loops.map(loop => [loop.id, loop.face]));
+    const useById = new Map(brep.coedges.map(use => [use.id, use]));
+    const adjacent = new Set();
+    for (const use of brep.coedges) {
+      if (!blends.has(faceByLoop.get(use.loop))) continue;
+      const peer = faceByLoop.get(useById.get(use.twin).loop);
+      if (!blends.has(peer)) adjacent.add(brep.faces.find(face => face.id === peer).name);
+    }
+    assert.deepEqual([...adjacent].sort(), ['w.end', ...walls]);
     for (const face of faces) for (const v of [.13, .38, .62, .87]) {
       const centres = [.1, .27, .51, .69, .92].map(u => {
         const { point, du, dv } = evaluateSurfaceD1(face.surface, u, v);
@@ -334,12 +344,23 @@ test('a named fitted Sweep end edge accepts an editable circular fillet', () => 
     }
   };
   const first = evaluateCadPart(fillet(.15));
-  check(first, .15, 512.5842946064523);
+  check(first, .15, volumes[0]);
   const edited = reevaluate(first, { document: fillet(.25) });
-  check(edited, .25, 512.567514155136);
+  check(edited, .25, volumes[1]);
   const reopened = loadCadPart(saveCadPart(edited));
   assert.deepEqual(reopened.outputs[0].brep, edited.outputs[0].brep);
-  check(reopened, .25, 512.567514155136);
+}
+
+test('a named fitted Sweep end edge accepts an editable circular fillet', () => {
+  checkTerminalFilletWorkflow('w_ende2', 4, [512.5842946064523, 512.567514155136], ['w.side1', 'w.side2', 'w.side3']);
+});
+
+test('the first fitted Sweep end edge keeps the shared cut through edit and reopen', () => {
+  checkTerminalFilletWorkflow('w_ende0', 4, [512.5840823699546, 512.5665470435083], ['w.side0', 'w.side1', 'w.side3']);
+});
+
+test('the second fitted Sweep end edge keeps its finite contact through edit and reopen', () => {
+  checkTerminalFilletWorkflow('w_ende1', 5, [512.5842214930221, 512.5671867024307], ['w.side0', 'w.side1', 'w.side2']);
 });
 
 function dSection(radius = 1, plane = sectionPlane) {
