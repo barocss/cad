@@ -111,6 +111,14 @@ This is weak JavaScript Number aggregate evidence outside CI. The helper's `spar
 
 The external source and inputs are recorded in the `6a4388feb-part-model-saved-point-supplement` evidence archive. From the frozen test-source directory, run `node --test controls.mjs`, then `node supplement.mjs /absolute/new/report.json PACKET_SHA256` against its pinned saved inputs. This is external test-source usage, not a new public API option.
 
+### Repeat the complete Sew and Shell-walls owners
+
+Run `pnpm --filter @barocss/cad-projection test sew-shell-public sew-shell-control` to repeat the whole original `barocss-cad/test/sew-solid.test.mjs` (five callbacks) and `part-shell-walls.test.mjs` (three callbacks). Original inputs, reports, assertions, expected refusals and every returned output remain intact. The Sew gap 0.5/tolerance 0.6 and roof dz 0.02/tolerance 0.021 are preserved, without repair or tighter geometry substituted for them.
+
+Fresh live runs used a separate Node process for each complete unit, sharing the same immutable publication-shaped CAD/Projection stage. Sew produced ten groups (eight models and two actual `importStep` B-reps); Shell-walls produced 15 model groups. The 25 B-rep occurrences were retained; all 50 raw documents and 150 SVG/CPU PNG assets were returned/saved/validated, with the camera above, quality 12, hidden lines off and selected blue fills. The two original returned STEP texts and five saved CAD strings were saved before caller checks, without added parse/reimport. Both expected Sew STEP-export throws remain recorded.
+
+Root passed 15 pure controls and strict conformance declarations/tests. Native before/after own-data parity and source/asset guards passed separately for each process. The saved audit verified 75 PNGs, 75 SVGs and 112 wire records; it did not parse every wire JSON and provides no geometry proof. Fresh full Projection tests (313/313), library types/build and coverage passed with source-after exact and unchanged runtime/dist bytes. The fresh source-removed packed Node/strict ES2022/no-DOM consumer also passed both complete units. All 150 new SVG/PNG files match the accepted live bytes and all 50 diagnostic raw JSON documents are complete. Five CAD strings are byte-exact; the two STEP texts differ only in their `FILE_NAME` ISO timestamp spans between processes, with all other bytes equal. Original files are retained without normalization or replay. No sparse CI, physical or whole-image qualification or primary status promotion is made. Loft 042/#820 and Band #861 remain unresolved in their recorded scope.
+
 ## API
 
 - `projectGeometry(items, options?)` projects a mixed scene and returns `{ views, diagnostics, notes, coverage, complete, partial }`.

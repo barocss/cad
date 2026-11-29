@@ -19873,5 +19873,175 @@
       "supplement": "node supplement.mjs /absolute/new/report.json PACKET_SHA256",
       "inputs": "Pinned saved records only; no model evaluation."
     }
+  },
+  "sewShellWholeOwnerConformanceCheckpoint": {
+    "status": "complete-original8-live-broad-and-fresh-packed-pass-no-geometry-qualification",
+    "sourceBaseHead": "ff85a8643c20caba61329ae597016088e299db24",
+    "source": "packages/barocss-cad-projection/conformance/sew-shell-source.mjs",
+    "images": "packages/barocss-cad-projection/conformance/sew-shell-images.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/sew-shell-public.test.ts",
+      "packages/barocss-cad-projection/test/sew-shell-control.test.ts"
+    ],
+    "sourceOwners": [
+      {
+        "unit": "sew",
+        "source": "packages/barocss-cad/test/sew-solid.test.mjs",
+        "sha256": "c9cdcab4cc627dff38b1ca0bed4a392e355a3985c52a46d8534558c35ed01ef2",
+        "callbacks": 5
+      },
+      {
+        "unit": "shell-walls",
+        "source": "packages/barocss-cad/test/part-shell-walls.test.mjs",
+        "sha256": "bf7254d86f828d27f3973d7c2ce7d319a48c42f2cf2e4df0095767e80bf20743",
+        "callbacks": 3
+      }
+    ],
+    "allOriginalInputsCallsReportsAssertionsRefusalsOutputsOrderAndRepeatsRetained": true,
+    "originalSewTolerances": {
+      "gap": 0.5,
+      "tolerance": 0.6,
+      "roofDZ": 0.02,
+      "roofTolerance": 0.021,
+      "geometryRepaired": false
+    },
+    "liveStage": "One fresh Node per complete unit; same immutable canonical publication-shaped CAD/Projection stage, not a fresh packed-consumer run.",
+    "units": {
+      "sew": {
+        "callbacks": 5,
+        "groups": 10,
+        "modelSnapshots": 8,
+        "directImportedBrepGroups": 2,
+        "outputOccurrences": 8,
+        "brepOccurrences": 10,
+        "producerAttempts": 14,
+        "originalImportedCalls": 31,
+        "reportRows": 13,
+        "exchangeAttempts": 4,
+        "exchangeTextReturnsSaved": 2,
+        "nativePassed": true,
+        "nativeRecordPersisted": true,
+        "producerInventoryPassed": true,
+        "sourceGuardsPassed": true,
+        "nativeOwnDescriptorParity": true,
+        "projectionDocuments": 20,
+        "svgPngAssets": 60,
+        "receiptSHA256": "b1b2107aa39686c12d0fa21723a1d1a6608bc19234afaedc6ccaee66f4d3313b"
+      },
+      "shell-walls": {
+        "callbacks": 3,
+        "groups": 15,
+        "modelSnapshots": 15,
+        "directImportedBrepGroups": 0,
+        "outputOccurrences": 15,
+        "brepOccurrences": 15,
+        "producerAttempts": 28,
+        "originalImportedCalls": 119,
+        "reportRows": 86,
+        "exchangeAttempts": 5,
+        "exchangeTextReturnsSaved": 5,
+        "nativePassed": true,
+        "nativeRecordPersisted": true,
+        "producerInventoryPassed": true,
+        "sourceGuardsPassed": true,
+        "nativeOwnDescriptorParity": true,
+        "projectionDocuments": 30,
+        "svgPngAssets": 90,
+        "receiptSHA256": "db92fda43252c1472957ad2a8fbb7ea5d6f61a16a1a5218ed9b68df4f8c42ab1"
+      }
+    },
+    "totalMeasuredGroups": 25,
+    "totalModelSnapshots": 23,
+    "totalDirectImportStepBrepGroups": 2,
+    "totalBrepOccurrences": 25,
+    "projectionDocuments": {
+      "attempted": 50,
+      "returned": 50,
+      "saved": 50,
+      "validated": 50
+    },
+    "svgPngAssets": {
+      "attempted": 150,
+      "returned": 150,
+      "saved": 150,
+      "validated": 150
+    },
+    "originalStepExchange": {
+      "returnedTextsSaved": 2,
+      "expectedThrowsRetained": 2
+    },
+    "originalCadStringsSaved": 5,
+    "addedExchangeParseOrReimport": false,
+    "actualRootPureControls": 15,
+    "strictAllConformanceDeclarationsAndTests": true,
+    "skipLibCheck": false,
+    "controlReceiptSHA256": "b1a73ef50b080d65b713aa25cd3ca5ca95992bc046138e6a39e9f6701f44a2ec",
+    "externalSavedIntegrity": {
+      "passed": true,
+      "png": 75,
+      "svg": 75,
+      "wireRecordsChecked": 112,
+      "everyWireJSONParsed": false,
+      "geometryOrWholeImageQualified": false,
+      "receiptSHA256": "af2a05a87890dfc7f62edde622234939b620e623bf94bac9bec43d40351ac8bc"
+    },
+    "broadPackageTypesBuildCoverage": "PASS",
+    "freshPackedConsumer": "PASS_SOURCE_REMOVED_NODE_STRICT_ES2022_NO_DOM",
+    "segmentsPerQuarter": 12,
+    "hiddenLines": false,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "newNativeValidationQueries": false,
+    "sparseCIImplemented": false,
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "primaryPromotion": false,
+    "all78PrimaryRowsCounts748Exports16FamiliesUnchanged": true,
+    "Band861AndLoft042ScopesUnchanged": true,
+    "fullProjectionTests": 313,
+    "fullProjectionFailedOrSkipped": 0,
+    "broadSourceAfterExact": true,
+    "runtime1329Unchanged": true,
+    "broadReceiptSHA256": "c87bfd9fdc579209434fc6eefce168ca0a05ef6ab4b43709445ae0722475da6d",
+    "savedPackedByteComparison": "PASS_SCOPED_ARTIFACT_EQUIVALENCE",
+    "freshPackedReceiptSHA256": "4954493fa815656a68007df642fd046c5d994e5fa4a32b2d601b9eb1f213bcf9",
+    "savedPackedIntegrityReceiptSHA256": "dac7d0ac1ffb4b12f2d21c1e967196f1671a28d4c814ffd5efda7a6bbf5b2255",
+    "savedPackedArtifactComparison": {
+      "newSVGPNGByteExactToLive": 150,
+      "newDiagnosticRawJSONComplete": 50,
+      "originalTextReturnsCompared": 7,
+      "saveCadPartTextsByteExact": 5,
+      "STEPTextsTimestampSpanOnlyDifference": 2,
+      "STEPDifferenceScope": "FILE_NAME ISO timestamp spans only between distinct processes; complete prefixes/suffixes byte-equal.",
+      "originalFilesRetainedUnchanged": true,
+      "normalizationOrReplay": false,
+      "priorFilesCompared": 2963,
+      "priorFilesByteExact": 2962,
+      "priorSVGPNGByteExact": 2322,
+      "solePriorMetadataDifference": {
+        "artifact": "STEP file-caller receipt",
+        "fields": [
+          "directory",
+          "input"
+        ],
+        "scope": "Fresh temporary paths only."
+      },
+      "geometryOrWholeImageProof": false
+    }
   }
 }

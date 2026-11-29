@@ -388,6 +388,84 @@ console.log('Packed complete Part Model47 passed all observed model/mesh/empty S
 `;
   writeFileSync(join(temp,'part-model-smoke.mjs'),partModelSmoke);
   execFileSync(process.execPath,[join(temp,'part-model-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+  // Both complete original owners run in separate packed public-graph processes.
+  const sewShellFailures=[];
+  for (const unit of ['sew','shell-walls']) {
+    const sewShellSmoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalSewShell,SEW_SHELL_UNITS} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/sew-shell-source.mjs')).href)};
+import {assertSewShellPublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/sew-shell-images.mjs')).href)};
+const unit=${JSON.stringify(unit)};
+assert.ok(['sew','shell-walls'].includes(unit));
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw new Error('No navigator or GPU is allowed');}});
+const output=unit+'-conformance';mkdirSync(output);
+const mirror=${JSON.stringify(process.env.PROJECTION_OUT ? resolve(process.env.PROJECTION_OUT,unit+'-conformance') : null)};
+if(mirror)mkdirSync(mirror,{recursive:true});
+const prefix=ordinal=>String(ordinal).padStart(3,'0'),assets=[],rawDocuments=[],exchangeFiles=[],rawRecords=[],renderRecords=[],exchangeRecords=[];
+function persistFile(name,value,record){
+ writeFileSync(join(output,name),value,{flag:'wx'});if(record)record.localWritten=true;
+ if(mirror){writeFileSync(join(mirror,name),value,{flag:'wx'});if(record)record.mirrorWritten=true;}
+}
+function saveActual(name,value,record,names){
+ try{persistFile(name,value,record);record.written=true;names.push(name);}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}
+}
+const capture=await runOriginalSewShell({unit,repositoryRoot:${JSON.stringify(root)},nativeAPI,onEvent(phase,row){
+ if(phase==='native-returned'&&['exportStep','saveCadPart'].includes(row.name)){
+  // Save the exact original text return before it reaches its original caller/roundtrip assertion.
+  const name='exchange-'+prefix(row.ordinal)+'-'+row.name+'.step',record={call:row.ordinal,api:row.name,name,value:row.value,written:false};
+  exchangeRecords.push(record);saveActual(name,row.value,record,exchangeFiles);
+ }
+}});
+const recordMetadata=rows=>rows.map(({group,id,layout,format,call,api,name,written,localWritten,mirrorWritten,reasonPresent})=>({group,id,layout,format,call,api,name,written,localWritten:localWritten===true,mirrorWritten:mirrorWritten===true,reasonPresent:reasonPresent===true}));
+const nativeSummary={unit,node:process.version,browser:false,gpu:false,nativePassed:capture.nativePassed,acceptanceMode:capture.acceptanceMode,sourceProof:capture.sourceProof,sourceAfter:capture.sourceAfter,sourceAfterExact:capture.sourceAfterExact,sourceAfterScope:'complete original unit owner SHA from admitted loader',callbacks:capture.callbacks.length,callbackResults:capture.callbacks.map(row=>({ordinal:row.ordinal,invoked:row.invoked,settled:row.settled,rejected:row.rejected,originalFailed:row.originalFailed,reasonPresent:row.reasonPresent})),producerAttempts:capture.producerAttempts.length,groupsObserved:capture.producerGroups.length,models:capture.producerGroups.filter(group=>group.kind==='model').length,directBReps:capture.producerGroups.filter(group=>group.kind==='brep').length,snapshotBRepOccurrences:capture.outputs.length,retainedOriginalRows:capture.calls.length,reports:capture.reportRows.length,counters:capture.counters,observationScope:capture.observationScope,exchangeCalls:capture.exchangeRows.map(row=>({ordinal:row.ordinal,callback:row.callback,api:row.name,outcome:row.outcome,reasonPresent:row.reasonPresent===true,reasonType:row.reasonPresent?typeof row.reason:undefined})),exchangeFiles,exchangeRecords:recordMetadata(exchangeRecords),evidenceScope:{memoryAcceptance:true,losslessNativeGraph:false,privateProviderProof:false,diagnosticJSONIsNativeInput:false,nativeFailureGraphDurable:false},wholeImageQualified:false,generalPhysicalQualified:false,sparseCIImplemented:false};
+// This small diagnostic preserves observed facts and saved text names even if original native acceptance fails.
+persistFile('native-receipt.json',JSON.stringify({...nativeSummary,overallAccepted:false,phase:'native-before-2D'},null,2)+String.fromCharCode(10));
+assert.equal(capture.nativePassed,true,'The complete original unit assertions, observation, source and cleanup must pass before any2D.');
+const result=await assertSewShellPublicImages(capture,projection,{unit,
+ document(group,id,value){const name=prefix(group)+'-'+id+'-raw.json',record={group,id,name,value,written:false};rawRecords.push(record);saveActual(name,JSON.stringify(value,null,2)+String.fromCharCode(10),record,rawDocuments);},
+ asset(group,name,value){const filename=prefix(group)+'-'+name,[layout,format]=name.split('.'),record={group,layout,format,name:filename,value,written:false};renderRecords.push(record);saveActual(filename,value,record,assets);},
+});
+const G=capture.producerGroups.length,checks=[];
+function check(stage,run){try{run();}catch(reason){checks.push({stage,reasonPresent:true,reason});}}
+// Deferred acceptance never replaces or tunes original geometry/criteria. G is measured after native acceptance.
+check('whole-native-source',()=>{
+ assert.equal(capture.acceptanceMode,'in-memory-original-assertions');assert.equal(Object.hasOwn(capture,'finalNativeRecordDurable'),false);
+ assert.equal(capture.callbacks.length,SEW_SHELL_UNITS[unit].registrations);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
+ assert.equal(capture.sourceProof.unit,unit);assert.equal(capture.sourceProof.owner,SEW_SHELL_UNITS[unit].name);assert.equal(capture.sourceProof.sha256,SEW_SHELL_UNITS[unit].sha256);
+});
+check('actual-producer-inventory',()=>{
+ assert.ok(G>0);assert.equal(G,capture.producerAttempts.filter(row=>row.callRow.outcome==='returned').length);assert.ok(capture.producerGroups.every(group=>group.complete));assert.equal(nativeSummary.models,capture.snapshots.length);
+ if(unit==='sew'){
+  assert.equal(nativeSummary.directBReps,2);assert.equal(capture.exchangeRows.filter(row=>row.name==='exportStep'&&row.outcome==='returned').length,2);assert.equal(capture.exchangeRows.filter(row=>row.name==='exportStep'&&row.outcome==='threw').length,2);
+ }else assert.equal(nativeSummary.directBReps,0,'Original faceGeometry reports are not geometry producers.');
+});
+check('all-required-scenes-and-renders',()=>{
+ assert.deepEqual(result.errors,[]);assert.equal(result.groupsObserved,G);assert.equal(result.cases.length,G);assert.equal(result.projectionAttempts,2*G);assert.equal(result.projectionReturns,2*G);assert.equal(result.projectionValidated,2*G);assert.equal(result.renderAttempts,6*G);assert.equal(result.renderReturns,6*G);assert.equal(result.renderValidated,6*G);assert.equal(result.assetAttempts,6*G);assert.equal(result.assetReturns,6*G);assert.equal(result.directBrepGroups,nativeSummary.directBReps);
+ assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.sparseCIImplemented,false);
+});
+check('all-returned-evidence-sinks',()=>{
+ const expectedAssets=[],expectedRaw=[];for(const group of capture.producerGroups){for(const id of ['single','four'])expectedRaw.push(prefix(group.ordinal)+'-'+id+'-raw.json');for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(prefix(group.ordinal)+'-'+layout+'.'+format);}
+ assert.deepEqual([...assets].sort(),expectedAssets.sort());assert.deepEqual([...rawDocuments].sort(),expectedRaw.sort());assert.equal(renderRecords.length,6*G);assert.ok(renderRecords.every(row=>row.written));assert.equal(rawRecords.length,2*G);assert.ok(rawRecords.every(row=>row.written));
+ const returnedTexts=capture.exchangeRows.filter(row=>row.outcome==='returned');assert.equal(exchangeRecords.length,returnedTexts.length);assert.ok(exchangeRecords.every(row=>row.written));
+ for(let i=0;i<returnedTexts.length;i++){assert.equal(exchangeRecords[i].value,returnedTexts[i].value);assert.equal(exchangeRecords[i].call,returnedTexts[i].ordinal);}
+});
+// Compact JSON is diagnostic only: no PNG array state, lossless native graph, own-value/private proof or native reinput.
+const receipt={...nativeSummary,overallAccepted:capture.nativePassed&&result.errors.length===0&&checks.length===0,groupsObserved:result.groupsObserved,projectionAttempts:result.projectionAttempts,projectionReturns:result.projectionReturns,projectionValidated:result.projectionValidated,renderAttempts:result.renderAttempts,renderReturns:result.renderReturns,renderValidated:result.renderValidated,assetAttempts:result.assetAttempts,assetReturns:result.assetReturns,emptyGroups:result.emptyGroups,directBrepGroups:result.directBrepGroups,errorCount:result.errors.length,errors:result.errors.map(row=>({stage:row.stage,group:row.group,id:row.id,layout:row.layout,format:row.format,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),acceptanceErrors:checks.map(row=>({stage:row.stage,reasonPresent:true,reasonType:typeof row.reason})),assets,rawDocuments,rawRecords:recordMetadata(rawRecords),renderRecords:recordMetadata(renderRecords),diagnosticJSON:{losslessOwnValue:false,nativeInput:false,fullSavedVerifierParity:false},wholeImageQualified:result.wholeImageQualified,generalPhysicalQualified:result.generalPhysicalQualified,sparseCIImplemented:result.sparseCIImplemented};
+persistFile('receipt.json',JSON.stringify(receipt,null,2)+String.fromCharCode(10));
+assert.equal(receipt.overallAccepted,true,'Original native acceptance and every required scene/render/inventory/sink/source check must pass.');
+console.log('Packed complete original '+unit+' passed every measured model/direct/empty Scene batch; physical and whole-image scope remain unqualified.');
+`;
+    writeFileSync(join(temp,unit+'-smoke.mjs'),sewShellSmoke);
+    try { execFileSync(process.execPath,[join(temp,unit+'-smoke.mjs')],{cwd:temp,stdio:'inherit'}); }
+    catch (reason) { sewShellFailures.push({unit,reason}); }
+  }
+  // Preserve either child failure and still attempt the other complete unit in its fresh process.
+  if(sewShellFailures.length)throw new AggregateError(sewShellFailures.map(row=>row.reason),'Complete Sew/Shell packed consumer failed.',{cause:sewShellFailures[0].reason});
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
@@ -397,6 +475,7 @@ console.log('Packed complete Part Model47 passed all observed model/mesh/empty S
     for (const unit of ['arc', 'straight']) cpSync(join(temp,'exact-sweep-'+unit),join(destination,'exact-sweep-'+unit),{recursive:true});
     cpSync(join(temp,'band-conformance'),join(destination,'band-conformance'),{recursive:true});
     cpSync(join(temp,'part-model-conformance'),join(destination,'part-model-conformance'),{recursive:true});
+    for (const unit of ['sew','shell-walls']) cpSync(join(temp,unit+'-conformance'),join(destination,unit+'-conformance'),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
