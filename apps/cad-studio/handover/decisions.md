@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2346: [Bind the edges of a quarter Sweep radial box cut](notes/quarter-sweep-radial-box-charts-2026-11-30/README.md), #787. Prove the finite cut and keep the source torus charts with their rational seam parameters.
 - D2345: [Retain charts on a straight circular Sweep box cut](notes/straight-sweep-terminal-box-charts-2026-11-30/README.md), #787. Preserve the native Boolean result, measure all six edges and verify the edited cut after desktop Open.
 - D2344: [Bind the circular quarter Sweep Fillet contacts](notes/quarter-sweep-fillet-contact-charts-2026-11-30/README.md), #787. Verify both support charts and the same contact measurements in desktop Studio and the local Agent.
 - D2343: [Bound the circular quarter Sweep end Fillet](notes/quarter-sweep-fillet-radius-limit-2026-11-30/README.md), #787. Refuse the oversized ball and qualify the editable positive result against an independent contact and volume calculation.

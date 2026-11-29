@@ -28,6 +28,7 @@ import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, ruling
 import { bindRacetrackAccessBindings, racetrackAccessCandidate } from './racetrack-access-bindings.js';
 import { bindOpenRmfEndCutBindings, openRmfEndCutCandidate } from './open-rmf-end-cut-bindings.js';
 import { bindStraightSweepEndCutBindings, straightSweepEndCutCandidate } from './straight-sweep-end-cut-bindings.js';
+import { bindQuarterSweepRadialCutBindings, quarterSweepRadialCutCandidate } from './quarter-sweep-radial-cut-bindings.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf, tessellateBrep } from './brep-tessellate.js';
 import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
@@ -1590,7 +1591,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   const racetrackAccess = operation === 'difference' && racetrackAccessCandidate(a, b);
   const fittedSweepEndCut = operation === 'difference' && options.exactEdges !== false && openRmfEndCutCandidate(a, b);
   const straightSweepEndCut = operation === 'difference' && options.exactEdges !== false && straightSweepEndCutCandidate(a, b);
-  if (racetrackAccess || fittedSweepEndCut || straightSweepEndCut) trace ??= faceSourceTrace(a, b);
+  const quarterSweepRadialCut = operation === 'difference' && options.exactEdges !== false && quarterSweepRadialCutCandidate(a, b);
+  if (racetrackAccess || fittedSweepEndCut || straightSweepEndCut || quarterSweepRadialCut) trace ??= faceSourceTrace(a, b);
   if (options.edgeFitTolerance !== undefined && !(Number.isFinite(options.edgeFitTolerance) && options.edgeFitTolerance > 0)) throw new BrepError('INPUT', 'analytic Boolean: edge fit tolerance must be positive and finite');
   const edgeFit = options.edgeFitTolerance === undefined ? undefined : Math.min(tol / 4, options.edgeFitTolerance);
   if ((operation === 'intersection' || operation === 'union') && !exactDomainMap) {
@@ -1690,6 +1692,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       result = bindOpenRmfEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
     else if (straightSweepEndCut)
       result = bindStraightSweepEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+    else if (quarterSweepRadialCut)
+      result = bindQuarterSweepRadialCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
   }
   if (trace && result !== stitched) {
     // Qualified rebinds preserve all stitched face IDs, including each face's source attribution.

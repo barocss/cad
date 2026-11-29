@@ -1,13 +1,14 @@
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { basis, curveDomain, curveEvaluator, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { same } from '../core/structural-equality.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
+import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
 import { circleOf, planar } from './brep-tessellate.js';
+import { isoCurve, parameterizeQuadraticTrim } from './native-quadratic-chart.js';
 import { fitOffsetRingTrim, offsetRingTrim, type OffsetRingFrame } from './offset-ring-trim.js';
 import type { QuarterSweepContactProof } from '../blend/rolling-ball.js';
 
@@ -27,7 +28,6 @@ const QUARTER_WEIGHT = Math.SQRT1_2;
 const HALF_TURN_KNOTS = [0, 0, 0, .5, .5, 1, 1, 1];
 const HALF_TURN_WEIGHTS = [1, QUARTER_WEIGHT, 1, QUARTER_WEIGHT, 1];
 const ANGULAR_ROUNDOFF = 512 * Number.EPSILON;
-const ORIGIN: Point = [0, 0, 0];
 const dist = (a: Point, b: Point) => len(sub(a, b));
 
 function facePlane(face: BrepFace): Plane | undefined {
@@ -185,46 +185,15 @@ function chartCorners(surface: Surface, plane: Plane, roundoff: number): Corner[
   return fixed.flatMap(u => [bottom, top].map(v => ({ u, v, point: evaluateSurface(surface, u, v) })));
 }
 
-/** Contract the fixed-axis basis in homogeneous coordinates. The varying chart and knots are unchanged. */
-function isocurve(surface: Surface, fixU: boolean, at: number, id: string): Curve {
-  const fixed = basis(fixU ? surface.knotsU : surface.knotsV, 2, 5, at);
-  const controlPoints: Point[] = [], weights: number[] = [];
-  for (let j = 0; j < 5; j++) {
-    let weight = 0, point = ORIGIN;
-    for (const [i, value] of fixed.values.entries()) {
-      const k = fixed.start + i, u = fixU ? k : j, v = fixU ? j : k;
-      const factor = value * surface.weights[u][v];
-      weight += factor;
-      point = add(point, scale(surface.controlPoints[u][v], factor));
-    }
-    weights.push(weight);
-    controlPoints.push(scale(point, 1 / weight));
-  }
-  return { kind: 'curve', id, degree: 2, knots: fixU ? surface.knotsV : surface.knotsU, controlPoints, weights };
-}
-
-/** Normalize each quadratic's homogeneous end weights to one. Its inverse chart map is rational linear. */
+/** Return the canonical edge and rational-linear chart map for the same trim. */
 function chartTrim(surface: Surface, a: Corner, b: Corner, id: string): { edge: Curve; uv: Curve } | undefined {
   const fixU = a.u === b.u;
   if (fixU === (a.v === b.v)) return;
+  const varying = fixU ? 'v' : 'u';
   const at = fixU ? a.u : a.v, first = fixU ? a.v : a.u, last = fixU ? b.v : b.u;
-  const lo = Math.min(first, last), hi = Math.max(first, last), span = hi - lo;
-  if (!(span > ANGULAR_ROUNDOFF)) return;
-  const original = curvePiece(isocurve(surface, fixU, at, id), lo, hi, id);
-  const normalize = (t: number) => (t - lo) / span;
-  const uvPoint = (t: number): Point => fixU ? [at, t, 0] : [t, at, 0];
-  const edgeWeights = [1], uvWeights = [1], uvPoles = [uvPoint(lo)], uvKnots = [0, 0];
-  for (let i = 0; i + 2 < original.weights.length; i += 2) {
-    const w0 = original.weights[i], w1 = original.weights[i + 1], w2 = original.weights[i + 2];
-    const end = original.knots[i + 3];
-    edgeWeights.push(w1 / Math.sqrt(w0 * w2), 1);
-    uvWeights.push(uvWeights[uvWeights.length - 1] * Math.sqrt(w0 / w2));
-    uvKnots.push(normalize(end));
-    uvPoles.push(uvPoint(end));
-  }
-  uvKnots.push(1);
-  const edge = { ...original, knots: original.knots.map(normalize), weights: edgeWeights };
-  const uv: Curve = { kind: 'curve', id: 'pcurve', degree: 1, knots: uvKnots, controlPoints: uvPoles, weights: uvWeights };
+  const lo = Math.min(first, last), hi = Math.max(first, last);
+  if (!(hi - lo > ANGULAR_ROUNDOFF)) return;
+  const { edge, uv } = parameterizeQuadraticTrim(isoCurve(surface, varying, at, id), varying, at, lo, hi, id);
   return first < last ? { edge, uv } : { edge: curveReversed(edge), uv: curveReversed(uv) };
 }
 
