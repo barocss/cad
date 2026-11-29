@@ -18353,9 +18353,10 @@
   "nativeCircularContourBudgets": {
     "coefficientQualification": {
       "limit": 2000000,
-      "unit": "explicit charged coefficient/setup work",
+      "unit": "explicit charged coefficient/setup and certified native rim query work",
       "scope": "One projection call, shared across all input B-reps; no per-body reset.",
-      "owner": "packages/barocss-cad/src/brep/brep-hidden-circle-support.ts"
+      "owner": "packages/barocss-cad/src/brep/brep-hidden-circle-query-budget.ts",
+      "optionalQueryCapacity": "Reserve initial and actual-transition work on the same counter. If capacity is insufficient, discard all native initial states and use the complete original chord route before output; never refund spent work."
     },
     "torusSelfVisibility": {
       "limit": 2000000,
@@ -18363,7 +18364,7 @@
       "scope": "Separate category for one projection call, shared across all input B-reps; no per-body reset.",
       "owner": "packages/barocss-cad/src/brep/brep-hidden-torus-support.ts"
     },
-    "failure": "Each category fails explicitly on its own cap. These are two independent caps, not a combined2m allowance and not geometry tolerances.",
+    "failure": "Actual cap exhaustion, invalid reservations and genuine errors fail explicitly. Optional circular query reservation can decline before cap exhaustion and uses the existing complete-candidate chord visibility route. Circular and torus caps remain independent and preserve geometry tolerances.",
     "validation": "Final capacity and exact owning-source proof are recorded with the scoped chain-stage receipt.",
     "productionCapacity": {
       "copies": [

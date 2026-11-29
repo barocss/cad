@@ -7,6 +7,7 @@ import type { BrepFace } from './brep-core.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { circleOf } from './brep-tessellate.js';
 import { convexCylinderRimSupport } from './brep-hidden-rim-support.js';
+import { createCircularQueryBudget } from './brep-hidden-circle-query-budget.js';
 
 type Circle = NonNullable<ReturnType<typeof circleOf>>;
 type Geometry = ReturnType<typeof faceGeometry>;
@@ -17,6 +18,7 @@ export interface CircleSilhouetteSupport {
   torus(face: BrepFace): CircularTorusSupport | null;
   exactProbe(curve: Curve): boolean;
   readonly convexRim: ReturnType<typeof convexCylinderRimSupport>;
+  readonly queryBudget: ReturnType<typeof createCircularQueryBudget>;
 }
 type Support = Geometry | Torus;
 const ANGULAR = 1024 * Number.EPSILON;
@@ -24,11 +26,7 @@ const ANGULAR = 1024 * Number.EPSILON;
 /** Per-call caches cannot retain a stale certificate after a caller edits its native arrays. */
 export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport {
   const circles = new WeakMap<Curve, Circle | null>(), supports = new WeakMap<BrepFace, Support | null>(), exactProbes = new WeakSet<Curve>();
-  let work = 0;
-  const charge = (count: number) => {
-    work += count;
-    if (work > 2000000) throw new Error('Circular silhouette coefficient work budget exceeded.');
-  };
+  const queryBudget = createCircularQueryBudget(), charge = queryBudget.charge;
   const circle = (curve: Curve): Circle | null => {
     if (circles.has(curve)) return circles.get(curve)!;
     charge(4 * (curve.controlPoints.length + curve.knots.length + curve.weights.length) + 64);
@@ -65,7 +63,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     } else result = checkedTorus(S, circle);
     supports.set(face, result); return result;
   };
-  const convexRim = convexCylinderRimSupport(toward, { circle, charge,
+  const convexRim = convexCylinderRimSupport(toward, { circle, charge, chargeQuery: queryBudget.query,
     primitive(face) { const g = support(face); return g?.kind === 'plane' || g?.kind === 'cylinder' ? g : null; },
     inPlane(c, plane) { return tangentCircle(c, plane, c.e1); },
   });
@@ -79,7 +77,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     else exactProbes.delete(curve);
     return result;
   };
-  return Object.assign(qualifies, { convexRim, exactProbe(curve: Curve) { return exactProbes.has(curve); }, torus(face: BrepFace): CircularTorusSupport | null {
+  return Object.assign(qualifies, { convexRim, queryBudget, exactProbe(curve: Curve) { return exactProbes.has(curve); }, torus(face: BrepFace): CircularTorusSupport | null {
     if (face.surface.kind !== 'surface' || face.surface.degreeU !== 2 || face.surface.degreeV !== 2) return null;
     const g = support(face); return g?.kind === 'torus' ? g : null;
   } });
