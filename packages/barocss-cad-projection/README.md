@@ -73,7 +73,17 @@ Run `pnpm --filter @barocss/cad-projection test band-public band-owner-control b
 
 Every returned group uses its actual B-reps for single/four-view projections and single/four/small SVG/CPU PNG renders: 106 projections and 318 renders with the camera above, quality 12, hidden lines off and all group bodies selected for blue fill. Six distinct first-group TOP points check JavaScript Number raw-fill membership and aggregate PNG RGB only. They do not prove pixel ownership, four-pixel clearance, exact Fraction geometry, exact circles, seams, complete contours or the whole image.
 
+The following conformance checkpoint predates the post-image certificate below; its pipeline pass and then-unresolved quality notes remain historical.
+
 Fresh focused public (1/1), source controls (28/28, including seven existing Exact controls) and strict conformance types have passed. Full Projection tests (278/278), library types/build and coverage checks have passed. The packed source-removed Node/strict ES2022/no-DOM consumer also passed all 53 groups, 122 B-rep occurrences, 106 raw documents, 318 assets and six weak CI points while retaining smoke, STEP, default Sweep and exact Sweep checks. Saved attribution links the short stroke in group018 to the upper cylinder bottom rim `k.bottom|k.side0#1`; its occlusion correctness remains unresolved. Group050 retains the original backtracking chain, native rulings and sampled silhouettes; general surface/contour correctness remains unqualified. These observations establish neither a core defect nor an image-quality pass. The stronger historical Band physical verifier remains held: three first-case default reports are missing. The original strict Band report and other original reports are retained; no query is added or result fabricated to fill that gap. Feature/export statuses remain unchanged. General contour qualification remains open in [#820](https://github.com/barocss/cad/issues/820).
+
+#### Confirmed Band occlusion quality failure
+
+The selected original six-feature Band case is now `recorded-failure`: callback 6/group 18 from `barocss-cad/test/band-surface.test.mjs`, with all three actual outputs `f`, `k` and `band` retained. The native input is admitted; this is a bounded drawing-quality failure, not an unsupported input or refusal. [#861](https://github.com/barocss/cad/issues/861) records an upper-cylinder bottom-rim arc marked visible despite a nearer opaque native Band face.
+
+A later saved-coefficient proof passed 17 controls. It certifies a front-facing hit more than 0.495 mm nearer for one original NURBS edge point at parameter 5/16 and for a distinct nearby emitted ellipse point, each on its own unchanged viewing ray. Exact Fraction/Bernstein bounds cover a 1e-8 mm XY neighborhood, not the whole visible interval. No mesh/probe cause, fresh upstream-main reproduction, regression, general exact-HLR contract or whole-image pass is established. Group 050 remains unqualified, and the separate legacy verifier still lacks three first-case default reports. No runtime fix is claimed.
+
+Current primary counts are 40 current-pass, 28 not-run, six historical-only, three recorded-pass and one recorded-failure (78 total). The other 77 feature rows, 748 runtime exports and 16 families are unchanged. Earlier pipeline/weak-CI passes remain valid within their recorded scope; they do not override this later bounded counterexample.
 
 ## API
 

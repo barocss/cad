@@ -339,6 +339,15 @@
         "packed-node-no-dom"
       ],
       "scope": "Validated bounded source440 native-consumer checkpoint. Original777two strict/native/display recover;14 mandatory controls/kernel49,closed2 native/mass+fixedTOP/RIGHT only, freshCAD19/Projection237/Model67/Agent6/packed consumer. Known missing rails779 prevents wholeclosedprojection;778 priorruntime quality gap separate. No primary rows changed; policy6 remain failures; PDF unrun."
+    },
+    {
+      "id": "band-group18-native-occlusion-04b5-861",
+      "state": "current-scoped",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/04b5f2ec6-band-native-ray-counterexample/root-work/actual-saved-1/report.json",
+      "caseIds": [
+        "original-band19-callback6-group18-all-f-k-band-native-ray"
+      ],
+      "scope": "Post-image bounded q12 drawing-quality failure #861. Root 17 saved-math controls and exact Fraction/Bernstein native/actual emitted-point ray certificate pass; each distinct ray has a front-facing opaque Band hit at its own projected coordinates, depth >0.495 mm. Whole original19 basis/all f,k,band outputs retained; no new native queries/renders in proof. No mesh/probe cause, upstream-main repro, regression, general exact-HLR contract, whole interval/image or group050 qualification."
     }
   ],
   "features": [
@@ -1778,16 +1787,32 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "recorded",
+        "source": "packages/barocss-cad/test/band-surface.test.mjs",
+        "note": "Complete original six-feature callback 6/group 18/retained call 23, all actual f/k/band outputs. Admitted native geometry; bounded q12 occlusion quality counterexample #861.",
+        "callback": 6,
+        "group": 18,
+        "retainedCall": 23,
+        "outputs": [
+          "f",
+          "k",
+          "band"
+        ],
+        "sourceOwnerSHA256": "ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa"
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "recorded-failure",
+      "evidence": [
+        "band-group18-native-occlusion-04b5-861"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted band-surface input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Investigate the actual ordinary occluder/probe route for #861 under the complete unchanged original f/k/band input and camera; retain the bounded failure until a fresh scoped correction is verified.",
+      "evidenceCases": [
+        {
+          "evidence": "band-group18-native-occlusion-04b5-861",
+          "case": "original-band19-callback6-group18-all-f-k-band-native-ray"
+        }
+      ]
     },
     {
       "kind": "subd",
@@ -19442,5 +19467,62 @@
       "coreIssueEstablished": false,
       "generalPhysicalOrWholeImageQualified": false
     }
+  },
+  "bandNativeOcclusionCounterexampleCheckpoint": {
+    "status": "recorded-failure-bounded-post-image-native-occlusion-quality",
+    "issue": "https://github.com/barocss/cad/issues/861",
+    "checkpoint": "04b5f2ec6cda5a5974ca74b2de55158db1972980",
+    "sourceOwner": "packages/barocss-cad/test/band-surface.test.mjs",
+    "sourceOwnerSHA256": "ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa",
+    "selectedCase": {
+      "callback": 6,
+      "group": 18,
+      "retainedCall": 23,
+      "features": 6,
+      "actualOrderedOutputs": [
+        "f",
+        "k",
+        "band"
+      ],
+      "allOutputsOpaqueAndRetained": true,
+      "nativeAdmitted": true
+    },
+    "edge": "k.bottom|k.side0#1",
+    "face": "band/band_shell/band_f3",
+    "nativeEdgeParameter": "5/16",
+    "nativeAndEmittedPointsDistinct": true,
+    "eachOwnRayHasCertifiedFrontHit": true,
+    "strictViewDepthLowerBoundMM": "99/200",
+    "emittedPointXYEnclosureMM": 1e-08,
+    "originalEdgeToleranceMM": 1e-07,
+    "originalInputsTolerancesCapsCameraQ12Unchanged": true,
+    "actualSavedMathControls": 17,
+    "proofMethod": "Exact Fraction/Bernstein bounds on complete stored native NURBS/selected-face boundaries; no ideal fit.",
+    "proofArtifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/04b5f2ec6-band-native-ray-counterexample/root-work/actual-saved-1/report.json",
+    "proofReportSHA256": "20941254d6b27bdb4758016eed6acebfa4a936bdaa650fe874b3f2c6b0515fcd",
+    "proofSourceFreezeSHA256": "68a3562189f1b35203bc0d13eeab1ee1a6355b36cf55d15308bd99fea5f43d2a",
+    "independentActualReviewSHA256": "e0d141e00038c71811fdd9632031f246d4c19edfb615b8a002ebd2f33d548e87",
+    "newNativeQueriesOrRendersInProof": 0,
+    "ordinaryOccluderMeshOrProbeMetadataCaptured": false,
+    "internalCauseEstablished": false,
+    "freshUpstreamMainReproduction": "NOT_RUN",
+    "newRegressionEstablished": false,
+    "generalExactHLRContractViolationEstablished": false,
+    "wholeVisibleIntervalOrImageQualified": false,
+    "group050Qualified": false,
+    "historicalStrongPhysicalVerifier": "HELD_MISSING_THREE_FIRST_CASE_DEFAULT_REPORTS",
+    "earlierBandConformanceCheckpoint": "Retained unchanged as historical pipeline/weak-CI pass; not upgraded to a physical quality pass.",
+    "runtimeFixClaimed": false,
+    "primaryCounts": {
+      "currentPass": 40,
+      "notRun": 28,
+      "historicalOnly": 6,
+      "recordedPass": 3,
+      "recordedFailure": 1,
+      "total": 78
+    },
+    "otherPrimaryRowsUnchanged": 77,
+    "publicRuntimeExportsUnchanged": 748,
+    "publicBuilderFamiliesUnchanged": 16
   }
 }
