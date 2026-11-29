@@ -9,6 +9,7 @@ import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { cubicClearsRadius } from './open-rmf-curvature.js';
 import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
+import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
 import { brepMassProperties, type MassProperties } from './solid-mass.js';
 
 export interface OpenSweepFitReport {
@@ -17,7 +18,7 @@ export interface OpenSweepFitReport {
   readonly fitTargetMM: number;
   /** Number of nonzero knot spans on each fitted wall. */
   readonly spanCount: number;
-  /** Largest observed change of a section corner after doubling the frame resolution, in mm. */
+  /** Largest observed change of a section bounding corner after doubling the frame resolution, in mm. */
   readonly frameConvergenceMM: number;
   /** Number of distinct parameters checked on all four fitted tracks. */
   readonly sampleCount: number;
@@ -99,7 +100,7 @@ function derivativePoles(poles: readonly Point[]): Point[] {
   return poles.slice(1).map((p, i) => scale(sub(p, poles[i]), degree));
 }
 
-function checkInitialFold(span: RailSpan, corners: Section, axes: Axes, tolerance: number, refuse: Refuse): void {
+function checkInitialFold(span: RailSpan, corners: readonly Point[], axes: Axes, tolerance: number, refuse: Refuse): void {
   const [x, y, tangent] = axes, d = derivativePoles(span.poles), speed = len(d[0]);
   if (speed <= tolerance) return;
   const acceleration = derivativePoles(d)[0];
@@ -108,7 +109,7 @@ function checkInitialFold(span: RailSpan, corners: Section, axes: Axes, toleranc
   // The sweep Jacobian is positive at the center. It changes sign if an inward corner lies past
   // the first section's curvature center. Continuity carries this fold into the open rail interval.
   if (corners.some(corner => dot(curvature, add(scale(x, corner[0]), scale(y, corner[1]))) > 1 + margin))
-    return refuse('GEOMETRY', '[SWEEP_SELF_INTERSECTS] The initial square section crosses the rail curvature center.');
+    return refuse('GEOMETRY', '[SWEEP_SELF_INTERSECTS] The initial section crosses the rail curvature center.');
 }
 
 function splitHalf(poles: Point[]): [Point[], Point[]] {
@@ -147,7 +148,7 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
     // Only the single-span rail uses its original poles here. Multi-span knot insertion is rounded.
     if (!(speed ** 2 > (radius + tolerance) * acceleration)
       && !(exactCurvature ??= spans.length === 1 && cubicClearsRadius(spans[0].poles, radius + tolerance)))
-      return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The square cannot clear the rail curvature.');
+      return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The section cannot clear the rail curvature.');
   }
   for (let i = 0; i < pieces.length; i++) for (let j = i; j < pieces.length; j++) {
     const a = pieces[i], b = pieces[j];
@@ -156,7 +157,7 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
     // Tangents less than 90° apart preserve projection beyond the earlier section's own normal plane.
     if (pieces.slice(i, j + 1).every(piece => piece.derivatives.every(d =>
       a.derivatives.every(earlier => dot(d, earlier) > 1e-8 * len(d) * len(earlier))))) continue;
-    return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The square cannot be separated from another section of the rail.');
+    return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The section cannot be separated from another section of the rail.');
   }
 }
 
@@ -235,7 +236,26 @@ function fitTracks(id: string, knots: number[], poleCount: number, stations: rea
   }));
 }
 
-function fitSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse): Fit {
+/** Give the mixed-profile fit exactly affine sections on a common binary64 lattice. */
+function bindAffineTracks(tracks: Four<Curve>, uvShift: number): Four<Curve> {
+  const extent = Math.max(1, geometryScaleMM(...tracks.map(track => track.controlPoints)));
+  const step = 2 ** (Math.ceil(Math.log2(extent)) - 48), axisStep = step * 2 ** uvShift;
+  const [base, across, , up] = tracks.map(track => track.controlPoints);
+  const sections = base.map((origin, i): Section => {
+    const snap = (value: number, spacing: number) => Math.round(value / spacing) * spacing;
+    const corner: Point = [snap(origin[0], step), snap(origin[1], step), snap(origin[2], step)];
+    const vector = (end: Point): Point => {
+      const d = sub(end, origin);
+      return [snap(d[0], axisStep), snap(d[1], axisStep), snap(d[2], axisStep)];
+    };
+    const x = vector(across[i]), y = vector(up[i]);
+    return [corner, add(corner, x), add(add(corner, x), y), add(corner, y)];
+  });
+  return mapFour(i => ({ ...tracks[i], controlPoints: sections.map(section => section[i]) }));
+}
+
+function fitSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse,
+  uvShift?: number): Fit {
   const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0]);
   const dense = rotationMinimizingFrames(stations, corners, axes[0]);
   let frameConvergenceMM = 0, sampledDeviationMM = Infinity;
@@ -245,8 +265,10 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   const first = stations[0], last = stations[stations.length - 1], training = dense.filter((_, i) => i % 4 === 0);
   for (const poleCount of fitPoleCounts) {
     const knots = fitKnots(poleCount, first.parameter, last.parameter);
-    const tracks = fitTracks(id, knots, poleCount, training, first.center);
-    if (!tracks || tracks.some(track => !(geometryScaleMM(track.controlPoints) <= CadNumericPolicy.coordinateAbs))) continue;
+    const fitted = fitTracks(id, knots, poleCount, training, first.center);
+    if (!fitted) continue;
+    const tracks = uvShift === undefined ? fitted : bindAffineTracks(fitted, uvShift);
+    if (tracks.some(track => !(geometryScaleMM(track.controlPoints) <= CadNumericPolicy.coordinateAbs))) continue;
     const evaluators = tracks.map(curveEvaluator);
     sampledDeviationMM = 0;
     for (const s of dense) for (const k of four)
@@ -336,20 +358,26 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse): {
     brep: ReturnType<typeof buildBrep>; mass: (density: number) => MassProperties; sweepFit: OpenSweepFitReport;
   } {
-  if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one square without holes.');
-  const section = squareSection(outer, tags, refuse);
+  if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one section without holes.');
+  const mixed = outer.some(side => side.kind === 'arc') && outer.some(side => side.kind === 'line')
+    ? admitOpenRmfMixedProfile(outer, tags, refuse) : undefined;
+  const centered = (point: Point): Point => mixed ? sub(point, mixed.centroid) : point;
+  const section = mixed ? { corners: mapFour(i => centered(mixed.corners[i])), radius: mixed.radius,
+    side: mixed.minimumWidth, tags: mixed.tags } : squareSection(outer, tags, refuse);
+  const foldPoints = mixed ? mixed.boundaryPoints.map(centered) : section.corners;
   const extent = geometryScaleMM(path.controlPoints);
   if (extent > CadNumericPolicy.coordinateAbs)
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
   const tolerance = linearToleranceMM(extent), spans = railSpans(path, tolerance, refuse);
   const initial = frame(unit(sub(spans[0].poles[1], spans[0].poles[0])));
-  checkInitialFold(spans[0], section.corners, initial, tolerance, refuse);
+  checkInitialFold(spans[0], foldPoints, initial, tolerance, refuse);
   certifyRailClearance(spans, section.radius, tolerance, refuse);
   const stations = sampleRail(path, spans, tolerance, refuse);
-  const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse);
+  const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse, mixed?.maximumUvShift);
   certifyFittedClearance(fit.tracks, tolerance, refuse);
   try {
-    const brep = nativeBrep(id, fit, section.tags), report = checkBrep(brep, { strict: true });
+    const brep = mixed ? buildOpenRmfMixedBrep(id, mixed, fit.tracks, refuse) : nativeBrep(id, fit, section.tags);
+    const report = checkBrep(brep, { strict: true });
     if (!report.valid || report.topology[0]?.genus !== 0)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
     return { brep, mass: density => brepMassProperties(brep, density), sweepFit: fit.report };

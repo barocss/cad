@@ -286,6 +286,99 @@ test('the same rail refuses a square whose required fit exceeds the available to
     error instanceof CadPartError && error.feature === 'w' && error.code === 'APPROX_TOLERANCE_NOT_MET');
 });
 
+function dSection(radius = 1, plane = sectionPlane) {
+  return { id: 's', kind: 'sketch', profile: 'loop', plane, segments: [
+    { kind: 'line', start: [0, radius] },
+    { kind: 'arc', start: [0, -radius], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
+  ], sideTags: { outer: ['diameter', 'lower', 'upper'] } };
+}
+
+const dPoles = [
+  [[0, 1], [0, -1]],
+  [[0, -1], [1, -1], [1, 0]],
+  [[1, 0], [1, 1], [0, 1]],
+];
+const dTags = ['diameter', 'lower', 'upper'];
+const dCenter = 4 / (3 * Math.PI);
+
+function dBoundary(side, t) {
+  const points = dPoles[side];
+  if (side === 0) return mix(...points, t);
+  const factors = [(1 - t) ** 2, 2 * t * (1 - t) * Math.SQRT1_2, t ** 2];
+  const weight = factors.reduce((sum, factor) => sum + factor, 0);
+  return scale(points.reduce((sum, p, k) => add(sum, scale(p, factors[k])), [0, 0]), 1 / weight);
+}
+
+test('a mixed D section carries rational quarter arcs through a full open cubic turn', t => {
+  const { path, spans } = helixRail(), reference = authoredReference(spans);
+  const snapshot = evaluateCadPart(document(path, dSection(), { mode: 'exact' }));
+  const [output] = snapshot.outputs, { brep, sweepFit: fit } = output;
+  const strict = checkBrep(brep, { strict: true });
+  assert.ok(strict.valid, strict.issues.join('\n'));
+  assert.deepEqual(strict.counts, { bodies: 1, shells: 1, faces: 5, loops: 5, coedges: 18, edges: 9, vertices: 6 });
+  assert.equal(strict.topology[0].genus, 0);
+  assert.ok(strict.maximumPcurveGap <= edgeToleranceMM && strict.maximumEdgeSurfaceGap <= edgeToleranceMM);
+  assert.ok(fit.sampledDeviationMM > 0 && fit.sampledDeviationMM <= fit.fitTargetMM && fit.fitTargetMM <= 0.01);
+  for (const use of brep.coedges) {
+    const loop = brep.loops.find(loop => loop.id === use.loop);
+    const surface = brep.faces.find(face => face.id === loop.face).surface;
+    const curve = brep.edges.find(edge => edge.id === use.edge).curve;
+    const twin = brep.coedges.find(twin => twin.id === use.twin);
+    assert.ok(use.pcurve);
+    assert.deepEqual(curveDomain(use.pcurve), curveDomain(curve));
+    assert.equal(twin.twin, use.id);
+    assert.notEqual(twin.sense, use.sense);
+    for (const q of [0, 0.173, 0.42, 0.719, 0.897, 1]) {
+      const parameter = lerp(curveDomain(curve), q), [u, v] = evaluateCurve(use.pcurve, parameter);
+      near(distance(evaluateSurface(surface, u, v), evaluateCurve(curve, parameter)), 0, edgeToleranceMM, use.id);
+    }
+  }
+  const walls = dTags.map((tag, side) => {
+    const { surface } = brep.faces.find(face => face.name === `w.side[${tag}]`);
+    assert.equal(surface.degreeU, side ? 2 : 1);
+    assert.equal(surface.degreeV, 5);
+    assert.deepEqual(surface.weights.map(row => row[0]), side ? [1, Math.SQRT1_2, 1] : [1, 1]);
+    return { at: surfaceEvaluator(surface), domain: surfaceDomain(surface) };
+  });
+  let maxDeviationMM = 0;
+  for (let i = 0; i < 3500; i++) {
+    const parameter = (i + 0.5) / 3500, across = (((i * 1597) % 3500) + 0.5) / 3500;
+    const frame = reference.frame(parameter);
+    for (const [side, { at, domain }] of walls.entries()) {
+      const [x, y] = dBoundary(side, across);
+      const actual = at(lerp(domain.u, across), lerp(domain.v, parameter));
+      maxDeviationMM = Math.max(maxDeviationMM, distance(actual, sectionPoint(frame, [x - dCenter, y])));
+    }
+  }
+  assert.ok(maxDeviationMM <= fit.fitTargetMM + 2e-7);
+  for (const t of [0, 1]) {
+    const frame = reference.frame(t), center = sectionPoint(frame, [-dCenter, 0]);
+    for (const { at, domain } of walls.slice(1)) for (const q of [0.23, 0.61, 0.87]) {
+      const point = at(lerp(domain.u, q), lerp(domain.v, t));
+      near(dot(sub(point, frame.center), frame.tangent), 0, edgeToleranceMM, 'cap plane');
+      near(distance(point, center), 1, edgeToleranceMM, 'native cap arc radius');
+    }
+  }
+  const expectedVolume = (Math.PI / 2) * reference.lengthMM, mass = brepMassProperties(brep, 1);
+  near(mass.volume, expectedVolume, 0.005, 'D section volume');
+  const expectedCentroid = [0.0003002164489441816, -0.0015607723355431512, 12.563304950508849];
+  near(distance(mass.centroid, expectedCentroid), 0, 0.005, 'D section mass center');
+  const reopened = loadCadPart(saveCadPart(snapshot));
+  assert.deepEqual(reopened.document, snapshot.document);
+  assert.deepEqual(reopened.outputs[0].brep, brep);
+  assert.deepEqual(reopened.outputs[0].sweepFit, fit);
+  const section = dSection();
+  const semicircle = { ...section, segments: section.segments.slice(0, 2), sideTags: { outer: ['diameter', 'round'] } };
+  const [joined] = evaluateCadPart(document(path, semicircle, { mode: 'exact' })).outputs;
+  const round = joined.brep.faces.find(face => face.name === 'w.side[round]').surface;
+  assert.deepEqual(round.knotsU, [0, 0, 0, 0.5, 0.5, 1, 1, 1]);
+  assert.deepEqual(round.weights.map(row => row[0]), [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1]);
+  assert.ok(checkBrep(joined.brep, { strict: true }).valid);
+  near(brepMassProperties(joined.brep, 1).volume, mass.volume, 1e-7, 'one authored arc retains the same volume');
+  t.diagnostic(JSON.stringify({ expectedVolume, nativeVolume: mass.volume, maxDeviationMM, fit }));
+});
+
 function shortHelixCurvature() {
   const halfAngle = Math.PI / 16;
   const short = helixRail(1, 2 * halfAngle);
@@ -312,6 +405,20 @@ function shortHelixCurvature() {
   const plane = { origin: start.center, normal: tangent, xAxis: scale(sub(normal, binormal), Math.SQRT1_2) };
   return { path: short.path, minRadiusMM, plane };
 }
+
+test('a mixed D section refuses a real fold at the rounded tip', () => {
+  const { path, minRadiusMM, plane } = shortHelixCurvature();
+  const { velocity, acceleration } = bernsteinCoefficients(path.controlPoints)(0);
+  const tangent = unit(velocity), normal = unit(sub(acceleration, scale(tangent, dot(acceleration, tangent))));
+  const radius = minRadiusMM * (1 + 1e-6) / (1 - dCenter);
+  const section = dSection(radius, { ...plane, xAxis: normal });
+  const semicircle = { ...section, segments: section.segments.slice(0, 2), sideTags: { outer: ['diameter', 'round'] } };
+  assert.ok(1 - (1 - dCenter) * radius / minRadiusMM < 0);
+  assert.ok(1 + dCenter * radius / minRadiusMM > 0);
+  for (const profile of [section, semicircle])
+    assert.throws(() => evaluateCadPart(document(path, profile, { mode: 'exact' })), error =>
+      error instanceof CadPartError && error.feature === 'w' && error.code === 'SWEEP_SELF_INTERSECTS');
+});
 
 test('a short authored helix distinguishes the two sides of its local cusp radius', t => {
   const { path, minRadiusMM, plane } = shortHelixCurvature();
