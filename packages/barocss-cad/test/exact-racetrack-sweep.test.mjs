@@ -6,6 +6,7 @@ import {
 } from '../dist/index.js';
 import { revolutionOf } from '../dist/nurbs/surfaces/surface-revolution.js';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
+import { evaluateCurve, evaluateSurface } from '../dist/core/math.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { cross, dot, sub } from '../dist/core/vec3.js';
 
@@ -191,4 +192,101 @@ test('a racetrack bore refuses an eccentric centre, additional holes, a subminim
     assert.throws(() => evaluateCadPart(document(rail(), 2, { holes })), error => error instanceof CadPartError
       && error.feature === 'w' && error.code === code && message.test(error.message));
   }
+});
+
+function rectangleDocument(path, radial = 2, axial = 1, xAxis = [0, 1, 0], radialX = true) {
+  const [x, y] = radialX ? [radial, axial] : [axial, radial];
+  return document(path, 2, { profile: 'rectangle', min: [4 - x, 7 - y], max: [4 + x, 7 + y],
+    plane: { origin: [3, 2, 1], normal: [1, 0, 0], xAxis },
+    sideTags: { outer: ['low', 'right', 'high', 'left'] } });
+}
+
+test('a filled rectangular racetrack has outward cylinders, trimmed planes and exact edge bindings', () => {
+  const snapshot = evaluateCadPart(rectangleDocument(rail())), { brep } = snapshot.outputs[0];
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 16, loops: 16, coedges: 64, edges: 32, vertices: 16 });
+  assert.equal(report.topology[0].genus, 1);
+  const geometry = brep.faces.map(face => faceGeometry(face));
+  assert.equal(geometry.filter(face => face.kind === 'plane').length, 12);
+  const cylinders = geometry.filter(face => face.kind === 'cylinder').sort((a, b) => a.r - b.r);
+  assert.equal(cylinders.length, 4);
+  cylinders.forEach(({ r, out }, i) => {
+    near(r, i < 2 ? 8 : 12);
+    assert.equal(out, i < 2 ? -1 : 1);
+  });
+  for (const side of ['low', 'right', 'high', 'left'])
+    assert.equal(brep.faces.filter(face => face.name.endsWith(`side[${side}]`)).length, 4);
+  for (const use of brep.coedges) {
+    const edge = brep.edges.find(edge => edge.id === use.edge), { surface } = brep.faces.find(face => face.loops.includes(use.loop));
+    assert.ok(use.pcurve);
+    if (use.pcurve.degree === 2) {
+      assert.deepEqual(use.pcurve.knots, edge.curve.knots);
+      assert.deepEqual(use.pcurve.weights, edge.curve.weights);
+      use.pcurve.controlPoints.forEach(([u, v], index) =>
+        near(Math.hypot(...sub(evaluateSurface(surface, u, v), edge.curve.controlPoints[index])), 0));
+    }
+    for (const t of [0, .17, .5, .83, 1]) {
+      const [u, v] = evaluateCurve(use.pcurve, t);
+      const actual = evaluateSurface(surface, u, v);
+      near(Math.hypot(...sub(actual, evaluateCurve(edge.curve, t))), 0);
+    }
+  }
+  for (const edge of brep.edges) {
+    const result = measureBrepEdgeContinuity(brep, edge.id);
+    const smooth = edge.id.includes('_section');
+    assert.equal(result.status, 'measured');
+    near(result.maximumAngleDegrees, smooth ? 0 : 90);
+  }
+  assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  const { brep: independent } = evaluateCadPart(rectangleDocument(rail())).outputs[0];
+  for (const [i, edge] of brep.edges.entries()) {
+    assert.notEqual(edge.curve.knots, independent.edges[i].curve.knots);
+    assert.notEqual(edge.curve.weights, independent.edges[i].curve.weights);
+  }
+});
+
+test('filled rectangular racetrack mass agrees with an independent inertia integral for each signed roll and seam', () => {
+  const length = 30, radius = 10, radial = 2, axial = 1;
+  const volume = 8 * radial * axial * (length + Math.PI * radius), ab = radial * axial;
+  const qy = 8 * ab * length * (radius**2 + radial**2 / 3) + 4 * Math.PI * ab * radius * (radius**2 + radial**2);
+  const qx = (2/3) * ab * length**3 + 2 * Math.PI * ab * radius * length**2
+    + 16 * ab * length * (radius**2 + radial**2 / 3) + 4 * Math.PI * ab * radius * (radius**2 + radial**2);
+  const qz = volume * axial**2 / 3;
+  const expected = [qy + qz, qx + qz, qx + qy].map(value => value * .001);
+  for (const axis of [[0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    for (const backwards of [false, true]) {
+      for (let offset = 0; offset < 6; offset++) {
+        const [output] = evaluateCadPart(rectangleDocument(rail({ offset, backwards, gauge: 3 }), radial, axial, axis, axis[2] === 0)).outputs;
+        const integrals = brepQuadratureIntegrals(output.brep, 12);
+        assert.ok(integrals && !integrals.meshed);
+        near(integrals.integrals[0], volume, 1e-7);
+        for (const mass of [massPropertiesOf(output), brepMassProperties(output.brep, 1)]) {
+          near(mass.volume, volume, 1e-7);
+          mass.centroid.forEach(value => near(value, 0));
+          mass.inertia.forEach((row, i) => row.forEach((value, j) => near(value, i === j ? expected[i] : 0, 1e-7)));
+        }
+      }
+    }
+  }
+  const place = ([x, y]) => [13 + .6 * x - .48 * y, -7 + .8 * x + .36 * y, 4 + .8 * y];
+  const oblique = rectangleDocument(rail({ place }), radial, 12, [-.48, .36, .8]);
+  oblique.features[0].plane.normal = [.6, .8, 0];
+  const [tall] = evaluateCadPart(oblique).outputs;
+  const integrals = brepQuadratureIntegrals(tall.brep, 12);
+  assert.ok(integrals && !integrals.meshed);
+  near(integrals.integrals[0], volume * 12, 1e-6);
+  massPropertiesOf(tall).centroid.forEach((value, i) => near(value, [13, -7, 4][i]));
+});
+
+test('a filled rectangular racetrack refuses insufficient radial clearance, skew roll and a cavity', () => {
+  const path = rail();
+  const refusal = (doc, code, message) => assert.throws(() => evaluateCadPart(doc),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && message.test(error.message));
+  for (const a of [10, 11]) refusal(rectangleDocument(path, a), 'PARAMETER', /radial half-width smaller than the path radius/);
+  refusal(rectangleDocument(path, 2, 1, [0, Math.SQRT1_2, Math.SQRT1_2]), 'CAPABILITY', /original axes aligned/);
+  const doc = rectangleDocument(path);
+  doc.features[0].holes = [[{ kind: 'arc', center: [4, 7], start: [4.5, 7], direction: 'cw' }]];
+  doc.features[0].sideTags.holes = [['bore']];
+  refusal(doc, 'CAPABILITY', /filled bend-aligned rectangle/);
 });

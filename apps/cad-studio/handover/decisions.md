@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2326: [D2326](notes/exact-rectangular-racetrack-sweep-2026-11-29/README.md), #10. Add a filled rectangular Exact Sweep on the closed racetrack and verify a width change, native closure and fresh Open.
+
 - D2325: [D2325](notes/pinned-annular-racetrack-path-review-2026-11-29/README.md), #324. Pin the pending path image and native review to the changed exterior and preserved bore. Match approval and reopen to the manual result.
 
 - D2324: [D2324](notes/agent-annular-racetrack-path-2026-11-29/README.md), #324. Propose the path replacement through local MCP, pin the source curve and model, and verify explicit Studio approval and fresh Open.

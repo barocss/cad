@@ -1,3 +1,4 @@
+import { maxAt, minAt } from '../core/extent.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from '../features/extruded-profile-solid.js';
 import { prismaticFromProfile } from '../features/prismatic-solid.js';
@@ -66,15 +67,33 @@ export function closedRacetrackRail(path: Curve, refuse: Refuse) {
 
 interface RailPole { point: XY; inward: XY }
 interface RacetrackSection { radius: number; tag?: string }
+interface SectionSide { name: string; poles: XY[] }
+
+/** The full plane chart encloses all boundary poles, including the rational rim handles. */
+function annularPlane(id: string, grid: Point[][], positive: boolean, knots: number[]) {
+  const points = grid.flat();
+  const left = minAt(points, 0), right = maxAt(points, 0);
+  const low = minAt(points, 1), high = maxAt(points, 1), z = points[0][2];
+  const [bottom, top] = positive ? [low, high] : [high, low];
+  const surface: Surface = { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: knots, knotsV: knots,
+    controlPoints: [[[left, bottom, z], [left, top, z]], [[right, bottom, z], [right, top, z]]],
+    weights: [[1, 1], [1, 1]] };
+  const uv = ([x, y]: Point): Point => [(x - left) / (right - left), (y - bottom) / (top - bottom), 0];
+  return { surface, uv };
+}
 const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => sense === 'forward' ? 'reversed' : 'forward';
 
 /** Build the natural charts and their shared boundaries directly in the rail's local plane. */
-function racetrackShell(id: string, length: number, radius: number, sectionProfile: RacetrackSection, inward: boolean) {
-  const { radius: diskRadius, tag: sideTag } = sectionProfile;
+function racetrackShell(id: string, length: number, radius: number, section: SectionSide[], inward: boolean) {
   const key = inward ? `${id}_hole0` : id, name = inward ? `${id}.hole0` : id;
   const lineKnots = [0, 0, 1, 1];
   const halfKnots = [0, 0, 0, .5, .5, 1, 1, 1];
   const halfWeights = [1, quarterWeight, 1, quarterWeight, 1];
+  const localCurve = (id: string, poles: Point[]): Curve => {
+    const curved = poles.length > 2;
+    return { kind: 'curve', id, degree: curved ? 2 : 1, knots: curved ? halfKnots : lineKnots,
+      weights: curved ? halfWeights : [1, 1], controlPoints: poles };
+  };
   const lowerLeft: RailPole = { point: [0, 0], inward: [0, 1] };
   const lowerRight: RailPole = { point: [length, 0], inward: [0, 1] };
   const upperRight: RailPole = { point: [length, 2 * radius], inward: [0, -1] };
@@ -85,61 +104,85 @@ function racetrackShell(id: string, length: number, radius: number, sectionProfi
     })), to];
   const rails = [[lowerLeft, lowerRight], bend(length, lowerRight, upperRight, 1),
     [upperRight, upperLeft], bend(0, upperLeft, lowerLeft, -1)];
-  // Clockwise in the inward/binormal frame makes Su × Sv point outward.
-  const section: XY[] = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0]];
   const vertices = [], edges = [], faces: BrepFaceInput[] = [];
   const vertexId = (span: number, half: number) => `${key}_v${span}_${half}`;
   const sectionId = (span: number, half: number) => `${key}_section${span}_${half}`;
   const seamId = (span: number, half: number) => `${key}_seam${span}_${half}`;
-  const faceName = (span: number, half: number) => `${name}.span${span + 1}.${sideTag ? `side[${sideTag}]` : 'side0'}#${half + 1}`;
+  const faceName = (span: number, side: number) => `${name}.span${span + 1}.${section[side].name}`;
   for (const [span, rail] of rails.entries()) {
     const next = (span + 1) % rails.length, previous = (span + rails.length - 1) % rails.length;
-    const curved = rail.length > 2, degree = curved ? 2 : 1;
-    const knots = curved ? halfKnots : lineKnots, weights = curved ? halfWeights : [1, 1];
-    for (const half of [0, 1]) {
-      const peer = 1 - half, sign = half === 0 ? 1 : -1;
-      const grid = rail.map(({ point: [x, y], inward: [a, b] }) => section.map(([u, v]): Point =>
-        [x + sign * diskRadius * u * a, y + sign * diskRadius * u * b, sign * diskRadius * v]));
-      const patch = `${key}_patch${span}_${half}`;
+    const curved = rail.length > 2;
+    for (const [side, { poles }] of section.entries()) {
+      const peer = (side + 1) % section.length, previousSide = (side + section.length - 1) % section.length;
+      const arc = poles.length > 2, sectionDegree = arc ? 2 : 1;
+      const sectionKnots = arc ? halfKnots : lineKnots, sectionWeights = arc ? halfWeights : [1, 1];
+      const grid = rail.map(({ point: [x, y], inward: [a, b] }) => poles.map(([u, v]): Point =>
+        [x + u * a, y + u * b, v]));
+      const patch = `${key}_patch${span}_${side}`;
+      const planar = curved && !arc && poles[0][1] === poles[1][1]
+        ? annularPlane(patch, grid, poles[1][0] > poles[0][0], lineKnots) : undefined;
       // Use the kernel's native chart order for both revolved and extruded surfaces.
-      const surface: Surface = curved
-        ? { kind: 'surface', id: patch, degreeU: 2, degreeV: 2, knotsU: halfKnots, knotsV: halfKnots,
-          controlPoints: grid, weights: weights.map(w => halfWeights.map(v => w * v)) }
-        : { kind: 'surface', id: patch, degreeU: 2, degreeV: 1, knotsU: halfKnots, knotsV: lineKnots,
-          controlPoints: section.map((_, i) => grid.map(row => row[i])), weights: halfWeights.map(w => [w, w]) };
+      const surface: Surface = planar?.surface ?? (curved
+        ? { kind: 'surface', id: patch, degreeU: 2, degreeV: sectionDegree, knotsU: halfKnots, knotsV: sectionKnots,
+          controlPoints: grid, weights: halfWeights.map(w => sectionWeights.map(v => w * v)) }
+        : { kind: 'surface', id: patch, degreeU: sectionDegree, degreeV: 1, knotsU: sectionKnots, knotsV: lineKnots,
+          controlPoints: poles.map((_, i) => grid.map(row => row[i])), weights: sectionWeights.map(w => [w, w]) });
       const uv = ([u, v]: XY): Point => curved ? [u, v, 0] : [v, u, 0];
-      const binding = (a: XY, b: XY) => lineCurve('pcurve', uv(a), uv(b));
-      const rim = sectionId(span, half), seam = seamId(span, half);
-      vertices.push({ id: vertexId(span, half), point: grid[0][0] });
-      edges.push({ id: rim, name: `${faceName(previous, half)}|${faceName(span, half)}`,
-        vertices: [vertexId(span, half), vertexId(span, peer)] as const,
-        curve: { kind: 'curve' as const, id: rim, degree: 2, knots: halfKnots, weights: halfWeights, controlPoints: grid[0] } });
-      edges.push({ id: seam, name: `${faceName(span, peer)}|${faceName(span, half)}#${half + 1}`,
-        vertices: [vertexId(span, half), vertexId(next, half)] as const,
-        curve: { kind: 'curve' as const, id: seam, degree, knots, weights, controlPoints: grid.map(row => row[0]) } });
+      const binding = (a: XY, b: XY, boundary: Point[]) =>
+        planar ? localCurve('pcurve', boundary.map(planar.uv)) : lineCurve('pcurve', uv(a), uv(b));
+      const rim = sectionId(span, side), seam = seamId(span, side);
+      const currentRim = grid[0], nextRim = grid[grid.length - 1];
+      const currentSeam = grid.map(row => row[0]), peerSeam = grid.map(row => row[row.length - 1]);
+      vertices.push({ id: vertexId(span, side), point: currentRim[0] });
+      edges.push({ id: rim, name: `${faceName(previous, side)}|${faceName(span, side)}`,
+        vertices: [vertexId(span, side), vertexId(span, peer)] as const, curve: localCurve(rim, currentRim) });
+      const neighbour = arc ? `${faceName(span, previousSide)}|${faceName(span, side)}#${side + 1}`
+        : `${faceName(span, previousSide)}|${faceName(span, side)}`;
+      edges.push({ id: seam, name: neighbour,
+        vertices: [vertexId(span, side), vertexId(next, side)] as const,
+        curve: localCurve(seam, currentSeam) });
       const uses: BrepLoopInput['uses'][number][] = [
-        { edge: seam, sense: 'forward', pcurve: binding([0, 0], [1, 0]) },
-        { edge: sectionId(next, half), sense: 'forward', pcurve: binding([1, 0], [1, 1]) },
-        { edge: seamId(span, peer), sense: 'reversed', pcurve: binding([0, 1], [1, 1]) },
-        { edge: rim, sense: 'reversed', pcurve: binding([0, 0], [0, 1]) },
+        { edge: seam, sense: 'forward', pcurve: binding([0, 0], [1, 0], currentSeam) },
+        { edge: sectionId(next, side), sense: 'forward', pcurve: binding([1, 0], [1, 1], nextRim) },
+        { edge: seamId(span, peer), sense: 'reversed', pcurve: binding([0, 1], [1, 1], peerSeam) },
+        { edge: rim, sense: 'reversed', pcurve: binding([0, 0], [0, 1], currentRim) },
       ];
       // Reverse traversal and face orientation together. Each pcurve still uses its edge's canonical domain.
       const oriented = inward ? uses.reverse().map(({ edge, sense, pcurve }) => ({ edge, sense: reverse(sense), pcurve })) : uses;
-      faces.push({ id: patch, name: faceName(span, half), surface,
+      faces.push({ id: patch, name: faceName(span, side), surface,
         sense: curved !== inward ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: oriented }] });
     }
   }
   return { vertices, edges, shell: { id: inward ? 'hole0' : 's', faces, closed: true } };
 }
 
+function circularSides({ radius, tag }: RacetrackSection): SectionSide[] {
+  const poles: XY[] = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0]];
+  return [1, -1].map((sign, half) => ({ name: `${tag ? `side[${tag}]` : 'side0'}#${half + 1}`,
+    poles: poles.map(([u, v]) => [sign * radius * u, sign * radius * v]) }));
+}
+
 export function racetrackSweep(id: string, length: number, radius: number, section: RacetrackSection, bore?: RacetrackSection) {
-  const outer = racetrackShell(id, length, radius, section, false);
-  const walls = bore ? [outer, racetrackShell(id, length, radius, bore, true)] : [outer];
+  const disk = (r: number): ProfileSegmentInput => ({ kind: 'arc', center: [0, 0], start: [r, 0], direction: 'ccw' });
+  return racetrackSolid(id, length, radius, circularSides(section), [disk(section.radius)],
+    bore && { sides: circularSides(bore), profile: [disk(bore.radius)] });
+}
+
+export function rectangularRacetrackSweep(id: string, length: number, radius: number, corners: XY[], tags?: readonly string[]) {
+  // Rotate the authored CCW loop into the rail frame before reversing it for the natural surface orientation.
+  const sides: SectionSide[] = corners.map((end, i) => ({ name: tags?.[i] ? `side[${tags[i]}]` : `side${i}`,
+    poles: [corners[(i + 1) % corners.length], end] })).reverse();
+  return racetrackSolid(id, length, radius, sides, corners.map(start => ({ kind: 'line', start })));
+}
+
+function racetrackSolid(id: string, length: number, radius: number, sides: SectionSide[], profile: ProfileSegmentInput[],
+  bore?: { sides: SectionSide[]; profile: ProfileSegmentInput[] }) {
+  const outer = racetrackShell(id, length, radius, sides, false);
+  const walls = bore ? [outer, racetrackShell(id, length, radius, bore.sides, true)] : [outer];
   const brep = buildBrep({ source: { family: 'sweep-curve', id },
     vertices: walls.flatMap(wall => wall.vertices), edges: walls.flatMap(wall => wall.edges),
     bodies: [{ id: `${id}_body`, kind: 'solid', shells: walls.map(wall => wall.shell) }] });
-  const disk = (r: number): ProfileSegmentInput => ({ kind: 'arc', center: [0, 0], start: [r, 0], direction: 'ccw' });
-  const profile = [disk(section.radius)], holes = bore ? [[disk(bore.radius)]] : undefined;
+  const holes = bore && [bore.profile];
   const prism = prismaticFromProfile({ outer: profile, holes, height: length });
   const revolve: RevolveInput = { id, profile, holes, axis: { origin: [radius, 0], direction: [0, 1] }, angle: 180 };
   return { brep, mass: (density: number) => {

@@ -31,6 +31,7 @@ import type { StudioDoc } from '../engine/doc';
 // sketch node, so every feature made from it follows).
 import { sectionLabel, frameGeometry, HOLE_PLANE, withExtrusionHeight, type Axis, type Dim, type FrameCorners, type FrameNotch, type HolePattern, type ModelNode, type SketchNode } from '../engine/doc';
 import { outlineFields } from '../sketch/outlineFields';
+import { racetrackPathPattern } from './profileCommands';
 import { outlineOf } from '../sketch/loops';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import type { BearingAssemblyContext, BearingAssemblyInput } from '../engine/bearingContext';
@@ -501,8 +502,13 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
       break;
     }
-    case 'sweep-curve':
-      return node.mode ? sketchFields(nodes, node.sketch, '', parameters).filter(field => field.key === 'dia') : [];
+    case 'sweep-curve': {
+      if (!node.mode) return [];
+      const sketch = nodes[node.sketch];
+      const rectangle = node.mode === 'exact' && sketch?.kind === 'sketch' && sketch.profile === 'rectangle'
+        && !sketch.holes?.length && racetrackPathPattern(node.path);
+      return sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
+    }
     case 'sweep':
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
       node.path.forEach((st, k) => {
