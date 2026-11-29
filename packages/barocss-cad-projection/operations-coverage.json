@@ -20043,5 +20043,186 @@
       },
       "geometryOrWholeImageProof": false
     }
+  },
+  "meshWholeOwnerConformanceCheckpoint": {
+    "status": "complete-original4-live-broad-and-fresh-packed-pass-external-weak-saved-points-no-primary-qualification",
+    "sourceBaseHead": "a8f1165a01aa6a93e019c8b60db8c26d7361a5d7",
+    "source": "packages/barocss-cad-projection/conformance/mesh4-source.mjs",
+    "images": "packages/barocss-cad-projection/conformance/mesh4-images.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/mesh4-public.test.ts",
+      "packages/barocss-cad-projection/test/mesh4-control.test.ts"
+    ],
+    "sourceOwner": {
+      "source": "packages/barocss-cad/test/mesh-brep.test.mjs",
+      "sha256": "d73bf4523ba91be7faf2e8c6a0412d0933d472801705ebe0d4db0d53a261714b",
+      "callbacks": 4
+    },
+    "allOriginalCallsInputsReportsAssertionsRefusalsAndOutputsRetained": true,
+    "originalAwaitedBindings": 1,
+    "liveStage": "Canonical publication-shaped CAD/Projection graph; not a fresh packed-consumer result.",
+    "measuredGroups": 11,
+    "groupKinds": {
+      "models": 1,
+      "directBreps": 4,
+      "indexedOBJ": 4,
+      "STLSoups": 2
+    },
+    "brepOccurrences": 5,
+    "producerAttempts": 16,
+    "originalImportedInvocations": 28,
+    "retainedCalls": 27,
+    "selectorCounterAndThrowOnly": 1,
+    "reportRows": 9,
+    "exchangeReturnsSaved": {
+      "selectedSTLByteView": 1,
+      "originalSTEPText": 1
+    },
+    "projectionDocuments": {
+      "attempted": 22,
+      "returned": 22,
+      "saved": 22,
+      "validated": 22
+    },
+    "svgPngAssets": {
+      "attempted": 66,
+      "returned": 66,
+      "saved": 66,
+      "validated": 66
+    },
+    "nativePassed": true,
+    "nativeRecordPersisted": true,
+    "producerInventoryPassed": true,
+    "sourceGuardsPassed": true,
+    "nativeOwnDescriptorParity": true,
+    "nativeLogicalSHA256": "6c2e9dd8eeaa73e4a1b64b76888d03d964f28b1db984efcd81816e95df206751",
+    "nativeLogicalBytes": 1172079,
+    "actualRootFakeControls": 18,
+    "strictAllConformanceDeclarationsAndTests": true,
+    "skipLibCheck": false,
+    "controlReceiptSHA256": "27b4ca6b41125a27d94e2f2175b54594f88142b6fb80164cf6cb58f9ecdddd02",
+    "liveReceiptSHA256": "b90d3cc4bf2274138a7a935a1b8495bf9803e0ad2437b64e77261749f4f2f032",
+    "externalSavedIntegrity": {
+      "passed": true,
+      "png": 33,
+      "svg": 33,
+      "wireRecordsChecked": 50,
+      "everyWireJSONParsed": false,
+      "geometryOrWholeImageProof": false,
+      "receiptSHA256": "610e04680d3e498730a58d2b186f50fccf24fc70d712569d7b7c766b9c57b72b"
+    },
+    "fullSuite": "PASS_332_OF_332_TYPES_BUILD_COVERAGE",
+    "freshPackedConsumer": "PASS_SOURCE_REMOVED_NODE_STRICT_ES2022_NO_DOM",
+    "externalSixPointSupplement": {
+      "status": "PASS_EACH_ROW_SCOPE_EXPLICIT_NOT_CI",
+      "sourceFreezeSHA256": "f85835b65b51737efcf559976ced783862d73da4271e6006c6f43b5909445597",
+      "preImageWitnessSHA256": "72b2bb39be877e544bc86dad27186408814e559b03288bb8a11d6db8a01d4724",
+      "peerSHA256": "94b08b6d5904a4af7f85313de9a641d5d338d79634cf3d425c13f8a4e901293f",
+      "actualFakeControls": 22,
+      "controlReceiptSHA256": "f8bef00932451ac8d6274fee94b6e3bf770f58b7a503df06cead3ba63a72e81d",
+      "receiptSHA256": "98aa3f541441cf423a0c4bac38e16836826e7add8d13a191fc497bf2d72cfdd3",
+      "reportSHA256": "a842542e8f5a854e555477840bc68a0aab8e172f3f44c9c682f6811d3e0be32b",
+      "cases": 3,
+      "rawFillRowsPassed": 6,
+      "rgbQualified": 5,
+      "rgbPassed": 5,
+      "rawOnlyOffscreenExterior": 1,
+      "allSixRGBQualified": false,
+      "offscreenPixelReadOrClampOrMove": false,
+      "bothActualRequestsFullSameIDGeometryGraphMatching": true,
+      "rawTOPSVGViewportPNGBinding": true,
+      "sourceAndEvidenceAfterExact": true,
+      "newNativeQueriesRendersOrReplay": false,
+      "weakNumberAggregateRGB": true,
+      "sparseCIImplemented": false,
+      "exactArithmeticQualified": false,
+      "strokeClearanceQualified": false,
+      "pixelOwnershipQualified": false,
+      "generalPhysicalQualified": false,
+      "wholeImageQualified": false,
+      "primaryPromotion": false,
+      "externalSourceUsage": "node --test controls.mjs; node supplement.mjs /absolute/new/report.json PACKET_SHA256; frozen saved inputs only, no new API option."
+    },
+    "segmentsPerQuarter": 12,
+    "hiddenLines": false,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "addedNativeQueriesOrReplayOrRepair": false,
+    "sparseCIImplemented": false,
+    "generalPhysicalQualified": false,
+    "wholeImageQualified": false,
+    "primaryPromotion": false,
+    "all78Rows748Exports16FamiliesAndOldQualityScopesUnchanged": true,
+    "SubD14AndFacet9RemainSeparateNativeOnly": true,
+    "fullProjectionTests": 332,
+    "fullProjectionFailedOrSkipped": 0,
+    "broadSourceAfterExact": true,
+    "runtime1329Unchanged": true,
+    "broadReceiptSHA256": "527fcae60627393248ec94899145aaace6269b3f149b080932fdc0235177e34b",
+    "historicalFirstBroadAttempt": {
+      "tests": 332,
+      "passed": 331,
+      "failed": 1,
+      "coverageNotRun": true,
+      "receiptSHA256": "e1eb6d15e3409f4759736c1665e9d6eeb5fc984c208e8d13b93dd50bc85a5f24",
+      "scope": "Bundled public test binding mismatch only; original accepted canonical live capture remains separate."
+    },
+    "testOnlyBindingBridge": {
+      "sameActualFunctions": 11,
+      "oneCanonicalGraph": true,
+      "nativeGeometryOrInputsChanged": false,
+      "sharedObserverRelaxed": false,
+      "focusedPublicAndStrictDeclarationsPassed": true,
+      "focusedReceiptSHA256": "ca49ad77c1f0c56beb43fe6f81aed7e5d010f29f97759b60186875fea1132d22"
+    },
+    "freshPackedReceiptSHA256": "1955c021db505011efa286b2ee61906002b00abd7749d08ddf2277a0d3e66571",
+    "packedMesh4ReceiptSHA256": "0c9c582d136def96a7436d18525bf500ffdd73f1a75b5074c217d93a21441ab6",
+    "savedPackedIntegrityReceiptSHA256": "52b1fad987f74e9a2fb75eb942f52a0d09ed292ae957de71464f02baeae05066",
+    "savedPackedArtifactComparison": {
+      "newSVGPNGByteExactToLive": 66,
+      "newDiagnosticRawJSONComplete": 22,
+      "selectedBinarySTLViewByteExact": true,
+      "selectedSTLSHA256": "b0d577ae72f75d544c3cdb75558b4edbf2d7f5e62886069cd726a0883516e3f1",
+      "newSTEPOnlyFILE_NAMETimestampDifference": true,
+      "newSTEPTimestampByteSpan": [
+        90,
+        109
+      ],
+      "originalFilesUnaltered": true,
+      "normalizationOrReplay": false,
+      "priorSVGPNGByteExact": 2472,
+      "priorFilesCompared": 3174,
+      "priorFilesByteExact": 3171,
+      "priorExceptions": [
+        {
+          "artifact": "STEP file-caller receipt",
+          "fields": [
+            "input",
+            "directory"
+          ],
+          "scope": "Fresh temporary paths only."
+        },
+        {
+          "artifact": "Two Sew STEP texts",
+          "scope": "FILE_NAME timestamp spans only; full prefixes/suffixes equal."
+        }
+      ],
+      "geometryOrWholeImageProof": false
+    }
   }
 }
