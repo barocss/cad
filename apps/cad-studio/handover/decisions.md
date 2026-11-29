@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2318: [D2318](notes/agent-upstream-notch-depth-2026-11-29/README.md), #324. Compare manual Studio and local Agent approval of one upstream notch edit and remeasure the original downstream Fillet after fresh Open.
+
 - D2317: [D2317](notes/notched-ring-fillet-new-contacts-2026-11-29/README.md), #10. Bind both cylinder and both cone Fillet contacts above the notch and keep the 14 inherited joints.
 
 - D2316: [D2316](notes/notched-ring-inherited-fillet-joints-2026-11-29/README.md), #10. Retain the untouched circular joints through the existing single-tool Fillet with actual stock-face lineage and both current charts.
