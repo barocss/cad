@@ -401,18 +401,138 @@ test('rectangular cavity signed volumes and inertia agree with independent mater
     run({ length: 1800, radius: 3000 }, [1300, 2200, 1300 - wall, 2200 - wall], [0, 1, 0], false);
 });
 
-test('a rectangular racetrack refuses wall contact, sub-tolerance cover and a displaced or additional cavity', () => {
+test('a single rectangular racetrack cavity refuses contact, sub-tolerance cover and displacement', () => {
   for (const [holes, code, message] of [
     [[opening([4, 7], 2, .5)], 'GEOMETRY', /positive wall clearance/],
     [[opening([4, 7], 2 - .5e-6, .5)], 'GEOMETRY', /positive wall clearance/],
     [[opening([4, 7], 1, 1)], 'GEOMETRY', /positive wall clearance/],
     [[opening([4.1, 7], 1, .5)], 'CAPABILITY', /centered rectangular opening/],
     [[opening([4, 7.1], 1, .5)], 'CAPABILITY', /centered rectangular opening/],
-    [[opening([3, 7], .5, .5), opening([5, 7], .5, .5)], 'CAPABILITY', /centered rectangular opening/],
   ]) {
     const doc = rectangleDocument(rail()), section = doc.features[0];
     section.holes = holes;
     section.sideTags.holes = holes.map((_, i) => [`a${i}`, `b${i}`, `c${i}`, `d${i}`]);
+    assert.throws(() => evaluateCadPart(doc), error => error instanceof CadPartError
+      && error.feature === 'w' && error.code === code && message.test(error.message));
+  }
+});
+
+/** Split at every section coordinate and integrate only tiles whose centres belong to the material. */
+function pairedSectionMoments(length, radius, a, b, openings) {
+  const uBreaks = [...new Set([-a, a, ...openings.flatMap(([c]) => [-c, c])])].sort((x, y) => x - y);
+  const zBreaks = [-b, b, ...openings.flatMap(([, bottom, top]) => [bottom, top])].sort((x, y) => x - y);
+  const nodes = [], gauss = [(1 - 1/Math.sqrt(3))/2, (1 + 1/Math.sqrt(3))/2];
+  for (const [i, u] of uBreaks.slice(0, -1).entries()) {
+    for (const [j, z] of zBreaks.slice(0, -1).entries()) {
+      const width = uBreaks[i + 1] - u, height = zBreaks[j + 1] - z;
+      if (openings.some(([c, low, high]) => Math.abs(u + width / 2) < c && low < z + height / 2 && z + height / 2 < high)) continue;
+      for (const x of gauss) for (const y of gauss) {
+        nodes.push({ r: radius - (u + x * width), z: z + y * height, area: width * height / 4 });
+      }
+    }
+  }
+  const v = r => 2 * length + 2 * Math.PI * r;
+  const integrate = fn => nodes.reduce((sum, point) => sum + point.area * fn(point), 0);
+  const volume = integrate(({ r }) => v(r)), center = integrate(({ r, z }) => v(r) * z) / volume;
+  const xx = integrate(({ r }) => length ** 3 / 6 + 4 * length * r ** 2 + Math.PI * r * (length ** 2 / 2 + r ** 2));
+  const yy = integrate(({ r }) => 2 * length * r ** 2 + Math.PI * r ** 3);
+  const zz = integrate(({ r, z }) => v(r) * (z - center) ** 2);
+  return { volume, center, inertia: [yy + zz, xx + zz, xx + yy].map(value => value * .001) };
+}
+
+test('paired rectangular racetrack cavities preserve the exterior, authored tags, and signed shell mass', () => {
+  const tangent = [.6, .8, 0], inward = [-.48, .36, .8], axial = cross(tangent, inward);
+  const axes = [tangent, inward, axial], origin = [13, -7, 4];
+  const place = ([x, y]) => origin.map((v, i) => v + x * tangent[i] + y * inward[i]);
+  const path = rail({ place, gauge: 3 }), sections = [[2, -2, -1], [1.25, 0, 2]];
+  const expected = pairedSectionMoments(30, 10, 3, 3, sections);
+  for (const [radialX, flip, swap] of [[true, 1, false], [true, -1, true], [false, 1, true], [false, -1, false]]) {
+    const axis = (radialX ? inward : axial).map(v => v * flip * (radialX ? 1 : -1));
+    const filled = rectangleDocument(path, 3, 3, axis, radialX);
+    filled.features[0].plane.normal = tangent;
+    const doc = structuredClone(filled), section = doc.features[0];
+    const ordered = swap ? sections.toReversed() : sections;
+    section.holes = ordered.map(([r, low, high], i) => {
+      const z = (low + high) / 2, h = (high - low) / 2;
+      return radialX ? opening([4, 7 + flip * z], r, h, i === 0) : opening([4 - flip * z, 7], h, r, i === 0);
+    });
+    section.sideTags.holes = [['a1', 'a2', 'a3', 'a4'], ['b1', 'b2', 'b3', 'b4']];
+    const snapshot = evaluateCadPart(doc), [output] = snapshot.outputs, { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 3, faces: 48, loops: 48, coedges: 192, edges: 96, vertices: 48 });
+    assert.equal(report.topology[0].genus, 3);
+    const [outer, ...cavities] = brep.shells.map(shell => shellBody(brep, shell));
+    assert.deepEqual(outer, evaluateCadPart(filled).outputs[0].brep);
+    verifyRectangularBindings(brep);
+    for (const [i, cavity] of cavities.entries()) {
+      const [r, low, high] = ordered[i];
+      const quadrature = brepQuadratureIntegrals(cavity, 12);
+      assert.ok(quadrature && !quadrature.meshed);
+      near(quadrature.integrals[0], -2 * r * (high - low) * (60 + 20*Math.PI), 1e-7);
+      const stations = cavity.vertices.map(({ point }) => dot(sub(point, origin), axial));
+      near(Math.min(...stations), low);
+      near(Math.max(...stations), high);
+      for (const [j, tag] of section.sideTags.holes[i].entries()) {
+        assert.equal(cavity.faces.filter(face => face.name.includes(`.hole${i}.`) && face.name.endsWith(`[${tag}]`)).length, 4);
+        const [x, y] = section.holes[i][j].start, [u, v] = section.holes[i][(j + 1) % 4].start;
+        const face = cavity.faces.find(face => face.name === `w.hole${i}.span1.side[${tag}]`);
+        const sample = evaluateSurface(face.surface, .5, .5);
+        const authoredX = (x + u) / 2 - 4, authoredY = (y + v) / 2 - 7;
+        const target = origin.map((value, k) => value + inward[k] * (-10 + flip * (radialX ? authoredX : authoredY))
+          + axial[k] * flip * (radialX ? authoredY : -authoredX));
+        near(Math.hypot(...sub(sample, target)), 0);
+      }
+    }
+    assert.equal(brep.edges.filter(edge => edge.id.includes('_section')).length, 48);
+    for (const edge of brep.edges.filter(edge => edge.id.includes('_section'))) {
+      const measured = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(measured.status, 'measured');
+      near(measured.maximumAngleDegrees, 0);
+    }
+    for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+      near(mass.volume, expected.volume, 1e-7);
+      mass.centroid.forEach((value, i) => near(value, origin[i] + axial[i] * expected.center));
+      mass.inertia.forEach((row, i) => row.forEach((value, j) => near(value,
+        axes.reduce((sum, axis, k) => sum + axis[i] * axis[j] * expected.inertia[k], 0), 1e-7)));
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('paired cavity mass retains the thin covers and axial web at large scale', () => {
+  const a = 1300, b = 2200, wall = 2 ** -18, length = 1800, radius = 3000;
+  const sections = [[a - wall, -b + wall, -200], [a - wall, -200 + wall, b - wall]];
+  const doc = rectangleDocument(rail({ length, radius }), a, b);
+  doc.features[0].holes = sections.map(([c, low, high]) => opening([4, 7 + (low + high) / 2], c, (high - low) / 2));
+  doc.features[0].sideTags.holes = [['a1', 'a2', 'a3', 'a4'], ['b1', 'b2', 'b3', 'b4']];
+  const [output] = evaluateCadPart(doc).outputs;
+  const expected = pairedSectionMoments(length, radius, a, b, sections);
+  const analytic = massPropertiesOf(output), native = brepMassProperties(output.brep, 1);
+  near(analytic.volume, expected.volume, 2e-12 * expected.volume);
+  analytic.centroid.forEach((value, i) => near(value, i === 2 ? expected.center : 0, 1e-8));
+  analytic.inertia.forEach((row, i) => row.forEach((value, j) =>
+    near(value, i === j ? expected.inertia[i] : 0, 2e-12 * Math.max(...expected.inertia))));
+  const rounding = 16 * Number.EPSILON * 8 * a * b * (2 * length + 2 * Math.PI * radius);
+  near(native.volume, expected.volume, rounding);
+  near(native.centroid[2], expected.center, rounding * b / expected.volume);
+});
+
+test('paired rectangular racetrack cavities refuse radial displacement, outer contact, web contact and a third opening', () => {
+  const first = opening([4, 5.5], 2, .5), second = opening([4, 8], 1.25, 1);
+  for (const [holes, code, message] of [
+    [[opening([3, 7], .5, .5), opening([5, 7], .5, .5)], 'GEOMETRY', /both cavities centered on the radial axis/],
+    [[opening([4, 5.5], 3, .5), second], 'GEOMETRY', /positive cover/],
+    [[opening([4, 5.5], 3 - .5e-6, .5), second], 'GEOMETRY', /positive cover/],
+    [[first, opening([4, 7], 1.25, 1)], 'GEOMETRY', /positive axial web/],
+    [[first, opening([4, 7 + .5e-6], 1.25, 1)], 'GEOMETRY', /positive axial web/],
+    [[first, opening([4, 6.5], 1.25, 1)], 'GEOMETRY', /positive axial web/],
+    [[first, second, opening([4, 6.5], .5, .2)], 'CAPABILITY', /two axis-aligned rectangular cavities/],
+    [[first, hole(.2, [4, 8])], 'CAPABILITY', /two axis-aligned rectangular cavities/],
+  ]) {
+    const doc = rectangleDocument(rail(), 3, 3);
+    doc.features[0].holes = holes;
+    doc.features[0].sideTags.holes = holes.map((loop, i) => loop.map((_, j) => `h${i}s${j}`));
     assert.throws(() => evaluateCadPart(doc), error => error instanceof CadPartError
       && error.feature === 'w' && error.code === code && message.test(error.message));
   }

@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2331: [D2331](notes/exact-paired-rectangular-racetrack-cavities-2026-11-30/README.md), #10. Seal two axially separated rectangular cavities in the exact closed racetrack, verify native material and reopen in Studio.
 - D2330: [D2330](notes/pinned-rectangular-racetrack-cavity-width-review-2026-11-30/README.md), #324. Pin the image and native measurements of the pending rectangular cavity width. Match manual History, Studio approval and fresh Open.
 
 - D2329: [D2329](notes/agent-rectangular-racetrack-cavity-width-2026-11-29/README.md), #324. Propose the rectangular racetrack cavity width from the local Agent and verify approval ownership, native parity and fresh Open.

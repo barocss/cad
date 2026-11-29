@@ -629,7 +629,7 @@ type PairedRectangularProfiles = readonly [readonly ProfileSegmentInput[], reado
 
 /** Two bores share the radial centre and retain their separate authored axial offsets. */
 function pairedRectangularApertures(rectangle: NonNullable<ReturnType<typeof rectangleSection>>,
-  holes: NonNullable<ExactSweepInput['holes']>, section: JoinedSection, tolerance: number, refuse: Refuse,
+  holes: NonNullable<ExactSweepInput['holes']>, section: Pick<JoinedSection, 'bendCentre'>, tolerance: number, refuse: Refuse,
   style = 'closed-circle rectangular'): { profiles: PairedRectangularProfiles; clearance: number } {
   const unsupported = () => refuse('CAPABILITY', `Exact ${style} sweep needs two axis-aligned rectangular cavities.`);
   if (holes.length !== 2) return unsupported();
@@ -1806,10 +1806,13 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
           return refuse('PARAMETER', 'Exact rectangular closed racetrack sweep needs radial half-width smaller than the path radius.');
         const sign = Math.sign(bendCentre[radial]);
         const inRailFrame = ({ start: [x, y] }: ProfileSegmentInput): XY => radial === 0 ? [sign * x, sign * y] : [sign * y, -sign * x];
-        const opening = holes.length ? rectangularOpening(rectangle, holes, tolerance, refuse) : undefined;
+        const opening = holes.length === 1 ? rectangularOpening(rectangle, holes, tolerance, refuse) : undefined;
         if (opening && !(opening.clearance > 10 * tolerance)) return ductWallError(refuse);
+        const cavities = holes.length > 1
+          ? pairedRectangularApertures(rectangle, holes, aligned, tolerance, refuse, 'closed racetrack rectangular').profiles
+          : opening ? [opening.profile] : [];
         return rectangularRacetrackSweep(id, length, radius, { corners: profile.map(inRailFrame), tags: sideTags?.outer },
-          opening && { corners: opening.profile.map(inRailFrame), tags: sideTags?.holes?.[0] });
+          cavities.map((cavity, i) => ({ corners: cavity.map(inRailFrame), tags: sideTags?.holes?.[i] })));
       }
       if (!disk || profileRadius === undefined)
         return refuse('CAPABILITY', 'Exact closed racetrack sweep needs a circular disk, concentric annulus, or bend-aligned rectangle.');
@@ -1825,7 +1828,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     };
     const result = place(section(), axes, start);
     const report = checkBrep(result.brep, { strict: true });
-    const shells = holes.length ? 2 : 1;
+    const shells = 1 + holes.length;
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shells || report.topology[0].genus !== shells)
       return refuse('GEOMETRY', 'Exact closed racetrack sweep did not produce one valid closed ring.');
     return result;

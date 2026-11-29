@@ -85,8 +85,10 @@ function annularPlane(id: string, grid: Point[][], positive: boolean, knots: num
 const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => sense === 'forward' ? 'reversed' : 'forward';
 
 /** Build the natural charts and their shared boundaries directly in the rail's local plane. */
-function racetrackShell(id: string, length: number, radius: number, section: SectionSide[], inward: boolean) {
-  const key = inward ? `${id}_hole0` : id, name = inward ? `${id}.hole0` : id;
+function racetrackShell(id: string, length: number, radius: number, section: SectionSide[], cavityIndex?: number) {
+  const inward = cavityIndex !== undefined;
+  const shell = inward ? `hole${cavityIndex}` : 's';
+  const key = inward ? `${id}_${shell}` : id, name = inward ? `${id}.${shell}` : id;
   const lineKnots = [0, 0, 1, 1];
   const halfKnots = [0, 0, 0, .5, .5, 1, 1, 1];
   const halfWeights = [1, quarterWeight, 1, quarterWeight, 1];
@@ -154,7 +156,7 @@ function racetrackShell(id: string, length: number, radius: number, section: Sec
         sense: curved !== inward ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: oriented }] });
     }
   }
-  return { vertices, edges, shell: { id: inward ? 'hole0' : 's', faces, closed: true } };
+  return { vertices, edges, shell: { id: shell, faces, closed: true } };
 }
 
 function circularSides({ radius, tag }: RacetrackSection): SectionSide[] {
@@ -200,19 +202,57 @@ function rectangularCavityMass(length: number, radius: number, outer: XY, inner:
     density, 'closed-form');
 }
 
-export function rectangularRacetrackSweep(id: string, length: number, radius: number, rectangle: RectangleSection, cavity?: RectangleSection) {
+/** Integrate the seven material rectangles. Sort axial bounds without changing cavity ownership. */
+function pairedRacetrackMass(length: number, radius: number, outer: RectangleSection, cavities: RectangleSection[], density: number) {
+  const bounds = ({ corners }: RectangleSection) => ({
+    left: minAt(corners, 0), right: maxAt(corners, 0), bottom: minAt(corners, 1), top: maxAt(corners, 1),
+  });
+  const { left, right, bottom, top } = bounds(outer);
+  const [low, high] = cavities.map(bounds).sort((a, b) => a.bottom - b.bottom);
+  const rectangles = [
+    [left, right, bottom, low.bottom],
+    [left, low.left, low.bottom, low.top],
+    [low.right, right, low.bottom, low.top],
+    [left, right, low.top, high.bottom],
+    [left, high.left, high.bottom, high.top],
+    [high.right, right, high.bottom, high.top],
+    [left, right, high.top, top],
+  ];
+  let volume = 0, axialFirst = 0, xSecond = 0, ySecond = 0;
+  const bands = rectangles.map(([u0, u1, z0, z1]) => {
+    const width = u1 - u0, height = z1 - z0, area = width * height;
+    const r = radius - (u0 / 2 + u1 / 2), z = z0 / 2 + z1 / 2;
+    const radialVariance = width * width / 12;
+    const radialSecond = r * r + radialVariance, radialThird = r * (r * r + 3 * radialVariance);
+    const bandVolume = area * (2 * length + 2 * Math.PI * r);
+    volume += bandVolume;
+    axialFirst += bandVolume * z;
+    xSecond += area * (length ** 3 / 6 + Math.PI * r * length ** 2 / 2 + 4 * length * radialSecond + Math.PI * radialThird);
+    ySecond += area * (2 * length * radialSecond + Math.PI * radialThird);
+    return { volume: bandVolume, height, z };
+  });
+  // The two in-plane reflections fix the transverse centre. Compute axial inertia at its own centre.
+  const z = axialFirst / volume;
+  const zSecond = bands.reduce((sum, band) => sum + band.volume * ((band.z - z) ** 2 + band.height ** 2 / 12), 0);
+  const props = solidMassFromIntegrals([volume, 0, 0, 0, xSecond, ySecond, zSecond, 0, 0, 0], density, 'closed-form');
+  return combineMassProperties([{ props, axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], offset: [length / 2, radius, z] }]);
+}
+
+export function rectangularRacetrackSweep(id: string, length: number, radius: number, rectangle: RectangleSection, cavities: RectangleSection[]) {
   const sides = rectangularSides(rectangle);
-  if (!cavity) {
+  if (!cavities.length) {
     const profile = rectangle.corners.map((start): ProfileSegmentInput => ({ kind: 'line', start }));
     return racetrackSolid(id, length, radius, sides, profile);
   }
-  const brep = racetrackBrep(id, length, radius, sides, rectangularSides(cavity));
-  return { brep, mass: (density: number) => rectangularCavityMass(length, radius, rectangle.corners[0], cavity.corners[0], density) };
+  const brep = racetrackBrep(id, length, radius, sides, cavities.map(rectangularSides));
+  return { brep, mass: (density: number) => cavities.length === 1
+    ? rectangularCavityMass(length, radius, rectangle.corners[0], cavities[0].corners[0], density)
+    : pairedRacetrackMass(length, radius, rectangle, cavities, density) };
 }
 
-function racetrackBrep(id: string, length: number, radius: number, sides: SectionSide[], cavity?: SectionSide[]) {
-  const outer = racetrackShell(id, length, radius, sides, false);
-  const walls = cavity ? [outer, racetrackShell(id, length, radius, cavity, true)] : [outer];
+function racetrackBrep(id: string, length: number, radius: number, sides: SectionSide[], cavities: SectionSide[][] = []) {
+  const outer = racetrackShell(id, length, radius, sides);
+  const walls = [outer, ...cavities.map((cavity, i) => racetrackShell(id, length, radius, cavity, i))];
   return buildBrep({ source: { family: 'sweep-curve', id },
     vertices: walls.flatMap(wall => wall.vertices), edges: walls.flatMap(wall => wall.edges),
     bodies: [{ id: `${id}_body`, kind: 'solid', shells: walls.map(wall => wall.shell) }] });
@@ -220,7 +260,7 @@ function racetrackBrep(id: string, length: number, radius: number, sides: Sectio
 
 function racetrackSolid(id: string, length: number, radius: number, sides: SectionSide[], profile: ProfileSegmentInput[],
   bore?: { sides: SectionSide[]; profile: ProfileSegmentInput[] }) {
-  const brep = racetrackBrep(id, length, radius, sides, bore?.sides);
+  const brep = racetrackBrep(id, length, radius, sides, bore ? [bore.sides] : []);
   const holes = bore && [bore.profile];
   const prism = prismaticFromProfile({ outer: profile, holes, height: length });
   const revolve: RevolveInput = { id, profile, holes, axis: { origin: [radius, 0], direction: [0, 1] }, angle: 180 };
