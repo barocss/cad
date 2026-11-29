@@ -368,6 +368,38 @@ test('all six original hexagon walls Draft around the same interior datum', () =
     error => error.code === 'SELECTION' && /neutral plane/.test(error.message));
 });
 
+test('a placed original hexagon keeps world datum and native owners through a complete Draft', () => {
+  const faces = ['n1.side4', 'n1.side5', 'n1.side0', 'n1.side1', 'n1.side2', 'n1.side3'];
+  const document = (options = {}, axis = 'z') => {
+    const input = threeHexagonWalls({ faces, ...options, target: 'placed', neutral: 9 });
+    input.features.splice(2, 0, { id: 'turned', kind: 'rotate', target: 'n1', axis, angle: 30 },
+      { id: 'placed', kind: 'translate', target: 'turned', offset: [12, -7, 5] });
+    return input;
+  };
+  const stock = document(), before = evaluateCadPart({ ...stock, features: stock.features.slice(0, -1) }).outputs[0].brep;
+  const referenceIdentity = brep => ({
+    faces: brep.faces.map(face => [face.id, face.name, face.surface.id]),
+    edges: brep.edges.map(edge => [edge.id, edge.name, edge.curve.id]),
+    vertices: brep.vertices.map(vertex => vertex.id),
+    trims: brep.coedges.map(use => [use.id, use.pcurve.id]),
+  });
+  for (const [angle, pull] of [[10, 'z'], [-12, 'z'], [12, '-z']]) {
+    const result = evaluateCadPart(document({ angle, pull }));
+    const [output] = result.outputs, { brep } = output;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(referenceIdentity(brep), referenceIdentity(before));
+    const negative = angle < 0 || pull === '-z', mass = massPropertiesOf(output);
+    close(mass.volume, negative ? 64024.29568805197 : 31293.839674981245, 1e-7, 'placed section volume');
+    assert.ok(samePoint(mass.centroid, negative ? [22.49815526939235, 14.81666168766552, 27.71185647232532]
+      : [22.26833532661146, 15.21472150515459, 21.76499377396309]));
+    assert.deepEqual([...new Set(brep.vertices.map(vertex => vertex.point[2]))].sort((a, b) => a - b), [5, 45]);
+    assert.deepEqual(loadCadPart(saveCadPart(result)).outputs[0].brep, brep);
+  }
+  assert.throws(() => evaluateCadPart(document({ angle: 25 })), error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
+  assert.throws(() => evaluateCadPart(document({}, 'x')), error => error.code === 'CAPABILITY' && /square to the pull/.test(error.message));
+});
+
 test('adjacent box Draft locates the neutral edge at the translated negative-pull base', () => {
   const input = cornerDocument({ target: 'm', faces: [back, 'n1.top'], pull: '-x', neutral: 33 });
   input.features.splice(2, 0, { id: 'm', kind: 'translate', target: 'n1', offset: [-7, 11, -3] });

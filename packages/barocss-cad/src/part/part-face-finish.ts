@@ -381,11 +381,16 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           return one({ kind: 'brep', brep: pivotPrismWall(k.namedFaceTargetBrep(t, f.target, target[0]), names[0], hinge,
             (angle as number) * Math.PI / 180, pull, fail) });
         }
-        if (hinge === undefined && neutral !== undefined && names.length >= 2 && names.length <= 6 && (pull === 'z' || pull === '-z') &&
-          k.originalPolygonPrism(f.target, target[0], t, 'Draft hexagon stock')) {
-          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const drafted = draftOriginalHexagonWalls(original, names, neutral, (angle as number) * Math.PI / 180, pull, at, fail);
-          if (drafted) return one({ kind: 'brep', brep: drafted });
+        if (hinge === undefined && neutral !== undefined && names.length >= 2 && names.length <= 6 && (pull === 'z' || pull === '-z')) {
+          const stock = k.originalPolygonPrism(f.target, target[0], t, 'Draft hexagon stock');
+          const placed = !stock && names.length === 6 ? k.rotatedOriginalPrism(f.target, target[0], t, 'Draft hexagon stock') : undefined;
+          const remainsUpright = placed?.kind === 'polygon' && placed.placements.every(({ matrix: m }) =>
+            m[2] === 0 && m[5] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1);
+          if (stock || remainsUpright) {
+            const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+            const drafted = draftOriginalHexagonWalls(original, names, neutral, (angle as number) * Math.PI / 180, pull, at, fail);
+            if (drafted) return one({ kind: 'brep', brep: drafted });
+          }
         }
         // Signed permutations put the pull on local Z with determinant +1 and no trigonometric rotation.
         const negativePull = pull === '-x' || pull === '-y' || pull === '-z';

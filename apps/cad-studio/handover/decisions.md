@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2306: [D2306](notes/placed-six-hexagon-walls-draft-2026-11-29/README.md), #14. Admit the original full hexagon wall set after authored Z rotation and translation in the fixed world datum path.
+
 - D2305: [D2305](notes/placed-closed-capsule-shell-2026-11-29/README.md), #13. Verify the existing exact closed Shell after one authored rigid Rotate and Translate.
 
 - D2304: [D2304](notes/six-hexagon-walls-draft-2026-11-29/README.md), #14 and #12. Draft all six original wall supports with a fixed interior plane and preserve the proven single original Fillet on angle edit.
