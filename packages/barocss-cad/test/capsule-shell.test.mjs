@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep, evaluateCadPart, massPropertiesOf } from '../dist/index.js';
+import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, importStep, massPropertiesOf, projectBrepHiddenLines, transformBrep } from '../dist/index.js';
+import { createSphericalMeridianBinder } from '../dist/brep/brep-hidden-spherical-meridian.js';
 
 const sketch = { id: 'n0', kind: 'sketch', profile: 'loop', segments: [
   { kind: 'arc', start: [0, -10], center: [0, 0], direction: 'ccw' },
@@ -12,6 +13,68 @@ const revolve = { id: 'n1', kind: 'revolve', sketch: 'n0', axis: { origin: [0, 0
 const shell = (thickness, open = ['n1.side2']) => ({ id: 'sh', kind: 'shell', target: 'n1', thickness, open });
 const evaluate = (...features) => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features }).outputs[0];
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} != ${expected}`);
+
+const importedClosedCapsule = () => importStep(exportStep(evaluate(sketch, revolve, shell(2, [])).brep));
+const capsuleTop = { toward: [0, 0, 1], up: [0, 1, 0] };
+const capOutline = (projection, side) => projection.edges.find(edge => edge.name === `n1.side${side}#2~sil0`);
+
+test('the STEP capsule has continuous TOP silhouettes and keeps its cavity hidden', () => {
+  const body = importedClosedCapsule(), frozen = structuredClone(body);
+  assert.ok(checkBrep(body, { strict: true }).valid);
+  for (const segmentsPerQuarter of [8, 12, 16]) {
+    const top = projectBrepHiddenLines([body], capsuleTop, { segmentsPerQuarter });
+    for (const [side, centre, sign] of [[0, 0, -1], [2, 40, 1]]) {
+      const edge = capOutline(top, side);
+      assert.ok(edge);
+      assert.equal(edge.pieces.length, 1);
+      const [piece] = edge.pieces;
+      assert.equal(piece.visible, true);
+      assert.equal(piece.curve.kind, 'polyline');
+      assert.equal(piece.curve.points.length, 2 * segmentsPerQuarter + 1);
+      assert.ok(piece.curve.points.some(([x, y]) => Math.abs(x) < 1e-9 && Math.abs(y - centre - sign * 10) < 1e-9));
+      for (const [x, y] of piece.curve.points) close(Math.hypot(x, y - centre), 10);
+    }
+    const voids = top.edges.filter(edge => edge.name.startsWith('sh.in0.') && edge.pieces.length);
+    assert.ok(voids.length >= 4);
+    assert.ok(voids.every(edge => edge.pieces.every(piece => !piece.visible)));
+  }
+  assert.deepEqual(body, frozen);
+});
+
+test('real foreground geometry still hides the STEP capsule pole', () => {
+  const body = importedClosedCapsule();
+  const block = evaluate({ id: 'blockSketch', kind: 'sketch', profile: 'rectangle', min: [-2, -11], max: [2, -9] },
+    { id: 'block', kind: 'extrude', sketch: 'blockSketch', height: 2 }).brep;
+  const behind = transformBrep(block, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, -20] });
+  const top = bodies => projectBrepHiddenLines(bodies, capsuleTop);
+  const baseline = capOutline(top([body]), 0);
+  assert.deepEqual(capOutline(top([body, behind]), 0), baseline);
+  for (const bodies of [[body, block], [block, body]]) {
+    const outline = capOutline(top(bodies), 0);
+    const hidden = outline.pieces.find(piece => !piece.visible);
+    assert.equal(hidden.curve.kind, 'polyline');
+    assert.ok(hidden.curve.points.some(([x, y]) => Math.abs(x) < 1e-9 && Math.abs(y + 10) < 1e-9));
+    assert.equal(outline.pieces.filter(piece => piece.visible).length, 2);
+    assert.deepEqual(capOutline(top(bodies), 2), capOutline(top([body]), 2));
+  }
+});
+
+test('spherical visibility declines an altered carrier, an unbound trim or an oblique view', () => {
+  const body = importedClosedCapsule();
+  const a = body.faces.find(face => face.name === 'n1.side0#1'), b = body.faces.find(face => face.name === 'n1.side0#2');
+  const edge = body.edges.find(edge => edge.name === 'n1.side0#1|n1.side0#2#1');
+  const bind = createSphericalMeridianBinder(body, capsuleTop.toward);
+  assert.ok(bind(edge, a, b));
+  const edited = structuredClone(body);
+  const changed = edited.faces.find(face => face.id === a.id);
+  changed.surface.controlPoints[1][1][0] += 1e-4;
+  assert.equal(createSphericalMeridianBinder(edited, capsuleTop.toward)(edge, changed, edited.faces.find(face => face.id === b.id)), undefined);
+  const broken = structuredClone(body);
+  broken.coedges.find(use => use.edge === edge.id).twin = null;
+  assert.equal(createSphericalMeridianBinder(broken, capsuleTop.toward)(broken.edges.find(item => item.id === edge.id),
+    broken.faces.find(face => face.id === a.id), broken.faces.find(face => face.id === b.id)), undefined);
+  assert.equal(createSphericalMeridianBinder(body, [1, 0, 0])(edge, a, b), undefined);
+});
 
 for (const [opened, kept] of [['side2', 'side0'], ['side0', 'side2']]) {
   test(`an exact capsule opened at ${opened} retains the original barrel and the other hemisphere`, () => {

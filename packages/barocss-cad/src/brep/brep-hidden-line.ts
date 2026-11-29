@@ -15,8 +15,10 @@ import { authoredBrepEdgeRadii } from './authored-circle-nominal.js';
 import type { Brep } from './brep-core.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
-import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
+import { createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
+import { circularChainInterval } from './brep-hidden-circular-chain.js';
 import { convexCylinderRimSupport } from './brep-hidden-rim-support.js';
+import { createSphericalMeridianBinder, sphericalMeridianProbe } from './brep-hidden-spherical-meridian.js';
 import { circleOf, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import type { Point } from '../types.js';
@@ -217,6 +219,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const vertex = new Map(brep.vertices.map(v => [v.id, v.point]));
     const authoredRadii = authoredBrepEdgeRadii.get(brep);
     const axialRims = new Map<string, { owner: Candidate; circle: NonNullable<ReturnType<typeof circleOf>> }[]>();
+    const bindMeridian = createSphericalMeridianBinder(brep, toward);
+    const sphericalMeridians = new Map<string, NonNullable<ReturnType<typeof bindMeridian>>[]>();
 
     for (const edge of brep.edges) {
       const fs = facesOf.get(edge.id) ?? [];
@@ -256,6 +260,14 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const planeToSampled = (ga.kind === 'plane' && gb.kind === 'other') || (ga.kind === 'other' && gb.kind === 'plane');
           const alignment = na && nb ? dot(unit(na), unit(nb)) : 0;
           if (kind === 'edge' && na && nb && (planeToSampled ? alignment : Math.abs(alignment)) > Math.cos(within)) {
+            if (!facets && alignment > Math.cos(within) && ga.kind === 'other' && gb.kind === 'other') {
+              const meridian = bindMeridian(edge, faceById.get(fs[0])!, faceById.get(fs[1])!);
+              if (meridian) for (const faceId of fs) {
+                let seams = sphericalMeridians.get(faceId);
+                if (!seams) { seams = []; sphericalMeridians.set(faceId, seams); }
+                seams.push(meridian);
+              }
+            }
             // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
             if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
             else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
@@ -411,6 +423,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         } else {
           const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps);
           if (!cand) return;
+          const meridians = sphericalMeridians.get(face.id);
+          const probeMeridian = meridians && sphericalMeridianProbe(ch, meridians, cand.at);
           const probe = nativeLoftProbe(brep, face, ch, meshSources[bi]);
           const neighbor = probe ? mesh.faces.findIndex(f => f.faceId === probe.neighbor.id) : -1;
           const adjacent = faceBase[bi] + neighbor;
@@ -419,10 +433,10 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
             rho: 2.5 * Math.max(faceSpan[faceIndex], faceSpan[adjacent]),
           } } : undefined;
           const matches = (axialRims.get(face.id) ?? []).flatMap(({ owner, circle }) => {
-            const interval = axialRimInterval(ch, circle);
+            const interval = circularChainInterval(ch, circle);
             return interval ? [{ owner, interval }] : [];
           });
-          silhouettes.push({ ...cand, own, nativeProbe, axialRimDuplicate: matches.length === 1 ? matches[0] : undefined });
+          silhouettes.push({ ...cand, own, nativeProbe, probe: probeMeridian, axialRimDuplicate: matches.length === 1 ? matches[0] : undefined });
         }
       });
     });
