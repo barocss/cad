@@ -7,6 +7,7 @@ import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
 import { faceGeometry, type booleanAnalyticTraced } from './analytic-boolean.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepVertex } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
+import { sameSurfaceChart } from './surface-chart-identity.js';
 
 /** Compare the complete rational coefficients, allowing only reconstruction roundoff and edge reversal. */
 export function circularBoundaryDirection(edge: Curve, boundary: Curve, roundoff: number): 1 | -1 | undefined {
@@ -70,15 +71,6 @@ function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
     && actual.knots.length === expected.knots.length && actual.knots.every((knot, i) => knot === expected.knots[i])
     && actual.controlPoints.length === expected.controlPoints.length && actual.controlPoints.every((point, i) =>
       len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)));
-}
-
-function sameSurfaceChart(a: Surface, b: Surface): boolean {
-  const equal = (left: readonly number[], right: readonly number[]) =>
-    left.length === right.length && left.every((value, i) => value === right[i]);
-  return a.degreeU === b.degreeU && a.degreeV === b.degreeV && equal(a.knotsU, b.knotsU) && equal(a.knotsV, b.knotsV)
-    && a.weights.length === b.weights.length && a.weights.every((row, i) => equal(row, b.weights[i]))
-    && a.controlPoints.length === b.controlPoints.length && a.controlPoints.every((row, i) =>
-      row.length === b.controlPoints[i].length && row.every((point, j) => equal(point, b.controlPoints[i][j])));
 }
 
 function joinOwners(body: Brep, edge: string, scaleMM: number, allowConeBlend = false) {

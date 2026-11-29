@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   brepMassProperties, CadPartError, checkBrep, checkOutput, coedgeVertices, curveDomain, evaluateCadPart, evaluateCurve, evaluateSurface,
-  loadCadPart, massPropertiesOf, reevaluate, saveCadPart, surfaceDomain,
+  loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, reevaluate, saveCadPart, surfaceDomain,
 } from '../dist/index.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
@@ -43,7 +43,7 @@ test('a complete circular Sweep end rim refuses a ball as large as the tube', ()
   }
 });
 
-test('an admitted circular Sweep end fillet preserves its source through a radius edit and reopen', () => {
+test('both circular Sweep end fillet contacts measure through a radius edit and reopen', () => {
   const source = evaluateCadPart(rimFillet(.2, endRim.slice(0, 1)));
   const edited = reevaluate(source, { document: rimFillet(.3, endRim.slice(0, 1)) });
   const axis = cross(u, v);
@@ -57,6 +57,13 @@ test('an admitted circular Sweep end fillet preserves its source through a radiu
     const wall = brep.edges.filter(edge => edge.name.startsWith('f.face') && edge.name.includes('|w.side'));
     assert.ok(cap.length > 2 && wall.length === cap.length);
     for (const edge of cap.concat(wall)) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      assert.ok(uses.every(use => use.pcurve), `missing contact pcurve on ${edge.name}`);
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured', `${edge.name}: ${JSON.stringify(continuity)}`);
+      assert.equal(continuity.sampleCount, 8);
+      assert.ok(continuity.maximumAngleDegrees < .001, edge.name);
       const [lo, hi] = curveDomain(edge.curve);
       for (const t of parameters) {
         const point = sub(evaluateCurve(edge.curve, lo + (hi - lo) * t), c);
@@ -76,7 +83,9 @@ test('an admitted circular Sweep end fillet preserves its source through a radiu
   verify(source, .2, .10539200604069641);
   verify(edited, .3, .2343684829971707);
   assert.throws(() => reevaluate(edited, { document: rimFillet(3) }), /smaller than the 2 mm tube radius/);
-  assert.deepEqual(loadCadPart(saveCadPart(edited)).outputs[0].brep, edited.outputs[0].brep);
+  const reopened = loadCadPart(saveCadPart(edited));
+  assert.deepEqual(reopened.outputs[0].brep, edited.outputs[0].brep);
+  verify(reopened, .3, .2343684829971707);
 });
 
 function surfacePoint(face, u, v) {

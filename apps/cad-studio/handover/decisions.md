@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2344: [Bind the circular quarter Sweep Fillet contacts](notes/quarter-sweep-fillet-contact-charts-2026-11-30/README.md), #787. Verify both support charts and the same contact measurements in desktop Studio and the local Agent.
 - D2343: [Bound the circular quarter Sweep end Fillet](notes/quarter-sweep-fillet-radius-limit-2026-11-30/README.md), #787. Refuse the oversized ball and qualify the editable positive result against an independent contact and volume calculation.
 - D2342: [Measure the fitted helix cut rim](notes/fitted-helix-straight-cut-rim-2026-11-30/README.md), #787. Qualify four straight rim edges, then verify independent native angles and desktop reopening.
 - D2341: [D2341](notes/fitted-helix-terminal-cut-bindings-2026-11-30/README.md), #787. Restore all native charts after the finite box removes the end of the fitted square helix.

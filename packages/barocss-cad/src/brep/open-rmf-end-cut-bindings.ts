@@ -6,6 +6,7 @@ import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneInverse } from './affine-plane-binding.js';
 import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
+import { sameSurfaceChart } from './surface-chart-identity.js';
 
 interface Sources {
   readonly complete: boolean;
@@ -28,12 +29,6 @@ export function openRmfEndCutCandidate(a: Brep, b: Brep): boolean {
     && a.faces.filter(face => face.surface.kind === 'surface' && face.surface.degreeU === 1 && face.surface.degreeV === 5).length === 4
     && a.coedges.every(use => use.pcurve) && b.bodies.length === 1 && b.bodies[0].kind === 'solid' && b.shells.length === 1
     && b.faces.length === 6 && b.loops.length === 6 && b.coedges.length === 24 && b.edges.length === 12 && b.vertices.length === 8;
-}
-
-function sameChart(a: Surface, b: Surface): boolean {
-  return a.degreeU === b.degreeU && a.degreeV === b.degreeV && sameNumbers(a.knotsU, b.knotsU) && sameNumbers(a.knotsV, b.knotsV)
-    && a.weights.length === b.weights.length && a.weights.every((row, i) => sameNumbers(row, b.weights[i]))
-    && a.controlPoints.length === b.controlPoints.length && a.controlPoints.every((row, i) => samePoints(row, b.controlPoints[i]));
 }
 
 function planeOf(face: BrepFace, roundoff: number): Plane | undefined {
@@ -239,7 +234,7 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
       active = boundary;
       newCap = face;
     } else {
-      if (face.sense !== parent.sense || !sameChart(face.surface, parent.surface)) return;
+      if (face.sense !== parent.sense || !sameSurfaceChart(face.surface, parent.surface)) return;
       if (face.surface.degreeU === 1 && face.surface.degreeV === 5) walls.push(face);
       else if (!oldCap && planeOf(face, roundoff)) oldCap = face;
       else return;

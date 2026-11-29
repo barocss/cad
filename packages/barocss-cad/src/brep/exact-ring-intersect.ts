@@ -9,6 +9,7 @@ import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
 import { circleOf, planar } from './brep-tessellate.js';
 import { fitOffsetRingTrim, offsetRingTrim, type OffsetRingFrame } from './offset-ring-trim.js';
+import type { QuarterSweepContactProof } from '../blend/rolling-ball.js';
 
 interface Plane { point: Point; normal: Point }
 interface Ring {
@@ -632,9 +633,8 @@ export function planHalfRingFillet(body: Brep, names: readonly string[]): HalfRi
   return { stock: body, rims, opposite, radius: proof.radius, roundoff: proof.roundoff };
 }
 
-/** Read only the two complete end rims of an authored, solid, circular quarter Sweep.
- * This is a radius-refusal proof, not admission of another general fillet family. */
-export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]): { radius: number; roundoff: number } | undefined {
+/** Certify the full selected rim and the original planar and toroidal supports. */
+export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]): QuarterSweepContactProof | undefined {
   if (names.length !== 2 || new Set(names).size !== 2 || body.source.family !== 'sweep-curve'
     || body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed
     || body.faces.length !== 4 || body.loops.length !== 4 || body.coedges.length !== 12
@@ -728,7 +728,9 @@ export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]):
   if (dist(add(halfProfiles[0], halfProfiles[1]), scale(first.center, 2)) > 2 * roundoff) return;
   const report = checkBrep(body, { strict: true });
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0) return;
-  return { radius, roundoff };
+  const [cap] = selected;
+  return { radius, roundoff, center, axis, majorRadius: R, capId: cap.face.id, wallIds: walls.map(face => face.id),
+    capNormal: cap.plane.normal, capPoint: cap.plane.point, capCenter: cap.center };
 }
 
 /** The positive-weight hulls of the two fitted tools must stay strictly apart across the two cap centers. */
