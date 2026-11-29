@@ -4,6 +4,7 @@ import {
   brepMassProperties, CadPartError, checkBrep, coedgeVertices, curveDomain, evaluateCadPart,
   evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, saveCadPart, surfaceDomain, surfaceEvaluator,
 } from '../dist/index.js';
+import { fittedSweepIsInjective } from '../dist/brep/open-rmf-jacobian.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 
 const radiusMM = 20;
@@ -322,10 +323,41 @@ test('a short authored helix distinguishes the two sides of its local cusp radiu
   const below = minRadiusMM - 1e-6, above = minRadiusMM + 1e-6;
   assert.ok(1 - below / minRadiusMM > 0);
   assert.ok(1 - above / minRadiusMM < 0);
-  const refusalFor = section => evaluateCadPart(document(path, section, { mode: 'exact' }));
-  assert.throws(() => refusalFor(makeSection(above)), error =>
+  const sweep = section => evaluateCadPart(document(path, section, { mode: 'exact' }));
+  assert.throws(() => sweep(makeSection(above)), error =>
     error instanceof CadPartError && error.feature === 'w' && error.code === 'SWEEP_SELF_INTERSECTS');
-  t.diagnostic(JSON.stringify({ minRadiusMM, belowMM: below, aboveMM: above }));
+  assert.throws(() => sweep(makeSection(minRadiusMM - 0.5 * edgeToleranceMM)), error =>
+    error instanceof CadPartError && error.feature === 'w' && error.code === 'OPEN_SWEEP_CLEARANCE');
+
+  const snapshot = sweep(makeSection(below)), [output] = snapshot.outputs;
+  const check = checkBrep(output.brep, { strict: true });
+  assert.ok(check.valid, check.issues.join('\n'));
+  assert.deepEqual(check.counts, { bodies: 1, shells: 1, faces: 6, loops: 6, coedges: 24, edges: 12, vertices: 8 });
+  assert.equal(check.topology[0].genus, 0);
+  assert.ok(check.maximumPcurveGap <= edgeToleranceMM && output.brep.coedges.every(use => use.pcurve));
+  const reference = authoredReference([path.controlPoints]);
+  const expectedVolume = 2 * below ** 2 * reference.lengthMM;
+  const nativeVolume = brepMassProperties(output.brep, 1).volume;
+  near(nativeVolume, expectedVolume, 0.001, 'near-limit native volume');
+  assert.ok(output.sweepFit?.sampledDeviationMM <= output.sweepFit?.fitTargetMM);
+  const reopened = loadCadPart(saveCadPart(snapshot));
+  assert.deepEqual(reopened.document, snapshot.document);
+  assert.deepEqual(reopened.outputs[0].brep, output.brep);
+  assert.deepEqual(reopened.outputs[0].sweepFit, output.sweepFit);
+  t.diagnostic(JSON.stringify({ minRadiusMM, belowMM: below, aboveMM: above, nativeVolume, expectedVolume, fit: output.sweepFit }));
+});
+
+test('the fitted volume proof requires every principal minor and a strictly regular chart', () => {
+  const chart = (a, b) => [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => ({
+    degree: 5, knots: [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1], weights: [1, 1, 1, 1, 1, 1],
+    controlPoints: a.map((c, i) => [c * u - b[i] * v, b[i] * u + c * v, i / 8]),
+  }));
+  const zero = [0, 0, 0, 0, 0, 0], reversed = [1, 1, 0.5, -0.5, -1, -1];
+  assert.equal(fittedSweepIsInjective(chart([1, 1, 1, 1, 1, 1], zero)), true);
+  // The section collapses to a point at t = 1/2.
+  assert.equal(fittedSweepIsInjective(chart(reversed, zero)), false);
+  // The added rotation keeps the determinant positive everywhere, but two principal minors end negative.
+  assert.equal(fittedSweepIsInjective(chart(reversed, [0, 1, 1, 1, 1, 0])), false);
 });
 
 test('analytic straight and planar-arc circles keep strict topology and physical oracles', () => {

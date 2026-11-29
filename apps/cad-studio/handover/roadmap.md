@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2338 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2339 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2338](notes/native-open-square-helix-sweep-2026-11-30/README.md), P5 rows 07 and 30. The supported open cubic helix produces one native square Sweep. Studio reports the sampled fit and reopens the editable result. Explicit local Agent approval produces the same B-rep.
-- **Next MAIN:** D2339, P5 rows 07 and 30, [#785](https://github.com/barocss/cad/issues/785). Analyze the real fitted and transported section Jacobians at the near-curvature witness. Verify the positive and negative 0.000001 mm offsets with independent clearance evidence and desktop refusal or acceptance. Keep broader path and profile work under its existing bounds.
+- **Current position:** [D2339](notes/short-helix-curvature-boundary-2026-11-30/README.md), P5 rows 07 and 30. The short-helix square 0.000001 mm below the curvature limit passes native and fitted clearance. Desktop Studio reopens the same B-rep. The square above the limit refuses with a source fold.
+- **Next MAIN:** D2340, P5 rows 07 and 30, [#785](https://github.com/barocss/cad/issues/785). Carry one mixed line-and-arc section along an admitted open cubic rail. Keep the original rational section in the native walls and caps. Verify shared boundaries, reported fit, independent volume and editable desktop fresh Open.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

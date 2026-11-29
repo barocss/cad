@@ -7,6 +7,8 @@ import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-i
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { cubicClearsRadius } from './open-rmf-curvature.js';
+import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { brepMassProperties, type MassProperties } from './solid-mass.js';
 
 export interface OpenSweepFitReport {
@@ -134,6 +136,7 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
   const pieces = spans.flatMap(span => quarters(span.poles)).map(poles => ({
     poles, derivatives: derivativePoles(poles), center: midpoint(poles),
   }));
+  let exactCurvature: boolean | undefined;
   for (const { poles, derivatives } of pieces) {
     const axis = unit(sub(poles[poles.length - 1], poles[0]));
     const speed = minOf(derivatives.map(d => dot(d, axis))) - tolerance;
@@ -141,7 +144,9 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rail must have a bounded, nonzero forward tangent.');
     // These Bernstein hull bounds hold on the whole subspan, not only at stations.
     const acceleration = maxOf(derivativePoles(derivatives).map(len)) + tolerance;
-    if (!(speed ** 2 > (radius + tolerance) * acceleration))
+    // Only the single-span rail uses its original poles here. Multi-span knot insertion is rounded.
+    if (!(speed ** 2 > (radius + tolerance) * acceleration)
+      && !(exactCurvature ??= spans.length === 1 && cubicClearsRadius(spans[0].poles, radius + tolerance)))
       return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The square cannot clear the rail curvature.');
   }
   for (let i = 0; i < pieces.length; i++) for (let j = i; j < pieces.length; j++) {
@@ -278,6 +283,7 @@ function certifyFittedClearance(tracks: Four<Curve>, tolerance: number, refuse: 
       Math.abs(dot(d, axes[(k + 1) % 3])) + Math.abs(dot(d, axes[(k + 2) % 3])) + 16 * tolerance;
     if (pieces.slice(i, j + 1).every(piece => piece.columns.every((column, k) =>
       column.every(d => dominates(d, k))))) continue;
+    if (fittedSweepIsInjective(tracks)) return;
     return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The fitted solid cannot separate two of its parameter ranges.');
   }
 }
