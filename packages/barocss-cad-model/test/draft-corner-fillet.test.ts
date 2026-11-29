@@ -15,13 +15,14 @@ import { signaturesOf } from '../src/engine/rematch';
 const name = 'n1.side0|n1.side1';
 const wrap = 'n1.side0|n1.side5';
 
-function fixture(wrapped = false) {
+function fixture(wallCount: 3 | 4 | 5 = 3) {
   const polygon = withNode(emptyDoc(), { kind: 'sketch', profile: 'polygon',
     points: [[0, 0], [40, 0], [40, 20], [30, 30], [10, 30], [0, 20]] });
   const stock = withNode(polygon, { kind: 'extrude', sketch: 0, height: 40 });
   const faces = ['n1.side0', 'n1.side1', 'n1.side2'];
-  if (wrapped) faces.push('n1.side5');
-  const owner = wrapped ? wrap : name;
+  if (wallCount >= 4) faces.push('n1.side5');
+  if (wallCount === 5) faces.push('n1.side4');
+  const owner = wallCount >= 4 ? wrap : name;
   const drafted = withNode(stock, { kind: 'draft', parent: { node: 1, side: 'solid' },
     faces, angle: 10, neutral: 4 });
   const result = evaluateDoc(drafted, 1);
@@ -111,8 +112,8 @@ test('the local Agent proposes the same Draft corner edit with a current revisio
   assert.deepEqual(shown.doc.nodes, followDraftCornerFillet(doc, angleEdit(doc), 2).nodes);
 });
 
-test('the four-wall Draft keeps the wraparound Fillet on its original corner', async () => {
-  const doc = fixture(true);
+for (const [wallCount, draftVolume] of [[4, 57801.78995710815], [5, 60017.0762107153]] as const) test(`the ${wallCount}-wall Draft keeps the wraparound Fillet on its original corner`, async () => {
+  const doc = fixture(wallCount);
   const raw = angleEdit(doc);
   assert.throws(() => partSnapshot(raw), /REFERENCE_MOVED.*side0[|]n1[.]side5.*faces another way/);
   const next = followDraftCornerFillet(doc, raw, 2);
@@ -124,7 +125,10 @@ test('the four-wall Draft keeps the wraparound Fillet on its original corner', a
   assert.notDeepEqual(finish.sigs, doc.nodes[3].sigs);
   const [solid] = partSnapshot(next).outputs;
   assert.ok(checkBrep(solid.brep, { strict: true }).valid);
-  assert.ok(Math.abs(massPropertiesOf(solid).volume - 57799.76535019637) < 1e-6);
+  const slope = Math.tan(-12 * Math.PI / 180), axisScale = Math.hypot(slope, slope, 1);
+  const turn = Math.acos(slope ** 2 / (1 + slope ** 2));
+  const removalVolume = 40 * axisScale * 0.5 ** 2 * (Math.tan(turn / 2) - turn / 2);
+  assert.ok(Math.abs(massPropertiesOf(solid).volume - (draftVolume - removalVolume)) < 1e-6);
 
   const live = evaluateDoc(doc, 1);
   assert.ok(live.ok);

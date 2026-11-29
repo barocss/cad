@@ -56,7 +56,7 @@ export function followDraftCornerFillet(before: StudioDoc, next: StudioDoc, inde
     stock.kind !== 'extrude' || stock.sketch !== 0 || !stock.id ||
     old.kind !== 'draft' || draft.kind !== 'draft' || old.hingeEdge !== undefined ||
     (old.pull !== undefined && old.pull !== 'z' && old.pull !== '-z') ||
-    typeof old.neutral !== 'number' || !Number.isFinite(old.neutral) || (old.faces.length < 2 || old.faces.length > 4) ||
+    typeof old.neutral !== 'number' || !Number.isFinite(old.neutral) || old.faces.length < 2 || old.faces.length >= sketch.points.length ||
     !validAngle(old.angle) || !validAngle(draft.angle) || old.angle === draft.angle ||
     fillet.kind !== 'fillet' || fillet.radii !== undefined || fillet.section !== undefined ||
     fillet.edges.length !== 1 || fillet.parent.node !== index || fillet.parent.side !== 'solid' ||

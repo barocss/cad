@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2303: [D2303](notes/five-wall-draft-wraparound-fillet-2026-11-29/README.md), #12. Keep the original terminal R0.5 Fillet during a valid signed angle edit of the five-wall Draft.
+
 - D2302: [D2302](notes/studio-document-inspector-panels-2026-11-29/README.md), #44. Give the five document inspector panels one presentation boundary and compare actual order and edit ownership.
 
 - D2301: [D2301](notes/imported-capsule-axial-silhouette-2026-11-29/README.md), #16. Restore the original capsule's external end circle and preserve the correct Drawing classification.
