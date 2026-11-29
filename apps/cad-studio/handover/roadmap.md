@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2332 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2333 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2332](notes/paired-racetrack-cavity-depth-history-2026-11-30/README.md), P5 rows 07 and 30. Edit the second cavity’s depth and verify web contact refusal, retained native geometry and fresh Open in Studio.
-- **Next MAIN:** D2333, P5 rows 04, 07 and 30. Let the local Agent propose the same second-cavity depth edit with a revision pin. Require explicit Studio approval and verify native parity against the manual History result.
+- **Current position:** [D2333](notes/agent-paired-racetrack-cavity-depth-2026-11-30/README.md), P5 rows 04, 07 and 30. Propose the second cavity depth from local MCP. Explicit Studio approval and fresh Open match the manual History edit.
+- **Next MAIN:** D2334, P5 rows 04, 07 and 30. Pin the pending depth proposal’s image and native wall inspection. Verify that the model, proposal and image revisions identify the same candidate before approval.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

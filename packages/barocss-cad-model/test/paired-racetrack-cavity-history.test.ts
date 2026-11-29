@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { brepMassProperties, checkBrep, massPropertiesOf } from '@barocss/cad';
 import { pairedRacetrackCavityDepthField } from '../src/app/rectangularSweepCavityEdit';
+import { acceptProposal, agentMayNotAccept, dispatchTool, rebaseProposal, runTool } from '../src/chat/tools';
+import type { ChatState } from '../src/chat/toolKit';
+import type { Proposal } from '../src/engine/schema/proposals';
+import { evaluateDoc } from '../src/engine/evaluate';
+import { revisionOf } from '../src/util/revision';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { emptyDoc, withNode, type DocPlane, type ModelNode, type SketchNode } from '../src/engine/doc';
 import { partSnapshot } from '../src/engine/part';
@@ -101,4 +106,95 @@ test('admission rejects malformed, degenerate, shared, linked and nonliteral pro
     nodes(sketch,{...sweep,mode:'exact-straight'}),
     [...doc.nodes,{id:'shared',kind:'extrude',sketch:0,height:2}] as ModelNode[],
   ]) assert.equal(pairedRacetrackCavityDepthField(candidate,1),undefined);
+});
+
+
+test('Agent discovers the paired History field and requires user approval for the same native edit', async () => {
+  const doc = fixture(), evaluation = evaluateDoc(doc, 1);
+  assert.ok(evaluation.ok);
+  const evaluate = async (next: typeof doc) => evaluateDoc(next, 2);
+  const state: ChatState = { doc, bodies: evaluation.bodies };
+  const revision = revisionOf(doc);
+  const edit = { action: 'edit', index: 1, expectedRevision: revision, values: { cavity2AxialDepth: 3 } };
+  const fields = await dispatchTool(state, 'query', { action: 'edit_fields', index: 1 }, evaluate);
+  assert.equal(fields.isError, false);
+  assert.deepEqual(JSON.parse(fields.content).fields, [
+    { key: 'cavity2AxialDepth', kind: 'number', label: 'Cavity 2 axial depth', unit: 'mm', value: 2 },
+  ]);
+  for (const candidate of [
+    { ...state, partOf: 'nested' },
+    { ...state, doc: { ...doc, nodes: [doc.nodes[0], { ...doc.nodes[1], mode: 'exact-straight' }] } },
+  ] as ChatState[]) {
+    const hidden = await dispatchTool(candidate, 'query', { action: 'edit_fields', index: 1 }, evaluate);
+    assert.ok(!JSON.parse(hidden.content).fields.some((field: {key: string}) => field.key === 'cavity2AxialDepth'));
+  }
+  const staged = (args: Record<string, unknown>) => runTool(state, 'proposals',
+    { action: 'propose', title: 'Deepen cavity 2', ops: [{ tool: 'features', args }] }, evaluate);
+  const previousAutonomy = process.env.CAD_AUTONOMY;
+  process.env.CAD_AUTONOMY = '4';
+  try {
+    for (const [tool, args] of [
+      ['features', edit],
+      ['features', { action: 'batch', ops: [{ tool: 'features', args: edit }] }],
+    ] as const) {
+      const blocked = await dispatchTool(state, tool, args, evaluate);
+      assert.ok(blocked.isError, blocked.content);
+      assert.match(JSON.parse(blocked.content).error, /approval by the user in Studio/);
+      assert.equal(blocked.state.doc, doc);
+    }
+    for (const [args, message] of [
+      [{ ...edit, expectedRevision: '0'.repeat(16) }, /changed since the requested revision/],
+      [{ ...edit, expectedRevision: undefined }, /expectedRevision/],
+      [{ ...edit, values: { cavity2AxialDepth: 4 } }, /clearance|separat|web/],
+      [{ ...edit, values: { cavity2AxialDepth: 2 } }, /already has this axial depth/],
+      [{ ...edit, values: { cavity2AxialDepth: Number.MIN_VALUE } }, /does not change the saved Sweep cavity/],
+      ...[0, -1, NaN, Infinity, -Infinity, '3'].map(value =>
+        [{ ...edit, values: { cavity2AxialDepth: value } }, /positive depth/] as const),
+      [{ ...edit, values: { cavity2AxialDepth: 3, cavityWidth: 3 } }, /only values.cavity2AxialDepth/],
+      [{ ...edit, feature: doc.nodes[1] }, /only values.cavity2AxialDepth/],
+      [{ ...edit, index: '1' }, /only values.cavity2AxialDepth/],
+    ] as const) {
+      const refused = await staged(args);
+      assert.ok(refused.isError, refused.content);
+      assert.match(JSON.parse(refused.content).error, message);
+      assert.equal(refused.state.doc, doc);
+    }
+    const made = await staged(edit);
+    assert.equal(made.isError, false, made.content);
+    assert.equal(JSON.parse(made.content).applied, false);
+    const pending = made.state.doc.proposals?.[0];
+    assert.ok(pending);
+    assert.deepEqual(made.state.doc.nodes, doc.nodes);
+    assert.ok(pending.risk.approval.includes('Sweep cavity depth'));
+    for (const ops of [pending.ops, [{ tool: 'features', args: edit }]]) {
+      const withoutReason: Proposal = { ...pending, ops, risk: { ...pending.risk, approval: [] } };
+      const tampered: ChatState = { ...made.state, doc: { ...made.state.doc, proposals: [withoutReason] } };
+      const blocked = await acceptProposal(tampered, pending.id, evaluate, { by: { agent: 'chat' } });
+      assert.ok('error' in blocked);
+      assert.match(blocked.error, /approval by the user in Studio/);
+      assert.match(agentMayNotAccept(withoutReason, 4) ?? '', /approval by the user in Studio/);
+      const completed = await runTool(tampered, 'proposals', { action: 'accept', id: pending.id }, evaluate);
+      assert.ok(completed.isError);
+      assert.match(JSON.parse(completed.content).error, /approval by the user in Studio/);
+      assert.equal(completed.state.doc, tampered.doc);
+    }
+    const field = pairedRacetrackCavityDepthField(doc.nodes, 1);
+    assert.ok(field?.kind === 'number');
+    const staleState = { ...made.state, doc: { ...made.state.doc, nodes: field.set(doc.nodes, 2.5) } };
+    const stale = await acceptProposal(staleState, pending.id, evaluate);
+    assert.ok('error' in stale && stale.stale);
+    const rebased = await rebaseProposal(staleState, pending.id, evaluate);
+    assert.ok('error' in rebased);
+    assert.match(rebased.error, /changed since the requested revision/);
+    const approved = await acceptProposal(made.state, pending.id, evaluate);
+    assert.ok('state' in approved);
+    assert.equal(approved.state.doc.proposals?.[0].status, 'accepted');
+    assert.deepEqual(approved.state.doc.nodes, field.set(doc.nodes, 3));
+    assert.equal(approved.state.doc.history?.at(-1)?.by.agent, 'user');
+    assert.deepEqual(partSnapshot(approved.state.doc).outputs[0].brep,
+      partSnapshot({ ...doc, nodes: field.set(doc.nodes, 3) }).outputs[0].brep);
+  } finally {
+    if (previousAutonomy === undefined) delete process.env.CAD_AUTONOMY;
+    else process.env.CAD_AUTONOMY = previousAutonomy;
+  }
 });

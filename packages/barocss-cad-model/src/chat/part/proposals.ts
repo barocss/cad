@@ -39,11 +39,12 @@ import { hasNestedFaceRepair, nestedFaceRepairOp, replayNestedFaceRepair, type N
 import { BROWSER_PROPOSAL_AUTHOR } from '../browserProposalTargets';
 import { boxVertexFootprintDimension } from './agentBoxVertexFootprint';
 import { isSavedSweepPathOperation, SWEEP_PATH_APPROVAL, sweepPathNeedsApproval } from './sweepPathEdit';
-import { isSweepCavityWidthOperation, SWEEP_CAVITY_WIDTH_APPROVAL, sweepCavityWidthNeedsApproval } from './sweepCavityWidthEdit';
+import { isSweepCavityDepthOperation, isSweepCavityWidthOperation, SWEEP_CAVITY_DEPTH_APPROVAL, SWEEP_CAVITY_WIDTH_APPROVAL, sweepCavityDepthNeedsApproval, sweepCavityWidthNeedsApproval } from './sweepCavityWidthEdit';
 
 const browserApproval = 'A browser proposal needs approval by the user in Studio.';
 function savedFeatureApproval(p: Proposal) {
   if (p.ops.some(isSavedSweepPathOperation)) return sweepPathNeedsApproval;
+  if (p.ops.some(isSweepCavityDepthOperation)) return sweepCavityDepthNeedsApproval;
   if (p.ops.some(isSweepCavityWidthOperation)) return sweepCavityWidthNeedsApproval;
   const dimension = p.ops.map(boxVertexFootprintDimension).find(Boolean);
   return dimension ? `A Box vertex ${dimension} proposal needs approval by the user in Studio.` : undefined;
@@ -162,6 +163,7 @@ export async function proposalOfWith(dispatch: PartRun, state: ChatState, ops: u
   const risk = riskOf(state.doc, cur.doc, diff, broken.length, [...hardChanged, ...(local?.hardChanged ?? [])]);
   if (run.ops.some(isDirectThickenOperation)) risk.approval.push(DIRECT_SNAPSHOT_APPROVAL);
   if (run.ops.some(isSavedSweepPathOperation)) risk.approval.push(SWEEP_PATH_APPROVAL);
+  if (run.ops.some(isSweepCavityDepthOperation)) risk.approval.push(SWEEP_CAVITY_DEPTH_APPROVAL);
   if (run.ops.some(isSweepCavityWidthOperation)) risk.approval.push(SWEEP_CAVITY_WIDTH_APPROVAL);
   for (const dimension of new Set(run.ops.map(boxVertexFootprintDimension))) {
     if (dimension) risk.approval.push(`Box vertex ${dimension} edit`);

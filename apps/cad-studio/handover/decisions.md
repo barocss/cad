@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2333: [D2333](notes/agent-paired-racetrack-cavity-depth-2026-11-30/README.md), #789. Propose one revision-pinned second cavity depth edit and require explicit Studio approval.
 - D2332: [D2332](notes/paired-racetrack-cavity-depth-history-2026-11-30/README.md), #786. Move the second cavity’s web-facing wall in History. Preserve the first cavity and exact exterior and verify fresh Open.
 - D2331: [D2331](notes/exact-paired-rectangular-racetrack-cavities-2026-11-30/README.md), #10. Seal two axially separated rectangular cavities in the exact closed racetrack, verify native material and reopen in Studio.
 - D2330: [D2330](notes/pinned-rectangular-racetrack-cavity-width-review-2026-11-30/README.md), #324. Pin the image and native measurements of the pending rectangular cavity width. Match manual History, Studio approval and fresh Open.

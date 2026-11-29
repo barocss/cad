@@ -44,14 +44,14 @@ import { firstProblem, isRefusal } from '../../engine/refusal';
 import { REFERENCE_CODES } from '../../engine/schema/references';
 import { addParameters, bindParameter, parameterUses, PARAMETER_CODES, removeParameter, renameParameter, withParameters, type Binding } from '../../engine/parameters';
 import { bodyKeyFor, featureId } from '../../engine/ids';
-import { rectangularSweepCavityWidthKey } from '../../app/rectangularSweepCavityEdit';
+import { pairedRacetrackCavityDepthKey, rectangularSweepCavityWidthKey } from '../../app/rectangularSweepCavityEdit';
 import { sweepSourceRevision } from '../sweepSource';
 import { isReferencePlaneEdit } from '../../app/offsetPlanePick';
 import { preparePairedFixedSpanHoleEdit } from '../../app/patternHoleSpacing';
 import { editSketchCorner, sketchEditChamfers, sketchEditCorners, sketchEditFillets, sketchEditTwoDistanceChamfers } from './sketchCorner';
 import { editSavedPivotHinge, readSavedPivotHinge, savedPivotHingeKey } from './pivotHingeEdit';
 import { editSavedSweepPath, readSavedSweepPath } from './sweepPathEdit';
-import { editSweepCavityWidth, readSweepCavityWidth } from './sweepCavityWidthEdit';
+import { editSweepCavityDepth, editSweepCavityWidth, readSweepCavityDepth, readSweepCavityWidth } from './sweepCavityWidthEdit';
 import { extrudeReviewedDraft, extrudeToReviewedFace } from './reviewedExtrude';
 import { reviewedShellWallsProblem } from './reviewedShellWalls';
 
@@ -578,8 +578,7 @@ async function listFeatureEditFields(state: ChatState, args: Record<string, unkn
   if (pivot) fields.push({ ...pivot.field, value: pivot.values[savedPivotHingeKey] });
   const sweepPath = readSavedSweepPath(state, index);
   if (sweepPath) fields.push({ ...sweepPath.field, value: '' });
-  const cavity = readSweepCavityWidth(state, index);
-  if (cavity) fields.push({ key: cavity.key, label: cavity.label, kind: cavity.kind, unit: cavity.unit,
+  for (const cavity of [readSweepCavityWidth(state, index), readSweepCavityDepth(state, index)]) if (cavity) fields.push({ key: cavity.key, label: cavity.label, kind: cavity.kind, unit: cavity.unit,
     value: cavity.get(nodes), integerRange: cavity.integerRange });
   const label = featureLabel(nodes[index], index, nodes);
   const corners = args.includeSketchCorners === true ? { sketchCorners: sketchEditCorners(doc, index) } : {};
@@ -597,6 +596,8 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
   const refusal = checkFeatureRevision(state, args.expectedRevision, 'EDIT');
   if (refusal) return refusal;
   let given = isObj(args.values) ? args.values : {}, index = Number(args.index);
+  if (Object.hasOwn(given, pairedRacetrackCavityDepthKey))
+    return editSweepCavityDepth(state, args, given, evaluate, options);
   if (Object.hasOwn(given, rectangularSweepCavityWidthKey))
     return editSweepCavityWidth(state, args, given, evaluate, options);
   if (Object.hasOwn(given, 'pathRevision') || (Object.hasOwn(given, 'path') && state.doc.nodes[index]?.kind === 'sweep-curve'))
