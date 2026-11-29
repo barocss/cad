@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2314: [D2314](notes/agent-circular-fillet-revision-review-2026-11-29/README.md), #324. Qualify one revision-pinned local Agent Fillet radius proposal against the manual Studio B-rep and read its four reopened native contacts.
+
 - D2313: [D2313](notes/chamfered-ring-fillet-cone-contacts-2026-11-29/README.md), #10. Bind the two new cone and Fillet contacts by proving the complete interior cone isocurves against the traced blend boundaries and checking the reconstructed endpoints against their stored allowances.
 
 - D2312: [D2312](notes/chamfered-ring-fillet-cylinder-contacts-2026-11-29/README.md), #10. Restore the two complete cylinder and blend contacts using the actual full-circle tool and both current native chart boundaries.
