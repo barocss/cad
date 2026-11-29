@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2307: [D2307](notes/closed-chamfered-rectangle-sweep-2026-11-29/README.md), #10. Carry the original filled straight chamfered rectangular section around an exact closed circular rail.
+
 - D2306: [D2306](notes/placed-six-hexagon-walls-draft-2026-11-29/README.md), #14. Admit the original full hexagon wall set after authored Z rotation and translation in the fixed world datum path.
 
 - D2305: [D2305](notes/placed-closed-capsule-shell-2026-11-29/README.md), #13. Verify the existing exact closed Shell after one authored rigid Rotate and Translate.

@@ -191,7 +191,7 @@ test('closed-circle sweep keeps the path accuracy cutoff and requires one disk c
   const refused = (path, code, detail, section) => assert.throws(() => evaluateCadPart(document(path, section)),
     error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
   for (const radius of [20, 21]) refused(circle, 'PARAMETER', /larger than the profile radius/, { ...disk, radius });
-  refused(circle, 'CAPABILITY', /a disk, an aligned rectangle, a straight triangle, or a radial trapezoid/,
+  refused(circle, 'CAPABILITY', /a disk, an aligned rectangle, a straight triangle, a radial trapezoid, or an aligned chamfered rectangle/,
     { id: 's', kind: 'sketch', profile: 'polygon', points: [[-1, -1], [1, -0.8], [2, 1], [-1, 1.2]] });
   refused(makerCircle([0, 0, 0], [1, 0, 0], [0, 1, 0], 3000), 'CAPABILITY', /four rational quarter spans/);
   const a = [1 / 3, -2 / 3, -2 / 3], b = [-2 / 3, 1 / 3, -2 / 3];
@@ -881,14 +881,69 @@ test('closed trapezoid supports a radial-Y frame and refuses false trapezoids, c
   const refuse = (section, code, detail) => assert.throws(() => evaluateCadPart(document(path, section)),
     error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
   refuse(radialTrapezoid(40), 'PARAMETER', /trapezoidal sweep needs strictly positive radial clearance/);
-  refuse({ ...profile, points: [[0, 0], [4, 0], [2, 6.00000001], [0, 6]] }, 'CAPABILITY', /or a radial trapezoid/);
-  refuse({ ...profile, points: profile.points.map(([x,y]) => [-y,x]) }, 'CAPABILITY', /or a radial trapezoid/);
+  refuse({ ...profile, points: [[0, 0], [4, 0], [2, 6.00000001], [0, 6]] }, 'CAPABILITY', /a radial trapezoid/);
+  refuse({ ...profile, points: profile.points.map(([x,y]) => [-y,x]) }, 'CAPABILITY', /a radial trapezoid/);
   refuse({ ...profile, sideTags: { ...profile.sideTags, holes: [['bore']] },
     holes: [[{ kind: 'arc', center: [1, 2], start: [1.5, 2], direction: 'cw' }]] },
     'CAPABILITY', /trapezoidal sweep accepts one or two axis-aligned rectangular cavities/);
 });
 
 const lines = points => points.map(start => ({ kind: 'line', start }));
+const chamferedSection = { id: 's', kind: 'sketch', profile: 'polygon',
+  points: [[-2, -2], [2, -2], [3, -1], [3, 1], [2, 2], [-2, 2], [-3, 1], [-3, -1]],
+  sideTags: { outer: ['lower', 'cut-lower-right', 'right', 'cut-upper-right', 'upper', 'cut-upper-left', 'left', 'cut-lower-left'] } };
+
+test('a filled chamfered rectangle makes an exact closed circular ring with all original sides', () => {
+  const { points, sideTags } = chamferedSection;
+  const offset = { ...chamferedSection, points: points.map(([x, y]) => [x + 11, y - 8]) };
+  const clockwise = { ...chamferedSection, points: [points[0], ...points.slice(1).reverse()], sideTags: { outer: [...sideTags.outer].reverse() } };
+  const shift = { ...chamferedSection, points: [...points.slice(3), ...points.slice(0, 3)],
+    sideTags: { outer: [...sideTags.outer.slice(3), ...sideTags.outer.slice(0, 3)] } };
+  const radialY = { ...chamferedSection, points: points.map(([x, y]) => [y, x]),
+    plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+  for (const [section, travel] of [[chamferedSection, 1], [offset, 1], [clockwise, -1], [shift, 1], [radialY, 1]]) {
+    const centre = [7, -4, 9], rail = joinedCircle(20, centre, [1, 0, 0], [0, travel, 0]);
+    const snapshot = evaluateCadPart(document(rail, section)), [body] = snapshot.outputs, { brep } = body;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 16, loops: 16, coedges: 64, edges: 32, vertices: 16 });
+    assert.equal(report.topology[0].genus, 1);
+    near(massPropertiesOf(body).volume, 880 * Math.PI);
+    near(brepMassProperties(brep, 1).volume, 880 * Math.PI);
+    pointNear(massPropertiesOf(body).centroid, centre);
+    for (const tag of sideTags.outer) assert.equal(brep.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+    const joints = brep.edges.map(edge => measureBrepEdgeContinuity(brep, edge.id));
+    assert.ok(joints.every(joint => joint.status === 'measured'));
+    assert.equal(joints.filter(joint => joint.maximumAngleDegrees < 1e-5).length, 16);
+    for (const face of brep.faces) for (const use of brep.coedges.filter(use => face.loops.includes(use.loop))) {
+      const { curve } = brep.edges.find(edge => edge.id === use.edge);
+      assert.ok(use.pcurve);
+      const [start, end] = curveDomain(curve);
+      for (const t of [start, (start + end) / 2, end]) {
+        const point = evaluateCurve(curve, t), [u, v] = evaluateCurve(use.pcurve, t);
+        pointNear(evaluateSurface(face.surface, u, v), point);
+        const [x, y, z] = sub(point, centre), radial = Math.abs(Math.hypot(x, y) - 20), axial = Math.abs(z);
+        assert.ok(radial <= 3 + 1e-7 && axial <= 2 + 1e-7);
+        near(Math.min(Math.abs(radial - 3), Math.abs(axial - 2), Math.abs(radial + axial - 4)), 0);
+      }
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('the chamfered circular ring refuses axis contact, unequal cuts, roll mismatch and holes', () => {
+  const refuse = (rail, section, code, detail) => assert.throws(() => evaluateCadPart(document(rail, section)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  const path = joinedCircle();
+  refuse(joinedCircle(3), chamferedSection, 'PARAMETER', /chamfered rectangular sweep needs strictly positive radial clearance/);
+  refuse(path, { ...chamferedSection, points: [[-2.25, -2], ...chamferedSection.points.slice(1)] }, 'CAPABILITY', /aligned chamfered rectangle/);
+  refuse(path, { ...chamferedSection, plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [Math.SQRT1_2, 0, Math.SQRT1_2] } },
+    'CAPABILITY', /chamfered rectangular sweep needs the sketch axes aligned/);
+  refuse(path, { ...chamferedSection, holes: [lines([[-1, -1], [1, -1], [1, 1], [-1, 1]])],
+    sideTags: { ...chamferedSection.sideTags, holes: [['inner-bottom', 'inner-right', 'inner-top', 'inner-left']] } },
+    'CAPABILITY', /chamfered rectangular sweep needs one filled section/);
+});
+
 const voidLoop = (left = .5, right = 1.5, top = 4) => lines([[left, 2], [right, 2], [right, top], [left, top]]);
 const voidTags = ['void-lower', 'void-outer', 'void-upper', 'void-inner'];
 const hollowTrapezoid = width => {
