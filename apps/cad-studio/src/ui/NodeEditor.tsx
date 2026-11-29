@@ -25,7 +25,7 @@ import { convertLinearPatternDistance, type LinearPatternDistanceMode } from '@b
 import { isJoinedBossPatternSource } from '@barocss/cad-model/engine/joinedBossPattern';
 import type { BearingAssemblyInput } from '@barocss/cad-model/engine/bearingContext';
 import { editFields, isSketchAnchoredCut, type BindableField } from '@barocss/cad-model/app/editFields';
-import { rectangularSweepCavityWidthField, rectangularSweepCavityWidthKey } from '@barocss/cad-model/app/rectangularSweepCavityEdit';
+import { pairedRacetrackCavityDepthField, rectangularSweepCavityWidthField } from '@barocss/cad-model/app/rectangularSweepCavityEdit';
 import { smoothLoftHeightKey } from '@barocss/cad-model/app/smoothLoftHeight';
 import { smoothScrewAngleField, smoothScrewAngleKey, smoothScrewPitchField } from '@barocss/cad-model/app/smoothLoftTurn';
 import { ToolIconButton } from '@/components/ui/tool-button';
@@ -96,12 +96,12 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   const ownRadiusField = oppositeRadiusPreview?.enabled && sameDraftScope ? oppositeFlangeOwnRadiusField(doc, draft, index) : null;
   const screwPitch = smoothScrewPitchField(draft, index), screwAngle = smoothScrewAngleField(draft, index);
   const editable = editFields(draft, index, parameters, bearingAssembly, { doc, originalLoft });
-  const cavityWidth = rectangularSweepCavityWidthField(nodes, index);
+  const cavityDimension = rectangularSweepCavityWidthField(nodes, index) ?? pairedRacetrackCavityDepthField(nodes, index);
   const fields = [
     ...editable.map(field => screwPitch && field.key === smoothLoftHeightKey ? screwPitch : field),
     ...(screwAngle ? [screwAngle] : []),
     ...(ownRadiusField ? [ownRadiusField] : []),
-    ...(cavityWidth ? [cavityWidth] : []),
+    ...(cavityDimension ? [cavityDimension] : []),
   ].filter(f => f.kind !== 'number' || !Number.isNaN(f.get(draft)));
   const changeNumber = (field: Extract<(typeof fields)[number], { kind: 'number' }>, text: string) => {
     retireEvaluation();
@@ -126,7 +126,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
         delete next[clear];
         return next;
       });
-      const skipUnchanged = field.key === smoothScrewAngleKey || field.key === rectangularSweepCavityWidthKey;
+      const skipUnchanged = field.key === smoothScrewAngleKey || field === cavityDimension;
       setDraft(current => skipUnchanged && value === field.get(current) ? current : field.set(current, value));
     }
   };

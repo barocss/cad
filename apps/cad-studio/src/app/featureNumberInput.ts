@@ -5,7 +5,7 @@ import type { ModelNode } from '@barocss/cad-model/engine/doc';
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { isSketchAnchoredCut } from '@barocss/cad-model/app/editFields';
 import { hasLineArcTurnSections } from '@barocss/cad-model/app/lineArcScrew';
-import { rectangularSweepCavityWidthKey } from '@barocss/cad-model/app/rectangularSweepCavityEdit';
+import { pairedRacetrackCavityDepthKey, rectangularSweepCavityWidthKey } from '@barocss/cad-model/app/rectangularSweepCavityEdit';
 import { smoothLoftHeightKey } from '@barocss/cad-model/app/smoothLoftHeight';
 import { smoothScrewAngleKey, smoothScrewWindingRule, smoothScrewPitchAdvance, smoothScrewPitchKey, smoothScrewTurns, smoothTurnAngleKey, smoothTurnAngleLimit, smoothTurnWidthBounds, smoothTurnWidthInvalid, smoothTurnWidthKey } from '@barocss/cad-model/app/smoothLoftTurn';
 
@@ -49,7 +49,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
     const signedAngleLimit = smoothTurnAngleLimit(node.sections.length);
     return hasLineArcTurnSections(nodes, index) ? { signedAngleLimit, nonzero: true } : { signedAngleLimit };
   }
-  if (node?.kind === 'sweep-curve' && key === rectangularSweepCavityWidthKey) return 'positive';
+  if (node?.kind === 'sweep-curve' && (key === rectangularSweepCavityWidthKey || key === pairedRacetrackCavityDepthKey)) return 'positive';
   if (node?.kind === 'sheet-flange' && key === 'ownBendRadius') return 'positive';
   if (node?.kind === 'keyway') return commandNumberRule('keyway', key);
   if (node?.kind === 'face-thread') return commandNumberRule('face-thread', key);
