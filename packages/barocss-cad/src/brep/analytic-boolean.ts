@@ -1555,23 +1555,43 @@ interface Piece { face: GFace; region: CurveRegion2; out: 1 | -1; key: P3 }
 interface BooleanFaceSource { readonly operand: 0 | 1; readonly faceId: string }
 /** Exhaustive possible sources, not an exact area attribution after coplanar/cylindrical merging. */
 interface BooleanFaceSourceSet { readonly sources: readonly BooleanFaceSource[]; readonly complete: boolean }
+interface BooleanEdgeSourceOwner { readonly operand: 0 | 1; readonly edgeId: string }
+/** The selected native carrier, in the returned edge's direction. This is not a coefficient-equality certificate:
+ * pieceOf normalizes knots and replaces its end poles with stitched vertices. Consumers must verify that change. */
+interface BooleanEdgeSource {
+  readonly curve: Curve;
+  readonly t0: number;
+  readonly t1: number;
+  readonly owners: readonly BooleanEdgeSourceOwner[];
+}
 interface BooleanFaceSourceReceipt {
   readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>;
   readonly complete: boolean;
+  /** Partial: absent for fitted/reconstructed edges or a shortcut with no selected-carrier receipt. */
+  readonly edgeSources?: ReadonlyMap<string, BooleanEdgeSource>;
 }
 interface BooleanFaceSourceTrace {
   readonly inputs: WeakMap<GFace, BooleanFaceSourceSet>;
   readonly pieces: WeakMap<Piece, BooleanFaceSourceSet>;
   readonly results: WeakMap<Brep, BooleanFaceSourceReceipt>;
   readonly unknown: BooleanFaceSourceSet;
+  /** Built only for an explicitly traced request. Curve identity, never a curve id or endpoint match. */
+  readonly edgeOwners?: WeakMap<Curve, readonly BooleanEdgeSourceOwner[]>;
 }
 interface SourceShell { readonly members: readonly number[] }
 interface SourceBody { readonly outer: SourceShell; readonly cavities: readonly SourceShell[] }
-function faceSourceTrace(a: Brep, b: Brep): BooleanFaceSourceTrace {
+function faceSourceTrace(a: Brep, b: Brep, withEdges = false): BooleanFaceSourceTrace {
   const all: BooleanFaceSource[] = [];
   for (const face of a.faces) all.push({ operand: 0, faceId: face.id });
   for (const face of b.faces) all.push({ operand: 1, faceId: face.id });
-  return { inputs: new WeakMap(), pieces: new WeakMap(), results: new WeakMap(), unknown: { sources: all, complete: false } };
+  const trace: BooleanFaceSourceTrace = { inputs: new WeakMap(), pieces: new WeakMap(), results: new WeakMap(), unknown: { sources: all, complete: false } };
+  if (!withEdges) return trace;
+  const edgeOwners = new WeakMap<Curve, BooleanEdgeSourceOwner[]>();
+  for (const [operand, brep] of [[0, a], [1, b]] as const) for (const edge of brep.edges) {
+    const owners = edgeOwners.get(edge.curve), owner = { operand, edgeId: edge.id };
+    if (owners) owners.push(owner); else edgeOwners.set(edge.curve, [owner]);
+  }
+  return { ...trace, edgeOwners };
 }
 function registerFaceSources(faces: readonly GFace[], trace: BooleanFaceSourceTrace): void {
   for (const face of faces) trace.inputs.set(face, { sources: [{ operand: face.solid, faceId: face.id }], complete: true });
@@ -1594,7 +1614,7 @@ function sourcesOfCluster(group: readonly Piece[], cluster: readonly number[], t
   }
   return { sources, complete };
 }
-function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: readonly SourceBody[], id: string, trace: BooleanFaceSourceTrace): void {
+function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: readonly SourceBody[], id: string, trace: BooleanFaceSourceTrace, edgeSources?: ReadonlyMap<string, BooleanEdgeSource>): void {
   const faceSources = new Map<string, BooleanFaceSourceSet>();
   let at = 0, complete = true;
   // Check the body/shell/face ids supplied to buildBrep as well as its visitation order.
@@ -1612,7 +1632,20 @@ function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: reado
   }
   if (at !== result.faces.length || faceSources.size !== result.faces.length) complete = false;
   for (const face of result.faces) if (!faceSources.has(face.id)) faceSources.set(face.id, trace.unknown);
-  trace.results.set(result, { faceSources, complete });
+  trace.results.set(result, { faceSources, complete, ...(edgeSources ? { edgeSources } : {}) });
+}
+/** A post-stitch binding may change pcurves, but cannot transfer a carrier receipt to changed edge coefficients. */
+function unchangedEdgeSources(stitched: Brep, result: Brep, sources: ReadonlyMap<string, BooleanEdgeSource>): ReadonlyMap<string, BooleanEdgeSource> {
+  const before = new Map(stitched.edges.map(edge => [edge.id, edge.curve])), kept = new Map<string, BooleanEdgeSource>();
+  for (const edge of result.edges) {
+    const source = sources.get(edge.id), curve = before.get(edge.id), next = edge.curve;
+    if (!source || !curve || curve.degree !== next.degree || curve.knots.length !== next.knots.length
+      || curve.weights.length !== next.weights.length || curve.controlPoints.length !== next.controlPoints.length) continue;
+    if (curve.knots.every((value, i) => Object.is(value, next.knots[i]))
+      && curve.weights.every((value, i) => Object.is(value, next.weights[i]))
+      && curve.controlPoints.every((point, i) => point.every((value, j) => Object.is(value, next.controlPoints[i][j])))) kept.set(edge.id, source);
+  }
+  return kept;
 }
 /** Whether far faces kept whole are frozen in the stitch (D283). A switch for the differential test against the full
  * rebuild (test/incremental-stitch-differential.test.mjs) only; not exported from the package. */
@@ -1669,16 +1702,18 @@ type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /*
  * INTERNAL: the ordinary Boolean plus exhaustive possible input-face sources for each returned face.
  * Not exported from the package entrypoint or stored in B-rep JSON. A merged face may list extra sources from its
  * merge cluster; source presence does not prove full-face preservation. A consumer must reject incomplete receipts.
+ * edgeSources is partial: it records only an input carrier actually used to build an edge, in that edge's direction.
+ * Its source range is not a claim that the stitched end-pole changes preserve a native chart within tolerance.
  * Only the final returned B-rep's receipt is published, including after a rejudge or frozen-stitch retry.
  */
-export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions = {}): { readonly brep: Brep; readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>; readonly complete: boolean } {
-  const trace = faceSourceTrace(a, b), brep = analyticBoolean(a, b, operation, options, true, trace);
+export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions = {}): { readonly brep: Brep; readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>; readonly edgeSources: ReadonlyMap<string, BooleanEdgeSource>; readonly complete: boolean } {
+  const trace = faceSourceTrace(a, b, true), brep = analyticBoolean(a, b, operation, options, true, trace);
   const receipt = trace.results.get(brep);
-  if (receipt) return { brep, faceSources: receipt.faceSources, complete: receipt.complete };
+  if (receipt) return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
   // A future shortcut that does not pass through stitch cannot silently claim complete provenance.
   const faceSources = new Map<string, BooleanFaceSourceSet>();
   for (const face of brep.faces) faceSources.set(face.id, trace.unknown);
-  return { brep, faceSources, complete: false };
+  return { brep, faceSources, edgeSources: new Map(), complete: false };
 }
 function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false): Brep {
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
@@ -1818,7 +1853,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   if (trace && result !== stitched) {
     // Qualified rebinds preserve all stitched face IDs, including each face's source attribution.
     const sources = trace.results.get(stitched);
-    if (sources) trace.results.set(result, sources);
+    if (sources) trace.results.set(result, { ...sources, ...(sources.edgeSources ? { edgeSources: unchangedEdgeSources(stitched, result, sources.edgeSources) } : {}) });
   }
   if (finite) {
     const report = checkBrep(result, { strict: true });
@@ -2814,6 +2849,22 @@ function stitchWith(pieces: Piece[], id: string, tol: number, exactEdges = false
     const strict = checkBrep(result, { strict: true });
     if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(20 * tol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
   }
-  if (trace) recordFaceSources(result, pieces, bodies, id, trace);
+  if (trace) {
+    const edgeSources = trace.edgeOwners ? new Map<string, BooleanEdgeSource>() : undefined;
+    if (edgeSources) {
+      const outputIds = new Set(result.edges.map(edge => edge.id));
+      for (const edge of edges) {
+        if (!outputIds.has(edge.id)) continue;
+        // The first selected edge wins in edgeOf. A later coincident native copy does not supply its provenance.
+        let curve: Curve, t0: number, t1: number;
+        if (edge.curve) { curve = edge.curve; [t0, t1] = curveDomain(curve); }
+        else if (edge.k.kind === 'param' && edge.k.src) { curve = edge.k.src; t0 = edge.k.t0; t1 = edge.k.t1; }
+        else continue;
+        const owners = trace.edgeOwners!.get(curve);
+        if (owners) edgeSources.set(edge.id, { curve, t0, t1, owners });
+      }
+    }
+    recordFaceSources(result, pieces, bodies, id, trace, edgeSources);
+  }
   return result;
 }

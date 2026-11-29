@@ -38,6 +38,12 @@ function receiptFor(a, b, operation, id) {
   }
   assert.equal(cad.checkBrep(traced.brep, { strict: true }).valid, true);
   assert.ok(!Object.hasOwn(traced.brep, 'faceSources'));
+  assert.ok(!Object.hasOwn(traced.brep, 'edgeSources'));
+  for (const [id, source] of traced.edgeSources) {
+    assert.ok(traced.brep.edges.some(edge => edge.id === id));
+    assert.ok(source.owners.length > 0);
+    for (const owner of source.owners) assert.ok([a, b][owner.operand].edges.some(edge => edge.id === owner.edgeId && edge.curve === source.curve));
+  }
   assert.equal(JSON.stringify(traced.brep), JSON.stringify(ordinary));
   return traced;
 }
@@ -86,6 +92,7 @@ test('internal Boolean face sources keep complete receipts under each frozen-sti
       stitchFreezing.on = frozen;
       const trace = receiptFor(a, b, 'union', 'apart');
       assert.equal(trace.brep.bodies.length, 2);
+      if (frozen) assert.equal(trace.edgeSources.size, trace.brep.edges.length);
       for (const set of trace.faceSources.values()) assert.equal(set.sources.length, 1);
       assert.equal(trace.brep.faces.length, a.faces.length + b.faces.length);
     }

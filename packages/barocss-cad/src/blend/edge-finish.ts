@@ -25,6 +25,7 @@ import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } 
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
 import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
+import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
 import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
@@ -201,6 +202,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     refuseFillet('CONTACT_LEAVES_FACE', `A complete half-ring rim fillet needs a radius smaller than the ${+halfRing.radius.toPrecision(9)} mm tube radius.`);
   const quarterRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 2
     ? planQuarterSweepRimFillet(body, [...chain.values()].map(edge => edge.name ?? edge.id)) : undefined;
+  const fittedHelixRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 1
+    ? planFittedHelixFilletContact(body, chain.values().next().value!) : undefined;
   if (quarterRim && !(size < quarterRim.radius - quarterRim.roundoff))
     refuseFillet('CONTACT_LEAVES_FACE', `A complete circular Sweep rim fillet needs a radius smaller than the ${+quarterRim.radius.toPrecision(9)} mm tube radius.`);
   // Capture the original body's scope. Phased passes can use newly generated names.
@@ -571,6 +574,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       if (quarterRim && ring.convex && rings.length === 1 && out === body) {
         const trace = booleanAnalyticTraced(body, ring.brep, operation, contact);
         out = bindQuarterSweepFilletContacts(body, ring.brep, quarterRim.capId, trace);
+      } else if (fittedHelixRim && ring.convex && rings.length === 1 && out === body && ring.brep.source.family === 'rolling-ball-tool') {
+        const trace = booleanAnalyticTraced(body, ring.brep, operation, contact);
+        out = bindFittedHelixFilletContacts(trace, ring.brep, fittedHelixRim);
       } else out = booleanAnalytic(out, ring.brep, operation, contact);
     }
     catch (cause) { throw square ? squareRefusal(cause, square) : cause; }

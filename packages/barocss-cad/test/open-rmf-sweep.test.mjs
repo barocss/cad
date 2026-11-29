@@ -6,6 +6,7 @@ import {
   evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, reevaluate, saveCadPart, surfaceDomain, surfaceEvaluator,
 } from '../dist/index.js';
 import { fittedSweepIsInjective } from '../dist/brep/open-rmf-jacobian.js';
+import { planFittedHelixFilletContact } from '../dist/brep/fitted-helix-fillet-bindings.js';
 import { straightRimCurve } from '../dist/brep/open-rmf-end-cut-bindings.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 
@@ -306,7 +307,7 @@ test('fitted square Sweep publishes the existing edge picks across a section edi
   assert.deepEqual(reopened.outputs[0].brep, after);
 });
 
-function checkTerminalFilletWorkflow(edge, faceCount, volumes, walls) {
+function checkTerminalFilletWorkflow(edge, faceCount, volumes, walls, wall, numberOfContacts) {
   const input = JSON.parse(readFileSync(new URL('./fixtures/fitted-helix-terminal-fillet.json', import.meta.url), 'utf8'));
   const [{ brep: stock }] = evaluateCadPart(input).outputs;
   const cap = faceGeometry(stock.faces.find(face => face.name === 'w.end'));
@@ -325,13 +326,32 @@ function checkTerminalFilletWorkflow(edge, faceCount, volumes, walls) {
     const blends = new Set(faces.map(face => face.id));
     const faceByLoop = new Map(brep.loops.map(loop => [loop.id, loop.face]));
     const useById = new Map(brep.coedges.map(use => [use.id, use]));
-    const adjacent = new Set();
+    const adjacent = new Set(), contacts = new Map();
     for (const use of brep.coedges) {
       if (!blends.has(faceByLoop.get(use.loop))) continue;
-      const peer = faceByLoop.get(useById.get(use.twin).loop);
-      if (!blends.has(peer)) adjacent.add(brep.faces.find(face => face.id === peer).name);
+      const other = useById.get(use.twin), peer = faceByLoop.get(other.loop);
+      const peerName = brep.faces.find(face => face.id === peer).name;
+      if (!blends.has(peer)) adjacent.add(peerName);
+      if (peerName === wall || peerName === 'w.end') {
+        assert.ok(use.pcurve && other.pcurve, use.edge);
+        const measurement = measureBrepEdgeContinuity(brep, use.edge, { curvature: true });
+        assert.equal(measurement.status, 'measured', JSON.stringify(measurement));
+        assert.equal(measurement.sampleCount, 8);
+        assert.ok(measurement.maximumAngleDegrees < 0.001, JSON.stringify(measurement));
+        contacts.set(use.edge, measurement);
+      } else {
+        assert.equal(use.pcurve, null, peerName);
+        assert.equal(other.pcurve, null, peerName);
+      }
     }
     assert.deepEqual([...adjacent].sort(), ['w.end', ...walls]);
+    assert.equal(contacts.size, numberOfContacts);
+    if (edge === 'w_ende1' && radius === .15) {
+      // The original cap trim has a small but resolvable normal angle near its end.
+      // Measuring it must not silently grant a tangent or curvature classification.
+      assert.ok([...contacts.values()].some(result => result.maximumAngleDegrees > 0.0001
+        && result.curvature.status === 'unavailable' && result.curvature.reason === 'non-tangent'));
+    }
     for (const face of faces) for (const v of [.13, .38, .62, .87]) {
       const centres = [.1, .27, .51, .69, .92].map(u => {
         const { point, du, dv } = evaluateSurfaceD1(face.surface, u, v);
@@ -352,15 +372,31 @@ function checkTerminalFilletWorkflow(edge, faceCount, volumes, walls) {
 }
 
 test('a named fitted Sweep end edge accepts an editable circular fillet', () => {
-  checkTerminalFilletWorkflow('w_ende2', 4, [512.5842946064523, 512.567514155136], ['w.side1', 'w.side2', 'w.side3']);
+  checkTerminalFilletWorkflow('w_ende2', 4, [512.5842946064523, 512.567514155136], ['w.side1', 'w.side2', 'w.side3'], 'w.side2', 7);
 });
 
 test('the first fitted Sweep end edge keeps the shared cut through edit and reopen', () => {
-  checkTerminalFilletWorkflow('w_ende0', 4, [512.5840823699546, 512.5665470435083], ['w.side0', 'w.side1', 'w.side3']);
+  checkTerminalFilletWorkflow('w_ende0', 4, [512.5840823699546, 512.5665470435083], ['w.side0', 'w.side1', 'w.side3'], 'w.side0', 7);
 });
 
 test('the second fitted Sweep end edge keeps its finite contact through edit and reopen', () => {
-  checkTerminalFilletWorkflow('w_ende1', 5, [512.5842214930221, 512.5671867024307], ['w.side0', 'w.side1', 'w.side2']);
+  checkTerminalFilletWorkflow('w_ende1', 5, [512.5842214930221, 512.5671867024307], ['w.side0', 'w.side1', 'w.side2'], 'w.side1', 8);
+});
+
+test('the fourth fitted Sweep end edge retains its contact measurements through edit and reopen', () => {
+  checkTerminalFilletWorkflow('w_ende3', 4, [512.5841486220731, 512.5668498919949], ['w.side0', 'w.side2', 'w.side3'], 'w.side3', 7);
+});
+
+test('a fitted Fillet contact requires the original finite rim use', () => {
+  const input = JSON.parse(readFileSync(new URL('./fixtures/fitted-helix-terminal-fillet.json', import.meta.url), 'utf8'));
+  const [{ brep }] = evaluateCadPart(input).outputs;
+  const edge = brep.edges.find(e => e.name === 'w_ende0');
+  const plan = planFittedHelixFilletContact(brep, edge);
+  assert.ok(plan);
+  assert.equal(planFittedHelixFilletContact(brep, { ...edge }), undefined);
+  const changedTrim = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id && plan.wall.loops.includes(use.loop)
+    ? { ...use, pcurve: null } : use) };
+  assert.equal(planFittedHelixFilletContact(changedTrim, edge), undefined);
 });
 
 function dSection(radius = 1, plane = sectionPlane) {
