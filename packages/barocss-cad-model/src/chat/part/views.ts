@@ -65,6 +65,7 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
     const intersection = 'rectangularDuctIntersection' in review.geometry ? review.geometry.rectangularDuctIntersection : undefined;
     const label = 'racetrackPathEdit' in review.geometry ? 'Closed racetrack Sweep path edit'
       : 'racetrackCavityDepthEdit' in review.geometry ? 'Closed racetrack Sweep second-cavity depth edit'
+      : 'racetrackAccess' in review.geometry ? 'Exact Sweep access Subtract'
       : 'racetrackCavityWidthEdit' in review.geometry ? 'Closed racetrack Sweep cavity width edit'
       : 'racetrackBoreEdit' in review.geometry ? 'Closed racetrack Sweep bore edit'
       : 'trapezoidalCavityEdit' in review.geometry ? 'Trapezoidal Sweep cavity edit' : duct

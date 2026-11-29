@@ -13,6 +13,7 @@ import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTilte
 import { proposalIsStale } from '../proposals';
 import { perpendicularAnnularOutletProposal, reviewedPerpendicularAnnularOutletEvidence } from '../perpendicularAnnularOutletProposalReview';
 import { racetrackBoreProposal, reviewedRacetrackBoreEvidence } from '../racetrackBoreProposalReview';
+import { racetrackAccessProposal, reviewedRacetrackAccessEvidence } from '../racetrackAccessProposalReview';
 import { racetrackPathProposal, reviewedRacetrackPathEvidence } from '../racetrackPathProposalReview';
 import { racetrackCavityWidthProposal, reviewedRacetrackCavityWidthEvidence } from '../racetrackCavityWidthProposalReview';
 import { racetrackCavityDepthProposal, reviewedRacetrackCavityDepthEvidence } from '../racetrackCavityDepthProposalReview';
@@ -59,6 +60,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
   const racetrackPath = pending && racetrackPathProposal(state.doc, pending);
   const racetrackCavity = pending && racetrackCavityWidthProposal(state.doc, pending);
   const racetrackCavityDepth = pending && racetrackCavityDepthProposal(state.doc, pending);
+  const racetrackAccess = pending && racetrackAccessProposal(state.doc, pending);
   const cavityEdit = pending && trapezoidalCavityProposal(state.doc, pending);
   const rib = pending && attachedRibProposal(state.doc, pending);
   const lockedPlate = pending && lockedPlateProposal(state.doc, pending);
@@ -76,7 +78,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
   const tiltedOutlet = pending && pairedTiltedOutletProposal(state.doc, pending);
   const tiltedInlet = pending && !tiltedOutlet ? pairedTiltedInletProposal(state.doc, pending) : undefined;
   const tiltedOpposite = pending && !tiltedOutlet && !tiltedInlet ? pairedTiltedOppositeCapProposal(state.doc, pending) : undefined;
-  const proposalRevision = racetrack?.revision ?? racetrackPath?.revision ?? racetrackCavity?.revision ?? racetrackCavityDepth?.revision ?? cavityEdit?.revision ?? rib?.revision ?? lockedPlate?.revision ?? boreEdit?.revision ?? cornerEdit?.revision ?? resizeEdit?.revision ?? duct?.revision ?? ductCut?.revision ??
+  const proposalRevision = racetrack?.revision ?? racetrackPath?.revision ?? racetrackCavity?.revision ?? racetrackCavityDepth?.revision ?? racetrackAccess?.revision ?? cavityEdit?.revision ?? rib?.revision ?? lockedPlate?.revision ?? boreEdit?.revision ?? cornerEdit?.revision ?? resizeEdit?.revision ?? duct?.revision ?? ductCut?.revision ??
     outlet?.revision ?? inlet?.revision ?? outletPlane?.revision ?? inletPlane?.revision ?? tiltedOutlet?.revision ?? tiltedInlet?.revision ?? tiltedOpposite?.revision ?? annularOutlet?.revision;
   if (!pending || !proposalRevision)
     return refuse('MODEL_REVIEW_UNAVAILABLE', 'Choose a unique open proposal with a modelReviewRevision from proposals.list.');
@@ -85,10 +87,13 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
 
   const preview = await previewProposalWith(dispatch, state, proposal, evaluate);
   if ('error' in preview) return refuse('MODEL_REVIEW_REPLAY_FAILED', preview.error);
-  const racetrackEvidence = racetrackPath ? reviewedRacetrackPathEvidence(state.doc, preview.doc, racetrackPath)
-    : racetrackCavityDepth ? reviewedRacetrackCavityDepthEvidence(state.doc, preview.doc, racetrackCavityDepth)
-      : racetrackCavity ? reviewedRacetrackCavityWidthEvidence(state.doc, preview.doc, racetrackCavity)
-        : racetrack && reviewedRacetrackBoreEvidence(state.doc, preview.doc, racetrack);
+  const racetrackEvidence = racetrackAccess ? reviewedRacetrackAccessEvidence(state.doc, preview.doc, racetrackAccess)
+    : racetrackPath ? reviewedRacetrackPathEvidence(state.doc, preview.doc, racetrackPath)
+      : racetrackCavityDepth ? reviewedRacetrackCavityDepthEvidence(state.doc, preview.doc, racetrackCavityDepth)
+        : racetrackCavity ? reviewedRacetrackCavityWidthEvidence(state.doc, preview.doc, racetrackCavity)
+          : racetrack && reviewedRacetrackBoreEvidence(state.doc, preview.doc, racetrack);
+  if (racetrackAccess && !racetrackEvidence)
+    return refuse('MODEL_REVIEW_REPLAY_FAILED', 'The access cut, preserved first cavity and native edge bindings could not be verified.');
   if (racetrackCavityDepth && !racetrackEvidence)
     return refuse('MODEL_REVIEW_REPLAY_FAILED', 'The preserved exterior, first cavity and revised second-cavity axial depth could not be verified.');
   if (racetrackCavity && !racetrackEvidence)

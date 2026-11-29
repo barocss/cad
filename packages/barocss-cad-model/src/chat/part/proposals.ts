@@ -20,6 +20,7 @@ import { pairedElbowInletPlaneProposal, pairedElbowOutletPlaneProposal } from '.
 import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTiltedOutletProposal } from '../pairedTiltedOutletProposalReview';
 import { trapezoidalCavityProposal } from '../trapezoidalCavityProposalReview';
 import { racetrackBoreProposal } from '../racetrackBoreProposalReview';
+import { racetrackAccessProposal } from '../racetrackAccessProposalReview';
 import { racetrackPathProposal } from '../racetrackPathProposalReview';
 import { racetrackCavityWidthProposal } from '../racetrackCavityWidthProposalReview';
 import { racetrackCavityDepthProposal } from '../racetrackCavityDepthProposalReview';
@@ -467,6 +468,7 @@ async function listProposalsTool(state: ChatState, args: Record<string, unknown>
       : racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
         ?? racetrackCavityWidthProposal(state.doc, p)?.revision
         ?? racetrackCavityDepthProposal(state.doc, p)?.revision
+        ?? racetrackAccessProposal(state.doc, p)?.revision
         ?? trapezoidalCavityProposal(state.doc, p)?.revision
         ?? boredWallProposal(state.doc, p)?.revision ?? cornerBatchProposal(state.doc, p)?.revision
         ?? savedChamferResizeProposal(state.doc, p)?.revision ?? rectangularDuctProposal(state.doc, p)?.revision

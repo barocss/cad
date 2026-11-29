@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2336: [D2336](notes/pinned-racetrack-access-proposal-2026-11-30/README.md), #789. Pin the local Agent access image, native walls and stock removal to the accepted Studio candidate.
 - D2335: [D2335](notes/paired-racetrack-access-cut-2026-11-30/README.md), #787. Restore native edge bindings after a box opens the second racetrack cavity.
 - D2334: [D2334](notes/pinned-paired-racetrack-cavity-depth-review-2026-11-30/README.md), #789. Pin the second cavity depth image and moved-wall inspection to the same native candidate.
 - D2333: [D2333](notes/agent-paired-racetrack-cavity-depth-2026-11-30/README.md), #789. Propose one revision-pinned second cavity depth edit and require explicit Studio approval.
