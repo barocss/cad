@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2320: [D2320](notes/exact-annular-racetrack-sweep-2026-11-29/README.md), #10. Add one concentric bore to the exact closed racetrack and check wall clearance, signed shells and the reopened cavity.
+
 - D2319: [D2319](notes/exact-closed-racetrack-sweep-2026-11-29/README.md), #10. Build an exact cap-free disk Sweep on a closed racetrack and verify path replacement and the reopened closure in Studio.
 
 - D2318: [D2318](notes/agent-upstream-notch-depth-2026-11-29/README.md), #324. Compare manual Studio and local Agent approval of one upstream notch edit and remeasure the original downstream Fillet after fresh Open.

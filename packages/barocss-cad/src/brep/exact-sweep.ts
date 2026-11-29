@@ -1793,14 +1793,21 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
 
   const racetrack = closedRacetrackRail(path, refuse);
   if (racetrack) {
-    if (profileRadius === undefined || holes.length)
-      return refuse('CAPABILITY', 'Exact closed racetrack sweep needs one circular disk without holes.');
+    if (!disk || profileRadius === undefined)
+      return refuse('CAPABILITY', 'Exact closed racetrack sweep needs a circular disk or annulus.');
     const { start, axes, length, radius, tolerance } = racetrack;
     if (!(radius - profileRadius > tolerance))
       return refuse('PARAMETER', 'Exact closed racetrack sweep needs strictly positive radial clearance.');
-    const result = place(racetrackSweep(id, length, radius, profileRadius, sideTags?.outer[0]), axes, start);
+    const hole = circularHole(holes, 'closed racetrack', refuse);
+    const bore = hole && concentricBore(disk, hole, refuse, 'closed racetrack');
+    const boreRadius = bore && circleRadius(bore);
+    if (boreRadius !== undefined && !(profileRadius - boreRadius > 10 * tolerance))
+      return refuse('GEOMETRY', 'Exact closed racetrack sweep needs strictly positive wall clearance around the bore.');
+    const result = place(racetrackSweep(id, length, radius, { radius: profileRadius, tag: sideTags?.outer[0] },
+      boreRadius === undefined ? undefined : { radius: boreRadius, tag: sideTags?.holes?.[0]?.[0] }), axes, start);
     const report = checkBrep(result.brep, { strict: true });
-    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== 1)
+    const shells = bore ? 2 : 1;
+    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shells || report.topology[0].genus !== shells)
       return refuse('GEOMETRY', 'Exact closed racetrack sweep did not produce one valid closed ring.');
     return result;
   }

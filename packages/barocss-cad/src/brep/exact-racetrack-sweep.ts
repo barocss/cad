@@ -4,7 +4,7 @@ import { prismaticFromProfile } from '../features/prismatic-solid.js';
 import { revolveMassProperties, type RevolveInput } from '../features/revolve.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { buildBrep, lineCurve, type BrepFaceInput } from './brep-core.js';
+import { buildBrep, lineCurve, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { combineMassProperties, prismaticMassProperties } from './solid-mass.js';
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
@@ -65,9 +65,13 @@ export function closedRacetrackRail(path: Curve, refuse: Refuse) {
 }
 
 interface RailPole { point: XY; inward: XY }
+interface RacetrackSection { radius: number; tag?: string }
+const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => sense === 'forward' ? 'reversed' : 'forward';
 
 /** Build the natural charts and their shared boundaries directly in the rail's local plane. */
-export function racetrackSweep(id: string, length: number, radius: number, diskRadius: number, sideTag?: string) {
+function racetrackShell(id: string, length: number, radius: number, sectionProfile: RacetrackSection, inward: boolean) {
+  const { radius: diskRadius, tag: sideTag } = sectionProfile;
+  const key = inward ? `${id}_hole0` : id, name = inward ? `${id}.hole0` : id;
   const lineKnots = [0, 0, 1, 1];
   const halfKnots = [0, 0, 0, .5, .5, 1, 1, 1];
   const halfWeights = [1, quarterWeight, 1, quarterWeight, 1];
@@ -84,10 +88,10 @@ export function racetrackSweep(id: string, length: number, radius: number, diskR
   // Clockwise in the inward/binormal frame makes Su × Sv point outward.
   const section: XY[] = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0]];
   const vertices = [], edges = [], faces: BrepFaceInput[] = [];
-  const vertexId = (span: number, half: number) => `${id}_v${span}_${half}`;
-  const sectionId = (span: number, half: number) => `${id}_section${span}_${half}`;
-  const seamId = (span: number, half: number) => `${id}_seam${span}_${half}`;
-  const faceName = (span: number, half: number) => `${id}.span${span + 1}.${sideTag ? `side[${sideTag}]` : 'side0'}#${half + 1}`;
+  const vertexId = (span: number, half: number) => `${key}_v${span}_${half}`;
+  const sectionId = (span: number, half: number) => `${key}_section${span}_${half}`;
+  const seamId = (span: number, half: number) => `${key}_seam${span}_${half}`;
+  const faceName = (span: number, half: number) => `${name}.span${span + 1}.${sideTag ? `side[${sideTag}]` : 'side0'}#${half + 1}`;
   for (const [span, rail] of rails.entries()) {
     const next = (span + 1) % rails.length, previous = (span + rails.length - 1) % rails.length;
     const curved = rail.length > 2, degree = curved ? 2 : 1;
@@ -96,7 +100,7 @@ export function racetrackSweep(id: string, length: number, radius: number, diskR
       const peer = 1 - half, sign = half === 0 ? 1 : -1;
       const grid = rail.map(({ point: [x, y], inward: [a, b] }) => section.map(([u, v]): Point =>
         [x + sign * diskRadius * u * a, y + sign * diskRadius * u * b, sign * diskRadius * v]));
-      const patch = `${id}_patch${span}_${half}`;
+      const patch = `${key}_patch${span}_${half}`;
       // Use the kernel's native chart order for both revolved and extruded surfaces.
       const surface: Surface = curved
         ? { kind: 'surface', id: patch, degreeU: 2, degreeV: 2, knotsU: halfKnots, knotsV: halfKnots,
@@ -113,19 +117,31 @@ export function racetrackSweep(id: string, length: number, radius: number, diskR
       edges.push({ id: seam, name: `${faceName(span, peer)}|${faceName(span, half)}#${half + 1}`,
         vertices: [vertexId(span, half), vertexId(next, half)] as const,
         curve: { kind: 'curve' as const, id: seam, degree, knots, weights, controlPoints: grid.map(row => row[0]) } });
-      faces.push({ id: patch, name: faceName(span, half), surface, sense: curved ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: [
+      const uses: BrepLoopInput['uses'][number][] = [
         { edge: seam, sense: 'forward', pcurve: binding([0, 0], [1, 0]) },
         { edge: sectionId(next, half), sense: 'forward', pcurve: binding([1, 0], [1, 1]) },
         { edge: seamId(span, peer), sense: 'reversed', pcurve: binding([0, 1], [1, 1]) },
         { edge: rim, sense: 'reversed', pcurve: binding([0, 0], [0, 1]) },
-      ] }] });
+      ];
+      // Reverse traversal and face orientation together. Each pcurve still uses its edge's canonical domain.
+      const oriented = inward ? uses.reverse().map(({ edge, sense, pcurve }) => ({ edge, sense: reverse(sense), pcurve })) : uses;
+      faces.push({ id: patch, name: faceName(span, half), surface,
+        sense: curved !== inward ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: oriented }] });
     }
   }
-  const brep = buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', faces, closed: true }] }] });
-  const disk: ProfileSegmentInput = { kind: 'arc', center: [0, 0], start: [diskRadius, 0], direction: 'ccw' };
-  const prism = prismaticFromProfile({ outer: [disk], height: length });
-  const revolve: RevolveInput = { id, profile: [disk], axis: { origin: [radius, 0], direction: [0, 1] }, angle: 180 };
+  return { vertices, edges, shell: { id: inward ? 'hole0' : 's', faces, closed: true } };
+}
+
+export function racetrackSweep(id: string, length: number, radius: number, section: RacetrackSection, bore?: RacetrackSection) {
+  const outer = racetrackShell(id, length, radius, section, false);
+  const walls = bore ? [outer, racetrackShell(id, length, radius, bore, true)] : [outer];
+  const brep = buildBrep({ source: { family: 'sweep-curve', id },
+    vertices: walls.flatMap(wall => wall.vertices), edges: walls.flatMap(wall => wall.edges),
+    bodies: [{ id: `${id}_body`, kind: 'solid', shells: walls.map(wall => wall.shell) }] });
+  const disk = (r: number): ProfileSegmentInput => ({ kind: 'arc', center: [0, 0], start: [r, 0], direction: 'ccw' });
+  const profile = [disk(section.radius)], holes = bore ? [[disk(bore.radius)]] : undefined;
+  const prism = prismaticFromProfile({ outer: profile, holes, height: length });
+  const revolve: RevolveInput = { id, profile, holes, axis: { origin: [radius, 0], direction: [0, 1] }, angle: 180 };
   return { brep, mass: (density: number) => {
     const straight = prismaticMassProperties(prism, density), curved = revolveMassProperties(revolve, density);
     const forward: [Point, Point, Point] = [[0, 1, 0], [0, 0, 1], [1, 0, 0]];
