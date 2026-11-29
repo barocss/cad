@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2316: [D2316](notes/notched-ring-inherited-fillet-joints-2026-11-29/README.md), #10. Retain the untouched circular joints through the existing single-tool Fillet with actual stock-face lineage and both current charts.
+
 - D2315: [D2315](notes/notched-ring-circular-fillet-2026-11-29/README.md), #10. Qualify the existing Fillet after the box Subtract and isolate the loss of already bound untouched circular joints.
 
 - D2314: [D2314](notes/agent-circular-fillet-revision-review-2026-11-29/README.md), #324. Qualify one revision-pinned local Agent Fillet radius proposal against the manual Studio B-rep and read its four reopened native contacts.

@@ -24,7 +24,7 @@
 import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { planHalfRingFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { retainCircularFilletContacts, retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
+import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { revolveProfile } from '../features/revolve.js';
@@ -518,7 +518,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     }
     (tool.convex ? convexTools : concaveTools).push(tool.brep);
     if (kind === 'fillet' && pair === 'coaxial' && tool.convex && closedCircle.has(e.id) && chain.size === 2
-      && body.source.family === 'sweep-curve' && !options.radii && !options.shape && !options.phased) {
+      && (body.source.family === 'sweep-curve' || (body.source.family === 'analytic-boolean' && body.coedges.some(use => use.pcurve)))
+      && !options.radii && !options.shape && !options.phased) {
       const pairs = [...chain.values()].flatMap(edge => {
         const owners = usesOf.get(edge.id) ?? [];
         const cylinder = owners.find(use => use.geometry.kind === 'cylinder' && use.geometry.out === 1);
@@ -562,8 +563,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`);
   }
   if (circularStock && convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length) {
-    const tool = convexTools[0], blends = tool.faces.filter(face => face.name === `${id}.face`);
-    out = retainCircularFilletContacts(booleanAnalyticTraced(body, tool, 'difference', { id }), [...chain.values()], circularStock, blends);
+    const tool = convexTools[0], trace = booleanAnalyticTraced(body, tool, 'difference', { id });
+    out = body.source.family === 'sweep-curve'
+      ? retainCircularFilletContacts(trace, [...chain.values()], circularStock, tool.faces.filter(face => face.name === `${id}.face`))
+      : retainTracedCircularJoinBindings(body, trace);
   } else {
     apply(convexTools, 'difference');
   }

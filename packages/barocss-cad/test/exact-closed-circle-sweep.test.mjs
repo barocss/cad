@@ -8,7 +8,7 @@ import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { circleOf } from '../dist/brep/brep-tessellate.js';
 import { locateInRegion } from '../dist/brep/curved-arrangement.js';
-import { circularBoundaryDirection, retainCircularFilletContacts, retainSweepCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
+import { circularBoundaryDirection, retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
 
 const add = (a, b) => a.map((x, i) => x + b[i]);
 const sub = (a, b) => a.map((x, i) => x - b[i]);
@@ -1064,6 +1064,65 @@ test('a box notch preserves the four untouched exterior cylinder and cone joins'
       near(continuity.maximumAngleDegrees, 45);
     }
     assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('a complete circular Fillet on a notched ring keeps the untouched native joints', () => {
+  const stock = chamferedNotch(1.25), [{ brep: source }] = evaluateCadPart(stock).outputs;
+  const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
+  assert.equal(rims.length, 2);
+  const ownerOf = (body, use) => body.faces.find(face => face.loops.includes(use.loop));
+  for (const radius of [.25, .35]) {
+    const plan = { ...stock, features: [...stock.features,
+      { id: 'blend', kind: 'fillet', target: 'notch', edges: rims.map(edge => edge.name), radius }] };
+    const snapshot = evaluateCadPart(plan), [{ brep }] = snapshot.outputs;
+    const check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid, check.issues.join('\n'));
+    assert.equal(check.topology[0].genus, 1);
+    const uses = brep.coedges.filter(use => use.pcurve);
+    const retained = brep.edges.filter(edge => uses.some(use => use.edge === edge.id));
+    assert.equal(uses.length, 28);
+    assert.equal(retained.length, 14);
+    for (const edge of retained) {
+      assert.ok(!edge.name.includes('blend.face'));
+      assert.equal(measureBrepEdgeContinuity(brep, edge.id).status, 'measured');
+      const peers = uses.filter(use => use.edge === edge.id);
+      assert.equal(peers.length, 2);
+      const [lo, hi] = curveDomain(edge.curve);
+      for (const use of peers) {
+        const face = ownerOf(brep, use);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          near(norm(sub(evaluateSurface(face.surface, u, v), evaluateCurve(edge.curve, t))), 0, 1e-10);
+        }
+      }
+    }
+    const contacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('w.side['));
+    assert.equal(contacts.length, 4);
+    assert.ok(contacts.every(edge => measureBrepEdgeContinuity(brep, edge.id).status === 'unsupported'));
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    if (radius !== .25) continue;
+
+    // Replay only the lineage guard on one actual unchanged joint. Both geometry and charts stay fixed.
+    const edge = retained.find(candidate => candidate.name.includes('w.side[left]') && candidate.name.includes('w.side[cut-lower-left]'));
+    assert.ok(edge);
+    const faces = uses.filter(use => use.edge === edge.id).map(use => ownerOf(brep, use));
+    const originals = faces.map(face => source.faces.find(candidate => candidate.name === face.name));
+    assert.ok(originals.every(Boolean));
+    const cylinder = originals.find(face => faceGeometry(face).kind === 'cylinder');
+    assert.ok(cylinder);
+    const otherHalf = source.faces.find(face => face.id !== cylinder.id && face.name.startsWith('w.side[left]#'));
+    assert.ok(otherHalf);
+    const facesOf = (original, other) => ({ complete: true, sources: [original, ...(other ? [other] : [])].map(face => ({ operand: 0, faceId: face.id })) });
+    const lineage = new Map(faces.map((face, i) => [face.id, facesOf(originals[i])]));
+    const raw = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id ? { ...use, pcurve: null } : use) };
+    assert.deepEqual(retainTracedCircularJoinBindings(source, { brep: raw, complete: true, faceSources: lineage }), brep);
+    const cylinderId = faces[originals.indexOf(cylinder)].id;
+    for (const owners of [facesOf(otherHalf), facesOf(cylinder, otherHalf)]) {
+      const faceSources = new Map(lineage).set(cylinderId, owners);
+      assert.equal(retainTracedCircularJoinBindings(source, { brep: raw, complete: true, faceSources }), raw);
+    }
+    assert.equal(retainTracedCircularJoinBindings(source, { brep: raw, complete: false, faceSources: lineage }), raw);
   }
 });
 

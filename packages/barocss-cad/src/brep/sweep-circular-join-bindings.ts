@@ -281,7 +281,18 @@ export function retainCircularFilletContacts(trace: ReturnType<typeof booleanAna
 
 /** Retain inherited whole circular joints on proved analytic face pairs after a native rebuild. */
 export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Brep {
-  if (source.source.family !== 'sweep-curve') return result;
+  return source.source.family === 'sweep-curve' ? retainInheritedCircularBindings(source, result) : result;
+}
+
+type CircularBooleanTrace = ReturnType<typeof booleanAnalyticTraced>;
+
+/** Retain an existing joint only when each new owner came from its exact input face. */
+export function retainTracedCircularJoinBindings(source: Brep, trace: CircularBooleanTrace): Brep {
+  return source.source.family === 'analytic-boolean' && trace.complete
+    ? retainInheritedCircularBindings(source, trace.brep, trace.faceSources) : trace.brep;
+}
+
+function retainInheritedCircularBindings(source: Brep, result: Brep, faceSources?: CircularBooleanTrace['faceSources']): Brep {
   const scaleMM = Math.max(1, geometryScaleMM(source.vertices.map(vertex => vertex.point)),
     geometryScaleMM(result.vertices.map(vertex => vertex.point)));
   const roundoff = 512 * Number.EPSILON * scaleMM;
@@ -308,6 +319,11 @@ export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Bre
         && (candidate.use.sense === owner.use.sense) === (direction === 1));
       if (candidates.length !== 1) return;
       const old = candidates[0];
+      if (faceSources) {
+        const lineage = faceSources.get(owner.face.id);
+        if (!lineage?.complete || lineage.sources.length !== 1 || lineage.sources[0].operand !== 0
+          || lineage.sources[0].faceId !== old.face.id) return;
+      }
       if (owner.kind === 'torus') {
         const a = old.torus, b = owner.torus;
         if (!a || !b || len(sub(a.center, b.center)) > roundoff || Math.abs(a.major - b.major) > roundoff
