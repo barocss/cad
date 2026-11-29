@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2340 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2341 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2340](notes/open-mixed-d-section-sweep-2026-11-30/README.md), P5 rows 07 and 30. The open cubic Sweep supports a bounded convex mixed line-and-arc section. Studio reapplies and reopens the same rational walls and native boundaries. Explicit local Agent approval matches the manual result.
-- **Next MAIN:** D2341, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Exercise one box Subtract that cuts a fitted square helix wall near an end. Reproduce the first native failure before changing the owning operation. Verify the cut volume, retained references and editable desktop fresh Open. Broader open rail support remains in #785.
+- **Current position:** [D2341](notes/fitted-helix-terminal-cut-bindings-2026-11-30/README.md), P5 rows 07 and 30. The fitted square helix terminal Box Subtract preserves all 24 boundary charts. Studio reopens the editable cutter. The eight retained edges measure in Studio and local MCP. The four new marched rim edges retain their D1 refusal.
+- **Next MAIN:** D2342, P5 rows 07 and 30, [#787](https://github.com/barocss/cad/issues/787). Qualify straight native edges for the proven common-section cut rim. Compare the whole marched boundary to its exact native ruling and cutter plane before changing coefficients. Verify measured cut-edge continuity, retained references and editable fresh Open. Keep the off-section control and its existing behavior.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

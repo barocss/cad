@@ -2,7 +2,7 @@ import { add, dot, len, scale, sub } from '../core/vec3.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
 import type { Curve, Point, Surface } from '../types.js';
 
-function affinePlaneInverse(surface: Surface, tolerance: number): ((point: Point) => Point | undefined) | undefined {
+export function affinePlaneInverse(surface: Surface, tolerance: number): ((point: Point) => Point | undefined) | undefined {
   if (surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2
     || surface.controlPoints.some(row => row.length !== 2)
     || surface.weights.some(row => row.some(weight => weight !== surface.weights[0][0]))) return;

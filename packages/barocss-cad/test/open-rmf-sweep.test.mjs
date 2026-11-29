@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   brepMassProperties, CadPartError, checkBrep, coedgeVertices, curveDomain, evaluateCadPart,
-  evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, saveCadPart, surfaceDomain, surfaceEvaluator,
+  evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, saveCadPart, surfaceDomain, surfaceEvaluator,
 } from '../dist/index.js';
 import { fittedSweepIsInjective } from '../dist/brep/open-rmf-jacobian.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
@@ -465,6 +465,68 @@ test('the fitted volume proof requires every principal minor and a strictly regu
   assert.equal(fittedSweepIsInjective(chart(reversed, zero)), false);
   // The added rotation keeps the determinant positive everywhere, but two principal minors end negative.
   assert.equal(fittedSweepIsInjective(chart(reversed, [0, 1, 1, 1, 1, 0])), false);
+});
+
+function terminalCutDocument(shift = 0) {
+  const input = document(helixRail().path, square, { mode: 'exact' });
+  // The plane is the original fitted section at t = 0.95. The other five box planes clear the terminal hull.
+  const normal = [0.3030306868984191, 0.9325815446834592, 0.19612257726657906];
+  const origin = add([19.020314730889226, -6.180032543340597, 23.876104167282428], scale(normal, shift));
+  const xAxis = [-0.3146574890147327, 0.29217092682695045, -0.9031205977741976];
+  return { ...input, features: [...input.features,
+    { id: 'cutter', kind: 'sketch', profile: 'rectangle', min: [-4, -4], max: [4, 4], plane: { origin, normal, xAxis } },
+    { id: 'tool', kind: 'extrude', sketch: 'cutter', height: 12 },
+    { id: 'cut', kind: 'difference', target: 'w', tool: 'tool' },
+  ] };
+}
+
+test('terminal box subtraction keeps the native fitted walls and all boundary charts', () => {
+  const doc = terminalCutDocument(), source = evaluateCadPart({ ...doc, features: doc.features.slice(0, 2) }).outputs[0].brep;
+  const snapshot = evaluateCadPart(doc), [{ brep }] = snapshot.outputs;
+  const strict = checkBrep(brep, { strict: true });
+  assert.ok(strict.valid, strict.issues.join('\n'));
+  assert.deepEqual(strict.counts, { bodies: 1, shells: 1, faces: 6, loops: 6, coedges: 24, edges: 12, vertices: 8 });
+  assert.equal(strict.topology[0].genus, 0);
+  assert.ok(strict.maximumPcurveGap <= edgeToleranceMM);
+  // Integral of the original native four-track chart up to t = 0.95, evaluated by exact rational arithmetic.
+  near(brepMassProperties(brep, 1).volume, 486.96354239033985, 2e-6, 'retained native volume');
+
+  const retained = brep.faces.filter(face => face.name.startsWith('w.'));
+  assert.deepEqual(retained.map(face => face.name).sort(), ['w.side0', 'w.side1', 'w.side2', 'w.side3', 'w.start']);
+  for (const face of retained) {
+    const expected = source.faces.find(original => original.name === face.name).surface;
+    assert.deepEqual(face.surface, { ...expected, id: face.surface.id });
+  }
+  for (const use of brep.coedges) {
+    assert.ok(use.pcurve);
+    const edge = brep.edges.find(edge => edge.id === use.edge);
+    const loop = brep.loops.find(loop => loop.id === use.loop);
+    const face = brep.faces.find(face => face.id === loop.face);
+    assert.deepEqual(curveDomain(use.pcurve), curveDomain(edge.curve));
+    for (const q of [0, 0.171, 0.412, 0.729, 0.897, 1]) {
+      const parameter = lerp(curveDomain(edge.curve), q);
+      const [u, v] = evaluateCurve(use.pcurve, parameter);
+      near(distance(evaluateSurface(face.surface, u, v), evaluateCurve(edge.curve, parameter)), 0, edgeToleranceMM, use.id);
+    }
+  }
+  for (const edge of brep.edges) {
+    const continuity = measureBrepEdgeContinuity(brep, edge.id);
+    if (edge.name.includes('tool.bottom')) {
+      // The marched rim still has an exact C0 knot at a default D1 sample.
+      assert.equal(continuity.reason, 'derivative-unavailable');
+    } else {
+      assert.equal(continuity.status, 'measured');
+      near(continuity.maximumAngleDegrees, 90, 0.02, edge.name);
+    }
+  }
+  assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+});
+
+test('an off-section cutter keeps the valid Boolean without assigning fixed-section pcurves', () => {
+  const [{ brep }] = evaluateCadPart(terminalCutDocument(0.05)).outputs;
+  assert.ok(checkBrep(brep, { strict: true }).valid);
+  near(brepMassProperties(brep, 1).volume, 487.16354453783333, 2e-6, 'off-section retained volume');
+  assert.equal(brep.coedges.filter(use => use.pcurve).length, 0);
 });
 
 test('analytic straight and planar-arc circles keep strict topology and physical oracles', () => {

@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2341: [D2341](notes/fitted-helix-terminal-cut-bindings-2026-11-30/README.md), #787. Restore all native charts after the finite box removes the end of the fitted square helix.
 - D2340: [D2340](notes/open-mixed-d-section-sweep-2026-11-30/README.md), #785. Preserve a rational line-and-arc section through a fitted open Sweep, with independent native measures and explicit Studio approval.
 - D2339: [D2339](notes/short-helix-curvature-boundary-2026-11-30/README.md), #785. Prove the authored rail curvature and the fitted volume at the safe side of the short helix boundary.
 - D2338: [D2338](notes/native-open-square-helix-sweep-2026-11-30/README.md), #785. Fit a square section along a supported open cubic path and verify the shared B-rep, sampled deviation and desktop approval.

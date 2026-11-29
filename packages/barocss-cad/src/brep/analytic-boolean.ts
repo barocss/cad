@@ -26,6 +26,7 @@ import { bindHalfRectangularDuctIntersection } from './exact-rectangular-duct-in
 import { exactCoincidentGear } from './exact-coincident-gear.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { bindRacetrackAccessBindings, racetrackAccessCandidate } from './racetrack-access-bindings.js';
+import { bindOpenRmfEndCutBindings, openRmfEndCutCandidate } from './open-rmf-end-cut-bindings.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf, tessellateBrep } from './brep-tessellate.js';
 import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
@@ -1635,10 +1636,11 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   for (const br of [a, b]) if (br.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'analytic Boolean: faceted (mesh) faces are not supported yet');
   let scale = 1; for (const br of [a, b]) for (const v of br.vertices) for (const x of v.point) scale = Math.max(scale, Math.abs(x));
   const tol = linearToleranceMM(scale) * 10, span = 4 * scale + 1;
-  // A qualified access needs the actual stitched face sources, including merged planar owners.
+  // Qualified rebinds need the actual stitched face sources, including merged planar owners.
   // Reuse a caller's trace and carry it through the existing retry paths.
   const racetrackAccess = operation === 'difference' && racetrackAccessCandidate(a, b);
-  if (racetrackAccess) trace ??= faceSourceTrace(a, b);
+  const fittedSweepEndCut = operation === 'difference' && options.exactEdges !== false && openRmfEndCutCandidate(a, b);
+  if (racetrackAccess || fittedSweepEndCut) trace ??= faceSourceTrace(a, b);
   if (options.edgeFitTolerance !== undefined && !(Number.isFinite(options.edgeFitTolerance) && options.edgeFitTolerance > 0)) throw new BrepError('INPUT', 'analytic Boolean: edge fit tolerance must be positive and finite');
   const edgeFit = options.edgeFitTolerance === undefined ? undefined : Math.min(tol / 4, options.edgeFitTolerance);
   if ((operation === 'intersection' || operation === 'union') && !exactDomainMap) {
@@ -1728,10 +1730,15 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     } catch (retryFailure) { if (!(retryFailure instanceof BrepError)) throw retryFailure; }
     throw failure;
   }
-  const result = operation === 'intersection' && options.exactEdges !== false
-    ? bindHalfRingIntersection(a, b, stitched, tol) ?? bindHalfRectangularDuctIntersection(a, b, stitched, tol) ?? stitched
-    : racetrackAccess && options.exactEdges !== false
-      ? bindRacetrackAccessBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched : stitched;
+  let result = stitched;
+  if (options.exactEdges !== false) {
+    if (operation === 'intersection')
+      result = bindHalfRingIntersection(a, b, stitched, tol) ?? bindHalfRectangularDuctIntersection(a, b, stitched, tol) ?? stitched;
+    else if (racetrackAccess)
+      result = bindRacetrackAccessBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+    else if (fittedSweepEndCut)
+      result = bindOpenRmfEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+  }
   if (trace && result !== stitched) {
     // Qualified rebinds preserve all stitched face IDs, including each face's source attribution.
     const sources = trace.results.get(stitched);
