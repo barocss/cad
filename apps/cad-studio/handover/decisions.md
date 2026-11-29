@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2329: [D2329](notes/agent-rectangular-racetrack-cavity-width-2026-11-29/README.md), #324. Propose the rectangular racetrack cavity width from the local Agent and verify approval ownership, native parity and fresh Open.
+
 - D2328: [D2328](notes/rectangular-racetrack-cavity-width-history-2026-11-29/README.md), #10. Edit the width of the centered rectangular racetrack cavity in History and verify rejected contact, an unchanged exterior and fresh Open.
 
 - D2327: [D2327](notes/exact-rectangular-racetrack-cavity-2026-11-29/README.md), #10. Add a centered rectangular cavity to the exact closed racetrack and verify wall clearance, signed shells and fresh Open.

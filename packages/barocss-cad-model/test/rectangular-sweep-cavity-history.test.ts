@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { brepMassProperties, checkBrep, massPropertiesOf } from '@barocss/cad';
 import { rectangularSweepCavityWidthField } from '../src/app/rectangularSweepCavityEdit';
+import { acceptProposal, agentMayNotAccept, dispatchTool, rebaseProposal, runTool } from '../src/chat/tools';
+import type { ChatState } from '../src/chat/toolKit';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { emptyDoc, withNode, type ModelNode, type SketchNode } from '../src/engine/doc';
+import { evaluateDoc } from '../src/engine/evaluate';
 import { partSnapshot } from '../src/engine/part';
+import { revisionOf } from '../src/util/revision';
 
 type Rectangle = Extract<SketchNode, { profile: 'rectangle' }>;
 const quarter = Math.SQRT1_2;
@@ -88,4 +92,63 @@ test('only the current exact racetrack with one literal centered rectangular cav
   const replaced = [sketch, { ...sweep, name: 'Other copy' }];
   assert.ok(Number.isNaN(field.get(replaced)));
   assert.deepEqual(field.set(replaced, 3), replaced);
+});
+
+test('an Agent proposal pins the same cavity width edit and replays it only by user approval', async () => {
+  const doc = fixture(true), evaluation = evaluateDoc(doc, 1);
+  assert.ok(evaluation.ok);
+  const evaluate = async (next: typeof doc) => evaluateDoc(next, 2);
+  const state: ChatState = { doc, bodies: evaluation.bodies };
+  const revision = revisionOf(doc);
+  const edit = { action: 'edit', index: 1, expectedRevision: revision, values: { cavityWidth: 3 } };
+  const fields = await dispatchTool(state, 'query', { action: 'edit_fields', index: 1 }, evaluate);
+  assert.equal(fields.isError, false);
+  assert.deepEqual(JSON.parse(fields.content).fields, [{ key: 'cavityWidth', kind: 'number', label: 'Cavity width', unit: 'mm', value: 2 }]);
+  const staged = (args: Record<string, unknown>) => runTool(state, 'proposals',
+    { action: 'propose', title: 'Widen the cavity', ops: [{ tool: 'features', args }] }, evaluate);
+
+  const direct = await dispatchTool(state, 'features', edit, evaluate);
+  assert.match(JSON.parse(direct.content).error, /approval by the user in Studio/);
+  assert.equal(direct.state.doc, doc);
+  for (const [args, message] of [
+    [{ ...edit, expectedRevision: '0'.repeat(16) }, /changed since the requested revision/],
+    [{ ...edit, expectedRevision: undefined }, /expectedRevision/],
+    [{ ...edit, values: { cavityWidth: 4 } }, /insufficient wall clearance/],
+    [{ ...edit, values: { cavityWidth: 3, other: 1 } }, /only values.cavityWidth/],
+  ] as const) {
+    const refused = await staged(args);
+    assert.ok(refused.isError);
+    assert.match(JSON.parse(refused.content).error, message);
+    assert.equal(refused.state.doc, doc);
+  }
+  const made = await staged(edit);
+  assert.equal(made.isError, false, made.content);
+  assert.equal(JSON.parse(made.content).applied, false);
+  const pending = made.state.doc.proposals?.[0];
+  assert.ok(pending);
+  assert.deepEqual(made.state.doc.nodes, doc.nodes);
+  assert.ok(pending.risk.approval.includes('Sweep cavity width'));
+  for (const ops of [pending.ops, [{ tool: 'features', args: edit }]]) {
+    const withoutReason = { ...pending, ops, risk: { ...pending.risk, approval: [] } };
+    const tampered = { ...made.state, doc: { ...made.state.doc, proposals: [withoutReason] } };
+    const blocked = await acceptProposal(tampered, pending.id, evaluate, { by: { agent: 'chat' } });
+    assert.ok('error' in blocked);
+    assert.match(blocked.error, /approval by the user in Studio/);
+    assert.match(agentMayNotAccept(withoutReason, 4) ?? '', /approval by the user in Studio/);
+  }
+
+  const field = rectangularSweepCavityWidthField(doc.nodes, 1);
+  assert.ok(field?.kind === 'number');
+  const staleDoc = { ...made.state.doc, nodes: field.set(doc.nodes, 2.5) };
+  const staleState = { ...made.state, doc: staleDoc };
+  const stale = await acceptProposal(staleState, pending.id, evaluate);
+  assert.ok('error' in stale && stale.stale);
+  const rebased = await rebaseProposal(staleState, pending.id, evaluate);
+  assert.ok('error' in rebased);
+  assert.match(rebased.error, /changed since the requested revision/);
+  const approved = await acceptProposal(made.state, pending.id, evaluate);
+  assert.ok('state' in approved);
+  assert.equal(approved.state.doc.proposals?.[0].status, 'accepted');
+  assert.deepEqual(approved.state.doc.nodes, field.set(doc.nodes, 3));
+  assert.equal(approved.state.doc.history?.at(-1)?.by.agent, 'user');
 });
