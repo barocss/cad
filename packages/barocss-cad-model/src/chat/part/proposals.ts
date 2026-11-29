@@ -22,6 +22,7 @@ import { trapezoidalCavityProposal } from '../trapezoidalCavityProposalReview';
 import { racetrackBoreProposal } from '../racetrackBoreProposalReview';
 import { racetrackPathProposal } from '../racetrackPathProposalReview';
 import { racetrackCavityWidthProposal } from '../racetrackCavityWidthProposalReview';
+import { racetrackCavityDepthProposal } from '../racetrackCavityDepthProposalReview';
 import { rectangularDuctProposal } from '../rectangularDuctProposalReview';
 import { perpendicularAnnularOutletProposal } from '../perpendicularAnnularOutletProposalReview';
 import { rectangularDuctIntersectionProposal } from '../rectangularDuctIntersectionProposalReview';
@@ -465,6 +466,7 @@ async function listProposalsTool(state: ChatState, args: Record<string, unknown>
     const model = state.partOf ? undefined
       : racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
         ?? racetrackCavityWidthProposal(state.doc, p)?.revision
+        ?? racetrackCavityDepthProposal(state.doc, p)?.revision
         ?? trapezoidalCavityProposal(state.doc, p)?.revision
         ?? boredWallProposal(state.doc, p)?.revision ?? cornerBatchProposal(state.doc, p)?.revision
         ?? savedChamferResizeProposal(state.doc, p)?.revision ?? rectangularDuctProposal(state.doc, p)?.revision
