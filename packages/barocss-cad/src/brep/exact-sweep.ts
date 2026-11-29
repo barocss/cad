@@ -1794,7 +1794,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
   const racetrack = closedRacetrackRail(path, refuse);
   if (racetrack) {
     const { start, axes, length, radius, tolerance } = racetrack;
-    const rectangle = !holes.length && rectangleSection(outer);
+    const rectangle = rectangleSection(outer);
     const section = () => {
       if (rectangle) {
         const { halfX, halfY, profile } = rectangle;
@@ -1805,11 +1805,14 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
         if (!(radius - (radial === 0 ? halfX : halfY) > tolerance))
           return refuse('PARAMETER', 'Exact rectangular closed racetrack sweep needs radial half-width smaller than the path radius.');
         const sign = Math.sign(bendCentre[radial]);
-        const corners = profile.map(({ start: [x, y] }): XY => radial === 0 ? [sign * x, sign * y] : [sign * y, -sign * x]);
-        return rectangularRacetrackSweep(id, length, radius, corners, sideTags?.outer);
+        const inRailFrame = ({ start: [x, y] }: ProfileSegmentInput): XY => radial === 0 ? [sign * x, sign * y] : [sign * y, -sign * x];
+        const opening = holes.length ? rectangularOpening(rectangle, holes, tolerance, refuse) : undefined;
+        if (opening && !(opening.clearance > 10 * tolerance)) return ductWallError(refuse);
+        return rectangularRacetrackSweep(id, length, radius, { corners: profile.map(inRailFrame), tags: sideTags?.outer },
+          opening && { corners: opening.profile.map(inRailFrame), tags: sideTags?.holes?.[0] });
       }
       if (!disk || profileRadius === undefined)
-        return refuse('CAPABILITY', 'Exact closed racetrack sweep needs a circular disk, concentric annulus, or filled bend-aligned rectangle.');
+        return refuse('CAPABILITY', 'Exact closed racetrack sweep needs a circular disk, concentric annulus, or bend-aligned rectangle.');
       if (!(radius - profileRadius > tolerance))
         return refuse('PARAMETER', 'Exact closed racetrack sweep needs strictly positive radial clearance.');
       const hole = circularHole(holes, 'closed racetrack', refuse);

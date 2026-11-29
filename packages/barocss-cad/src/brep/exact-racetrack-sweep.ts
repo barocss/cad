@@ -6,7 +6,7 @@ import { revolveMassProperties, type RevolveInput } from '../features/revolve.js
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildBrep, lineCurve, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
-import { combineMassProperties, prismaticMassProperties } from './solid-mass.js';
+import { combineMassProperties, prismaticMassProperties, solidMassFromIntegrals } from './solid-mass.js';
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
 const quarterWeight = Math.SQRT1_2;
@@ -68,6 +68,7 @@ export function closedRacetrackRail(path: Curve, refuse: Refuse) {
 interface RailPole { point: XY; inward: XY }
 interface RacetrackSection { radius: number; tag?: string }
 interface SectionSide { name: string; poles: XY[] }
+interface RectangleSection { corners: XY[]; tags?: readonly string[] }
 
 /** The full plane chart encloses all boundary poles, including the rational rim handles. */
 function annularPlane(id: string, grid: Point[][], positive: boolean, knots: number[]) {
@@ -168,20 +169,58 @@ export function racetrackSweep(id: string, length: number, radius: number, secti
     bore && { sides: circularSides(bore), profile: [disk(bore.radius)] });
 }
 
-export function rectangularRacetrackSweep(id: string, length: number, radius: number, corners: XY[], tags?: readonly string[]) {
-  // Rotate the authored CCW loop into the rail frame before reversing it for the natural surface orientation.
-  const sides: SectionSide[] = corners.map((end, i) => ({ name: tags?.[i] ? `side[${tags[i]}]` : `side${i}`,
-    poles: [corners[(i + 1) % corners.length], end] })).reverse();
-  return racetrackSolid(id, length, radius, sides, corners.map(start => ({ kind: 'line', start })));
+/** A shell uses clockwise sides. Keep the original tag on each side in either authored winding. */
+function rectangularSides({ corners, tags }: RectangleSection) {
+  const [[ax, ay], [bx, by], [cx, cy]] = corners;
+  const clockwise = (bx - ax) * (cy - by) < (by - ay) * (cx - bx);
+  const sides = corners.map((point, i): SectionSide => {
+    const next = corners[(i + 1) % corners.length];
+    return { name: tags?.[i] ? `side[${tags[i]}]` : `side${i}`, poles: clockwise ? [point, next] : [next, point] };
+  });
+  return clockwise ? sides : sides.reverse();
+}
+
+/** Integrate the remaining section by wall width to avoid subtracting large solid moments. */
+function rectangularCavityMass(length: number, radius: number, outer: XY, inner: XY, density: number) {
+  const a = Math.abs(outer[0]), b = Math.abs(outer[1]), c = Math.abs(inner[0]), d = Math.abs(inner[1]);
+  const wallRadial = a - c, wallAxial = b - d;
+  const area = 4 * (wallRadial * b + c * wallAxial);
+  const radialSecond = 4 / 3 * (wallRadial * b * (a * a + a * c + c * c) + wallAxial * c ** 3);
+  const axialSecond = 4 / 3 * (wallAxial * a * (b * b + b * d + d * d) + wallRadial * d ** 3);
+  const railLength = 2 * (length + Math.PI * radius), volume = area * railLength;
+  const radialSquaredAboutBend = radius * radius * area + radialSecond;
+  const bendSecond = Math.PI * radius * (radialSquaredAboutBend + 2 * radialSecond);
+  // Each semicircle is offset by half the straight length about the transverse centerline.
+  const xSecond = area * length ** 3 / 6 + Math.PI * radius * area * length ** 2 / 2
+    + 4 * length * radialSquaredAboutBend + bendSecond;
+  const ySecond = 2 * length * radialSquaredAboutBend + bendSecond;
+  const x = length / 2, y = radius;
+  return solidMassFromIntegrals([volume, volume * x, volume * y, 0,
+    xSecond + volume * x * x, ySecond + volume * y * y, railLength * axialSecond, volume * x * y, 0, 0],
+    density, 'closed-form');
+}
+
+export function rectangularRacetrackSweep(id: string, length: number, radius: number, rectangle: RectangleSection, cavity?: RectangleSection) {
+  const sides = rectangularSides(rectangle);
+  if (!cavity) {
+    const profile = rectangle.corners.map((start): ProfileSegmentInput => ({ kind: 'line', start }));
+    return racetrackSolid(id, length, radius, sides, profile);
+  }
+  const brep = racetrackBrep(id, length, radius, sides, rectangularSides(cavity));
+  return { brep, mass: (density: number) => rectangularCavityMass(length, radius, rectangle.corners[0], cavity.corners[0], density) };
+}
+
+function racetrackBrep(id: string, length: number, radius: number, sides: SectionSide[], cavity?: SectionSide[]) {
+  const outer = racetrackShell(id, length, radius, sides, false);
+  const walls = cavity ? [outer, racetrackShell(id, length, radius, cavity, true)] : [outer];
+  return buildBrep({ source: { family: 'sweep-curve', id },
+    vertices: walls.flatMap(wall => wall.vertices), edges: walls.flatMap(wall => wall.edges),
+    bodies: [{ id: `${id}_body`, kind: 'solid', shells: walls.map(wall => wall.shell) }] });
 }
 
 function racetrackSolid(id: string, length: number, radius: number, sides: SectionSide[], profile: ProfileSegmentInput[],
   bore?: { sides: SectionSide[]; profile: ProfileSegmentInput[] }) {
-  const outer = racetrackShell(id, length, radius, sides, false);
-  const walls = bore ? [outer, racetrackShell(id, length, radius, bore.sides, true)] : [outer];
-  const brep = buildBrep({ source: { family: 'sweep-curve', id },
-    vertices: walls.flatMap(wall => wall.vertices), edges: walls.flatMap(wall => wall.edges),
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: walls.map(wall => wall.shell) }] });
+  const brep = racetrackBrep(id, length, radius, sides, bore?.sides);
   const holes = bore && [bore.profile];
   const prism = prismaticFromProfile({ outer: profile, holes, height: length });
   const revolve: RevolveInput = { id, profile, holes, axis: { origin: [radius, 0], direction: [0, 1] }, angle: 180 };

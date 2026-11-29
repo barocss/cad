@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2327: [D2327](notes/exact-rectangular-racetrack-cavity-2026-11-29/README.md), #10. Add a centered rectangular cavity to the exact closed racetrack and verify wall clearance, signed shells and fresh Open.
+
 - D2326: [D2326](notes/exact-rectangular-racetrack-sweep-2026-11-29/README.md), #10. Add a filled rectangular Exact Sweep on the closed racetrack and verify a width change, native closure and fresh Open.
 
 - D2325: [D2325](notes/pinned-annular-racetrack-path-review-2026-11-29/README.md), #324. Pin the pending path image and native review to the changed exterior and preserved bore. Match approval and reopen to the manual result.
