@@ -273,6 +273,17 @@ export function createRectangularIsoBinder() {
   };
   return {
     snapshot: () => Object.freeze({ work, attempts, limits: RECTANGULAR_ISO_LIMITS }),
+    bindFirstRectangle(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeRectangle | undefined {
+      charge(1); attempts++;
+      if (brep.format !== 'barocss-brep' || brep.version !== 0 || brep.lengthUnit !== 'mm' || first === second) return;
+      const t = topology(brep); if (!t || t.edges.get(edge.id) !== edge) return;
+      const a = member(t, first), b = member(t, second);
+      if (!a || !b || a.body !== b.body || a.shell !== b.shell) return;
+      const uses = t.uses.get(edge.id);
+      if (uses?.length !== 2 || uses[0].twin !== uses[1].id || uses[1].twin !== uses[0].id || uses[0].sense === uses[1].sense) return;
+      const result = rectangle(t, first, a.shell, a.body);
+      return result?.boundaries.some(x => x.edge === edge && uses.includes(x.coedge)) ? result : undefined;
+    },
     bind(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeIsoResult {
       charge(1); attempts++;
       const decline = (reason: string): NativeIsoResult => ({ kind: 'declined', reason });

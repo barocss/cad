@@ -5,21 +5,21 @@ import { tessellateBrepWithParameters, segmentKey, type BrepMesh } from './brep-
 import { createNativeMeshPreparationAccount, NativeMeshPreparationCapacity } from './brep-hidden-native-mesh-capacity.js';
 import { curveEvaluator } from '../core/math.js';
 import { dot } from '../core/vec3.js';
-import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoJoin } from './brep-hidden-native-iso-binding.js';
-import { createNativeProbeBudget, NativeProbeInvariantError, NativeProbePreparationCapacity, type NativeProbeQueryLease } from './brep-hidden-native-probe-budget.js';
+import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoJoin, type NativeRectangle } from './brep-hidden-native-iso-binding.js';
+import { createNativeProbeBudget, maximumNativeProbeQueries, NativeProbeInvariantError, NativeProbePreparationCapacity, type NativeProbeQueryLease } from './brep-hidden-native-probe-budget.js';
 
 const NATIVE_SEAM_LIMITS = Object.freeze({ bodies: 64, topologyRecords: 16384, meshBytes: 16 * 1024 * 1024, segments: 65536, candidateAttempts: 4096, descriptors: 64 });
-type Candidate = { name: string; s0: number; s1: number; samples: () => number[]; probe?: (s: number) => Point };
+type Candidate = { name: string; s0: number; s1: number; samples: () => number[]; at?: (s: number) => Point; probe?: (s: number) => Point };
 /** Created only by the owning polyline factory, without an extra samples() call. */
 export interface NativePolylineSampling { readonly kind: 'owning-polyline-samples'; readonly count: number; readonly samples: () => number[]; readonly s0: number; readonly s1: number }
 type Frame = { right: Point; up: Point; toward: Point };
 type Table = { edge: BrepEdge; points: Float64Array; parameters: readonly number[]; faces: readonly BrepFace[] };
 type Metadata = { kind: 'ready'; tables: readonly Table[]; bindings: Map<BrepEdge, NativeIsoJoin | null> } | { kind: 'declined'; reason: string };
 type RequestMetadata = { breps: readonly Brep[]; meshes: readonly BrepMesh[]; frame: Frame; quality: number; metadata: Map<Brep, Metadata> };
-type GeometryContext = { budget: ReturnType<typeof createNativeProbeBudget>; binder: ReturnType<typeof createRectangularIsoBinder>; meshBuilds: number; exactMeshGuards: number; meshAccount: ReturnType<typeof createNativeMeshPreparationAccount> };
+type GeometryContext = { budget: ReturnType<typeof createNativeProbeBudget>; binder: ReturnType<typeof createRectangularIsoBinder>; meshBuilds: number; exactMeshGuards: number; outputRecordBytes: number; meshAccount: ReturnType<typeof createNativeMeshPreparationAccount> };
 export interface NativeSeamDescriptor { readonly kind: 'native-seam-source'; readonly indexDomain: readonly [number, number] }
 export type NativeSeamBindResult = { readonly kind: 'ready'; readonly descriptor: NativeSeamDescriptor } | { readonly kind: 'declined'; readonly reason: string };
-export type NativeSeamActivation = { readonly kind: 'active'; readonly probe: (s: number) => Point; readonly finish: () => void; readonly maximumQueries: number }
+export type NativeSeamActivation = { readonly kind: 'active'; readonly probe: (s: number) => Point; readonly finish: () => void; readonly maximumQueries: number; readonly recordCut?: (cut: number, a: number, b: number, visibleAtA: boolean) => void }
   | { readonly kind: 'declined'; readonly reason: string };
 function source(condition: unknown, detail: string): asserts condition { if (!condition) throw new NativeProbeInvariantError(detail); }
 function charge(s: GeometryContext, count: number): void { s.budget.chargePreparation(count); }
@@ -132,10 +132,10 @@ function matchChain(s: GeometryContext, r: RequestMetadata, chain: readonly Poin
 export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes: readonly BrepMesh[]; frame: Frame; quality: number }) {
   source(input.breps.length === input.meshes.length, 'Owning native body/mesh list differs.');
   const budget = createNativeProbeBudget();
-  const s: GeometryContext = { budget, binder: createRectangularIsoBinder(), meshBuilds: 0, exactMeshGuards: 0, meshAccount: createNativeMeshPreparationAccount(count => budget.chargePreparation(count)) };
+  const s: GeometryContext = { budget, binder: createRectangularIsoBinder(), meshBuilds: 0, exactMeshGuards: 0, outputRecordBytes: 0, meshAccount: createNativeMeshPreparationAccount(count => budget.chargePreparation(count)) };
   const r: RequestMetadata = { ...input, metadata: new Map() };
-  let closed = false, bindingCapacityUnavailable = false, attempts = 0, prepared = 0, declines = 0, activated = 0;
-  let descriptors = new WeakMap<NativeSeamDescriptor, { candidate: Candidate; sampling: NativePolylineSampling; evaluate: (parameter: number) => Point }>();
+  let closed = false, visibilityStarted = false, bindingCapacityUnavailable = false, attempts = 0, prepared = 0, declines = 0, activated = 0;
+  let descriptors = new WeakMap<NativeSeamDescriptor, { candidate: Candidate; sampling: NativePolylineSampling; evaluate: (parameter: number) => Point; ordinary?: (parameter: number) => Point; front?: (point: Point) => boolean; outputActive: boolean; outputRemaining: number; outputCuts?: Map<number, { a: number; b: number; visibleParameter: number; visibleAtA: boolean; point: Point | null }> }>();
   const settled = new WeakSet<NativeSeamDescriptor>();
   const decline = (reason: string): NativeSeamBindResult => { declines++; return { kind: 'declined', reason }; };
   const metadataPreflight = (body: Brep, mesh: BrepMesh): boolean => {
@@ -152,9 +152,9 @@ export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes:
   };
   return {
     snapshot() { return Object.freeze({ attempts, prepared, declines, activated, meshBuilds: s.meshBuilds, exactMeshGuards: s.exactMeshGuards,
-      bindingCapacityUnavailable, meshCapacity: s.meshAccount.snapshot(), budget: s.budget.snapshot(), bindingBudget: s.binder.snapshot() }); },
-    bind(context: { candidate: Candidate; sampling?: NativePolylineSampling; brep: Brep; face: BrepFace; chain: readonly Point[]; ordinaryMesh: BrepMesh }): NativeSeamBindResult {
-      source(!closed && s.budget.snapshot().activeLeases === 0, 'Binding outside preparation lifetime.');
+      bindingCapacityUnavailable, phase: closed ? 'closed' : visibilityStarted ? 'visibility' : 'preparation', outputRecordBytes: s.outputRecordBytes, meshCapacity: s.meshAccount.snapshot(), budget: s.budget.snapshot(), bindingBudget: s.binder.snapshot() }); },
+    bind(context: { candidate: Candidate; sampling?: NativePolylineSampling; brep: Brep; face: BrepFace; chain: readonly Point[]; ordinaryMesh: BrepMesh; nativeBoundary?: { edge: BrepEdge; prepare(plane: NativeRectangle, other: BrepFace): ((point: Point) => boolean) | null } }): NativeSeamBindResult {
+      source(!closed && !visibilityStarted && s.budget.snapshot().activeLeases === 0, 'Binding outside preparation lifetime.');
       const { candidate, sampling, brep: body, face, chain, ordinaryMesh: ordinary } = context;
       if (r.breps.length > NATIVE_SEAM_LIMITS.bodies) return decline('optional-body-capacity');
       if (attempts >= NATIVE_SEAM_LIMITS.candidateAttempts || prepared >= NATIVE_SEAM_LIMITS.descriptors) return decline('optional-candidate-capacity');
@@ -190,13 +190,24 @@ export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes:
         if (matches.length !== 1) return decline(matches.length ? 'ambiguous-whole-native-chain' : 'no-whole-native-edge-sample-chain');
         const { table, reverse } = matches[0], incident = table.faces;
         if (incident.length !== 2 || incident[0] === incident[1]) return decline('not-two-distinct-incident-faces');
-        let binding = info.bindings.get(table.edge);
-        if (binding === undefined) {
+        let front: ((point: Point) => boolean) | undefined, bound: number;
+        if (context.nativeBoundary) {
+          if (table.edge !== context.nativeBoundary.edge || !candidate.at) return decline('foreign-native-boundary-owner');
           if (bindingCapacityUnavailable) return decline('optional-native-binding-capacity');
-          const result = s.binder.bind(body, table.edge, incident[0], incident[1]); binding = result.kind === 'bound' ? result.binding : null; info.bindings.set(table.edge, binding);
+          const plane = s.binder.bindFirstRectangle(body, table.edge, face, incident.find(f => f !== face)!);
+          if (!plane) return decline('whole-native-planar-rectangle-binding-declined');
+          const prepared = context.nativeBoundary.prepare(plane, incident.find(f => f !== face)!);
+          if (!prepared) return decline('whole-native-cubic-cylinder-trim-binding-declined');
+          front = prepared; bound = plane.boundaries.find(b => b.edge === table.edge)!.coefficientRoundoffMM;
+        } else {
+          let binding = info.bindings.get(table.edge);
+          if (binding === undefined) {
+            if (bindingCapacityUnavailable) return decline('optional-native-binding-capacity');
+            const result = s.binder.bind(body, table.edge, incident[0], incident[1]); binding = result.kind === 'bound' ? result.binding : null; info.bindings.set(table.edge, binding);
+          }
+          if (!binding) return decline('whole-native-rectangular-iso-binding-declined');
+          bound = Math.min(binding.firstBoundary.coefficientRoundoffMM, binding.secondBoundary.coefficientRoundoffMM);
         }
-        if (!binding) return decline('whole-native-rectangular-iso-binding-declined');
-        const bound = Math.min(binding.firstBoundary.coefficientRoundoffMM, binding.secondBoundary.coefficientRoundoffMM);
         if (!matchChain(s, r, chain, table, bound, reverse)) return decline('chain-outside-complete-native-coefficient-bound');
         charge(s, 512 + table.parameters.length * 2);
         const parameters = Object.freeze(reverse ? table.parameters.slice().reverse() : table.parameters.slice()), n = parameters.length - 1, evaluate = curveEvaluator(table.edge.curve);
@@ -207,7 +218,7 @@ export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes:
           const t = fraction === 0 ? parameters[i] : fraction === 1 ? parameters[i + 1] : parameters[i] + (parameters[i + 1] - parameters[i]) * fraction;
           return evaluate(t);
         };
-        descriptors.set(descriptor, { candidate, sampling: Object.freeze({ kind: sampling.kind, count: sampling.count, samples: sampling.samples, s0: sampling.s0, s1: sampling.s1 }), evaluate: nativeAt });
+        descriptors.set(descriptor, { candidate, sampling: Object.freeze({ kind: sampling.kind, count: sampling.count, samples: sampling.samples, s0: sampling.s0, s1: sampling.s1 }), evaluate: nativeAt, ordinary: front ? candidate.at : undefined, front, outputActive: false, outputRemaining: 0 });
         prepared++; return { kind: 'ready', descriptor };
       } catch (error) {
         if (error instanceof NativeIsoBudgetError) { bindingCapacityUnavailable = true; return decline('optional-native-binding-capacity'); }
@@ -219,24 +230,66 @@ export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes:
     activate(descriptor: NativeSeamDescriptor, candidate: Candidate): NativeSeamActivation {
       source(!closed && !settled.has(descriptor), 'Native source activation repeated or outside its owner lifetime.');
       const bound = descriptors.get(descriptor); source(bound && bound.candidate === candidate, 'Native descriptor belongs to another source/candidate owner.');
-      settled.add(descriptor);
-      const currentSampling = () => candidate.samples === bound.sampling.samples && candidate.s0 === bound.sampling.s0 && candidate.s1 === bound.sampling.s1 && candidate.probe === undefined;
+      source(s.meshAccount.snapshot().workingLogicalBytes === 0, 'Native visibility during metadata allocation.');
+      visibilityStarted = true; settled.add(descriptor);
+      const currentSampling = () => candidate.samples === bound.sampling.samples && candidate.s0 === bound.sampling.s0 && candidate.s1 === bound.sampling.s1 && candidate.probe === undefined && (!bound.front || candidate.at === bound.ordinary);
       if (!currentSampling()) return { kind: 'declined', reason: 'original-polyline-sampling-or-probe-changed' };
+      if (bound.front) {
+        // Primary edges emit each visible run twice (ink + final output), two endpoints each.
+        // At most N initial states means at most N runs. Prebook all D0/front-sign output work
+        // in the SAME existing allowance before the first native visibility call.
+        const maximum = maximumNativeProbeQueries(bound.sampling.count), outputCount = 4 * bound.sampling.count;
+        const outputWork = (outputCount + bound.sampling.count) * 64, visibilityWork = maximum === undefined ? Infinity : maximum * 64;
+        const recordBytes = 256 * bound.sampling.count;
+        if (!Number.isSafeInteger(recordBytes) || recordBytes > NATIVE_SEAM_LIMITS.meshBytes - s.meshAccount.snapshot().retainedLogicalBytes - s.outputRecordBytes
+          || !s.budget.canPrepare(outputWork + visibilityWork)) return { kind: 'declined', reason: 'optional-whole-visibility-and-output-capacity' };
+        charge(s, outputWork); bound.outputRemaining = outputCount;
+        s.outputRecordBytes += recordBytes; // Existing logical 16 MiB allowance; no cap increase.
+        bound.outputCuts = new Map(); // Allocate only after the complete retained record booking.
+      }
       const lease: NativeProbeQueryLease | undefined = s.budget.reserveVisibility(bound.sampling.count);
       if (!lease) return { kind: 'declined', reason: 'optional-whole-visibility-capacity' };
-      activated++; let complete = false;
+      activated++; bound.outputActive = bound.front !== undefined; let complete = false;
       return { kind: 'active', maximumQueries: lease.maximumQueries,
         probe(parameter: number): Point {
           source(!closed && !complete && currentSampling(), 'Native query after request/lease completion or changed sampler/probe.');
           lease.consume(); // Complete candidate work was reserved before its first native call.
-          return bound.evaluate(parameter);
+          const native = bound.evaluate(parameter);
+          return !bound.front || bound.front(native) ? native : bound.ordinary!(parameter);
         },
+        ...(bound.front ? { recordCut(cut: number, a: number, b: number, visibleAtA: boolean): void {
+          source(!closed && !complete && currentSampling(), 'Native cut record outside its owning active visibility pass.');
+          source(Number.isFinite(a) && Number.isFinite(b) && a < b && a >= candidate.s0 && b <= candidate.s1
+            && cut === (a + b) / 2 && (visibleAtA === true || visibleAtA === false), 'Invalid original visibility bracket.');
+          const cuts = bound.outputCuts;
+          source(cuts && cuts.size < bound.sampling.count - 1 && !cuts.has(cut), 'Native cut record exceeded its complete prepaid source bound.');
+          // intervals supplies the ACTUAL tested visible-side a/b after all occluders.
+          const visibleParameter = visibleAtA ? a : b, point = bound.evaluate(visibleParameter);
+          cuts.set(cut, { a, b, visibleParameter, visibleAtA, point: bound.front!(point) ? point : null });
+        } } : {}),
         finish(): void { lease.finish(); complete = true; },
       };
     },
+    outputPoint(descriptor: NativeSeamDescriptor, candidate: Candidate, parameter: number, side: 'start' | 'end'): Point | undefined {
+      const bound = descriptors.get(descriptor);
+      source(!closed && bound?.candidate === candidate, 'Native output belongs to a different candidate/request.');
+      if (!bound.outputActive) return;
+      source(s.budget.snapshot().activeLeases === 0 && candidate.at === bound.ordinary && candidate.samples === bound.sampling.samples
+        && candidate.s0 === bound.sampling.s0 && candidate.s1 === bound.sampling.s1 && candidate.probe === undefined,
+        'Native output lost its completed visibility or original source callbacks.');
+      source(bound.outputRemaining > 0, 'Native visible output exceeded its complete prepaid endpoint allowance.');
+      bound.outputRemaining--; // Complete record/D0/front-sign/output allowance prepaid before visibility.
+      source(side === 'start' || side === 'end', 'Unknown visible output endpoint role.');
+      const cut = bound.outputCuts?.get(parameter);
+      // Only this ACTUAL cut's visible-side D0, with the same endpoint role.
+      // Domain/unrecorded/absorbed/back endpoints retain the ordinary q12 output.
+      if (!cut || cut.visibleAtA !== (side === 'end')) return;
+      source(cut.visibleParameter >= cut.a && cut.visibleParameter <= cut.b, 'Visible endpoint escaped its actual source bracket.');
+      return cut.point ?? undefined;
+    },
     close(): void {
       source(!closed && s.budget.snapshot().activeLeases === 0, 'Native support closed twice or with active visibility.');
-      r.metadata.clear(); descriptors = new WeakMap(); s.meshAccount.close(); closed = true;
+      r.metadata.clear(); descriptors = new WeakMap(); s.outputRecordBytes = 0; s.meshAccount.close(); closed = true;
     },
   };
 }

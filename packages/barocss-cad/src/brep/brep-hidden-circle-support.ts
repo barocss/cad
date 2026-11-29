@@ -1,3 +1,6 @@
+import { cubicCylinderRimFront, cubicRimControlPlane } from './brep-hidden-cubic-rim-support.js';
+import type { NativeRectangle } from './brep-hidden-native-iso-binding.js';
+import type { Brep, BrepEdge } from './brep-core.js';
 // Conservative, coefficient-checked circular silhouettes. Existing curve/surface recognizers
 // propose a carrier; this optional HLR path independently checks its complete rational net.
 import type { Curve, Point, Surface } from '../types.js';
@@ -18,6 +21,8 @@ export interface CircleSilhouetteSupport {
   torus(face: BrepFace): CircularTorusSupport | null;
   exactProbe(curve: Curve): boolean;
   readonly convexRim: ReturnType<typeof convexCylinderRimSupport>;
+  cubicPlane(face: BrepFace): Extract<Geometry, { kind: 'plane' }> | null;
+  cubicRim(body: Brep, edge: BrepEdge, plane: NativeRectangle, cylinder: BrepFace): ((point: Point) => boolean) | null;
   readonly queryBudget: ReturnType<typeof createCircularQueryBudget>;
 }
 type Support = Geometry | Torus;
@@ -63,10 +68,18 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     } else result = checkedTorus(S, circle);
     supports.set(face, result); return result;
   };
-  const convexRim = convexCylinderRimSupport(toward, { circle, charge, chargeQuery: queryBudget.query,
-    primitive(face) { const g = support(face); return g?.kind === 'plane' || g?.kind === 'cylinder' ? g : null; },
-    inPlane(c, plane) { return tangentCircle(c, plane, c.e1); },
-  });
+  const rimContext = { circle, charge, chargeQuery: queryBudget.query,
+    primitive(face: BrepFace) { const g = support(face); return g?.kind === 'plane' || g?.kind === 'cylinder' ? g : null; },
+    inPlane(c: Circle, plane: Extract<Geometry, { kind: 'plane' }>) { return tangentCircle(c, plane, c.e1); },
+  };
+  const convexRim = convexCylinderRimSupport(toward, rimContext);
+  const cubicPlanes = new WeakMap<BrepFace, Extract<Geometry, { kind: 'plane' }> | null>();
+  const cubicPlane = (face: BrepFace): Extract<Geometry, { kind: 'plane' }> | null => {
+    if (cubicPlanes.has(face)) return cubicPlanes.get(face)!;
+    const native = cubicRimControlPlane(face, charge), ordinary = native ? null : support(face);
+    const result = native ?? (ordinary?.kind === 'plane' ? ordinary : null);
+    cubicPlanes.set(face, result); return result;
+  };
   const qualifies = (curve: Curve, a: BrepFace, b: BrepFace) => {
     charge(1);
     const c = circle(curve); if (!c) return false;
@@ -77,7 +90,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     else exactProbes.delete(curve);
     return result;
   };
-  return Object.assign(qualifies, { convexRim, queryBudget, exactProbe(curve: Curve) { return exactProbes.has(curve); }, torus(face: BrepFace): CircularTorusSupport | null {
+  return Object.assign(qualifies, { convexRim, queryBudget, cubicPlane, cubicRim: (body: Brep, edge: BrepEdge, plane: NativeRectangle, cylinder: BrepFace) => cubicCylinderRimFront(toward, rimContext, body, edge, plane, cylinder, cubicPlane(plane.face)), exactProbe(curve: Curve) { return exactProbes.has(curve); }, torus(face: BrepFace): CircularTorusSupport | null {
     if (face.surface.kind !== 'surface' || face.surface.degreeU !== 2 || face.surface.degreeV !== 2) return null;
     const g = support(face); return g?.kind === 'torus' ? g : null;
   } });

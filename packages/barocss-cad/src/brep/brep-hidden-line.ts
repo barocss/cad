@@ -99,13 +99,15 @@ export interface HiddenLineOptions {
 type XY = [number, number];
 interface Candidate {
   name: string; kind: ProjectedEdge['kind']; tangent?: true; faceGuide?: true; guideSource?: ProjectedEdge['guideSource']; ends: [Point, Point] | null; circle: ProjectedEdge['circle'];
-  s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number): ProjectedCurve;
+  s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number, nativeVisibleOutput?: boolean): ProjectedCurve;
   /** Where visibility is tested at s (default `at`): a circle's chord on the tessellation, so its own faces' facets do not stand in front of it. */
   probe?(s: number): Point;
   /** A certified same-face self-hit can only reject a sampled torus contour run. */
   selfHidden?(point: Point): boolean;
   /** Own-rim certificate receives original nativeAt(s), never a displaced/chord probe. */
   nativeHiddenAt?(s: number): boolean;
+  /** Original D0 at output cuts, only after a fully reserved native boundary pass. */
+  nativeOutputAt?(s: number, side: 'start' | 'end'): Point;
   axialRim?: true;
   axialRimDuplicate?: { owner: Candidate; interval: [number, number] };
   /** Sample parameters (increasing, from s0 to s1). */
@@ -371,7 +373,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         continue;
       }
       const poly: Point[] = []; for (let k = 0; k < pts.length; k += 3) poly.push([pts[k], pts[k + 1], pts[k + 2]]);
-      const cand = polylineCandidate(name, kind === 'silhouette' ? 'silhouette' : 'curve', poly, P, h, 1e-5 * size);
+      const cand = polylineCandidate(name, kind === 'silhouette' ? 'silhouette' : 'curve', poly, P, h, 1e-5 * size, false, c.degree === 3);
       // A declared approximate polyline on a plane/curved-face intersection can
       // lie just inside its exact surface. At tangency that chord error becomes
       // a much larger apparent depth, so its own surface can hide the outline.
@@ -404,7 +406,21 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           };
         }
       }
-      if (cand) into.push({ ...cand, ...tangent });
+      if (cand) {
+        Object.assign(cand, tangent);
+        if (c.degree === 3 && kind === 'edge' && fs.length === 2) {
+          const planeId = fs.find(id => circularSilhouette.cubicPlane(faceById.get(id)!)), plane = planeId && faceById.get(planeId);
+          if (plane) {
+            const binding = nativeSeam.bind({ candidate: cand, sampling: cand.nativePolylineSampling, brep, face: plane, chain: poly, ordinaryMesh: mesh,
+              nativeBoundary: { edge, prepare: (bound, other) => circularSilhouette.cubicRim(brep, edge, bound, other) } });
+            if (binding.kind === 'ready') {
+              nativeSeamSources.set(cand, binding.descriptor);
+              cand.nativeOutputAt = (s, side) => nativeSeam.outputPoint(binding.descriptor, cand, s, side) ?? cand.at(s);
+            }
+          }
+        }
+        into.push(cand);
+      }
     }
 
     // Silhouettes: where the tessellation's vertex normals turn edge-on, face by face. Off cylinders
@@ -564,7 +580,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const descriptor = nativeSeamSources.get(c), activation = descriptor ? nativeSeam.activate(descriptor, c) : undefined;
     const probe = activation?.kind === 'active' ? activation.probe : c.probe ?? c.at;
     return runNativeProbeCleanup(
-      () => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c), P, c.independent ? 0 : minRun),
+      () => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c), P, c.independent ? 0 : minRun, undefined, activation?.kind === 'active' ? activation.recordCut : undefined),
       activation?.kind === 'active' ? () => activation.finish() : undefined,
       'Native seam visibility failed and its lease cleanup also failed.',
     );
@@ -572,7 +588,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const visibleRuns = new Map<Candidate, [number, number, boolean][]>();
   for (const c of candidates) {
     const runs = runsOf(c); visibleRuns.set(c, runs);
-    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1), 2e-6 * size));
+    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1, true), 2e-6 * size));
   }
   // On visible ink: within `cover` of a visible curve running the same way (a curve merely touching
   // or crossing one keeps its ink there).
@@ -599,7 +615,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       continue;
     }
     visibleRuns.set(c, runs);
-    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1), 2e-6 * size));
+    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1, true), 2e-6 * size));
   }
   edgeInk = segmentGrid(visibleInk);
   const nativeHidden: HiddenGeneratorRun[] = [];
@@ -609,7 +625,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     if (omittedAxial.has(c)) continue;
     const pieces: ProjectedPiece[] = [];
     for (const [s0, s1, vis] of visibleRuns.get(c)!) {
-      if (vis) { pieces.push({ curve: c.out(s0, s1), visible: true }); continue; }
+      if (vis) { pieces.push({ curve: c.out(s0, s1, true), visible: true }); continue; }
       const sub_ = { ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) };
       for (const [a, b, off] of intervals(sub_, s => !onInk(c, s), P, c.independent ? 0 : minRun)) if (off) {
         const ends: [Point, Point] = [c.at(a), c.at(b)], g = c.generator;
@@ -788,7 +804,7 @@ function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[],
   const n = poly.length - 1;
   const at = (s: number): Point => { const i = Math.min(n - 1, Math.max(0, Math.floor(s))); return lerp3(poly[i], poly[i + 1], s - i); };
   const candidate: Candidate = { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
-    out: (s0, s1) => { const pts: XY[] = [P(at(s0))]; for (let k = Math.floor(s0) + 1; k < s1; k++) pts.push(q[k]); pts.push(P(at(s1))); return { kind: 'polyline', points: pts }; },
+    out: (s0, s1, nativeVisibleOutput = false) => { const endpoint = (s: number, side: 'start' | 'end') => nativeVisibleOutput && candidate.nativeOutputAt ? candidate.nativeOutputAt(s, side) : at(s), pts: XY[] = [P(endpoint(s0, 'start'))]; for (let k = Math.floor(s0) + 1; k < s1; k++) pts.push(q[k]); pts.push(P(endpoint(s1, 'end'))); return { kind: 'polyline', points: pts }; },
     samples: () => { const out: number[] = []; for (let k = 0; k < n; k++) { const m = Math.max(1, Math.ceil(Math.hypot(q[k + 1][0] - q[k][0], q[k + 1][1] - q[k][1]) / h)); for (let j = 0; j < m; j++) out.push(k + j / m); } out.push(n); return out; } };
   if (captureNativeSampling) candidate.nativePolylineSampling = Object.freeze({ kind: 'owning-polyline-samples', count: nativeSampleCount, samples: candidate.samples, s0: candidate.s0, s1: candidate.s1 });
   return candidate;
@@ -808,7 +824,7 @@ function arcOut(C: XY, U: XY, V: XY, ta: number, tb: number): ProjectedCurve {
 }
 
 /** Runs of [s0, s1] where `test` holds or not, its changes found by bisection; runs shorter than `minRun` (in view units) join their neighbours. */
-function intervals(c: Candidate, test: (s: number) => boolean, P: (p: Point) => XY, minRun: number, initialPlan?: (states: readonly boolean[]) => ((s: number) => boolean) | undefined): [number, number, boolean][] {
+function intervals(c: Candidate, test: (s: number) => boolean, P: (p: Point) => XY, minRun: number, initialPlan?: (states: readonly boolean[]) => ((s: number) => boolean) | undefined, recordCut?: (cut: number, a: number, b: number, visibleAtA: boolean) => void): [number, number, boolean][] {
   const ss = c.samples().filter(s => s >= c.s0 && s <= c.s1);
   if (!ss.length || ss[0] !== c.s0) ss.unshift(c.s0);
   if (ss[ss.length - 1] !== c.s1) ss.push(c.s1);
@@ -822,7 +838,7 @@ function intervals(c: Candidate, test: (s: number) => boolean, P: (p: Point) => 
     if (states[k] === state) continue;
     let a = ss[k - 1], b = ss[k];
     for (let it = 0; it < 30 && b - a > 1e-12 * Math.max(1, Math.abs(b)); it++) { const m = (a + b) / 2; if (predicate(m) === state) a = m; else b = m; }
-    const cut = (a + b) / 2; runs.push([start, cut, state]); start = cut; state = states[k];
+    const cut = (a + b) / 2; recordCut?.(cut, a, b, state); runs.push([start, cut, state]); start = cut; state = states[k];
   }
   runs.push([start, ss[ss.length - 1], state]);
   // Absorb slivers (numerical noise at tangencies) into their neighbours.

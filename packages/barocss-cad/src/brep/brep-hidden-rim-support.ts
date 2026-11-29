@@ -96,7 +96,7 @@ function wholeEnd(edge: BrepEdge, face: BrepFace, use: Use, charge: ConvexRimCon
 }
 
 /** Exact sign of (point - circle center) dot view from stored binary64 values. */
-function front(point: Point, center: Point, toward: Point): boolean {
+export function nativeRimFront(point: Point, center: Point, toward: Point): boolean {
   const values = [point[0], point[1], point[2], center[0], center[1], center[2], toward[0], toward[1], toward[2]];
   const parts: ReturnType<typeof binary64Dyadic>[] = [];
   let exponent = 0;
@@ -133,7 +133,7 @@ function planePcurveMatches(edge: BrepEdge, plane: BrepFace, use: Use, charge: C
 }
 
 /** Same B-spline basis and a bounded perturbation of all positive rational coefficients. */
-function reconstructedBoundary(edge: Curve, boundary: Curve, reversed: boolean, limit: number): number | undefined {
+export function reconstructedBoundary(edge: Curve, boundary: Curve, reversed: boolean, limit: number): number | undefined {
   if (edge.degree !== boundary.degree || edge.controlPoints.length !== boundary.controlPoints.length
     || edge.knots.length !== boundary.knots.length || edge.weights.length !== boundary.weights.length) return;
   const degree = edge.degree, domain = (knots: readonly number[]) =>
@@ -410,7 +410,7 @@ export function convexCylinderRimSupport(toward: Point, context: ConvexRimContex
         const center = chart.point(circle.c), ray = chart.vector(toward);
         const margin = exactEnd ? 0 : chart.positionError * len(toward);
         const query = (count: 64 | 128) => context.chargeQuery ? context.chargeQuery(count, body, edge) : charge(count);
-        result = Object.assign((point: Point) => { query(64); return front(point, circle.c, toward)
+        result = Object.assign((point: Point) => { query(64); return nativeRimFront(point, circle.c, toward)
           && (margin === 0 || dot(sub(point, circle.c), toward) > margin); },
         chart.frontOnly ? {} : { nativeHidden: (point: Point, epsilon: number) => { query(128); return nativeRimHidden(chart, center, cap, ray, chart.point(point), epsilon); } });
       }
