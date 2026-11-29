@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2298: [D2298](notes/imported-capsule-drawing-section-2026-11-29/README.md), #16. Verify the STEP-imported capsule centre section and material hatch in Studio and SVG.
+
 - D2297: [D2297](notes/four-wall-draft-wraparound-fillet-2026-11-29/README.md), #12. Keep the signed R0.5 wraparound Fillet while editing the original four-wall Draft.
 
 - D2296: [D2296](notes/closed-capsule-step-exchange-2026-11-29/README.md), #16. Qualify the closed capsule STEP cavity, measured native geometry, actual history loss and project reopen.
