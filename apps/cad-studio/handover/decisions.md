@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2330: [D2330](notes/pinned-rectangular-racetrack-cavity-width-review-2026-11-30/README.md), #324. Pin the image and native measurements of the pending rectangular cavity width. Match manual History, Studio approval and fresh Open.
+
 - D2329: [D2329](notes/agent-rectangular-racetrack-cavity-width-2026-11-29/README.md), #324. Propose the rectangular racetrack cavity width from the local Agent and verify approval ownership, native parity and fresh Open.
 
 - D2328: [D2328](notes/rectangular-racetrack-cavity-width-history-2026-11-29/README.md), #10. Edit the width of the centered rectangular racetrack cavity in History and verify rejected contact, an unchanged exterior and fresh Open.

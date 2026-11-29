@@ -64,6 +64,7 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
     const duct = 'rectangularDuct' in review.geometry ? review.geometry.rectangularDuct : undefined;
     const intersection = 'rectangularDuctIntersection' in review.geometry ? review.geometry.rectangularDuctIntersection : undefined;
     const label = 'racetrackPathEdit' in review.geometry ? 'Closed racetrack Sweep path edit'
+      : 'racetrackCavityWidthEdit' in review.geometry ? 'Closed racetrack Sweep cavity width edit'
       : 'racetrackBoreEdit' in review.geometry ? 'Closed racetrack Sweep bore edit'
       : 'trapezoidalCavityEdit' in review.geometry ? 'Trapezoidal Sweep cavity edit' : duct
       ? ('closedCavities' in duct && duct.closedCavities ? 'Closed duct with two sealed cavities' : `Rectangular ${duct.pathKind ?? 'S-bend'} duct`)
