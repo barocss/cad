@@ -19292,5 +19292,155 @@
       "All bore-mouth visibility and arbitrary sweep modes/parameters",
       "Other 15 snapshots: image inventory and original native criteria only"
     ]
+  },
+  "bandSurfaceConformanceCheckpoint": {
+    "status": "bounded-portable-tests-and-packed-consumer-pass-visual-quality-unqualified",
+    "head": "9ef4360449acdc21594879be9d6bec0703daecfd",
+    "sourceOwner": "packages/barocss-cad/test/band-surface.test.mjs",
+    "sourceOwnerSHA256": "ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa",
+    "source": "packages/barocss-cad-projection/conformance/band-source.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/band-public.test.ts",
+      "packages/barocss-cad-projection/test/band-owner-control.test.ts",
+      "packages/barocss-cad-projection/test/band-rewrite-control.test.ts"
+    ],
+    "originalCallbacks": 19,
+    "producerAttempts": 80,
+    "producerOutcomes": {
+      "evaluateCadPart": {
+        "returned": 39,
+        "threw": 21
+      },
+      "bandSurface": {
+        "returned": 14,
+        "threw": 6
+      }
+    },
+    "returnedGroups": 53,
+    "partSnapshots": 39,
+    "partOutputOccurrences": 108,
+    "brepOccurrences": 122,
+    "allOutputsSetupGroupsAndRepeatedReferencesRetained": true,
+    "originalNativeCallsArgumentsAssertionsTolerancesAndRefusalsUnchanged": true,
+    "originalReportQueries": {
+      "checkBrepStrict": 3,
+      "checkBrepDefault": 3,
+      "surfaceAreaOf": 3,
+      "total": 9,
+      "fullArgumentsResultsAndThrowsRetained": true
+    },
+    "retainedBaseCallRows": 89,
+    "retainedBaseRowsAreNotTotalNativeQueryCount": true,
+    "counterOnlyQueryAPIs": [
+      "evaluateCurve",
+      "evaluateSurface",
+      "evaluateSurfaceD1",
+      "outputOf"
+    ],
+    "counterOnlyQueryScope": "Per-API/module/callback invocation/return/throw counters and raw thrown references; no successful query argument/result records or per-call query event stream.",
+    "projectionCalls": 106,
+    "renderCalls": 318,
+    "portableCI": {
+      "focusedPublicTests": 1,
+      "sourceControls": 28,
+      "controlBreakdown": {
+        "owner": 17,
+        "newRewrite": 4,
+        "existingExact": 7
+      },
+      "strictConformanceTypes": true,
+      "sourceAfterExact": true,
+      "runtime443AndDist886Unchanged": true,
+      "publicReceiptSHA256": "04700d105eb772a47386ce8600d4655e2af2ece11b2e1dc0d5846eb96dc6382e",
+      "fullPackageTypesBuildCoverage": "PASS",
+      "packedConsumer": "PASS",
+      "points": 6,
+      "pointScope": "Distinct source-fixed first-group TOP Number/raw-fill/aggregate PNG RGB only",
+      "materialPoints": 5,
+      "voidPoints": 1,
+      "notClaimed": [
+        "Pixel ownership",
+        "Four-pixel clearance",
+        "Exact Fraction arithmetic",
+        "Exact circle or seam validation",
+        "Complete contours",
+        "Whole-image/general physical proof"
+      ],
+      "fullProjectionTests": 278,
+      "fullProjectionFailedOrSkipped": 0,
+      "scopedControlsFreshWithCurrentRewriter": true,
+      "priorStandaloneOwnerControlRun": "Separate evidence; not substituted for the fresh 28 scoped controls.",
+      "broadReceiptSHA256": "537623fef46419108f8d8d55d2457c442a0ac3a027af17afd10d8492eb3a9e3c",
+      "packedSourceRemoved": true,
+      "packedStrictES2022NoDOM": true,
+      "packedGroups": 53,
+      "packedBrepOccurrences": 122,
+      "packedRawDocuments": 106,
+      "packedAssets": 318,
+      "packedWeakCIPoints": 6,
+      "existingSmokeSTEPDefaultAndExactSweepRetained": true,
+      "packedReceiptSHA256": "391d098f537471d17bd4db91d298dd270b3faf04e7d212bc9e13dab5d0a0cd47"
+    },
+    "historicalStrongPhysicalVerifier": {
+      "status": "HELD_MISSING_THREE_FIRST_CASE_DEFAULT_REPORTS",
+      "originalFirstCaseStrictBandReportRetained": true,
+      "extraQueriesAdded": false,
+      "fabricatedReports": false,
+      "predicatesRemoved": false
+    },
+    "segmentsPerQuarter": 12,
+    "hiddenLines": false,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "currentVisualReview": "SAVED_TWO_CASE_ATTRIBUTION_ONLY_QUALITY_UNQUALIFIED",
+    "featureAndExportStatusesPromoted": false,
+    "primaryCounts": {
+      "currentPass": 40,
+      "notRun": 29,
+      "historicalOnly": 6,
+      "recordedPass": 3
+    },
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "remaining": [
+      "Historical strong Band verifier admission requires the missing three first-case default reports; no current supplemental native query is authorized here.",
+      "General contours, owner-specific visibility, exact-circle/seam qualification and arbitrary Band parameters remain unqualified.",
+      "https://github.com/barocss/cad/issues/820"
+    ],
+    "diagnosticJSONCopies": "Diagnostic only; no whole-own-value or native private-provider proof.",
+    "visualTriage": {
+      "status": "ATTRIBUTED_QUALITY_UNRESOLVED",
+      "sourceSHA256": "7b3824344c74b7a917320f1b73db083b62b2729ae6c6d09e0659a844b74b64b3",
+      "groups": [
+        {
+          "group": 18,
+          "attribution": "Upper cylinder bottom-rim native arc k.bottom|k.side0#1, marked visible in saved raw projection.",
+          "occlusionCorrectness": "UNRESOLVED"
+        },
+        {
+          "group": 50,
+          "attribution": "Original A chain backtracks; actual native rulings and q12 sampled silhouettes remain.",
+          "generalSurfaceAndContourCorrectness": "UNQUALIFIED"
+        }
+      ],
+      "imageQualityPassed": false,
+      "coreIssueEstablished": false,
+      "generalPhysicalOrWholeImageQualified": false
+    }
   }
 }

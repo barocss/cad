@@ -283,6 +283,53 @@ console.log('Packed complete exact '+unit+' sweep passed bounded regression witn
     writeFileSync(join(temp,'exact-sweep-'+unit+'-smoke.mjs'),exactSweepSmoke);
     execFileSync(process.execPath,[join(temp,'exact-sweep-'+unit+'-smoke.mjs')],{cwd:temp,stdio:'inherit'});
   }
+  // Whole Band19 uses the same packed CAD graph; save each public return before its dependent checks.
+  const bandSmoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalBand} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/band-source.mjs')).href)};
+import {assertBandPublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/band-images.mjs')).href)};
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw new Error('No navigator or GPU is allowed');}});
+const cadEntry=new URL(import.meta.resolve('@barocss/cad'));
+const {evaluateSurfaceD1}=await import(new URL('./core/derivatives.js',cadEntry).href);
+const {bandSurface,BandError}=await import(new URL('./features/band-surface.js',cadEntry).href);
+const capture=await runOriginalBand({repositoryRoot:${JSON.stringify(root)},nativeAPI,internalAPI:{evaluateSurfaceD1,bandSurface,BandError}});
+assert.equal(capture.nativePassed,true,'The complete original Band19 assertions and observer/source/cleanup must pass.');assert.equal(capture.acceptanceMode,'in-memory-original-assertions');assert.equal(Object.hasOwn(capture,'finalNativeRecordDurable'),false);
+const output='band-conformance';mkdirSync(output);const mirror=${JSON.stringify(process.env.PROJECTION_OUT ? resolve(process.env.PROJECTION_OUT,'band-conformance') : null)};if(mirror)mkdirSync(mirror,{recursive:true});const assets=[],rawDocuments=[],rawRecords=[],renderRecords=[],documentBindings=new WeakMap();
+// Mirror as files are created, so Band validation failure cannot erase evidence during existing parent cleanup.
+function persistFile(name,value,record){writeFileSync(join(output,name),value,{flag:'wx'});if(record)record.localWritten=true;if(mirror){writeFileSync(join(mirror,name),value,{flag:'wx'});if(record)record.mirrorWritten=true;}}
+const publicCalls={projectionAttempts:0,projectionReturns:0,renderAttempts:0,renderReturns:0};
+const prefix=group=>String(group).padStart(3,'0');
+function layoutName(options){for(const [id,width,height,padding]of [['single',900,700,40],['small',320,240,16],['four',1000,1000,40]])if(options.width===width&&options.height===height&&options.padding===padding&&options.hiddenLines===false)return id;throw new Error('Unexpected original Band render layout.');}
+function saveReturnedRender(format,document,options,value){
+ const binding=documentBindings.get(document);assert.ok(binding);const layout=layoutName(options);assert.equal(binding.id,layout==='four'?'four':'single');const name=prefix(binding.group)+'-'+layout+'.'+format,record={group:binding.group,layout,format,name,value,written:false};renderRecords.push(record);
+ try{persistFile(name,value,record);record.written=true;assets.push(name);}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}
+ return value;
+}
+const savedProjection={
+ projectBreps(...args){publicCalls.projectionAttempts++;const value=projection.projectBreps(...args);publicCalls.projectionReturns++;return value;},
+ projectFourViews(...args){publicCalls.projectionAttempts++;const value=projection.projectFourViews(...args);publicCalls.projectionReturns++;return value;},
+ renderSvg(document,options){publicCalls.renderAttempts++;const value=projection.renderSvg(document,options);publicCalls.renderReturns++;return saveReturnedRender('svg',document,options,value);},
+ async renderPng(document,options){publicCalls.renderAttempts++;const value=await projection.renderPng(document,options);publicCalls.renderReturns++;return saveReturnedRender('png',document,options,value);},
+};
+const result=await assertBandPublicImages(capture,savedProjection,{document(group,id,value){
+ const name=prefix(group)+'-'+id+'-raw.json',record={group,id,name,value,written:false};rawRecords.push(record);documentBindings.set(value,{group,id});try{persistFile(name,JSON.stringify(value,null,2)+String.fromCharCode(10),record);record.written=true;rawDocuments.push(name);}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}
+}});
+// JSON copies and this compact receipt are diagnostics, not lossless native/own-value proof or native inputs.
+const receipt={node:process.version,browser:false,gpu:false,nativePassed:capture.nativePassed,acceptanceMode:capture.acceptanceMode,sourceProof:capture.sourceProof,sourceAfter:capture.sourceAfter,sourceAfterExact:capture.sourceAfterExact,sourceAfterScope:'whole original Band owner SHA from reviewed loader',callbacks:capture.callbacks.length,producerAttempts:capture.producerAttempts.length,partReturns:capture.producerGroups.filter(group=>group.kind==='part').length,directReturns:capture.producerGroups.filter(group=>group.kind==='directBandResult').length,partThrows:capture.producerAttempts.filter(row=>row.api==='evaluateCadPart'&&row.callRow.outcome==='threw').length,directThrows:capture.producerAttempts.filter(row=>row.api==='bandSurface'&&row.callRow.outcome==='threw').length,groupsObserved:result.groupsObserved,partBRepOccurrences:capture.outputs.length,allBRepOccurrences:capture.producerGroups.reduce((sum,group)=>sum+group.breps.length,0),retainedBaseRows:capture.calls.length,originalReportRows:capture.reportQueries.length,counters:capture.counters,queryThrows:capture.queryThrows.map(row=>({callback:row.callback,api:row.api,module:row.module,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),observationScope:capture.observationScope,counterOnlyQueriesHaveArgumentOrResultRecords:capture.counterOnlyQueriesHaveArgumentOrResultRecords,publicCalls,projectionAttempts:result.projectionAttempts,projectionReturns:result.projectionCalls,projectionValidated:result.projectionValidated,renderAttempts:result.renderAttempts,renderReturns:result.renderCalls,renderValidated:result.renderValidated,boundedCIPoints:result.boundedCIPoints,errorCount:result.errors.length,errors:result.errors.map(row=>({stage:row.stage,group:row.group,id:row.id,layout:row.layout,format:row.format,reasonPresent:true,reasonType:typeof row.reason})),strongHistoricalPhysicalOracle:result.strongHistoricalPhysicalOracle,wholeImageQualified:result.wholeImageQualified,generalPhysicalQualified:result.generalPhysicalQualified,diagnosticJSON:{losslessOwnValue:false,nativeInput:false,fullSavedVerifierParity:false},assets,rawDocuments,rawRecords:rawRecords.map(row=>({group:row.group,id:row.id,name:row.name,written:row.written,localWritten:row.localWritten===true,mirrorWritten:row.mirrorWritten===true,reasonPresent:row.reasonPresent===true})),renderRecords:renderRecords.map(row=>({group:row.group,layout:row.layout,format:row.format,name:row.name,written:row.written,localWritten:row.localWritten===true,mirrorWritten:row.mirrorWritten===true,reasonPresent:row.reasonPresent===true}))};
+persistFile('receipt.json',JSON.stringify(receipt,null,2)+String.fromCharCode(10));
+// Coverage assertions follow complete native acceptance and saved actual returns; none changes original callbacks.
+assert.deepEqual(result.errors,[]);assert.equal(capture.callbacks.length,19);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);assert.equal(capture.producerAttempts.length,80);assert.equal(receipt.partReturns,39);assert.equal(receipt.partThrows,21);assert.equal(receipt.directReturns,14);assert.equal(receipt.directThrows,6);assert.equal(result.cases.length,53);assert.equal(capture.outputs.length,108);assert.equal(receipt.allBRepOccurrences,122);assert.equal(capture.reportQueries.length,9);assert.equal(capture.calls.length,89);assert.equal(capture.counterOnlyQueriesHaveArgumentOrResultRecords,false);
+assert.deepEqual(publicCalls,{projectionAttempts:106,projectionReturns:106,renderAttempts:318,renderReturns:318});assert.equal(result.projectionValidated,106);assert.equal(result.renderValidated,318);assert.equal(result.boundedCIPoints,6);assert.equal(result.strongHistoricalPhysicalOracle,'HELD_MISSING_ORIGINAL_DEFAULT_REPORTS');assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);
+const expectedAssets=[],expectedRaw=[];for(const group of capture.producerGroups){for(const id of ['single','four'])expectedRaw.push(prefix(group.ordinal)+'-'+id+'-raw.json');for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(prefix(group.ordinal)+'-'+layout+'.'+format);}assert.deepEqual([...assets].sort(),expectedAssets.sort());assert.deepEqual([...rawDocuments].sort(),expectedRaw.sort());assert.equal(renderRecords.length,318);assert.ok(renderRecords.every(row=>row.written));
+console.log('Packed complete Band19 and all53scenes saved318assets/106rawdiagnostics; six weak aggregate CI rays pass, strong historical physical oracle remains HELD.');
+`;
+  writeFileSync(join(temp,'band-smoke.mjs'),bandSmoke);
+  execFileSync(process.execPath,[join(temp,'band-smoke.mjs')],{cwd:temp,stdio:'inherit'});
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
@@ -290,6 +337,7 @@ console.log('Packed complete exact '+unit+' sweep passed bounded regression witn
     cpSync(join(temp,'file-caller'),join(destination,'step-file-caller'),{recursive:true});
     cpSync(join(temp,'sweep-conformance'),join(destination,'sweep-conformance'),{recursive:true});
     for (const unit of ['arc', 'straight']) cpSync(join(temp,'exact-sweep-'+unit),join(destination,'exact-sweep-'+unit),{recursive:true});
+    cpSync(join(temp,'band-conformance'),join(destination,'band-conformance'),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
