@@ -168,14 +168,81 @@ function reconstructedBoundary(edge: Curve, boundary: Curve, reversed: boolean, 
 
 interface RimChart {
   base: Circle; height: number; span: number; positionError: number;
+  readonly frontOnly?: boolean;
   point(p: Point): Point;
   vector(v: Point): Point;
 }
-/** Only whole, bijective, four-boundary cylinder charts can certify an own-surface hit. */
+function separatedInteriorRimLoops(body: Brep, face: BrepFace, origin: Point, axis: Point, height: number, error: number, charge: ConvexRimContext['charge']): boolean {
+  // This grants only a front native point on the proved OUTER rim. It does not
+  // certify opacity through a hole or bind an inner edge as a rendered conic.
+  charge(8 * (body.loops.length + body.coedges.length + body.edges.length + body.vertices.length + body.faces.length));
+  const loops = new Map(body.loops.map(x => [x.id, x])), uses = new Map(body.coedges.map(x => [x.id, x]));
+  const edges = new Map(body.edges.map(x => [x.id, x])), vertices = new Map(body.vertices.map(x => [x.id, x]));
+  const faces = new Map(body.faces.map(x => [x.id, x]));
+  if (loops.size !== body.loops.length || uses.size !== body.coedges.length || edges.size !== body.edges.length
+    || vertices.size !== body.vertices.length || faces.size !== body.faces.length || new Set(face.loops).size !== face.loops.length) return false;
+  const S = face.surface;
+  if (S.kind !== 'surface') return false;
+  const u0 = S.knotsU[S.degreeU], u1 = S.knotsU[S.knotsU.length - S.degreeU - 1];
+  const guard = 1024 * Number.EPSILON * Math.max(1, Math.abs(u0), Math.abs(u1));
+  for (const id of face.loops.slice(1)) {
+    charge(32);
+    const loop = loops.get(id);
+    if (!loop || loop.face !== face.id || loop.kind !== 'inner' || loop.coedges.length !== 4 || new Set(loop.coedges).size !== 4) return false;
+    const ordered: (readonly Point[])[] = [];
+    for (let k = 0; k < 4; k++) {
+      charge(64 + body.coedges.length);
+      const use = uses.get(loop.coedges[k]), next = uses.get(loop.coedges[(k + 1) % 4]);
+      if (!use || !next || use.loop !== loop.id || use.next !== next.id || use.prev !== loop.coedges[(k + 3) % 4]
+        || (use.sense !== 'forward' && use.sense !== 'reversed')) return false;
+      const edge = edges.get(use.edge), twin = use.twin && uses.get(use.twin), other = twin && loops.get(twin.loop);
+      const peer = other && faces.get(other.face), nextEdge = edges.get(next.edge);
+      if (!edge || !twin || !other || !peer || peer === face || peer.shell !== face.shell) return false;
+      charge(peer.loops.length + other.coedges.length);
+      if (!peer.loops.includes(other.id) || !other.coedges.includes(twin.id)
+        || twin.twin !== use.id || twin.edge !== edge.id || twin.sense !== (use.sense === 'forward' ? 'reversed' : 'forward') || !nextEdge
+        || body.coedges.filter(c => c.edge === edge.id).length !== 2
+        || edge.vertices[use.sense === 'forward' ? 1 : 0] !== nextEdge.vertices[next.sense === 'forward' ? 0 : 1]) return false;
+      const pc = use.pcurve, c = edge.curve;
+      charge(32 + 16 * c.controlPoints.length + 4 * c.knots.length + 4 * c.weights.length
+        + (pc ? 16 * pc.controlPoints.length + 4 * pc.knots.length + 4 * pc.weights.length : 0));
+      if (!pc || pc.kind !== 'curve' || c.kind !== 'curve' || !Number.isInteger(c.degree) || c.degree < 1 || c.degree > 3 || c.controlPoints.length !== c.weights.length
+        || c.knots.length !== c.controlPoints.length + c.degree + 1 || c.knots.some((x, i, a) => !Number.isFinite(x) || i > 0 && x < a[i - 1])
+        || c.weights.some(w => !(Number.isFinite(w) && w > 0))) return false;
+      const a = c.knots[c.degree], b = c.knots[c.controlPoints.length];
+      if (!(a < b) || !c.knots.slice(0, c.degree + 1).every(x => x === a) || !c.knots.slice(-c.degree - 1).every(x => x === b)
+        || pc.degree !== 1 || pc.controlPoints.length !== 2 || pc.weights.length !== 2 || !(Number.isFinite(pc.weights[0]) && pc.weights[0] > 0)
+        || pc.weights[0] !== pc.weights[1] || pc.knots.length !== 4 || pc.knots[0] !== a || pc.knots[1] !== a || pc.knots[2] !== b || pc.knots[3] !== b) return false;
+      for (const p of pc.controlPoints) if (p.length !== 3 || !p.every(Number.isFinite) || p[2] !== 0
+        || !(p[0] > u0 + guard && p[0] < u1 - guard && p[1] > guard && p[1] < 1 - guard)) return false;
+      for (const p of c.controlPoints) {
+        if (p.length !== 3 || !p.every(Number.isFinite)) return false;
+        const h = dot(sub(p, origin), axis), roundoff = Math.max(error, 1024 * Number.EPSILON * Math.max(1, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])));
+        if (!(h > roundoff && h < height - roundoff)) return false;
+      }
+      for (const end of ENDS) {
+        const vertex = vertices.get(edge.vertices[end]), p = c.controlPoints[end ? c.controlPoints.length - 1 : 0];
+        if (!vertex || vertex.point.length !== 3 || !vertex.point.every(Number.isFinite) || !(Number.isFinite(edge.tolerance) && edge.tolerance > 0)
+          || len(sub(vertex.point, p)) > Math.min(error, edge.tolerance)) return false;
+      }
+      const ends = use.sense === 'forward' ? pc.controlPoints : [pc.controlPoints[1], pc.controlPoints[0]];
+      if ((ends[0][0] === ends[1][0]) === (ends[0][1] === ends[1][1])) return false;
+      ordered.push(ends);
+    }
+    if (!ordered.every((ends, k) => ends[1].every((x, d) => x === ordered[(k + 1) % 4][0][d]))) return false;
+    const us = new Set(ordered.map(ends => ends[0][0])), vs = new Set(ordered.map(ends => ends[0][1]));
+    if (us.size !== 2 || vs.size !== 2 || new Set(ordered.map(ends => `${ends[0][0]},${ends[0][1]}`)).size !== 4) return false;
+    const a = ordered[0], b = ordered[1], turn = (a[1][0] - a[0][0]) * (b[1][1] - b[0][1]) - (a[1][1] - a[0][1]) * (b[1][0] - b[0][0]);
+    if (!(turn * (face.sense === 'forward' ? 1 : -1) < 0)) return false;
+  }
+  return true;
+}
+
+/** Whole outer charts; separated interior rectangles grant front-only rim probes. */
 function completeCylinderChart(body: Brep, face: BrepFace, context: ConvexRimContext,
   reconstruction?: { rim: BrepEdge; table: Topology }): RimChart | null {
   const S = face.surface, { charge } = context;
-  if (S.kind !== 'surface' || S.degreeU !== 2 || S.degreeV !== 1 || S.controlPoints[0].length !== 2 || face.loops.length !== 1) return null;
+  if (S.kind !== 'surface' || S.degreeU !== 2 || S.degreeV !== 1 || S.controlPoints[0].length !== 2 || face.loops.length < 1 || face.loops.length > 17 || reconstruction && face.loops.length !== 1) return null;
   charge(body.loops.length + body.coedges.length + body.edges.length + body.vertices.length + 16 * S.controlPoints.length);
   const loops = new Map(body.loops.map(x => [x.id, x])), uses = new Map(body.coedges.map(x => [x.id, x]));
   const edges = new Map(body.edges.map(x => [x.id, x])), vertices = new Map(body.vertices.map(x => [x.id, x]));
@@ -267,7 +334,8 @@ function completeCylinderChart(body: Brep, face: BrepFace, context: ConvexRimCon
   const e1 = normalize(sub(base.e1, scale(axis, dot(axis, base.e1)))), e2 = cross(axis, e1);
   const vector = (p: Point): Point => [dot(p, e1), dot(p, e2), dot(p, axis)];
   const point = (p: Point): Point => vector(sub(p, base.c));
-  return { base: { ...base, c: [0,0,0], e1: vector(base.e1), e2: vector(base.e2) }, height, span,
+  if (face.loops.length > 1 && !separatedInteriorRimLoops(body, face, grid[0][0], axis, height, error, charge)) return null;
+  return { frontOnly: face.loops.length > 1, base: { ...base, c: [0,0,0], e1: vector(base.e1), e2: vector(base.e2) }, height, span,
     positionError: 4 * error + 2 * residual, point, vector };
 }
 
@@ -344,7 +412,7 @@ export function convexCylinderRimSupport(toward: Point, context: ConvexRimContex
         const query = (count: 64 | 128) => context.chargeQuery ? context.chargeQuery(count, body, edge) : charge(count);
         result = Object.assign((point: Point) => { query(64); return front(point, circle.c, toward)
           && (margin === 0 || dot(sub(point, circle.c), toward) > margin); },
-        { nativeHidden: (point: Point, epsilon: number) => { query(128); return nativeRimHidden(chart, center, cap, ray, chart.point(point), epsilon); } });
+        chart.frontOnly ? {} : { nativeHidden: (point: Point, epsilon: number) => { query(128); return nativeRimHidden(chart, center, cap, ray, chart.point(point), epsilon); } });
       }
     }
     table.fronts.set(edge, result); return result;
