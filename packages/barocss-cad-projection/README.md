@@ -85,6 +85,22 @@ A later saved-coefficient proof passed 17 controls. It certifies a front-facing 
 
 Current primary counts are 40 current-pass, 28 not-run, six historical-only, three recorded-pass and one recorded-failure (78 total). The other 77 feature rows, 748 runtime exports and 16 families are unchanged. Earlier pipeline/weak-CI passes remain valid within their recorded scope; they do not override this later bounded counterexample.
 
+### Repeat the complete Part Model owner
+
+Run `pnpm --filter @barocss/cad-projection test part-model-public part-model-owner-control` to repeat the whole original `barocss-cad/test/part-model.test.mjs`. Its 42 direct registrations and two registration loops queue all 47 callbacks. Original assertions, reports, expected refusals and inputs remain unchanged, including the complete 120-hole chain and its initial, unchanged, last-hole-edited and plate-edited states.
+
+The fresh live capture retained 261 returned groups: 250 model snapshots and 11 original outward tessellations, with 259 B-rep occurrences and two genuine empty model groups. Every model output and mesh is retained. Empty outputs use explicit Scene empty items/reasons; mesh groups use their actual arrays with `open:false`. The original tessellations retain quality 8 (including its default); they are not counts of internal mass tessellation. Rendering uses the camera above, quality 12, hidden lines off and selected fills: 522 returned/saved/validated documents and 1566 returned/saved/validated SVG/CPU PNG assets. The 20 original exchange results comprise 19 CAD strings and one binary STL saved from its exact byte-offset/length view, without added parse/reimport calls.
+
+Root's 17 pure controls and strict conformance declarations/tests (`skipLibCheck:false`) passed. This live run used one publication-shaped CAD/Projection stage; it is not a fresh packed-consumer run.
+
+Fresh full Projection tests (296/296), library types/build and coverage have passed with source-after exact and unchanged production443/dist886 bytes. The fresh source-removed packed Node/strict ES2022/no-DOM consumer also passed all 47 callbacks and 261 groups. Its 1566 SVG/PNG assets match the live capture bytes; all 522 diagnostic raw JSON documents parse, and the binary STL bytes match.
+
+These are pipeline and artifact checks, not geometry proof. No sparse CI points, physical or whole-image qualification follows. The separate ten-point source proposal has not run and is not CI.
+
+Group 042 (the original circle-square-circle Loft) has an unresolved visual follow-up: two selected raw HLR endpoint separations, also present in SVG, measure about 7.944567 px and 7.552291 px. These are not minimum gaps over all strokes or proof that native curves should meet. The selected original Loft `checkBrep` report is default-mode; other original strict checks retain their own scope. See the [#820 follow-up](https://github.com/barocss/cad/issues/820#issuecomment-7262927220). No cause or whole-image pass is established.
+
+Standalone translate and other retained intermediate/circular-pattern/separate cases receive no primary promotion. Existing feature/export counts and the [#861](https://github.com/barocss/cad/issues/861) Band failure remain unchanged.
+
 ## API
 
 - `projectGeometry(items, options?)` projects a mixed scene and returns `{ views, diagnostics, notes, coverage, complete, partial }`.

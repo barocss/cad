@@ -330,6 +330,64 @@ console.log('Packed complete Band19 and all53scenes saved318assets/106rawdiagnos
 `;
   writeFileSync(join(temp,'band-smoke.mjs'),bandSmoke);
   execFileSync(process.execPath,[join(temp,'band-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+  // Whole Part Model47 uses only the packed public CAD and Scene graph; helpers remain external.
+  const partModelSmoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalPartModel} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/part-model-source.mjs')).href)};
+import {assertPartModelPublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/part-model-images.mjs')).href)};
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw new Error('No navigator or GPU is allowed');}});
+const output='part-model-conformance';mkdirSync(output);
+const mirror=${JSON.stringify(process.env.PROJECTION_OUT ? resolve(process.env.PROJECTION_OUT,'part-model-conformance') : null)};
+if(mirror)mkdirSync(mirror,{recursive:true});
+const prefix=group=>String(group).padStart(3,'0'),assets=[],rawDocuments=[],exchangeFiles=[],rawRecords=[],renderRecords=[],exchangeRecords=[];
+// Each mirror write precedes dependent validation and survives the unchanged parent temporary-directory cleanup.
+function persistFile(name,value,record){
+ writeFileSync(join(output,name),value,{flag:'wx'});if(record)record.localWritten=true;
+ if(mirror){writeFileSync(join(mirror,name),value,{flag:'wx'});if(record)record.mirrorWritten=true;}
+}
+function saveActual(name,value,record,names){
+ try{persistFile(name,value,record);record.written=true;names.push(name);}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}
+}
+const capture=await runOriginalPartModel({repositoryRoot:${JSON.stringify(root)},nativeAPI,onEvent(phase,row){
+ if(phase==='native-returned'&&row.name==='exportStl'){
+  // The owner has retained this exact Uint8Array view and its byte offset/length before this hook.
+  // Writing the view preserves its selected bytes; do not write its entire backing buffer or reparse it.
+  const name='exchange-'+prefix(row.ordinal)+'.stl',record={call:row.ordinal,name,value:row.value,byteOffset:row.binaryView.byteOffset,byteLength:row.binaryView.byteLength,written:false};
+  exchangeRecords.push(record);saveActual(name,row.value,record,exchangeFiles);
+ }
+}});
+const recordMetadata=rows=>rows.map(({group,id,layout,format,call,name,byteOffset,byteLength,written,localWritten,mirrorWritten,reasonPresent})=>({group,id,layout,format,call,name,byteOffset,byteLength,written,localWritten:localWritten===true,mirrorWritten:mirrorWritten===true,reasonPresent:reasonPresent===true}));
+const nativeSummary={node:process.version,browser:false,gpu:false,nativePassed:capture.nativePassed,acceptanceMode:capture.acceptanceMode,sourceProof:capture.sourceProof,sourceAfter:capture.sourceAfter,sourceAfterExact:capture.sourceAfterExact,sourceAfterScope:'whole original Part Model owner SHA from admitted loader',callbacks:capture.callbacks.length,callbackResults:capture.callbacks.map(row=>({ordinal:row.ordinal,invoked:row.invoked,settled:row.settled,rejected:row.rejected,originalFailed:row.originalFailed,reasonPresent:row.reasonPresent})),producerAttempts:capture.producerAttempts.length,groupsObserved:capture.producerGroups.length,models:capture.producerGroups.filter(group=>group.kind==='model').length,meshes:capture.producerGroups.filter(group=>group.kind==='mesh').length,snapshotBRepOccurrences:capture.outputs.length,retainedOriginalRows:capture.calls.length,reports:capture.reportRows.length,exchanges:capture.exchangeRows.length,docFactories:capture.factoryRows.length,counters:capture.counters,selectorValuesRetained:capture.selectorValuesRetained,selectorThrows:capture.selectorThrows.map(row=>({invocation:row.invocation,callback:row.callback,api:row.api,module:row.module,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),observationScope:capture.observationScope,exchangeFiles,exchangeRecords:recordMetadata(exchangeRecords),evidenceScope:{memoryAcceptance:true,losslessNativeGraph:false,privateProviderProof:false,diagnosticJSONIsNativeInput:false,nativeFailureGraphDurable:false},wholeImageQualified:false,generalPhysicalQualified:false,sparseCIImplemented:false};
+// Preserve compact observed facts and any genuine STL returns even when original acceptance fails.
+persistFile('native-receipt.json',JSON.stringify(nativeSummary,null,2)+String.fromCharCode(10));
+assert.equal(capture.nativePassed,true,'All original47 callbacks, assertions, source, observation and cleanup must pass before projection.');
+assert.equal(capture.acceptanceMode,'in-memory-original-assertions');assert.equal(Object.hasOwn(capture,'finalNativeRecordDurable'),false);
+assert.equal(capture.callbacks.length,47);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
+const result=await assertPartModelPublicImages(capture,projection,{
+ document(group,id,value){const name=prefix(group)+'-'+id+'-raw.json',record={group,id,name,value,written:false};rawRecords.push(record);saveActual(name,JSON.stringify(value,null,2)+String.fromCharCode(10),record,rawDocuments);},
+ asset(group,name,value){const filename=prefix(group)+'-'+name,[layout,format]=name.split('.'),record={group,layout,format,name:filename,value,written:false};renderRecords.push(record);saveActual(filename,value,record,assets);},
+});
+const G=capture.producerGroups.length;
+// Diagnostic JSON is not lossless own-value/native proof. Never serialize the full image state or reinput these copies.
+const receipt={...nativeSummary,groupsObserved:result.groupsObserved,projectionAttempts:result.projectionAttempts,projectionReturns:result.projectionReturns,projectionValidated:result.projectionValidated,renderAttempts:result.renderAttempts,renderReturns:result.renderReturns,renderValidated:result.renderValidated,assetAttempts:result.assetAttempts,assetReturns:result.assetReturns,emptyGroups:result.emptyGroups,meshGroups:result.meshGroups,errorCount:result.errors.length,errors:result.errors.map(row=>({stage:row.stage,group:row.group,id:row.id,layout:row.layout,format:row.format,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),assets,rawDocuments,rawRecords:recordMetadata(rawRecords),renderRecords:recordMetadata(renderRecords),diagnosticJSON:{losslessOwnValue:false,nativeInput:false,fullSavedVerifierParity:false},wholeImageQualified:result.wholeImageQualified,generalPhysicalQualified:result.generalPhysicalQualified,sparseCIImplemented:result.sparseCIImplemented};
+persistFile('receipt.json',JSON.stringify(receipt,null,2)+String.fromCharCode(10));
+// Inventory checks follow native acceptance and saved actual returns; G is measured, never assumed.
+assert.deepEqual(result.errors,[]);assert.ok(capture.producerGroups.every(group=>group.complete));assert.equal(capture.producerGroups.length,capture.producerAttempts.filter(row=>row.callRow.outcome==='returned').length);
+assert.equal(nativeSummary.models,capture.snapshots.length);assert.equal(nativeSummary.meshes,11);assert.ok(result.emptyGroups>=2);assert.equal(result.meshGroups,nativeSummary.meshes);assert.equal(capture.selectorValuesRetained,false);
+assert.equal(result.cases.length,G);assert.equal(result.groupsObserved,G);assert.equal(result.projectionAttempts,2*G);assert.equal(result.projectionReturns,2*G);assert.equal(result.projectionValidated,2*G);assert.equal(result.renderAttempts,6*G);assert.equal(result.renderReturns,6*G);assert.equal(result.renderValidated,6*G);assert.equal(result.assetAttempts,6*G);assert.equal(result.assetReturns,6*G);
+const expectedAssets=[],expectedRaw=[];for(const group of capture.producerGroups){for(const id of ['single','four'])expectedRaw.push(prefix(group.ordinal)+'-'+id+'-raw.json');for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(prefix(group.ordinal)+'-'+layout+'.'+format);}
+assert.deepEqual([...assets].sort(),expectedAssets.sort());assert.deepEqual([...rawDocuments].sort(),expectedRaw.sort());assert.equal(renderRecords.length,6*G);assert.ok(renderRecords.every(row=>row.written));assert.equal(rawRecords.length,2*G);assert.ok(rawRecords.every(row=>row.written));
+const actualStl=capture.exchangeRows.filter(row=>row.name==='exportStl'&&row.outcome==='returned');assert.ok(actualStl.length>0);assert.equal(exchangeRecords.length,actualStl.length);assert.ok(exchangeRecords.every(row=>row.written));
+assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.sparseCIImplemented,false);
+console.log('Packed complete Part Model47 passed all observed model/mesh/empty Scene batches; whole-image and general physical scope remain unqualified.');
+`;
+  writeFileSync(join(temp,'part-model-smoke.mjs'),partModelSmoke);
+  execFileSync(process.execPath,[join(temp,'part-model-smoke.mjs')],{cwd:temp,stdio:'inherit'});
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
@@ -338,6 +396,7 @@ console.log('Packed complete Band19 and all53scenes saved318assets/106rawdiagnos
     cpSync(join(temp,'sweep-conformance'),join(destination,'sweep-conformance'),{recursive:true});
     for (const unit of ['arc', 'straight']) cpSync(join(temp,'exact-sweep-'+unit),join(destination,'exact-sweep-'+unit),{recursive:true});
     cpSync(join(temp,'band-conformance'),join(destination,'band-conformance'),{recursive:true});
+    cpSync(join(temp,'part-model-conformance'),join(destination,'part-model-conformance'),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');

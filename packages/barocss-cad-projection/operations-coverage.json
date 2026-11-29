@@ -19524,5 +19524,275 @@
     "otherPrimaryRowsUnchanged": 77,
     "publicRuntimeExportsUnchanged": 748,
     "publicBuilderFamiliesUnchanged": 16
+  },
+  "partModelWholeOwnerConformanceCheckpoint": {
+    "status": "complete-original47-live-broad-and-fresh-packed-pass-quality-unqualified",
+    "sourceBaseHead": "3bc88f1d4f7a002c5e0c4d1e706405236e282e26",
+    "sourceOwner": "packages/barocss-cad/test/part-model.test.mjs",
+    "sourceOwnerSHA256": "21e2e53465bc5cc7ece42016dcb48751fcdc656d61192e5327f5d46000562c6a",
+    "source": "packages/barocss-cad-projection/conformance/part-model-source.mjs",
+    "images": "packages/barocss-cad-projection/conformance/part-model-images.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/part-model-public.test.ts",
+      "packages/barocss-cad-projection/test/part-model-owner-control.test.ts"
+    ],
+    "directRegistrations": 42,
+    "registrationLoops": 2,
+    "originalCallbacks": 47,
+    "allOriginalInputsCriteriaTolerancesReportsRefusalsAndOutputsPreserved": true,
+    "original120HoleStates": [
+      "initial",
+      "unchanged",
+      "last-hole-edited",
+      "plate-edited"
+    ],
+    "measuredReturnedGroups": 261,
+    "modelSnapshots": 250,
+    "originalOutwardMeshGroups": 11,
+    "meshSourceSegmentsPerQuarter": 8,
+    "meshSourceDefaultSegmentsPerQuarter": 8,
+    "meshSceneOpen": false,
+    "meshGroupsAreNotInternalMassTessellations": true,
+    "emptyModelGroups": [
+      18,
+      20
+    ],
+    "emptySceneInputsExplicitWithReasons": true,
+    "outputAndBrepOccurrences": 259,
+    "originalImportedAPIInvocations": 957,
+    "retainedOriginalRows": 840,
+    "retainedOriginalAPIs": 11,
+    "counterOnlySelectors": {
+      "api": "outputOf",
+      "invoked": 117,
+      "successfulArgumentsOrValuesRetained": false
+    },
+    "originalAPIOutcomes": {
+      "evaluateCadPart": {
+        "attempted": 316,
+        "invoked": 316,
+        "returned": 228,
+        "threw": 88,
+        "notInvoked": 0
+      },
+      "massPropertiesOf": {
+        "attempted": 316,
+        "invoked": 316,
+        "returned": 316,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "checkBrep": {
+        "attempted": 126,
+        "invoked": 126,
+        "returned": 126,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "reevaluate": {
+        "attempted": 13,
+        "invoked": 13,
+        "returned": 12,
+        "threw": 1,
+        "notInvoked": 0
+      },
+      "outputOf": {
+        "attempted": 117,
+        "invoked": 117,
+        "returned": 117,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "saveCadPart": {
+        "attempted": 19,
+        "invoked": 19,
+        "returned": 19,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "loadCadPart": {
+        "attempted": 12,
+        "invoked": 12,
+        "returned": 10,
+        "threw": 2,
+        "notInvoked": 0
+      },
+      "emptyCadPart": {
+        "attempted": 1,
+        "invoked": 1,
+        "returned": 1,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "checkOutput": {
+        "attempted": 4,
+        "invoked": 4,
+        "returned": 4,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "brepMassProperties": {
+        "attempted": 21,
+        "invoked": 21,
+        "returned": 21,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "tessellateBrep": {
+        "attempted": 11,
+        "invoked": 11,
+        "returned": 11,
+        "threw": 0,
+        "notInvoked": 0
+      },
+      "exportStl": {
+        "attempted": 1,
+        "invoked": 1,
+        "returned": 1,
+        "threw": 0,
+        "notInvoked": 0
+      }
+    },
+    "originalReportCalls": 467,
+    "originalExchangeCalls": 20,
+    "originalFactoryCalls": 1,
+    "noAddedOriginalQueries": true,
+    "binaryExchangeSavedExactViewOffsetLength": true,
+    "exchangeParseOrReimportAdded": false,
+    "projectionDocuments": {
+      "attempted": 522,
+      "returned": 522,
+      "saved": 522,
+      "validated": 522
+    },
+    "svgPngAssets": {
+      "attempted": 1566,
+      "returned": 1566,
+      "saved": 1566,
+      "validated": 1566
+    },
+    "liveStage": "Canonical publication-shaped CAD/Projection graph; not a fresh packed-consumer run.",
+    "actualRootPureControls": 17,
+    "strictAllConformanceDeclarationsAndTests": true,
+    "skipLibCheck": false,
+    "nativeOwnDescriptorParity": {
+      "logicalSHA256": "0671829bfc392d17111ee35a79a15ca9522df09000f30f7678b89c02294242d5",
+      "logicalBytes": 167334629,
+      "privateProviderOrInternalSlotProof": false
+    },
+    "liveReceiptSHA256": "d83b2173682a94b112ed09783f02b0b72a5d4867ac3badc00779c42a1a64f6de",
+    "broadPackageTypesBuildCoverage": "PASS",
+    "freshPackedConsumer": "PASS_SOURCE_REMOVED_NODE_STRICT_ES2022_NO_DOM",
+    "savedIntegrityAudit": "PASS_EXTERNAL_ARTIFACT_INTEGRITY_ONLY",
+    "segmentsPerQuarter": 12,
+    "hiddenLines": false,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "sparseCIImplemented": false,
+    "separateTenPointProposal": "UNEXECUTED_NOT_CI",
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "standaloneTranslateQualified": false,
+    "circularPatternOrSeparatePrimaryPromotion": false,
+    "featureAndExportStatusesPromoted": false,
+    "allPrimaryRowsCounts748Exports16FamiliesUnchanged": true,
+    "Band861FailureAndHistoricalHoldUnchanged": true,
+    "originalExchangeBreakdown": {
+      "cadStrings": 19,
+      "binarySTL": 1
+    },
+    "savedIntegrityReceiptSHA256": "cc050957cb5ce0a96e378e1e431005f1135c252498ea52319c2cc45f55db781a",
+    "externalSavedIntegrity": {
+      "pngCRC_RGB_Dimensions": 783,
+      "svgXML_Dimensions_NoDash": 783,
+      "exactBlankPNGCount": 6,
+      "blankGroups": [
+        18,
+        20
+      ],
+      "wirePhysicalLogicalSHAAndAllGzipMemberCRC": 1050,
+      "everyWireJSONParsed": false,
+      "geometryProof": false
+    },
+    "fullProjectionTests": 296,
+    "fullProjectionFailOrSkip": 0,
+    "broadSourceAfterExact": true,
+    "production443AndDist886Unchanged": true,
+    "broadReceiptSHA256": "812ec0fc6525f5ab81e0b939a6b786cf2a3387ddb53f18e63bb593cbf31971f7",
+    "freshPackedByteComparison": "PASS_SCOPED_ARTIFACT_EQUIVALENCE_NOT_GEOMETRY",
+    "producerAttempts": 352,
+    "freshPackedReceiptSHA256": "7b002af655476949a8bd05639c6528cffda283b15b39ffa68cf6c3460b153147",
+    "packedIntegrityReceiptSHA256": "ffb74e81c033871bc3f83a1894d8f38588d1fa0a2d6c77f13c0da486049417d2",
+    "freshPackedCounts": {
+      "callbacks": 47,
+      "groups": 261,
+      "models": 250,
+      "meshes": 11,
+      "empty": 2,
+      "brepOccurrences": 259,
+      "producerAttempts": 352,
+      "retainedRows": 840,
+      "reports": 467,
+      "exchanges": 20,
+      "factories": 1,
+      "rawDocuments": 522,
+      "svgPngAssets": 1566
+    },
+    "freshPackedArtifactIntegrity": {
+      "newSVGPNGByteExactToLive": 1566,
+      "newPNG_CRC_Dimensions": 783,
+      "newSVG_XML_Dimensions": 783,
+      "diagnosticRawJSONValid": 522,
+      "binarySTLByteExact": true,
+      "priorFilesCompared": 872,
+      "priorFilesByteExact": 871,
+      "priorSVGPNGByteExact": 756,
+      "onlyPriorMetadataChange": {
+        "path": "step-conformance/file-caller-receipt.json",
+        "fields": [
+          "input",
+          "directory"
+        ],
+        "scope": "Fresh temporary paths only."
+      },
+      "geometryProof": false
+    },
+    "visualFollowup": {
+      "group": 42,
+      "source": "Original circle radius8 Z0 / square half-size5 Z8 / circle radius4 Z14 smooth Loft",
+      "callback": 6,
+      "retainedCall": 153,
+      "status": "UNRESOLVED_CAUSE_VISUAL_QUALITY_UNQUALIFIED",
+      "selectedRawEndpointSeparationsPX": [
+        7.944566947949884,
+        7.552290831667935
+      ],
+      "sameSelectedEndpointsPresentInSVG": true,
+      "minimumGapAcrossAllStrokesProved": false,
+      "nativeCurveMeetingOrVisibilityContradictionProved": false,
+      "selectedOriginalCheckBrepOptions": "default; no strict:true",
+      "strictReportsInOtherCallbacks": "Retained in their original scope.",
+      "coreCauseEstablished": false,
+      "freshNativeQueriesOrRendersInTriage": 0,
+      "issueComment": "https://github.com/barocss/cad/issues/820#issuecomment-7262927220",
+      "sourceFreezeSHA256": "8d9beca47c2d46314ce609afbf4a4ba4d0c04eff6ced21513525bcc9f5c1ee72",
+      "savedObservationsSHA256": "6ac34b212a88e28dce1c5b1ac7f11fc7f40f1348cfdcb4625c14c21d002d15fb",
+      "primaryLoftStatusChanged": false
+    }
   }
 }
