@@ -19794,5 +19794,84 @@
       "savedObservationsSHA256": "6ac34b212a88e28dce1c5b1ac7f11fc7f40f1348cfdcb4625c14c21d002d15fb",
       "primaryLoftStatusChanged": false
     }
+  },
+  "partModelSavedPointSupplementCheckpoint": {
+    "status": "completed-external-saved-only-weak-number-aggregate-supplement-not-CI",
+    "sourceBaseHead": "6a4388feb86dd7d26ea27f504086e386bb5f3371",
+    "chronology": "Later saved-only execution. The old complete-owner checkpoint and its then-unexecuted ten-point proposal note remain unchanged historical values.",
+    "externalSource": "/tmp/cad-projection-part-model-sparse-witness-source-3bc88",
+    "sourcePacketSHA256": "c9b03741bfa5d4f66d4d0011ee34eb3b60cd2ed45c23c379af3c380c83c77220",
+    "actualReportSHA256": "89a8f823e6c0f2b5edc5fd168954ac03c44783eca10eae9d81587a576cf996ec",
+    "actualReceiptSHA256": "63b7d0a8bc6017fdfa8ccd9b83c1d2e94d3ddb402a86903d0dd8cb20ce9e22b0",
+    "sourceOwnerSHA256": "21e2e53465bc5cc7ece42016dcb48751fcdc656d61192e5327f5d46000562c6a",
+    "nativeLogicalSHA256": "0671829bfc392d17111ee35a79a15ca9522df09000f30f7678b89c02294242d5",
+    "preImageWitnessSHA256": "62f3a7af18794af817d55c736ebe5ec1f1380ec69188a9c8c6d380994f2e404f",
+    "fakeOnlyControlsPassed": 15,
+    "savedCaseBindings": [
+      {
+        "caseId": "scale-translate-rotate-composition",
+        "group": 8,
+        "callback": 0,
+        "originalCall": 32,
+        "originalAPI": "evaluateCadPart"
+      },
+      {
+        "caseId": "six-circular-bosses",
+        "group": 10,
+        "callback": 0,
+        "originalCall": 40,
+        "originalAPI": "evaluateCadPart"
+      },
+      {
+        "caseId": "separate-two-parts",
+        "group": 152,
+        "callback": 24,
+        "originalCall": 488,
+        "originalAPI": "evaluateCadPart"
+      },
+      {
+        "caseId": "separate-with-right-hole",
+        "group": 153,
+        "callback": 24,
+        "originalCall": 491,
+        "originalAPI": "evaluateCadPart"
+      }
+    ],
+    "bindingScope": "Whole original Doc/callback/API derivation, full same-ID BRep own-data graphs in actual single/four requests, raw TOP/SVG/PNG binding.",
+    "points": 10,
+    "rawFillPassed": 10,
+    "rgbQualified": 9,
+    "rgbPassed": 9,
+    "rawOnly": 1,
+    "allTenRGBQualified": false,
+    "rawOnlyRow": {
+      "group": 8,
+      "pointId": "exterior",
+      "status": "RAW_ONLY_OUTSIDE_TOP_VIEWPORT",
+      "pixelRead": false,
+      "rgbQualified": false
+    },
+    "sourceAndEvidenceAfterExact": true,
+    "newCADNativeProjectionRenderCalls": 0,
+    "modelReplay": false,
+    "scope": "External weak JavaScript Number aggregate fill and 8-bit RGB checks.",
+    "inCI": false,
+    "helperSparseCIImplemented": false,
+    "exactArithmeticQualified": false,
+    "strokeClearanceQualified": false,
+    "pixelOwnershipQualified": false,
+    "generalPhysicalQualified": false,
+    "wholeImageQualified": false,
+    "individualOperationEffectsIsolated": false,
+    "primaryOperationQualification": false,
+    "all78PrimaryRowsCounts748Exports16FamiliesUnchanged": true,
+    "Band861FailureAndLoft042UnresolvedUnchanged": true,
+    "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/6a4388feb-part-model-saved-point-supplement",
+    "usage": {
+      "source": "Frozen external test source, not a new public API option.",
+      "controls": "node --test controls.mjs",
+      "supplement": "node supplement.mjs /absolute/new/report.json PACKET_SHA256",
+      "inputs": "Pinned saved records only; no model evaluation."
+    }
   }
 }

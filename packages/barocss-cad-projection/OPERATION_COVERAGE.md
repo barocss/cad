@@ -423,4 +423,16 @@ A separate saved-artifact integrity audit passed 783 PNG chunk-CRC/RGB/dimension
 
 Group 042 is the original circle radius 8 Z0 → square half-size 5 Z8 → circle radius 4 Z14 smooth Loft, not a new fixture. Saved raw HLR and SVG contain two selected lower endpoint separations of 7.944567 px and 7.552291 px. These are pairwise endpoint distances, not the minimum gap to all strokes, a proof of native curve meeting, or a visibility contradiction. The selected original `checkBrep` call uses default options, without `strict:true`; strict checks in other callbacks retain their original scope. Cause and visual correctness remain UNRESOLVED/UNQUALIFIED. The [#820 follow-up](https://github.com/barocss/cad/issues/820#issuecomment-7262927220) records the observation; it makes no new primary Loft status change.
 
+Historical scope: the following paragraph records the earlier complete-owner checkpoint, before the saved-only supplement below.
+
 No sparse CI, physical or whole-image proof is claimed. The separate ten-point source proposal is unexecuted and is not CI. Standalone translate is not qualified by a consumed intermediate; circular-pattern and separate observations remain retained without primary promotion. All 78 primary rows and current 40/28/6/3/1 counts, 748 exports and 16 families are unchanged. The selected Band [#861](https://github.com/barocss/cad/issues/861) quality failure and legacy missing-report hold remain separate and unchanged.
+
+## Later external Part Model saved-point supplement
+
+The later saved-only supplement matched four whole original document/callback/API bindings: group 8 scale/translate/rotate composition, group 10 circular bosses, and groups 152/153 separate cases. The complete same-ID B-rep own-data graph matches both actual single/four projection requests; raw TOP, SVG layout and PNG bindings are retained. No original model or query was replayed, and no CAD/native/projection/render function was called.
+
+Fifteen fake-only controls and the actual saved run passed with source/input-after exact. All ten raw-fill rows passed. Nine admitted 8-bit aggregate RGB points passed; the one exterior row is `RAW_ONLY_OUTSIDE_TOP_VIEWPORT`, with no pixel read or RGB qualification. Ten raw rows must not be reported as ten RGB passes.
+
+This remains external weak Number/aggregate fill-RGB evidence, not CI or exact arithmetic, stroke clearance, pixel-owner, physical, whole-image or operator-primary qualification. The ten rays do not isolate every operation effect. Existing helpers still declare `sparseCIImplemented:false`. All 78 primary rows/counts 40/28/6/3/1, 748 exports, 16 families, Band #861 and Loft 042's unresolved scope remain unchanged. The older complete-owner checkpoint's unexecuted-proposal statement is retained as historical scope.
+
+External source reproduction uses the frozen `controls.mjs` and `supplement.mjs` with their pinned saved inputs: `node --test controls.mjs`, then `node supplement.mjs /absolute/new/report.json PACKET_SHA256`. It adds no public API option or code change. Evidence archive: `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/6a4388feb-part-model-saved-point-supplement`.

@@ -95,11 +95,21 @@ Root's 17 pure controls and strict conformance declarations/tests (`skipLibCheck
 
 Fresh full Projection tests (296/296), library types/build and coverage have passed with source-after exact and unchanged production443/dist886 bytes. The fresh source-removed packed Node/strict ES2022/no-DOM consumer also passed all 47 callbacks and 261 groups. Its 1566 SVG/PNG assets match the live capture bytes; all 522 diagnostic raw JSON documents parse, and the binary STL bytes match.
 
+Historical scope: the following paragraph records the complete-owner checkpoint before the later saved-point run below.
+
 These are pipeline and artifact checks, not geometry proof. No sparse CI points, physical or whole-image qualification follows. The separate ten-point source proposal has not run and is not CI.
 
 Group 042 (the original circle-square-circle Loft) has an unresolved visual follow-up: two selected raw HLR endpoint separations, also present in SVG, measure about 7.944567 px and 7.552291 px. These are not minimum gaps over all strokes or proof that native curves should meet. The selected original Loft `checkBrep` report is default-mode; other original strict checks retain their own scope. See the [#820 follow-up](https://github.com/barocss/cad/issues/820#issuecomment-7262927220). No cause or whole-image pass is established.
 
 Standalone translate and other retained intermediate/circular-pattern/separate cases receive no primary promotion. Existing feature/export counts and the [#861](https://github.com/barocss/cad/issues/861) Band failure remain unchanged.
+
+#### Later saved-point supplement (external)
+
+A later saved-only run bound four whole original documents by callback/API (groups 8,10,152,153), matched the complete same-ID B-rep graphs in both actual single/four requests, and bound the raw TOP/SVG/PNG data. Fifteen fake-only controls passed. All ten raw-fill checks passed; nine qualified aggregate 8-bit RGB points passed. The exterior point is `RAW_ONLY_OUTSIDE_TOP_VIEWPORT`: no pixel was read, so this is not ten RGB passes.
+
+This is weak JavaScript Number aggregate evidence outside CI. The helper's `sparseCIImplemented:false` remains unchanged. It adds no CAD/native/projection/render calls or model replay and does not qualify individual operations, exact arithmetic, stroke clearance, pixel ownership, physical geometry or the whole image. Existing primary statuses, Band #861 and Loft 042 remain unchanged.
+
+The external source and inputs are recorded in the `6a4388feb-part-model-saved-point-supplement` evidence archive. From the frozen test-source directory, run `node --test controls.mjs`, then `node supplement.mjs /absolute/new/report.json PACKET_SHA256` against its pinned saved inputs. This is external test-source usage, not a new public API option.
 
 ## API
 
