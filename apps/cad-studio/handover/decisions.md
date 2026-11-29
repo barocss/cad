@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2319: [D2319](notes/exact-closed-racetrack-sweep-2026-11-29/README.md), #10. Build an exact cap-free disk Sweep on a closed racetrack and verify path replacement and the reopened closure in Studio.
+
 - D2318: [D2318](notes/agent-upstream-notch-depth-2026-11-29/README.md), #324. Compare manual Studio and local Agent approval of one upstream notch edit and remeasure the original downstream Fillet after fresh Open.
 
 - D2317: [D2317](notes/notched-ring-fillet-new-contacts-2026-11-29/README.md), #10. Bind both cylinder and both cone Fillet contacts above the notch and keep the 14 inherited joints.

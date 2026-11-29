@@ -47,3 +47,28 @@ test('structurally safe nonstraight and zero-length curves stay selectable but n
   assert.ok(f.kind==='choice');assert.ok(f.options.some(o=>o.value===b.id));assert.throws(()=>c.build!(ctx(d),{path:b.id}));assert.deepEqual(d,before);
  }
 });
+
+test('exact racetrack replacement copies an admitted rail and refuses an open candidate without changing the original', () => {
+ const knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6];
+ const w = Math.SQRT1_2, weights = [1, 1, 1, w, 1, w, 1, 1, 1, w, 1, w, 1];
+ const path = (x: number, endZ = 0) => ({ degree: 2, knots, weights,
+  controlPoints: [[-x,-10,0],[0,-10,0],[x,-10,0],[x+10,-10,0],[x+10,0,0],[x+10,10,0],[x,10,0],
+   [0,10,0],[-x,10,0],[-x-10,10,0],[-x-10,0,0],[-x-10,-10,0],[-x,-10,endZ]] as [number,number,number][] });
+ const model = (x: number, z = 0) => `@model track { version: 0; length-unit: mm; @curve #rail { type: nurbs; degree: 2;
+  knots: ${JSON.stringify(knots)}; control-points: ${JSON.stringify(path(x,z).controlPoints)}; weights: ${JSON.stringify(weights)}; } }`;
+ const direct = importSource(importSource(importSource(emptyDirect(), model(18), 'Long track'), model(15,.1), 'Open track'), source(0,32), 'Line');
+ const d = withNode(withNode({...emptyDoc(),direct},{kind:'sketch',profile:'circle',center:[0,0],radius:2}),
+  {kind:'sweep-curve',sketch:0,name:'Short track',mode:'exact',path:path(15)});
+ const before = structuredClone(d), edit = command(d);
+ const field = edit.fields!(ctx(d))[0];
+ assert.ok(field.kind === 'choice');
+ assert.deepEqual(field.options.slice(1).map(option=>option.value), [direct.objects[0].id,direct.objects[1].id]);
+ assert.throws(() => edit.build!(ctx(d), {path:direct.objects[1].id}), /racetrack sweep needs two equal parallel lines/);
+ const next = edit.build!(ctx(d), {path:direct.objects[0].id});
+ assert.deepEqual(next.nodes[1], {...d.nodes[1],path:path(18),name:direct.objects[0].name});
+ assert.deepEqual(d,before);
+ assert.equal(next.direct,d.direct);
+ const [native] = evaluateCadPart(toPartDocument(next)).outputs;
+ near(massPropertiesOf(native).volume, 4*Math.PI*(72+20*Math.PI));
+ assert.equal(checkBrep(native.brep,{strict:true}).topology[0].genus,1);
+});

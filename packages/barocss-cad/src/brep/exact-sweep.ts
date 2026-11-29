@@ -10,6 +10,7 @@ import { BrepError, checkBrep, type Brep, type BrepCoedge } from './brep-core.js
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { trimExactSweepEnd } from './exact-sweep-end-trim.js';
+import { closedRacetrackRail, racetrackSweep } from './exact-racetrack-sweep.js';
 import { glueAtSharedFace } from './brep-glue.js';
 import { transformBrep } from './brep-transform.js';
 import { curveTolerance, intersectSegments, locateInRegion, segDistance, type CurveSegment2 } from './curved-arrangement.js';
@@ -1787,6 +1788,20 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1
       || report.topology[0].genus !== (paired ? 2 : bore || joined.section.opening ? 1 : 0))
       return refuse('GEOMETRY', 'The exact two-arc sweep did not produce a valid closed solid.');
+    return result;
+  }
+
+  const racetrack = closedRacetrackRail(path, refuse);
+  if (racetrack) {
+    if (profileRadius === undefined || holes.length)
+      return refuse('CAPABILITY', 'Exact closed racetrack sweep needs one circular disk without holes.');
+    const { start, axes, length, radius, tolerance } = racetrack;
+    if (!(radius - profileRadius > tolerance))
+      return refuse('PARAMETER', 'Exact closed racetrack sweep needs strictly positive radial clearance.');
+    const result = place(racetrackSweep(id, length, radius, profileRadius, sideTags?.outer[0]), axes, start);
+    const report = checkBrep(result.brep, { strict: true });
+    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== 1)
+      return refuse('GEOMETRY', 'Exact closed racetrack sweep did not produce one valid closed ring.');
     return result;
   }
 

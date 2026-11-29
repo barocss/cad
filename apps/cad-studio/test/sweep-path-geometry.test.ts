@@ -74,6 +74,16 @@ test('the five-span exact label identifies both straight ends without labeling a
   assert.equal(sweepRepresentationLabel('exact', path), 'Exact circular arc');
 });
 
+test('the racetrack label accepts a shifted start and distinguishes an unrelated six-span path', () => {
+  const path = { degree: 2, controlPoints: Array(13).fill(0),
+    knots: [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6],
+    weights: [1, .707106781, 1, 1, 1, .707106781, 1, .707106781, 1, 1, 1, .707106781, 1] };
+  assert.equal(sweepRepresentationLabel('exact', path), 'Exact closed racetrack');
+  assert.equal(sweepRepresentationLabel('faceted', path), 'Faceted');
+  path.weights[9] = .707106781;
+  assert.equal(sweepRepresentationLabel('exact', path), 'Exact circular arc');
+});
+
 test('Sweep History displays a rectangular section with resolved sketch dimensions', () => {
   const sweep: Extract<ModelNode, { kind: 'sweep-curve' }> = {
     kind: 'sweep-curve', sketch: 0, name: 'Elbow rail', mode: 'exact',

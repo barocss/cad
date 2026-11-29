@@ -681,10 +681,21 @@ const sweepRepresentations = [
 
 type SweepRail = { degree: number; controlPoints: readonly unknown[]; knots: readonly number[]; weights: readonly number[] };
 
+/** Identify the authored span layout. The kernel checks closure, tangents and clearance. */
+export function racetrackPathPattern({ degree, controlPoints, knots, weights }: SweepRail): boolean {
+  const first = weights[0];
+  if (degree !== 2 || controlPoints.length !== 13 || weights.length !== 13 || knots.length !== 16 || !(first > 0)
+    || ![3, 5, 7, 9, 11].every(i => knots[i] === knots[i + 1])
+    || !weights.every((weight, i) => weight > 0 && (i % 2 === 0 ? weight === first : weight <= first))) return false;
+  const straight = [0, 1, 2, 3, 4, 5].filter(i => weights[2 * i + 1] === first);
+  return straight.length === 2 && straight[1] - straight[0] === 3;
+}
+
 export function sweepRepresentationLabel(mode: unknown, path?: SweepRail): string {
   // Label the authored span patterns. The kernel checks the geometry.
   if (mode === 'exact' && path?.degree === 2) {
     const { controlPoints, knots, weights } = path, first = weights[0];
+    if (racetrackPathPattern(path)) return 'Exact closed racetrack';
     if (controlPoints.length === 11 && weights.length === 11 && knots.length === 14 && first > 0
       && knots[3] === knots[4] && knots[5] === knots[6] && knots[7] === knots[8] && knots[9] === knots[10]
       && weights.every((weight, i) => i === 3 || i === 7 ? weight > 0 && weight < first : weight === first))
