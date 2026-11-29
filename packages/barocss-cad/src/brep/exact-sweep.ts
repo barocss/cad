@@ -698,11 +698,11 @@ function hasUnequalRadialSides([a, b, c, d]: readonly XY[], radial: 0 | 1, toler
 }
 
 function rectangularRingCavities(profile: ExactSweepInput['outer'], holes: NonNullable<ExactSweepInput['holes']>,
-  center: XY, axial: 0 | 1, tolerance: number, style: 'triangular' | 'trapezoidal', refuse: Refuse): ProfileSegmentInput[][] {
-  const triangular = style === 'triangular';
-  const supported = triangular ? 'one axis-aligned rectangular cavity' : 'one or two axis-aligned rectangular cavities';
+  center: XY, axial: 0 | 1, tolerance: number, style: 'triangular' | 'trapezoidal' | 'chamfered rectangular', refuse: Refuse): ProfileSegmentInput[][] {
+  const maxCavities = style === 'trapezoidal' ? 2 : 1;
+  const supported = maxCavities === 1 ? 'one axis-aligned rectangular cavity' : 'one or two axis-aligned rectangular cavities';
   const unsupported = () => refuse('CAPABILITY', `Exact closed-circle ${style} sweep accepts ${supported}.`);
-  if (holes.length > (triangular ? 1 : 2)) return unsupported();
+  if (holes.length > maxCavities) return unsupported();
 
   const openings = holes.map(hole => rectangularLoop(hole) ?? unsupported());
   const outerSides = buildProfileLoop(profile).segments;
@@ -753,7 +753,6 @@ function closedStraightProfileRing(id: string, outer: ExactSweepInput['outer'], 
   const halfX = (maxX - minX) / 2, halfY = (maxY - minY) / 2;
   const extent = Math.hypot(halfX, halfY), { radius, tolerance } = rail;
   if (chamfered && !chamferedRectangle(corners, minX, minY, maxX, maxY, tolerance)) return;
-  if (chamfered && holes.length) return refuse('CAPABILITY', 'Exact closed-circle chamfered rectangular sweep needs one filled section.');
   const aligned = alignedBendFrame(initialAxes, rail, extent);
   if (!aligned) {
     if (triangular || chamfered || hasUnequalRadialSides(corners, 0, tolerance) || hasUnequalRadialSides(corners, 1, tolerance))
@@ -768,8 +767,8 @@ function closedStraightProfileRing(id: string, outer: ExactSweepInput['outer'], 
   const cx = minX + halfX, cy = minY + halfY, [dx, dy] = aligned.bendCentre;
   const profile: ProfileSegmentInput[] = corners.map(([x, y]) => ({ kind: 'line', start: [x - cx, y - cy] }));
   const clearance = () => refuse('PARAMETER', `Exact closed-circle ${style} sweep needs strictly positive radial clearance.`);
-  const cavities = holes.length && !chamfered
-    ? rectangularRingCavities(profile, holes, [cx, cy], aligned.radial === 0 ? 1 : 0, tolerance, triangular ? 'triangular' : 'trapezoidal', refuse) : [];
+  const cavities = holes.length
+    ? rectangularRingCavities(profile, holes, [cx, cy], aligned.radial === 0 ? 1 : 0, tolerance, style, refuse) : [];
   const revolve: RevolveInput = { id, profile, axis: { origin: [dx, dy], direction: [-dy, dx] }, angle: 360, sideTags: sideTags?.outer,
     ...(cavities.length ? { holes: cavities, holeTags: sideTags?.holes } : {}) };
   const ring = revolveSweepProfile(revolve, { minimum: tolerance, refuse: clearance });

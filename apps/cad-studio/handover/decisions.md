@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2308: [D2308](notes/closed-chamfered-rectangle-cavity-2026-11-29/README.md), #10. Sweep one rectangular cavity inside the original chamfered section, with a separate inward closed shell and positive wall clearance.
+
 - D2307: [D2307](notes/closed-chamfered-rectangle-sweep-2026-11-29/README.md), #10. Carry the original filled straight chamfered rectangular section around an exact closed circular rail.
 
 - D2306: [D2306](notes/placed-six-hexagon-walls-draft-2026-11-29/README.md), #14. Admit the original full hexagon wall set after authored Z rotation and translation in the fixed world datum path.

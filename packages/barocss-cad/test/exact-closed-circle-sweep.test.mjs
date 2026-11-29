@@ -931,7 +931,7 @@ test('a filled chamfered rectangle makes an exact closed circular ring with all 
   }
 });
 
-test('the chamfered circular ring refuses axis contact, unequal cuts, roll mismatch and holes', () => {
+test('the chamfered circular ring refuses axis contact, unequal cuts and roll mismatch', () => {
   const refuse = (rail, section, code, detail) => assert.throws(() => evaluateCadPart(document(rail, section)),
     error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
   const path = joinedCircle();
@@ -939,13 +939,77 @@ test('the chamfered circular ring refuses axis contact, unequal cuts, roll misma
   refuse(path, { ...chamferedSection, points: [[-2.25, -2], ...chamferedSection.points.slice(1)] }, 'CAPABILITY', /aligned chamfered rectangle/);
   refuse(path, { ...chamferedSection, plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [Math.SQRT1_2, 0, Math.SQRT1_2] } },
     'CAPABILITY', /chamfered rectangular sweep needs the sketch axes aligned/);
-  refuse(path, { ...chamferedSection, holes: [lines([[-1, -1], [1, -1], [1, 1], [-1, 1]])],
-    sideTags: { ...chamferedSection.sideTags, holes: [['inner-bottom', 'inner-right', 'inner-top', 'inner-left']] } },
-    'CAPABILITY', /chamfered rectangular sweep needs one filled section/);
 });
 
 const voidLoop = (left = .5, right = 1.5, top = 4) => lines([[left, 2], [right, 2], [right, top], [left, top]]);
 const voidTags = ['void-lower', 'void-outer', 'void-upper', 'void-inner'];
+const hollowChamfer = (left = -1.5) => ({ ...chamferedSection,
+  holes: [lines([[left, -1.5], [-.5, -1.5], [-.5, -.5], [left, -.5]])],
+  sideTags: { ...chamferedSection.sideTags, holes: [voidTags] } });
+
+test('a chamfered ring binds the original offset cavity as a separate inward native shell', () => {
+  for (const left of [-1.5, -2]) {
+    const section = hollowChamfer(left);
+    const translated = { ...section, points: section.points.map(([x, y]) => [x + 3, y + 2]),
+      holes: [lines(section.holes[0].map(({ start: [x, y] }) => [x + 3, y + 2]))] };
+    const radialY = { ...section, points: section.points.map(([x, y]) => [y, x]),
+      holes: [lines(section.holes[0].map(({ start: [x, y] }) => [y, x]))],
+      plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+    for (const [profile, travel] of [[section, 1], [translated, -1], [radialY, 1]]) {
+      const centre = [7, -4, 9], path = joinedCircle(20, centre, [1, 0, 0], [0, travel, 0]);
+      const snapshot = evaluateCadPart(document(path, profile)), [output] = snapshot.outputs;
+      const { brep } = output, report = checkBrep(brep, { strict: true });
+      assert.ok(report.valid, report.issues.join('\n'));
+      assert.equal(report.topology[0].genus, 2);
+      assert.deepEqual(report.counts, { bodies: 1, shells: 2, faces: 24, loops: 24, edges: 48, vertices: 24, coedges: 96 });
+      assert.ok(report.maximumPcurveGap < 1e-8);
+      const removed = Math.PI * (19.5 ** 2 - (20 + left) ** 2), volume = 880 * Math.PI - removed;
+      const axialSense = profile === radialY ? -1 : travel;
+      for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+        near(mass.volume, volume);
+        pointNear(mass.centroid, add(centre, [0, 0, -axialSense * removed / volume]));
+      }
+      for (const [index, shell] of brep.shells.entries()) {
+        const isolated = shellBrep(brep, shell), quadrature = brepQuadratureIntegrals(isolated, 8);
+        assert.equal(shell.closed, true);
+        assert.equal(quadrature.meshed, false);
+        near(quadrature.integrals[0], index ? -removed : 880 * Math.PI);
+        const tags = index ? voidTags : section.sideTags.outer;
+        assert.equal(isolated.faces.length, 2 * tags.length);
+        for (const tag of tags) assert.equal(isolated.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+        for (const face of isolated.faces) for (const use of isolated.coedges.filter(use => face.loops.includes(use.loop))) {
+          assert.ok(use.pcurve);
+          const { curve } = isolated.edges.find(edge => edge.id === use.edge);
+          const [start, end] = curveDomain(curve), t = (start + end) / 2;
+          const point = evaluateCurve(curve, t), [u, v] = evaluateCurve(use.pcurve, t);
+          pointNear(evaluateSurface(face.surface, u, v), point);
+          if (!index) continue;
+          const [x, y, z] = sub(point, centre), radius = Math.hypot(x, y);
+          if (face.name.includes('[void-lower]')) near(z, 1.5 * axialSense);
+          if (face.name.includes('[void-upper]')) near(z, .5 * axialSense);
+          if (face.name.includes('[void-inner]')) near(radius, 20 + left);
+          if (face.name.includes('[void-outer]')) near(radius, 19.5);
+        }
+      }
+      assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    }
+  }
+});
+
+test('a chamfered ring rejects cavity contact and crossing at a chamfer and unsupported openings', () => {
+  const path = joinedCircle(), section = hollowChamfer();
+  const refuse = (profile, code, detail) => assert.throws(() => evaluateCadPart(document(path, profile)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  for (const left of [-2.5, -2.75, -2.5 + 1e-10]) {
+    refuse(hollowChamfer(left), 'GEOMETRY', /chamfered rectangular sweep needs strictly positive wall clearance/);
+  }
+  const bore = [{ kind: 'arc', center: [1, 0], start: [1.25, 0], direction: 'cw' }];
+  const unsupported = /chamfered rectangular sweep accepts one axis-aligned rectangular cavity/;
+  refuse({ ...section, holes: [bore], sideTags: { ...section.sideTags, holes: [['bore']] } }, 'CAPABILITY', unsupported);
+  refuse({ ...section, holes: [...section.holes, lines([[.25, .25], [.75, .25], [.75, .75], [.25, .75]])],
+    sideTags: { ...section.sideTags, holes: [voidTags, voidTags.map(tag => `${tag}-second`)] } }, 'CAPABILITY', unsupported);
+});
+
 const hollowTrapezoid = width => {
   const section = radialTrapezoid(width);
   return { ...section, holes: [voidLoop()], sideTags: { ...section.sideTags, holes: [voidTags] } };
