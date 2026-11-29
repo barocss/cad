@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2292 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2293 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2292](notes/agent-drafted-corner-fillet-review-2026-11-29/README.md), P5 rows 04, 07 and 30. The local Agent proposes a revision-pinned Draft angle edit with the original Fillet and the result matches manual Studio geometry after approval and fresh Open.
-- **Next MAIN:** D2293, P4 rows 12 and 20. Extract the remaining body-row Browser edit routing and related Browser panels from Studio App. Verify viewport reveal, source-owned History entry and focus in actual desktop Studio for [#44](https://github.com/barocss/cad/issues/44).
+- **Current position:** [D2293](notes/studio-browser-panel-routing-2026-11-29/README.md), P4 rows 12 and 20. Studio App delegates Browser panels and body-row edits. Desktop verifies native selection reveal, original Subtract routing and reference placement.
+- **Next MAIN:** D2294, P5 rows 07 and 30. Reproduce the fixed-interior Draft limit for four consecutive original hexagon walls, for [#14](https://github.com/barocss/cad/issues/14). Extend the existing exact support path if the selected walls remain valid through both angle signs.
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
 - **Evidence correction:** D482 records2167 PASS/0 FAIL/2 existing SKIP in a later full-kernel run than D433. Neither result is a new full-suite PASS at this audit HEAD. [D482 record](notes/vertical-contact-refusal-2026-11-04/README.md).

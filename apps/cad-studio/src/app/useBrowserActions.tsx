@@ -1,7 +1,8 @@
-import { useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useMemo, useRef, type Dispatch, type MouseEvent, type RefObject, type SetStateAction } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { useWorkspaceModeExit } from '../ui/useWorkspaceModeExit';
 import type { InstanceEvaluationSource } from '../viewport/instanceEvaluation';
 import { addToIsolation } from './addToIsolation';
 import { browserRevealTarget } from './bodyBrowserReveal';
@@ -14,6 +15,13 @@ interface BrowserActionsOptions {
   instances: { entries: ReadonlyMap<string, { inst: PartInstance; sourceKey: string; bodies: readonly BodyResult[] }>; sources: ReadonlyMap<string, InstanceEvaluationSource> };
   selection: { model: Selection; instances: readonly string[]; direct: readonly string[]; selectBodies(indices: number[]): void };
   browser: { open: boolean; setOpen(open: boolean): void };
+  history: {
+    switchWhenReady: ReturnType<typeof useWorkspaceModeExit>['switchWhenReady'];
+    readFeatureDraft(): object | null;
+    cutIntent: RefObject<{ doc: StudioDoc; selection: Selection; index: number } | null>;
+    select(selection: Selection): void;
+    openEditor(index: number): void;
+  };
   conditions: BrowserActionConditions;
   isolation: {
     ids: readonly string[] | undefined;
@@ -27,7 +35,7 @@ interface BrowserActionsOptions {
 const hasFocusedInput = () => document.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
 
 /** Keep each Browser action bound to the model state that displayed it. */
-export function useBrowserActions({ model, instances, selection, browser, conditions, isolation, isCurrent }: BrowserActionsOptions) {
+export function useBrowserActions({ model, instances, selection, browser, history, conditions, isolation, isCurrent }: BrowserActionsOptions) {
   const { doc, evaluated, bodies, generation, workerSession, openIntent } = model;
   const { entries, sources } = instances;
   const { model: picked, instances: pickedInstances, direct, selectBodies } = selection;
@@ -70,6 +78,14 @@ export function useBrowserActions({ model, instances, selection, browser, condit
 
   return {
     reveal, revealBlocked, isolationAction, queryOwner,
+    editFeature(index: number, body: number, event: MouseEvent<HTMLButtonElement>) {
+      history.switchWhenReady(() => {
+        const selected: Selection = { faces: [], edges: [], bodies: [body] };
+        history.cutIntent.current = doc.nodes[index]?.kind === 'difference' ? { doc, selection: selected, index } : null;
+        history.openEditor(index);
+        history.select(selected);
+      }, { event, readFeature: history.readFeatureDraft });
+    },
     selectQueryMatches(indices: number[], owner: object) {
       if (owner !== queryOwnerNow.current || revealBlocked || !isCurrent() || !indices.length) return false;
       selectBodies(indices);

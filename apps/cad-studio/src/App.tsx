@@ -87,8 +87,7 @@ import { useDocumentHistoryActions } from './state/useDocumentHistoryActions';
 import { useStudioHistoryPreviews } from './app/useStudioHistoryPreviews';
 import { commitStudioModel } from './state/studioModelCommit';
 import { ModelBrowser } from './ui/ModelBrowser';
-import { RequirementsBrowser } from './ui/RequirementsBrowser';
-import { DesignHistory } from './ui/DesignHistory';
+import { StudioBrowserPanels } from './ui/StudioBrowserPanels';
 import { InterferenceInspector } from './ui/MeasurementInspector';
 import { useInterferenceCheck } from './state/useInterferenceCheck';
 import { useLiveMeasurement } from './state/useLiveMeasurement';
@@ -102,7 +101,6 @@ import { useStudioCommandEntry } from './app/useStudioCommandEntry';
 import { moveRenderAppearance } from './app/moveRenderAppearance';
 import { curvePatternInputKey, directCommandDocument } from './app/directCurveCandidate';
 import { createRoundedInsetHistoryEdit } from './app/roundedInsetCommand';
-import { ReferenceDecisions } from './ui/ReferenceDecisions';
 import { useRobotExports } from './robot/useRobotExports';
 import { RobotInspector } from './robot/RobotInspector';
 import { useHistoryReferenceActions } from './app/useHistoryReferenceActions';
@@ -227,13 +225,7 @@ import { type MapKind } from './viewport/scalarMaps';
 import { useStudioSectionOverlayDevHooks, useStudioViewportDevHooks } from './viewport/useStudioViewportDevHooks';
 import { sectionSketchAction } from './app/sectionSketch';
 import { lookOf } from '@barocss/cad-model/app/bodies';
-import { readBrief } from '@barocss/cad-model/chat/brief';
-import { BriefPanel } from './ui/BriefPanel';
-import { SpecifyPanel } from './ui/SpecifyPanel';
-import { ReferencesPanel } from './ui/ReferencesPanel';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
-import { confirmDimension, liveDrafts } from '@barocss/cad-model/chat/drafts';
-import { DraftsPanel } from './ui/DraftsPanel';
 import { isBodyEyeVisibilityOnly } from './state/bodyVisibilityReferenceProblems';
 import { heldDraftFacePreviewClear, heldDraftFaceWorkCurrent } from './state/heldDraftFaceSession';
 import { useHeldDraftFace } from './state/useHeldDraftFace';
@@ -1743,10 +1735,6 @@ export function App() {
   const midpointReview = midpointSketch.currentReview();
   const insetReview = insetRelink.currentReview();
   useEffect(() => { if (!dockDocked && (bomOpen || libraryOpen || paramsOpen || routePanelOpen || stepAsk || midpointReview || insetReview)) layout.setDockSheet(true); }, [dockDocked, bomOpen, libraryOpen, paramsOpen, routePanelOpen, stepAsk, midpointReview, insetReview, layout.setDockSheet]);
-  // Reference decisions stay in the existing Browser panel. Preview never commits a candidate.
-  const referenceDecisions = !sketch && !active && !rendering && (refMarks.length > 0 || refProblems.length > 0)
-    ? <ReferenceDecisions doc={doc} referenceLabels={referenceLabels} refMarks={refMarks} refProblems={refProblems} refChoices={refChoices}
-      previewReference={previewReference} settleRef={settleRef} showRefChoices={showRefChoices} /> : null;
   const bodyRevealOpenIntent = openIntent.current;
   const browserActions = useBrowserActions({
     model: { doc, evaluated, bodies, generation: docGeneration, workerSession, openIntent: bodyRevealOpenIntent },
@@ -1755,6 +1743,8 @@ export function App() {
       setDirectSel([]); setInstanceSel([]); setSelection({ faces: [], edges: [], bodies: indices });
     } },
     browser: { open: browserOpen, setOpen: setBrowserOpen },
+    history: { switchWhenReady: workspaceModeExit.switchWhenReady, readFeatureDraft: readFeatureTransitionDraft,
+      cutIntent: cutSourceIntent, select: setSelection, openEditor: setEditNode },
     conditions: {
       currentModel: fresh && !busy && !workerFailure && shownDoc === doc && marker === null,
       editing: !!(active || sketch || editNode !== null || instanceEdit || renaming || parameterEdit || assembly.draft || cutDraft),
@@ -1778,13 +1768,7 @@ export function App() {
         geometry={{
           bodies: { selection, rows: { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover },
             changes: { commit, commitVisibility: commitBodyVisibility, setSelection, setDirectSel, setInstanceSel,
-              rememberFocus: workspaceModeExit.rememberFocus, editRepair,
-              editFeature: (index, body, event) => workspaceModeExit.switchWhenReady(() => {
-                const picked: Selection = { faces: [], edges: [], bodies: [body] };
-                cutSourceIntent.current = doc.nodes[index]?.kind === 'difference' ? { doc, selection: picked, index } : null;
-                setEditNode(index);
-                setSelection(picked);
-              }, { event, readFeature: readFeatureTransitionDraft }),
+              rememberFocus: workspaceModeExit.rememberFocus, editRepair, editFeature: browserActions.editFeature,
             },
           },
           sketches: { indices: freeSketches, selected: selection.sketches, onPick: pickProfile },
@@ -1793,15 +1777,17 @@ export function App() {
           direct: { selected: directSel, actions: { retarget: retargetActiveSweep, commit: commitDirect, selectGeometry: setDirectSel, selectModel: setSelection } },
           locked: !!active || !!sketch || rendering || drawing,
         }}>
-        <SpecifyPanel doc={doc} onAnswer={answerQuestions} onAcceptAll={acceptAll} />
-        <DraftsPanel drafts={liveDrafts(doc)} underlays={doc.underlays ?? []} onUnderlay={(id, hidden) => commit({ ...doc, underlays: (doc.underlays ?? []).map(u => u.id === id ? { ...u, hidden } : u) }, false)} onAddDrawing={f => void addDrawingFile(f)} onConfirm={(key, value) => { try { commit(confirmDimension(doc, key, value, new Date().toISOString())); } catch (e) { setToast({ title: 'Dimension not changed', hint: e instanceof Error ? e.message.replace(/^\[[A-Z_]+\] /, '') : String(e), detail: '' }); } }} />
-        <ReferencesPanel set={readReferences(doc.references)} resetKey={doc} local={refLocal} errors={refErrors} pending={refPending} verdicts={keepoutVerdicts} onAddFile={f => void addReferenceFile(f)} onPlace={placeRef}
-          onDatum={(reference, face, kind) => void refTool('add_datum', { reference, face, kind })} onEnvelope={(reference, offset, clearance) => void refTool('add_keepout', { around: reference, offset, shape: 'box', clearance })} onRemove={removeRef} />
-        {(() => { const b = readBrief(doc.brief); return b ? <BriefPanel brief={b} onConfirm={confirmBrief} /> : null; })()}
-        <RequirementsBrowser doc={doc} bodies={bodies} spec={spec} specRunning={specRunning} specStale={specStale} failingOnly={failingOnly}
-          setFailingOnly={setFailingOnly} setSelection={setSelection} setRequirement={setRequirement} />
-        <DesignHistory doc={doc} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} saveShared={saveShared} />
-        {referenceDecisions}
+        <StudioBrowserPanels doc={doc} bodies={bodies}
+          specification={{ onAnswer: answerQuestions, onAcceptAll: acceptAll, confirmBrief }}
+          drafts={{ addDrawing: addDrawingFile, commit, notice: setToast }}
+          references={{ local: refLocal, errors: refErrors, pending: refPending, verdicts: keepoutVerdicts,
+            onAddFile: addReferenceFile, onPlace: placeRef, onRemove: removeRef,
+            onDatum: (reference, face, kind) => void refTool('add_datum', { reference, face, kind }),
+            onEnvelope: (reference, offset, clearance) => void refTool('add_keepout', { around: reference, offset, shape: 'box', clearance }) }}
+          requirements={{ spec, specRunning, specStale, failingOnly, setFailingOnly, setSelection, setRequirement }}
+          history={{ historyOpen, setHistoryOpen, saveShared }}
+          decisions={!sketch && !active && !rendering && (refMarks.length > 0 || refProblems.length > 0)
+            ? { referenceLabels, refMarks, refProblems, refChoices, previewReference, settleRef, showRefChoices } : null} />
       </ModelBrowser>
   );
   const insetSource = createInsetSourceReview({

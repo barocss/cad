@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2293: [D2293](notes/studio-browser-panel-routing-2026-11-29/README.md), #44. Extract Browser panels and preserve exact reveal, body-row edit source and reference placement.
+
 - D2292: [D2292](notes/agent-drafted-corner-fillet-review-2026-11-29/README.md), #12. Propose the upstream Draft angle with its original signed Fillet and require explicit Studio approval.
 
 - D2291: [D2291](notes/drafted-hexagon-corner-fillet-2026-11-29/README.md), #12. Keep the original signed Fillet through a bounded hexagon Draft angle edit.
