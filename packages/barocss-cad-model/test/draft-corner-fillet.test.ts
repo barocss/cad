@@ -13,19 +13,23 @@ import { toSig } from '../src/engine/references';
 import { signaturesOf } from '../src/engine/rematch';
 
 const name = 'n1.side0|n1.side1';
+const wrap = 'n1.side0|n1.side5';
 
-function fixture() {
+function fixture(wrapped = false) {
   const polygon = withNode(emptyDoc(), { kind: 'sketch', profile: 'polygon',
     points: [[0, 0], [40, 0], [40, 20], [30, 30], [10, 30], [0, 20]] });
   const stock = withNode(polygon, { kind: 'extrude', sketch: 0, height: 40 });
+  const faces = ['n1.side0', 'n1.side1', 'n1.side2'];
+  if (wrapped) faces.push('n1.side5');
+  const owner = wrapped ? wrap : name;
   const drafted = withNode(stock, { kind: 'draft', parent: { node: 1, side: 'solid' },
-    faces: ['n1.side0', 'n1.side1', 'n1.side2'], angle: 10, neutral: 4 });
+    faces, angle: 10, neutral: 4 });
   const result = evaluateDoc(drafted, 1);
   assert.ok(result.ok);
-  const sig = signaturesOf(result.bodies[0]).edges.get(name);
+  const sig = signaturesOf(result.bodies[0]).edges.get(owner);
   assert.ok(sig);
   return withNode(drafted, { kind: 'fillet', parent: { node: 2, side: 'solid' },
-    edges: [name], radius: 0.5, sigs: { [name]: toSig(sig) } });
+    edges: [owner], radius: 0.5, sigs: { [owner]: toSig(sig) } });
 }
 
 function angleEdit(doc: StudioDoc) {
@@ -105,4 +109,33 @@ test('the local Agent proposes the same Draft corner edit with a current revisio
   const shown = await previewProposal(pending.state, id, evaluate);
   assert.ok('doc' in shown);
   assert.deepEqual(shown.doc.nodes, followDraftCornerFillet(doc, angleEdit(doc), 2).nodes);
+});
+
+test('the four-wall Draft keeps the wraparound Fillet on its original corner', async () => {
+  const doc = fixture(true);
+  const raw = angleEdit(doc);
+  assert.throws(() => partSnapshot(raw), /REFERENCE_MOVED.*side0[|]n1[.]side5.*faces another way/);
+  const next = followDraftCornerFillet(doc, raw, 2);
+  assert.notEqual(next, raw);
+  const finish = next.nodes[3];
+  assert.ok(finish.kind === 'fillet');
+  assert.deepEqual(finish.edges, [wrap]);
+  assert.equal(finish.radius, 0.5);
+  assert.notDeepEqual(finish.sigs, doc.nodes[3].sigs);
+  const [solid] = partSnapshot(next).outputs;
+  assert.ok(checkBrep(solid.brep, { strict: true }).valid);
+  assert.ok(Math.abs(massPropertiesOf(solid).volume - 57799.76535019637) < 1e-6);
+
+  const live = evaluateDoc(doc, 1);
+  assert.ok(live.ok);
+  const evaluate = async (candidate: StudioDoc) => evaluateDoc(candidate, 2);
+  const proposal = await dispatchTool({ doc, bodies: live.bodies }, 'proposals', {
+    action: 'propose', title: 'Keep the original wraparound Fillet',
+    ops: [{ tool: 'features', args: { action: 'edit', index: 2, expectedRevision: revisionOf(doc), values: { deg: -12 } } }],
+  }, evaluate);
+  assert.equal(proposal.isError, false, proposal.content);
+  assert.deepEqual(proposal.state.doc.nodes, doc.nodes);
+  const preview = await previewProposal(proposal.state, proposal.state.doc.proposals![0].id, evaluate);
+  assert.ok('doc' in preview);
+  assert.deepEqual(preview.doc.nodes, next.nodes);
 });

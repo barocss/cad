@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2297: [D2297](notes/four-wall-draft-wraparound-fillet-2026-11-29/README.md), #12. Keep the signed R0.5 wraparound Fillet while editing the original four-wall Draft.
+
 - D2296: [D2296](notes/closed-capsule-step-exchange-2026-11-29/README.md), #16. Qualify the closed capsule STEP cavity, measured native geometry, actual history loss and project reopen.
 
 - D2295: [D2295](notes/closed-revolved-capsule-shell-2026-11-29/README.md), #13. Verify a closed capsule Shell with separate signed native boundaries and actual Studio edit and reopen.
