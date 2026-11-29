@@ -3,6 +3,7 @@ import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
 import { faceGeometry } from './analytic-boolean.js';
 import type { Brep, BrepCoedge } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
@@ -53,10 +54,11 @@ function circularBinding(edge: Curve, surface: Surface, roundoff: number): Curve
 }
 
 function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
-  return !!actual && !!expected && actual.degree === 1 && actual.weights.length === 2
-    && actual.weights[0] > 0 && actual.weights[0] === actual.weights[1]
-    && actual.knots.length === 4 && actual.knots.every((knot, i) => knot === expected.knots[i])
-    && actual.controlPoints.length === 2 && actual.controlPoints.every((point, i) =>
+  return !!actual && !!expected && actual.degree === expected.degree && actual.weights.length === expected.weights.length
+    && actual.weights.every((weight, i) => weight > 0 && Number.isFinite(weight)
+      && weight / actual.weights[0] === expected.weights[i] / expected.weights[0])
+    && actual.knots.length === expected.knots.length && actual.knots.every((knot, i) => knot === expected.knots[i])
+    && actual.controlPoints.length === expected.controlPoints.length && actual.controlPoints.every((point, i) =>
       len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)));
 }
 
@@ -81,17 +83,23 @@ function joinOwners(body: Brep, edge: string, scaleMM: number) {
     const roundoff = 512 * Number.EPSILON * scaleMM;
     const cone = profile?.kind === 'line' && Math.min(profile.p[0], profile.q[0]) > roundoff
       && Math.abs(profile.p[0] - profile.q[0]) > roundoff && Math.abs(profile.p[1] - profile.q[1]) > roundoff ? revolution : undefined;
-    const kind = geometry.kind === 'cylinder' ? 'cylinder' : profile?.kind === 'arc' ? 'torus' : cone ? 'cone' : undefined;
+    const plane = geometry.kind === 'plane' ? geometry : undefined;
+    const kind = geometry.kind === 'cylinder' ? 'cylinder' : profile?.kind === 'arc' ? 'torus' : cone ? 'cone' : plane ? 'plane' : undefined;
     const torus = revolution?.profile.kind === 'arc' ? {
       center: add(revolution.c, scale(revolution.a, revolution.profile.c[1])), axis: revolution.a,
       major: revolution.profile.c[0], minor: revolution.profile.r,
     } : undefined;
     const cylinder = geometry.kind === 'cylinder' ? geometry : undefined;
-    return kind ? { use, face, surface, kind, torus, cylinder, cone } : undefined;
+    return kind ? { use, face, surface, kind, torus, cylinder, cone, plane } : undefined;
   });
   const [first, second] = owners;
   if (!first || !second || first.face.id === second.face.id) return;
   const cone = first.cone ?? second.cone, cylinder = first.cylinder ?? second.cylinder;
+  const plane = first.plane ?? second.plane;
+  if (plane) {
+    if (cone && len(cross(cone.a, plane.n)) <= 512 * Number.EPSILON) return [first, second];
+    return;
+  }
   if (cone) {
     const roundoff = 512 * Number.EPSILON * scaleMM;
     if (cylinder && len(cross(cone.a, cylinder.a)) * cylinder.r <= roundoff
@@ -107,7 +115,11 @@ function joinOwners(body: Brep, edge: string, scaleMM: number) {
     && Math.abs(dot(a.axis, b.axis)) * Math.max(a.major, b.major) <= roundoff) return [first, second];
 }
 
-/** Retain inherited whole circular joints on proved cylinder, cone and torus pairs after a native rebuild. */
+function circularOwnerBinding(edge: Curve, owner: NonNullable<ReturnType<typeof joinOwners>>[number], roundoff: number): Curve | undefined {
+  return owner.kind === 'plane' ? affinePlaneQuadraticBinding(edge, owner.surface, roundoff) : circularBinding(edge, owner.surface, roundoff);
+}
+
+/** Retain inherited whole circular joints on proved analytic face pairs after a native rebuild. */
 export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Brep {
   if (source.source.family !== 'sweep-curve') return result;
   const scaleMM = Math.max(1, geometryScaleMM(source.vertices.map(vertex => vertex.point)),
@@ -116,7 +128,7 @@ export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Bre
   const originals = source.edges.flatMap(edge => {
     if (edge.curve.degree !== 2 || !circleOf(edge.curve)) return [];
     const owners = joinOwners(source, edge.id, scaleMM);
-    if (!owners || !owners.every(owner => boundAs(owner.use.pcurve, circularBinding(edge.curve, owner.surface, roundoff)))) return [];
+    if (!owners || !owners.every(owner => boundAs(owner.use.pcurve, circularOwnerBinding(edge.curve, owner, roundoff)))) return [];
     return [{ edge, owners }];
   });
   const pairs = result.edges.flatMap(edge => {
@@ -144,10 +156,14 @@ export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Bre
         const a = old.cylinder, b = owner.cylinder;
         if (!a || !b || a.out !== b.out || Math.abs(a.r - b.r) > roundoff
           || len(cross(a.a, b.a)) * Math.max(a.r, b.r) > roundoff || len(cross(sub(a.c, b.c), a.a)) > roundoff) return;
+      } else if (owner.kind === 'plane') {
+        const a = old.plane, b = owner.plane;
+        if (!a || !b || dot(a.n, b.n) <= 0 || len(cross(a.n, b.n)) * scaleMM > roundoff
+          || Math.abs(dot(sub(a.o, b.o), a.n)) > roundoff) return;
       } else if (old.face.sense !== owner.face.sense || !sameSurfaceChart(old.surface, owner.surface)) {
         return;
       }
-      const binding = circularBinding(edge.curve, owner.surface, roundoff);
+      const binding = circularOwnerBinding(edge.curve, owner, roundoff);
       return binding && (!owner.use.pcurve || boundAs(owner.use.pcurve, binding)) ? binding : undefined;
     });
     if (bindings.every((binding): binding is Curve => !!binding))

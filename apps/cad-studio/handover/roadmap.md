@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2309 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2310 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2309](notes/chamfered-ring-box-subtract-2026-11-29/README.md), P5 rows 07 and 30. Keep the original cylinder and cone joins through the qualified box Subtract on the exact chamfered ring. Studio measures each joint after edit and fresh Open.
-- **Next MAIN:** D2310, P5 rows 07 and 30. Inspect the eight original cone and plane joins in the same box Subtract. Check the complete native chart binding before attempting to restore the missing pcurves.
+- **Current position:** [D2310](notes/chamfered-ring-cap-joins-2026-11-29/README.md), P5 rows 07 and 30. Keep the original cone and plane joins through the qualified box Subtract. Studio measures all eight restored joints at 45° after a cutter edit and fresh Open.
+- **Next MAIN:** D2311, P5 rows 07 and 30. Check a constant-radius Fillet on one complete original chamfered-ring rim for #10. Reproduce the Studio result before changing the kernel.
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
 - **Evidence correction:** D482 records2167 PASS/0 FAIL/2 existing SKIP in a later full-kernel run than D433. Neither result is a new full-suite PASS at this audit HEAD. [D482 record](notes/vertical-contact-refusal-2026-11-04/README.md).

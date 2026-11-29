@@ -8,7 +8,7 @@ import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { circleOf } from '../dist/brep/brep-tessellate.js';
 import { locateInRegion } from '../dist/brep/curved-arrangement.js';
-import { retainSweepCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
+import { circularBoundaryDirection, retainSweepCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
 
 const add = (a, b) => a.map((x, i) => x + b[i]);
 const sub = (a, b) => a.map((x, i) => x - b[i]);
@@ -950,14 +950,16 @@ const chamferedNotch = height => {
     { id: 'notch', kind: 'difference', target: 'w', tool: 'cutter' },
   ] };
 };
-const outerChamferRims = brep => brep.edges.filter(({ curve }) => {
+const chamferRims = (brep, radius, axial) => brep.edges.filter(({ curve }) => {
   if (curve.degree !== 2) return false;
   const [u, v] = curveDomain(curve), z = curve.controlPoints[0][2];
-  return Math.abs(Math.abs(z) - 1) < 1e-9 && [u, (u + v) / 2, v].every(t => {
+  return Math.abs(Math.abs(z) - axial) < 1e-9 && [u, (u + v) / 2, v].every(t => {
     const [x, y, height] = evaluateCurve(curve, t);
-    return Math.abs(height - z) < 1e-9 && Math.abs(Math.hypot(x, y) - 23) < 1e-9;
+    return Math.abs(height - z) < 1e-9 && Math.abs(Math.hypot(x, y) - radius) < 1e-9;
   });
 });
+const outerChamferRims = brep => chamferRims(brep, 23, 1);
+const chamferCapRims = brep => [...chamferRims(brep, 18, 2), ...chamferRims(brep, 22, 2)];
 
 test('a box notch preserves the four untouched exterior cylinder and cone joins', () => {
   for (const height of [1, 1.25]) {
@@ -1008,6 +1010,75 @@ test('a matching circular edge cannot borrow a changed cone chart or reversed co
     const repaired = retainSweepCircularJoinBindings(source.brep, altered);
     assert.ok(repaired.coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
   }
+});
+
+test('a box notch binds all eight cap half-circles in the merged affine charts', () => {
+  for (const height of [1, 1.25]) {
+    const snapshot = evaluateCadPart(chamferedNotch(height)), [{ brep }] = snapshot.outputs;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 1);
+    const rims = chamferCapRims(brep);
+    assert.equal(rims.length, 8);
+    const caps = new Set();
+    for (const edge of rims) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      for (const use of uses) {
+        assert.ok(use.pcurve, edge.name);
+        const owner = brep.faces.find(face => face.loops.includes(use.loop));
+        if (faceGeometry(owner).kind === 'plane') {
+          caps.add(owner.id);
+          assert.equal(use.pcurve.degree, edge.curve.degree);
+          assert.deepEqual(use.pcurve.knots, edge.curve.knots);
+          assert.deepEqual(use.pcurve.weights, edge.curve.weights);
+          assert.equal(use.pcurve.controlPoints.length, edge.curve.controlPoints.length);
+        } else {
+          assert.equal(use.pcurve.degree, 1);
+        }
+        const [lo, hi] = curveDomain(edge.curve);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          pointNear(evaluateSurface(owner.surface, u, v), evaluateCurve(edge.curve, t));
+        }
+      }
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      near(continuity.maximumAngleDegrees, 45);
+    }
+    assert.equal(caps.size, 2);
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('a circular cap join requires the original UV binding and a directed affine plane chart', () => {
+  const [{ brep: source }] = evaluateCadPart(document(joinedCircle(), chamferedSection)).outputs;
+  const [{ brep }] = evaluateCadPart(chamferedNotch(1)).outputs;
+  const edge = chamferCapRims(brep)[0];
+  const originals = chamferCapRims(source).filter(candidate => circularBoundaryDirection(edge.curve, candidate.curve, 1e-10));
+  assert.equal(originals.length, 1);
+  const [starter] = originals;
+  const owner = (body, rim) => body.faces.find(face => faceGeometry(face).kind === 'plane'
+    && body.coedges.some(use => use.edge === rim.id && face.loops.includes(use.loop)));
+  const cap = owner(brep, edge), originalCap = owner(source, starter);
+  assert.ok(cap && originalCap);
+  const originalUse = source.coedges.find(use => use.edge === starter.id && originalCap.loops.includes(use.loop));
+  const unbound = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id ? { ...use, pcurve: null } : use) };
+  const shiftedPole = ({ controlPoints }) => controlPoints.map((row, i) => row.map(([x, y, z], j) => [x, y, z + (i && j ? .125 : 0)]));
+  const modified = [
+    { ...cap, sense: cap.sense === 'forward' ? 'reversed' : 'forward' },
+    { ...cap, surface: { ...cap.surface, controlPoints: shiftedPole(cap.surface) } },
+    { ...cap, surface: { ...cap.surface, weights: [[1, 1], [1, 2]] } },
+    { ...cap, surface: { ...cap.surface, controlPoints: cap.surface.controlPoints.map(row => row.map(([x, y, z]) => [x + 100, y, z])) } },
+  ];
+  for (const replacement of modified) {
+    const altered = { ...unbound, faces: brep.faces.map(face => face.id === cap.id ? replacement : face) };
+    assert.ok(retainSweepCircularJoinBindings(source, altered).coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
+  }
+  const wrongUV = { ...originalUse.pcurve, controlPoints: originalUse.pcurve.controlPoints.map(([u, v, z], i) => [u + (i === 2 ? .01 : 0), v, z]) };
+  const alteredSource = { ...source, coedges: source.coedges.map(use => use.id === originalUse.id ? { ...use, pcurve: wrongUV } : use) };
+  const repaired = retainSweepCircularJoinBindings(alteredSource, unbound);
+  assert.ok(repaired.coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
 });
 
 const voidLoop = (left = .5, right = 1.5, top = 4) => lines([[left, 2], [right, 2], [right, top], [left, top]]);

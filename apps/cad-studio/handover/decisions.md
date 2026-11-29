@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2310: [D2310](notes/chamfered-ring-cap-joins-2026-11-29/README.md), #10. Restore original cone and cap circle bindings by mapping the full rational curve into each rebuilt affine plane chart.
+
 - D2309: [D2309](notes/chamfered-ring-box-subtract-2026-11-29/README.md), #10. Preserve original cylinder and cone circle bindings through the qualified box Subtract on the exact chamfered ring.
 
 - D2308: [D2308](notes/closed-chamfered-rectangle-cavity-2026-11-29/README.md), #10. Sweep one rectangular cavity inside the original chamfered section, with a separate inward closed shell and positive wall clearance.
