@@ -252,12 +252,44 @@ console.log('Packed public whole sweep owner and six assets passed bounded FRONT
 `;
   writeFileSync(join(temp,'sweep-smoke.mjs'),sweepSmoke);
   execFileSync(process.execPath,[join(temp,'sweep-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+  // Both complete exact owners use the packed public graph; conformance helpers stay outside the package.
+  for (const unit of ['arc', 'straight']) {
+    const exactSweepSmoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalExactSweep} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/exact-source.mjs')).href)};
+import {assertExactPublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/exact-images.mjs')).href)};
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw new Error('No navigator or GPU is allowed');}});
+// Resolve internal test dependencies from the actual public packed CAD entry, never repository src/dist.
+const cadEntry=new URL(import.meta.resolve('@barocss/cad'));
+const {evaluateSurfaceD1}=await import(new URL('./core/derivatives.js',cadEntry).href);
+const {brepBounds}=await import(new URL('./brep/brep-bounds.js',cadEntry).href);
+const unit=${JSON.stringify(unit)},capture=await runOriginalExactSweep({unit,repositoryRoot:${JSON.stringify(root)},nativeAPI,internalAPI:{evaluateSurfaceD1,brepBounds}});
+assert.equal(capture.nativePassed,true,'Every original exact sweep callback and native assertion must pass.');
+assert.equal(capture.acceptanceMode,'in-memory-original-assertions');assert.equal(Object.hasOwn(capture,'finalNativeRecordDurable'),false);
+assert.equal(capture.callbacks.length,unit==='arc'?14:4);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
+const output='exact-sweep-'+unit;mkdirSync(output);const assets=[];
+const result=await assertExactPublicImages(capture,projection,{unit,asset:(snapshot,name,value)=>{const filename=String(snapshot).padStart(3,'0')+'-'+name;writeFileSync(join(output,filename),value,{flag:'wx'});assets.push(filename);}});
+assert.deepEqual(result.errors,[]);assert.equal(result.missingWitnessPairs.length,0);assert.equal(capture.snapshots.length,unit==='arc'?40:11);assert.equal(result.cases.length,capture.snapshots.length);assert.equal(result.projectionCalls,2*capture.snapshots.length);assert.equal(result.renderCalls,6*capture.snapshots.length);assert.equal(result.witnessPairs,unit==='arc'?27:9);assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.exactTorusClaim,false);
+const expectedAssets=[];for(const snapshot of capture.snapshots)for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(String(snapshot.ordinal).padStart(3,'0')+'-'+layout+'.'+format);assert.deepEqual(assets.sort(),expectedAssets.sort());
+// Keep the compact bounded-test receipt separate from large raw document/native graph evidence.
+writeFileSync(join(output,'receipt.json'),JSON.stringify({unit,node:process.version,browser:false,gpu:false,acceptanceMode:capture.acceptanceMode,sourceProof:capture.sourceProof,callbacks:capture.callbacks.length,nativeCalls:capture.calls.length,snapshotsObserved:result.snapshotsObserved,projectionCalls:result.projectionCalls,renderCalls:result.renderCalls,witnessPairs:result.witnessPairs,missingWitnessPairs:result.missingWitnessPairs,errors:result.errors,wholeImageQualified:result.wholeImageQualified,generalPhysicalQualified:result.generalPhysicalQualified,exactTorusClaim:result.exactTorusClaim,assets},null,2)+String.fromCharCode(10),{flag:'wx'});
+console.log('Packed complete exact '+unit+' sweep passed bounded regression witnesses; full saved-proof parity and general physical/image scope are unqualified.');
+`;
+    writeFileSync(join(temp,'exact-sweep-'+unit+'-smoke.mjs'),exactSweepSmoke);
+    execFileSync(process.execPath,[join(temp,'exact-sweep-'+unit+'-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+  }
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
     cpSync(join(temp,'step-conformance'),join(destination,'step-conformance'),{recursive:true});
     cpSync(join(temp,'file-caller'),join(destination,'step-file-caller'),{recursive:true});
     cpSync(join(temp,'sweep-conformance'),join(destination,'sweep-conformance'),{recursive:true});
+    for (const unit of ['arc', 'straight']) cpSync(join(temp,'exact-sweep-'+unit),join(destination,'exact-sweep-'+unit),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');

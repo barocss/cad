@@ -59,6 +59,14 @@ Run `pnpm --filter @barocss/cad-projection test sweep-public sweep-source-contro
 
 This default sweep produces a faceted native B-rep. The projector retains that geometry; it does not replace it with a smooth torus. These bounded tests do not qualify every sweep mode, continuous contour accuracy or the whole image.
 
+### Repeat both exact sweep owners
+
+Run `pnpm --filter @barocss/cad-projection test exact-sweep-public exact-sweep-source-control` to repeat both complete original exact sweep owners. The arc owner has 14 callbacks and 40 returned snapshots; the straight owner has four callbacks and 11 snapshots. All original assertions, expected refusals and every live snapshot output remain intact. The tests produce 102 single/four-view projections and 306 single/four/small SVG/CPU PNG renders, with the camera above, quality 12, hidden lines off and selected blue fill.
+
+The portable tests check 36 source-fixed material/void pairs in selected TOP or FRONT four-view cells. They use JavaScript numbers, raw fill membership and decoded PNG RGB values. They do not check PNG CRCs, exact rational arithmetic, explicit stroke/boundary ambiguity or whole-own-value parity. A separate saved V5 audit passed 36 pairs / 72 rays with stronger saved-data checks. The other 15 snapshot occurrences retain original native criteria and image inventory only. This does not qualify all contours, bore-mouth visibility or the whole image.
+
+Focused public tests (2/2), source controls (7/7) and strict conformance types have passed at this checkpoint. Full Projection tests (256/256), library types/build and coverage checks have passed. The packed source-removed Node/strict ES2022/no-DOM consumer also passed both complete owners, all 51 snapshots and 36 bounded pairs; existing smoke, STEP and default-sweep checks remain included. These are additional exact-mode cases. The default omitted-mode sweep remains the original faceted 3103-face B-rep; quality 12 does not replace it with an analytic surface. General contour qualification remains open in [#820](https://github.com/barocss/cad/issues/820). Primary feature/export statuses are unchanged.
+
 ## API
 
 - `projectGeometry(items, options?)` projects a mixed scene and returns `{ views, diagnostics, notes, coverage, complete, partial }`.

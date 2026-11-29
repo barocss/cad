@@ -19170,5 +19170,127 @@
       "Per-family physical geometry, trims and continuous contours.",
       "A faceted source cannot gain an analytic surface through projection quality settings."
     ]
+  },
+  "exactSweepConformanceCheckpoint": {
+    "status": "bounded-portable-tests-and-packed-consumer-pass-general-qualification-pending",
+    "head": "f604495b7706f03ff49b37b37518f03c0f7e3e72",
+    "sourceOwners": [
+      {
+        "path": "packages/barocss-cad/test/exact-arc-sweep.test.mjs",
+        "sha256": "911c3c16d3150679a2f217f8cd10b02950e673c533200ec6a69ee7283884e34a",
+        "callbacks": 14,
+        "snapshots": 40
+      },
+      {
+        "path": "packages/barocss-cad/test/exact-straight-sweep.test.mjs",
+        "sha256": "bff55490defaa7a2cfc85b493882612c5c096ca41b007076d88a53c17cbb1875",
+        "callbacks": 4,
+        "snapshots": 11
+      }
+    ],
+    "source": "packages/barocss-cad-projection/conformance/exact-source.mjs",
+    "tests": [
+      "packages/barocss-cad-projection/test/exact-sweep-public.test.ts",
+      "packages/barocss-cad-projection/test/exact-sweep-source-control.test.ts"
+    ],
+    "nativeBaseline": {
+      "completeOwnerFiles": 25,
+      "tests": 271
+    },
+    "externalLiveCapture": {
+      "originalCallbacks": 18,
+      "snapshots": 51,
+      "expectedRefusals": 62,
+      "projectionCalls": 102,
+      "svgPngAssets": 306,
+      "allLiveSnapshotOutputsRetained": true,
+      "oldOOMFailurePreserved": true
+    },
+    "portableCI": {
+      "focusedPublicTests": 2,
+      "pureSourceControls": 7,
+      "strictConformanceTypes": true,
+      "sourceAfterExact": true,
+      "boundedWitnessPairs": 36,
+      "arithmetic": "JavaScript Number",
+      "checks": [
+        "Whole original owner source pins and assertions",
+        "All live snapshot outputs and observed projection/render counts",
+        "Source-fixed raw material/void fill membership",
+        "SVG layout and decoded PNG RGB points/dimensions"
+      ],
+      "notClaimed": [
+        "PNG CRC validation",
+        "Exact Fraction arithmetic",
+        "Explicit stroke/boundary ambiguity certification",
+        "Whole-own-value parity"
+      ],
+      "fullPackageTypesBuildCoverage": "PASS",
+      "packedConsumer": "PASS",
+      "fullProjectionTests": 256,
+      "fullProjectionFailedOrSkipped": 0,
+      "runtime443AndDist886Unchanged": true,
+      "broadReceipt": {
+        "phase": "broad",
+        "sha256": "0bfe92d01634381f3e71b800860c0499f963eefca1fdb3f99a0438fe83b0fcc9"
+      },
+      "packedReceipt": {
+        "phase": "packed-consumer",
+        "sha256": "b5036dbd0bc285f361c4cfcd62e08d782e90a1756c18f1b1ca4f307e629f8d74"
+      },
+      "packedSourceRemoved": true,
+      "packedStrictES2022NoDOM": true,
+      "packedWholeOwnersSnapshots": 51,
+      "packedProjectionCalls": 102,
+      "packedSvgPngAssets": 306,
+      "packedBoundedWitnessPairs": 36,
+      "existingSmokeSTEPAndDefaultSweepRetained": true
+    },
+    "externalSavedV5": {
+      "status": "bounded-pass",
+      "sourceFixedPairs": 36,
+      "rays": 72,
+      "otherOccurrencesInventoryOnly": 15,
+      "scope": "Separate stronger saved-data audit; not portable CI equivalence",
+      "evidence": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/f604-exact-sweep-live51-and-sparse36-pass/SUMMARY.json"
+    },
+    "segmentsPerQuarter": 12,
+    "hiddenLines": false,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "defaultOmittedMode": {
+      "sourceRepresentation": "faceted-native-brep",
+      "faces": 3103,
+      "unchanged": true
+    },
+    "featureAndExportStatusesPromoted": false,
+    "primaryCounts": {
+      "currentPass": 40,
+      "notRun": 29,
+      "historicalOnly": 6,
+      "recordedPass": 3
+    },
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "remaining": [
+      "General q12 contours and exact continuous silhouettes: https://github.com/barocss/cad/issues/820",
+      "All bore-mouth visibility and arbitrary sweep modes/parameters",
+      "Other 15 snapshots: image inventory and original native criteria only"
+    ]
   }
 }
