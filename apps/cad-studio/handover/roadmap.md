@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2294 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-29 · Priority authority: D520 · Latest delivery: D2295 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2294](notes/four-hexagon-walls-draft-2026-11-29/README.md), P5 rows 07 and 30. Four consecutive original hexagon walls share the same interior Draft neutral with three retained native edges through signed edits and fresh Open.
-- **Next MAIN:** D2295, P5 rows 07 and 30. Check a uniform closed Shell on the original revolved capsule for [#13](https://github.com/barocss/cad/issues/13). Verify the separate signed shells, remaining wall, radius refusal and actual Studio edit and fresh Open.
+- **Current position:** [D2295](notes/closed-revolved-capsule-shell-2026-11-29/README.md), P5 rows 07 and 30. The original closed capsule Shell has one separate inward native shell and passes the 1 to 2 mm edit, collapse refusal and fresh Studio Open.
+- **Next MAIN:** D2296, P2 rows 13 and 30. Verify Studio STEP exchange of the exact closed capsule Shell for [#16](https://github.com/barocss/cad/issues/16). Check the single inward cavity, native volume, wall thickness and stated exchange losses on reimport.
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
 - **Evidence correction:** D482 records2167 PASS/0 FAIL/2 existing SKIP in a later full-kernel run than D433. Neither result is a new full-suite PASS at this audit HEAD. [D482 record](notes/vertical-contact-refusal-2026-11-04/README.md).

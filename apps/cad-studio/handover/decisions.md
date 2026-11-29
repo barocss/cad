@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2295: [D2295](notes/closed-revolved-capsule-shell-2026-11-29/README.md), #13. Verify a closed capsule Shell with separate signed native boundaries and actual Studio edit and reopen.
+
 - D2294: [D2294](notes/four-hexagon-walls-draft-2026-11-29/README.md), #14. Draft four consecutive original hexagon walls about one interior neutral with all three common edges.
 
 - D2293: [D2293](notes/studio-browser-panel-routing-2026-11-29/README.md), #44. Extract Browser panels and preserve exact reveal, body-row edit source and reference placement.
