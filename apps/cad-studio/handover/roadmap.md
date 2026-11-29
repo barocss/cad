@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2336 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2337 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2336](notes/pinned-racetrack-access-proposal-2026-11-30/README.md), P5 rows 04, 07 and 30. The local Agent reviews the exact access Subtract image and port walls before Studio approval. The approved and reopened B-rep matches the manual cut.
-- **Next MAIN:** D2337, P5 rows 04 and 07, [#789](https://github.com/barocss/cad/issues/789). Show the exact access cut’s stock removal in Studio before approval. Distinguish it from the scene overlay and the sum of output volumes. Verify preview, approval and refusal when the reviewed source changes.
+- **Current position:** [D2337](notes/racetrack-stock-removal-preview-2026-11-30/README.md), P5 rows 04 and 07. Studio shows verified stock removal before access-cut approval. Changing the source clears the old review and prevents acceptance.
+- **Next MAIN:** D2338, P5 rows 07 and 30, [#785](https://github.com/barocss/cad/issues/785). Reproduce the open square-section helix on the current Exact Sweep path. Qualify the native result or implement the first missing fitted-frame path. Check its volume, shared boundaries and measured fit before Studio acceptance and fresh Open.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

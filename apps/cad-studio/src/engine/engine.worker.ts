@@ -21,8 +21,12 @@ import { WireReceiver, type WireDoc } from '@barocss/cad-model/engine/wireDoc';
 import { receiveStepMetadata, type StepMetadata } from './stepMetadata';
 import { mouldView } from './mouldView';
 import { proposalDiffFor } from '@barocss/cad-model/chat/proposalDiff';
+import { proposalIsStale } from '@barocss/cad-model/chat/proposals';
+import { racetrackAccessProposal, reviewedRacetrackAccessEvidence } from '@barocss/cad-model/chat/racetrackAccessProposalReview';
+import { requirementEvidenceRevision } from '@barocss/cad-model/util/digest';
 import { proposalDrawingCallouts } from './proposalDrawingCallouts';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import { checkOutput, diagnoseMesh, massPropertiesOf, repairMesh, stepMeshes, stepSizeProblem, stepTessellatedChars, type MeshRepairSteps } from '@barocss/cad';
 
 /** The STEP reply over the wire: the file, or the refusal's words (R7.3c: exportStudioStep throws; the wire keeps `{ error }`). */
@@ -47,7 +51,7 @@ export type WorkerRequest =
   | { type: 'section'; id: number; doc: WireDoc; revision: number }
   /** The mould's parting loops, and its halves when asked (G6: the tooling's Booleans, off the main thread). */
   | { type: 'mould'; id: number; doc: WireDoc; revision: number; halves: boolean; mould: StudioDoc['mould'] }
-  | { type: 'proposalDiff'; id: number; doc: WireDoc; proposed: WireDoc; revision: number; key: { revision: string; proposal: string } }
+  | { type: 'proposalDiff'; id: number; doc: WireDoc; proposed: WireDoc; revision: number; key: { revision: string; proposal: string }; review?: Proposal }
   | { type: 'proposalDrawingCallouts'; id: number; doc: WireDoc; proposed: WireDoc }
   | { type: 'stl'; id: number; doc: WireDoc; key: string; options?: { segmentsPerQuarter: number } }
   | { type: 'step'; id: number; doc: WireDoc; metadata: StepMetadata; name: string; meshes?: 'auto' | 'tessellated' | 'planar'; rootScope?: StudioStepRootScope }
@@ -225,10 +229,20 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     const a = evaluatePart(request.doc, request.revision, 8, 'read'), b = evaluatePart(proposed!, request.revision, 8, 'agent');
     if (!a.ok || !b.ok) { (self as unknown as Worker).postMessage({ id: request.id, diff: null, why: 'a side does not build' }); return; }
     let d: ReturnType<typeof proposalDiffFor> | null = null, why: string | null = null;
-    try { d = proposalDiffFor(request.key, { doc: request.doc, bodies: a.bodies }, { doc: proposed!, bodies: b.bodies }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+    let stockRemovedMM3: number | undefined;
+    try {
+      d = proposalDiffFor(request.key, { doc, bodies: a.bodies }, { doc: proposed!, bodies: b.bodies });
+      if (request.review && !proposalIsStale(request.review, requirementEvidenceRevision(doc))) {
+        const access = racetrackAccessProposal(doc, request.review);
+        if (access) stockRemovedMM3 = reviewedRacetrackAccessEvidence(doc, proposed!, access)?.racetrackAccess.volume.removed;
+      }
+    } catch (e) { why = e instanceof Error ? e.message : String(e); }
     const sides = d ? [d.added, d.removed] : [], bodies = sides.flatMap((m, i) => m ? [{ ...a.bodies[0], key: i ? 'removed' : 'added', mesh: m.mesh }] : []);
     const out = meshesOut.pack('proposalDiff', { ok: true, revision: request.revision, wallTime: 0, bodies });
-    (self as unknown as Worker).postMessage({ id: request.id, result: out.result, diff: d && { added: d.added ? d.added.volume : null, removed: d.removed ? d.removed.volume : null, changedFaces: d.changedFaces, method: d.method, why: d.why ?? null }, why }, out.transfer);
+    (self as unknown as Worker).postMessage({ id: request.id, result: out.result, diff: d && {
+      added: d.added?.volume ?? null, removed: d.removed?.volume ?? null, changedFaces: d.changedFaces, method: d.method, why: d.why ?? null,
+      ...(stockRemovedMM3 === undefined ? {} : { stockRemovedMM3 }),
+    }, why }, out.transfer);
   } else if (request.type === 'proposalDrawingCallouts') {
     try { post({ id: request.id, callouts: proposalDrawingCallouts(doc, proposed!) }); }
     catch (e) { post({ id: request.id, callouts: { error: e instanceof Error ? e.message : String(e) } }); }

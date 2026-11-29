@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2337: [D2337](notes/racetrack-stock-removal-preview-2026-11-30/README.md), #789. Show exact stock removal and label the independent scene and output volume changes before approval.
 - D2336: [D2336](notes/pinned-racetrack-access-proposal-2026-11-30/README.md), #789. Pin the local Agent access image, native walls and stock removal to the accepted Studio candidate.
 - D2335: [D2335](notes/paired-racetrack-access-cut-2026-11-30/README.md), #787. Restore native edge bindings after a box opens the second racetrack cavity.
 - D2334: [D2334](notes/pinned-paired-racetrack-cavity-depth-review-2026-11-30/README.md), #789. Pin the second cavity depth image and moved-wall inspection to the same native candidate.

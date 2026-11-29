@@ -6,6 +6,7 @@ import { rememberFaceTable } from '@barocss/cad-model/assembly/faces';
 import type { EvalResult, PartSlot, VolumeEvaluation, StudioStep, StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
 import { MeshReceiver, type WireResult } from '@barocss/cad-model/engine/meshWire';
 import type { DisplayMesh } from '@barocss/cad-model/engine/mesh';
+import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 /** A proposal's diff as the viewport overlays it (G12). */
 export interface ProposalOverlay {
   added: { mesh: DisplayMesh; volume: number } | null;
@@ -13,6 +14,7 @@ export interface ProposalOverlay {
   changedFaces: { name: string; kind: 'added' | 'removed' | 'changed' }[];
   method: 'boolean' | 'faces';
   why: string | null;
+  stockRemovedMM3?: number;
   directSheets?: { positions: Float32Array; normals: Float32Array; indices: Uint32Array }[];
 }
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -42,6 +44,12 @@ export type FaceEndDistanceReply = { distance: number } | { error: string };
 export type MidpointPlaneReply = { plane: SketchPlane } | { error: string };
 export type FootprintReply = { sketch: SketchNode } | { error: string };
 export type VolumeReply = VolumeEvaluation | { ok: false; error: 'stopped' };
+
+// A review depends on the authored revision fields. Transport the nodes through the usual shared table.
+function packProposalReview(wire: WireSender, doc: StudioDoc) {
+  const packed = wire.pack(doc, { assemblyCuts: true });
+  return { ...packed, doc: { ...doc, nodes: packed.doc.nodes, proposals: undefined, history: undefined } };
+}
 
 /** An evaluation's face table kept on this side (by the part's content), so face reads here do not evaluate it again (PERF3 A1). */
 function remembered(doc: StudioDoc, r: EvalResult): void { if (r.ok && r.faceTable) rememberFaceTable(doc, r.faceTable); }
@@ -318,20 +326,22 @@ export class EngineClient {
    * What a proposal adds to and takes from the part (G12, `proposalDiff` in the worker, kept there by `key`): the added and
    * removed material's meshes and volumes, the faces by persistent name, and the method ('faces': the Boolean refused, why).
    */
-  proposalDiff(base: StudioDoc, proposed: StudioDoc, revision: number, key: { revision: string; proposal: string }): Promise<ProposalOverlay | { error: string }> {
+  proposalDiff(base: StudioDoc, proposed: StudioDoc, revision: number, key: { revision: string; proposal: string }, review?: Proposal): Promise<ProposalOverlay | { error: string }> {
     const id = this.next++;
     return new Promise(resolve => {
       this.pending.set(id, data => {
-        const d = data as { result?: EvalResult; diff: { added: number | null; removed: number | null; changedFaces: { name: string; kind: 'added' | 'removed' | 'changed' }[]; method: 'boolean' | 'faces'; why: string | null } | null; why: string | null };
+        const d = data as { result?: EvalResult; diff: (Omit<ProposalOverlay, 'added' | 'removed' | 'directSheets'> & { added: number | null; removed: number | null }) | null; why: string | null };
         if (!d.diff) { resolve({ error: d.why ?? 'stopped' }); return; }
         const bodies = d.result?.ok ? d.result.bodies : [], mesh = (k: string) => bodies.find(b => b.key === k)?.mesh ?? null;
-        resolve({ added: d.diff.added !== null ? { mesh: mesh('added')!, volume: d.diff.added } : null, removed: d.diff.removed !== null ? { mesh: mesh('removed')!, volume: d.diff.removed } : null, changedFaces: d.diff.changedFaces, method: d.diff.method, why: d.diff.why });
+        const { added, removed, ...details } = d.diff;
+        resolve({ ...details, added: added !== null ? { mesh: mesh('added')!, volume: added } : null, removed: removed !== null ? { mesh: mesh('removed')!, volume: removed } : null });
       });
       this.slots.set(id, 'proposalDiff');
       // (The base, then the proposal: the worker unpacks them in that order.)
       this.post(id, () => {
-        const baseWire = this.wire!.pack(base), proposedWire = this.wire!.pack(proposed);
-        return { type: 'proposalDiff', id, doc: baseWire, proposed: proposedWire, revision, key };
+        const baseWire = review ? packProposalReview(this.wire!, base) : this.wire!.pack(base);
+        const proposedWire = review ? packProposalReview(this.wire!, proposed) : this.wire!.pack(proposed);
+        return { type: 'proposalDiff', id, doc: baseWire, proposed: proposedWire, revision, key, review };
       });
     });
   }
@@ -341,12 +351,7 @@ export class EngineClient {
     return new Promise(resolve => {
       this.pending.set(id, data => resolve((data as { callouts?: ProposalCalloutReply }).callouts ?? { error: 'Drawing check stopped.' }));
       this.post(id, () => {
-        // Preserve authored drawing inputs while using the existing worker's node and blob transfer.
-        const pack = (doc: StudioDoc) => {
-          const wire = this.wire!.pack(doc, { assemblyCuts: true });
-          return { ...wire, doc: { ...doc, nodes: wire.doc.nodes, proposals: undefined, history: undefined } };
-        };
-        return { type: 'proposalDrawingCallouts', id, doc: pack(working), proposed: pack(candidate) };
+        return { type: 'proposalDrawingCallouts', id, doc: packProposalReview(this.wire!, working), proposed: packProposalReview(this.wire!, candidate) };
       });
     });
   }

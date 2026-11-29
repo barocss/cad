@@ -7,6 +7,8 @@ import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import { useProposalPreview } from '../src/state/useProposalPreview';
 import { ProposalBrowser } from '../src/ui/ProposalBrowser';
 import { Lanes } from '../src/engine/lanes';
+import type { ProposalOverlay } from '../src/engine/client';
+import { proposalChips } from '../src/viewport/renderer';
 
 // Actual hook via React SSR and actual card JSX. This does not qualify mounted
 // App transitions or the pre-existing in-flight review/edit race.
@@ -138,6 +140,32 @@ test('preview volume-change copy retains pending and unavailable states', () => 
   ghost.placed = { kind: 'ready', volumeChange: null } as unknown as NonNullable<typeof ghost.placed>;
   props.massReady = true;
   assert.equal(content(delta(ProposalBrowser(props))), 'unavailable');
+});
+
+test('verified stock removal and output volume are distinct and stale cards hide stock', () => {
+  const state = controller();
+  type Body = Parameters<typeof ProposalBrowser>[0]['bodies'][number];
+  const ghost: NonNullable<Controller['ghost']> = { id: proposal.id, session: 0, base: state.doc, proposal, bodies: [{ volume: 98 } as Body],
+    placed: null, after: true, full: state.doc, shown: state.doc, parts: [], leaveOut: [] };
+  const overlay: ProposalOverlay = { added: null, removed: null, changedFaces: [], method: 'boolean', why: null, stockRemovedMM3: 2 };
+  const props: Parameters<typeof ProposalBrowser>[0] = { controller: { ...state.api, ghost, isStale: () => false, proposalOverlay: overlay },
+    doc: state.doc, bodies: [{ volume: 103 } as Body], fresh: true, massReady: true, placedPreviewEnabled: true, decidedShown: false, setDecidedShown: () => {} };
+  const field = (view: unknown, label: string) => elements(view).find(element => element.props['aria-label'] === label);
+  const view = ProposalBrowser(props);
+  assert.equal(content(field(view, 'Stock removed')), '2 mm³');
+  assert.match(content(field(view, 'Output volume change')), /^−5 mm³/);
+  assert.equal(field(view, 'Volume change'), undefined);
+  const stale = ProposalBrowser({ ...props, controller: { ...props.controller, isStale: () => true } });
+  assert.equal(field(stale, 'Stock removed'), undefined);
+  assert.ok(button(stale, 'Rebase & preview'));
+});
+
+test('verified stock reviews label scene chips and keep fractional scene volume', () => {
+  type Mesh = NonNullable<ProposalOverlay['removed']>['mesh'];
+  const mesh = { indices: new Uint32Array([0, 1, 2]), bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as Mesh;
+  const overlay: ProposalOverlay = { added: null, removed: { mesh, volume: 4.5 }, changedFaces: [], method: 'boolean', why: null };
+  assert.equal(proposalChips(overlay)[0].text, '−5 mm³');
+  assert.equal(proposalChips({ ...overlay, stockRemovedMM3: 3 })[0].text, 'Scene −4.5 mm³');
 });
 
 
