@@ -8,6 +8,7 @@ import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { circleOf } from '../dist/brep/brep-tessellate.js';
 import { locateInRegion } from '../dist/brep/curved-arrangement.js';
+import { retainSweepCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
 
 const add = (a, b) => a.map((x, i) => x + b[i]);
 const sub = (a, b) => a.map((x, i) => x - b[i]);
@@ -939,6 +940,74 @@ test('the chamfered circular ring refuses axis contact, unequal cuts and roll mi
   refuse(path, { ...chamferedSection, points: [[-2.25, -2], ...chamferedSection.points.slice(1)] }, 'CAPABILITY', /aligned chamfered rectangle/);
   refuse(path, { ...chamferedSection, plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [Math.SQRT1_2, 0, Math.SQRT1_2] } },
     'CAPABILITY', /chamfered rectangular sweep needs the sketch axes aligned/);
+});
+
+const chamferedNotch = height => {
+  const stock = document(joinedCircle(), chamferedSection);
+  return { ...stock, features: [...stock.features,
+    { id: 'cutter-profile', kind: 'sketch', profile: 'rectangle', min: [20, -.75], max: [24, .75] },
+    { id: 'cutter', kind: 'extrude', sketch: 'cutter-profile', from: -.5, height },
+    { id: 'notch', kind: 'difference', target: 'w', tool: 'cutter' },
+  ] };
+};
+const outerChamferRims = brep => brep.edges.filter(({ curve }) => {
+  if (curve.degree !== 2) return false;
+  const [u, v] = curveDomain(curve), z = curve.controlPoints[0][2];
+  return Math.abs(Math.abs(z) - 1) < 1e-9 && [u, (u + v) / 2, v].every(t => {
+    const [x, y, height] = evaluateCurve(curve, t);
+    return Math.abs(height - z) < 1e-9 && Math.abs(Math.hypot(x, y) - 23) < 1e-9;
+  });
+});
+
+test('a box notch preserves the four untouched exterior cylinder and cone joins', () => {
+  for (const height of [1, 1.25]) {
+    const snapshot = evaluateCadPart(chamferedNotch(height)), [output] = snapshot.outputs;
+    const { brep } = output, report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 1);
+    assert.equal(output.representation, 'curved');
+    const strip = .75 * Math.sqrt(529 - .75 ** 2) + 529 * Math.asin(.75 / 23) - 30;
+    for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+      const expected = 880 * Math.PI - height * strip;
+      near(mass.volume, expected);
+      near(mass.centroid[2], -height * strip * (-.5 + height / 2) / expected);
+    }
+    const rims = outerChamferRims(brep);
+    assert.equal(rims.length, 4);
+    for (const edge of rims) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      for (const use of uses) {
+        assert.ok(use.pcurve, edge.name);
+        const owner = brep.faces.find(face => face.loops.includes(use.loop)), [lo, hi] = curveDomain(edge.curve);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          pointNear(evaluateSurface(owner.surface, u, v), evaluateCurve(edge.curve, t));
+        }
+      }
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      near(continuity.maximumAngleDegrees, 45);
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('a matching circular edge cannot borrow a changed cone chart or reversed cone owner', () => {
+  const [source] = evaluateCadPart(document(joinedCircle(), chamferedSection)).outputs;
+  const [{ brep }] = evaluateCadPart(chamferedNotch(1)).outputs;
+  const edge = outerChamferRims(brep)[0], z = edge.curve.controlPoints[0][2];
+  const owner = brep.faces.find(face => faceGeometry(face).kind === 'other'
+    && brep.coedges.some(use => use.edge === edge.id && face.loops.includes(use.loop)));
+  assert.ok(owner);
+  const unbound = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id ? { ...use, pcurve: null } : use) };
+  const shifted = { ...owner.surface, controlPoints: owner.surface.controlPoints.map(row =>
+    row.map(([x, y, axial]) => [x, y, Math.abs(axial - z) < 1e-9 ? axial : axial + .125])) };
+  for (const replacement of [{ ...owner, surface: shifted }, { ...owner, sense: owner.sense === 'forward' ? 'reversed' : 'forward' }]) {
+    const altered = { ...unbound, faces: brep.faces.map(face => face.id === owner.id ? replacement : face) };
+    const repaired = retainSweepCircularJoinBindings(source.brep, altered);
+    assert.ok(repaired.coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
+  }
 });
 
 const voidLoop = (left = .5, right = 1.5, top = 4) => lines([[left, 2], [right, 2], [right, top], [left, top]]);

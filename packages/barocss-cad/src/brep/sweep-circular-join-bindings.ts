@@ -60,6 +60,15 @@ function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
       len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)));
 }
 
+function sameSurfaceChart(a: Surface, b: Surface): boolean {
+  const equal = (left: readonly number[], right: readonly number[]) =>
+    left.length === right.length && left.every((value, i) => value === right[i]);
+  return a.degreeU === b.degreeU && a.degreeV === b.degreeV && equal(a.knotsU, b.knotsU) && equal(a.knotsV, b.knotsV)
+    && a.weights.length === b.weights.length && a.weights.every((row, i) => equal(row, b.weights[i]))
+    && a.controlPoints.length === b.controlPoints.length && a.controlPoints.every((row, i) =>
+      row.length === b.controlPoints[i].length && row.every((point, j) => equal(point, b.controlPoints[i][j])));
+}
+
 function joinOwners(body: Brep, edge: string, scaleMM: number) {
   const uses = body.coedges.filter(use => use.edge === edge);
   if (uses.length !== 2 || uses[0].twin !== uses[1].id || uses[1].twin !== uses[0].id || uses[0].sense === uses[1].sense) return;
@@ -68,16 +77,27 @@ function joinOwners(body: Brep, edge: string, scaleMM: number) {
     if (faces.length !== 1 || faces[0].surface.kind !== 'surface') return;
     const face = faces[0], surface = face.surface as Surface;
     const geometry = faceGeometry(face, scaleMM), revolution = geometry.kind === 'other' ? revolutionOf(surface, scaleMM) : undefined;
-    const kind = geometry.kind === 'cylinder' ? 'cylinder' : revolution?.profile.kind === 'arc' ? 'torus' : undefined;
+    const profile = revolution?.profile;
+    const roundoff = 512 * Number.EPSILON * scaleMM;
+    const cone = profile?.kind === 'line' && Math.min(profile.p[0], profile.q[0]) > roundoff
+      && Math.abs(profile.p[0] - profile.q[0]) > roundoff && Math.abs(profile.p[1] - profile.q[1]) > roundoff ? revolution : undefined;
+    const kind = geometry.kind === 'cylinder' ? 'cylinder' : profile?.kind === 'arc' ? 'torus' : cone ? 'cone' : undefined;
     const torus = revolution?.profile.kind === 'arc' ? {
       center: add(revolution.c, scale(revolution.a, revolution.profile.c[1])), axis: revolution.a,
       major: revolution.profile.c[0], minor: revolution.profile.r,
     } : undefined;
     const cylinder = geometry.kind === 'cylinder' ? geometry : undefined;
-    return kind ? { use, face, surface, kind, torus, cylinder } : undefined;
+    return kind ? { use, face, surface, kind, torus, cylinder, cone } : undefined;
   });
   const [first, second] = owners;
   if (!first || !second || first.face.id === second.face.id) return;
+  const cone = first.cone ?? second.cone, cylinder = first.cylinder ?? second.cylinder;
+  if (cone) {
+    const roundoff = 512 * Number.EPSILON * scaleMM;
+    if (cylinder && len(cross(cone.a, cylinder.a)) * cylinder.r <= roundoff
+      && len(cross(sub(cone.c, cylinder.c), cylinder.a)) <= roundoff) return [first, second];
+    return;
+  }
   if (first.kind !== second.kind) return [first, second];
   // Two perpendicular quarter carriers have no cylinder owner to distinguish the two uses.
   // Keep only regular tori with perpendicular native axes; signed use and carrier identity
@@ -87,7 +107,7 @@ function joinOwners(body: Brep, edge: string, scaleMM: number) {
     && Math.abs(dot(a.axis, b.axis)) * Math.max(a.major, b.major) <= roundoff) return [first, second];
 }
 
-/** Retain only inherited whole circular cylinder/bend or perpendicular bend/bend joints after a native rebuild. */
+/** Retain inherited whole circular joints on proved cylinder, cone and torus pairs after a native rebuild. */
 export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Brep {
   if (source.source.family !== 'sweep-curve') return result;
   const scaleMM = Math.max(1, geometryScaleMM(source.vertices.map(vertex => vertex.point)),
@@ -120,10 +140,12 @@ export function retainSweepCircularJoinBindings(source: Brep, result: Brep): Bre
         const a = old.torus, b = owner.torus;
         if (!a || !b || len(sub(a.center, b.center)) > roundoff || Math.abs(a.major - b.major) > roundoff
           || Math.abs(a.minor - b.minor) > roundoff || len(cross(a.axis, b.axis)) * Math.max(a.major, b.major) > roundoff) return;
-      } else {
+      } else if (owner.kind === 'cylinder') {
         const a = old.cylinder, b = owner.cylinder;
         if (!a || !b || a.out !== b.out || Math.abs(a.r - b.r) > roundoff
           || len(cross(a.a, b.a)) * Math.max(a.r, b.r) > roundoff || len(cross(sub(a.c, b.c), a.a)) > roundoff) return;
+      } else if (old.face.sense !== owner.face.sense || !sameSurfaceChart(old.surface, owner.surface)) {
+        return;
       }
       const binding = circularBinding(edge.curve, owner.surface, roundoff);
       return binding && (!owner.use.pcurve || boundAs(owner.use.pcurve, binding)) ? binding : undefined;
