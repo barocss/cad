@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2322: [D2322](notes/pinned-racetrack-bore-review-2026-11-29/README.md), #324. Give the pending bore proposal revision-pinned Agent render and inspection. Bind the candidate to the approved native body and verify the preserved exterior.
+
 - D2321: [D2321](notes/agent-annular-racetrack-bore-2026-11-29/README.md), #324. Compare the explicit Studio approval of a local Agent bore proposal with a manual edit and verify the reopened cavity.
 
 - D2320: [D2320](notes/exact-annular-racetrack-sweep-2026-11-29/README.md), #10. Add one concentric bore to the exact closed racetrack and check wall clearance, signed shells and the reopened cavity.

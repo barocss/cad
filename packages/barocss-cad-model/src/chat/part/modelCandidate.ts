@@ -12,6 +12,7 @@ import { pairedElbowInletPlaneProposal, pairedElbowOutletPlaneProposal, reviewed
 import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTiltedOutletProposal, reviewedPairedTiltedInletEvidence, reviewedPairedTiltedOppositeCapEvidence, reviewedPairedTiltedOutletEvidence } from '../pairedTiltedOutletProposalReview';
 import { proposalIsStale } from '../proposals';
 import { perpendicularAnnularOutletProposal, reviewedPerpendicularAnnularOutletEvidence } from '../perpendicularAnnularOutletProposalReview';
+import { racetrackBoreProposal, reviewedRacetrackBoreEvidence } from '../racetrackBoreProposalReview';
 import { trapezoidalCavityProposal, reviewedTrapezoidalCavityEvidence } from '../trapezoidalCavityProposalReview';
 import { rectangularDuctProposal, reviewedRectangularDuctEvidence } from '../rectangularDuctProposalReview';
 import { rectangularDuctIntersectionProposal, reviewedRectangularDuctIntersectionEvidence } from '../rectangularDuctIntersectionProposalReview';
@@ -51,6 +52,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
     return refuse('MODEL_REVIEW_BASE_STALE', 'The base part changed. Read query.rebuild and proposals.list before reviewing again.');
   const matches = (state.doc.proposals ?? []).filter(entry => entry.id === proposal);
   const pending = matches.length === 1 ? matches[0] : undefined;
+  const racetrack = pending && racetrackBoreProposal(state.doc, pending);
   const cavityEdit = pending && trapezoidalCavityProposal(state.doc, pending);
   const rib = pending && attachedRibProposal(state.doc, pending);
   const lockedPlate = pending && lockedPlateProposal(state.doc, pending);
@@ -68,7 +70,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
   const tiltedOutlet = pending && pairedTiltedOutletProposal(state.doc, pending);
   const tiltedInlet = pending && !tiltedOutlet ? pairedTiltedInletProposal(state.doc, pending) : undefined;
   const tiltedOpposite = pending && !tiltedOutlet && !tiltedInlet ? pairedTiltedOppositeCapProposal(state.doc, pending) : undefined;
-  const proposalRevision = cavityEdit?.revision ?? rib?.revision ?? lockedPlate?.revision ?? boreEdit?.revision ?? cornerEdit?.revision ?? resizeEdit?.revision ?? duct?.revision ?? ductCut?.revision ??
+  const proposalRevision = racetrack?.revision ?? cavityEdit?.revision ?? rib?.revision ?? lockedPlate?.revision ?? boreEdit?.revision ?? cornerEdit?.revision ?? resizeEdit?.revision ?? duct?.revision ?? ductCut?.revision ??
     outlet?.revision ?? inlet?.revision ?? outletPlane?.revision ?? inletPlane?.revision ?? tiltedOutlet?.revision ?? tiltedInlet?.revision ?? tiltedOpposite?.revision ?? annularOutlet?.revision;
   if (!pending || !proposalRevision)
     return refuse('MODEL_REVIEW_UNAVAILABLE', 'Choose a unique open proposal with a modelReviewRevision from proposals.list.');
@@ -77,7 +79,10 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
 
   const preview = await previewProposalWith(dispatch, state, proposal, evaluate);
   if ('error' in preview) return refuse('MODEL_REVIEW_REPLAY_FAILED', preview.error);
-  const evidence = cavityEdit ? reviewedTrapezoidalCavityEvidence(state.doc, preview.doc, cavityEdit)
+  const racetrackEvidence = racetrack && reviewedRacetrackBoreEvidence(state.doc, preview.doc, racetrack);
+  if (racetrack && !racetrackEvidence)
+    return refuse('MODEL_REVIEW_REPLAY_FAILED', 'The original exterior and revised native bore could not be verified.');
+  const evidence = racetrackEvidence ?? (cavityEdit ? reviewedTrapezoidalCavityEvidence(state.doc, preview.doc, cavityEdit)
     : rib ? reviewedAttachedRibEvidence(state.doc, preview.doc, rib)
     : lockedPlate ? reviewedLockedPlateEvidence(preview.doc, preview.bodies, lockedPlate.reference)
     : boreEdit ? boredWallEvidence(preview.doc, boreEdit)
@@ -92,7 +97,7 @@ export async function reviewModelCandidate(state: ChatState, args: Record<string
                     : tiltedOutlet ? reviewedPairedTiltedOutletEvidence(state.doc, preview.doc, tiltedOutlet)
                       : tiltedInlet ? reviewedPairedTiltedInletEvidence(state.doc, preview.doc, tiltedInlet)
                         : tiltedOpposite ? reviewedPairedTiltedOppositeCapEvidence(state.doc, preview.doc, tiltedOpposite)
-                          : annularOutlet && reviewedPerpendicularAnnularOutletEvidence(state.doc, state.bodies, preview.doc, annularOutlet);
+                          : annularOutlet && reviewedPerpendicularAnnularOutletEvidence(state.doc, state.bodies, preview.doc, annularOutlet));
   if (!evidence) return refuse('MODEL_REVIEW_REPLAY_FAILED', 'The native geometry of this proposal could not be verified.');
   if ('error' in evidence) return refuse('MODEL_REVIEW_REPLAY_FAILED', evidence.error);
   const { brep, ...geometry } = evidence;
