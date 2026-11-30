@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2377: [Carry a centered square opening along a closed cubic Sweep](notes/closed-cubic-sweep-opening-2026-11-30/README.md), #786. Verify the independent inner shell, native ownership and Studio Section and reopen.
+
 - D2376: [Vary twist and scale along a closed cubic Sweep](notes/closed-cubic-sweep-section-law-2026-11-30/README.md), #786. Verify independent controls, native seam, History and local Agent approval.
 
 - D2375: [Orient a closed cubic Sweep with a guide](notes/closed-cubic-sweep-guide-2026-11-30/README.md), #786. Verify transverse alignment, the native seam, History replacement and local Agent approval.

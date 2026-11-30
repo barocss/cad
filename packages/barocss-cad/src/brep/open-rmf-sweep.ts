@@ -2,7 +2,7 @@ import { maxOf, minOf } from '../core/extent.js';
 import { basis, curveDomain, curveEvaluator } from '../core/math.js';
 import { add, cross, dist, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
-import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -10,6 +10,7 @@ import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInpu
 import { checkClosedSweepJoins, fitClosedSweep, type SweepRailSpan } from './closed-rmf-fit.js';
 import { closedSweepSectionLawValid, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { prepareClosedSweepGuide } from './closed-rmf-guide.js';
+import { closedSquareOpening, fittedOpeningTracks, squareSection } from './fitted-sweep-square-section.js';
 import { cubicClearsRadius } from './open-rmf-curvature.js';
 import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
@@ -46,7 +47,7 @@ type FramedStation = Station & { corners: Section };
 const four = [0, 1, 2, 3] as const;
 const mapFour = <T>(map: (index: typeof four[number]) => T): Four<T> => [map(0), map(1), map(2), map(3)];
 const degree = 5;
-const lineKnots = [0, 0, 1, 1];
+const lineKnots = [0, 0, 1, 1], quadraticKnots = [0, 0, 0, 1, 1, 1], quadraticWeights = [1, 1, 1];
 const fitPoleCounts = [8, 12, 16];
 // A two-join fit has three degree-five carriers with shared endpoints. Give each
 // carrier up to two extra knots, within the native limit of 16 poles per wall.
@@ -57,19 +58,6 @@ const fourSpanSplitPoleCounts = [19, 20, 21];
 const capChart = (): Section => [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
 // Fixed work limits. The fitter also obeys the 16-pole native surface axis limit.
 const stationIntervals = 64;
-
-function squareSection(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse, scope = 'open') {
-  if (outer.length !== 4 || outer.some(side => side.kind !== 'line'))
-    return refuse('CAPABILITY', `[OPEN_SWEEP_PROFILE] Fitted ${scope} sweep needs one square with straight sides.`);
-  const loop = buildProfileLoop(outer);
-  const corners = mapFour(i => sub([...loop.segments[i].start, 0], [...loop.centroid, 0]));
-  const sides = mapFour(i => sub(corners[(i + 1) % 4], corners[i]));
-  const side = len(sides[0]), lengthSlack = 256 * Number.EPSILON * Math.max(1, geometryScaleMM(corners, outer.map(s => s.start)));
-  if (sides.some((vector, i) => Math.abs(len(vector) - side) > lengthSlack
-    || Math.abs(dot(vector, sides[(i + 1) % 4])) > lengthSlack * side))
-    return refuse('CAPABILITY', `[OPEN_SWEEP_PROFILE] Fitted ${scope} sweep needs a square.`);
-  return { corners, side, radius: maxOf(corners.map(len)), tags: loop.reversed ? tags?.outer.slice().reverse() : tags?.outer };
-}
 
 function bezierSpans(curve: Curve): RailSpan[] {
   const breaks = [...new Set(curve.knots)];
@@ -381,7 +369,7 @@ function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: num
   }
 }
 
-function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined): ReturnType<typeof buildBrep> {
+function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined, cavityMiddles?: Four<Curve>): ReturnType<typeof buildBrep> {
   const { tracks, knots } = fit, start = knots[0], end = knots[knots.length - 1];
   const makeLine = (id: string, a: Point, b: Point, lo = 0, hi = 1): Curve =>
     ({ kind: 'curve', id, degree: 1, knots: [lo, lo, hi, hi], controlPoints: [a, b], weights: [1, 1] });
@@ -395,7 +383,10 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined): 
   const vertices = capIndices.flatMap(end => four.map(i => ({ id: vertex(end, i), point: at(end, i) })));
   const rims = capIndices.flatMap(end => four.map(i => {
     const next = (i + 1) % 4, edge = rim(end, i);
-    return { id: edge, name: edge, curve: makeLine(edge + 'c', at(end, i), at(end, next)), vertices: [vertex(end, i), vertex(end, next)] as const };
+    const middle = cavityMiddles?.[i].controlPoints;
+    const boundary: Curve = middle ? { kind: 'curve', id: edge + 'c', degree: 2, knots: quadraticKnots, weights: quadraticWeights,
+      controlPoints: [at(end, i), middle[end === 'start' ? 0 : middle.length - 1], at(end, next)] } : makeLine(edge + 'c', at(end, i), at(end, next));
+    return { id: edge, name: edge, curve: boundary, vertices: [vertex(end, i), vertex(end, next)] as const };
   }));
   // Keep the same references that the mesh uses for picks and existing saved feature recipes.
   const edges: BrepBuildInput['edges'] = [...rims, ...tracks.map((curve, i) =>
@@ -404,16 +395,23 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined): 
     ({ edge, sense, pcurve: makeLine(id, a, b, lo, hi) });
   const faces: BrepFaceInput[] = four.map(i => {
     const next = (i + 1) % 4, face = `${id}_side${i}`;
-    return { id: face, name: sideName(id, i, tags), sense: 'forward',
-      surface: { kind: 'surface', id: face + 's', degreeU: 1, degreeV: degree, knotsU: lineKnots, knotsV: knots,
-        weights: [tracks[i].weights, tracks[next].weights], controlPoints: [tracks[i].controlPoints, tracks[next].controlPoints] },
-      loops: [{ kind: 'outer', uses: [
-        use(face + '_pc0', rim('start', i), 'forward', [0, start, 0], [1, start, 0]),
-        use(face + '_pc1', tracks[next].id, 'forward', [1, start, 0], [1, end, 0], start, end),
-        use(face + '_pc2', rim('end', i), 'reversed', [0, end, 0], [1, end, 0]),
-        use(face + '_pc3', tracks[i].id, 'reversed', [0, start, 0], [0, end, 0], start, end),
-      ] }] };
+    const rows = cavityMiddles ? [tracks[i], cavityMiddles[i], tracks[next]] : [tracks[i], tracks[next]];
+    const uses = [
+      use(face + '_pc0', rim('start', i), 'forward', [0, start, 0], [1, start, 0]),
+      use(face + '_pc1', tracks[next].id, 'forward', [1, start, 0], [1, end, 0], start, end),
+      use(face + '_pc2', rim('end', i), 'reversed', [0, end, 0], [1, end, 0]),
+      use(face + '_pc3', tracks[i].id, 'reversed', [0, start, 0], [0, end, 0], start, end),
+    ];
+    if (cavityMiddles) uses.reverse();
+    return { id: face, name: sideName(id, i, tags), sense: cavityMiddles ? 'reversed' : 'forward',
+      surface: { kind: 'surface', id: face + 's', degreeU: cavityMiddles ? 2 : 1, degreeV: degree,
+        knotsU: cavityMiddles ? quadraticKnots : lineKnots, knotsV: knots,
+        weights: rows.map(track => track.weights), controlPoints: rows.map(track => track.controlPoints) },
+      loops: [{ kind: 'outer', uses: cavityMiddles ? uses.map(({ edge, sense, pcurve }) =>
+        ({ edge, sense: sense === 'forward' ? 'reversed' : 'forward', pcurve })) : uses }] };
   });
+  if (cavityMiddles) return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
+    bodies: [{ id, kind: 'sheet', shells: [{ id: id + '_shell', faces, closed: false }] }] });
   for (const cap of capIndices) {
     const face = `${id}_${cap}`, sense = cap === 'start' ? 'reversed' : 'forward';
     const corners = capChart();
@@ -439,7 +437,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     ? admitOpenRmfMixedProfile(outer, tags, refuse) : undefined;
   const centered = (point: Point): Point => mixed ? sub(point, mixed.centroid) : point;
   const section = mixed ? { corners: mapFour(i => centered(mixed.corners[i])), radius: mixed.radius,
-    side: mixed.minimumWidth, tags: mixed.tags } : squareSection(outer, tags, refuse);
+    side: mixed.minimumWidth, tags: mixed.tags } : squareSection(outer, tags?.outer, refuse, 'Fitted open sweep');
   const foldPoints = mixed ? mixed.boundaryPoints.map(centered) : section.corners;
   const extent = geometryScaleMM(path.controlPoints);
   if (extent > CadNumericPolicy.coordinateAbs)
@@ -508,14 +506,14 @@ function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentI
     || Math.max(Math.abs(a), Math.abs(b)) > CadNumericPolicy.geometryCoordinateAbs
     || knots.slice(1).some((t, i) => (t - knots[i]) / (b - a) < 1e-4))
     return refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted closed sweep needs a common-weight cubic rail with two to eight well-spaced knot spans.');
-  if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted closed sweep needs one square without holes.');
-  const section = squareSection(outer, tags, refuse, 'closed');
+  const section = squareSection(outer, tags?.outer, refuse, 'Fitted closed sweep');
   const spans = bezierSpans({ ...path, weights: path.weights.map(() => 1) });
   const tolerance = linearToleranceMM(geometryScaleMM(path.controlPoints));
   checkClosedSweepJoins(spans, refuse);
   if (law && !closedSweepSectionLawValid(law))
     return refuse('PARAMETER', '[SWEEP_SECTION_LAW] Midpoint twist must be between −180° and 180°. Midpoint scale must be finite and greater than zero.');
   const maximumRadius = section.radius * Math.max(1, law?.scale ?? 1);
+  const opening = closedSquareOpening(section, holes, tags?.holes?.[0], 32 * tolerance / Math.min(1, law?.scale ?? 1), refuse);
   certifyRailClearance(spans, maximumRadius, tolerance, refuse, true);
   if (guide && (guide.degree !== 3 || guide.knots.length !== path.knots.length || guide.knots.some((t, i) => t !== path.knots[i])
     || guide.weights.some(w => w !== guide.weights[0]) || dist(guide.controlPoints[0], guide.controlPoints.at(-1)!) !== 0
@@ -529,9 +527,14 @@ function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentI
   try {
     const sections = fit.carriers.map((tracks, i) => nativeBrep(id + '_segment' + (i + 1),
       { tracks, knots: tracks[0].knots, report: fit.report }, section.tags));
-    const brep = joinFittedSweepSections(id, sections, refuse, true);
-    const report = checkBrep(brep, { strict: true });
-    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== 1)
+    const cavities = opening && fit.carriers.map((tracks, i) => {
+      const name = id + '_void_segment' + (i + 1);
+      const { corners, middles } = fittedOpeningTracks(tracks, opening.uv, name);
+      return nativeBrep(name, { tracks: corners, knots: tracks[0].knots, report: fit.report }, opening.tags, middles);
+    });
+    const brep = joinFittedSweepSections(id, sections, refuse, true, cavities);
+    const report = checkBrep(brep, { strict: true }), shellCount = opening ? 2 : 1;
+    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shellCount || report.topology[0].genus !== shellCount)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted closed sweep did not produce one valid ring: ' + report.issues.join(', '));
     return { brep, mass: (density: number) => brepMassProperties(brep, density), sweepFit: fit.report };
   } catch (error) {

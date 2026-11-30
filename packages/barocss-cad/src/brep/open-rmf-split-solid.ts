@@ -76,8 +76,7 @@ function outerFaces(id: string, section: Brep, part: number, hasPrevious: boolea
   });
 }
 
-/** Sew adjacent sweep sections by their exact shared profiles and keep only the exterior caps. */
-export function joinFittedSweepSections(id: string, sections: readonly Brep[], refuse: Refuse, closed = false): Brep {
+function fittedSweepShell(id: string, sections: readonly Brep[], refuse: Refuse, closed: boolean, name = id) {
   const joints = sections.map((section, i) => i > 0 || closed
     ? joinReferences(sections[(i + sections.length - 1) % sections.length], section, refuse) : undefined);
   const vertices = sections.flatMap((section, i) => {
@@ -93,7 +92,15 @@ export function joinFittedSweepSections(id: string, sections: readonly Brep[], r
     })) : section.edges;
   });
   const faces = sections.flatMap((section, i) =>
-    outerFaces(id, section, i + 1, i > 0 || closed, i + 1 < sections.length || closed, joints[i]?.edges ?? new Map()));
-  return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
-    bodies: [{ id, kind: 'solid', shells: [{ id: id + '_shell', faces, closed: true }] }] });
+    outerFaces(name, section, i + 1, i > 0 || closed, i + 1 < sections.length || closed, joints[i]?.edges ?? new Map()));
+  return { vertices, edges, shell: { id: id + '_shell', faces, closed: true } };
+}
+
+/** Sew exact section joints. On a closed hollow Sweep the void is a separate inward shell. */
+export function joinFittedSweepSections(id: string, sections: readonly Brep[], refuse: Refuse, closed = false, cavitySections?: readonly Brep[]): Brep {
+  const outer = fittedSweepShell(id, sections, refuse, closed);
+  const openings = cavitySections ? [outer, fittedSweepShell(id + '_void', cavitySections, refuse, true, id + '.hole0')] : [outer];
+  return buildBrep({ source: { family: 'sweep-curve', id },
+    vertices: openings.flatMap(opening => opening.vertices), edges: openings.flatMap(opening => opening.edges),
+    bodies: [{ id, kind: 'solid', shells: openings.map(opening => opening.shell) }] });
 }

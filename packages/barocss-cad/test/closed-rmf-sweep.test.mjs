@@ -185,3 +185,74 @@ test('closed Sweep offers the same section law with automatic transport and refu
     assert.throws(() => evaluateCadPart(withSectionLaw(law)), err => err.code === 'SWEEP_SECTION_LAW');
   assert.throws(() => evaluateCadPart(withSectionLaw({ twist: 0, scale: 50 })), err => err.code === 'OPEN_SWEEP_CLEARANCE');
 });
+
+const squareOpening = (angle = 0, half = 0.5, x = 0) => [[-half,-half], [half,-half], [half,half], [-half,half]].map(([a,b]) =>
+  ({ kind: 'line', start: [x + a * Math.cos(angle) - b * Math.sin(angle), a * Math.sin(angle) + b * Math.cos(angle)] }));
+function withOpening(holes, doc = authored()) {
+  return { ...doc, features: [{ ...doc.features[0], holes }, doc.features[1]] };
+}
+
+test('a centered square opening uses the outer fitted chart and bounds an inward native shell', () => {
+  const source = withSectionLaw({ twist:36, scale:1.25 }, guided(guideCurve(8,20)));
+  const [filled] = evaluateCadPart(source).outputs;
+  for (const angle of [0, Math.PI / 4]) {
+    const segments = squareOpening(angle), doc = withOpening([segments], source);
+    const snapshot = evaluateCadPart(doc), [hollow] = snapshot.outputs;
+    const { brep } = hollow, check = checkBrep(brep, { strict: true }), { spanCount } = hollow.sweepFit;
+    assert.ok(check.valid, check.issues.join(', '));
+    assert.equal(check.counts.bodies, 1);
+    assert.equal(check.counts.shells, 2);
+    assert.equal(check.topology[0].genus, 2);
+    assert.equal(check.counts.edges, 16 * spanCount);
+    assert.equal(check.counts.faces, 8 * spanCount);
+    assert.ok(check.maximumPcurveGap < 1e-10);
+    assert.ok(brep.coedges.every(use => use.pcurve && use.twin));
+    const [outside, inside] = brep.shells;
+    const outer = brep.faces.filter(face => face.shell === outside.id), inner = brep.faces.filter(face => face.shell === inside.id);
+    assert.deepEqual(outer,filled.brep.faces);
+    assert.ok(inner.every(face => face.sense === 'reversed'));
+    const outsideSize = massPropertiesOf(filled, 1).volume;
+    const actual = massPropertiesOf(hollow, 1).volume;
+    assert.ok(Math.abs(actual - outsideSize * 3 / 4) < 1e-8, JSON.stringify({ actual, outsideSize }));
+    // Re-evaluate the four outer charts at the same parameter and interpolate their interiors independently.
+    for (const t of [0,0.11,0.25,1.19,2,3.8,4]) {
+      const at = (faces, side) => faces.find(({ surface, name }) =>
+        name.includes(`.side${side}#`) && t >= surfaceDomain(surface).v[0] && t <= surfaceDomain(surface).v[1]).surface;
+      const corners = Array.from({ length:4 }, (_, side) => evaluateSurface(at(outer,side),0,t));
+      for (let side = 0; side < 4; side++) {
+        const surface = at(inner,side), a = segments[side].start, b = segments[(side + 1) % 4].start;
+        for (const f of [0,0.37,1]) {
+          const u = ((1 - f) * a[0] + f * b[0] + 1) / 2, v = ((1 - f) * a[1] + f * b[1] + 1) / 2;
+          const weights = [(1-u)*(1-v), u*(1-v), u*v, (1-u)*v];
+          const expected = corners[0].map((_, k) => corners.reduce((sum, point, i) => sum + weights[i] * point[k], 0));
+          const value = evaluateSurfaceD1(surface,f,t);
+          assert.ok(distance(value.point,expected) < 2e-12);
+          const toward = corners[0].map((_, i) => corners.reduce((n,p) => n + p[i]/4, 0) - value.point[i]);
+          const normal = value.du.map((_, i) => value.du[(i + 2) % 3] * value.dv[(i + 1) % 3] - value.du[(i + 1) % 3] * value.dv[(i + 2) % 3]);
+          assert.ok(normal.reduce((n,x,i) => n + x * toward[i],0) > 0);
+        }
+      }
+    }
+    const seam = brep.edges.filter(edge => edge.id.includes(`_segment${spanCount}_ende`));
+    assert.equal(seam.length, 8);
+    for (const edge of seam) {
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      assert.ok(continuity.maximumAngleDegrees < 2e-6);
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('closed Sweep rejects an off-center, oversized or extra opening and preserves authored inward-side tags', () => {
+  const baseline = withOpening([squareOpening().reverse()]);
+  baseline.features[0].sideTags = { outer:['S','E','N','W'], holes:[['D','C','B','A']] };
+  const [output] = evaluateCadPart(baseline).outputs;
+  assert.ok(checkBrep(output.brep,{strict:true}).valid);
+  assert.deepEqual(output.brep.faces.filter(face => face.name.startsWith('w.hole0.') && face.name.endsWith('#1')).map(face => face.name),
+    ['w.hole0.side[A]#1','w.hole0.side[B]#1','w.hole0.side[C]#1','w.hole0.side[D]#1']);
+  for (const holes of [[squareOpening(0,0.5,0.01)], [squareOpening(Math.PI / 4,0.8)],
+    [squareOpening(0,0.999999)], [squareOpening(),squareOpening(0,0.25)]]) {
+    assert.throws(() => evaluateCadPart(withOpening(holes)), err => err.code === 'OPEN_SWEEP_PROFILE');
+  }
+});
