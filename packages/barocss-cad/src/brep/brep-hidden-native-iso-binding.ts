@@ -285,6 +285,17 @@ export function createRectangularIsoBinder() {
     if (twiceArea !== (face.sense === 'forward' ? 2 : -2)) return;
     return { face, surface: s, loop, boundaries: result };
   };
+  const decline = (reason: string): Extract<NativeIsoResult, { kind: 'declined' }> => ({ kind: 'declined', reason });
+  const sharedEdge = (brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace) => {
+    charge(1);
+    if (brep.format !== 'barocss-brep' || brep.version !== 0 || brep.lengthUnit !== 'mm' || first === second) return decline('Unsupported B-rep header or repeated face.');
+    const t = topology(brep); if (!t || t.edges.get(edge.id) !== edge) return decline('Ambiguous topology IDs, topology bound or foreign edge object.');
+    const a = member(t, first), b = member(t, second);
+    if (!a || !b || a.body !== b.body || a.shell !== b.shell) return decline('Faces do not have unique actual membership in one body/shell.');
+    const uses = t.uses.get(edge.id);
+    if (uses?.length !== 2 || uses[0].twin !== uses[1].id || uses[1].twin !== uses[0].id || uses[0].sense === uses[1].sense) return decline('Shared edge does not have two reciprocal opposite uses.');
+    return { kind: 'shared' as const, t, a, uses };
+  };
   return {
     exactSheetSurfaces(brep: Brep, faces: readonly BrepFace[]): Surface[] {
       if (brep.format !== 'barocss-brep' || brep.version !== 0 || brep.lengthUnit !== 'mm') return [];
@@ -297,6 +308,23 @@ export function createRectangularIsoBinder() {
         if (bound) result.push(bound.surface);
       }
       return result;
+    },
+    solidCapBoundary(brep: Brep, edge: BrepEdge, face: BrepFace, cap: BrepFace): NativeIsoBoundary | undefined {
+      const join = sharedEdge(brep, edge, face, cap);
+      if (join.kind !== 'shared' || join.a.body.kind !== 'solid' || !join.a.shell.closed) return;
+      const { t, a, uses } = join, loop = t.loops.get(cap.loops[0]);
+      if (cap.loops.length !== 1 || loop?.kind !== 'outer' || loop.face !== cap.id
+        || t.loopFaces.get(loop.id)?.length !== 1 || !uses.some(use => loop.coedges.includes(use.id))) return;
+      const ring = loop.coedges.map(id => t.coedges.get(id));
+      if (new Set(loop.coedges).size !== ring.length || !ring.every((use, i) => {
+        const next = ring[(i + 1) % ring.length];
+        const previous = ring[(i + ring.length - 1) % ring.length];
+        if (!use || !next || !previous || use.loop !== loop.id || use.next !== next.id || use.prev !== previous.id
+          || !twinValid(t, use, a.shell, a.body) || t.coedgeLoops.get(use.id)?.length !== 1) return false;
+        const from = t.edges.get(use.edge), to = t.edges.get(next.edge);
+        return !!from && !!to && from.vertices[use.sense === 'forward' ? 1 : 0] === to.vertices[next.sense === 'forward' ? 0 : 1];
+      })) return;
+      return rectangle(t, face, a.shell, a.body)?.boundaries.find(boundary => boundary.edge === edge);
     },
     snapshot: () => Object.freeze({ work, attempts, limits: RECTANGULAR_ISO_LIMITS }),
     bindFirstRectangle(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeRectangle | undefined {
@@ -311,14 +339,10 @@ export function createRectangularIsoBinder() {
       return result?.boundaries.some(x => x.edge === edge && uses.includes(x.coedge)) ? result : undefined;
     },
     bind(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeIsoResult {
-      charge(1); attempts++;
-      const decline = (reason: string): NativeIsoResult => ({ kind: 'declined', reason });
-      if (brep.format !== 'barocss-brep' || brep.version !== 0 || brep.lengthUnit !== 'mm' || first === second) return decline('Unsupported B-rep header or repeated face.');
-      const t = topology(brep); if (!t || t.edges.get(edge.id) !== edge) return decline('Ambiguous topology IDs, topology bound or foreign edge object.');
-      const a = member(t, first), b = member(t, second);
-      if (!a || !b || a.body !== b.body || a.shell !== b.shell) return decline('Faces do not have unique actual membership in one body/shell.');
-      const uses = t.uses.get(edge.id);
-      if (uses?.length !== 2 || uses[0].twin !== uses[1].id || uses[1].twin !== uses[0].id || uses[0].sense === uses[1].sense) return decline('Shared edge does not have two reciprocal opposite uses.');
+      attempts++;
+      const join = sharedEdge(brep, edge, first, second);
+      if (join.kind !== 'shared') return join;
+      const { t, a, uses } = join;
       const ca = rectangle(t, first, a.shell, a.body), cb = rectangle(t, second, a.shell, a.body);
       if (!ca || !cb) return decline('Whole rectangular topology/coefficient/PC binding is unavailable or ambiguous.');
       const ea = ca.boundaries.find(x => x.edge === edge), eb = cb.boundaries.find(x => x.edge === edge);

@@ -21,8 +21,10 @@ import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
 import type { Brep } from './brep-core.js';
 import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
+import { facetOutline } from './brep-hidden-facet-outline.js';
+import { createLoftRimBinder } from './brep-hidden-loft-rim.js';
 import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
-import { circleOf, tessellateBrep } from './brep-tessellate.js';
+import { circleOf, segmentKey, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guides.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
@@ -146,10 +148,10 @@ function geometryOfFace(face: Brep['faces'][number]): ReturnType<typeof faceGeom
   return g;
 }
 // A B-rep's tessellation per quality, made once: a drawing projects the same part in several views.
-const meshes = new WeakMap<Brep, Map<number, ReturnType<typeof tessellateBrep>>>();
-function meshOf(b: Brep, perQuarter: number): ReturnType<typeof tessellateBrep> {
+const meshes = new WeakMap<Brep, Map<number, ReturnType<typeof tessellateBrepWithEdgeParameters>>>();
+function meshOf(b: Brep, perQuarter: number): ReturnType<typeof tessellateBrepWithEdgeParameters> {
   let byQuality = meshes.get(b); if (!byQuality) meshes.set(b, byQuality = new Map());
-  let m = byQuality.get(perQuarter); if (!m) byQuality.set(perQuarter, m = tessellateBrep(b, { segmentsPerQuarter: perQuarter }));
+  let m = byQuality.get(perQuarter); if (!m) byQuality.set(perQuarter, m = tessellateBrepWithEdgeParameters(b, { segmentsPerQuarter: perQuarter }));
   return m;
 }
 export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineView, options: HiddenLineOptions = {}): BrepProjection {
@@ -164,12 +166,13 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   // Occluders: every face's triangles in view coordinates.
   const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
   const perQuarter = options.segmentsPerQuarter ?? 12;
-  const meshes = breps.map(b => meshOf(b, perQuarter));
+  const meshSources = breps.map(b => meshOf(b, perQuarter)), meshes = meshSources.map(source => source.mesh);
   const nativeSeam = createNativeSeamSupport({ breps, meshes, frame: { right, up, toward }, quality: perQuarter });
   const nativeSeamSources = new WeakMap<Candidate, NativeSeamDescriptor>();
   const circularQueries = new WeakMap<Candidate, { owner: { body: object; edge: object }; count: number; s0: number; s1: number;
     samples: Candidate['samples']; at: Candidate['at']; probe: Candidate['probe']; hidden: Candidate['nativeHiddenAt']; foreignBandHidden: Candidate['foreignBandHidden']; ordinary: (s: number) => Point }>();
   return runNativeProbeCleanup(() => {
+  const proveLoftRim = createLoftRimBinder(toward);
   const proveAxialRim = createAxialTorusRimProof(toward);
   const reserveBandCover = createNativeBandCover(breps, right, up, toward);
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -245,6 +248,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const polylineOf = new Map(mesh.edges.map(e => [e.edgeId, e.points]));
     const vertex = new Map(brep.vertices.map(v => [v.id, v.point]));
     const axialRims = new Map<string, { owner: Candidate; circle: NonNullable<ReturnType<typeof circleOf>> }[]>();
+    const loftRimCrossings = new Map<string, Map<string, Point>>();
 
     for (const edge of brep.edges) {
       const fs = facesOf.get(edge.id) ?? [];
@@ -297,9 +301,11 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const na = normalOn(ga, fs[0], mid), nb = normalOn(gb, fs[1], mid);
           // Facets of a mesh solid (a modelled thread, an STL) join smoothly within 20°: drawn only where
           // the solid's outline runs along them (one facet towards the viewer, the other away).
-          const facets = meshy(faceById.get(fs[0])!) && meshy(faceById.get(fs[1])!);
+          const firstFace = faceById.get(fs[0])!, secondFace = faceById.get(fs[1])!;
+          const facets = meshy(firstFace) && meshy(secondFace);
+          const nativeFacets = firstFace.surface.kind === 'facets' && secondFace.surface.kind === 'facets';
           if (facets && na && nb && dot(unit(na), unit(nb)) > Math.cos(Math.PI / 9)) {
-            if (Math.sign(dot(na, toward)) !== Math.sign(dot(nb, toward))) kind = 'silhouette';
+            if (!nativeFacets && Math.sign(dot(na, toward)) !== Math.sign(dot(nb, toward))) kind = 'silhouette';
             else if (options.tangentEdges) kind = 'tangent';
             else continue;
           }
@@ -361,6 +367,27 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const d = ps[k + 1] - ps[k]; return lerp3(poly[k], poly[k + 1], d > 0 ? Math.min(1, Math.max(0, (s - ps[k]) / d)) : 0);
         };
         const eps = 1e-5 * size;
+        let loftCut: { s: number; frontBefore: boolean } | undefined;
+        const stations = meshSources[bi].edgeParameters.get(edge);
+        if (stations && circle.spans.length === 1 && fs.length === 2 && !rim && !axialRim && !exactCircleProbe) {
+          const [aGeom, bGeom] = fs.map(geomOf);
+          const capIndex = aGeom.kind === 'plane' && bGeom.kind === 'other' ? 0 : bGeom.kind === 'plane' && aGeom.kind === 'other' ? 1 : -1;
+          const plane = capIndex === 0 ? aGeom : bGeom;
+          if (capIndex >= 0 && plane.kind === 'plane') {
+            const side = faceById.get(fs[1 - capIndex])!, cap = faceById.get(fs[capIndex])!;
+            const cut = proveLoftRim(brep, edge, side, cap, plane, stations, pts, mesh);
+            if (cut) {
+              const s = sOf(cut.point);
+              if (s > 0 && s < total && len(sub(at(s), cut.point)) <= 1024 * Number.EPSILON * Math.max(1, len(cut.point))) {
+                loftCut = { s, frontBefore: cut.frontBefore };
+                let crossings = loftRimCrossings.get(side.id);
+                if (!crossings) { crossings = new Map(); loftRimCrossings.set(side.id, crossings); }
+                crossings.set(cut.key, cut.point);
+              }
+            }
+          }
+        }
+        const cut = loftCut;
         const sampleSteps = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
         // N original stations, an optional N-state rescan, and at most 30 tests per adjacent interval.
         // The existing sample count is unchanged; 32*N covers both local circular transaction paths.
@@ -371,7 +398,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           return bandCover([C[0] + U[0] * co + V[0] * si, C[1] + U[1] * co + V[1] * si], D(at(s)) + eps);
         } : undefined;
         const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
-          ...(rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}), probe: axialRim?.outer ? at : exactCircleProbe ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
+          ...(cut ? { nativeHiddenAt: (s: number) => cut.frontBefore ? s > cut.s : s < cut.s } : rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}),
+          probe: axialRim?.outer || exactCircleProbe || cut ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
           foreignBandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, sampleSteps) };
@@ -439,10 +467,10 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     // Silhouettes: where the tessellation's vertex normals turn edge-on, face by face. Off cylinders
     // the normals are averaged with smooth neighbours' at shared points, so a silhouette crossing from
     // one face to the next meets itself there.
-    const I = mesh.indices, guideDirections = options.faceGuides ? nativeSubdFaceDirections(brep) : [];
+    const I = mesh.indices, facetSegments = facetOutline(brep, mesh, toward), guideDirections = options.faceGuides ? nativeSubdFaceDirections(brep) : [];
     // (Each vertex's group of vertices at the same point, keyed once; the groups in vertex order.)
     const together = new Map<string, number[]>(), groupOf: number[][] = [];
-    for (let v = 0; v < X.length / 3; v++) {
+    if (facetSegments.size < mesh.faces.length || guideDirections.length) for (let v = 0; v < X.length / 3; v++) {
       const k = `${X[v * 3]},${X[v * 3 + 1]},${X[v * 3 + 2]}`; let g = together.get(k);
       if (!g) { g = []; together.set(k, g); }
       g.push(v); groupOf.push(g);
@@ -458,6 +486,16 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     };
     mesh.faces.forEach((f, fk) => {
       const face = faceById.get(f.faceId)!, g = geomOf(f.faceId), faceIndex = faceBase[bi] + fk;
+      const outline = facetSegments.get(f.faceId);
+      if (outline) {
+        const chains = sortSilhouetteChains(chainSegments(outline, 0), P);
+        chains.forEach((chain, k) => {
+          const name = `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}~sil${k}`;
+          const candidate = polylineCandidate(name, 'silhouette', chain, P, h, 1e-5 * size);
+          if (candidate) silhouettes.push(candidate);
+        });
+        return;
+      }
       if (g.kind === 'plane' || f.kind === 'planar') return;
       let w: Point | null = null;
       if (g.kind === 'cylinder') {
@@ -474,9 +512,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const x = dot(n, toward) / (len(n) || 1); return Math.abs(x) < 1e-9 ? 0 : x;
       };
       const pos = (v: number): Point => [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]];
+      const rimCrossings = loftRimCrossings.get(f.faceId);
       const crossing = (i: number, j: number): Point => {
         // Canonical order (by position), so both triangles of an edge compute the same point.
         const pi = pos(i), pj = pos(j);
+        const native = rimCrossings?.get(segmentKey(pi, pj));
+        if (native) return native;
         if (pi[0] > pj[0] || (pi[0] === pj[0] && (pi[1] > pj[1] || (pi[1] === pj[1] && pi[2] > pj[2])))) return crossing(j, i);
         const si = s(i), sj = s(j); return lerp3(pi, pj, si / (si - sj));
       };
@@ -494,8 +535,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const rel = sub(p, cyl.c), t = dot(rel, cyl.a), sg = dot(rel, w) >= 0 ? 1 : -1;
         return [cyl.c[0] + cyl.a[0] * t + w[0] * cyl.r * sg, cyl.c[1] + cyl.a[1] * t + w[1] * cyl.r * sg, cyl.c[2] + cyl.a[2] * t + w[2] * cyl.r * sg];
       };
-      const chains = chainSegments(segs, 1e-7 * size).map(ch => simplify(ch.map(snap), 1e-9 * size)).filter(ch => ch.length >= 2);
-      chains.sort((p, q) => { const a = P(p[Math.floor(p.length / 2)]), b = P(q[Math.floor(q.length / 2)]); return a[0] - b[0] || a[1] - b[1]; });
+      const chains = sortSilhouetteChains(chainSegments(segs, 1e-7 * size).map(ch => simplify(ch.map(snap), 1e-9 * size)).filter(ch => ch.length >= 2), P);
       chains.forEach((ch, k) => {
         const name = `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}~sil${k}`;
         // A silhouette lies on facets turning edge-on, which their neighbours fold over.
@@ -880,7 +920,7 @@ function flatten(c: ProjectedCurve, tol: number): XY[] {
 
 /** Joins segments end to end into chains (open or closed: a closed chain repeats its first point). */
 function chainSegments(segs: [Point, Point][], tol: number): Point[][] {
-  const key = (p: Point) => p.map(x => Math.round(x / tol)).join(',');
+  const key = (p: Point) => tol === 0 ? p.join(',') : p.map(x => Math.round(x / tol)).join(',');
   const at = new Map<string, number[]>();
   segs.forEach(([a, b], i) => { for (const k of [key(a), key(b)]) at.set(k, [...(at.get(k) ?? []), i]); });
   const used = new Set<number>(), chains: Point[][] = [];
@@ -901,6 +941,10 @@ function chainSegments(segs: [Point, Point][], tol: number): Point[][] {
     chains.push(chain);
   }
   return chains;
+}
+
+function sortSilhouetteChains(chains: Point[][], P: (p: Point) => XY): Point[][] {
+  return chains.sort((p, q) => { const a = P(p[Math.floor(p.length / 2)]), b = P(q[Math.floor(q.length / 2)]); return a[0] - b[0] || a[1] - b[1]; });
 }
 
 /** Drops repeated and collinear interior points. */
