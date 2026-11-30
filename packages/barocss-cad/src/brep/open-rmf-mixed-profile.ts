@@ -9,14 +9,13 @@ import { buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
 type Four<T> = [T, T, T, T];
 type Dyadic = { m: bigint; k: number };
-type Tangent = readonly [Dyadic, Dyadic];
+type PlaneVector = readonly [Dyadic, Dyadic];
 const lineKnots = [0, 0, 1, 1];
 const quadraticStart = [0, 0, 0];
 const axes = [0, 1, 2];
-const directions: Point[] = [[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]];
 
 export interface OpenRmfMixedProfile {
-  /** Original XY section curves. Cardinal arc handles are their exact tangent intersections. */
+  /** Original XY section curves. Quarter-arc handles are their exact tangent intersections. */
   readonly curves: readonly Curve[];
   /** The same rational curves in the enclosing rectangle's parameter chart. */
   readonly uvCurves: readonly Curve[];
@@ -58,16 +57,14 @@ function stored(value: Dyadic, refuse: Refuse): number {
   return result;
 }
 
-function direction(point: readonly number[]): number {
-  if (point[1] === 0 && point[0] !== 0) return point[0] > 0 ? 0 : 2;
-  if (point[0] === 0 && point[1] !== 0) return point[1] > 0 ? 1 : 3;
-  return -1;
+function differenceXY(a: Point, b: Point): PlaneVector {
+  return [minus(binary64Dyadic(a[0]), binary64Dyadic(b[0])), minus(binary64Dyadic(a[1]), binary64Dyadic(b[1]))];
 }
+const quarterTurn = ([x, y]: PlaneVector): PlaneVector => [negative(y), x];
+const lowerHalf = ([x, y]: PlaneVector): boolean => y.m < 0n || (y.m === 0n && x.m < 0n);
+const crossesWindingCut = (from: PlaneVector, to: PlaneVector): boolean => lowerHalf(from) && !lowerHalf(to);
 
-const cardinalTangents = directions.map(([x, y]): Tangent => [binary64Dyadic(x), binary64Dyadic(y)]);
-const lowerHalf = ([x, y]: Tangent): boolean => y.m < 0n || (y.m === 0n && x.m < 0n);
-
-function forwardJoin(a: Tangent, b: Tangent): boolean {
+function forwardJoin(a: PlaneVector, b: PlaneVector): boolean {
   const cross = minus(times(a[0], b[1]), times(a[1], b[0])).m;
   const dot = plus(times(a[0], b[0]), times(a[1], b[1])).m;
   return cross >= 0n && dot >= 0n && (cross !== 0n || dot !== 0n);
@@ -75,47 +72,40 @@ function forwardJoin(a: Tangent, b: Tangent): boolean {
 
 /** A bounded sufficient convexity admission: positive quarter arcs and forward joins turn once. */
 export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with cardinal quarter arcs and at most eight sides.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with quarter-turn arcs and at most eight sides.');
   if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
   const loop = buildProfileLoop(outer);
-  const tangents: { start: Tangent; end: Tangent }[] = [];
+  const tangents: { start: PlaneVector; end: PlaneVector }[] = [];
   let wraps = 0;
   const curves = loop.segments.map((segment, index): Curve => {
     const id = `mixed_section${index}`, start: Point = [segment.start[0], segment.start[1], 0], end: Point = [segment.end[0], segment.end[1], 0];
     if (segment.kind === 'line') {
-      const along: Tangent = [
-        minus(binary64Dyadic(end[0]), binary64Dyadic(start[0])),
-        minus(binary64Dyadic(end[1]), binary64Dyadic(start[1])),
-      ];
+      const along = differenceXY(end, start);
       tangents.push({ start: along, end: along });
       return { kind: 'curve', id, degree: 1, knots: lineKnots, controlPoints: [start, end], weights: [1, 1] };
     }
-    const center: Point = [segment.center[0], segment.center[1], 0], first = sub(start, center), last = sub(end, center);
-    const a = direction(first), b = direction(last), quarters = (b - a + 4) % 4;
-    if (a < 0 || b < 0 || quarters < 1 || segment.sweep <= 0) return unsupported();
-    const radial = (point: Point, along: number): Dyadic => {
-      const axis = along % 2, offset = minus(binary64Dyadic(point[axis]), binary64Dyadic(center[axis]));
-      return along < 2 ? offset : negative(offset);
-    };
-    const radius = radial(start, a);
-    if (!same(radius, radial(end, b))) return unsupported();
-    const cardinalPoint = (along: Point): Point => [
-      stored(plus(binary64Dyadic(center[0]), times(radius, binary64Dyadic(along[0]))), refuse),
-      stored(plus(binary64Dyadic(center[1]), times(radius, binary64Dyadic(along[1]))), refuse), 0,
-    ];
+    const center: Point = [segment.center[0], segment.center[1], 0];
+    const first = differenceXY(start, center), last = differenceXY(end, center);
+    const quarter = quarterTurn(first), half = quarterTurn(quarter), threeQuarters = quarterTurn(half);
+    const radii = [first, quarter, half, threeQuarters];
+    const quarters = radii.findIndex(([x, y]) => same(x, last[0]) && same(y, last[1]));
+    if (quarters < 1 || segment.sweep <= 0) return unsupported();
+
+    const cx = binary64Dyadic(center[0]), cy = binary64Dyadic(center[1]);
+    const atRadius = ([x, y]: PlaneVector): Point => [stored(plus(cx, x), refuse), stored(plus(cy, y), refuse), 0];
+    const arcTangents = [quarter, half, threeQuarters, first];
     const points: Point[] = [start], weights = [1], knots = quadraticStart.slice();
-    for (let quarter = 0; quarter < quarters; quarter++) {
-      const before = directions[(a + quarter) % 4], after = directions[(a + quarter + 1) % 4];
-      // Cardinal endpoints make the original circle's tangent intersection exact, without trigonometric residue.
-      const handle = cardinalPoint([before[0] + after[0], before[1] + after[1], 0]);
-      const next = quarter === quarters - 1 ? end : cardinalPoint(after);
+    for (let i = 0; i < quarters; i++) {
+      const [x, y] = radii[i], [nextX, nextY] = radii[i + 1];
+      // For a quarter turn the tangent intersection is the sum of its two radii.
+      const handle = atRadius([plus(x, nextX), plus(y, nextY)]);
+      const next = i === quarters - 1 ? end : atRadius(radii[i + 1]);
       points.push(handle, next); weights.push(Math.SQRT1_2, 1);
-      if (quarter < quarters - 1) knots.push((quarter + 1) / quarters, (quarter + 1) / quarters);
+      if (i < quarters - 1) knots.push((i + 1) / quarters, (i + 1) / quarters);
+      if (crossesWindingCut(arcTangents[i], arcTangents[i + 1])) wraps++;
     }
     knots.push(1, 1, 1);
-    const tangentStart = (a + 1) % 4;
-    tangents.push({ start: cardinalTangents[tangentStart], end: cardinalTangents[(b + 1) % 4] });
-    if (tangentStart + quarters >= 4) wraps++;
+    tangents.push({ start: arcTangents[0], end: arcTangents[quarters] });
     return { kind: 'curve', id, degree: 2, knots, controlPoints: points, weights };
   });
   // A join turns counter-clockwise by at most 90 degrees. Only a lower-to-upper
@@ -123,7 +113,7 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
   for (let i = 0; i < tangents.length; i++) {
     const current = tangents[i].end, next = tangents[(i + 1) % tangents.length].start;
     if (!forwardJoin(current, next)) return unsupported();
-    if (lowerHalf(current) && !lowerHalf(next)) wraps++;
+    if (crossesWindingCut(current, next)) wraps++;
   }
   // Over one monotone turn the boundary stays on the left of every tangent line.
   if (wraps !== 1) return unsupported();
