@@ -32,7 +32,7 @@ type Axes = [Point, Point, Point];
 type Four<T> = [T, T, T, T];
 type Section = Four<Point>;
 type Fit = { knots: number[]; tracks: Four<Curve>; report: OpenSweepFitReport };
-type FitJoin = { parameters: readonly number[]; splits?: readonly number[]; fallback?: boolean; extraSpan?: number };
+type FitJoin = { parameters: readonly number[]; splits?: readonly number[]; minimumSmoothMultiplicity?: number; fallback?: boolean; extraSpan?: number };
 type RailSpan = { start: number; end: number; poles: Point[] };
 type Station = OpenRmfStation;
 type FramedStation = Station & { corners: Section };
@@ -76,7 +76,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot or two interior knots with at most four entries counting repeats.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, two interior knots with at most four entries counting repeats, or three simple interior knots.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -302,7 +302,12 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
       layouts.push({ parameters: join.parameters, splits: join.splits, extraSpan });
   }
   for (const layout of layouts) for (const poleCount of layout?.splits?.length === 2 ? threeCarrierPoleCounts : fitPoleCounts) {
-    if (layout?.splits?.length && poleCount - degree - 1 < (degree - 1) * layout.parameters.length + layout.splits.length) continue;
+    if (layout) {
+      const splitCount = layout.splits?.length ?? 0;
+      const smoothMultiplicity = splitCount ? degree - 1 : layout.minimumSmoothMultiplicity ?? 0;
+      const minimum = splitCount * degree + (layout.parameters.length - splitCount) * smoothMultiplicity;
+      if (poleCount - degree - 1 < minimum) continue;
+    }
     const knots = fitKnots(poleCount, first.parameter, last.parameter, layout);
     const fitted = fitTracks(id, knots, poleCount, training, first.center);
     if (!fitted) continue;
@@ -446,8 +451,8 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   }
   // At a curvature jump the section has two one-sided longitudinal derivatives.
   const fitJoin = splitKnots.length ? { parameters: knots.slice(1, -1), splits: splitKnots, fallback: rail.kind === 'polynomial' }
-    : rail.kind === 'rational' && (path.controlPoints.length === 5 || knots.length === 4)
-      ? { parameters: knots.slice(1, -1) } : undefined;
+    : rail.kind === 'rational' && (path.controlPoints.length === 5 || knots.length >= 4)
+      ? { parameters: knots.slice(1, -1), minimumSmoothMultiplicity: knots.length === 5 ? 3 : undefined } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
     mixed?.maximumUvShift, fitJoin);
   certifyFittedClearance(fit.tracks, tolerance, refuse);
