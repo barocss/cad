@@ -15,6 +15,7 @@ import { authoredBrepEdgeRadii } from './authored-circle-nominal.js';
 import type { Brep } from './brep-core.js';
 import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
+import { facetOutline } from './brep-hidden-facet-outline.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
 import { createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
 import { circularChainInterval } from './brep-hidden-circular-chain.js';
@@ -257,9 +258,11 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const na = normalOn(ga, fs[0], mid), nb = normalOn(gb, fs[1], mid);
           // Facets of a mesh solid (a modelled thread, an STL) join smoothly within 20°: drawn only where
           // the solid's outline runs along them (one facet towards the viewer, the other away).
-          const facets = meshy(faceById.get(fs[0])!) && meshy(faceById.get(fs[1])!);
+          const firstFace = faceById.get(fs[0])!, secondFace = faceById.get(fs[1])!;
+          const facets = meshy(firstFace) && meshy(secondFace);
+          const nativeFacets = firstFace.surface.kind === 'facets' && secondFace.surface.kind === 'facets';
           if (facets && na && nb && dot(unit(na), unit(nb)) > Math.cos(Math.PI / 9)) {
-            if (Math.sign(dot(na, toward)) !== Math.sign(dot(nb, toward))) kind = 'silhouette';
+            if (!nativeFacets && Math.sign(dot(na, toward)) !== Math.sign(dot(nb, toward))) kind = 'silhouette';
             else if (options.tangentEdges) kind = 'tangent';
             else continue;
           }
@@ -367,10 +370,10 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     // Silhouettes: where the tessellation's vertex normals turn edge-on, face by face. Off cylinders
     // the normals are averaged with smooth neighbours' at shared points, so a silhouette crossing from
     // one face to the next meets itself there.
-    const I = mesh.indices;
+    const I = mesh.indices, facetSegments = facetOutline(brep, mesh, toward);
     // (Each vertex's group of vertices at the same point, keyed once; the groups in vertex order.)
     const together = new Map<string, number[]>(), groupOf: number[][] = [];
-    for (let v = 0; v < X.length / 3; v++) {
+    if (facetSegments.size < mesh.faces.length) for (let v = 0; v < X.length / 3; v++) {
       const k = `${X[v * 3]},${X[v * 3 + 1]},${X[v * 3 + 2]}`; let g = together.get(k);
       if (!g) { g = []; together.set(k, g); }
       g.push(v); groupOf.push(g);
@@ -386,6 +389,16 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     };
     mesh.faces.forEach((f, fk) => {
       const face = faceById.get(f.faceId)!, g = geomOf(f.faceId), faceIndex = faceBase[bi] + fk;
+      const outline = facetSegments.get(f.faceId);
+      if (outline) {
+        const chains = sortSilhouetteChains(chainSegments(outline, 0), P);
+        chains.forEach((chain, k) => {
+          const name = `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}~sil${k}`;
+          const candidate = polylineCandidate(name, 'silhouette', chain, P, h, 1e-5 * size);
+          if (candidate) silhouettes.push(candidate);
+        });
+        return;
+      }
       if (g.kind === 'plane' || f.kind === 'planar') return;
       let w: Point | null = null;
       if (g.kind === 'cylinder') {
@@ -419,8 +432,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const rel = sub(p, cyl.c), t = dot(rel, cyl.a), sg = dot(rel, w) >= 0 ? 1 : -1;
         return [cyl.c[0] + cyl.a[0] * t + w[0] * cyl.r * sg, cyl.c[1] + cyl.a[1] * t + w[1] * cyl.r * sg, cyl.c[2] + cyl.a[2] * t + w[2] * cyl.r * sg];
       };
-      const chains = chainSegments(segs, 1e-7 * size).map(ch => simplify(ch.map(snap), 1e-9 * size)).filter(ch => ch.length >= 2);
-      chains.sort((p, q) => { const a = P(p[Math.floor(p.length / 2)]), b = P(q[Math.floor(q.length / 2)]); return a[0] - b[0] || a[1] - b[1]; });
+      const chains = sortSilhouetteChains(chainSegments(segs, 1e-7 * size).map(ch => simplify(ch.map(snap), 1e-9 * size)).filter(ch => ch.length >= 2), P);
       chains.forEach((ch, k) => {
         const name = `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}~sil${k}`;
         // A silhouette lies on facets turning edge-on, which their neighbours fold over.
@@ -624,7 +636,7 @@ function flatten(c: ProjectedCurve, tol: number): XY[] {
 
 /** Joins segments end to end into chains (open or closed: a closed chain repeats its first point). */
 function chainSegments(segs: [Point, Point][], tol: number): Point[][] {
-  const key = (p: Point) => p.map(x => Math.round(x / tol)).join(',');
+  const key = (p: Point) => tol === 0 ? p.join(',') : p.map(x => Math.round(x / tol)).join(',');
   const at = new Map<string, number[]>();
   segs.forEach(([a, b], i) => { for (const k of [key(a), key(b)]) at.set(k, [...(at.get(k) ?? []), i]); });
   const used = new Set<number>(), chains: Point[][] = [];
@@ -645,6 +657,10 @@ function chainSegments(segs: [Point, Point][], tol: number): Point[][] {
     chains.push(chain);
   }
   return chains;
+}
+
+function sortSilhouetteChains(chains: Point[][], P: (p: Point) => XY): Point[][] {
+  return chains.sort((p, q) => { const a = P(p[Math.floor(p.length / 2)]), b = P(q[Math.floor(q.length / 2)]); return a[0] - b[0] || a[1] - b[1]; });
 }
 
 /** Drops repeated and collinear interior points. */

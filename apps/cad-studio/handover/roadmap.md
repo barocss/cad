@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2371 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2372 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2371](notes/native-band-rim-cover-2026-11-30/README.md), P2 rows 11 and 30. The original cylinder rim stays hidden behind the bound Band in the issue camera and in Studio Drawing. Native geometry and Save/Open match. [#861](https://github.com/barocss/cad/issues/861)
-- **Next MAIN:** D2372, P2 rows 11 and 30, [#862](https://github.com/barocss/cad/issues/862). Reproduce the reported faceted-sphere outline gaps on current main and verify the native facet ray order before changing visibility.
+- **Current position:** [D2372](notes/native-facet-outline-2026-11-30/README.md), P2 rows 11 and 30. Both reported faceted sphere outlines follow the original triangle edges in the issue camera and Studio Drawing. Each saved project reopens with the same shape and projections. [#862](https://github.com/barocss/cad/issues/862)
+- **Next MAIN:** D2373, P2 rows 11 and 30, [#820](https://github.com/barocss/cad/issues/820#issuecomment-7262927220). Reproduce the original circle–square–circle Loft drawing observation. Establish which native curves and visibility intervals should meet before making a change.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#853](https://github.com/barocss/cad/issues/853) tracks periodic desktop performance checks. D2370 records the first comparable 120-bracket baseline. Revision and adaptive-LOD comparisons remain open. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

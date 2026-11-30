@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2372: [Project the original facet silhouette](notes/native-facet-outline-2026-11-30/README.md), #862. Use the actual triangle edges and verify both original spheres in desktop Drawing and fresh Open.
+
 - D2371: [Hide the cylinder rim behind the native Band](notes/native-band-rim-cover-2026-11-30/README.md), #861. Verify strict forward hits on the original bounded ruled surface and preserve the desktop Drawing on fresh Open.
 
 - D2370: [Desktop performance baseline for 120 placed brackets](notes/placed-brackets-desktop-baseline-2026-11-30/README.md), #853. Measure one fixed scene and verify native bounds, picks, placement and Save/Open.
