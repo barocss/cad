@@ -169,9 +169,9 @@ function extractDoubleKnotSpans(points: readonly Vector[], [left, right]: SpanWi
 }
 
 /** Insert the original interior knots to cubic Bézier multiplicity. */
-function extractThreeSpans(points: Vector[], knots: readonly number[], doubleKnot: number | undefined, budget: ProofBudget): Vector[][] {
+function extractThreeSpans(points: Vector[], knots: readonly number[], doubleKnots: readonly number[], budget: ProofBudget): Vector[][] {
   const [start, a, b, end] = exactKnotValues(knots, budget);
-  const internal = doubleKnot === knots[1] ? [a, a, b] : doubleKnot === knots[2] ? [a, b, b] : [a, b];
+  const internal = [a, b].flatMap((knot, i) => doubleKnots.includes(knots[i + 1]) ? [knot, knot] : [knot]);
   let chain = { points: [points], knots: [start, start, start, start, ...internal, end, end, end, end] };
   for (const knot of [a, b]) while (chain.knots.filter(value => value === knot).length < 3)
     chain = insertExactSweepKnot(chain.points, chain.knots, knot, 3, budget);
@@ -183,11 +183,11 @@ function extractThreeSpans(points: Vector[], knots: readonly number[], doubleKno
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
-  paddedRadius: number, doubleKnot?: number): 'clear' | 'uncertified' | 'discontinuous' {
+  paddedRadius: number, doubleKnots: readonly number[] = []): 'clear' | 'uncertified' | 'discontinuous' {
   const oneSpan = knots.length === 2 && poles.length === 4;
   const twoSpans = knots.length === 3 && poles.length >= 5 && poles.length <= 7;
-  const threeSpans = knots.length === 4 && (poles.length === 6 && doubleKnot === undefined
-    || poles.length === 7 && (doubleKnot === knots[1] || doubleKnot === knots[2]));
+  const threeSpans = knots.length === 4 && poles.length === 6 + doubleKnots.length
+    && new Set(doubleKnots).size === doubleKnots.length && doubleKnots.every(knot => knot === knots[1] || knot === knots[2]);
   if ((!oneSpan && !twoSpans && !threeSpans) || knots.some((knot, i) => !Number.isFinite(knot) || (i > 0 && knot <= knots[i - 1]))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
@@ -206,7 +206,7 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const points = poles.map((_, i) => axes.map(axis =>
       budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
       .concat(budget.multiply(exactWeights[i], scale)));
-    const spans = threeSpans ? extractThreeSpans(points, knots, doubleKnot, budget) : !widths ? [points]
+    const spans = threeSpans ? extractThreeSpans(points, knots, doubleKnots, budget) : !widths ? [points]
       : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
         : poles.length === 6 ? extractDoubleKnotSpans(points, widths, budget) : [points.slice(0, 4), points.slice(3)];
     const velocities = spans.flatMap(span => {

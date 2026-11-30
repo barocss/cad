@@ -4,7 +4,7 @@ import { buildBrep, type Brep, type BrepFaceInput } from './brep-core.js';
 type Refuse = (code: 'GEOMETRY', message: string) => never;
 
 /** Clamp the two carriers at their shared degree-multiplicity knot without rounding any pole. */
-export function splitFittedSweepTrack(curve: Curve, knot: number): readonly [Curve, Curve] {
+function splitFittedSweepTrack(curve: Curve, knot: number): readonly [Curve, Curve] {
   const first = curve.knots.indexOf(knot), shared = first - 1;
   return [
     { ...curve, knots: [...curve.knots.slice(0, first + curve.degree), knot],
@@ -12,6 +12,17 @@ export function splitFittedSweepTrack(curve: Curve, knot: number): readonly [Cur
     { ...curve, knots: [knot, ...curve.knots.slice(first)],
       controlPoints: curve.controlPoints.slice(shared), weights: curve.weights.slice(shared) },
   ];
+}
+
+export function splitFittedSweepTrackAtKnots(curve: Curve, knots: readonly number[]): Curve[] {
+  const sections: Curve[] = [];
+  let remaining = curve;
+  for (const knot of knots) {
+    const [section, rest] = splitFittedSweepTrack(remaining, knot);
+    sections.push(section);
+    remaining = rest;
+  }
+  return [...sections, remaining];
 }
 
 const equalNumbers = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
@@ -42,11 +53,15 @@ function joinReferences(first: Brep, second: Brep, refuse: Refuse) {
   return { vertices, edges };
 }
 
-function outerFaces(id: string, half: Brep, removedCap: string, part: number, replaceEdges: ReadonlyMap<string, string>): BrepFaceInput[] {
-  const loops = new Map(half.loops.map(loop => [loop.id, loop]));
-  const coedges = new Map(half.coedges.map(coedge => [coedge.id, coedge]));
-  return half.faces.filter(face => face.id !== face.shell + '/' + removedCap).map(face => {
-    const suffix = face.name?.slice(half.source.id.length);
+function outerFaces(id: string, section: Brep, part: number, hasNext: boolean, replaceEdges: ReadonlyMap<string, string>): BrepFaceInput[] {
+  const loops = new Map(section.loops.map(loop => [loop.id, loop]));
+  const coedges = new Map(section.coedges.map(coedge => [coedge.id, coedge]));
+  const prefix = section.source.id;
+  return section.faces.filter(face => {
+    const sourceId = face.id.slice(face.shell.length + 1);
+    return !(part > 1 && sourceId === prefix + '_start') && !(hasNext && sourceId === prefix + '_end');
+  }).map(face => {
+    const suffix = face.name?.slice(prefix.length);
     const name = suffix && id + suffix + (suffix.startsWith('.side') ? '#' + part : '');
     return {
       id: face.id.slice(face.shell.length + 1), name, surface: face.surface, sense: face.sense,
@@ -61,16 +76,23 @@ function outerFaces(id: string, half: Brep, removedCap: string, part: number, re
   });
 }
 
-/** Sew the two known sweep halves by their exact shared section and keep both boundary charts. */
-export function joinFittedSweepHalves(id: string, first: Brep, second: Brep, refuse: Refuse): Brep {
-  const join = joinReferences(first, second, refuse);
-  const vertices = [...first.vertices, ...second.vertices.filter(vertex => !join.vertices.has(vertex.id))];
-  const edges = [...first.edges, ...second.edges.filter(edge => !join.edges.has(edge.id)).map(edge => ({
-    id: edge.id, curve: edge.curve, name: edge.name, tolerance: edge.tolerance,
-    vertices: [join.vertices.get(edge.vertices[0]) ?? edge.vertices[0], join.vertices.get(edge.vertices[1]) ?? edge.vertices[1]] as const,
-  }))];
-  const faces = [...outerFaces(id, first, first.source.id + '_end', 1, new Map()),
-    ...outerFaces(id, second, second.source.id + '_start', 2, join.edges)];
+/** Sew adjacent sweep sections by their exact shared profiles and keep only the exterior caps. */
+export function joinFittedSweepSections(id: string, sections: readonly Brep[], refuse: Refuse): Brep {
+  const joints = sections.map((section, i) => i === 0 ? undefined : joinReferences(sections[i - 1], section, refuse));
+  const vertices = sections.flatMap((section, i) => {
+    const joint = joints[i];
+    return joint ? section.vertices.filter(vertex => !joint.vertices.has(vertex.id)) : section.vertices;
+  });
+  const edges = sections.flatMap((section, i) => {
+    const joint = joints[i];
+    return joint ? section.edges.filter(edge => !joint.edges.has(edge.id)).map(edge => ({
+      id: edge.id, curve: edge.curve, name: edge.name, tolerance: edge.tolerance,
+      vertices: [joint.vertices.get(edge.vertices[0]) ?? edge.vertices[0],
+        joint.vertices.get(edge.vertices[1]) ?? edge.vertices[1]] as const,
+    })) : section.edges;
+  });
+  const faces = sections.flatMap((section, i) =>
+    outerFaces(id, section, i + 1, i + 1 < sections.length, joints[i]?.edges ?? new Map()));
   return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
     bodies: [{ id, kind: 'solid', shells: [{ id: id + '_shell', faces, closed: true }] }] });
 }

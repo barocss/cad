@@ -12,7 +12,7 @@ import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
 import { certifyRationalRail } from './open-rmf-rational-proof.js';
 import { hasSupportedRationalKnots, rationalRailStart, sampleRationalRail, type OpenRmfStation } from './open-rmf-rational-rail.js';
-import { joinFittedSweepHalves, splitFittedSweepTrack } from './open-rmf-split-solid.js';
+import { joinFittedSweepSections, splitFittedSweepTrackAtKnots } from './open-rmf-split-solid.js';
 import { brepMassProperties, type MassProperties } from './solid-mass.js';
 
 export interface OpenSweepFitReport {
@@ -32,7 +32,7 @@ type Axes = [Point, Point, Point];
 type Four<T> = [T, T, T, T];
 type Section = Four<Point>;
 type Fit = { knots: number[]; tracks: Four<Curve>; report: OpenSweepFitReport };
-type FitJoin = { parameters: readonly number[]; splitAt?: number; fallback?: boolean; extraSpan?: number };
+type FitJoin = { parameters: readonly number[]; splits?: readonly number[]; fallback?: boolean; extraSpan?: number };
 type RailSpan = { start: number; end: number; poles: Point[] };
 type Station = OpenRmfStation;
 type FramedStation = Station & { corners: Section };
@@ -42,6 +42,9 @@ const mapFour = <T>(map: (index: typeof four[number]) => T): Four<T> => [map(0),
 const degree = 5;
 const lineKnots = [0, 0, 1, 1];
 const fitPoleCounts = [8, 12, 16];
+// A two-join fit has three degree-five carriers with shared endpoints. Give each
+// carrier up to two extra knots, within the native limit of 16 poles per wall.
+const threeCarrierPoleCounts = [16, 19, 22];
 const capChart = (): Section => [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
 // Fixed work limits. The fitter also obeys the 16-pole native surface axis limit.
 const stationIntervals = 64;
@@ -73,7 +76,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, two simple knots, or one simple and one double knot.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot or two interior knots of multiplicity one or two.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -213,8 +216,8 @@ function fitKnots(poles: number, start: number, end: number, join?: FitJoin): nu
 
 function fitInteriorKnots(start: number, end: number, count: number, join: FitJoin,
   subdivide: (low: number, high: number, count: number) => number[]): number[] {
-  const splitCount = join.splitAt === undefined ? 0 : degree;
-  const smoothCount = join.parameters.length - Number(splitCount > 0);
+  const splitLength = join.splits?.length ?? 0, splitCount = degree * splitLength;
+  const smoothCount = join.parameters.length - splitLength;
   const multiplicity = smoothCount ? Math.min(degree - 1, Math.floor((count - splitCount) / smoothCount)) : 0;
   const free = count - splitCount - multiplicity * smoothCount, boundaries = [start, ...join.parameters, end];
   const spans = boundaries.length - 1, internal: number[] = [];
@@ -224,7 +227,7 @@ function fitInteriorKnots(start: number, end: number, count: number, join: FitJo
       : join.extraSpan === i ? free : 0;
     for (const knot of subdivide(boundaries[i], boundaries[i + 1], allocated)) internal.push(knot);
     if (i < join.parameters.length) {
-      const knot = join.parameters[i], repeats = knot === join.splitAt ? degree : multiplicity;
+      const knot = join.parameters[i], repeats = join.splits?.includes(knot) ? degree : multiplicity;
       for (let j = 0; j < repeats; j++) internal.push(knot);
     }
   }
@@ -294,12 +297,12 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   const layouts = join?.fallback ? [undefined, join] : [join];
   // The mixed layout has one free interior knot. Try the other source intervals if placing
   // it in the last interval does not fit. Both authored knots keep their required multiplicity.
-  if (join?.splitAt !== undefined && join.parameters.length === 2) {
+  if (join?.splits?.length === 1 && join.parameters.length === 2) {
     for (let extraSpan = 0; extraSpan < join.parameters.length; extraSpan++)
-      layouts.push({ parameters: join.parameters, splitAt: join.splitAt, extraSpan });
+      layouts.push({ parameters: join.parameters, splits: join.splits, extraSpan });
   }
-  for (const layout of layouts) for (const poleCount of fitPoleCounts) {
-    if (layout?.splitAt !== undefined && poleCount - degree - 1 < degree + (degree - 1) * (layout.parameters.length - 1)) continue;
+  for (const layout of layouts) for (const poleCount of layout?.splits?.length === 2 ? threeCarrierPoleCounts : fitPoleCounts) {
+    if (layout?.splits?.length && poleCount - degree - 1 < (degree - 1) * layout.parameters.length + layout.splits.length) continue;
     const knots = fitKnots(poleCount, first.parameter, last.parameter, layout);
     const fitted = fitTracks(id, knots, poleCount, training, first.center);
     if (!fitted) continue;
@@ -310,14 +313,15 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
     for (const s of dense) for (const k of four)
       sampledDeviationMM = Math.max(sampledDeviationMM, dist(s.corners[k], evaluators[k](s.parameter)));
     if (sampledDeviationMM <= fitTargetMM) return { tracks, knots, report: {
-      sampledDeviationMM, fitTargetMM, spanCount: layout && (layout.splitAt !== undefined || layout.parameters.length > 1)
+      sampledDeviationMM, fitTargetMM, spanCount: layout && (layout.splits?.length || layout.parameters.length > 1)
         ? new Set(knots).size - 1 : poleCount - degree,
       frameConvergenceMM, sampleCount: dense.length,
     } };
   }
   if (!Number.isFinite(sampledDeviationMM))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] Fitted open sweep exceeded the wall coefficient limits.');
-  return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most 16 control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
+  const limit = join?.splits?.length === 2 ? 8 : fitPoleCounts[fitPoleCounts.length - 1];
+  return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most ${limit} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
 }
 
 function certifyFittedClearance(tracks: Four<Curve>, tolerance: number, refuse: Refuse): void {
@@ -412,7 +416,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   // Keep the existing polynomial fallback and use the authored double knot on a mixed rail.
   const splitLayout = knots.length === 3 && path.controlPoints.length === 6
     || knots.length === 4 && hasSupportedRationalKnots(path, knots);
-  const doubleKnot = splitLayout ? knots.slice(1, -1).find(at => path.knots.filter(knot => knot === at).length === 2) : undefined;
+  const doubleKnots = splitLayout ? knots.slice(1, -1).filter(at => path.knots.filter(knot => knot === at).length === 2) : [];
   let initial: Axes, stations: Station[];
   if (rail.kind === 'rational') {
     const { velocity, accelerationForFold } = rationalRailStart(path, rail.knots);
@@ -421,7 +425,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail needs a nonzero forward tangent at the start.');
     initial = frame(unit(velocity));
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
-    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, doubleKnot);
+    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, doubleKnots);
     if (clearance === 'discontinuous')
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
     if (clearance !== 'clear')
@@ -437,7 +441,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     stations = sampleRail(path, spans, tolerance, refuse);
   }
   // At a curvature jump the section has two one-sided longitudinal derivatives.
-  const fitJoin = doubleKnot !== undefined ? { parameters: knots.slice(1, -1), splitAt: doubleKnot, fallback: rail.kind === 'polynomial' }
+  const fitJoin = doubleKnots.length ? { parameters: knots.slice(1, -1), splits: doubleKnots, fallback: rail.kind === 'polynomial' }
     : rail.kind === 'rational' && (path.controlPoints.length === 5 || knots.length === 4)
       ? { parameters: knots.slice(1, -1) } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
@@ -446,8 +450,8 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   try {
     const build = (name: string, fitted: Fit) => mixed ? buildOpenRmfMixedBrep(name, mixed, fitted.tracks, refuse)
       : nativeBrep(name, fitted, section.tags);
-    const brep = doubleKnot !== undefined && fit.knots.filter(value => value === doubleKnot).length === degree
-      ? joinFittedSweepHalves(id, ...buildSweepHalves(id, fit, doubleKnot, build), refuse) : build(id, fit);
+    const splits = doubleKnots.filter(knot => fit.knots.filter(value => value === knot).length === degree);
+    const brep = splits.length ? joinFittedSweepSections(id, buildSweepSections(id, fit, splits, build), refuse) : build(id, fit);
     const report = checkBrep(brep, { strict: true });
     if (!report.valid || report.topology[0]?.genus !== 0)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
@@ -458,11 +462,12 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   }
 }
 
-function buildSweepHalves(id: string, fit: Fit, knot: number, build: (name: string, fit: Fit) => ReturnType<typeof buildBrep>) {
-  const halves = mapFour(i => splitFittedSweepTrack(fit.tracks[i], knot));
-  const buildHalf = (index: 0 | 1, name: string) => {
-    const tracks = mapFour(i => ({ ...halves[i][index], id: name + '_track' + i }));
-    return build(name, { ...fit, knots: tracks[0].knots, tracks });
-  };
-  return [buildHalf(0, id + '_beforeKnot'), buildHalf(1, id + '_afterKnot')] as const;
+function buildSweepSections(id: string, fit: Fit, knots: readonly number[], build: (name: string, fit: Fit) => ReturnType<typeof buildBrep>) {
+  const carriers = mapFour(i => splitFittedSweepTrackAtKnots(fit.tracks[i], knots));
+  return carriers[0].map((_, index, sections) => {
+    const suffix = index === 0 ? '_beforeKnot' : index === sections.length - 1 ? '_afterKnot' : '_betweenKnots' + index;
+    const name = id + suffix;
+    const tracks = mapFour(i => ({ ...carriers[i][index], id: name + '_track' + i }));
+    return build(name, { tracks, knots: tracks[0].knots, report: fit.report });
+  });
 }

@@ -10,12 +10,12 @@ export function hasSupportedRationalKnots(path: Curve, knots: readonly number[])
   if (knots.length < 2 || knots.length > 4 || path.knots.length !== poleCount + 4
     || path.weights.length !== poleCount || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
   const start = knots[0], end = knots[knots.length - 1];
-  const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7 : poleCount === 6 || poleCount === 7;
+  const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7 : poleCount >= 6 && poleCount <= 8;
   if (!validCount) return false;
-  // With three spans the sorted interior values must include both joins. With seven poles
-  // this leaves exactly one repeated value, in its original position.
+  // With three spans both interior values must appear, at most twice each.
   const internal = knots.length === 4 ? path.knots.slice(4, -4) : Array<number>(poleCount - 4).fill(knots[1]);
   if (knots.length === 4 && (internal[0] !== knots[1] || internal[internal.length - 1] !== knots[2]
+    || knots.slice(1, -1).some(join => internal.filter(knot => knot === join).length > 2)
     || internal.some(knot => knot !== knots[1] && knot !== knots[2]))) return false;
   const expected = [start, start, start, start, ...internal, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
