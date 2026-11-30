@@ -8,7 +8,8 @@ import { forSheet, sheetCount, sheetName } from '../drawing/sheets';
 import { presetFor } from '../drawing/standard';
 import { calculateToleranceStack, type ToleranceStackTerm } from '../drawing/toleranceStack';
 import type { StudioDoc } from '../engine/doc';
-import { digestOf, requirementEvidenceRevision } from '../util/digest';
+import { sheetSvg } from '../io/svg';
+import { digestOf, requirementEvidenceRevision, sha256Hex } from '../util/digest';
 
 const sheetArg = { type: 'integer', minimum: 1, description: 'Drawing sheet number, starting at 1. Defaults to sheet 1.' };
 export const DRAWING_DIMENSIONS = 'get_drawing_dimensions';
@@ -22,12 +23,14 @@ export const STACK_READ_TOOLS: { name: string; description: string; input_schema
       include_diameters: { type: 'boolean', description: 'Include geometric diameters, without annotations or manufacturing meaning. Defaults to false; tolerance stacks remain linear-only.' },
       include_radii: { type: 'boolean', description: 'Include geometric radii, without annotations or manufacturing meaning. Defaults to false; independent of include_diameters; tolerance stacks remain linear-only.' },
       include_callouts: { type: 'boolean', description: 'Include the visible diameter and radius annotation text marks and the drawing source. Defaults to false.' },
+      include_svg: { type: 'boolean', description: 'Include SVG, its SHA-256 and callouts for the selected base-part sheet. With review, return both sheets and an image review pin.' },
       review: { type: 'object',
         description: 'Compare the current and candidate drawing on this sheet. Includes printable callouts for both. Use the revision from a current read of the same sheet and the proposalRevision from proposals.list.',
         properties: {
           proposal: { type: 'string', minLength: 1 },
           expectedRevision: { type: 'string', pattern: '^[a-f0-9]{64}$' },
           expectedProposalRevision: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+          expectedReviewRevision: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'With include_svg, require the same two images from an earlier review.' },
         }, required: ['proposal', 'expectedRevision', 'expectedProposalRevision'], additionalProperties: false },
     }, additionalProperties: false },
   },
@@ -57,7 +60,7 @@ export function readDrawingStack(
   doc: StudioDoc, name: string, args: Record<string, unknown>,
   settings: SheetInputs['settings'], project: () => SheetInputs | string,
 ): { content: Record<string, unknown>; summary: string } | { error: string } {
-  for (const option of ['include_diameters', 'include_radii', 'include_callouts']) {
+  for (const option of ['include_diameters', 'include_radii', 'include_callouts', 'include_svg']) {
     if (!Object.hasOwn(args, option)) continue;
     if (name === DRAWING_TOLERANCE_STACK)
       return { error: `${option} is only supported by drawing.dimensions. Tolerance stacks are linear-only.` };
@@ -66,6 +69,7 @@ export function readDrawingStack(
   const optedIn = (key: string) => Object.hasOwn(args, key) && args[key] === true;
   const includeDiameters = optedIn('include_diameters');
   const includeRadii = optedIn('include_radii');
+  const includeSvg = optedIn('include_svg');
   const sheet = args.sheet === undefined ? 1 : args.sheet;
   const count = sheetCount(settings);
   if (typeof sheet !== 'number' || !Number.isInteger(sheet) || sheet < 1 || sheet > count) {
@@ -90,6 +94,9 @@ export function readDrawingStack(
   if (typeof inputs === 'string') return { error: inputs };
   const scope = drawingScopeOf(settings);
   const local = { ...forSheet(settings, sheet - 1), scope };
+  if (includeSvg && (scope.kind !== 'part' || scope.part !== undefined || scope.body !== undefined || local.balloons ||
+    local.centerOfMass?.length || local.holeTables?.length))
+    return { error: 'SVG review requires a whole base-part sheet without balloons, center-of-mass symbols or source-bound hole tables.' };
   const drawn = issueContext({ ...inputs, settings: local }).sheet;
   const { dimensions } = drawn;
   const preset = presetFor(local);
@@ -101,7 +108,20 @@ export function readDrawingStack(
     ...(r.ok ? { resolved: true, value: r.value, printed: dimensionLine(r, preset) } : { resolved: false, reason: r.reason }),
   });
   if (!terms) {
-    const callouts = optedIn('include_callouts') ? { source: inputs.meta.source, callouts: printableCallouts(drawn) } : {};
+    const callouts = includeSvg || optedIn('include_callouts') ? { source: inputs.meta.source, callouts: printableCallouts(drawn) } : {};
+    let image: { mediaType: 'image/svg+xml'; text: string; sha256: string } | undefined;
+    if (includeSvg) {
+      const lost = dimensions.find(dimension => !dimension.ok);
+      if (lost) return { error: `Resolve dimension ${lost.dim.id} before requesting its sheet image.` };
+      try {
+        const text = sheetSvg(drawn, inputs.meta.title);
+        const bytes = new TextEncoder().encode(text);
+        // Use the ordinary Studio export for larger sheets. Do not truncate the evidence.
+        if (bytes.length > 64 * 1024) return { error: 'The selected sheet exceeds the 64 KiB inline SVG limit.' };
+        image = { mediaType: 'image/svg+xml', text, sha256: sha256Hex(bytes) };
+      } catch (cause) { return { error: `The sheet SVG could not be serialized: ${cause instanceof Error ? cause.message : String(cause)}` }; }
+    }
+    const evidence = { ...callouts, ...(image ? { image } : {}) };
     if (includeDiameters || includeRadii) {
       const selected = dimensions.filter(r => r.dim.kind === 'linear'
         || includeDiameters && r.dim.kind === 'diameter' || includeRadii && r.dim.kind === 'radius').map(r =>
@@ -110,10 +130,10 @@ export function readDrawingStack(
           ...(r.ok ? { resolved: true, value: r.value } : { resolved: false, reason: r.reason }),
         });
       const kinds = includeRadii ? (includeDiameters ? 'linear, diameter and radius' : 'linear and radius') : 'linear and diameter';
-      return { content: { ...provenance, dimensions: selected, ...callouts }, summary: `${selected.length} ${kinds} drawing dimensions` };
+      return { content: { ...provenance, dimensions: selected, ...evidence }, summary: `${selected.length} ${kinds} drawing dimensions` };
     }
     const linear = dimensions.filter(r => r.dim.kind === 'linear').map(describe);
-    return { content: { ...provenance, dimensions: linear, ...callouts }, summary: `${linear.length} linear drawing dimensions` };
+    return { content: { ...provenance, dimensions: linear, ...evidence }, summary: `${linear.length} linear drawing dimensions` };
   }
   const result = calculateToleranceStack('mm', terms, dimensions);
   if (!result.ok) return { error: result.reason };

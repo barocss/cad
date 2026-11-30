@@ -60,6 +60,8 @@ const drawingCalloutFields = { source: str, callouts: { type: 'array',
   items: o({ id: str, view: str, kind: { type: 'string', enum: ['diameter', 'radius'] },
     lines: { type: 'array', items: str, minItems: 1 } }, ['id', 'view', 'kind', 'lines']) },
 } satisfies Record<string, JsonSchema>;
+const drawingSheetImage = o({ mediaType: { type: 'string', const: 'image/svg+xml' }, text: str, sha256: str },
+  ['mediaType', 'text', 'sha256']);
 const nativeJointRead = { body: str, revision: str };
 const nativePoint = { type: 'array', items: num, minItems: 3, maxItems: 3 };
 const nullableStepDigest = { ...stepDigestSchema, type: ['string', 'null'] };
@@ -97,8 +99,8 @@ const READ: Record<string, JsonSchema | null> = {
       o({ status: { type: 'string', const: 'unavailable' }, reason: { type: 'string', enum: ['non-tangent', 'derivative-unavailable'] } }, ['status', 'reason']),
     ] },
   }, ['body', 'revision', 'unit', 'status', 'edgeId', 'faces', 'sampleCount', 'minimumAngleDegrees', 'maximumAngleDegrees', 'samples']),
-  get_drawing_dimensions: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields,
-    candidate: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields, proposal: str, proposalRevision: str },
+  get_drawing_dimensions: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields, image: drawingSheetImage,
+    candidate: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields, proposal: str, proposalRevision: str, image: drawingSheetImage, reviewRevision: str },
       [...drawingReadRequired, 'dimensions', 'source', 'callouts', 'proposal', 'proposalRevision']),
   }, [...drawingReadRequired, 'dimensions']),
   calculate_drawing_tolerance_stack: o({ ...drawingRead, method: { type: 'string', const: 'worst-case' }, nominal: str, minimum: str, maximum: str, terms: arr },

@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2353: [Pin the selected drawing sheet image to the pending proposal](notes/drawing-proposal-image-2026-11-30/README.md), #789. Compare the working and candidate SVGs, reject stale image pins and verify the approved marks after fresh Open.
+
 - D2352: [Review one placed plate with the same native data in Agent and Studio](notes/placed-height-agent-review-2026-11-30/README.md), #789. Verify the image and face read, user approval and reopened assembly.
 
 - D2351: [Measure the original straight circular Sweep Fillet](notes/straight-sweep-rim-fillet-charts-2026-11-30/README.md), #787. Restore all 20 native parameter curves and verify the original three Sweep profiles against their downstream acceptance.

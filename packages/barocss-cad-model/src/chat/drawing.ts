@@ -165,7 +165,7 @@ export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string
   if (name === 'set_drawing') { const why = setDrawingProblem(args, readDrawing(doc.drawing).frames); if (why) return { error: why }; }
   const original = readDrawing(doc.drawing);
   if (isStackRead(name)) {
-    const outcome = readDrawingStack(doc, name, args, original, () => readDrawingInputs(doc, original, false));
+    const outcome = readDrawingStack(doc, name, args, original, () => readDrawingInputs(doc, original, args.include_svg === true));
     return 'error' in outcome ? outcome : { ...outcome, doc, changed: false };
   }
   let settings = original;

@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2352 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2353 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2352](notes/placed-height-agent-review-2026-11-30/README.md), rows 04, 12 and 16. The local Agent image and native inspection agree on the changed placed plate and its control. Direct Studio approval and fresh Open confirm both measurements. [#789](https://github.com/barocss/cad/issues/789)
-- **Next MAIN:** D2353, rows 04, 11, 12 and 16, [#789](https://github.com/barocss/cad/issues/789). Use the [D1689 callout comparison](notes/drawing-proposal-callout-review-2026-11-22/README.md) to check which drawing image evidence is missing. Bind the selected sheet image, revision and rendered callout, then compare with the approved sheet after Studio Save and Open.
+- **Current position:** [D2353](notes/drawing-proposal-image-2026-11-30/README.md), P2 rows 04, 11, 12 and 16. The local Agent checks the same pinned Sheet 2 marks and depth as the approved Studio drawing after fresh Open. Part, placed assembly and drawing have separate visual and native evidence. [#789](https://github.com/barocss/cad/issues/789)
+- **Next MAIN:** D2354, rows 04, 16 and 22, [#788](https://github.com/barocss/cad/issues/788). Reuse a supported Agent edit to compare the installed local clients, the typed request and a whole-document transfer. Record exact bytes and timing separately from any provider cost, and verify the resulting native edit in desktop Studio.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#853](https://github.com/barocss/cad/issues/853) tracks periodic desktop performance checks. Its first comparable baseline is NOT_RUN. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
