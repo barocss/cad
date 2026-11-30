@@ -20536,5 +20536,195 @@
       590,
       1
     ]
+  },
+  "subdWholeOwnerConformanceCheckpoint": {
+    "status": "COMPLETE_ORIGINAL_SUBD14_PIPELINE_AND_SCOPED_ARTIFACT_INTEGRITY_PASS_DRAWING_QUALITY_UNQUALIFIED",
+    "originalOwner": "packages/barocss-cad/test/subd.test.mjs",
+    "originalOwnerSHA256": "5a9fd26d9eba80c121d1fd581877b6e81fa7fa6b03d5cfcc73aa3032639b0ffd",
+    "originalCallbacks": 14,
+    "wholeOriginalSourceInverseExact": true,
+    "staticImportSpans": 5,
+    "awaitedImportSpans": 3,
+    "sourceURLSpans": 1,
+    "allOriginalLoopsCagesRefinementsRefusalsPerformanceCriteriaUnchanged": true,
+    "actualSubdErrorAndSingleCanonicalEightModuleGraph": true,
+    "freshLiveAccepted": true,
+    "measuredGroups": 55,
+    "groupKinds": {
+      "model": 3,
+      "publicDirectBRep": 31,
+      "privateBuildResult": 6,
+      "outwardMesh": 14,
+      "internalTessellationWrapperMesh": 1
+    },
+    "modelOutputOccurrences": 4,
+    "meshKinds": {
+      "sheet": 5,
+      "solid": 10
+    },
+    "BRepOccurrences": 41,
+    "producerAttempts": 62,
+    "retainedOriginalCalls": 2006,
+    "originalReportRows": 1941,
+    "selectorCounterOnlyInvocations": 2,
+    "originalImportedInvocations": 2008,
+    "originalAwaitedBindings": 3,
+    "originalSTEPReturnsSavedBeforeCallerChecks": 2,
+    "actualFixtureUTF8ReturnsSavedBeforeCallerChecks": 1,
+    "rawDocumentsReturnedSavedValidated": 110,
+    "SVGPNGReturnedSavedValidated": 330,
+    "nativeMemoryAcceptanceSeparateFromPersistence": true,
+    "nativeOwnDescriptorParity": true,
+    "nativeLogicalBytes": 253061477,
+    "nativeLogicalSHA256": "256266d62ed4d86d3c50cf251b5e7185d525ad68230a635c00589502e995bc3f",
+    "opaqueMapCacheURLOrPrivateStateProof": false,
+    "fakeControlsPassed": 27,
+    "strictAllConformanceTypesPassed": true,
+    "focusedPublicPassed": 1,
+    "focusedTestNativeBasisDurablyCaptured": false,
+    "fullProjectionTestsPassed": 387,
+    "libraryTypesBuildCoveragePassed": true,
+    "sourceAfterExact": true,
+    "runtime1329Exact": true,
+    "externalSavedIntegrity": {
+      "passed": true,
+      "png": 165,
+      "svg": 165,
+      "wireRecordsChecked": 226,
+      "everyWireJSONParsed": false,
+      "geometryOrWholeImageProof": false,
+      "receiptSHA256": "c44cb48769005d77f39b24b88610bcb3e3a9a7f3e7f8a576c228f415ef40b995"
+    },
+    "segmentsPerQuarter": 12,
+    "hiddenLines": false,
+    "camera": {
+      "position": [
+        340,
+        -420,
+        300
+      ],
+      "target": [
+        65,
+        0,
+        65
+      ],
+      "up": [
+        0,
+        0,
+        1
+      ]
+    },
+    "extraOriginalValidationOrDiscoveryQueries": 0,
+    "replayReparseRepairOrInputSimplification": false,
+    "freshPackedConsumer": "PASS_SOURCE_REMOVED_NODE_STRICT_ES2022_NO_DOM",
+    "savedPackedArtifactComparison": "PASS_SCOPED_ARTIFACT_INTEGRITY_NOT_GEOMETRY",
+    "pipeClampDisplayConcern": {
+      "originalGroup": 52,
+      "originalCallback": 13,
+      "originalProducerCall": 1999,
+      "nativeSurfaceFaces": 424,
+      "observation": "Visible left outer-stroke gap.",
+      "savedTriageAndIssue": "BOUNDED_SAVED_ATTRIBUTION_ONLY_CAUSE_AND_NATIVE_OCCLUSION_UNRESOLVED",
+      "drawingQuality": "UNQUALIFIED",
+      "incorrectNativeOcclusionProven": false,
+      "sameCauseProven": false,
+      "algorithmicCauseProven": false,
+      "fixClaim": false,
+      "literalNativeSurfaceKind": "surface",
+      "allRawEdges": 101,
+      "allRawPieces": 107,
+      "visibleCoordinateArraysEqualSVG": 62,
+      "rawGuideEdges": 0,
+      "rawInkFalsePieces": 0,
+      "selectedEdge": "original-52-brep/clamp.patch384_0~sil0",
+      "selectedMiddleAlreadyRawHidden": true,
+      "selectedMiddlePointCount": 3,
+      "selectedEndpointSeparationPixels": 15.168511292844073,
+      "endpointSeparationIsMinimumGap": false,
+      "nativeCurveMeetingProven": false,
+      "mainBranchReproductionProven": false,
+      "bore": "UNRESOLVED",
+      "group53OutwardMesh": "SEPARATE_UNANALYZED",
+      "issueComment": "https://github.com/barocss/cad/issues/820#issuecomment-7267029564",
+      "newCauseIssueOpened": false,
+      "reviewSHA256": "ed446096ca4198d30b020818b298bf1eff60d0b9a0364a6b88aff7a2661902a0"
+    },
+    "sparseCIImplemented": false,
+    "generalPhysicalQualified": false,
+    "exactArithmeticQualified": false,
+    "wholeImageQualified": false,
+    "primaryPromotion": false,
+    "allOld78Rows748Exports16FamiliesAndQualityScopesUnchanged": true,
+    "primaryCountsUnchanged": [
+      40,
+      28,
+      6,
+      3,
+      1
+    ],
+    "Band861Loft042AndFacetSphere862Unchanged": true,
+    "earlierNativeOnlySubDStatementsHistorical": true,
+    "durableArchive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/695dbb462-subd14-clamp-outline-diagnostic-v2",
+    "receipts": {
+      "pureControlsStrictSHA256": "45b4ca96d2968f17b23bdb8ce768a3e83c8959ce0e26b6977f745cd36225fd5f",
+      "focusedPublicStrictSHA256": "cc8b9fbc52326438d6064afa75a460ad86d65709fe65b0f211b4a3b0faa3f39c",
+      "broadSHA256": "2910e931d181e1db763c29c03400c5a3b7074e0046cf3cd6602e439ff5fa6e0b",
+      "liveSHA256": "6d68d12c7f1c1ca306cb528c98f7aa9ce1b644817604a7be525ef55cf9ce1a67",
+      "freshPackedSHA256": "0f77be89695910f58108ac866fdd1546239e5090a9e05f33b1e3f097df56c260",
+      "savedPackedIntegritySHA256": "97aa7b9799dbbb5ee3758997f66fe8d97245539278f8a9abee13c1c2ad8cb4b4"
+    },
+    "nativeOwnDescriptorParityScope": "Within accepted live child only; not cross-process private/cache/internal-slot equivalence.",
+    "packedArtifactDetails": {
+      "newSVGPNGByteExactToLive": 330,
+      "newDiagnosticRawJSONComplete": 110,
+      "originalFixtureUTF8ByteExact": true,
+      "originalFixtureSHA256": "d4b6c6bf78ba9c542447e3a7e3dac44e4a3f5248ac6901dce7f70be92660ab34",
+      "newSTEPOnlyFILE_NAMETimestampDifferences": true,
+      "newSTEPTimestampByteSpans": [
+        [
+          91,
+          110
+        ],
+        [
+          88,
+          107
+        ]
+      ],
+      "completePrefixesSuffixesEqual": true,
+      "originalFilesUnmodified": true,
+      "normalizationOrReplay": false,
+      "priorSVGPNGByteExact": 2754,
+      "priorFilesCompared": 3558,
+      "priorFilesByteExact": 3553,
+      "priorExceptions": [
+        {
+          "scope": "Fresh directory/input metadata",
+          "artifact": "STEP file-caller receipt"
+        },
+        {
+          "scope": "FILE_NAME timestamp only; complete prefixes/suffixes equal",
+          "artifact": "Two Sew STEP texts"
+        },
+        {
+          "scope": "FILE_NAME timestamp only; complete prefixes/suffixes equal",
+          "artifact": "One Mesh4 STEP text"
+        },
+        {
+          "scope": "FILE_NAME timestamp only; complete prefixes/suffixes equal",
+          "artifact": "One Facet STEP text"
+        }
+      ],
+      "priorExceptionFiles": 5,
+      "nativeQueriesOrNewRendersInSavedCompare": 0,
+      "geometryOrWholeImageProof": false
+    },
+    "durableArchiveScope": "Separate group52 diagnostic only; post-commit full checkpoint archival is later.",
+    "diagnosticInventorySHA256": "bcf845c3ede99ed03f4dfcb290e967e65c272ef685009f6267b08fd95f875339",
+    "diagnosticArchiveFiles": 44,
+    "diagnosticArchiveBytes": 50378183,
+    "diagnosticArchiveIndependentReviewSHA256": "8c6617f479c6d7353f4d8c8d91abcbe0fe12002091ffc878987dfc27781d43ff",
+    "publicDiagnosticArchiveCorrectionFetchedExact": true,
+    "publicCorrectionReceiptSHA256": "09e05159bf644e43d4f57519a3910638860695e6b502f92eec080c29237aced7",
+    "validArchiveReferencesOnlyCorrectedV2": true
   }
 }
