@@ -10,7 +10,6 @@ import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import { draftWarning } from '@barocss/cad-model/chat/drafts';
 import { sourceBytes, sourceRecord } from '@barocss/cad-model/team/source';
-import { quotePackage } from '@barocss/cad-model/mould/quote';
 import { withCutNodes } from '@barocss/cad-model/assembly/cuts';
 import { write3mf } from '@barocss/cad-model/print/threemf';
 import { threeMfModelOf } from '@barocss/cad-model/print/export3mf';
@@ -189,6 +188,8 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
     // Match the shown decoration and evaluated feature prefix that own these bodies.
     const captured = { ...model.shown, nodes: evaluated.nodes, outputs: evaluated.outputs };
     try {
+      const { quotePackage } = await import('@barocss/cad-model/mould/quote');
+      if (!owns()) return;
       const q = await quotePackage(captured, bodies, async d => evaluateDoc(d, 0), { name: owner.name });
       if (!owns()) return;
       if ('error' in q) { onNotice({ title: 'No quote package', hint: q.error, detail: '' }); return; }

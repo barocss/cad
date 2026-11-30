@@ -7,7 +7,7 @@ import { withNode, type StudioDoc } from '../engine/doc';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { bodyKeyFor } from '../engine/ids';
-import { bodyMaterialOf } from '../app/bodies';
+import { bodyMaterialOf } from '../app/bodyLook';
 import { draftField } from '../mould/draft';
 import { refOf } from '../app/bodyRef';
 import { r3Signed as r3 } from '../util/round';

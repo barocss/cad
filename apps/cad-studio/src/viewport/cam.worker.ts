@@ -55,10 +55,14 @@ function run(job: CamRequest): void {
   }
 }
 
-self.onmessage = (event: MessageEvent<CamRequest>) => {
+export function handleMessage(event: MessageEvent<CamRequest>): void {
   const job = event.data;
   latest = job.request;
   if (job.source) { held = { key: job.sourceKey, doc: job.source.doc, bodies: job.source.bodies }; cached = null; field = null; }
   // (A later request posted meanwhile supersedes this one: only the latest runs.)
   setTimeout(run, 0, job);
-};
+}
+
+if (typeof self !== 'undefined' && self.name !== 'cam') {
+  self.onmessage = handleMessage;
+}

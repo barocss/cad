@@ -22,7 +22,7 @@ export function useClearanceAnalysis(active: boolean, doc: StudioDoc, near: numb
   const [state, setState] = useState<{ key: object; value: ClearanceDisplay } | null>(null);
   useEffect(() => {
     if (!active) return;
-    const next = new Worker(new URL('./clearance.worker.ts', import.meta.url), { type: 'module' }); worker.current = next; sentDocument.current = -1;
+    const next = new Worker(new URL('../workers/analysis.worker.ts', import.meta.url), { type: 'module', name: 'clearance' }); worker.current = next; sentDocument.current = -1;
     return () => { request.current++; next.terminate(); if (worker.current === next) worker.current = null; };
   }, [active]);
   useEffect(() => {

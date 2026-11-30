@@ -1,10 +1,11 @@
 import type { Command } from './commands';
 import { withNode } from '../engine/doc';
 import { thickenNode, thickenSnapshot } from '../engine/thicken';
+import { THICKEN_HINT } from './thickenHint';
 
 export const thickenCommand: Command = {
   id: 'thicken', label: 'Thicken', icon: 'cad-shell', group: 'create', keywords: 'surface wall solid snapshot',
-  hint: 'Copy a whole surface into an independent body; later source edits do not update it',
+  hint: THICKEN_HINT,
   available(ctx) {
     try { thickenSnapshot(ctx); return { ok: true }; }
     catch (error) { return { ok: false, reason: error instanceof Error ? error.message : String(error) }; }

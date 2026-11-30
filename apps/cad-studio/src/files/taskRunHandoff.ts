@@ -4,10 +4,10 @@ import { digestOf, sha256Hex } from '@barocss/cad-model/util/digest';
 import { isObj } from '@barocss/cad-model/util/guards';
 import { canonical } from '@barocss/cad-model/util/revision';
 import { MAX_TASK_RUN_NATIVE_BYTES, isTaskRunReplanSelection, readTaskRunOffer, type TaskRunOffer, type TaskRunReplanSelection } from '../chat/taskRunOffer';
+import { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT, TASK_RUN_HANDOFF_MAX_HEADER, TASK_RUN_HANDOFF_PREFIX } from './taskRunHandoffConstants';
 
-export const TASK_RUN_HANDOFF_EXT = '.bcad-task';
-const MAGIC = 'BCADTSK1', PREFIX = 12, MAX_HEADER = 16 * 1024;
-export const MAX_TASK_RUN_HANDOFF_BYTES = PREFIX + MAX_HEADER + MAX_TASK_RUN_NATIVE_BYTES;
+export { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT };
+const MAGIC = 'BCADTSK1', PREFIX = TASK_RUN_HANDOFF_PREFIX, MAX_HEADER = TASK_RUN_HANDOFF_MAX_HEADER;
 
 async function verifySource(offer: TaskRunOffer, bytes: Uint8Array) {
   if (!bytes.length || bytes.length > MAX_TASK_RUN_NATIVE_BYTES) throw new Error('The saved model exceeds the supported handoff size.');
