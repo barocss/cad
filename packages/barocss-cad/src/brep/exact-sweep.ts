@@ -1543,6 +1543,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
   if (frameLaw && (mode !== 'exact' || path.degree !== 3 || guide))
     return refuse('CAPABILITY', frameLaw === 'frenet'
       ? '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail without a section guide.'
+      : frameLaw === 'binormal' ? '[SWEEP_BINORMAL] Binormal needs a fitted closed cubic rail without a section guide.'
       : '[SWEEP_FIXED_FRAME] Fixed direction needs a fitted closed cubic rail without a section guide.');
   if (sectionLaw && (mode !== 'exact' || path.degree !== 3))
     return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');

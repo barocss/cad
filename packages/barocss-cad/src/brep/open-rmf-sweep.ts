@@ -10,7 +10,7 @@ import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInpu
 import { checkClosedSweepJoins, fitClosedSweep, type ClosedSweepFrameLaw, type SweepRailSpan } from './closed-rmf-fit.js';
 import { closedSweepSectionLawValid, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { prepareClosedSweepFixed } from './closed-rmf-fixed.js';
-import { prepareClosedSweepFrenet } from './closed-rmf-frenet.js';
+import { prepareClosedSweepCurvatureFrame } from './closed-rmf-frenet.js';
 import { prepareClosedSweepGuide } from './closed-rmf-guide.js';
 import { closedSquareOpening, fittedOpeningTracks, squareSection } from './fitted-sweep-square-section.js';
 import { cubicClearsRadius } from './open-rmf-curvature.js';
@@ -33,7 +33,7 @@ export interface OpenSweepFitReport {
   /** Number of distinct parameters checked on all four fitted tracks. */
   readonly sampleCount: number;
   /** Closed-frame data, with the certified transverse bound when a guide fixes the roll. */
-  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number; readonly guideMinimumTransverseMM?: number; readonly frenetMinimumCurvaturePerMM?: number; readonly fixedMinimumTransverse?: number };
+  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number; readonly guideMinimumTransverseMM?: number; readonly frenetMinimumCurvaturePerMM?: number; readonly binormalMinimumCurvaturePerMM?: number; readonly fixedMinimumTransverse?: number };
 }
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
@@ -433,6 +433,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   if (dist(path.controlPoints[0], path.controlPoints[path.controlPoints.length - 1]) === 0)
     return closedRmfSweep(id, path, outer, holes, tags, frame, refuse, guide, law, frameLaw);
   if (frameLaw === 'frenet') return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail.');
+  if (frameLaw === 'binormal') return refuse('CAPABILITY', '[SWEEP_BINORMAL] Binormal needs a fitted closed cubic rail.');
   if (frameLaw) return refuse('CAPABILITY', '[SWEEP_FIXED_FRAME] Fixed direction needs a fitted closed cubic rail.');
   if (law) return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
   if (guide) return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
@@ -523,7 +524,7 @@ function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentI
     || guide.weights.some(w => w !== guide.weights[0]) || dist(guide.controlPoints[0], guide.controlPoints.at(-1)!) !== 0
     || !(geometryScaleMM(guide.controlPoints) <= CadNumericPolicy.coordinateAbs)))
     return refuse('CAPABILITY', '[SWEEP_GUIDE] Use a closed common-weight cubic guide with the same knots as the rail.');
-  const aligned = frameLaw === 'frenet' ? prepareClosedSweepFrenet(spans, refuse)
+  const aligned = typeof frameLaw === 'string' ? prepareClosedSweepCurvatureFrame(spans, frameLaw, refuse)
     : frameLaw ? prepareClosedSweepFixed(spans, frameLaw.direction, refuse)
     : guide && prepareClosedSweepGuide(spans, bezierSpans({ ...guide, weights: guide.weights.map(() => 1) }), tolerance, refuse);
   const stations = sampleRail(path, spans, tolerance, refuse);

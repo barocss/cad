@@ -99,7 +99,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     pathRevision: 'revision of that curve from query.summary; changed geometry requires a new proposal',
     guide: 'optional visible Direct closed cubic curve ID for a fitted closed path. Its knots must match the rail. The projected rail-to-guide vector orients the section X axis.',
     guideRevision: 'required with guide. Use its current revision from query.summary.',
-    sweepFrame: 'fitted closed cubic only. automatic (default), frenet, or fixed. Frenet uses the principal normal and needs nonzero curvature. Fixed projects a world direction into the section plane. Omit a section guide for frenet and fixed.',
+    sweepFrame: 'fitted closed cubic only. automatic (default), frenet, fixed, or binormal. Frenet uses the principal normal for section X. Binormal uses the rail binormal for section X. Both need nonzero curvature. Fixed projects a world direction into the section plane. Omit a section guide for nonautomatic frames.',
     sweepFixedX: 'world X component of the fixed direction (default 0). Applies only to fixed.',
     sweepFixedY: 'world Y component of the fixed direction (default 0). Applies only to fixed.',
     sweepFixedZ: 'world Z component of the fixed direction (default 1). Applies only to fixed.',
@@ -364,7 +364,7 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     const source = await sweepSourceRevision(state.doc, path);
     if ('error' in source) return fail(state, source.error);
     if (source.revision !== pathRevision) return fail(state, 'The Sweep path geometry changed. Read the current curve and make a new proposal.');
-    if ((other.sweepFrame === 'frenet' || other.sweepFrame === 'fixed') && (guide !== undefined || guideRevision !== undefined))
+    if ((other.sweepFrame === 'frenet' || other.sweepFrame === 'fixed' || other.sweepFrame === 'binormal') && (guide !== undefined || guideRevision !== undefined))
       return fail(state, 'Choose a section frame or a section guide.');
     if (other.sweepFrame !== 'fixed' && sweepFixedAxes.some(({ key }) => Object.hasOwn(other, key)))
       return fail(state, 'The fixed direction components need sweepFrame set to fixed.');

@@ -513,13 +513,13 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
         kind: 'choice', key: 'sweepFrame', label: 'Section frame', options: sweepFrameOptions,
         get: n => {
           const law = self<typeof node>(n).frameLaw;
-          return law === 'frenet' ? law : law?.kind ?? 'automatic';
+          return typeof law === 'string' ? law : law?.kind ?? 'automatic';
         },
         set: (n, value) => {
           const current = self<typeof node>(n);
-          if (value === 'frenet') return replace(n, i, { ...current, frameLaw: 'frenet' });
+          if (value === 'frenet' || value === 'binormal') return replace(n, i, { ...current, frameLaw: value });
           if (value === 'fixed') {
-            if (current.frameLaw !== 'frenet' && current.frameLaw?.kind === 'fixed') return [...n];
+            if (typeof current.frameLaw === 'object' && current.frameLaw?.kind === 'fixed') return [...n];
             return replace(n, i, { ...current, frameLaw: { kind: 'fixed', direction: defaultSweepDirection } });
           }
           if (value !== 'automatic') return [...n];
@@ -528,15 +528,15 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
           return replace(n, i, updated);
         },
       });
-      if (node.frameLaw !== 'frenet' && node.frameLaw?.kind === 'fixed') fields.push(...sweepFixedAxes.map(({ key, label }, axis): EditField => ({
+      if (typeof node.frameLaw === 'object' && node.frameLaw?.kind === 'fixed') fields.push(...sweepFixedAxes.map(({ key, label }, axis): EditField => ({
         kind: 'number', key, label,
         get: n => {
           const law = self<typeof node>(n).frameLaw;
-          return law !== 'frenet' && law?.kind === 'fixed' ? law.direction[axis] : defaultSweepDirection[axis];
+          return typeof law === 'object' && law?.kind === 'fixed' ? law.direction[axis] : defaultSweepDirection[axis];
         },
         set: (n, value) => {
           const current = self<typeof node>(n), law = current.frameLaw;
-          if (law === 'frenet' || law?.kind !== 'fixed') return [...n];
+          if (typeof law !== 'object' || law?.kind !== 'fixed') return [...n];
           const direction: typeof law.direction = [law.direction[0], law.direction[1], law.direction[2]];
           direction[axis] = value;
           return replace(n, i, { ...current, frameLaw: { kind: 'fixed', direction } });

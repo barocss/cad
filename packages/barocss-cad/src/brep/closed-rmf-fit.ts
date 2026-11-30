@@ -17,14 +17,16 @@ interface AlignedFrame {
 export interface ClosedSweepGuide extends AlignedFrame {
   minimumTransverseMM: number;
 }
-export interface ClosedSweepFrenet extends AlignedFrame {
+export type CurvatureFrameLaw = 'frenet' | 'binormal';
+export interface ClosedSweepCurvatureFrame extends AlignedFrame {
+  law: CurvatureFrameLaw;
   minimumCurvaturePerMM: number;
 }
 export interface ClosedSweepFixed extends AlignedFrame {
   minimumFixedTransverse: number;
 }
-export type ClosedSweepFrameLaw = 'frenet' | { readonly kind: 'fixed'; readonly direction: Point };
-type ClosedSweepFrame = ClosedSweepGuide | ClosedSweepFrenet | ClosedSweepFixed;
+export type ClosedSweepFrameLaw = CurvatureFrameLaw | { readonly kind: 'fixed'; readonly direction: Point };
+type ClosedSweepFrame = ClosedSweepGuide | ClosedSweepCurvatureFrame | ClosedSweepFixed;
 
 export function cubicMotion({ start, end, poles }: SweepRailSpan) {
   const factor = 3 / (end - start);
@@ -124,10 +126,16 @@ export function fitClosedSweep(id: string, stations: readonly OpenRmfStation[], 
   if (!(frameConvergenceMM <= fitTargetMM / 16))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] The closed Sweep frame did not converge within the station limit.');
   const { correctionRadians, railLengthMM } = dense;
-  const closure = !frame ? { correctionRadians, railLengthMM }
-    : 'minimumTransverseMM' in frame ? { correctionRadians, railLengthMM, guideMinimumTransverseMM: frame.minimumTransverseMM }
-    : 'minimumCurvaturePerMM' in frame ? { correctionRadians, railLengthMM, frenetMinimumCurvaturePerMM: frame.minimumCurvaturePerMM }
-    : { correctionRadians, railLengthMM, fixedMinimumTransverse: frame.minimumFixedTransverse };
+  const closure: {
+    correctionRadians: number; railLengthMM: number; guideMinimumTransverseMM?: number; fixedMinimumTransverse?: number;
+    frenetMinimumCurvaturePerMM?: number; binormalMinimumCurvaturePerMM?: number;
+  } = { correctionRadians, railLengthMM };
+  if (frame && 'minimumTransverseMM' in frame) closure.guideMinimumTransverseMM = frame.minimumTransverseMM;
+  if (frame && 'minimumFixedTransverse' in frame) closure.fixedMinimumTransverse = frame.minimumFixedTransverse;
+  if (frame && 'minimumCurvaturePerMM' in frame) {
+    if (frame.law === 'binormal') closure.binormalMinimumCurvaturePerMM = frame.minimumCurvaturePerMM;
+    else closure.frenetMinimumCurvaturePerMM = frame.minimumCurvaturePerMM;
+  }
   let sampledDeviationMM = Infinity;
   const intervals = dense.sections.length - 1;
   // Guide and section-law edits keep the same longitudinal face and edge intervals.

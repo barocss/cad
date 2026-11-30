@@ -674,7 +674,7 @@ const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? []);
 export const SWEEP_CURVE = 'sweep-curve';
 
 export const sweepFrameOptions = [{ value: 'automatic', label: 'Automatic' },
-  { value: 'frenet', label: 'Frenet' }, { value: 'fixed', label: 'Fixed direction' }];
+  { value: 'frenet', label: 'Frenet' }, { value: 'fixed', label: 'Fixed direction' }, { value: 'binormal', label: 'Binormal' }];
 export const sweepFixedAxes = [
   { key: 'sweepFixedX', label: 'Direction X' },
   { key: 'sweepFixedY', label: 'Direction Y' },
@@ -839,7 +839,7 @@ export const sweepCurveCommand: Command = {
     if (mode) {
       if (v.op === 'join' || v.op === 'cut') throw refusal('VALUE', 'Exact Sweep creates a new body.');
       const closed = mode === 'exact' && closedCubic(path.path);
-      const frameLaw: Extract<ModelNode, { kind: 'sweep-curve' }>['frameLaw'] = closed && v.sweepFrame === 'frenet' ? 'frenet'
+      const frameLaw: Extract<ModelNode, { kind: 'sweep-curve' }>['frameLaw'] = closed && (v.sweepFrame === 'frenet' || v.sweepFrame === 'binormal') ? v.sweepFrame
         : closed && v.sweepFrame === 'fixed' ? { kind: 'fixed', direction: [Number(v.sweepFixedX), Number(v.sweepFixedY), Number(v.sweepFixedZ)] }
         : undefined;
       if (frameLaw && v.guide) throw refusal('VALUE', 'Choose a section frame or a section guide.');
