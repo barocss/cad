@@ -12,6 +12,7 @@ import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
 import { certifyRationalRail } from './open-rmf-rational-proof.js';
 import { hasSupportedRationalKnots, rationalRailStart, sampleRationalRail, type OpenRmfStation } from './open-rmf-rational-rail.js';
+import { joinFittedSweepHalves, splitFittedSweepTrack } from './open-rmf-split-solid.js';
 import { brepMassProperties, type MassProperties } from './solid-mass.js';
 
 export interface OpenSweepFitReport {
@@ -31,6 +32,7 @@ type Axes = [Point, Point, Point];
 type Four<T> = [T, T, T, T];
 type Section = Four<Point>;
 type Fit = { knots: number[]; tracks: Four<Curve>; report: OpenSweepFitReport };
+type FitJoin = { parameter: number; split: boolean; fallback?: boolean };
 type RailSpan = { start: number; end: number; poles: Point[] };
 type Station = OpenRmfStation;
 type FramedStation = Station & { corners: Section };
@@ -71,7 +73,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with at most one interior knot of multiplicity one or three.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with at most one interior knot.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -199,15 +201,15 @@ function rotationMinimizingFrames(stations: readonly Station[], corners: Section
   });
 }
 
-function fitKnots(poles: number, start: number, end: number, join?: number): number[] {
+function fitKnots(poles: number, start: number, end: number, join?: FitJoin): number[] {
   const interiorCount = poles - degree - 1;
   const subdivide = (low: number, high: number, count: number) =>
     Array.from({ length: count }, (_, i) => low + (high - low) * (i + 1) / (count + 1));
-  const multiplicity = Math.min(degree - 1, interiorCount);
+  const multiplicity = Math.min(join?.split ? degree : degree - 1, interiorCount);
   const leftCount = Math.floor((interiorCount - multiplicity) / 2);
   const interior = join === undefined ? subdivide(start, end, interiorCount) : [
-    ...subdivide(start, join, leftCount), ...Array<number>(multiplicity).fill(join),
-    ...subdivide(join, end, interiorCount - multiplicity - leftCount),
+    ...subdivide(start, join.parameter, leftCount), ...Array<number>(multiplicity).fill(join.parameter),
+    ...subdivide(join.parameter, end, interiorCount - multiplicity - leftCount),
   ];
   return [...Array<number>(degree + 1).fill(start),
     ...interior,
@@ -266,7 +268,7 @@ function bindAffineTracks(tracks: Four<Curve>, uvShift: number): Four<Curve> {
 }
 
 function fitSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse,
-  uvShift?: number, join?: number): Fit {
+  uvShift?: number, join?: FitJoin): Fit {
   const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0]);
   const dense = rotationMinimizingFrames(stations, corners, axes[0]);
   let frameConvergenceMM = 0, sampledDeviationMM = Infinity;
@@ -274,8 +276,10 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   if (!(frameConvergenceMM <= fitTargetMM / 16))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] The rotation-minimizing frame did not converge within the station limit.');
   const first = stations[0], last = stations[stations.length - 1], training = dense.filter((_, i) => i % 4 === 0);
-  for (const poleCount of fitPoleCounts) {
-    const knots = fitKnots(poleCount, first.parameter, last.parameter, join);
+  const layouts = join?.fallback ? [undefined, join] : [join];
+  for (const layout of layouts) for (const poleCount of fitPoleCounts) {
+    if (layout?.split && poleCount - degree - 1 < degree) continue;
+    const knots = fitKnots(poleCount, first.parameter, last.parameter, layout);
     const fitted = fitTracks(id, knots, poleCount, training, first.center);
     if (!fitted) continue;
     const tracks = uvShift === undefined ? fitted : bindAffineTracks(fitted, uvShift);
@@ -285,7 +289,8 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
     for (const s of dense) for (const k of four)
       sampledDeviationMM = Math.max(sampledDeviationMM, dist(s.corners[k], evaluators[k](s.parameter)));
     if (sampledDeviationMM <= fitTargetMM) return { tracks, knots, report: {
-      sampledDeviationMM, fitTargetMM, spanCount: poleCount - degree, frameConvergenceMM, sampleCount: dense.length,
+      sampledDeviationMM, fitTargetMM, spanCount: layout?.split ? new Set(knots).size - 1 : poleCount - degree,
+      frameConvergenceMM, sampleCount: dense.length,
     } };
   }
   if (!Number.isFinite(sampledDeviationMM))
@@ -404,13 +409,19 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     certifyRailClearance(spans, section.radius, tolerance, refuse);
     stations = sampleRail(path, spans, tolerance, refuse);
   }
-  // A C2 source knot can give the transported section C1 continuity. Reserve local fit knots there.
-  const fitJoin = rail.kind === 'rational' && path.controlPoints.length === 5 ? rail.knots[1] : undefined;
+  // At a curvature jump the section has two one-sided longitudinal derivatives.
+  const knots = [...new Set(path.knots)];
+  const doubleKnot = knots.length === 3 && path.controlPoints.length === 6 && path.knots.filter(value => value === knots[1]).length === 2;
+  const fitJoin = doubleKnot ? { parameter: knots[1], split: true, fallback: rail.kind === 'polynomial' }
+    : rail.kind === 'rational' && path.controlPoints.length === 5 ? { parameter: rail.knots[1], split: false } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
     mixed?.maximumUvShift, fitJoin);
   certifyFittedClearance(fit.tracks, tolerance, refuse);
   try {
-    const brep = mixed ? buildOpenRmfMixedBrep(id, mixed, fit.tracks, refuse) : nativeBrep(id, fit, section.tags);
+    const build = (name: string, fitted: Fit) => mixed ? buildOpenRmfMixedBrep(name, mixed, fitted.tracks, refuse)
+      : nativeBrep(name, fitted, section.tags);
+    const split = doubleKnot && fit.knots.filter(value => value === knots[1]).length === degree;
+    const brep = split ? joinFittedSweepHalves(id, ...buildSweepHalves(id, fit, knots[1], build), refuse) : build(id, fit);
     const report = checkBrep(brep, { strict: true });
     if (!report.valid || report.topology[0]?.genus !== 0)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
@@ -419,4 +430,13 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     if (error instanceof BrepError) return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] ' + error.message);
     throw error;
   }
+}
+
+function buildSweepHalves(id: string, fit: Fit, knot: number, build: (name: string, fit: Fit) => ReturnType<typeof buildBrep>) {
+  const halves = mapFour(i => splitFittedSweepTrack(fit.tracks[i], knot));
+  const buildHalf = (index: 0 | 1, name: string) => {
+    const tracks = mapFour(i => ({ ...halves[i][index], id: name + '_track' + i }));
+    return build(name, { ...fit, knots: tracks[0].knots, tracks });
+  };
+  return [buildHalf(0, id + '_beforeKnot'), buildHalf(1, id + '_afterKnot')] as const;
 }

@@ -155,13 +155,21 @@ function extractSimpleKnotSpans(points: readonly Vector[], [left, right]: SpanWi
   ];
 }
 
+/** One exact homogeneous insertion raises a double knot to Bézier multiplicity. */
+function extractDoubleKnotSpans(points: readonly Vector[], [left, right]: SpanWidths, budget: ProofBudget): Vector[][] {
+  const total = budget.add(left, right);
+  const scale = (point: Vector) => point.map(value => budget.multiply(value, total));
+  const join = points[2].map((value, i) => budget.add(budget.multiply(right, value), budget.multiply(left, points[3][i])));
+  return [[...points.slice(0, 3).map(scale), join], [join, ...points.slice(3).map(scale)]];
+}
+
 /** Sufficient full-interval source clearance for a clamped cubic with one span or a single internal knot.
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
   paddedRadius: number): 'clear' | 'uncertified' | 'discontinuous' {
   const oneSpan = knots.length === 2 && poles.length === 4;
-  const twoSpans = knots.length === 3 && (poles.length === 5 || poles.length === 7);
+  const twoSpans = knots.length === 3 && poles.length >= 5 && poles.length <= 7;
   if ((!oneSpan && !twoSpans) || knots.some(knot => !Number.isFinite(knot))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
@@ -180,8 +188,9 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const points = poles.map((_, i) => axes.map(axis =>
       budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
       .concat(budget.multiply(exactWeights[i], scale)));
-    const spans = !widths ? [points] : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
-      : [points.slice(0, 4), points.slice(3)];
+    const spans = !widths ? [points]
+      : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
+        : poles.length === 6 ? extractDoubleKnotSpans(points, widths, budget) : [points.slice(0, 4), points.slice(3)];
     const velocities = spans.flatMap(span => {
       const spanWeights = span.map(point => point[3]);
       return transpose(velocityNumerators(span, spanWeights, derivative(spanWeights, budget), budget));

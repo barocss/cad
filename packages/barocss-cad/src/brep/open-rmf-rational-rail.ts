@@ -10,8 +10,8 @@ export function hasSupportedRationalKnots(path: Curve, knots: readonly number[])
   if ((knots.length !== 2 && knots.length !== 3) || path.knots.length !== poleCount + 4
     || path.weights.length !== poleCount || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
   const start = knots[0], end = knots[knots.length - 1];
-  const join = knots[1];
-  const internal = knots.length === 2 ? [] : poleCount === 5 ? [join] : [join, join, join];
+  if (knots.length === 2 ? poleCount !== 4 : poleCount < 5 || poleCount > 7) return false;
+  const internal = Array<number>(poleCount - 4).fill(knots[1]);
   const expected = [start, start, start, start, ...internal, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
 }
