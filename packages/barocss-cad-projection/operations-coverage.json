@@ -357,6 +357,24 @@
       "caseIds": [
         "original-face-thread8-callback3-group12-blind8-thread6-projection-failure"
       ]
+    },
+    {
+      "id": "face-thread8-g12-bounded-current-post864-and861-9403773",
+      "state": "current",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/9403773b0-band861-complete-validation-and-saved-acceptance/INVENTORY.json",
+      "caseIds": [
+        "whole-original-face-thread8-all27-and-g12-public-transport"
+      ],
+      "scope": "Bounded current pass on the validated post-#864 and post-#861 stage (runtime 1,335 files, POST_BUILD_RUNTIME SHA256 5b3a42a9d77a794a25258b3f726cdc36fdfbe49b68272450a93cde2956ed64e1; durable archive inventory SHA256 450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678). Complete unchanged original face-thread8 owner (SHA256 4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f) and all 27 groups / 54 raw documents / 162 SVG+PNG assets (including original callback 3 / group 12 / output th) passed in the entire packed consumer run and matched the accepted post-#864 fixed baseline byte-for-byte within the 4,564 unchanged packed files (final saved acceptance receipt SHA256 7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea). Original #864 failure capture remains preserved as history. Does not qualify other parameters, geometry/visibility, manufacturing or whole-image accuracy."
+    },
+    {
+      "id": "band19-g18-rim-bounded-current-9403773",
+      "state": "current",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/9403773b0-band861-complete-validation-and-saved-acceptance/INVENTORY.json",
+      "caseIds": [
+        "whole-original-band19-all-groups-g18-all-f-k-band-rim-correction"
+      ],
+      "scope": "Bounded current pass on the validated #861 Band port stage (runtime 1,335 files, POST_BUILD_RUNTIME SHA256 5b3a42a9d77a794a25258b3f726cdc36fdfbe49b68272450a93cde2956ed64e1; durable archive inventory SHA256 450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678). Complete unchanged original band-surface owner (SHA256 ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa) plus two upstream Band regressions passed within 22 native modules / 166 tests; all 59 Projection files / 507 tests, 11 Model files / 75 tests, 6 Agent images + 7 metadata records, and the entire packed consumer (359.48s, all 53 Band groups / 106 raw documents / 318 assets) passed. Saved G18 rim witness at native parameter 5/16 (emitted ellipse angle -0.9917693817076507) changed from visible to hidden (receipt SHA256 90b776c86f521d3f2f8483f64bcbf082e2c63645376912d9c6bd905013920fba) with frame, bounds, circle primitive and fills exact. All 4,629 packed files accepted (4,564 byte-exact, 48 Band changes admitted SHA256 8212ff812b95e393a013d45cb87b34b4d178d176cf9a093cb3d5a84f22a40d39, 17 metadata files admitted SHA256 d6945dc5c6e1cf63f3c2a9ca79bdcc87991ae43c6a366820e247caa8fdaa5ff4; final acceptance receipt SHA256 7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea). Original #861 failure remains preserved as history. Does not qualify other Band shapes, continuous visibility, exact fill depth, manufacturing or whole-image accuracy."
     }
   ],
   "features": [
@@ -845,9 +863,9 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
+        "state": "current",
         "source": "packages/barocss-cad/test/face-thread.test.mjs",
-        "note": "Whole original8 native criteria accepted. Actual callback3/group12/call29 outputth (blind8/thread6) failed both single and aggregate four-view q12 Projection requests24/25; #864. No original selected checkOutput report or exact failing face/cause certificate.",
+        "note": "Bounded current pass for complete unchanged original 8 callbacks / all 27 groups / 54 documents / 162 assets including original callback 3 / group 12 / output th on the validated post-#864 and post-#861 stage; byte-exact to accepted fixed FaceThread baseline within the 4,564 unchanged packed files. Original #864 failure preserved as history.",
         "callback": 3,
         "group": 12,
         "retainedCall": 29,
@@ -857,19 +875,62 @@
         ],
         "sourceOwnerSHA256": "4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f"
       },
-      "status": "recorded-failure",
+      "status": "current-pass",
       "evidence": [
-        "face-thread8-g12-projection-failure-3fe7-864"
+        "face-thread8-g12-projection-failure-3fe7-864",
+        "face-thread8-g12-bounded-current-post864-and861-9403773"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Investigate #864 using the complete unchanged original8 owner and actual blind8/thread6 group12 BRep/requests24/25; identify the real triangulation owner/branch before a scoped fix. Preserve missing6 assets and failed pipeline; do not drop this group, bypass strict Scene or tune inputs/q/caps/tolerances/heap. Full471 and new packed validation remain not run.",
+      "nextAction": "Retain the original 8/27-group native-and-public-transport regression on future relevant changes. Other parameters, geometry/visibility and whole-image accuracy remain outside this bounded pass; retain #864's old failed capture as history.",
       "evidenceCases": [
         {
           "evidence": "face-thread8-g12-projection-failure-3fe7-864",
           "case": "original-face-thread8-callback3-group12-blind8-thread6-projection-failure"
+        },
+        {
+          "evidence": "face-thread8-g12-bounded-current-post864-and861-9403773",
+          "case": "whole-original-face-thread8-all27-and-g12-public-transport"
         }
-      ]
+      ],
+      "historicalPrimaryRecords": [
+        {
+          "status": "recorded-failure",
+          "representative": {
+            "state": "recorded",
+            "source": "packages/barocss-cad/test/face-thread.test.mjs",
+            "note": "Whole original8 native criteria accepted. Actual callback3/group12/call29 outputth (blind8/thread6) failed both single and aggregate four-view q12 Projection requests24/25; #864. No original selected checkOutput report or exact failing face/cause certificate.",
+            "callback": 3,
+            "group": 12,
+            "retainedCall": 29,
+            "importedInvocation": 41,
+            "outputs": [
+              "th"
+            ],
+            "sourceOwnerSHA256": "4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f"
+          },
+          "evidence": [
+            "face-thread8-g12-projection-failure-3fe7-864"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "face-thread8-g12-projection-failure-3fe7-864",
+              "case": "original-face-thread8-callback3-group12-blind8-thread6-projection-failure"
+            }
+          ],
+          "nextAction": "Investigate #864 using the complete unchanged original8 owner and actual blind8/thread6 group12 BRep/requests24/25; identify the real triangulation owner/branch before a scoped fix. Preserve missing6 assets and failed pipeline; do not drop this group, bypass strict Scene or tune inputs/q/caps/tolerances/heap. Full471 and new packed validation remain not run.",
+          "scope": "Preserved original bounded failure, not the current corrected representative."
+        }
+      ],
+      "currentFix": {
+        "verificationStatus": "ACCEPTED_AND_ARCHIVED_BOUNDED_CURRENT_PASS",
+        "issue": "https://github.com/barocss/cad/issues/864",
+        "sourceOwnerSHA256": "4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f",
+        "finalAcceptanceReceiptSHA256": "7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea",
+        "durableArchiveInventorySHA256": "450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678",
+        "newGeneralWholeImageOrManufacturingGate": false,
+        "scope": "Original source and stated bounded transport checks only; general geometry/visibility/whole-image/manufacturing remain separate."
+      }
     },
     {
       "kind": "face-fillet",
@@ -1811,9 +1872,9 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
+        "state": "current",
         "source": "packages/barocss-cad/test/band-surface.test.mjs",
-        "note": "Complete original six-feature callback 6/group 18/retained call 23, all actual f/k/band outputs. Admitted native geometry; bounded q12 occlusion quality counterexample #861.",
+        "note": "Bounded current pass for complete unchanged original Band19 / all 53 groups / 106 raw documents / 318 assets and original callback 6 / group 18 / retained call 23 all f/k/band outputs with selected G18 rim-occlusion correction at native parameter 5/16 (angle -0.9917693817076507, visible -> hidden) on the validated #861 port stage. Original #861 failure preserved as history.",
         "callback": 6,
         "group": 18,
         "retainedCall": 23,
@@ -1824,19 +1885,64 @@
         ],
         "sourceOwnerSHA256": "ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa"
       },
-      "status": "recorded-failure",
+      "status": "current-pass",
       "evidence": [
-        "band-group18-native-occlusion-04b5-861"
+        "band-group18-native-occlusion-04b5-861",
+        "band19-g18-rim-bounded-current-9403773"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Investigate the actual ordinary occluder/probe route for #861 under the complete unchanged original f/k/band input and camera; retain the bounded failure until a fresh scoped correction is verified.",
+      "nextAction": "Retain the original 19/all-group public regression and selected G18 rim-occlusion witness on future HLR changes. Other Band shapes and q12 fill-depth/whole-image accuracy remain outside this bounded pass.",
       "evidenceCases": [
         {
           "evidence": "band-group18-native-occlusion-04b5-861",
           "case": "original-band19-callback6-group18-all-f-k-band-native-ray"
+        },
+        {
+          "evidence": "band19-g18-rim-bounded-current-9403773",
+          "case": "whole-original-band19-all-groups-g18-all-f-k-band-rim-correction"
         }
-      ]
+      ],
+      "historicalPrimaryRecords": [
+        {
+          "status": "recorded-failure",
+          "representative": {
+            "state": "recorded",
+            "source": "packages/barocss-cad/test/band-surface.test.mjs",
+            "note": "Complete original six-feature callback 6/group 18/retained call 23, all actual f/k/band outputs. Admitted native geometry; bounded q12 occlusion quality counterexample #861.",
+            "callback": 6,
+            "group": 18,
+            "retainedCall": 23,
+            "outputs": [
+              "f",
+              "k",
+              "band"
+            ],
+            "sourceOwnerSHA256": "ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa"
+          },
+          "evidence": [
+            "band-group18-native-occlusion-04b5-861"
+          ],
+          "evidenceCases": [
+            {
+              "evidence": "band-group18-native-occlusion-04b5-861",
+              "case": "original-band19-callback6-group18-all-f-k-band-native-ray"
+            }
+          ],
+          "nextAction": "Investigate the actual ordinary occluder/probe route for #861 under the complete unchanged original f/k/band input and camera; retain the bounded failure until a fresh scoped correction is verified.",
+          "scope": "Preserved original bounded failure, not the current corrected representative."
+        }
+      ],
+      "currentFix": {
+        "verificationStatus": "ACCEPTED_AND_ARCHIVED_BOUNDED_CURRENT_PASS",
+        "issue": "https://github.com/barocss/cad/issues/861",
+        "sourceOwnerSHA256": "ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa",
+        "band18SavedWitnessReceiptSHA256": "90b776c86f521d3f2f8483f64bcbf082e2c63645376912d9c6bd905013920fba",
+        "finalAcceptanceReceiptSHA256": "7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea",
+        "durableArchiveInventorySHA256": "450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678",
+        "newGeneralWholeImageOrManufacturingGate": false,
+        "scope": "Original source and stated bounded checks only; general geometry/visibility/whole-image/manufacturing remain separate."
+      }
     },
     {
       "kind": "subd",
@@ -21780,5 +21886,106 @@
       "localQualityQualification": "UNQUALIFIED; no global-open claim for completed #861/#862.",
       "commitIdentifiersProvidedByRoot": true
     }
+  },
+  "band861LocalValidationAndBoundedPrimaryCorrectionCheckpoint": {
+    "status": "ACCEPTED_AND_ARCHIVED_BOUNDED_PRIMARY_CORRECTION",
+    "baseHead": "9403773b02e95843efaae9536c813a4c0d5e1247",
+    "branch": "codex/cad-projection",
+    "statusRule": "Existing current-pass definition: fresh identified representative passed its stated scoped checks; not general operation proof.",
+    "definitionOrCheckerChanged": false,
+    "appliedPrimaryChanges": {
+      "face-thread": {
+        "before": "recorded-failure",
+        "after": "current-pass",
+        "evidenceId": "face-thread8-g12-bounded-current-post864-and861-9403773"
+      },
+      "band-surface": {
+        "before": "recorded-failure",
+        "after": "current-pass",
+        "evidenceId": "band19-g18-rim-bounded-current-9403773"
+      }
+    },
+    "currentCounts": {
+      "current-pass": 42,
+      "not-run": 27,
+      "historical-only": 6,
+      "recorded-pass": 3,
+      "recorded-failure": 0
+    },
+    "oldFailureEvidenceAndCheckpointValuesPreserved": true,
+    "other76RowsAndAllVariantsUnchanged": true,
+    "runtimeAuthority": {
+      "files": 1335,
+      "unchangedDurableReferences": 1327,
+      "changedPhysicalCopies": 5,
+      "addedPhysicalCopies": 3,
+      "postBuildRuntimeSHA256": "5b3a42a9d77a794a25258b3f726cdc36fdfbe49b68272450a93cde2956ed64e1",
+      "runtimeDurableReferencesSHA256": "a1bb02d7043e589c58617930ef69e6740fc6d2148f131d23ef022819ea833387"
+    },
+    "durableArchive": {
+      "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/9403773b0-band861-complete-validation-and-saved-acceptance",
+      "inventoryPath": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/9403773b0-band861-complete-validation-and-saved-acceptance/INVENTORY.json",
+      "inventorySHA256": "450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678",
+      "beforeAfterMappingsSHA256": "9c328334477e1219f83b2c8116f83a15d0e43a6539539bd224781e70d2b0b1fd",
+      "totalEntries": 6236,
+      "packedChangedPhysicalCopies": 65,
+      "packedUnchangedDurableReferences": 4564
+    },
+    "actuals": {
+      "nativeFiles": 22,
+      "nativeTestsPassed": 166,
+      "nativeOwnerBandRegressions": 2,
+      "originalBand19Unchanged": true,
+      "originalFaceThread8Unchanged": true,
+      "types": "PASS",
+      "policy": "UNCHANGED_EXISTING_FIVE_CODE_SHAPE_FILES; THREE_PRODUCTION_ESLINT_ZERO",
+      "projectionFiles": 59,
+      "projectionTestsPassed": 507,
+      "modelFiles": 11,
+      "modelTestsPassed": 75,
+      "modelTypes": "PASS",
+      "agentImagesByteExact": 6,
+      "agentMetadataRecordsExact": 7,
+      "entirePackedConsumer": "PASS",
+      "packedSeconds": 359.478970766,
+      "packedReceiptSHA256": "c56eb2687688996bd6230b98514c1a2bd403fdfc2afc63311cc9fc49e06f29e9",
+      "bandOriginalCallbacks": 19,
+      "bandActualGroups": 53,
+      "bandRawDocuments": 106,
+      "bandAssets": 318,
+      "faceThreadActualGroups": 27,
+      "faceThreadRawDocuments": 54,
+      "faceThreadAssets": 162,
+      "band18SavedWitness": {
+        "receiptSHA256": "90b776c86f521d3f2f8483f64bcbf082e2c63645376912d9c6bd905013920fba",
+        "passed": true,
+        "nativeEdgeParameter": "5/16",
+        "emittedEllipseAngle": -0.9917693817076507,
+        "oldVisible": true,
+        "newVisible": false,
+        "newNativeQueriesOrRenders": 0
+      },
+      "finalSavedAcceptance": {
+        "status": "SCOPED_BAND_LINE_CORRECTION_AND_ENTIRE_PACKED_ARTIFACT_COMPARISON_ACCEPTED",
+        "passed": true,
+        "receiptSHA256": "7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea",
+        "packedMembership": 4629,
+        "unchangedByteExact": 4564,
+        "changedFiles": 65,
+        "bandChangedFiles": 48,
+        "bandRawFiles": 12,
+        "changedSVGs": 18,
+        "changedPNGs": 18,
+        "metadataChangedFiles": 17,
+        "visibleInkDomainGains": 0,
+        "bandAdmissionSHA256": "8212ff812b95e393a013d45cb87b34b4d178d176cf9a093cb3d5a84f22a40d39",
+        "metadataAdmissionSHA256": "d6945dc5c6e1cf63f3c2a9ca79bdcc87991ae43c6a366820e247caa8fdaa5ff4",
+        "diffSHA256": "6dc7ed1189966b6d4d2766396084acfc03e0b7ea0812437034e458aae9ba193b"
+      }
+    },
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "allParameterRangesQualified": false,
+    "noBlanketFutureBandOrMetadataException": true
   }
 }

@@ -211,6 +211,16 @@ export function createRectangularIsoBinder() {
     const forward = same(false), backward = same(true);
     return forward !== backward ? forward ? 1 : -1 : undefined;
   };
+  const lineImageDirection = (c: Curve, iso: Iso): Direction | undefined => {
+    if (c.degree !== 1 || iso.degree !== 1 || c.controlPoints.length !== 2 || iso.points.length !== 2) return;
+    const clamped = (knots: readonly number[]) => knots.length === 4 && knots[0] === knots[1] && knots[1] < knots[2] && knots[2] === knots[3];
+    if (!clamped(c.knots) || !clamped(iso.knots)) return;
+    const [a, b] = c.controlPoints, [p, q] = iso.points;
+    const same = (x: Point, y: Point) => x.every((n, i) => n === y[i]);
+    if (same(p, q)) return;
+    if (same(a, p) && same(b, q)) return 1;
+    if (same(a, q) && same(b, p)) return -1;
+  };
   const pcurveValid = (pc: Curve | null, edge: Curve, iso: Iso, d: Direction, u: Domain, v: Domain): boolean => {
     if (pc === null) return true;
     if (!curveValid(pc) || pc.degree !== 1 || pc.controlPoints.length !== 2 || pc.weights.length !== 2 || pc.weights[0] !== pc.weights[1] || pc.controlPoints.some(p => p[2] !== 0)) return false;
@@ -221,7 +231,7 @@ export function createRectangularIsoBinder() {
     const point = (t: number): Point => iso.fixedAxis === 'u' ? [iso.fixed, t, 0] : [t, iso.fixed, 0];
     return within(pc.controlPoints[0], point(iso.domain[d === 1 ? 0 : 1]), eps) && within(pc.controlPoints[1], point(iso.domain[d === 1 ? 1 : 0]), eps);
   };
-  const rectangle = (t: Topology, face: BrepFace, shell: BrepShell, body: BrepBody): NativeRectangle | undefined => {
+  const rectangle = (t: Topology, face: BrepFace, shell: BrepShell, body: BrepBody, exact = false): NativeRectangle | undefined => {
     if (face.surface.kind !== 'surface' || face.loops.length !== 1 || !surfaceValid(face.surface)) return;
     const s = face.surface, loop = t.loops.get(face.loops[0]);
     if (!loop || loop.face !== face.id || loop.kind !== 'outer' || loop.coedges.length !== 4 || new Set(loop.coedges).size !== 4) return;
@@ -236,20 +246,24 @@ export function createRectangularIsoBinder() {
     let magnitude = 1; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     charge(s.controlPoints.length * s.controlPoints[0].length * 8);
     for (const row of s.controlPoints) for (const p of row) for (let k = 0; k < 3; k++) { magnitude = Math.max(magnitude, Math.abs(p[k])); lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
-    const eps = 1024 * EPS * magnitude, span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    const eps = exact ? 0 : 1024 * EPS * magnitude, span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
     if (!(span > 0 && eps <= span * 1e-6)) return;
     const boundaries = isos(s), usedSides = new Set<Side>(), usedEdges = new Set<BrepEdge>(), result: NativeIsoBoundary[] = [], steps: (readonly [number, number])[] = [];
     const starts: string[] = [], ends: string[] = [];
     for (let k = 0; k < 4; k++) {
       const co = t.coedges.get(loop.coedges[k]);
-      if (!co || co.loop !== loop.id || co.next !== loop.coedges[(k + 1) % 4] || co.prev !== loop.coedges[(k + 3) % 4] || !twinValid(t, co, shell, body)) return;
+      if (!co || co.loop !== loop.id || co.next !== loop.coedges[(k + 1) % 4] || co.prev !== loop.coedges[(k + 3) % 4]
+        || (exact && co.pcurve !== null) || !twinValid(t, co, shell, body)) return;
       const edge = t.edges.get(co.edge);
       if (!edge || !Number.isFinite(edge.tolerance) || edge.tolerance < 0 || usedEdges.has(edge) || !curveValid(edge.curve) || edge.vertices.length !== 2 || edge.vertices[0] === edge.vertices[1]) return;
       usedEdges.add(edge);
       const [a, b] = domain(edge.curve); if (!Number.isFinite(b - a)) return;
       let matched: { side: Side; direction: Direction } | undefined;
       for (let side = 0; side < 4; side++) {
-        const d = direction(edge.curve, boundaries[side], eps);
+        const iso = boundaries[side];
+        // A positive rational line covers the same segment for any endpoint weights.
+        // The whole-image admission consumes the surface only, with no affine parameter binding.
+        const d = direction(edge.curve, iso, eps) ?? (exact ? lineImageDirection(edge.curve, iso) : undefined);
         if (d) { if (matched) return; matched = { side: side as Side, direction: d }; }
       }
       if (!matched || usedSides.has(matched.side)) return;
@@ -272,6 +286,18 @@ export function createRectangularIsoBinder() {
     return { face, surface: s, loop, boundaries: result };
   };
   return {
+    exactSheetSurfaces(brep: Brep, faces: readonly BrepFace[]): Surface[] {
+      if (brep.format !== 'barocss-brep' || brep.version !== 0 || brep.lengthUnit !== 'mm') return [];
+      const t = topology(brep), result: Surface[] = [];
+      if (!t) return result;
+      for (const face of faces) {
+        const owner = member(t, face);
+        if (!owner || owner.body.kind !== 'sheet' || owner.shell.closed) continue;
+        const bound = rectangle(t, face, owner.shell, owner.body, true);
+        if (bound) result.push(bound.surface);
+      }
+      return result;
+    },
     snapshot: () => Object.freeze({ work, attempts, limits: RECTANGULAR_ISO_LIMITS }),
     bindFirstRectangle(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeRectangle | undefined {
       charge(1); attempts++;

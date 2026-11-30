@@ -527,3 +527,12 @@ Keep the original full kernel result failed: 3,148 tests, 3,145 pass, one catalo
 Next, review minimal local adoption of the upstream Band #861 and Facet #862 fixes against their complete original owners and captured outputs. Both issues are closed upstream; their fixes are absent locally. For open #820, preserve the upstream lower-join fix boundary and continue the STEP vase, upper-seam and broader contour work. Keep native coefficient/trim, visibility, contour and image criteria separate; retain failures and use no easier substitute scene.
 
 All 78 statuses, counts 40/27/6/3/2, variants and historical checkpoints remain unchanged. No geometry, whole-image, manufacturing or all-parameter promotion follows from transport validation.
+
+
+## Band #861 local validation and bounded primary correction
+
+The local #861 Band visibility port, 22 affected native modules (166 tests), four type commands, all 59 Projection files (507 tests), 11 affected Model files (75 tests), 6 Agent images + 7 metadata records, entire packed consumer (359.48s, 4,629 files), saved G18 rim-occlusion witness (parameter 5/16, angle `-0.9917693817076507`, visible to hidden) and final saved acceptance (receipt SHA256 `7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea`) passed. Durable evidence is archived outside Git at `/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/9403773b0-band861-complete-validation-and-saved-acceptance` (inventory SHA256 `450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678`).
+
+Under the unchanged scoped `current-pass` rule, only `face-thread` and `band-surface` move to `current-pass`, bringing current primary counts to **42/27/6/3/0** (78 total) while retaining both original failure captures (#864 and #861) as historical evidence and leaving the other 76 rows, variants, 748 exports and 16 families unchanged.
+
+Next, review minimal local adoption of upstream Facet #862 (`035efd1b03464e4194aec919c06638548bdfc562`), inspect the #820 lower-Loft boundary (`aded1aaafca6452cc4073a3dac3acd51f8a038f3`), and systematically work through the remaining 27 `not-run` authored operations and representation gaps under the independent 2D Projection package. Geometry, continuous visibility, exact fill depth, manufacturing, all-parameter ranges and whole-image physical quality remain separate and unqualified.

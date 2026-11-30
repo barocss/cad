@@ -19,6 +19,7 @@ import { createNativeSeamSupport, type NativePolylineSampling, type NativeSeamDe
 import { runNativeProbeCleanup } from './brep-hidden-native-probe-budget.js';
 import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
 import type { Brep } from './brep-core.js';
+import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
@@ -106,6 +107,8 @@ interface Candidate {
   selfHidden?(point: Point): boolean;
   /** Own-rim certificate receives original nativeAt(s), never a displaced/chord probe. */
   nativeHiddenAt?(s: number): boolean;
+  /** Strict foreign Band evidence at the emitted ellipse point; never an own-rim permission. */
+  foreignBandHidden?(s: number): boolean;
   /** Original D0 at output cuts, only after a fully reserved native boundary pass. */
   nativeOutputAt?(s: number, side: 'start' | 'end'): Point;
   axialRim?: true;
@@ -165,9 +168,10 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const nativeSeam = createNativeSeamSupport({ breps, meshes, frame: { right, up, toward }, quality: perQuarter });
   const nativeSeamSources = new WeakMap<Candidate, NativeSeamDescriptor>();
   const circularQueries = new WeakMap<Candidate, { owner: { body: object; edge: object }; count: number; s0: number; s1: number;
-    samples: Candidate['samples']; at: Candidate['at']; probe: Candidate['probe']; hidden: Candidate['nativeHiddenAt']; ordinary: (s: number) => Point }>();
+    samples: Candidate['samples']; at: Candidate['at']; probe: Candidate['probe']; hidden: Candidate['nativeHiddenAt']; foreignBandHidden: Candidate['foreignBandHidden']; ordinary: (s: number) => Point }>();
   return runNativeProbeCleanup(() => {
   const proveAxialRim = createAxialTorusRimProof(toward);
+  const reserveBandCover = createNativeBandCover(breps, right, up, toward);
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const m of meshes) {
     const X = m.positions;
@@ -358,13 +362,22 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         };
         const eps = 1e-5 * size;
         const sampleSteps = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
+        // N original stations, an optional N-state rescan, and at most 30 tests per adjacent interval.
+        // The existing sample count is unchanged; 32*N covers both local circular transaction paths.
+        const bandQueries = 32 * (Math.max(1, Math.min(4000, sampleSteps)) + 1);
+        const bandCover = Number.isSafeInteger(bandQueries) ? reserveBandCover?.(bi, bandQueries) : undefined;
+        const foreignBandHidden = bandCover ? (s: number): boolean => {
+          const t = theta(s), co = Math.cos(t), si = Math.sin(t);
+          return bandCover([C[0] + U[0] * co + V[0] * si, C[1] + U[1] * co + V[1] * si], D(at(s)) + eps);
+        } : undefined;
         const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: { center: circle.c, radius: circle.r, normal, full, sweep: total }, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
           ...(rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}), probe: axialRim?.outer ? at : exactCircleProbe ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
+          foreignBandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, sampleSteps) };
         into.push(arc);
         if (rim) circularQueries.set(arc, { owner: { body: brep, edge }, count: Math.max(1, Math.min(4000, sampleSteps)) + 1,
-          s0: arc.s0, s1: arc.s1, samples: arc.samples, at: arc.at, probe: arc.probe, hidden: arc.nativeHiddenAt, ordinary: probe });
+          s0: arc.s0, s1: arc.s1, samples: arc.samples, at: arc.at, probe: arc.probe, hidden: arc.nativeHiddenAt, foreignBandHidden: arc.foreignBandHidden, ordinary: probe });
         if (axialRim) for (const faceId of fs) {
           let owners = axialRims.get(faceId);
           if (!owners) { owners = []; axialRims.set(faceId, owners); }
@@ -563,13 +576,13 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const circular = circularQueries.get(c);
     if (circular) {
       if (nativeSeamSources.has(c) || c.selfHidden !== undefined || c.circle === null || c.samples !== circular.samples || c.at !== circular.at
-        || c.probe !== circular.probe || c.nativeHiddenAt !== circular.hidden || c.s0 !== circular.s0 || c.s1 !== circular.s1)
+        || c.probe !== circular.probe || c.nativeHiddenAt !== circular.hidden || c.foreignBandHidden !== circular.foreignBandHidden || c.s0 !== circular.s0 || c.s1 !== circular.s1)
         throw new CircularQueryInvariantError('Circular transaction lost its original factory/source callbacks.');
-      const ordinary = (s: number) => !hidden(circular.ordinary(s), c);
+      const ordinary = (s: number) => !hidden(circular.ordinary(s), c) && !(circular.foreignBandHidden?.(s) ?? false);
       const reservation = circularSilhouette.queryBudget.begin(circular.owner, circular.count, { front: true, hidden: circular.hidden !== undefined });
       if (reservation.kind === 'declined') return intervals(c, ordinary, P, c.independent ? 0 : minRun);
       const lease = reservation.lease;
-      const native = (s: number) => lease.evaluate(() => !(circular.hidden?.(s) ?? false) && !hidden(circular.probe!(s), c));
+      const native = (s: number) => lease.evaluate(() => !(circular.hidden?.(s) ?? false) && !hidden(circular.probe!(s), c) && !(circular.foreignBandHidden?.(s) ?? false));
       return runNativeProbeCleanup(() => intervals(c, native, P, c.independent ? 0 : minRun, states => {
         if (states.length !== circular.count) throw new CircularQueryInvariantError('Owning circle samples changed after reservation.');
         let transitions = 0;
@@ -580,7 +593,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const descriptor = nativeSeamSources.get(c), activation = descriptor ? nativeSeam.activate(descriptor, c) : undefined;
     const probe = activation?.kind === 'active' ? activation.probe : c.probe ?? c.at;
     return runNativeProbeCleanup(
-      () => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c), P, c.independent ? 0 : minRun, undefined, activation?.kind === 'active' ? activation.recordCut : undefined),
+      () => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c) && !(c.foreignBandHidden?.(s) ?? false), P, c.independent ? 0 : minRun, undefined, activation?.kind === 'active' ? activation.recordCut : undefined),
       activation?.kind === 'active' ? () => activation.finish() : undefined,
       'Native seam visibility failed and its lease cleanup also failed.',
     );
