@@ -50,8 +50,11 @@ export type {MeshMaterialCode,MeshMaterialDiagnostic,MeshMaterialUniform,MeshMat
 export {compileEngineUVMaterial,validateEngineUVMaterialIR,lowerEngineUVMaterial} from './material/mesh-material.js';
 export type {EngineUVMaterialExpression,EngineUVMaterialIR,LoweredEngineUVMaterial} from './material/mesh-material.js';
 
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export type {ParticleLayerV0} from './mesh/particle-layer.js';
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export {prepareClothLayer} from './mesh/cloth-layer.js';
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export type {ClothLayerV0,PreparedClothLayer} from './mesh/cloth-layer.js';
 
 import {prepareCoplanarBooleanBuffers as prepareCoplanarBooleanBuffersRaw} from './boolean/coplanar-boolean-buffers.js';
@@ -85,14 +88,20 @@ export type {TriangleGeometryV0,PreparedTriangleGeometry} from './geometry/trian
 export {prepareEngineScene,EngineSceneError,EngineSceneDiagnosticCode} from './engine/engine-scene.js';
 export {prepareEngineDrawBatches} from './engine/engine-draw-batches.js';
 export type {EngineDrawBatch,EngineDrawBatchPlan} from './engine/engine-draw-batches.js';
+export {prepareInstancedBatches,EngineInstancingError,EngineInstancingDiagnosticCode} from './engine/engine-instancing.js';
+export type {InstancedDrawInput,InstancedBatchSource,InstancedInstanceRef,InstancedPickRef,InstancedBatch,InstancedBatchStats,InstancedBatchPlan} from './engine/engine-instancing.js';
 export type {EngineSceneV0,EngineSceneMaterialV0,EngineSceneNodeV0,PreparedEngineSceneNode,PreparedEngineSceneDraw,PreparedEngineScene} from './engine/engine-scene.js';
 
 export {raycastEngineScene,EngineRaycastError,EngineRaycastDiagnosticCode} from './engine/engine-raycast.js';
 export type {EngineRayV0,EngineRayHitV0} from './engine/engine-raycast.js';
+export {buildSceneBvh,raycastSceneBvh,raycastSceneBvhLinear,EngineBvhError,EngineBvhDiagnosticCode} from './engine/engine-bvh.js';
+export type {SceneBvhBounds,SceneBvhGeometry,SceneBvhEntry,SceneBvhSource,SceneBvhOptions,SceneBvhRay,SceneBvhStats,SceneBvhRaycastStats,SceneBvh} from './engine/engine-bvh.js';
 export {prepareEngineCameraRay,EngineCameraRayError,EngineCameraRayDiagnosticCode} from './engine/engine-camera-ray.js';
 export type {EngineCameraRayRequestV0,PreparedEngineCameraRay} from './engine/engine-camera-ray.js';
 
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export {sampleEngineTranslationClip,EngineTranslationClipError,EngineTranslationClipDiagnosticCode} from './engine/engine-translation-clip.js';
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export type {EngineTranslationClipV0,EngineTranslationTrackV0,EngineTranslationKeyV0,EngineTranslationClipRequestV0,SampledEngineTranslationClip} from './engine/engine-translation-clip.js';
 
 export {prepareEngineSceneFrustum,EngineSceneFrustumError,EngineSceneFrustumDiagnosticCode} from './engine/engine-scene-frustum.js';
@@ -101,10 +110,14 @@ export type {EngineSceneFrustumRequestV0,EngineSceneFrustumEntryV0,PreparedEngin
 export {prepareEngineTextureBindings,EngineTextureBindingsError,EngineTextureBindingsDiagnosticCode} from './engine/engine-texture-bindings.js';
 export type {EngineTextureV0,EngineTextureBindingV0,EngineTextureBindingsV0,PreparedEngineTexture,PreparedEngineTextureBindings} from './engine/engine-texture-bindings.js';
 
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export {sampleEngineRotationClip,EngineRotationClipError,EngineRotationClipDiagnosticCode} from './engine/engine-rotation-clip.js';
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export type {EngineRotationClipV0,EngineRotationTrackV0,EngineRotationKeyV0,EngineRotationClipRequestV0,SampledEngineRotationClip} from './engine/engine-rotation-clip.js';
 
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export {sampleEngineScaleClip,EngineScaleClipError,EngineScaleClipDiagnosticCode} from './engine/engine-scale-clip.js';
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export type {EngineScaleClipV0,EngineScaleTrackV0,EngineScaleKeyV0,EngineScaleClipRequestV0,SampledEngineScaleClip} from './engine/engine-scale-clip.js';
 export {prepareEngineOpacityBindings,EngineOpacityBindingsError,EngineOpacityBindingsDiagnosticCode} from './engine/engine-opacity-bindings.js';
 export type {EngineOpacityBindingV0,EngineOpacityBindingsV0,PreparedEngineOpacityBindings} from './engine/engine-opacity-bindings.js';
@@ -127,7 +140,9 @@ export type {EngineUVRepeatingMaterialBinding} from './material/mesh-material.js
 export { prepareTriangleGeometryWithNormals } from './geometry/triangle-normal-generation.js';
 export type { TriangleNormalSourceV0, PreparedTriangleGeometryWithNormals } from './geometry/triangle-normal-generation.js';
 
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export { sampleEngineTransformClip, EngineTransformClipError, EngineTransformClipDiagnosticCode } from './engine/engine-transform-clip.js';
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export type { EngineTransformKeyV0, EngineTransformTrackV0, EngineTransformClipV0, EngineTransformClipRequestV0, SampledEngineTransformClip } from './engine/engine-transform-clip.js';
 
 export { compileAffineSceneSource } from './scene/affine-scene-source.js';
@@ -268,5 +283,5 @@ export { showScene, SceneViewError } from './scene/scene-viewer.js';
 export type { SceneView, SceneViewOptions } from './scene/scene-viewer.js';
 export { materialShader, bindingShader, uv01Shader, uvRepeatingShader } from './material/material-viewer.js';
 export type { MaterialShaderResult, MaterialUniform } from './material/material-viewer.js';
-// EXPERIMENTAL (G25): GPU compute for analyses; may change without a version bump.
+/** @deprecated Use `@barocss/gpu/experimental` instead. */
 export * as computeExperimental from './compute/index.js';

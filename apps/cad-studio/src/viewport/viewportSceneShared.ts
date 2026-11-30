@@ -1,0 +1,461 @@
+// Backend-agnostic viewport scene state, theme, overlay, selection, and transform policy
+// shared between the WebGPU (`gpuRenderer.ts`) and WebGL2 (`renderer.ts`) renderers.
+import { BASE } from '@barocss/cad-model/assembly/mates';
+import { fmt } from '@barocss/cad-model/engine/doc';
+import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
+import { multiply } from '@barocss/gpu/viewer';
+import type { ProposalOverlay } from '../engine/client';
+import type { OrbitCamera } from './camera';
+import type { CamDisplay } from './camDisplay';
+import type { ClearanceDisplay } from './clearanceDisplay';
+import { EDGE_OPACITY, FADED, GHOST_OPACITY, HATCH_OPACITY, PALETTE, THREAD_OPACITY, XRAY_OPACITY } from './displayPolicy';
+import type { FrameCost } from './frameCost';
+import type { InstanceRenderLooks } from './instanceLook';
+import type { OverlayDrawing } from './overlayDrawing';
+import type { PrintDisplay } from './printDisplay';
+import type { ViewportRecoveryNotice } from './viewportRecovery';
+
+export interface FaceRef { body: number; face: number }
+export interface EdgeRef { body: number; edge: number }
+export type DisplayMode = 'shaded-with-edges' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
+export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayMode; supported: boolean; reason?: string }
+
+export const lineDisplayMode = (mode: DisplayMode): boolean =>
+  mode === 'hidden-lines-removed' || mode === 'hidden-lines-dashed' || mode === 'wireframe';
+
+/** Unsupported requests preserve the last effective appearance and leave geometry/clip state alone. */
+export function displayModeStatus(
+  view: Pick<ViewState, 'displayMode' | 'displayModeUnsupported'>,
+  previous: DisplayMode,
+  localReason?: string,
+): DisplayModeStatus {
+  const requested = view.displayMode ?? 'shaded-with-edges';
+  const known = ['shaded-with-edges', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray'].includes(requested);
+  const reason = !known ? 'Unknown CAD display mode.' : requested === 'shaded-with-edges' ? undefined : view.displayModeUnsupported ?? localReason;
+  return { requested, effective: reason ? previous : requested, supported: !reason, ...(reason ? { reason } : {}) };
+}
+
+export interface ViewState {
+  /** Appearance only: leaves document, geometry and picking authority unchanged. */
+  displayMode?: DisplayMode;
+  /** Scope guard from the viewport for combinations an adapter cannot observe. */
+  displayModeUnsupported?: string;
+  hoverFace: FaceRef | null; hoverEdge: EdgeRef | null;
+  selectedFaces: FaceRef[]; selectedEdges: EdgeRef[]; selectedBodies: number[];
+  offsets: Map<number, Vec3>;
+  /** Bodies shown moved by a matrix (column-major 4 × 4) while a gizmo drags them (its turn too, on WebGL2 as well: G16). */
+  transforms?: Map<number, Float64Array>;
+  ghostBodies: Set<number>;
+  /** Session-only focus: other solids fade and have no pick authority. */
+  isolatedInstances?: readonly string[];
+  /** Bodies' own colours (0…1 RGB) in the modelling view, by index; the rest are the theme's grey. */
+  bodyColors?: Map<number, [number, number, number]>;
+  /** Colours of single faces, by body and face index (WebGPU only). */
+  faceColors?: Map<number, Map<number, [number, number, number]>>;
+  /** Bodies hidden in the browser: not drawn, not picked. */
+  hiddenBodies?: Set<number>;
+  /** A body pointed at elsewhere (its row in the browser): lit a little, as a hover. */
+  hoverBody?: number;
+}
+
+export type ThemeName = 'dark' | 'light';
+
+/**
+ * A placed part's bodies (in the world, as placed) and thread rings; with its placement (column-major 4 × 4), copies of the
+ * same tessellation share one geometry, drawn through the placements' difference (G10).
+ */
+export interface InstanceItem {
+  id: string; bodies: BodyResult[]; threads?: Float32Array; placement?: Float64Array;
+  /** The bodies' looks by body key (roadmap 10 ①): the occurrence's colour, face colours, hidden. A body without an entry is drawn in the base colour. */
+  looks?: InstanceRenderLooks;
+  /** CPU section packet provenance; absent means the original body/face/edge ordinal. */
+  sourceBodies?: readonly number[];
+  sourceFaces?: readonly (readonly number[])[];
+  sourceEdges?: readonly (readonly number[])[];
+  hatch?: SectionHatch;
+}
+
+/** The mould as the viewport shows it (G6): the loops (world polylines), the halves' bodies, the pull and the spread. */
+export interface MouldShown { pull: Vec3; loops: { points: Vec3[]; closed: boolean }[]; plus: BodyResult[]; minus: BodyResult[]; spread: number }
+
+/** A proposal's added and removed material (G12): the view triad's green and red. */
+export const PROPOSAL_ADDED = '#57b26b', PROPOSAL_REMOVED = '#e5534b';
+/** A chip's height and the gap to the next (CSS px): 12 px type, 4 px padding, 2 px apart. */
+export const PROPOSAL_CHIP_STEP = 22;
+
+/**
+ * Where a proposal's volume chips stand (G12): over their material's box top, or — both shown — one above the other over
+ * the two boxes' top, so they never meet however the view turns.
+ * `stack`: 0 the lower, 1 the one above it.
+ */
+export function proposalChips(view: ProposalOverlay): { side: 'added' | 'removed'; at: Vec3; stack: number; text: string }[] {
+  const shown = (['added', 'removed'] as const).filter(side => !!view[side]?.mesh.indices.length);
+  if (!shown.length) return [];
+  const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const side of shown) growBounds(lo, hi, view[side]!.mesh.bounds);
+  const at: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]];
+  const scoped = view.stockRemovedMM3 !== undefined;
+  return shown.map((side, stack) => {
+    const volume = view[side]!.volume, sign = side === 'added' ? '+' : '−';
+    const text = scoped ? `Scene ${sign}${fmt(volume)} mm³` : `${sign}${Math.round(volume).toLocaleString('en-US')} mm³`;
+    return { side, at, stack, text };
+  });
+}
+
+/** World points for an overlay (G8): a colour each (sRGB 0–1, rgb) or one; size and border in CSS pixels. */
+export interface OverlayPoints {
+  positions: ArrayLike<number>;
+  colors?: ArrayLike<number>;
+  color?: string;
+  size: number;
+  shape?: 'circle' | 'square';
+  border?: { width: number; color: string };
+  opacity?: number;
+  over?: boolean;
+  hidden?: number;
+}
+
+/**
+ * Text labels for an overlay (G15): each at a world point, sized in CSS pixels (or on a plane, in world units); one look
+ * for the set — a colour, a chip behind each (fill and border), its opacity and depth rule as the overlay lines'.
+ */
+export interface OverlayLabels {
+  labels: { text: string; at: ArrayLike<number>; size?: number; align?: readonly [number, number]; offset?: readonly [number, number]; plane?: { right: ArrayLike<number>; up: ArrayLike<number> } | null }[];
+  color: string;
+  chip?: { fill: string; border?: string; padding?: number } | null;
+  opacity?: number;
+  over?: boolean;
+  hidden?: number;
+}
+
+/** World line segments for an overlay (G7): six numbers a segment; a colour (CSS, sRGB), a width and dashes in CSS pixels. */
+export interface OverlayLines {
+  segments: ArrayLike<number>;
+  color: string;
+  width: number;
+  opacity?: number;
+  dash?: readonly [number, number];
+  /** Drawn over the scene, not hidden by surfaces (the SubD cage, the thing edited). */
+  over?: boolean;
+  /** Its parts behind surfaces drawn too, at this share of its opacity (0 – 1; default 0: hidden). */
+  hidden?: number;
+}
+
+/** The section's planes on the GPU (G2, G19); `hatch`: the caps' hatch spacing (mm, G19.3), null for none. */
+export interface SectionClip { /** Session-only whole occurrences kept uncut for a single plane. */ excludedInstances?: readonly string[]; planes: { normal: Vec3; offset: number }[]; bodies: boolean; hatch?: number | null; /** A cut-out (G20): kept on any plane's kept side. */ cutout?: boolean }
+/** The hatch on the cut drawn as lines (G19.3): each body's (by its index) segments, six numbers each. */
+export type SectionHatch = readonly { body: number; segments: Float32Array }[];
+
+/** A frozen still session; its camera and scene do not follow live raster edits. */
+export interface RenderPathTraceSession {
+  readonly width: number; readonly height: number; readonly samples: number; readonly running: boolean;
+  sample(count?: number): Promise<number>;
+  start(onProgress?: (samples: number) => void): Promise<void>;
+  stop(): void;
+  capture(denoise?: boolean): Promise<{ width: number; height: number; samples: number; data: Uint8Array }>;
+  dispose(): void;
+}
+
+/** What the viewport draws with: the WebGL2 Renderer (`renderer.ts`), or the WebGPU one (`gpuRenderer.ts`). */
+export interface ViewRenderer {
+  /** Private Studio feedback, after a recovered frame and its device queue have completed. */
+  setRecoveryHost?(host: (notice: ViewportRecoveryNotice) => void): void;
+  /** Host-driven frames (GPU viewer): its own frame requests go here instead of to its own animation frame (PERF3 A2). */
+  setRequestHost?(request: () => void): void;
+  aoEnabled: boolean;
+  /** While the camera moves: ambient occlusion is left out (it comes back, unchanged, when the camera stops). */
+  interacting: boolean;
+  setTheme(name: ThemeName): void;
+  setBodies(results: BodyResult[]): void;
+  setState(view: ViewState): void;
+  /** Current-pose assembly analysis, separate from native bodies and picking; null clears it. */
+  setClearanceDisplay?(display: ClearanceDisplay | null): void;
+  /** Model print-layer output in bed coordinates, independent of native geometry and IDs. */
+  setPrintDisplay?(display: PrintDisplay | null): void;
+  /** G23 CNC: the stock, paths, remaining stock and tool in world coordinates, independent of native geometry and IDs. */
+  setCamDisplay?(display: CamDisplay | null): void;
+  /** G24: the drawing's annotation lines and heads on the model (world), display only; null clears them. */
+  setAnnotationDrawings?(drawings: readonly OverlayDrawing[] | null): void;
+  /** G25: the renderer's GPU device for compute passes (WebGPU only; null while it is not ready). */
+  computeDevice?(): object | null;
+  getDisplayModeStatus?(): DisplayModeStatus;
+  render(camera: OrbitCamera, view: ViewState): void;
+  /** O10: count each body's draws and primitives in the frames drawn (off by default; read-only — nothing drawn changes). */
+  trackFrameCost(on: boolean): void;
+  /** O10: the last frame tracked in each display mode, for the bodies shown now (work counts, not time). */
+  frameCosts(): Partial<Record<DisplayMode, FrameCost>>;
+  /** The visible surface's world point, including curved faces, instances and section caps (Render focus). */
+  pickSurfacePoint?(x: number, y: number, camera: OrbitCamera): Vec3 | null;
+  pickFace(x: number, y: number, camera: OrbitCamera, view: ViewState): FaceRef | null;
+  pickEdge(x: number, y: number, camera: OrbitCamera, view: ViewState, radius?: number, frontOnly?: boolean): EdgeRef | null;
+  bounds(visibleOnly?: boolean): { min: Vec3; max: Vec3 } | null;
+  dispose?(): void;
+  /** Render settings (the Render workspace; WebGPU only). */
+  setRender?(settings: import('@barocss/cad-model/engine/render').RenderSettings | null): void;
+  /** The frame as a PNG. */
+  capture?(): Promise<Blob>;
+  /** Freeze the current Render camera and scene for a separate still. */
+  createPathTrace?(camera: OrbitCamera, options?: { width?: number; height?: number; bounces?: number }): Promise<RenderPathTraceSession>;
+  /** Zebra stripes or the curvature map on the bodies (WebGPU only; null: off). */
+  setAnalysis?(mode: import('./analysis').Analysis | null): void;
+  /** Cosmetic thread rings (line segments, WebGPU only). */
+  setThreads?(lines: Float32Array): void;
+  /** See-through tool regions (a hole's whole cylinder) as a mesh and its rims (WebGPU only). */
+  setRegions?(mesh: ReturnType<typeof import('@barocss/cad-model/app/holeRegion').regionMesh> | null): void;
+  /** Direct curves and surfaces, and the one under a point (WebGL2 too: G16). */
+  setDirect?(items: import('@barocss/cad-model/engine/direct').DirectDisplay[], selected: readonly string[]): void;
+  pickDirect?(x: number, y: number, camera: OrbitCamera): string | null;
+  /** Placed instances of other parts, and the one under a point. */
+  setInstances?(items: InstanceItem[], selected: readonly string[]): void;
+  /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), marked in the error colour. */
+  setContactLinks?(links: readonly string[]): void;
+  /** WebGL2: the frame drawn again in this task, before its canvas is read (the video recorder). */
+  drawNow?(): void;
+  /** Instances shown moved by a matrix each (column-major 4 × 4; posed, exploded), the rest as placed (G1). */
+  setInstanceTransforms?(transforms: ReadonlyMap<string, Float64Array> | null): void;
+  /** The section's clip plane (WebGPU only, G2): the placed parts cut and capped, the part's bodies too when `bodies`. */
+  setClip?(clip: SectionClip | null): void;
+  /**
+   * The hatch on the cut as lines (G19.3): on WebGL2 the clipped bodies' caps, on either the exact section's cut faces — a
+   * line 1 CSS pixel wide, the face's colour × 0.45 under it; null none.
+   */
+  setSectionHatch?(hatch: SectionHatch | null): void;
+  /** Analysis maps on the bodies (WebGPU only, G6): each body's scalar field in its colour map; null: the bodies' own look. */
+  setScalarMaps?(maps: readonly import('./scalarMaps').ScalarMap[] | null): void;
+  /** The map's value under a point (WebGPU only, G6), or null off the mapped bodies. */
+  scalarAt?(x: number, y: number, camera: OrbitCamera, expectedMaps?: readonly import('./scalarMaps').ScalarMap[] | null): number | null;
+  /**
+   * The mould's view (WebGPU only, G6): its parting loops as lines and its halves see-through, spread apart along the pull
+   * by `spread` (mm); while the halves show, picks reach only them (pickHalf), the part's bodies none.
+   */
+  setMould?(view: MouldShown | null): void;
+  /** Isoclines (WebGPU only, G6): world polylines drawn with the draft map, or none. */
+  setIsoclines?(lines: readonly { points: readonly Vec3[]; closed: boolean }[] | null): void;
+  /**
+   * Overlay lines drawn by the engine (WebGPU only, G7) — what were SVG paths projected every frame: world segments under a
+   * key, uploaded once and depth-tested (or over the scene); null removes them. Not picked, clipped or counted in the bounds.
+   */
+  setOverlayLines?(key: string, lines: OverlayLines | null): void;
+  /** Overlay points drawn by the engine (WebGPU only, G8): sprites at world points under a key (the overlay lines' keys apart). */
+  setOverlayPoints?(key: string, points: OverlayPoints | null): void;
+  /**
+   * A proposal's diff (G12): the material it adds (green) and takes away (red) as see-through decals over the bodies, with
+   * their edges and a volume chip each; null removes them.
+   */
+  setProposalOverlay?(view: import('../engine/client').ProposalOverlay | null): void;
+  /** Overlay labels drawn by the engine (WebGPU only, G15) under a key — readouts, chips and drawings' texts. */
+  setOverlayLabels?(key: string, labels: OverlayLabels | null): void;
+  /** Current submitted padded glyph quads; canvas-local CSS pixels, not occlusion proof. */
+  overlayLabelBounds?(key: string, camera: OrbitCamera): import('./pmiGpuBounds').PmiGlyphSnapshot | null;
+  /** The overlay lines and points shown, segments or points a key (G7, G8; for the flow). */
+  overlayLines?(): Record<string, number>;
+  /** The overlay labels' texts, a key (G15; for the flow). */
+  overlayTexts?(): Record<string, string[]>;
+  pickHalf?(x: number, y: number, camera: OrbitCamera): { half: '+' | '-'; index: number } | null;
+  pickInstance?(x: number, y: number, camera: OrbitCamera): string | null;
+  /** Nearest kept surface: original native face, or face -1/cap true for an instance-only generated cap hit. */
+  pickInstanceFace?(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null;
+  pickInstanceEdge?(x: number, y: number, camera: OrbitCamera, radius?: number): { id: string; body: number; edge: number } | null;
+  setInstanceFaces?(faces: readonly { id: string; body: number; face: number }[]): void;
+  /** One instance shown moved by a matrix (column-major 4 × 4) while it is dragged; null: as placed. */
+  setInstancePreview?(preview: { id: string; matrix: Float64Array } | null): void;
+}
+
+// ---- Shared themes & palette constants ----
+
+export interface ViewportThemePalette {
+  selection: Vec3;
+  selectionHover: Vec3;
+  bgTop: Vec3;
+  bgBottom: Vec3;
+  grid: Vec3;
+  base: Vec3;
+  edge: Vec3;
+  ao: number;
+  shadow: number;
+}
+
+export interface GpuViewportTheme extends ViewportThemePalette {
+  gridOpacity: number;
+}
+
+export interface GlViewportTheme extends ViewportThemePalette {
+  amb: number;
+  gridAlpha: number[];
+}
+
+export const GPU_THEMES: Record<ThemeName, GpuViewportTheme> = {
+  dark: { ...PALETTE.dark, gridOpacity: 0.16, ao: 0.9, shadow: 0.45 },
+  light: { ...PALETTE.light, gridOpacity: 0.14, ao: 0.8, shadow: 0.28 },
+};
+
+export const GL_THEMES: Record<ThemeName, GlViewportTheme> = {
+  dark: { ...PALETTE.dark, amb: 0.18, gridAlpha: [0.12, 0.26], shadow: 0.55, ao: 0.85 },
+  light: { ...PALETTE.light, amb: 0.34, gridAlpha: [0.10, 0.22], shadow: 0.32, ao: 0.75 },
+};
+
+/** RS2: a link in contact as a motion plays, the error colour. */
+export const CONTACT_COLOR: Vec3 = [0.92, 0.27, 0.24];
+
+/** Shared direct-object styling across WebGPU (hex) and WebGL2 (RGB/RGBA float). */
+export const DIRECT_LOOK_HEX = {
+  surface: '#8fb3d9',
+  curve: '#5ec8e5',
+  isos: '#f3f5f7',
+  controls: '#c9a3ff',
+} as const;
+
+export const DIRECT_LOOK_RGBA = {
+  surface: [0.561, 0.702, 0.851],
+  curve: [0.369, 0.784, 0.898, 1],
+  isos: [0.953, 0.961, 0.969, 0.55],
+  controls: [0.788, 0.639, 1, 1],
+} as const;
+
+/** Device pixels per CSS pixel, clamped to [1, 3] for both WebGPU and WebGL2 viewports. */
+export const viewportPixelRatio = (): number => {
+  const w = (globalThis as { window?: { devicePixelRatio?: number } }).window;
+  return Math.min(3, Math.max(1, (w?.devicePixelRatio ?? globalThis.devicePixelRatio) || 1));
+};
+
+// ---- Shared selection, isolation, and opacity policy ----
+
+/** Whether an instance is faded out due to active session-only isolation. */
+export function isInstanceFaded(view: ViewState | null, id: string): boolean {
+  const ids = view?.isolatedInstances;
+  return !!ids?.length && !ids.includes(id);
+}
+
+/** Exact set equality for contact-link updates. */
+export function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
+/** Body highlight level (0 = plain, 1 = hovered, 2 = selected) when not isolated, ghosted, or in contact. */
+export function bodyHighlightLevel(view: ViewState, bodyIndex: number, contactLinks: ReadonlySet<string>): 0 | 1 | 2 {
+  if (view.isolatedInstances?.length || view.ghostBodies.has(bodyIndex) || contactLinks.has(BASE)) return 0;
+  return view.selectedBodies.includes(bodyIndex) ? 2 : view.hoverBody === bodyIndex ? 1 : 0;
+}
+
+/** Whether a body's crease edges should take selection thickness (not ghosted or isolated). */
+export function isBodySelectedForEdges(view: ViewState, bodyIndex: number): boolean {
+  return view.selectedBodies.includes(bodyIndex) && !view.ghostBodies.has(bodyIndex) && !view.isolatedInstances?.length;
+}
+
+/** Whether a base body participates in face/edge picking. */
+export function isBodyPickable(view: ViewState, bodyIndex: number, halvesOn = false): boolean {
+  return !view.ghostBodies.has(bodyIndex) && !view.hiddenBodies?.has(bodyIndex) && !view.isolatedInstances?.length && !halvesOn;
+}
+
+/** Effective surface opacity applying X-ray, ghost, and isolation fade policy. */
+export function bodySurfaceOpacity(baseOpacity: number, mode: DisplayMode, ghost: boolean, isolated: boolean): number {
+  const effective = mode === 'x-ray'
+    ? Math.min(ghost ? XRAY_OPACITY * GHOST_OPACITY : XRAY_OPACITY, baseOpacity)
+    : baseOpacity;
+  return effective * (isolated ? FADED : 1);
+}
+
+/** Effective edge opacity applying ghost and isolation fade policy. */
+export function bodyEdgeOpacity(ghost: boolean, isolated: boolean): number {
+  return (ghost ? GHOST_OPACITY : EDGE_OPACITY) * (isolated ? FADED : 1);
+}
+
+/** Effective section-hatch opacity on a base body. */
+export function bodyHatchOpacity(ghost: boolean, isolated: boolean): number {
+  return HATCH_OPACITY * (ghost ? GHOST_OPACITY : 1) * (isolated ? FADED : 1);
+}
+
+/** Effective cosmetic thread opacity on an instance. */
+export function instanceThreadOpacity(faded: boolean): number {
+  return faded ? THREAD_OPACITY * FADED : THREAD_OPACITY;
+}
+
+/** Effective section-hatch opacity on an instance. */
+export function instanceHatchOpacity(faded: boolean): number {
+  return faded ? HATCH_OPACITY * FADED : HATCH_OPACITY;
+}
+
+/** Whether a display mesh contains non-faceted curved faces requiring screen silhouettes. */
+export function hasCurvedSilhouette(mesh: Pick<DisplayMesh, 'faces'>): boolean {
+  return !!mesh.faces?.some(face => face.kind === 'curved' && !face.facet);
+}
+
+/** Scene diagonal and ambient-occlusion sampling radius derived from world bounds. */
+export function aoRadiusOfBounds(bounds: { min: Vec3; max: Vec3 } | null): { size: number; radius: number } {
+  const size = bounds
+    ? Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2])
+    : 50;
+  return { size, radius: Math.max(1, size * 0.045) };
+}
+
+// ---- Shared transform, bounds, and colour helpers ----
+
+export const IDENTITY_MAT4_F32 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+export const IDENTITY_MAT4_F64 = Float64Array.from(IDENTITY_MAT4_F32);
+export const IDENTITY_MAT3_F32 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+/** Exact element-wise comparison of two 4x4 matrices. */
+export function sameMatrix4(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Compose an instance's current motion matrix (pose then active gizmo preview drag). */
+export function resolveInstanceMotion(
+  id: string,
+  poses: ReadonlyMap<string, Float64Array> | null,
+  preview: { id: string; matrix: Float64Array } | null,
+  fallback: Float64Array = IDENTITY_MAT4_F64,
+): Float64Array {
+  const pose = poses?.get(id);
+  const drag = preview && preview.id === id ? preview.matrix : null;
+  return drag && pose ? multiply(drag, pose) : drag ?? pose ?? fallback;
+}
+
+/** Apply a shared geometry's reference-to-placement matrix under an instance's current motion. */
+export function composeInstanceMatrix(motion: Float64Array, share: Float64Array, shared: boolean): Float64Array {
+  return shared ? multiply(motion, share) : motion;
+}
+
+/** Grow an axis-aligned bounding box to enclose another box. */
+export function growBounds(min: Vec3, max: Vec3, box: { min: readonly number[]; max: readonly number[] }): void {
+  for (let k = 0; k < 3; k++) {
+    if (box.min[k] < min[k]) min[k] = box.min[k];
+    if (box.max[k] > max[k]) max[k] = box.max[k];
+  }
+}
+
+/** Grow an axis-aligned bounding box by all 8 corners of a box transformed by a column-major 4x4 matrix. */
+export function growTransformedBounds(
+  min: Vec3,
+  max: Vec3,
+  box: { min: readonly number[]; max: readonly number[] },
+  matrix: ArrayLike<number>,
+): void {
+  for (let corner = 0; corner < 8; corner++) {
+    const p0 = corner & 1 ? box.max[0] : box.min[0];
+    const p1 = corner & 2 ? box.max[1] : box.min[1];
+    const p2 = corner & 4 ? box.max[2] : box.min[2];
+    for (let k = 0; k < 3; k++) {
+      const x = matrix[k] * p0 + matrix[4 + k] * p1 + matrix[8 + k] * p2 + matrix[12 + k];
+      if (x < min[k]) min[k] = x;
+      if (x > max[k]) max[k] = x;
+    }
+  }
+}
+
+/** Linear RGB interpolation between two 3-component colours. */
+export const mixColor = (a: Vec3, b: Vec3, k: number): Vec3 => [
+  a[0] + (b[0] - a[0]) * k,
+  a[1] + (b[1] - a[1]) * k,
+  a[2] + (b[2] - a[2]) * k,
+];
+
+/** Convert '#rrggbb' to 0–1 RGB triple. */
+export function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}

@@ -7,7 +7,7 @@ import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportR
 // With render settings (the Render workspace) bodies take their appearances, and the lights, environment
 // and ground come from the settings instead of the theme's modelling look.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
-import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HATCH_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, PALETTE, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, THREAD_OPACITY, XRAY_OPACITY, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
+import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type Viewer } from '@barocss/gpu/viewer';
 import { curvature, overhang, zebra, type Analysis } from './analysis';
 import { BASE } from '@barocss/cad-model/assembly/mates';
@@ -31,30 +31,59 @@ import { appearanceOf, tiledUVs, validateRenderShadowLights, type Appearance, ty
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { OrbitCamera } from './camera';
-import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, displayModeStatus, lineDisplayMode, proposalChips } from './renderer';
-import type { DisplayModeStatus, EdgeRef, FaceRef, InstanceItem, MouldShown, OverlayLabels, OverlayLines, OverlayPoints, SectionClip, SectionHatch, ThemeName, ViewRenderer, ViewState, RenderPathTraceSession } from './renderer';
+import {
+  CONTACT_COLOR,
+  DIRECT_LOOK_HEX,
+  GPU_THEMES,
+  IDENTITY_MAT4_F64,
+  PROPOSAL_ADDED,
+  PROPOSAL_CHIP_STEP,
+  PROPOSAL_REMOVED,
+  aoRadiusOfBounds,
+  bodyEdgeOpacity,
+  bodyHatchOpacity,
+  bodyHighlightLevel,
+  bodySurfaceOpacity,
+  composeInstanceMatrix,
+  displayModeStatus,
+  growBounds,
+  hasCurvedSilhouette,
+  instanceThreadOpacity,
+  isBodyPickable,
+  isInstanceFaded,
+  lineDisplayMode,
+  mixColor,
+  proposalChips,
+  resolveInstanceMotion,
+  sameMatrix4,
+  sameStringSet,
+  viewportPixelRatio,
+  type DisplayModeStatus,
+  type EdgeRef,
+  type FaceRef,
+  type GpuViewportTheme,
+  type InstanceItem,
+  type MouldShown,
+  type OverlayLabels,
+  type OverlayLines,
+  type OverlayPoints,
+  type RenderPathTraceSession,
+  type SectionClip,
+  type SectionHatch,
+  type ThemeName,
+  type ViewRenderer,
+  type ViewState,
+} from './viewportSceneShared';
 import { hatchAngle } from './sectionView';
 import { bodyLooksOf, faceColorsOfMesh, type InstanceRenderLook } from './instanceLook';
 import type { ScalarMap } from './scalarMaps';
 import type { ProposalOverlay } from '../engine/client';
 
-/** Device pixels per CSS pixel, up to 3 (a high-density screen with the page zoomed in). */
-const pixelRatio = () => Math.min(3, Math.max(1, globalThis.devicePixelRatio || 1));
-
-interface Theme { selection: Vec3; selectionHover: Vec3; bgTop: Vec3; bgBottom: Vec3; grid: Vec3; gridOpacity: number; base: Vec3; edge: Vec3; ao: number; shadow: number }
-const THEMES: Record<ThemeName, Theme> = {
-  dark: { ...PALETTE.dark, gridOpacity: 0.16, ao: 0.9, shadow: 0.45 },
-  light: { ...PALETTE.light, gridOpacity: 0.14, ao: 0.8, shadow: 0.28 },
-};
 /** G15b: the Render workspace's sun, its angular size in degrees (a soft shadow; the sun itself is half a degree, a studio's
  *  key light a few). */
 const RENDER_SUN_SIZE = 3;
-/** RS2: a link in contact as a motion plays, the error colour. */
-const CONTACT: Vec3 = [0.92, 0.27, 0.24];
 /** A direction in the camera's frame (x right, y up, z toward the eye) as the world's, negated: where a light shines (PERF3 C17: module level). */
 const toward = (right: Vec3, up: Vec3, forward: Vec3, x: number, y: number, z: number): Vec3 => [-(x * right[0] + y * up[0] - z * forward[0]), -(x * right[1] + y * up[1] - z * forward[1]), -(x * right[2] + y * up[2] - z * forward[2])];
-/** The identity transform: a mesh as placed. */
-const IDENTITY = translation([0, 0, 0]);
 const LABEL_FONT = "500 'IBM Plex Mono', ui-monospace, monospace";
 /** Refusal is a red striped analysis layer, not a solid collision classification. */
 const CLEARANCE_REFUSAL: ShaderMaterial = {
@@ -73,15 +102,10 @@ fn clearanceRefusal(world: vec3f, normal: vec3f) -> vec3f {
   expression: 'clearanceRefusal(world, normal)',
 };
 
-/** Whether a mesh's transform is already `m` (setting it marks the mesh's block to send again). */
-const sameTransform = (a: ArrayLike<number>, m: ArrayLike<number>) => { for (let i = 0; i < 16; i++) if (a[i] !== m[i]) return false; return true; };
 /** A mesh moved to `m`, when it is not there already. */
-const place = (mesh: Mesh, m: ArrayLike<number>) => { if (!sameTransform(mesh.transform, m)) mesh.transform = m; };
+const place = (mesh: Mesh, m: ArrayLike<number>) => { if (!sameMatrix4(mesh.transform, m)) mesh.transform = m; };
 /** The same rings (by identity, or by content). */
 const sameLines = (a: Float32Array | undefined, b: Float32Array | undefined) => { if (a === b) return true; if (!a || !b || a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
-/** A box grown to hold another. */
-const grow = (min: Vec3, max: Vec3, b: { min: readonly number[]; max: readonly number[] }) => { for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], b.min[k]); max[k] = Math.max(max[k], b.max[k]); } };
-const mix = (a: Vec3, b: Vec3, k: number): Vec3 => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 
 /** `state`: what setState last showed it as (hover, picks, colours, ghost, placement), so an unchanged body is left alone. */
 /** `runs` and `painted`: the surface's vertices by face, and what its colours show (a hover repaints only what changed). */
@@ -128,7 +152,7 @@ export class GpuRenderer implements ViewRenderer {
   getDisplayModeStatus(): DisplayModeStatus { return { ...this.displayMode }; }
   aoEnabled = true;
   interacting = false;
-  private theme: Theme = THEMES.dark;
+  private theme: GpuViewportTheme = GPU_THEMES.dark;
   private bodies: Body[] = [];
   /** A shadow catcher under the bodies (the ground their shadow falls on). */
   private ground: Mesh | null = null;
@@ -156,7 +180,7 @@ export class GpuRenderer implements ViewRenderer {
   /** The effective mode last applied to instance materials (render may resolve a mode before setState). */
   private instanceIsolationKey: string | undefined;
   private silhouettes?: Map<Mesh, { source: DisplayMesh; style: string; line: Mesh | null }>;
-  private fadedInstance(id: string): boolean { const ids = this.view?.isolatedInstances; return !!ids?.length && !ids.includes(id); }
+  private fadedInstance(id: string): boolean { return isInstanceFaded(this.view, id); }
   private instanceDisplayMode: DisplayModeStatus['effective'] = 'shaded-with-edges';
   private threads: Mesh | null = null;
   /**
@@ -209,7 +233,7 @@ export class GpuRenderer implements ViewRenderer {
     const recovery = createViewportRecovery();
     let viewer: Viewer | undefined;
     try {
-      viewer = await createViewer(canvas, { controls: false, camera: { up: [0, 0, 1] }, pixelRatio: pixelRatio(), onRequestRender: () => host.request(),
+      viewer = await createViewer(canvas, { controls: false, camera: { up: [0, 0, 1] }, pixelRatio: viewportPixelRatio(), onRequestRender: () => host.request(),
         onError: message => { recovery.report(message); console.error('[barocss viewer]', message); } });
       recovery.attach(viewer);
       viewer.outlineWidth = SELECTION_OUTLINE_WIDTH;
@@ -221,7 +245,7 @@ export class GpuRenderer implements ViewRenderer {
   }
 
   setTheme(name: ThemeName): void {
-    this.theme = THEMES[name];
+    this.theme = GPU_THEMES[name];
     this.applyLook();
     if (this.view) {
       for (const body of this.bodies) body.state = '';
@@ -535,7 +559,7 @@ export class GpuRenderer implements ViewRenderer {
     // (G19: every plane; the caps' colour given with the first.)
     // (G20: a cut-out keeps any plane's kept side.)
     this.viewer.clipCutout = !!clip?.cutout;
-    this.viewer.clipPlanes = clip ? clip.planes.map((p, i) => i ? p : { ...p, cap: mix(this.theme.base, ACCENT, SELECT_MIX) }) : null;
+    this.viewer.clipPlanes = clip ? clip.planes.map((p, i) => i ? p : { ...p, cap: mixColor(this.theme.base, ACCENT, SELECT_MIX) }) : null;
     this.applyClip();
     this.viewer.requestRender();
   }
@@ -629,8 +653,8 @@ export class GpuRenderer implements ViewRenderer {
     // (Rendering: the appearance is the material colour, so faces are white unless picked — a face's
     // own colour tints it; modelling: the body's own colour when it has one, a face's own over it.)
     const base: Vec3 = this.settings ? [1, 1, 1] : own ?? this.theme.base;
-    const shade = [base, mix(base, this.theme.selectionHover, SELECTION_HOVER_MIX), mix(base, this.theme.selection, SELECTION_MIX)], shades = new Map<number, Vec3[]>();
-    for (const [f, c] of faces ?? []) shades.set(f, [c, mix(c, this.theme.selectionHover, SELECTION_HOVER_MIX), mix(c, this.theme.selection, SELECTION_MIX)]);
+    const shade = [base, mixColor(base, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(base, this.theme.selection, SELECTION_MIX)], shades = new Map<number, Vec3[]>();
+    for (const [f, c] of faces ?? []) shades.set(f, [c, mixColor(c, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(c, this.theme.selection, SELECTION_MIX)]);
     // (The same colours as last time: only the faces whose hover or selection changed are written.)
     const key = JSON.stringify([base, faces ? [...faces] : null, this.theme.selection, this.theme.selectionHover]);
     b.painted = paintFaces(b.surface.geometry, b.runs, b.painted, key, faceState, shade, shades);
@@ -651,8 +675,7 @@ export class GpuRenderer implements ViewRenderer {
     this.bodies.forEach((b, bi) => {
       const faceState = faceStateOf(view, bi);
       // A closed smooth body can have no native edge lines. Tint its faces so a body pick remains visible.
-      const bodyFaceState = !b.edges && !view.ghostBodies.has(bi) && !view.isolatedInstances?.length && !this.contactLinks.has(BASE)
-        ? view.selectedBodies.includes(bi) ? 2 : view.hoverBody === bi ? 1 : 0 : 0;
+      const bodyFaceState = !b.edges ? bodyHighlightLevel(view, bi, this.contactLinks) : 0;
       if (bodyFaceState) for (const face of b.result.mesh.faceOfVertex) faceState.set(face, Math.max(bodyFaceState, faceState.get(face) ?? 0));
       // Hovered and selected edges: their segments again, wider and in the accent colour.
       const edgeState = edgeStateOf(view, bi);
@@ -664,7 +687,7 @@ export class GpuRenderer implements ViewRenderer {
       b.state = state;
       this.paint(b, faceState, view.bodyColors?.get(bi), faces);
       // (Its cap as the CPU's section painted its cut face: selected, the body's own colour or the base mixed with the accent; G2b.)
-      b.surface.capColor = mix(this.settings ? [1, 1, 1] : view.bodyColors?.get(bi) ?? this.theme.base, ACCENT, SELECT_MIX);
+      b.surface.capColor = mixColor(this.settings ? [1, 1, 1] : view.bodyColors?.get(bi) ?? this.theme.base, ACCENT, SELECT_MIX);
       this.dropHighlights(b);
       if (edgeState.size) {
         const lines = b.result.mesh.edgeLines, edgeOf = b.result.mesh.edgeOfSegment;
@@ -691,22 +714,23 @@ export class GpuRenderer implements ViewRenderer {
         : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: ghost ? GHOST_OPACITY : 1, shader: this.analysis, unlit: !!this.analysis, map: this.mapFor(b.surface.geometry, b.result.mesh, null, b), alphaCutoff: 0, ...finishOf(null, null) };
       // Keep the original pick opacity while x-ray changes only its appearance.
       b.surface.pickTransparent = isolated || (b.surface.material.opacity ?? 1) < 1;
-      b.surface.material = { colorWrite: !lineOnly, opacity: (mode === 'x-ray' ? Math.min(ghost ? XRAY_OPACITY * GHOST_OPACITY : XRAY_OPACITY, b.surface.material.opacity ?? 1) : b.surface.material.opacity ?? 1) * (isolated ? FADED : 1) };
+      b.surface.material = { colorWrite: !lineOnly, opacity: bodySurfaceOpacity(b.surface.material.opacity ?? 1, mode, ghost, isolated) };
       const hidden = !!view.hiddenBodies?.has(bi);
       // (While the mould's halves show, picks reach only them, G6.)
       const halvesOn = !!this.mould?.halves.length;
-      b.surface.pickable = !ghost && !isolated && !hidden && !halvesOn; b.surface.visible = !hidden && !(isolated && lineOnly);
+      const pickable = isBodyPickable(view, bi, halvesOn);
+      b.surface.pickable = pickable; b.surface.visible = !hidden && !(isolated && lineOnly);
       // Body picks use the same native edge centerlines as the normal display.
       // Keep the surface outline for contact warnings only; hover must not restore a halo.
-      b.surface.outline = lineOnly || isolated ? null : this.contactLinks.has(BASE) ? CONTACT : null;
+      b.surface.outline = lineOnly || isolated ? null : this.contactLinks.has(BASE) ? CONTACT_COLOR : null;
       const moved = view.transforms?.get(bi) ?? translation(offset);
       for (const mesh of [b.surface, b.edges, ...b.highlights]) if (mesh) mesh.transform = moved;
       // (Its hatch on the exact section's cut, G19.3/4: moved with it, faint when it is.)
       const hatch = this.hatchLines.get(bi);
-      if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !lineOnly; hatch.material = { opacity: HATCH_OPACITY * (ghost ? GHOST_OPACITY : 1) * (isolated ? FADED : 1) }; }
+      if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, isolated) }; }
       const edgeStyle = { lineOver: mode === 'wireframe', lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
-      const bodyState = !isolated && !ghost && !this.contactLinks.has(BASE) ? view.selectedBodies.includes(bi) ? 2 : view.hoverBody === bi ? 1 : 0 : 0;
-      if (b.edges) { b.edges.material = { color: bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: (ghost ? GHOST_OPACITY : EDGE_OPACITY) * (isolated ? FADED : 1), ...edgeStyle }; b.edges.pickable = !ghost && !isolated && !hidden && !halvesOn; b.edges.visible = !hidden && (bodyState > 0 || (this.settings ? this.settings.environment.edges : true)); }
+      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
+      if (b.edges) { b.edges.material = { color: bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: bodyEdgeOpacity(ghost, isolated), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = !hidden && (bodyState > 0 || (this.settings ? this.settings.environment.edges : true)); }
       for (const highlight of b.highlights) { highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
     });
     const isolationKey = JSON.stringify(view.isolatedInstances ?? null);
@@ -744,7 +768,7 @@ export class GpuRenderer implements ViewRenderer {
     const v = this.viewer, w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     camera.aspect = w / Math.max(1, h);
     Object.assign(v.camera, { position: camera.eye(), target: [...camera.target], up: [0, 0, 1], fovY: (camera.fovY * 180) / Math.PI, projection: camera.ortho ? 'orthographic' : 'perspective' });
-    const b = this.bounds(), size = b ? Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) : 50;
+    const b = this.bounds(), { size, radius: aoRadius } = aoRadiusOfBounds(b);
     const r = this.settings;
     if (r) {
       // The settings' lights; the first directional one that casts a shadow casts it on the ground.
@@ -755,17 +779,17 @@ export class GpuRenderer implements ViewRenderer {
             ...(l.castShadow === undefined ? {} : { castShadow: l.castShadow }), ...(l.shadowRadius === undefined ? {} : { shadowRadius: l.shadowRadius }) });
       const e = r.environment;
       const envMap = e.map ? this.imageTexture(e.map.image) : e.studio ? this.studioTexture(e.studio.kind) : null;
-      v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: e.ambient, exposure: e.exposure, toneMapping: e.toneMapping, ...postOf(e.post), softShadows: RENDER_SUN_SIZE, contactShadows: { strength: 0.5 }, ambientOcclusion: e.occlusion && !this.interacting ? { radius: Math.max(1, size * 0.045), strength: 0.9 } : false, ...(envMap ? { map: envMap, mapIntensity: e.map?.intensity ?? e.studio?.intensity ?? 1 } : {}) };
+      v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: e.ambient, exposure: e.exposure, toneMapping: e.toneMapping, ...postOf(e.post), softShadows: RENDER_SUN_SIZE, contactShadows: { strength: 0.5 }, ambientOcclusion: e.occlusion && !this.interacting ? { radius: aoRadius, strength: 0.9 } : false, ...(envMap ? { map: envMap, mapIntensity: e.map?.intensity ?? e.studio?.intensity ?? 1 } : {}) };
     } else {
       v.lights = this.lights(camera);
-      v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: 0.4, ambientOcclusion: this.aoEnabled && !this.interacting && !lineOnly ? { radius: Math.max(1, size * 0.045), strength: this.theme.ao } : false };
+      v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: 0.4, ambientOcclusion: this.aoEnabled && !this.interacting && !lineOnly ? { radius: aoRadius, strength: this.theme.ao } : false };
     }
     if (lineOnly) v.environment = { ...v.environment, ambientOcclusion: false };
     const groundVisible = !lineOnly && (r ? r.environment.ground : true);
     if (this.ground && this.ground.visible !== groundVisible) this.ground.visible = groundVisible;
     // The display's pixel ratio as it is now (it changes with the browser zoom, or on another screen).
     this.updateSilhouettes();
-    v.resize(pixelRatio());
+    v.resize(viewportPixelRatio());
     v.render();
     this.submittedLabelCamera = pmiSvgCameraKey(camera, this.canvas);
     if (this.tally.tracking) this.countFrame();
@@ -840,7 +864,7 @@ export class GpuRenderer implements ViewRenderer {
   private contoursStale?: boolean;
   /** One surface's silhouette: its mesh's contour through its transform; restyled when the mode or look did. */
   private updateSilhouette(cache: NonNullable<GpuRenderer['silhouettes']>, seen: Set<Mesh>, surface: Mesh, source: DisplayMesh, opacity: number, shown: boolean): void {
-    if (!shown || this.settings || this.analysis || this.mould || !source.faces?.some(f => f.kind === 'curved' && !f.facet)) return;
+    if (!shown || this.settings || this.analysis || this.mould || !hasCurvedSilhouette(source)) return;
     seen.add(surface);
     const mode = this.displayMode.effective;
     let entry = cache.get(surface);
@@ -907,13 +931,13 @@ export class GpuRenderer implements ViewRenderer {
       if (visibleOnly && this.view?.hiddenBodies?.has(index)) continue;
       const box = visibleOnly ? body.surface.bounds : body.result.mesh.bounds;
       const kept = c?.bodies ? clipBox(box, c) : box;
-      if (kept) grow(min, max, kept);
+      if (kept) growBounds(min, max, kept);
     }
-    for (const d of this.direct) { const b = d.mesh.bounds; if (b) grow(min, max, b); }
+    for (const d of this.direct) { const b = d.mesh.bounds; if (b) growBounds(min, max, b); }
     for (const it of this.instances) for (const [index, mesh] of it.surfaces.entries()) {
       if (visibleOnly && it.looks[index]?.hidden) continue;
       const box = c && !this.sectionExcludes(it.id) ? clipBox(mesh.bounds, c) : mesh.bounds;
-      if (box) grow(min, max, box);
+      if (box) growBounds(min, max, box);
     }
     return min[0] <= max[0] ? { min, max } : null;
   }
@@ -995,12 +1019,12 @@ export class GpuRenderer implements ViewRenderer {
       }
       const on = selected.includes(it.id);
       const mesh = it.kind === 'surface'
-        ? this.viewer.add({ positions: it.positions, normals: it.normals, indices: it.indices }, { name: 'direct:' + it.id, material: { color: on ? this.theme.selection : '#8fb3d9', roughness: 0.5, doubleSided: true } })
-        : this.viewer.add({ positions: it.positions, topology: 'lines' }, { name: 'direct:' + it.id, material: { color: on ? this.theme.selection : '#5ec8e5', unlit: true, lineWidth: on ? SELECTION_EDGE_WIDTH : 2 }, castShadow: false });
+        ? this.viewer.add({ positions: it.positions, normals: it.normals, indices: it.indices }, { name: 'direct:' + it.id, material: { color: on ? this.theme.selection : DIRECT_LOOK_HEX.surface, roughness: 0.5, doubleSided: true } })
+        : this.viewer.add({ positions: it.positions, topology: 'lines' }, { name: 'direct:' + it.id, material: { color: on ? this.theme.selection : DIRECT_LOOK_HEX.curve, unlit: true, lineWidth: on ? SELECTION_EDGE_WIDTH : 2 }, castShadow: false });
       if (on && it.kind === 'surface') mesh.outline = this.theme.selection;
       this.direct.push({ id: it.id, mesh, kind: it.kind, selected: on });
-      if (on && it.isos?.length) this.controls.push(this.viewer.add({ positions: it.isos, topology: 'lines' }, { material: { color: '#f3f5f7', unlit: true, lineWidth: 1, opacity: 0.55 }, pickable: false, castShadow: false }));
-      if (on && it.controls.length) this.controls.push(this.viewer.add({ positions: it.controls, topology: 'lines' }, { material: { color: '#c9a3ff', unlit: true, lineWidth: 1.2 }, pickable: false, castShadow: false }));
+      if (on && it.isos?.length) this.controls.push(this.viewer.add({ positions: it.isos, topology: 'lines' }, { material: { color: DIRECT_LOOK_HEX.isos, unlit: true, lineWidth: 1, opacity: 0.55 }, pickable: false, castShadow: false }));
+      if (on && it.controls.length) this.controls.push(this.viewer.add({ positions: it.controls, topology: 'lines' }, { material: { color: DIRECT_LOOK_HEX.controls, unlit: true, lineWidth: 1.2 }, pickable: false, castShadow: false }));
     }
     this.applyClip(); this.viewer.requestRender();
   }
@@ -1049,7 +1073,7 @@ export class GpuRenderer implements ViewRenderer {
   /** RS2: the links in contact, outlined in the error colour (set at the time of impact, cleared with the motion). */
   setContactLinks(links: readonly string[]): void {
     const next = new Set(links);
-    if (next.size === this.contactLinks.size && [...next].every(l => this.contactLinks.has(l))) return;
+    if (sameStringSet(next, this.contactLinks)) return;
     this.contactLinks = next;
     if (this.view) this.setState(this.view);
     this.paintInstances(); this.viewer.requestRender();
@@ -1080,7 +1104,7 @@ export class GpuRenderer implements ViewRenderer {
     const P = this.shareCopies && it.placement ? it.placement : null, found = it.bodies.map((b, bi) => P ? this.shapeOf(b.mesh, P, sigs[bi].mesh, previous[bi]) : null);
     const out: PlacedInstance = {
       looks: [], id: it.id, sigs, threadLines: it.threads, bodies: it.bodies,
-      shapes: found.map(f => f?.shape ?? null), shareT: found.map(f => f?.T ?? IDENTITY), sharing: found.map(f => !!f),
+      shapes: found.map(f => f?.shape ?? null), shareT: found.map(f => f?.T ?? IDENTITY_MAT4_F64), sharing: found.map(f => !!f),
       surfaces: it.bodies.map((b, bi) => { const f = found[bi]; return f ? this.sharedSurface(it.id, f.shape) : this.privateSurface(it.id, b.mesh); }),
       edgeBody: [], edgeSharing: [], edges: [],
       threads: it.threads?.length ? this.viewer.add({ positions: it.threads, topology: 'lines' }, { material: { color: this.theme.edge, unlit: true, lineWidth: 1, opacity: 0.55 }, pickable: false, castShadow: false }) : null,
@@ -1166,12 +1190,12 @@ export class GpuRenderer implements ViewRenderer {
         m.pickable = !faded && !hidden;
         // Faded line-only context contributes edges, not an occluder in front of the focus.
         m.visible = !(faded && lineOnly) && !hidden;
-        m.material = { colorWrite: !lineOnly, opacity: (mode === 'x-ray' ? Math.min(XRAY_OPACITY, m.material.opacity ?? 1) : m.material.opacity ?? 1) * (faded ? FADED : 1) };
-        m.outline = lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT : null;
+        m.material = { colorWrite: !lineOnly, opacity: bodySurfaceOpacity(m.material.opacity ?? 1, mode, false, faded) };
+        m.outline = lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
         // Face colours as the bodies' (paint): the base, picked faces mixed with the accent.
         const mesh = this.instanceMeshes.get(it.id)?.[bi];
         if (!mesh) return;
-        const base: Vec3 = look ? [1, 1, 1] : mine?.color ?? this.theme.base, on = mix(base, this.theme.selection, SELECTION_MIX), picked = new Set(this.instanceFaces.filter(f => f.id === it.id && f.body === bi).map(f => f.face));
+        const base: Vec3 = look ? [1, 1, 1] : mine?.color ?? this.theme.base, on = mixColor(base, this.theme.selection, SELECTION_MIX), picked = new Set(this.instanceFaces.filter(f => f.id === it.id && f.body === bi).map(f => f.face));
         // (Face colours of the look, over the body's: not under a render appearance, as the part's own bodies'.)
         const faces = look ? null : faceColorsOfMesh(mine, mesh);
         if (!mesh.edgeLines.length && !faded && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies)) for (const face of mesh.faceOfVertex) picked.add(face);
@@ -1191,7 +1215,7 @@ export class GpuRenderer implements ViewRenderer {
         const key = JSON.stringify([base, [...picked], this.theme.selection, faces ? [...faces] : null]);
         if (this.instancePainted.get(m)?.mesh === mesh && this.instancePainted.get(m)?.key === key) return;
         this.instancePainted.set(m, { mesh, key });
-        const colors = new Float32Array(mesh.positions.length), onFace = faces ? new Map([...faces].map(([f, c]) => [f, mix(c, this.theme.selection, SELECTION_MIX)])) : null;
+        const colors = new Float32Array(mesh.positions.length), onFace = faces ? new Map([...faces].map(([f, c]) => [f, mixColor(c, this.theme.selection, SELECTION_MIX)])) : null;
         for (let v = 0; v < colors.length / 3; v++) { const f = mesh.faceOfVertex[v]; colors.set(picked.has(f) ? onFace?.get(f) ?? on : faces?.get(f) ?? base, v * 3); }
         m.geometry.setColors(colors);
       });
@@ -1201,7 +1225,7 @@ export class GpuRenderer implements ViewRenderer {
         e.visible = (selected || (env ? env.edges : true)) && !it.looks[bi]?.hidden;
       });
       // Cosmetic thread rings are not native CAD edges.
-      if (it.threads) { it.threads.material = { color: this.theme.edge, opacity: faded ? THREAD_OPACITY * FADED : THREAD_OPACITY }; it.threads.visible = !lineOnly; }
+      if (it.threads) { it.threads.material = { color: this.theme.edge, opacity: instanceThreadOpacity(faded) }; it.threads.visible = !lineOnly; }
     }
     this.instanceDisplayMode = mode;
     if (swapped) { this.placePreview(); this.applyClip(); }
@@ -1215,13 +1239,11 @@ export class GpuRenderer implements ViewRenderer {
   private instancePreview: { id: string; matrix: Float64Array } | null = null;
   /** Each instance's meshes where it is shown: its pose (if any), then the gizmo's drag of it (if it is the one dragged). */
   private placePreview(): void {
-    const p = this.instancePreview;
     for (const it of this.instances) {
-      const pose = this.poses?.get(it.id), drag = p && p.id === it.id ? p.matrix : null;
-      const m = drag && pose ? multiply(drag, pose) : drag ?? pose ?? IDENTITY;
+      const m = resolveInstanceMotion(it.id, this.poses, this.instancePreview, IDENTITY_MAT4_F64);
       // (A shared copy's meshes: its matrix onto the shape under the pose; G10.)
-      it.surfaces.forEach((mesh, bi) => place(mesh, it.sharing[bi] ? multiply(m, it.shareT[bi]) : m));
-      it.edges.forEach((mesh, k) => place(mesh, it.edgeSharing[k] ? multiply(m, it.shareT[it.edgeBody[k]]) : m));
+      it.surfaces.forEach((mesh, bi) => place(mesh, composeInstanceMatrix(m, it.shareT[bi], it.sharing[bi])));
+      it.edges.forEach((mesh, k) => place(mesh, composeInstanceMatrix(m, it.shareT[it.edgeBody[k]], it.edgeSharing[k])));
       if (it.threads) place(it.threads, m);
     }
     this.viewer.requestRender();
