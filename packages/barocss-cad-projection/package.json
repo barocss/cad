@@ -31,6 +31,7 @@
     "build:library": "node scripts/build.mjs",
     "test": "node scripts/test.mjs",
     "test:consumer": "node scripts/consumer.mjs",
+    "test:consumer:smoke": "node scripts/consumer.mjs --smoke",
     "example": "node scripts/example.mjs",
     "example:step-file": "node scripts/example.mjs step-file",
     "example:robot": "node scripts/example.mjs robot",

@@ -428,6 +428,19 @@
         "direct-breps-step-stl-obj-facet-split"
       ],
       "scope": "Bounded current pass across all 62 Projection test files on commit 70fc5c44c (62/62 pass, 0 fail; receipt SHA256 5e40e46bef8f5e36afc6fe9005a79e53226fe53907b02ac8b41857a49e9c0a98), including existing dedicated suites (generators, hardware, full-round5-public, sew-shell-public, step-public, sweep-public, mesh4-public, facet9-public, subd14-public, reducer-robot, operations) plus new packages/barocss-cad-projection/test/direct-builders.test.ts (archive inventory SHA256 ec8331d5c31c3edf8baced2ca5f3ba4b707862dd843fb48da20491b9f49a4963). Does not qualify whole-image, manufacturing, continuous visibility or all-parameter completeness."
+    },
+    {
+      "id": "direct-builders-expanded-871",
+      "state": "current",
+      "artifact": "packages/barocss-cad-projection/test/direct-builders.test.ts",
+      "caseIds": [
+        "direct-machine-hardware-breps",
+        "direct-gear-breps",
+        "direct-topology-and-brep-ops",
+        "direct-curve-and-surface-ops",
+        "direct-mesh-owned-and-library"
+      ],
+      "scope": "Bounded current pass for 77 additional direct public runtime exports in packages/barocss-cad-projection/test/direct-builders.test.ts (7/7 tests pass, strict checkBrep on every direct B-rep, 900x700 single + 1000x1000 four-view SVG and CPU PNG renders without DOM/GPU) plus packed tarball consumer validation via scripts/consumer.mjs --smoke (ES2022 strict, no DOM types). Does not qualify full parameter matrices, manufacturing tolerances, or whole-image proofs."
     }
   ],
   "features": [
@@ -4644,11 +4657,18 @@
       "signature": "{ brep: Brep; report: BeltReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for beltBand; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -4706,11 +4726,18 @@
       "signature": "{ brep: Brep; report: BevelGearReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for bevelGear; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-gear-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -4986,11 +5013,18 @@
       "signature": null,
       "family": "native-topology-editors",
       "outputRoute": "native-brep-after-edit",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for BrepEditor; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ]
     },
     {
       "name": "BrepError",
@@ -5154,11 +5188,18 @@
       "signature": "AxisRectangleExtrusionResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for buildAxisRectangleExtrusion; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "buildBezierCoonsSurface",
@@ -5168,11 +5209,18 @@
       "signature": "BezierCoonsSurfaceResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildBezierCoonsSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5188,11 +5236,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for buildBrep; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ]
     },
     {
       "name": "buildCircularGeometryPattern",
@@ -5202,11 +5257,18 @@
       "signature": "CircularGeometryPatternResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for buildCircularGeometryPattern; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "buildCompatibleRuledSurface",
@@ -5216,11 +5278,18 @@
       "signature": "CompatibleRuledSurfaceResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildCompatibleRuledSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5264,11 +5333,18 @@
       "signature": "DegreeMatchedBezierRuledResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildDegreeMatchedBezierRuledSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5326,11 +5402,18 @@
       "signature": "ExtrudedProfileSolidResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for buildExtrudedProfileSolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "buildInterpolatingCurve",
@@ -5367,11 +5450,18 @@
       "signature": "SurfaceInterpolationResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildInterpolatingSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5387,11 +5477,18 @@
       "signature": "LinearGeometryPatternResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for buildLinearGeometryPattern; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "buildMultiSectionLoftSurface",
@@ -5401,11 +5498,18 @@
       "signature": "MultiSectionLoftResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildMultiSectionLoftSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5561,11 +5665,18 @@
       "signature": "PiecewiseRationalLoftResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildPiecewiseRationalLoftSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5692,11 +5803,18 @@
       "signature": "ThreeSectionLoftResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildThreeSectionLoftSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5809,11 +5927,18 @@
       "signature": "WeightedCurveInterpolationResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildWeightedInterpolatingCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -5829,11 +5954,18 @@
       "signature": "XYAngleArcResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildXYAngleArc; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -5890,11 +6022,18 @@
       "signature": "XYCirclePrismShellResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for buildXYCirclePrismShell; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "buildXYCircularNumericalSketch",
@@ -5932,11 +6071,18 @@
       "signature": "XYProfileResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildXYProfile; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -6273,11 +6419,18 @@
       "signature": "Surface",
       "family": "surface-builders-and-operations",
       "outputRoute": "native-surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for capSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "chainCurve",
@@ -6874,11 +7027,18 @@
       "signature": "{ readonly brep: Brep; readonly report: SpringReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for compressionSpring; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -6894,11 +7054,18 @@
       "signature": "{ readonly brep: Brep; readonly overlap: number }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for connectorBody; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -6956,11 +7123,18 @@
       "signature": "{ readonly brep: Brep; readonly report: ConnectorReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for connectorOpening; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -7172,11 +7346,18 @@
       "signature": "{ brep: Brep; report: CouplingReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for couplingEnvelope; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -7573,11 +7754,18 @@
       "signature": "{ brep: Brep; report: CamReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for discCam; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -7593,11 +7781,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for draftedExtrusion; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ]
     },
     {
       "name": "driveError",
@@ -7733,11 +7928,18 @@
       "signature": "CurveControlPolygonResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for editCurveControlPolygon; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -7855,11 +8057,18 @@
       "signature": "SurfaceControlNetResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for editSurfaceControlNet; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -7875,11 +8084,18 @@
       "signature": "BezierCurveDegreeElevationResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for elevateBezierCurveDegree; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "elevateSourceCurveDegree",
@@ -7929,11 +8145,18 @@
       "signature": "SurfaceBezierAxisDegreeElevationResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for elevateSurfaceBezierAxisDegree; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "emptyCadPart",
@@ -8328,11 +8551,18 @@
       "signature": "CurveBezierSpanExtractionResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for extractCurveBezierSpans; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -8348,11 +8578,18 @@
       "signature": "ExtractedCurveIntervalResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for extractCurveInterval; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -8409,11 +8646,18 @@
       "signature": "SurfaceIsoCurveResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for extractSurfaceIsoCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -8429,11 +8673,18 @@
       "signature": "ExtractedSurfaceRegionResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for extractSurfaceRegion; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -8540,11 +8791,18 @@
       "signature": "Surface",
       "family": "surface-builders-and-operations",
       "outputRoute": "native-surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for extrudedSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "extrudeEdges",
@@ -8582,11 +8840,18 @@
       "signature": "{ brep: Brep; regions: PolygonWithHoles[] }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for extrudePolygonBoolean; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -8602,11 +8867,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for extrudeProfileWithHoles; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ]
     },
     {
       "name": "faceGeometry",
@@ -9067,11 +9339,18 @@
       "signature": "{ readonly brep: Brep; readonly report: GlandReport; readonly place: GlandPlace }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for glandCut; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -9115,11 +9394,18 @@
       "signature": "HelicalSweepResult",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for helicalSweep; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -9135,11 +9421,18 @@
       "signature": "{ readonly brep: Brep; readonly report: HookedSpringReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for hookedSpring; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -9232,11 +9525,18 @@
       "signature": "CurveKnotInsertionResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for insertCurveKnot; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "insertEdgeLoop",
@@ -9300,11 +9600,18 @@
       "signature": "SurfaceKnotInsertionResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for insertSurfaceKnot; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "instantiateLibraryPart",
@@ -9314,11 +9621,18 @@
       "signature": "CadLibraryInstance",
       "family": "native-source-import",
       "outputRoute": "inspect-result-native-geometry",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for instantiateLibraryPart; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "internalGear",
@@ -9328,11 +9642,18 @@
       "signature": "{ brep: Brep; report: InternalGearReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for internalGear; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-gear-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -9376,11 +9697,18 @@
       "signature": "PlainFitCurve",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for interpolateCurvePlain; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "interpolateSurfacePlain",
@@ -9390,11 +9718,18 @@
       "signature": "PlainFitSurface",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for interpolateSurfacePlain; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "intersectBezierCurveWithAffinePlaneSurface",
@@ -9922,11 +10257,18 @@
       "signature": "JoinedCurveResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for joinCurves; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -9956,11 +10298,18 @@
       "signature": "{ readonly brep: Brep; readonly report: KeyReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for keySolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -9976,11 +10325,18 @@
       "signature": "{ readonly brep: Brep; readonly report: KeywayReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for keywayCut; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -10038,11 +10394,18 @@
       "signature": "CadLibrary",
       "family": "native-source-import",
       "outputRoute": "inspect-result-native-geometry",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for loadCadLibrary; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "loadCadPart",
@@ -10199,11 +10562,18 @@
       "signature": "{ positions: number[]; indices: number[]; edges: Float64Array }",
       "family": "mesh-array-adapters",
       "outputRoute": "inspect-result-sampled-mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for marchingTetrahedra; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ],
       "returnFields": [
         {
           "name": "positions",
@@ -10566,11 +10936,18 @@
       "signature": "Surface",
       "family": "surface-builders-and-operations",
       "outputRoute": "native-surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for nurbsOf; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "NurbsSourceLoftFeatureGraphError",
@@ -10622,11 +10999,18 @@
       "signature": "{ readonly brep: Brep; readonly overlap: number }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for oringInGland; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -10656,11 +11040,18 @@
       "signature": "CadPartOutput",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for outputOf; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -11040,11 +11431,18 @@
       "signature": "{ readonly brep: Brep; readonly report: PinReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for pinSolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -11263,11 +11661,18 @@
       "signature": "{ brep: Brep; report: PulleyReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for pulley; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -11634,11 +12039,18 @@
       "signature": "MeshRepairResult",
       "family": "mesh-array-adapters",
       "outputRoute": "inspect-result-sampled-mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for repairMesh; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ],
       "returnFields": [
         {
           "name": "positions",
@@ -11686,11 +12098,18 @@
       "signature": "ReversedCurveResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for reverseCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -11726,11 +12145,18 @@
       "signature": "ReversedSurfaceAxisResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for reverseSurfaceAxis; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -11810,11 +12236,18 @@
       "signature": "{ readonly brep: Brep; readonly report: RingReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for ringSolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -12027,11 +12460,18 @@
       "signature": "Curve",
       "family": "curve-builders-and-operations",
       "outputRoute": "native-curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for segmentCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "selectionVertices",
@@ -12223,11 +12663,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for sewSolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ]
     },
     {
       "name": "shaftError",
@@ -12265,11 +12712,18 @@
       "signature": "{ readonly brep: Brep; readonly report: ShaftReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for shaftSolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -12523,11 +12977,18 @@
       "signature": "CurveParameterSplitResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for splitCurveAtParameter; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "splitFaceAlongCurve",
@@ -12537,11 +12998,18 @@
       "signature": "FaceSplit",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for splitFaceAlongCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -12557,11 +13025,18 @@
       "signature": "FaceSplit",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for splitFaceAlongIsocline; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -12608,11 +13083,18 @@
       "signature": "SurfaceParameterSplitResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-result-needs-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for splitSurfaceAtParameter; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "splitTopologyEvolutionOf",
@@ -12706,11 +13188,18 @@
       "signature": "{ brep: Brep; report: SprocketReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for sprocket; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-machine-hardware-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -12851,11 +13340,18 @@
       "signature": "{ brep: Brep; report: SpurRackReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for spurRack; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-gear-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -13269,11 +13765,18 @@
       "signature": "BrepMesh",
       "family": "mesh-array-adapters",
       "outputRoute": "inspect-result-sampled-mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for tessellateBrep; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ],
       "returnFields": [
         {
           "name": "positions",
@@ -13417,11 +13920,18 @@
       "signature": "{ packet: PreviewPacket; report: ApproximationReport }",
       "family": "mesh-array-adapters",
       "outputRoute": "inspect-result-sampled-mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for tessellateSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ],
       "returnFields": [
         {
           "name": "packet",
@@ -13437,11 +13947,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for thickenSolid; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-topology-and-brep-ops"
+        }
+      ]
     },
     {
       "name": "threadSolid",
@@ -13528,11 +14045,18 @@
       "signature": "{ brep: Brep; report: ThroatedWheelReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for throatedWormWheel; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-gear-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
@@ -13611,11 +14135,18 @@
       "signature": "AffineGeometryTransformResult",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for transformNativeGeometryAffine; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-curve-and-surface-ops"
+        }
+      ]
     },
     {
       "name": "transformPrismatic",
@@ -13625,11 +14156,18 @@
       "signature": "PrismaticSolid",
       "family": "owned-geometry-builders",
       "outputRoute": "structured-owned-geometry-needs-route-qualification",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for transformPrismatic; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "TranslatedStripIntervalBooleanError",
@@ -15627,11 +16165,18 @@
       "signature": "VoxelPoint",
       "family": "other-helpers-and-boundaries",
       "outputRoute": "needs-explicit-result-route-review",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for voxelNode; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-mesh-owned-and-library"
+        }
+      ]
     },
     {
       "name": "WeightedCurveInterpolationError",
@@ -15767,11 +16312,18 @@
       "signature": "{ brep: Brep; report: WormReport }",
       "family": "native-brep-builders",
       "outputRoute": "result.brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "direct-builders-expanded-871"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for worm; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "direct-builders-expanded-871",
+          "case": "direct-gear-breps"
+        }
+      ],
       "returnFields": [
         {
           "name": "brep",
