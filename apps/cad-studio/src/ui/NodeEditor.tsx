@@ -25,6 +25,7 @@ import { convertLinearPatternDistance, type LinearPatternDistanceMode } from '@b
 import { isJoinedBossPatternSource } from '@barocss/cad-model/engine/joinedBossPattern';
 import type { BearingAssemblyInput } from '@barocss/cad-model/engine/bearingContext';
 import { editFields, isSketchAnchoredCut, type BindableField } from '@barocss/cad-model/app/editFields';
+import { sweepFixedAxes } from '@barocss/cad-model/app/profileCommands';
 import { pairedRacetrackCavityDepthField, rectangularSweepCavityWidthField } from '@barocss/cad-model/app/rectangularSweepCavityEdit';
 import { smoothLoftHeightKey } from '@barocss/cad-model/app/smoothLoftHeight';
 import { smoothScrewAngleField, smoothScrewAngleKey, smoothScrewPitchField } from '@barocss/cad-model/app/smoothLoftTurn';
@@ -475,6 +476,9 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 retireEvaluation();
                 try {
                   const next = f.set(draft, e.target.value);
+                  if (f.key === 'sweepFrame' && next[index] !== draft[index]) {
+                    setTyped(values => Object.fromEntries(Object.entries(values).filter(([key]) => !sweepFixedAxes.some(axis => axis.key === key))));
+                  }
                   if (f.key === 'patternAxis' && next[index] !== draft[index]) setTyped(values => Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'span' && key !== 'axisAt0' && key !== 'axisAt1')));
                   if (f.key === 'filletRadiusMode' && next[index] !== draft[index]) setTyped(values => Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'r' && key !== 'r1')));
                   if (f.key === 'filletSection' && next[index] !== draft[index]) setTyped(values => Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'rho' && key !== 'tension')));

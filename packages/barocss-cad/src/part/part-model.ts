@@ -1080,8 +1080,11 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         try { validateCurve(guide); } catch (cause) { fail('INPUT', `[SWEEP_GUIDE] ${cause instanceof Error ? cause.message : String(cause)}`); }
       }
       const frameLaw = f.frameLaw;
-      if (frameLaw !== undefined && (frameLaw !== 'frenet' || mode !== 'exact'))
+      if (frameLaw === 'frenet' && mode !== 'exact')
         fail('INPUT', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail in exact mode.');
+      if (frameLaw !== undefined && frameLaw !== 'frenet' && (mode !== 'exact' || !isRecord(frameLaw)
+        || frameLaw.kind !== 'fixed' || !Array.isArray(frameLaw.direction) || frameLaw.direction.length !== 3))
+        fail('INPUT', '[SWEEP_FIXED_FRAME] Use a fixed direction with three finite components and an exact closed cubic Sweep.');
       const sectionLaw = f.sectionLaw;
       if (sectionLaw !== undefined && (!isRecord(sectionLaw) || mode !== 'exact'))
         fail('INPUT', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail and a section law record.');

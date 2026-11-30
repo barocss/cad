@@ -14,6 +14,13 @@ function crossPoles(offset: Point[], velocity: Point[]): Point[] {
   return poles;
 }
 
+export function projectSweepDirection(offset: Point, d: Point, tangent: Point, tangentDerivative: Point) {
+  const axial = dot(offset, tangent), projected = sub(offset, scale(tangent, axial));
+  const x = unit(projected);
+  const dp = sub(sub(d, scale(tangentDerivative, axial)), scale(tangent, dot(d, tangent) + dot(offset, tangentDerivative)));
+  return { x, dx: scale(sub(dp, scale(x, dot(dp, x))), 1 / len(projected)) };
+}
+
 export function prepareClosedSweepGuide(rail: readonly SweepRailSpan[], guide: readonly SweepRailSpan[],
   tolerance: number, refuse: (code: 'GEOMETRY', detail: string) => never): ClosedSweepGuide {
   checkClosedSweepJoins(guide, refuse, 'guide');
@@ -36,12 +43,7 @@ export function prepareClosedSweepGuide(rail: readonly SweepRailSpan[], guide: r
       const { poles, motion } = offsets[span];
       const a = lerp(poles[0], poles[1], u), b = lerp(poles[1], poles[2], u), c = lerp(poles[2], poles[3], u);
       const offset = lerp(lerp(a, b, u), lerp(b, c, u), u);
-      const axial = dot(offset, tangent);
-      const projected = sub(offset, scale(tangent, axial));
-      const x = unit(projected);
-      const { velocity: d } = motion(u);
-      const dp = sub(sub(d, scale(tangentDerivative, axial)), scale(tangent, dot(d, tangent) + dot(offset, tangentDerivative)));
-      return { x, dx: scale(sub(dp, scale(x, dot(dp, x))), 1 / len(projected)) };
+      return projectSweepDirection(offset, motion(u).velocity, tangent, tangentDerivative);
     },
   };
 }

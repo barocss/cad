@@ -312,3 +312,61 @@ test('Frenet refuses curvature zero between stations and does not override a sel
   doc.features[1].guide=guideCurve(8,20);
   assert.throws(() => evaluateCadPart(doc), err => err.code==='SWEEP_FRENET');
 });
+
+function fixedFrame(direction, path = rail) {
+  const doc = authored(path);
+  return { ...doc, features: [doc.features[0], { ...doc.features[1], frameLaw: { kind:'fixed', direction } }] };
+}
+
+test('fixed Sweep uses the projected world direction across the rail and keeps native section names', () => {
+  const unit = p => p.map(x => x/Math.hypot(...p));
+  let edgeNames;
+  for (const direction of [[0,0,1],[-1,2,4]]) {
+    const snapshot=evaluateCadPart(fixedFrame(direction)), [out]=snapshot.outputs;
+    const {brep,sweepFit}=out, report=checkBrep(brep,{strict:true});
+    assert.ok(report.valid,report.issues.join(', '));
+    assert.deepEqual(report.topology.map(x=>[x.genus,x.shells]),[[1,1]]);
+    assert.ok(sweepFit.closure.fixedMinimumTransverse>0);
+    assert.equal(sweepFit.closure.correctionRadians,0);
+    const walls=brep.faces.filter(f=>f.name.startsWith('w.side0#')).map(f=>f.surface);
+    const expected=(i,t,u)=>{
+      const [a,b,c,d]=controlPoints.slice(3*i,3*i+4),q=1-t;
+      const tangent=unit(a.map((p,k)=>q*q*(b[k]-p)+2*q*t*(c[k]-b[k])+t*t*(d[k]-c[k])));
+      const along=tangent.reduce((s,x,k)=>s+x*direction[k],0);
+      const xAxis=unit(direction.map((x,k)=>x-along*tangent[k]));
+      const yAxis=xAxis.map((_,k)=>tangent[(k+1)%3]*xAxis[(k+2)%3]-tangent[(k+2)%3]*xAxis[(k+1)%3]);
+      return a.map((p,k)=>q**3*p+3*q*q*t*b[k]+3*q*t*t*c[k]+t**3*d[k]+(2*u-1)*xAxis[k]-yAxis[k]);
+    };
+    for(const [i,surface] of walls.entries()){
+      const [lo,hi]=surfaceDomain(surface).v,k=Math.floor(i/4);
+      for(const t of [lo,(lo+hi)/2,hi]){
+        assert.ok(distance(evaluateSurface(surface,0.75,t),expected(k,t-k,0.75))<(t===(lo+hi)/2?0.01:1e-11));
+      }
+      const next=walls[(i+1)%walls.length],from=surfaceDomain(next).v[0];
+      const left=evaluateSurfaceD1(surface,0.75,hi),right=evaluateSurfaceD1(next,0.75,from);
+      assert.deepEqual(left.point,right.point);
+      assert.ok(distance(left.dv,right.dv)<4e-11);
+    }
+    const h=1e-5,t=0.25,u=0.75,after=expected(0,t+h,u);
+    const derivative=expected(0,t-h,u).map((x,k)=>(after[k]-x)/(2*h));
+    assert.ok(distance(evaluateSurfaceD1(walls[0],u,t).dv,derivative)<4e-7);
+    const names=brep.edges.map(e=>e.name);
+    if(edgeNames)assert.deepEqual(names,edgeNames);
+    edgeNames=names;
+    const reopened=loadCadPart(saveCadPart(snapshot));
+    assert.deepEqual(reopened.document.features[1].frameLaw,{kind:'fixed',direction});
+    assert.deepEqual(reopened.outputs[0].brep,brep);
+  }
+});
+
+test('fixed Sweep refuses a between-station tangent of either sign and rejects invalid directions', () => {
+  const t=0.413;
+  const tangent=[-480*t+330*t*t,105+30*t-135*t*t,15+210*t-240*t*t];
+  assert.notEqual(t*64,Math.round(t*64));
+  for(const direction of [tangent,tangent.map(v=>-2*v),[0,105,15],[0,0,0],['1',0,1]]){
+    assert.throws(()=>evaluateCadPart(fixedFrame(direction)),error=>error.code==='SWEEP_FIXED_FRAME');
+  }
+  const guidedFixed=fixedFrame([0,0,1]);
+  guidedFixed.features[1].guide=guideCurve(8,20);
+  assert.throws(()=>evaluateCadPart(guidedFixed),error=>error.code==='SWEEP_FIXED_FRAME');
+});

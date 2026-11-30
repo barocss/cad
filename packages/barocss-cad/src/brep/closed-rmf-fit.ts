@@ -20,7 +20,11 @@ export interface ClosedSweepGuide extends AlignedFrame {
 export interface ClosedSweepFrenet extends AlignedFrame {
   minimumCurvaturePerMM: number;
 }
-type ClosedSweepFrame = ClosedSweepGuide | ClosedSweepFrenet;
+export interface ClosedSweepFixed extends AlignedFrame {
+  minimumFixedTransverse: number;
+}
+export type ClosedSweepFrameLaw = 'frenet' | { readonly kind: 'fixed'; readonly direction: Point };
+type ClosedSweepFrame = ClosedSweepGuide | ClosedSweepFrenet | ClosedSweepFixed;
 
 export function cubicMotion({ start, end, poles }: SweepRailSpan) {
   const factor = 3 / (end - start);
@@ -122,7 +126,8 @@ export function fitClosedSweep(id: string, stations: readonly OpenRmfStation[], 
   const { correctionRadians, railLengthMM } = dense;
   const closure = !frame ? { correctionRadians, railLengthMM }
     : 'minimumTransverseMM' in frame ? { correctionRadians, railLengthMM, guideMinimumTransverseMM: frame.minimumTransverseMM }
-    : { correctionRadians, railLengthMM, frenetMinimumCurvaturePerMM: frame.minimumCurvaturePerMM };
+    : 'minimumCurvaturePerMM' in frame ? { correctionRadians, railLengthMM, frenetMinimumCurvaturePerMM: frame.minimumCurvaturePerMM }
+    : { correctionRadians, railLengthMM, fixedMinimumTransverse: frame.minimumFixedTransverse };
   let sampledDeviationMM = Infinity;
   const intervals = dense.sections.length - 1;
   // Guide and section-law edits keep the same longitudinal face and edge intervals.

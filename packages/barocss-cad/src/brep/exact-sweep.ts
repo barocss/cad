@@ -10,6 +10,7 @@ import { BrepError, checkBrep, type Brep, type BrepCoedge } from './brep-core.js
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { trimExactSweepEnd } from './exact-sweep-end-trim.js';
+import type { ClosedSweepFrameLaw } from './closed-rmf-fit.js';
 import type { ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { openRmfSweep, type OpenSweepFitReport } from './open-rmf-sweep.js';
 import { closedRacetrackRail, racetrackSweep, rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
@@ -28,7 +29,7 @@ interface ExactSweepInput {
   readonly path: Curve;
   readonly guide?: Curve;
   readonly sectionLaw?: ClosedSweepSectionLaw;
-  readonly frameLaw?: 'frenet';
+  readonly frameLaw?: ClosedSweepFrameLaw;
   readonly xAxis: Point;
   readonly yAxis: Point;
   readonly sideTags?: SideTags;
@@ -1540,7 +1541,9 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
 export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
   const { id, mode, outer, holes = [], path, guide, sectionLaw, frameLaw, xAxis, yAxis, sideTags } = input;
   if (frameLaw && (mode !== 'exact' || path.degree !== 3 || guide))
-    return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail without a section guide.');
+    return refuse('CAPABILITY', frameLaw === 'frenet'
+      ? '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail without a section guide.'
+      : '[SWEEP_FIXED_FRAME] Fixed direction needs a fitted closed cubic rail without a section guide.');
   if (sectionLaw && (mode !== 'exact' || path.degree !== 3))
     return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
   if (guide && (mode !== 'exact' || path.degree !== 3))

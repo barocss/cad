@@ -6,6 +6,7 @@ import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { CylindricalWrapReport } from '../features/cylindrical-wrap-feature.js';
 import type { FillFeaturePatternRegion } from '../features/fill-cut-pattern.js';
+import type { ClosedSweepFrameLaw } from '../brep/closed-rmf-fit.js';
 import type { ClosedSweepSectionLaw } from '../brep/closed-sweep-section-law.js';
 import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
 import type { SubdSummary } from '../features/subd.js';
@@ -198,7 +199,7 @@ export type CadPartFeature = Base & (
    * The `exact-straight` mode sweeps one closed line-and-arc profile along a single straight segment.
    * The outer profile's area centroid starts at the first path point. One interior circular hole is allowed.
    */
-  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path: RawNurbsPath; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: 'frenet'; readonly mode?: 'exact' | 'exact-straight' }
+  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path: RawNurbsPath; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: ClosedSweepFrameLaw; readonly mode?: 'exact' | 'exact-straight' }
   /**
    * Draft (taper) on chosen side faces along the signed `pull` axis (default: positive Z). Each planar side
    * face turns about its line on the neutral plane by `angle` degrees: positive leans into the material,

@@ -31,7 +31,7 @@ import type { StudioDoc } from '../engine/doc';
 // sketch node, so every feature made from it follows).
 import { sectionLabel, frameGeometry, HOLE_PLANE, withExtrusionHeight, type Axis, type Dim, type FrameCorners, type FrameNotch, type HolePattern, type ModelNode, type SketchNode } from '../engine/doc';
 import { outlineFields } from '../sketch/outlineFields';
-import { closedCubic, racetrackPathPattern, sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist } from './profileCommands';
+import { closedCubic, defaultSweepDirection, racetrackPathPattern, sweepFixedAxes, sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist } from './profileCommands';
 import { outlineOf } from '../sketch/loops';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import type { BearingAssemblyContext, BearingAssemblyInput } from '../engine/bearingContext';
@@ -356,6 +356,7 @@ export function editFields(nodes: Nodes, i: number, params?: Record<string, numb
     || (node?.kind === 'revolve' && f.key === 'fixedAxisPosition') // This bounded editor accepts numeric coordinates only.
     || (node?.kind === 'keyway' && f.key === 'angle') // Keyway angles are numeric; width and depth support Dim.
     || (node?.kind === 'scale' && f.key === 'k') // Scale factor is number-only; pivot coordinates support Dim.
+    || (node?.kind === 'sweep-curve' && sweepFixedAxes.some(axis => axis.key === f.key))
     || (node?.kind === 'sweep' && /^bendAngle\d+$/.test(f.key)) // Path angles are number-only; lengths/radii support Dim references.
     || ((node?.kind === 'linear-pattern' || node?.kind === 'circular-pattern') && f.key === 'count') // Native counts are number-only; spacing and pivot dimensions remain bindable.
     || (node?.kind === 'circular-pattern' && f.key === 'span')
@@ -510,16 +511,37 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       const fields = sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
       if ((node.sectionLaw || node.frameLaw) && !node.guide && closedCubic(node.path)) fields.push({
         kind: 'choice', key: 'sweepFrame', label: 'Section frame', options: sweepFrameOptions,
-        get: n => self<typeof node>(n).frameLaw ?? 'automatic',
+        get: n => {
+          const law = self<typeof node>(n).frameLaw;
+          return law === 'frenet' ? law : law?.kind ?? 'automatic';
+        },
         set: (n, value) => {
           const current = self<typeof node>(n);
           if (value === 'frenet') return replace(n, i, { ...current, frameLaw: 'frenet' });
+          if (value === 'fixed') {
+            if (current.frameLaw !== 'frenet' && current.frameLaw?.kind === 'fixed') return [...n];
+            return replace(n, i, { ...current, frameLaw: { kind: 'fixed', direction: defaultSweepDirection } });
+          }
           if (value !== 'automatic') return [...n];
           const updated = { ...current, sectionLaw: current.sectionLaw ?? { twist: 0, scale: 1 } };
           delete updated.frameLaw;
           return replace(n, i, updated);
         },
       });
+      if (node.frameLaw !== 'frenet' && node.frameLaw?.kind === 'fixed') fields.push(...sweepFixedAxes.map(({ key, label }, axis): EditField => ({
+        kind: 'number', key, label,
+        get: n => {
+          const law = self<typeof node>(n).frameLaw;
+          return law !== 'frenet' && law?.kind === 'fixed' ? law.direction[axis] : defaultSweepDirection[axis];
+        },
+        set: (n, value) => {
+          const current = self<typeof node>(n), law = current.frameLaw;
+          if (law === 'frenet' || law?.kind !== 'fixed') return [...n];
+          const direction: typeof law.direction = [law.direction[0], law.direction[1], law.direction[2]];
+          direction[axis] = value;
+          return replace(n, i, { ...current, frameLaw: { kind: 'fixed', direction } });
+        },
+      })));
       if (node.sectionLaw || node.guide || node.frameLaw) {
         fields.push({
           kind: 'number', key: sweepMidpointTwist.key, label: sweepMidpointTwist.label, unit: '°',
