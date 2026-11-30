@@ -1,5 +1,6 @@
 # CAD decisions — current navigation
 
+- D2351: [Measure the original straight circular Sweep Fillet](notes/straight-sweep-rim-fillet-charts-2026-11-30/README.md), #787. Restore all 20 native parameter curves and verify the original three Sweep profiles against their downstream acceptance.
 - D2350: [Keep straight circular Sweep rims after a disjoint box Subtract](notes/straight-sweep-disjoint-box-charts-2026-11-30/README.md), #787. Prove finite cylinder clearance and bind the unchanged rim geometry to its original cap and wall charts.
 - D2349: [Measure fitted square helix Fillet contacts](notes/fitted-helix-contact-pcurves-2026-11-30/README.md), #787. Bind the cap and selected-wall channels to their native tool curves and verify desktop and local Agent measurements.
 - D2348: [Finish the fitted square helix end Fillets](notes/fitted-helix-end-contact-2026-11-30/README.md), #787. Retain the finite ruled-wall contact intervals, revisit the missed neighboring cut and verify two editable Fillets in Studio.

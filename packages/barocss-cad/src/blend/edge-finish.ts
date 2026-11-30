@@ -26,6 +26,7 @@ import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry
 import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
 import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
 import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
+import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
 import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
@@ -281,6 +282,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
 
   const convexTools: Brep[] = [], concaveTools: Brep[] = [], cornerTools: Brep[] = [], concaveCorners: Brep[] = [], handled = new Set<string>(), rings: { brep: Brep; convex: boolean; contactFaces: string[]; sides: string[]; report: FilletReport }[] = [];
+  let straightSweepRimTool: Brep | undefined;
   let circularStock: { cylinders: BrepFace[]; cones: BrepFace[] } | undefined;
   // (Rings with an end square on a face, by that edge's name: a Boolean failing there is that end's refusal.)
   const squareEnds = new Map<object, string>();
@@ -527,6 +529,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, ends1[i] * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * len(sub(E1.x, E0.x)), 4 * size) });
     }
     (tool.convex ? convexTools : concaveTools).push(tool.brep);
+    if (kind === 'fillet' && pair === 'plane-cylinder' && tool.convex && closedCircle.has(e.id) && chain.size === 2
+      && !options.radii && !options.shape && !options.phased && straightSweepRimFilletCandidate(body)) {
+      straightSweepRimTool = tool.brep;
+    }
     if (kind === 'fillet' && pair === 'coaxial' && tool.convex && closedCircle.has(e.id) && chain.size === 2
       && (body.source.family === 'sweep-curve' || (body.source.family === 'analytic-boolean' && body.coedges.some(use => use.pcurve)))
       && !options.radii && !options.shape && !options.phased) {
@@ -582,11 +588,18 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     catch (cause) { throw square ? squareRefusal(cause, square) : cause; }
     if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`);
   }
-  if (circularStock && convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length) {
-    const tool = convexTools[0], trace = booleanAnalyticTraced(body, tool, 'difference', { id });
-    const brep = retainTracedCircularJoinBindings(body, trace);
-    const blends = tool.faces.filter(face => face.name === `${id}.face`);
-    out = retainCircularFilletContacts({ ...trace, brep }, [...chain.values()], circularStock, blends);
+  const singleConvexTool = convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length
+    ? convexTools[0] : undefined;
+  if (singleConvexTool && (circularStock || singleConvexTool === straightSweepRimTool)) {
+    const trace = booleanAnalyticTraced(body, singleConvexTool, 'difference', { id });
+    if (circularStock) {
+      const brep = retainTracedCircularJoinBindings(body, trace);
+      const blends = singleConvexTool.faces.filter(face => face.name === `${id}.face`);
+      out = retainCircularFilletContacts({ ...trace, brep }, [...chain.values()], circularStock, blends);
+    } else {
+      const rimNames = Array.from(chain.values(), edge => edge.name ?? edge.id);
+      out = bindStraightSweepRimFilletBindings(body, singleConvexTool, trace.brep, tol, trace, rimNames, size) ?? trace.brep;
+    }
   } else {
     apply(convexTools, 'difference');
   }

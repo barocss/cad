@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  brepMassProperties, brepSurfaceArea, CadPartError, checkOutput, coedgeVertices, curveDomain, evaluateCadPart, evaluateCurve,
-  evaluateSurface, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, saveCadPart, surfaceDomain,
+  brepMassProperties, brepSurfaceArea, CadPartError, checkBrep, checkOutput, coedgeVertices, curveDomain, evaluateCadPart,
+  evaluateCurve, evaluateSurface, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, reevaluate, saveCadPart, surfaceDomain,
 } from '../dist/index.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
@@ -152,6 +152,52 @@ test('both Studio straight path encodings build the same tilted native cylinder 
 
   const reverse = { ...quadratic(b, a), weights: [2, 2, 2] };
   checkCylinder(evaluateCadPart(document(reverse)).outputs[0], b, a);
+});
+
+test('the native circular Sweep end Fillet keeps both contacts and the original cap measurable', () => {
+  const length = distance(a, b), inset = (10 - 3 * Math.PI) / (12 - 3 * Math.PI);
+  const stock = document(linear(), { id: 's', kind: 'sketch', profile: 'circle', center: [18, 21], radius: r });
+  const rim = ['w.end|w.side0#1', 'w.end|w.side0#2'];
+  const filleted = (radius, edges) => ({
+    ...stock, features: [...stock.features, { id: 'round', kind: 'fillet', target: 'w', edges, radius }],
+  });
+  function verify(output, radius) {
+    const { brep } = output, report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 0);
+    assert.equal(brep.shells[0].closed, true);
+    assert.equal(report.counts.faces, 6);
+    assert.equal(report.counts.edges, 10);
+    assert.equal(report.counts.coedges, 20);
+    assert.ok(brep.coedges.every(use => use.pcurve));
+    assert.ok(report.maximumPcurveGap <= tolerance);
+    assert.deepEqual([...output.filletTargets].sort(), rim);
+    const removed = 2 * Math.PI * (r - inset * radius) * radius ** 2 * (1 - Math.PI / 4);
+    near(brepMassProperties(brep, 1).volume, Math.PI * r * r * length - removed);
+
+    const measurements = brep.edges.map(edge => {
+      const result = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(result.status, 'measured', JSON.stringify(result));
+      assert.equal(result.sampleCount, 8);
+      const original = result.faces.some(face => face.name === 'w.start');
+      near(result.minimumAngleDegrees, original ? 90 : 0);
+      near(result.maximumAngleDegrees, original ? 90 : 0);
+      return result.faces.map(face => face.name);
+    });
+    assert.equal(measurements.filter(names => names.includes('w.start')).length, 2);
+    assert.equal(measurements.filter(names => names.includes('w.end')).length, 2);
+    assert.equal(measurements.filter(names =>
+      names.some(name => name.startsWith('round.face')) && names.some(name => name.startsWith('w.side'))).length, 2);
+  }
+
+  for (const radius of [0.2, 0.3]) {
+    for (const edges of [[rim[0]], [rim[1]], rim]) verify(evaluateCadPart(filleted(radius, edges)).outputs[0], radius);
+  }
+  const first = evaluateCadPart(filleted(0.2, rim));
+  const edited = reevaluate(first, { document: filleted(0.3, rim) });
+  assert.deepEqual(loadCadPart(saveCadPart(edited)).outputs[0].brep, edited.outputs[0].brep);
+  for (const radius of [2, 3]) assert.throws(() => evaluateCadPart(filleted(radius, rim)), error =>
+    error instanceof CadPartError && error.code === 'PARAMETER' && /does not fit inside a circle of radius 2 mm/.test(error.message));
 });
 
 test('exact straight sweep bounds the full span and refuses paths or sections outside its scope', () => {
