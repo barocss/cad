@@ -1,51 +1,73 @@
 # @barocss/cad-react
 
-Compose editable CAD geometry with React components. A `Part` collects committed geometry declarations and forwards them to a host. The host evaluates them through CAD Model and can display the result through the BaroCSS Viewer.
+Headless declarative JSX CAD compiler and embeddable React CAD SDK for BaroCSS.
 
-## Use in this workspace
+## Compatibility
 
-CAD React is available as private workspace source. Use React and React DOM **19.2.3** and add `"@barocss/cad-react": "workspace:*"` to a workspace consumer. The application supplies the engine connection, worker lifecycle, and mass policy.
+Requires React and React DOM **`^19.0.0`** (`peerDependencies`). Add `"@barocss/cad-react": "workspace:*"` in a workspace consumer.
+
+## Entry points
+
+| Import | Purpose |
+| --- | --- |
+| `@barocss/cad-react/dsl` | **Headless JSX CAD compiler** (`compileCadElement`, `evaluateCadElement`) running in pure Node, Workers, and AI sandboxes without DOM/jsdom. Supports `Part`, `Box`, `Cylinder`, `Extrude`, `Revolve`, `Hole`, `Union`, `Difference`, `Intersect`, `Translate`, `Rotate`, `Fillet`, `Chamfer`, `Shell`, `LinearPattern`, and `CircularPattern`. |
+| `@barocss/cad-react/sdk` | **Embeddable React CAD SDK**: `useCadDocument`, `useCadSelection`, `<CadDrawing />` (2D HLR SVG via `@barocss/cad-projection`), and `<CadViewport />` (3D WebGPU host via `@barocss/viewer`). |
+| `@barocss/cad-react` | Legacy synchronous React `<Part>` components and `CompositionCompiler` (retained for backward compatibility). |
+| `@barocss/cad-react/engine` | `ModelHost` and contracts for a host-supplied engine. |
+| `@barocss/cad-react/viewer` | `ExistingViewerHost` adapter for displaying result meshes. |
+
+## Headless JSX CAD (`@barocss/cad-react/dsl`)
+
+Compile and evaluate parametric JSX parts directly into `@barocss/cad` `CadPartDocument` and exact B-rep geometry with zero DOM dependencies:
 
 ```tsx
 import {
-  Circle, Difference, Extrude, Part, Rectangle, Target, Tools,
-  type ModelLifecycle,
-} from '@barocss/cad-react';
+  Part, Box, Fillet, Shell, Hole, evaluateCadElement, param,
+} from '@barocss/cad-react/dsl';
 
-export function DrilledPlate({ width, lifecycle }: {
-  width: number;
-  lifecycle: ModelLifecycle;
-}) {
+const snapshot = evaluateCadElement(
+  <Part parameters={{ width: 60, depth: 40, height: 20 }}>
+    <Hole center={[30, 20]} radius={4}>
+      <Shell thickness={2} openFaces={['+z']}>
+        <Fillet radius={3} selector={{ along: 'z' }}>
+          <Box width={param('width')} depth={param('depth')} height={param('height')} />
+        </Fillet>
+      </Shell>
+    </Hole>
+  </Part>,
+);
+```
+
+## Embeddable React CAD SDK (`@barocss/cad-react/sdk`)
+
+```tsx
+import {
+  useCadDocument,
+  useCadSelection,
+  CadDrawing,
+  CadViewport,
+} from '@barocss/cad-react/sdk';
+
+export function PartInspector({ initialDoc }) {
+  const { snapshot, setParameter, undo, redo } = useCadDocument(initialDoc);
+  const selection = useCadSelection();
   return (
-    <Part admission="synchronous" units="mm" lifecycle={lifecycle}>
-      <Difference>
-        <Target>
-          <Extrude distance={6}>
-            <Rectangle min={[0, 0]} max={[width, 60]} />
-          </Extrude>
-        </Target>
-        <Tools>
-          <Extrude from={-1} distance={8}>
-            <Circle center={[10, 10]} radius={3} />
-          </Extrude>
-        </Tools>
-      </Difference>
-    </Part>
+    <>
+      <CadViewport snapshot={snapshot} width={640} height={480} />
+      <CadDrawing snapshot={snapshot} view="iso" hiddenLines width={500} height={400} />
+    </>
   );
 }
 ```
 
-Changing `width` updates the committed model through the host. Use `Definitions` and typed object refs when several branches need the same geometry. Ordinary nested geometry does not need manual IDs.
-
-| Import | Purpose |
-| --- | --- |
-| `@barocss/cad-react` | Profiles, extrusion, revolution, Boolean composition, and transforms. |
-| `@barocss/cad-react/engine` | `ModelHost` and contracts for a host-supplied engine. |
-| `@barocss/cad-react/viewer` | `ExistingViewerHost` adapter for displaying result meshes. |
+## Scripts
 
 ```sh
+pnpm --filter @barocss/cad-react build:library
 pnpm --filter @barocss/cad-react test
 pnpm --filter @barocss/cad-react test:types
+pnpm --filter @barocss/cad-react type-check
+pnpm --filter @barocss/cad-react lint
 ```
 
 [Component catalog](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/cad-react/components.md) · [Engine and Viewer setup](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/cad-react/engine-viewer.md) · [Examples](https://github.com/barocss/cad/tree/main/packages/barocss-cad-react/examples) · [License](LICENSE)

@@ -1,0 +1,313 @@
+/**
+ * Headless declarative JSX CAD components.
+ *
+ * These components carry only structural metadata via `DSL_KIND` and never
+ * touch the DOM, `window`, or `react-dom`. They can be composed with ordinary
+ * React function components and compiled directly in Node, Workers, or AI
+ * sandboxes using `compileCadElement` / `evaluateCadElement`.
+ */
+import type * as React from 'react';
+import type {
+  CadPartAxis,
+  CadPartDim,
+  CadPartLoopSegment,
+  CadPartSketchPlane,
+} from '@barocss/cad';
+import type { BodyQuery, Direction } from '@barocss/cad/api';
+
+export type CadDslPoint2 = readonly [CadPartDim, CadPartDim];
+export type CadDslPoint3 = readonly [CadPartDim, CadPartDim, CadPartDim];
+
+export const DSL_KIND = Symbol.for('@barocss/cad-react/dsl/kind');
+
+export type CadDslNodeKind =
+  | 'part'
+  | 'box'
+  | 'cylinder'
+  | 'rectangle'
+  | 'circle'
+  | 'polygon'
+  | 'loop'
+  | 'line-segment'
+  | 'arc-segment'
+  | 'profile'
+  | 'outer'
+  | 'voids'
+  | 'extrude'
+  | 'revolve'
+  | 'hole'
+  | 'union'
+  | 'difference'
+  | 'intersect'
+  | 'target'
+  | 'tools'
+  | 'translate'
+  | 'rotate'
+  | 'fillet'
+  | 'chamfer'
+  | 'shell'
+  | 'linear-pattern'
+  | 'circular-pattern';
+
+export interface CadDslComponent<P> {
+  (props: P): React.ReactElement | null;
+  readonly [DSL_KIND]: CadDslNodeKind;
+  displayName?: string;
+}
+
+function defineDslComponent<P>(kind: CadDslNodeKind, displayName: string): CadDslComponent<P> {
+  const Component = ((_props: P): React.ReactElement | null => null) as CadDslComponent<P>;
+  Object.defineProperty(Component, DSL_KIND, { value: kind, enumerable: false });
+  Component.displayName = displayName;
+  return Component;
+}
+
+/** Semantic edge selection criteria resolved against the target B-rep during compilation. */
+export interface CadEdgeSelector {
+  readonly along?: CadPartAxis;
+  readonly straight?: boolean;
+  readonly curved?: boolean;
+  /** Select edges lying on faces matching a cardinal direction ('+z', '-x', ...) or an exact face name. */
+  readonly onFace?: Direction | string;
+  readonly sortBy?: CadPartAxis;
+  readonly first?: number;
+  readonly last?: number;
+}
+
+export interface PartProps {
+  readonly units?: 'mm';
+  readonly parameters?: Readonly<Record<string, number>>;
+  readonly children: React.ReactNode;
+}
+
+export interface BoxProps {
+  readonly id?: string;
+  readonly width: CadPartDim;
+  readonly depth: CadPartDim;
+  readonly height: CadPartDim;
+  readonly origin?: CadDslPoint3;
+  readonly x?: CadPartDim;
+  readonly y?: CadPartDim;
+  readonly z?: CadPartDim;
+  readonly centered?: boolean;
+  readonly plane?: CadPartSketchPlane;
+}
+
+export interface CylinderProps {
+  readonly id?: string;
+  readonly radius: CadPartDim;
+  readonly height: CadPartDim;
+  readonly center?: CadDslPoint2;
+  readonly from?: CadPartDim;
+  readonly origin?: CadDslPoint3;
+  readonly centered?: boolean;
+  readonly plane?: CadPartSketchPlane;
+}
+
+export interface RectangleProps {
+  readonly id?: string;
+  readonly min: CadDslPoint2;
+  readonly max: CadDslPoint2;
+  readonly plane?: CadPartSketchPlane;
+}
+
+export interface CircleProps {
+  readonly id?: string;
+  readonly center: CadDslPoint2;
+  readonly radius: CadPartDim;
+  readonly plane?: CadPartSketchPlane;
+}
+
+export interface PolygonProps {
+  readonly id?: string;
+  readonly points: readonly CadDslPoint2[];
+  readonly plane?: CadPartSketchPlane;
+}
+
+export interface LineSegmentProps {
+  readonly start: CadDslPoint2;
+}
+
+export interface ArcSegmentProps {
+  readonly start: CadDslPoint2;
+  readonly center: CadDslPoint2;
+  readonly direction: 'ccw' | 'cw';
+}
+
+export interface LoopProps {
+  readonly id?: string;
+  readonly segments?: readonly CadPartLoopSegment[];
+  readonly plane?: CadPartSketchPlane;
+  readonly children?: React.ReactNode;
+}
+
+export interface OuterProps {
+  readonly children: React.ReactNode;
+}
+
+export interface VoidsProps {
+  readonly children: React.ReactNode;
+}
+
+export interface ProfileProps {
+  readonly id?: string;
+  readonly plane?: CadPartSketchPlane;
+  readonly children: React.ReactNode;
+}
+
+export interface ExtrudeProps {
+  readonly id?: string;
+  readonly height?: CadPartDim;
+  readonly distance?: CadPartDim;
+  readonly from?: CadPartDim;
+  readonly draft?: number;
+  readonly children: React.ReactNode;
+}
+
+export interface RevolveProps {
+  readonly id?: string;
+  readonly axis?: 'x' | 'y' | readonly [number, number];
+  readonly origin?: CadDslPoint2;
+  readonly angle?: number;
+  readonly children: React.ReactNode;
+}
+
+export interface HoleProps {
+  readonly id?: string;
+  readonly center: CadDslPoint2;
+  readonly radius: CadPartDim;
+  readonly depth?: CadPartDim;
+  readonly axis?: CadPartAxis;
+  readonly side?: 'min' | 'max';
+  readonly countersink?: CadPartDim;
+  readonly face?: string;
+  readonly children: React.ReactNode;
+}
+
+export interface UnionProps {
+  readonly id?: string;
+  readonly children: React.ReactNode;
+}
+
+export interface TargetProps {
+  readonly children: React.ReactNode;
+}
+
+export interface ToolsProps {
+  readonly children: React.ReactNode;
+}
+
+export interface DifferenceProps {
+  readonly id?: string;
+  readonly children: React.ReactNode;
+}
+
+export interface IntersectProps {
+  readonly id?: string;
+  readonly children: React.ReactNode;
+}
+
+export interface TranslateProps {
+  readonly id?: string;
+  readonly offset: CadDslPoint3;
+  readonly children: React.ReactNode;
+}
+
+export interface RotateProps {
+  readonly id?: string;
+  readonly axis: CadPartAxis;
+  readonly angle: number;
+  readonly pivot?: CadDslPoint3;
+  readonly children: React.ReactNode;
+}
+
+export interface FilletProps {
+  readonly id?: string;
+  readonly radius: CadPartDim;
+  /** Persistent edge names, or 'all' to fillet every edge of the target body. */
+  readonly edges?: readonly string[] | 'all';
+  /** Declarative edge filter resolved against the target B-rep. */
+  readonly selector?: CadEdgeSelector;
+  /** Custom BodyQuery selector callback returning persistent edge names. */
+  readonly select?: (query: BodyQuery) => readonly string[];
+  readonly section?:
+    | { readonly kind: 'circular' }
+    | { readonly kind: 'conic'; readonly rho: number }
+    | { readonly kind: 'g2'; readonly tension?: number };
+  readonly children: React.ReactNode;
+}
+
+export interface ChamferProps {
+  readonly id?: string;
+  readonly distance: CadPartDim;
+  /** Persistent edge names, or 'all' to chamfer every edge of the target body. */
+  readonly edges?: readonly string[] | 'all';
+  /** Declarative edge filter resolved against the target B-rep. */
+  readonly selector?: CadEdgeSelector;
+  /** Custom BodyQuery selector callback returning persistent edge names. */
+  readonly select?: (query: BodyQuery) => readonly string[];
+  readonly children: React.ReactNode;
+}
+
+export interface ShellProps {
+  readonly id?: string;
+  readonly thickness: CadPartDim;
+  /** Explicit persistent face names to remove (open). Omit for a closed hollow shell. */
+  readonly open?: readonly string[];
+  /** Semantic face directions (e.g. ['+z']) to remove, resolved against the target B-rep. */
+  readonly openFaces?: readonly Direction[];
+  /** Custom BodyQuery selector callback returning persistent face names to remove. */
+  readonly select?: (query: BodyQuery) => readonly string[];
+  readonly floorThickness?: number;
+  readonly ceilingThickness?: number;
+  readonly join?: 'sharp' | 'arc';
+  readonly children: React.ReactNode;
+}
+
+export interface LinearPatternProps {
+  readonly id?: string;
+  readonly axis: CadPartAxis;
+  readonly spacing: CadPartDim;
+  readonly count: number;
+  readonly children: React.ReactNode;
+}
+
+export interface CircularPatternProps {
+  readonly id?: string;
+  readonly axis?: CadPartAxis;
+  readonly count: number;
+  /** Step angle between consecutive copies in degrees. Mutually exclusive with `span`. */
+  readonly angle?: number;
+  /** Total angular span in degrees (default 360 when neither `angle` nor `span` is given). */
+  readonly span?: number;
+  readonly pivot?: CadDslPoint3;
+  readonly children: React.ReactNode;
+}
+
+export const Part = defineDslComponent<PartProps>('part', 'Cad.Part');
+export const Box = defineDslComponent<BoxProps>('box', 'Cad.Box');
+export const Cylinder = defineDslComponent<CylinderProps>('cylinder', 'Cad.Cylinder');
+export const Rectangle = defineDslComponent<RectangleProps>('rectangle', 'Cad.Rectangle');
+export const Circle = defineDslComponent<CircleProps>('circle', 'Cad.Circle');
+export const Polygon = defineDslComponent<PolygonProps>('polygon', 'Cad.Polygon');
+export const Loop = defineDslComponent<LoopProps>('loop', 'Cad.Loop');
+export const LineSegment = defineDslComponent<LineSegmentProps>('line-segment', 'Cad.LineSegment');
+export const ArcSegment = defineDslComponent<ArcSegmentProps>('arc-segment', 'Cad.ArcSegment');
+export const Profile = defineDslComponent<ProfileProps>('profile', 'Cad.Profile');
+export const Outer = defineDslComponent<OuterProps>('outer', 'Cad.Outer');
+export const Voids = defineDslComponent<VoidsProps>('voids', 'Cad.Voids');
+export const Extrude = defineDslComponent<ExtrudeProps>('extrude', 'Cad.Extrude');
+export const Revolve = defineDslComponent<RevolveProps>('revolve', 'Cad.Revolve');
+export const Hole = defineDslComponent<HoleProps>('hole', 'Cad.Hole');
+export const Union = defineDslComponent<UnionProps>('union', 'Cad.Union');
+export const Difference = defineDslComponent<DifferenceProps>('difference', 'Cad.Difference');
+export const Intersect = defineDslComponent<IntersectProps>('intersect', 'Cad.Intersect');
+export const Target = defineDslComponent<TargetProps>('target', 'Cad.Target');
+export const Tools = defineDslComponent<ToolsProps>('tools', 'Cad.Tools');
+export const Translate = defineDslComponent<TranslateProps>('translate', 'Cad.Translate');
+export const Rotate = defineDslComponent<RotateProps>('rotate', 'Cad.Rotate');
+export const Fillet = defineDslComponent<FilletProps>('fillet', 'Cad.Fillet');
+export const Chamfer = defineDslComponent<ChamferProps>('chamfer', 'Cad.Chamfer');
+export const Shell = defineDslComponent<ShellProps>('shell', 'Cad.Shell');
+export const LinearPattern = defineDslComponent<LinearPatternProps>('linear-pattern', 'Cad.LinearPattern');
+export const CircularPattern = defineDslComponent<CircularPatternProps>('circular-pattern', 'Cad.CircularPattern');

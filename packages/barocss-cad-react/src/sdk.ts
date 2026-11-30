@@ -1,0 +1,32 @@
+/**
+ * `@barocss/cad-react/sdk` — Embeddable React CAD hooks and components.
+ */
+export {
+  useCadDocument,
+  useCadSelection,
+} from './sdk-hooks.js';
+export type {
+  UseCadDocumentOptions,
+  UseCadDocumentResult,
+  CadSelectionKind,
+  CadSelectionItem,
+  UseCadSelectionOptions,
+  UseCadSelectionResult,
+} from './sdk-hooks.js';
+export {
+  CadDrawing,
+  renderCadDrawingSvg,
+} from './sdk-drawing.js';
+export type {
+  CadDrawingRenderInput,
+  CadDrawingRenderResult,
+  CadDrawingProps,
+} from './sdk-drawing.js';
+export {
+  CadViewport,
+  snapshotToDisplayMeshes,
+} from './sdk-viewport.js';
+export type {
+  ViewerFactory,
+  CadViewportProps,
+} from './sdk-viewport.js';

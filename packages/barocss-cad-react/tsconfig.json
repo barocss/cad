@@ -13,8 +13,17 @@
     "skipLibCheck": true,
     "baseUrl": ".",
     "paths": {
+      "@barocss/cad": [
+        "../barocss-cad/src/index.ts"
+      ],
+      "@barocss/cad/api": [
+        "../barocss-cad/src/api/index.ts"
+      ],
       "@barocss/cad-model/*": [
         "../barocss-cad-model/src/*"
+      ],
+      "@barocss/cad-projection": [
+        "../barocss-cad-projection/src/index.ts"
       ],
       "@barocss/viewer": [
         "../barocss-viewer/src/index.ts"

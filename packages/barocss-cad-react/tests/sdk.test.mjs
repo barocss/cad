@@ -1,0 +1,294 @@
+/**
+ * Tests for `@barocss/cad-react/sdk`:
+ * - useCadDocument (state, edits, undo/redo, evaluation, error recovery)
+ * - useCadSelection (single/multiple face, edge, body selection & hover)
+ * - <CadDrawing /> (2D HLR SVG via @barocss/cad-projection)
+ * - <CadViewport /> (host mount, resize, mesh updates, cleanup)
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import { JSDOM } from 'jsdom';
+import { loadSource } from './compile.mjs';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const h = React.createElement;
+
+function mount(t) {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    container.remove();
+  });
+  return {
+    container,
+    render: el => React.act(async () => root.render(el)),
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+test('useCadDocument manages parameters, feature edits, undo/redo, and B-rep evaluation', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const cad = await loadSource(t, '../barocss-cad/src/index.ts');
+  const host = mount(t);
+
+  const initialDoc = dsl.compileCadElement(
+    h(dsl.Part, { parameters: { W: 40, D: 20, H: 10 } },
+      h(dsl.Box, { id: 'plate', width: dsl.param('W'), depth: dsl.param('D'), height: dsl.param('H') }),
+    ),
+  );
+
+  let api;
+  function Harness() {
+    api = sdk.useCadDocument(initialDoc);
+    return null;
+  }
+
+  await host.render(h(Harness));
+  assert.equal(api.error, null);
+  assert.equal(api.outputs.length, 1);
+  assert.equal(api.canUndo, false);
+  assert.equal(api.canRedo, false);
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - 8000) < 1e-3);
+
+  // Edit parameter -> volume doubles
+  await React.act(async () => api.setParameter('W', 80));
+  assert.equal(api.error, null);
+  assert.equal(api.canUndo, true);
+  assert.equal(api.canRedo, false);
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - 16000) < 1e-3);
+
+  // Add a hole feature -> volume decreases
+  await React.act(async () => api.addFeature({
+    id: 'hole1',
+    kind: 'hole',
+    target: 'plate',
+    center: [40, 10],
+    radius: 4,
+  }));
+  assert.equal(api.error, null);
+  assert.equal(api.historyLength, 2);
+  const expectedWithHole = 16000 - Math.PI * 16 * 10;
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - expectedWithHole) < 1e-1);
+
+  // Undo hole, then undo W edit
+  await React.act(async () => api.undo());
+  assert.equal(api.canRedo, true);
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - 16000) < 1e-3);
+
+  await React.act(async () => api.undo());
+  assert.equal(api.canUndo, false);
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - 8000) < 1e-3);
+
+  // Redo W edit
+  await React.act(async () => api.redo());
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - 16000) < 1e-3);
+
+  // Invalid edit surfaces error without crashing, and undo recovers cleanly
+  await React.act(async () => api.setParameter('W', -10));
+  assert.ok(api.error instanceof Error);
+  assert.equal(api.snapshot, null);
+
+  await React.act(async () => api.undo());
+  assert.equal(api.error, null);
+  assert.ok(api.snapshot !== null);
+
+  // Reset returns to initial document with clean history
+  await React.act(async () => api.reset());
+  assert.equal(api.canUndo, false);
+  assert.equal(api.canRedo, false);
+  assert.ok(Math.abs(cad.massPropertiesOf(api.outputs[0]).volume - 8000) < 1e-3);
+});
+
+test('useCadSelection manages single/multiple face, edge, and body selections and hover state', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const host = mount(t);
+  const changes = [];
+
+  let sel;
+  function Harness({ mode }) {
+    sel = sdk.useCadSelection({ mode, onChange: items => changes.push(items) });
+    return null;
+  }
+
+  await host.render(h(Harness, { mode: 'single' }));
+  assert.equal(sel.selected, null);
+  assert.equal(sel.selection.length, 0);
+
+  await React.act(async () => sel.select({ kind: 'face', id: 'plate.top', bodyId: 'plate' }));
+  assert.equal(sel.faces.length, 1);
+  assert.equal(sel.isSelected('face', 'plate.top', 'plate'), true);
+
+  // Single mode replaces unless additive
+  await React.act(async () => sel.select({ kind: 'edge', id: 'plate.top|plate.side0', bodyId: 'plate' }));
+  assert.equal(sel.faces.length, 0);
+  assert.equal(sel.edges.length, 1);
+
+  await React.act(async () => sel.select({ kind: 'body', id: 'plate' }, { additive: true }));
+  assert.equal(sel.selection.length, 2);
+  assert.equal(sel.edges.length, 1);
+  assert.equal(sel.bodies.length, 1);
+
+  // Hover & toggle & clear
+  await React.act(async () => sel.setHovered({ kind: 'face', id: 'plate.bottom' }));
+  assert.equal(sel.hovered?.id, 'plate.bottom');
+
+  await React.act(async () => sel.toggle({ kind: 'body', id: 'plate' }));
+  assert.equal(sel.bodies.length, 0);
+
+  await React.act(async () => sel.clear());
+  assert.equal(sel.selection.length, 0);
+  assert.ok(changes.length >= 4);
+});
+
+test('<CadDrawing /> embeds precision 2D HLR SVG from a CadPartSnapshot', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(
+    h(dsl.Part, null,
+      h(dsl.Hole, { center: [20, 15], radius: 4 },
+        h(dsl.Box, { id: 'plate', width: 40, depth: 30, height: 10 }),
+      ),
+    ),
+  );
+
+  const projectedCalls = [];
+  await host.render(
+    h(sdk.CadDrawing, {
+      snapshot,
+      view: 'iso',
+      hiddenLines: true,
+      width: 480,
+      height: 320,
+      title: 'Drilled Plate Isometric',
+      onProjected: (doc, svg) => projectedCalls.push({ doc, svg }),
+    }),
+  );
+
+  const wrapper = host.container.querySelector('[data-cad-drawing="ready"]');
+  assert.ok(wrapper, 'CadDrawing should render ready wrapper');
+  assert.equal(wrapper.getAttribute('aria-label'), 'Drilled Plate Isometric');
+  const svg = wrapper.querySelector('svg');
+  assert.ok(svg, 'CadDrawing should embed an <svg> element');
+  assert.equal(svg.getAttribute('width'), '480');
+  assert.equal(svg.getAttribute('height'), '320');
+  assert.ok(wrapper.innerHTML.includes('stroke-dasharray="4 4"'), 'hiddenLines should emit dashed hidden edges');
+  assert.ok(svg.querySelectorAll('path').length > 0, 'SVG should contain projected paths');
+  assert.equal(projectedCalls.length, 1);
+  assert.equal(projectedCalls[0].doc.complete, true);
+
+  // Four-view engineering sheet
+  await host.render(
+    h(sdk.CadDrawing, {
+      snapshot,
+      fourViews: true,
+      width: 600,
+      height: 600,
+    }),
+  );
+  const views = host.container.querySelectorAll('[data-view]');
+  assert.equal(views.length, 4);
+
+  // Empty fallback when no geometry provided
+  await host.render(
+    h(sdk.CadDrawing, {
+      snapshot: null,
+      fallback: h('p', { 'data-empty': 'yes' }, 'No geometry'),
+    }),
+  );
+  assert.ok(host.container.querySelector('[data-empty="yes"]'));
+});
+
+test('<CadViewport /> encapsulates viewer mount, mesh loading, resize, and unmount cleanup', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(
+    h(dsl.Box, { id: 'cube', width: 20, depth: 20, height: 20 }),
+  );
+  const displayMeshes = sdk.snapshotToDisplayMeshes(snapshot, 1);
+  assert.ok(displayMeshes);
+  assert.equal(displayMeshes.bodies.length, 1);
+  assert.ok(displayMeshes.bodies[0].positions instanceof Float32Array);
+  assert.ok(displayMeshes.bodies[0].normals instanceof Float32Array);
+  assert.ok(displayMeshes.bodies[0].indices instanceof Uint32Array);
+
+  // Mock ResizeObserver to verify resize forwarding and disconnect
+  let resizeCallback = null;
+  let observerDisconnected = false;
+  const PrevResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(cb) { resizeCallback = cb; }
+    observe() {}
+    disconnect() { observerDisconnected = true; }
+  };
+  t.after(() => { globalThis.ResizeObserver = PrevResizeObserver; });
+
+  const events = [];
+  const fakeViewer = {
+    attachPointerControls() {
+      events.push('attachPointer');
+      return { dispose() { events.push('disposePointer'); } };
+    },
+    attachKeyboardControls() {
+      events.push('attachKeyboard');
+      return { dispose() { events.push('disposeKeyboard'); } };
+    },
+    loadDisplayMeshes(input) {
+      events.push(`load:${input.bodies.map(b => b.bodyId).join(',')}`);
+    },
+    resize(w, h) {
+      events.push(`resize:${w}x${h}`);
+    },
+    dispose() {
+      events.push('disposeViewer');
+    },
+  };
+
+  let readyViewer = null;
+  const resizeEvents = [];
+
+  await host.render(
+    h(sdk.CadViewport, {
+      snapshot,
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      createViewer: async () => fakeViewer,
+      onReady: v => { readyViewer = v; },
+      onResize: size => resizeEvents.push(size),
+    }),
+  );
+  // Flush microtasks for async createViewer resolution
+  await React.act(async () => { await Promise.resolve(); });
+
+  assert.equal(readyViewer, fakeViewer);
+  assert.ok(events.includes('attachPointer'));
+  assert.ok(events.includes('attachKeyboard'));
+  assert.ok(events.includes('load:cube'));
+
+  // Trigger resize through ResizeObserver
+  assert.ok(resizeCallback, 'ResizeObserver should be attached');
+  resizeCallback([{ contentRect: { width: 800, height: 600 } }]);
+  assert.ok(events.includes('resize:800x600'));
+  assert.deepEqual(resizeEvents, [{ width: 800, height: 600 }]);
+
+  // Unmount cleanly disposes controls, observer, and viewer
+  await host.unmount();
+  assert.equal(observerDisconnected, true);
+  assert.ok(events.includes('disposePointer'));
+  assert.ok(events.includes('disposeKeyboard'));
+  assert.ok(events.includes('disposeViewer'));
+});
