@@ -10,19 +10,27 @@ const pkg = resolve(import.meta.dirname, '..'), ts = createRequire(join(pkg, 'pa
 const files = [];
 (function walk(d) { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (p.endsWith('.ts')) files.push(p); } })(join(pkg, 'src'));
 
+function bracketedRefusalCodesIn(sf) {
+  const found = new Set();
+  ts.forEachChild(sf, function visit(n) {
+    const text = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : ts.isTemplateExpression(n) ? [n.head.text, ...n.templateSpans.map(s => s.literal.text)].join('…') : null;
+    if (text !== null) for (const m of text.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) found.add(m[1]);
+    // Refusal helpers bracket uppercase code unions at runtime. Lowercase result reasons are predicates on their own types.
+    if (ts.isTypeAliasDeclaration(n) && /Refusal$/.test(n.name.text) && ts.isUnionTypeNode(n.type)) {
+      for (const t of n.type.types) {
+        if (ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) && /^[A-Z][A-Z0-9_]+$/.test(t.literal.text)) found.add(t.literal.text);
+      }
+    }
+    ts.forEachChild(n, visit);
+  });
+  return found;
+}
+
 test('R7.3a: CAD_REFUSAL_CODES is every bracketed code the kernel\'s string literals carry, and only those', () => {
   const found = new Set();
   for (const f of files) {
     const sf = ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.ES2022, true);
-    ts.forEachChild(sf, function visit(n) {
-      const text = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : ts.isTemplateExpression(n) ? [n.head.text, ...n.templateSpans.map(s => s.literal.text)].join('…') : null;
-      if (text !== null) for (const m of text.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) found.add(m[1]);
-      // (A refusal type's members, bracketed at run time by its helper: `[${code}]` in refuseFillet.)
-      if (ts.isTypeAliasDeclaration(n) && /Refusal$/.test(n.name.text) && ts.isUnionTypeNode(n.type)) {
-        for (const t of n.type.types) if (ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal)) found.add(t.literal.text);
-      }
-      ts.forEachChild(n, visit);
-    });
+    for (const code of bracketedRefusalCodesIn(sf)) found.add(code);
   }
   assert.deepEqual([...CAD_REFUSAL_CODES].sort(), [...found].sort());
 });
@@ -77,4 +85,51 @@ test('a fillet or chamfer listing more than 64 edges is refused by its own code;
   }
   assert.throws(() => evaluateCadPart(doc([...base, { id: 'f', kind: 'fillet', target: 'e1', edges: [], radius: 1 }])),
     e => e.code === 'INPUT' && e.message.includes('edges must list 1 to 64 edge names'));
+});
+
+
+// Scanner controls are source-only inputs. They do not call native geometry or add catalogue members.
+const auditedCodes = source => {
+  const sf = ts.createSourceFile('error-code-audit-control.ts', source, ts.ScriptTarget.ES2022, true);
+  assert.deepEqual(sf.parseDiagnostics, [], 'the synthetic audit source must parse before classification');
+  return [...bracketedRefusalCodesIn(sf)].sort();
+};
+
+test('refusal catalogue audit excludes structured unsupported result reasons even when the type ends in Refusal', () => {
+  const source = [
+    "type BrepEdgeContinuityRefusal = 'edge-not-found' | 'invalid-incidence' | 'same-face-seam' | 'faceted-geometry' | 'missing-pcurve' | 'binding-mismatch' | 'derivative-unavailable';",
+    "type ContinuityResult = { status: 'unsupported'; edgeId: string; reason: BrepEdgeContinuityRefusal };",
+    "const refuse = (reason: BrepEdgeContinuityRefusal): ContinuityResult => ({ status: 'unsupported', edgeId: 'edge', reason });",
+  ].join('\n');
+  assert.deepEqual(auditedCodes(source), []);
+  for (const reason of ['edge-not-found', 'invalid-incidence', 'same-face-seam', 'faceted-geometry', 'missing-pcurve', 'binding-mismatch', 'derivative-unavailable']) {
+    assert.equal(CAD_REFUSAL_CODES.includes(reason), false);
+    assert.equal(refusalCodeOf('[' + reason + '] a structured result reason'), undefined);
+  }
+});
+
+test('refusal catalogue audit retains real uppercase bracketed codes and exposes an unlisted new runtime code', () => {
+  const found = auditedCodes("throw new Error('[RADIUS_EXCEEDS_FACE] radius exceeds face'); throw new Error('[CATALOGUE_FUTURE_CODE] new actual error');");
+  assert.deepEqual(found, ['CATALOGUE_FUTURE_CODE', 'RADIUS_EXCEEDS_FACE']);
+  assert.equal(CAD_REFUSAL_CODES.includes('RADIUS_EXCEEDS_FACE'), true);
+  assert.deepEqual(found.filter(code => !CAD_REFUSAL_CODES.includes(code)), ['CATALOGUE_FUTURE_CODE']);
+});
+
+test('refusal catalogue audit keeps uppercase runtime-bracketed union members and template fragments', () => {
+  const source = [
+    "type FilletRefusal = 'TANGENT_FACES' | 'RADIUS_EXCEEDS_CURVATURE';",
+    "function refuse(code: FilletRefusal) { throw new Error(`[${code}] detail`); }",
+    "throw new Error(`[FINISH_EDGES_LIMIT] ${requested} edges`);",
+  ].join('\n');
+  assert.deepEqual(auditedCodes(source), ['FINISH_EDGES_LIMIT', 'RADIUS_EXCEEDS_CURVATURE', 'TANGENT_FACES']);
+});
+
+test('refusal catalogue audit ignores comments, unbracketed status literals and lowercase bracket labels', () => {
+  const source = [
+    "// [COMMENT_ONLY_CODE] is not a runtime string literal.",
+    "type MeasurementReason = 'UNAVAILABLE' | 'UNSUPPORTED';",
+    "const result = { status: 'unsupported', reason: 'binding-mismatch' };",
+    "const note = '[edge-not-found] is a report label';",
+  ].join('\n');
+  assert.deepEqual(auditedCodes(source), []);
 });
