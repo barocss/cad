@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2364: [Sweep across a double knot on a four-span rational rail](notes/rational-spline-four-span-double-sweep-2026-11-30/README.md), #785. Share the exact section at the double knot and retain both simple knots in their wall charts.
+
 - D2363: [Sweep along a four-span rational cubic](notes/rational-spline-four-span-sweep-2026-11-30/README.md), #785. Prove clearance across the whole rail and keep all three authored simple knots in its fitted walls.
 
 - D2362: [Sweep along a rational rail with a simple and a triple knot](notes/rational-spline-three-span-triple-sweep-2026-11-30/README.md), #785. Require exact velocity agreement and sew the walls at the authored triple knot.

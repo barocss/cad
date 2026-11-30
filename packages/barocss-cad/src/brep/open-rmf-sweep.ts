@@ -45,6 +45,9 @@ const fitPoleCounts = [8, 12, 16];
 // A two-join fit has three degree-five carriers with shared endpoints. Give each
 // carrier up to two extra knots, within the native limit of 16 poles per wall.
 const threeCarrierPoleCounts = [16, 19, 22];
+// Five entries at the split and four at each simple join require 19 poles.
+// With at most two more, the longest clamped carrier still has at most 16.
+const fourSpanSplitPoleCounts = [19, 20, 21];
 const capChart = (): Section => [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
 // Fixed work limits. The fitter also obeys the 16-pole native surface axis limit.
 const stationIntervals = 64;
@@ -76,7 +79,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, two interior knots with at most four entries counting repeats, or three simple interior knots.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -285,6 +288,12 @@ function bindAffineTracks(tracks: Four<Curve>, uvShift: number): Four<Curve> {
   return mapFour(i => ({ ...tracks[i], controlPoints: sections.map(section => section[i]) }));
 }
 
+function fitCounts(layout: FitJoin | undefined): readonly number[] {
+  if (layout?.splits?.length === 2) return threeCarrierPoleCounts;
+  if (layout?.splits?.length === 1 && layout.parameters.length === 3) return fourSpanSplitPoleCounts;
+  return fitPoleCounts;
+}
+
 function fitSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse,
   uvShift?: number, join?: FitJoin): Fit {
   const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0]);
@@ -301,7 +310,7 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
     for (let extraSpan = 0; extraSpan < join.parameters.length; extraSpan++)
       layouts.push({ parameters: join.parameters, splits: join.splits, extraSpan });
   }
-  for (const layout of layouts) for (const poleCount of layout?.splits?.length === 2 ? threeCarrierPoleCounts : fitPoleCounts) {
+  for (const layout of layouts) for (const poleCount of fitCounts(layout)) {
     if (layout) {
       const splitCount = layout.splits?.length ?? 0;
       const smoothMultiplicity = splitCount ? degree - 1 : layout.minimumSmoothMultiplicity ?? 0;
@@ -420,7 +429,8 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   const knots = [...new Set(path.knots)];
   // Keep the polynomial fallback. Split a three-span rational rail at either kind of curvature join.
   const splitLayout = knots.length === 3 && path.controlPoints.length === 6
-    || knots.length === 4 && hasSupportedRationalKnots(path, knots);
+    || knots.length === 4 && hasSupportedRationalKnots(path, knots)
+    || knots.length === 5 && rail.kind === 'rational';
   const interior = path.knots.slice(4, -4);
   const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
     const count = path.knots.filter(knot => knot === at).length;

@@ -1,6 +1,7 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Point } from '../types.js';
 import { insertExactSweepKnot } from './open-rmf-exact-knot.js';
+import { hasSupportedMultiSpanInterior } from './open-rmf-rational-rail.js';
 
 type Vector = bigint[];
 const axes = [0, 1, 2];
@@ -188,12 +189,8 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
   paddedRadius: number, authoredInterior: readonly number[] = []): 'clear' | 'uncertified' | 'discontinuous' {
   const oneSpan = knots.length === 2 && poles.length === 4;
   const twoSpans = knots.length === 3 && poles.length >= 5 && poles.length <= 7;
-  const threeSpans = knots.length === 4 && poles.length >= 6 && poles.length <= 8
-    && authoredInterior.length === poles.length - 4 && authoredInterior[0] === knots[1] && authoredInterior.at(-1) === knots[2]
-    && authoredInterior.every((knot, i) => (knot === knots[1] || knot === knots[2]) && (i === 0 || knot >= authoredInterior[i - 1]));
-  const fourSpans = knots.length === 5 && poles.length === 7 && authoredInterior.length === 3
-    && authoredInterior.every((knot, i) => knot === knots[i + 1]);
-  if ((!oneSpan && !twoSpans && !threeSpans && !fourSpans) || knots.some((knot, i) => !Number.isFinite(knot) || (i > 0 && knot <= knots[i - 1]))
+  const multiSpan = authoredInterior.length === poles.length - 4 && hasSupportedMultiSpanInterior(knots, authoredInterior);
+  if ((!oneSpan && !twoSpans && !multiSpan) || knots.some((knot, i) => !Number.isFinite(knot) || (i > 0 && knot <= knots[i - 1]))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
     || weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return 'uncertified';
@@ -207,8 +204,8 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const widths = twoSpans ? exactWidths(knots, budget) : undefined;
     if (widths && (widths[0] <= 0n || widths[1] <= 0n)) return 'uncertified';
     if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, 3, widths, budget)) return 'discontinuous';
-    const exactKnots = threeSpans || fourSpans ? exactKnotValues(knots, budget) : undefined;
-    if (exactKnots && threeSpans) for (let i = 1; i <= 2; i++) {
+    const exactKnots = multiSpan ? exactKnotValues(knots, budget) : undefined;
+    if (exactKnots) for (let i = 1; i + 1 < knots.length; i++) {
       const join = knots[i], last = authoredInterior.lastIndexOf(join);
       if (authoredInterior[last - 2] !== join) continue;
       const left = budget.add(exactKnots[i], -exactKnots[i - 1]), right = budget.add(exactKnots[i + 1], -exactKnots[i]);

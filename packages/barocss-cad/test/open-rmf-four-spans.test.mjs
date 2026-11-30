@@ -51,13 +51,13 @@ test('a four-span rational Sweep preserves all three simple knots inside each na
   t.diagnostic(JSON.stringify({ lengthMM, maxDeviation, fit, joinChecks, expectedVolume, volume }));
 });
 
-test('four-span admission still requires simple knots and full-rail clearance', () => {
+test('four-span admission still bounds the number of repeated knots and requires full-rail clearance', () => {
   const turning = { ...rail, controlPoints: [[0, 0, 0], [10, 0, 0], [25, 4, 0], [38, 20, 2], [29, 40, 5], [14, 49, 7], [0, 50, 10]] };
   assert.throws(() => evaluateCadPart(document(turning)),
     error => error instanceof CadPartError && /OPEN_SWEEP_CLEARANCE/.test(error.message));
 
-  const repeated = { ...rail, knots: [2, 2, 2, 2, 5, 8.5, 8.5, 12, 16, 16, 16, 16],
-    controlPoints: [...rail.controlPoints.slice(0, 4), [38, 5, 3], ...rail.controlPoints.slice(4)],
-    weights: [...rail.weights.slice(0, 4), 1, ...rail.weights.slice(4)] };
+  const repeated = { ...rail, knots: [2, 2, 2, 2, 5, 5, 8.5, 8.5, 12, 16, 16, 16, 16],
+    controlPoints: [...rail.controlPoints.slice(0, 4), [36, 5, 3], [40, 6, 4], ...rail.controlPoints.slice(4)],
+    weights: [...rail.weights.slice(0, 4), 1, 1, ...rail.weights.slice(4)] };
   assert.throws(() => evaluateCadPart(document(repeated)), error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL');
 });

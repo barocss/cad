@@ -212,7 +212,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Use a smaller section or a gentler bend.' },
   { text: /OPEN_SWEEP_RAIL/i,
     title: 'This rail cannot form a fitted Sweep',
-    hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, two interior knots with at most four entries counting repeats, or three simple interior knots.' },
+    hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats.' },
   { text: /OPEN_SWEEP_PROFILE/i,
     title: 'This section cannot form a fitted Sweep',
     hint: 'Use a square or a convex outline with horizontal and vertical lines and arcs in quarter turns. Use one closed loop without holes.' },

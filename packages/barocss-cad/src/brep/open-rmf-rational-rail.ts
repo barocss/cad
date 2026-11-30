@@ -5,20 +5,23 @@ import type { Curve, Point } from '../types.js';
 
 export type OpenRmfStation = { parameter: number; center: Point; tangent: Point };
 
+/** Three or four spans may use at most four authored interior entries. */
+export function hasSupportedMultiSpanInterior(knots: readonly number[], interior: readonly number[]): boolean {
+  if (knots.length < 4 || knots.length > 5 || interior.length > 4) return false;
+  const joins = [...new Set(interior)];
+  return joins.length === knots.length - 2 && joins.every((knot, i) => knot === knots[i + 1])
+    && interior.every((knot, i) => i === 0 || knot >= interior[i - 1]);
+}
+
 export function hasSupportedRationalKnots(path: Curve, knots: readonly number[]): boolean {
   const poleCount = path.controlPoints.length;
   if (knots.length < 2 || knots.length > 5 || path.knots.length !== poleCount + 4
     || path.weights.length !== poleCount || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
-  const start = knots[0], end = knots[knots.length - 1];
-  const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7
-    : knots.length === 4 ? poleCount >= 6 && poleCount <= 8 : poleCount === 7;
-  if (!validCount) return false;
-  // At most four interior entries across the two joins allow a triple only beside a simple knot.
-  const internal = knots.length === 5 ? knots.slice(1, -1) : knots.length === 4 ? path.knots.slice(4, -4)
-    : Array<number>(poleCount - 4).fill(knots[1]);
-  if (knots.length === 4 && (internal[0] !== knots[1] || internal[internal.length - 1] !== knots[2]
-    || internal.some(knot => knot !== knots[1] && knot !== knots[2]))) return false;
-  const expected = [start, start, start, start, ...internal, end, end, end, end];
+  const start = knots[0], end = knots[knots.length - 1], interior = path.knots.slice(4, -4);
+  if (knots.length === 2 && poleCount !== 4) return false;
+  if (knots.length === 3 && (interior.length < 1 || interior.length > 3 || interior.some(knot => knot !== knots[1]))) return false;
+  if (knots.length >= 4 && !hasSupportedMultiSpanInterior(knots, interior)) return false;
+  const expected = [start, start, start, start, ...interior, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
 }
 
