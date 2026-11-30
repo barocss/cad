@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2369: [Tessellate the original blind-thread termination](notes/blind-face-thread-planar-tessellation-2026-11-30/README.md), #864. Refine crossing display chords at their original edge parameters and verify the desktop and projection consumers.
+
 - D2368: [Sweep a long nonquarter circular arc](notes/open-sweep-long-arc-2026-11-30/README.md), #785. Split at exact quarter radii and preserve the short remainder and both native cap trims.
 
 - D2367: [Sweep a short nonquarter circular arc](notes/open-sweep-short-arc-2026-11-30/README.md), #785. Preserve the original endpoints, exact tangent intersection and native cap trims.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, outputOf, massPropertiesOf, checkOutput, reevaluate, saveCadPart, loadCadPart, CadPartError, evaluateSurface } from '../dist/index.js';
+import { evaluateCadPart, outputOf, massPropertiesOf, checkOutput, reevaluate, saveCadPart, loadCadPart, CadPartError, evaluateSurface, checkBrep, projectBrepHiddenLines } from '../dist/index.js';
+import { tessellateBrepWithEdgeParameters } from '../dist/brep/brep-tessellate.js';
 
 // A modelled thread cut on an existing cylindrical face. Expectations from the inputs: the thread's section per
 // length is the kernel's own threaded rod's (the `thread` feature, built apart), itself within 5e-4 of the ISO 68-1
@@ -64,6 +65,47 @@ test('face thread: a tapped hole, through and blind, 0.04 mm clear of a bolt lik
   // No clearance: the bolt's own basic profile; more: the profile pushed out by it (the nut's builder, at 0.04).
   near(volume([...plate, hole(), { id: 'th', kind: 'face-thread', target: 'h', face: 'h.side0', pitch: 1, diameter: 6, clearance: 0 }], 'th'), 9000 - rodArea(6, 1) * 10, 'no clearance');
   assert.ok(A > rodArea(6, 1), 'the clearance takes more of the wall');
+});
+
+test('face thread: narrow blind-hole termination keeps a closed q12 mesh and projects from five views', () => {
+  const body = out([...plate, hole({ depth: 8 }), { id: 'th', kind: 'face-thread', target: 'h', face: 'h.side0', pitch: 1, diameter: 6, length: 6 }], 'th');
+  const brep = body.brep, before = JSON.stringify(brep), options = { segmentsPerQuarter: 12 };
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+  near(massPropertiesOf(body).volume, 9000 - Math.PI * 6.25 * 2 - nutArea(6, 1) * 6, 'native blind thread');
+  const { mesh, edgeParameters } = tessellateBrepWithEdgeParameters(brep, options);
+  const plug = brep.faces.find(face => face.name === 'th.plug.bottom');
+  const trim = mesh.faces.find(face => face.faceId === plug.id);
+  assert.equal(trim.kind, 'planar');
+  assert.ok(trim.indexCount > 0);
+  const originalEdges = new Set(brep.loops.find(loop => loop.id === plug.loops[0]).coedges
+    .map(id => brep.coedges.find(coedge => coedge.id === id).edge));
+  assert.equal(originalEdges.size, 6);
+  const stations = brep.edges.filter(edge => originalEdges.has(edge.id)).reduce((count, edge) => count + edgeParameters.get(edge).length - 1, 0);
+  assert.equal(trim.vertexCount, stations);
+  assert.ok(stations > 29, 'the original crossing chords need additional native samples');
+
+  const uses = new Map();
+  const point = index => mesh.positions.subarray(3 * index, 3 * index + 3).join(',');
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const a = point(mesh.indices[i]), b = point(mesh.indices[i + 1]), c = point(mesh.indices[i + 2]);
+    for (const [from, to] of [[a, b], [b, c], [c, a]]) {
+      const key = from < to ? from + '|' + to : to + '|' + from;
+      const entry = uses.get(key) ?? { count: 0, orientation: 0 };
+      entry.count++;
+      entry.orientation += from < to ? 1 : -1;
+      uses.set(key, entry);
+    }
+  }
+  assert.ok([...uses.values()].every(({ count, orientation }) => count === 2 && orientation === 0));
+
+  for (const [toward, up] of [
+    [[275, -420, 235], [0, 0, 1]], [[0, 0, 1], [0, 1, 0]], [[0, -1, 0], [0, 0, 1]],
+    [[1, 0, 0], [0, 0, 1]], [[1, -1, 1], [0, 0, 1]],
+  ]) {
+    const view = projectBrepHiddenLines([brep], { toward, up }, options);
+    assert.ok(view.edges.some(edge => edge.pieces.some(piece => piece.visible && piece.ink !== false)));
+  }
+  assert.equal(JSON.stringify(brep), before);
 });
 
 test('face thread: any axis — a shaft along X', () => {
