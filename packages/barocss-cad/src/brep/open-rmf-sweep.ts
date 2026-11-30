@@ -8,6 +8,7 @@ import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric
 import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { checkClosedSweepJoins, fitClosedSweep, type SweepRailSpan } from './closed-rmf-fit.js';
+import { prepareClosedSweepGuide } from './closed-rmf-guide.js';
 import { cubicClearsRadius } from './open-rmf-curvature.js';
 import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
@@ -27,8 +28,8 @@ export interface OpenSweepFitReport {
   readonly frameConvergenceMM: number;
   /** Number of distinct parameters checked on all four fitted tracks. */
   readonly sampleCount: number;
-  /** Signed roll correction distributed by length around a closed rail. */
-  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number };
+  /** Closed-frame data, with the certified transverse bound when a guide fixes the roll. */
+  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number; readonly guideMinimumTransverseMM?: number };
 }
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
@@ -425,11 +426,12 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined): 
 }
 
 export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentInput[], holes: readonly (readonly ProfileSegmentInput[])[],
-  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse): {
+  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve): {
     brep: ReturnType<typeof buildBrep>; mass: (density: number) => MassProperties; sweepFit: OpenSweepFitReport;
   } {
   if (dist(path.controlPoints[0], path.controlPoints[path.controlPoints.length - 1]) === 0)
-    return closedRmfSweep(id, path, outer, holes, tags, frame, refuse);
+    return closedRmfSweep(id, path, outer, holes, tags, frame, refuse, guide);
+  if (guide) return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
   if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one section without holes.');
   const mixed = outer.some(side => side.kind === 'arc') && outer.some(side => side.kind === 'line')
     ? admitOpenRmfMixedProfile(outer, tags, refuse) : undefined;
@@ -497,7 +499,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
 }
 
 function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentInput[], holes: readonly (readonly ProfileSegmentInput[])[],
-  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse) {
+  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve) {
   const knots = [...new Set(path.knots)], count = knots.length - 1, [a, b] = curveDomain(path);
   if (count < 2 || count > 8 || path.weights.some(w => w !== path.weights[0])
     || !(geometryScaleMM(path.controlPoints) <= CadNumericPolicy.coordinateAbs)
@@ -510,9 +512,14 @@ function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentI
   const tolerance = linearToleranceMM(geometryScaleMM(path.controlPoints));
   checkClosedSweepJoins(spans, refuse);
   certifyRailClearance(spans, section.radius, tolerance, refuse, true);
+  if (guide && (guide.degree !== 3 || guide.knots.length !== path.knots.length || guide.knots.some((t, i) => t !== path.knots[i])
+    || guide.weights.some(w => w !== guide.weights[0]) || dist(guide.controlPoints[0], guide.controlPoints.at(-1)!) !== 0
+    || !(geometryScaleMM(guide.controlPoints) <= CadNumericPolicy.coordinateAbs)))
+    return refuse('CAPABILITY', '[SWEEP_GUIDE] Use a closed common-weight cubic guide with the same knots as the rail.');
+  const guided = guide && prepareClosedSweepGuide(spans, bezierSpans({ ...guide, weights: guide.weights.map(() => 1) }), tolerance, refuse);
   const stations = sampleRail(path, spans, tolerance, refuse);
   const initial = frame(stations[0].tangent);
-  const fit = fitClosedSweep(id, stations, spans, section.corners, initial[0], Math.min(0.01, section.side * 0.005), refuse);
+  const fit = fitClosedSweep(id, stations, spans, section.corners, initial[0], Math.min(0.01, section.side * 0.005), refuse, guided);
   certifyFittedClearance(fit.carriers, tolerance, refuse, true);
   try {
     const sections = fit.carriers.map((tracks, i) => nativeBrep(id + '_segment' + (i + 1),

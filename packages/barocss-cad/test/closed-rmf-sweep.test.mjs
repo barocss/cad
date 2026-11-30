@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  checkBrep, evaluateCadPart, evaluateSurface, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, saveCadPart, surfaceDomain,
+  checkBrep, evaluateCadPart, evaluateCurve, evaluateSurface, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, saveCadPart, surfaceDomain,
 } from '../dist/index.js';
-import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
+import { evaluateCurveD1, evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 
 // Four C2 cubics from the cyclic control vertices [240,0,0], [0,120,120], [-60,0,-30], [0,-90,90].
 const controlPoints = [[160,5,35], [160,40,40], [80,80,80], [30,80,75], [-20,80,70], [-40,40,20], [-40,5,15],
@@ -62,4 +62,58 @@ test('closed cubic Sweep refuses an unmatched seam tangent and an oversized squa
   broken.controlPoints.at(-2)[2] += 1;
   assert.throws(() => evaluateCadPart(authored(broken)), err => err.code === 'OPEN_SWEEP_RAIL' && /matching velocity and acceleration/.test(err.message));
   assert.throws(() => evaluateCadPart(authored(rail, 50)), err => err.code === 'OPEN_SWEEP_CLEARANCE');
+});
+
+const guideCurve = (xOffset, zOffset) => ({ ...rail,
+  controlPoints: controlPoints.map(([x, y, z]) => [x + xOffset + y / 16, y, z + zOffset + x / 8]),
+});
+const guided = guide => {
+  const doc = authored();
+  return { ...doc, features: [doc.features[0], { ...doc.features[1], guide }] };
+};
+
+test('matched closed cubic guides orient the section and retain fitted references on replacement', () => {
+  const path = { ...rail, kind: 'curve', id: 'rail' };
+  const guides = [guideCurve(8, 20), guideCurve(-18, 30)];
+  const outputs = guides.map(guide => {
+    const snapshot = evaluateCadPart(guided(guide)), [output] = snapshot.outputs;
+    const curve = { ...guide, kind: 'curve', id: 'guide' };
+    const { brep, sweepFit } = output, check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid);
+    assert.equal(check.topology[0].genus, 1);
+    assert.equal(check.maximumEdgeSurfaceGap, 0);
+    assert.ok(sweepFit.closure.guideMinimumTransverseMM > 6);
+    const wall = brep.faces.filter(face => face.name.startsWith('w.side0#'));
+    for (const t of [0, 0.25, 1, 1.75, 2, 2.25, 3, 4]) {
+      const point = evaluateCurve(path, t);
+      const derivative = t > 0 && t < 4 && Number.isInteger(t)
+        ? controlPoints[t * 3 + 1].map((x, i) => 3 * (x - point[i])) : evaluateCurveD1(path, t).derivative;
+      const toward = evaluateCurve(curve, t).map((x, i) => x - point[i]);
+      const axial = toward.reduce((sum, x, i) => sum + x * derivative[i], 0) / Math.hypot(...derivative) ** 2;
+      const transverse = toward.map((x, i) => x - axial * derivative[i]);
+      const expected = transverse.map(x => x / Math.hypot(...transverse));
+      const { surface } = t === 0 ? wall[0] : wall.find(face => surfaceDomain(face.surface).v[1] === t);
+      const a = evaluateSurface(surface, 0, t), b = evaluateSurface(surface, 1, t);
+      assert.ok(distance(a.map((v, i) => (b[i] - v) / 2), expected) < 1e-10);
+    }
+    const first = evaluateSurfaceD1(wall[0].surface, 0.5, 0), last = evaluateSurfaceD1(wall.at(-1).surface, 0.5, 4);
+    assert.deepEqual(first.point, last.point);
+    assert.ok(distance(first.dv, last.dv) < 2e-11);
+    const reopened = loadCadPart(saveCadPart(snapshot));
+    assert.deepEqual(reopened.document.features[1].guide, guide);
+    assert.deepEqual(reopened.outputs[0].brep, brep);
+    return brep;
+  });
+  assert.deepEqual(outputs[0].faces.map(f => [f.name, surfaceDomain(f.surface)]), outputs[1].faces.map(f => [f.name, surfaceDomain(f.surface)]));
+  assert.deepEqual(outputs[0].edges.map(e => e.name), outputs[1].edges.map(e => e.name));
+  assert.notDeepEqual(outputs[0].vertices, outputs[1].vertices);
+});
+
+test('guide refuses a tangent between stations and incompatible closed guide joins', () => {
+  const { derivative } = evaluateCurveD1({ ...rail, kind: 'curve', id: 'rail' }, 0.413);
+  const tangent = { ...rail, controlPoints: controlPoints.map(p => p.map((x, i) => x + derivative[i] / 16)) };
+  assert.throws(() => evaluateCadPart(guided(tangent)), error => error.code === 'SWEEP_GUIDE' && /nonzero transverse/.test(error.message));
+  const broken = guideCurve(8, 20);
+  broken.controlPoints.at(-2)[2] += 1;
+  assert.throws(() => evaluateCadPart(guided(broken)), error => error.code === 'SWEEP_GUIDE' && /matching velocity/.test(error.message));
 });

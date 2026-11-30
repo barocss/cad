@@ -1070,6 +1070,15 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       try { validateCurve(curve); } catch (cause) { fail('INPUT', `path: ${cause instanceof Error ? cause.message : String(cause)}`); }
       const mode = f.mode;
       if (mode !== undefined && mode !== 'exact' && mode !== 'exact-straight') fail('INPUT', 'sweep mode must be "exact" or "exact-straight" when provided');
+      let guide: typeof curve | undefined;
+      if (f.guide !== undefined) {
+        if (mode !== 'exact') fail('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
+        const input = f.guide as Record<string, unknown>;
+        if (!isRecord(input)) fail('INPUT', '[SWEEP_GUIDE] The guide must be a NURBS curve.');
+        guide = { kind: 'curve', id: 'guide', degree: input.degree as number, knots: input.knots as number[],
+          controlPoints: input.controlPoints as Point[], weights: input.weights as number[] };
+        try { validateCurve(guide); } catch (cause) { fail('INPUT', `[SWEEP_GUIDE] ${cause instanceof Error ? cause.message : String(cause)}`); }
+      }
       const m = sk.frame?.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
       const xAxis: Point = [m[0], m[3], m[6]], yAxis: Point = [m[1], m[4], m[7]];
       if (mode === 'exact' || mode === 'exact-straight') {
@@ -1078,7 +1087,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           : 'Exact circular-arc sweep needs one outer profile without separate regions.');
         return () => {
           if (profiling) profiling.sweeps++;
-          const { brep, mass, sweepFit } = exactSweep({ id: at, mode, outer: sk.outer, holes: sk.holes, path: curve, xAxis, yAxis, sideTags: sk.tags }, fail);
+          const { brep, mass, sweepFit } = exactSweep({ id: at, mode, outer: sk.outer, holes: sk.holes, path: curve, guide, xAxis, yAxis, sideTags: sk.tags }, fail);
           return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass, ...(sweepFit ? { sweepFit } : {}) }] };
         };
       }

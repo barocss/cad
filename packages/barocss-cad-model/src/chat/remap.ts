@@ -38,14 +38,15 @@ export function renameIds<T>(v: T, ids: ReadonlyMap<string, string>): T {
       const sweepCommand = (x.tool === 'run_command' || (x.tool === 'features' && args?.action === 'command'))
         && args?.command === 'sweep-curve' && isObj(args.values);
       const sweepPathEdit = (x.tool === 'edit_feature' || (x.tool === 'features' && args?.action === 'edit'))
-        && isObj(args?.values) && Object.hasOwn(args.values, 'pathRevision');
+        && isObj(args?.values) && (Object.hasOwn(args.values, 'pathRevision') || Object.hasOwn(args.values, 'guideRevision'));
       for (const [k, y] of Object.entries(x)) {
         if ((textNode || context === 'text-command-values') && (k === 'text' || k === 'font')) out[k] = copyOpaque(y);
+        else if (x.kind === 'sweep-curve' && k === 'guide') out[k] = copyOpaque(y);
         else if (textCommand && k === 'args') out[str(k)] = walk(y, 'text-command-args');
         else if (context === 'text-command-args' && k === 'values') out[str(k)] = walk(y, 'text-command-values');
         else if ((sweepCommand || sweepPathEdit) && k === 'args') out[str(k)] = walk(y, 'sweep-path-args');
         else if (context === 'sweep-path-args' && k === 'values') out[str(k)] = walk(y, 'sweep-path-values');
-        else if (context === 'sweep-path-values' && (k === 'path' || k === 'pathRevision')) out[k] = copyOpaque(y);
+        else if (context === 'sweep-path-values' && (k === 'path' || k === 'pathRevision' || k === 'guide' || k === 'sweepGuide' || k === 'guideRevision')) out[k] = copyOpaque(y);
         else out[str(k)] = walk(y);
       }
       return out;

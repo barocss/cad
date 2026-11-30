@@ -31,7 +31,7 @@ import type { StudioDoc } from '../engine/doc';
 // sketch node, so every feature made from it follows).
 import { sectionLabel, frameGeometry, HOLE_PLANE, withExtrusionHeight, type Axis, type Dim, type FrameCorners, type FrameNotch, type HolePattern, type ModelNode, type SketchNode } from '../engine/doc';
 import { outlineFields } from '../sketch/outlineFields';
-import { racetrackPathPattern } from './profileCommands';
+import { racetrackPathPattern, sweepGuideChoices } from './profileCommands';
 import { outlineOf } from '../sketch/loops';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import type { BearingAssemblyContext, BearingAssemblyInput } from '../engine/bearingContext';
@@ -336,7 +336,7 @@ export type BindableField = Extract<EditField, { kind: 'number' }> & { param(nod
  * Where a part-scoped edit stands (O167, F6), when no assembly input is given: the part draft's bearing context (its
  * occurrence and the other parts, as the bearing command reads it) and the fit tables the draft sees.
  */
-export interface EditScope { readonly originalLoft?: Extract<ModelNode, { kind: 'loft' }>; readonly context?: BearingAssemblyContext; readonly fits?: StudioFits; readonly doc?: Pick<StudioDoc, 'direct'> & Partial<Pick<StudioDoc, 'parameters' | 'drives' | 'frames' | 'fastenerSizes' | 'instances'>> }
+export interface EditScope { readonly originalLoft?: Extract<ModelNode, { kind: 'loft' }>; readonly context?: BearingAssemblyContext; readonly fits?: StudioFits; readonly doc?: Pick<StudioDoc, 'direct'> & Partial<Pick<StudioDoc, 'parameters' | 'drives' | 'frames' | 'fastenerSizes' | 'instances' | 'nodes'>> }
 export function editFields(nodes: Nodes, i: number, params?: Record<string, number>, bearingAssembly?: BearingAssemblyInput, scope?: EditScope): EditField[] {
   const node = nodes[i], recipe = nodes[1];
   if (recipe?.kind === 'rounded-rectangle-inset') {
@@ -507,7 +507,23 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       const sketch = nodes[node.sketch];
       const rectangle = node.mode === 'exact' && sketch?.kind === 'sketch' && sketch.profile === 'rectangle'
         && !sketch.holes?.length && racetrackPathPattern(node.path);
-      return sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
+      const fields = sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
+      if (!node.guide || !scope?.doc) return fields;
+      const available = sweepGuideChoices(scope.doc, node.path);
+      const saved = scope.doc.nodes?.[i], original = (saved?.kind === 'sweep-curve' ? saved.guide : undefined) ?? node.guide;
+      if (available.length) fields.push({
+        kind: 'choice', key: 'sweepGuide', label: 'Section guide',
+        options: [{ value: '', label: original.name + ' (copied)' }, ...available.map(({ value, label }) => ({ value, label }))],
+        get: n => {
+          const guide = JSON.stringify(self<typeof node>(n).guide);
+          return guide === JSON.stringify(original) ? '' : available.find(item => JSON.stringify(item.guide) === guide)?.value ?? '';
+        },
+        set: (n, value) => {
+          const guide = value === '' ? original : available.find(item => item.value === value)?.guide;
+          return guide ? replace(n, i, { ...self<typeof node>(n), guide }) : [...n];
+        },
+      });
+      return fields;
     }
     case 'sweep':
       out.push(...sketchFields(nodes, node.sketch, '', parameters));

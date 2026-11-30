@@ -10,8 +10,12 @@ type Section = Four<Point>;
 type FitStation = { parameter: number; corners: Section; derivatives: Section };
 type Refuse = (code: 'GEOMETRY', message: string) => never;
 const four = <T>(at: (i: number) => T): Four<T> => [at(0), at(1), at(2), at(3)];
+export interface ClosedSweepGuide {
+  minimumTransverseMM: number;
+  frame(span: number, u: number, tangent: Point, tangentDerivative: Point): { x: Point; dx: Point };
+}
 
-function cubicMotion({ start, end, poles }: SweepRailSpan) {
+export function cubicMotion({ start, end, poles }: SweepRailSpan) {
   const factor = 3 / (end - start);
   const velocity = poles.slice(1).map((p, i) => scale(sub(p, poles[i]), factor));
   const a = scale(sub(velocity[1], velocity[0]), 2 / (end - start));
@@ -22,21 +26,22 @@ function cubicMotion({ start, end, poles }: SweepRailSpan) {
   });
 }
 
-export function checkClosedSweepJoins(spans: readonly SweepRailSpan[], refuse: Refuse): void {
+export function checkClosedSweepJoins(spans: readonly SweepRailSpan[], refuse: Refuse, source: 'rail' | 'guide' = 'rail'): void {
   const motions = spans.map(cubicMotion);
   const matches = (a: Point, b: Point) => dist(a, b) <= 512 * Number.EPSILON * Math.max(1, len(a), len(b));
   for (const [i, span] of motions.entries()) {
     const a = span(1), b = motions[(i + 1) % motions.length](0);
     if (!matches(a.velocity, b.velocity) || !matches(a.acceleration, b.acceleration))
-      refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Fitted closed sweep needs matching velocity and acceleration at every rail join, including the seam.');
+      refuse('GEOMETRY', source === 'guide' ? '[SWEEP_GUIDE] The closed guide needs matching velocity and acceleration at each join.'
+        : '[OPEN_SWEEP_RAIL] Fitted closed sweep needs matching velocity and acceleration at every rail join, including the seam.');
   }
 }
 
-function closedFrames(stations: readonly OpenRmfStation[], spans: readonly SweepRailSpan[], corners: Section, initialX: Point) {
+function closedFrames(stations: readonly OpenRmfStation[], spans: readonly SweepRailSpan[], corners: Section, initialX: Point, guide?: ClosedSweepGuide) {
   const intervalsPerSpan = (stations.length - 1) / spans.length;
   const motions = spans.map(cubicMotion);
-  const raw = transportedSweepAxes(stations, initialX), last = stations.length - 1;
-  const correctionRadians = Math.atan2(dot(stations[0].tangent, cross(raw[last], raw[0])), dot(raw[last], raw[0]));
+  const raw = guide ? [] : transportedSweepAxes(stations, initialX), last = stations.length - 1;
+  const correctionRadians = guide ? 0 : Math.atan2(dot(stations[0].tangent, cross(raw[last], raw[0])), dot(raw[last], raw[0]));
   // Integrate the original cubic speed. Each interval stays in one authored knot span.
   const lengths = [0];
   for (const [k, span] of spans.entries()) {
@@ -50,14 +55,16 @@ function closedFrames(stations: readonly OpenRmfStation[], spans: readonly Sweep
   const at = (i: number): FitStation => {
     const j = i === last ? 0 : i, index = Math.floor(j / intervalsPerSpan);
     const { center, tangent, parameter } = stations[j];
-    const { velocity, acceleration } = motions[index]((j % intervalsPerSpan) / intervalsPerSpan);
+    const u = (j % intervalsPerSpan) / intervalsPerSpan;
+    const { velocity, acceleration } = motions[index](u);
     const speed = len(velocity), tangentDerivative = scale(sub(acceleration, scale(tangent, dot(tangent, acceleration))), 1 / speed);
     const angle = correctionRadians * lengths[j] / railLengthMM, roll = correctionRadians * speed / railLengthMM;
-    const x = add(scale(raw[j], Math.cos(angle)), scale(cross(tangent, raw[j]), Math.sin(angle)));
+    const aligned = guide?.frame(index, u, tangent, tangentDerivative);
+    const x = aligned?.x ?? add(scale(raw[j], Math.cos(angle)), scale(cross(tangent, raw[j]), Math.sin(angle)));
     const y = cross(tangent, x);
     // The Bishop derivative is tangent-only. The distributed roll adds the in-plane derivative.
-    const dx = add(scale(tangent, -dot(x, tangentDerivative)), scale(y, roll));
-    const dy = sub(scale(tangent, -dot(y, tangentDerivative)), scale(x, roll));
+    const dx = aligned?.dx ?? add(scale(tangent, -dot(x, tangentDerivative)), scale(y, roll));
+    const dy = aligned ? add(cross(tangentDerivative, x), cross(tangent, dx)) : sub(scale(tangent, -dot(y, tangentDerivative)), scale(x, roll));
     const carry = (origin: Point, u: Point, v: Point, k: number): Point => add(origin, add(scale(u, corners[k][0]), scale(v, corners[k][1])));
     return { parameter: i === last ? stations[last].parameter : parameter,
       corners: four(k => carry(center, x, y, k)), derivatives: four(k => carry(velocity, dx, dy, k)) };
@@ -93,16 +100,20 @@ function fitCarrier(id: string, samples: readonly FitStation[]): Four<Curve> {
 }
 
 export function fitClosedSweep(id: string, stations: readonly OpenRmfStation[], spans: readonly SweepRailSpan[],
-  corners: Section, initialX: Point, fitTargetMM: number, refuse: Refuse) {
-  const coarse = closedFrames(stations.filter((_, i) => i % 2 === 0), spans, corners, initialX);
-  const dense = closedFrames(stations, spans, corners, initialX);
+  corners: Section, initialX: Point, fitTargetMM: number, refuse: Refuse, guide?: ClosedSweepGuide) {
+  const coarse = closedFrames(stations.filter((_, i) => i % 2 === 0), spans, corners, initialX, guide);
+  const dense = closedFrames(stations, spans, corners, initialX, guide);
   let frameConvergenceMM = 0;
   coarse.sections.forEach((s, i) => s.corners.forEach((p, k) => { frameConvergenceMM = Math.max(frameConvergenceMM, dist(p, dense.sections[2 * i].corners[k])); }));
   if (!(frameConvergenceMM <= fitTargetMM / 16))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] The closed Sweep frame did not converge within the station limit.');
+  const { correctionRadians, railLengthMM } = dense;
+  const closure = guide ? { correctionRadians, railLengthMM, guideMinimumTransverseMM: guide.minimumTransverseMM }
+    : { correctionRadians, railLengthMM };
   let sampledDeviationMM = Infinity;
   const intervals = dense.sections.length - 1;
-  for (const divisions of [1, 2, 4]) {
+  // A guided History edit must keep the same longitudinal face and edge intervals.
+  for (const divisions of guide ? [4] : [1, 2, 4]) {
     const count = spans.length * divisions, step = intervals / count;
     const carriers: Four<Curve>[] = [];
     sampledDeviationMM = 0;
@@ -117,7 +128,7 @@ export function fitClosedSweep(id: string, stations: readonly OpenRmfStation[], 
     }
     if (sampledDeviationMM <= fitTargetMM) return {
       carriers, report: { sampledDeviationMM, fitTargetMM, spanCount: count, frameConvergenceMM,
-        sampleCount: stations.length, closure: { correctionRadians: dense.correctionRadians, railLengthMM: dense.railLengthMM } },
+        sampleCount: stations.length, closure },
     };
   }
   return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The closed Sweep fit error is ${sampledDeviationMM.toPrecision(4)} mm. The target is ${fitTargetMM.toPrecision(4)} mm.`);
