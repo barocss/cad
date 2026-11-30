@@ -22,6 +22,7 @@ import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
+import { matchesPolygonBoundary, requestCrossingChordSplits, turn, type Triangle } from './brep-planar-boundary.js';
 
 export interface BrepMeshFace { readonly faceId: string; readonly kind: 'planar' | 'ruled' | 'trimmed' | 'facet'; readonly vertexOffset: number; readonly vertexCount: number; readonly indexOffset: number; readonly indexCount: number }
 export interface BrepMeshEdge { readonly edgeId: string; readonly points: Float64Array }
@@ -113,7 +114,6 @@ function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshP
  * overlapping chords) are cut off as degenerate triangles, so every boundary segment stays in the
  * mesh. Orientation tests use a tolerance relative to the polygon's size.
  */
-const turn = (o: XY, a: XY, b: XY) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
 /** Whether y lies on the segment o–x (collinear, within its box). */
 const onSegment = (o: XY, x: XY, y: XY) => turn(o, x, y) === 0 && Math.min(o[0], x[0]) <= y[0] && y[0] <= Math.max(o[0], x[0]) && Math.min(o[1], x[1]) <= y[1] && y[1] <= Math.max(o[1], x[1]);
@@ -184,6 +184,13 @@ function grownBox(a: XY, b: XY, c: XY, eps: number): [number, number, number, nu
 /** The largest x among a ring's points (Math.max of them). */
 function maxRight(pts: readonly (readonly number[])[], ring: readonly number[]): number { let r = -Infinity; for (const i of ring) { const x = pts[i][0]; if (x !== x) return NaN; if (x > r || (x === 0 && r === 0 && Object.is(r, -0))) r = x; } return r; }
 export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: (a: XY, b: XY, c: XY) => number, capacity?: NativeMeshPreparationGuard, owner = ''): [number, number, number][] {
+  const tris = triangulatePolygon(outer, holes, earCost, capacity, owner);
+  if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+  return tris;
+}
+
+/** Nullable form for the bounded one-ring planar retry; all original capacity and hole logic stays below. */
+function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: (a: XY, b: XY, c: XY) => number, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] | null {
   if (capacity) { let n = outer.length; for (const h of holes) n += h.length; capacity.check('boundary', owner, n); capacity.check('face-points', owner, n); capacity.check('face-triangles', owner, n + 2 * holes.length); }
   const pts: XY[] = [...outer, ...holes.flat()];
   let ring = outer.map((_, i) => i), offset = outer.length;
@@ -274,7 +281,7 @@ export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonl
     if (clipped) { despike(); continue; }
     // Degenerate leftovers: cut off a (near) zero-area vertex as a degenerate triangle, or give up.
     const k = ring.findIndex((ib, k2) => Math.abs(cr(pts[ring[(k2 - 1 + ring.length) % ring.length]], pts[ib], pts[ring[(k2 + 1) % ring.length]])) <= eps);
-    if (k < 0) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+    if (k < 0) return null;
     tris.push([ring[(k - 1 + ring.length) % ring.length], ring[k], ring[(k + 1) % ring.length]]); gridRemove(grid, pts, ring[k]); ring.splice(k, 1);
   }
   if (ring.length === 3 && !same(pts[ring[0]], pts[ring[1]]) && !same(pts[ring[1]], pts[ring[2]]) && !same(pts[ring[2]], pts[ring[0]])) tris.push([ring[0], ring[1], ring[2]]);
@@ -291,6 +298,12 @@ export function planar(surface: Surface): { origin: Point; normal: Point; e1: Po
 }
 
 export function tessellateBrep(brep: Brep, options: BrepTessellationOptions = {}): BrepMesh { return tessellate(brep, options, null); }
+
+/** Internal station-reference diagnostic; no public root/package export is added. */
+export function tessellateBrepWithEdgeParameters(brep: Brep, options: BrepTessellationOptions = {}) {
+  const edgeParameters = new Map<BrepEdge, readonly number[]>();
+  return { mesh: tessellate(brep, options, null, null, null, undefined, edgeParameters), edgeParameters };
+}
 
 /** A face's vertices in a parameter domain of its surface, and the exact surface there (mass quadrature). */
 export interface FaceParameters {
@@ -319,7 +332,7 @@ export function segmentKey(a: ArrayLike<number>, b: ArrayLike<number>): string {
   return p < q ? `${p}|${q}` : `${q}|${p}`;
 }
 
-function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Map<string, FaceParameters> | null, only: ReadonlySet<string> | null = null, segments: Map<string, EdgeSegment> | null = null, capacity?: NativeMeshPreparationGuard): BrepMesh {
+function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Map<string, FaceParameters> | null, only: ReadonlySet<string> | null = null, segments: Map<string, EdgeSegment> | null = null, capacity?: NativeMeshPreparationGuard, retainedEdgeParameters?: Map<BrepEdge, readonly number[]>): BrepMesh {
   capacity?.check('source-records', '', brep.bodies.length + brep.shells.length + brep.faces.length + brep.loops.length + brep.coedges.length + brep.edges.length + brep.vertices.length);
   assertBoundaryBindings(brep);
   const perQuarter = Math.max(1, Math.min(64, Math.floor(options.segmentsPerQuarter ?? 8)));
@@ -370,7 +383,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   // An edge's end samples are its vertices' points: every face meeting at a corner then has the very same
   // position there (two curves evaluated at their ends differ in the last bits, which cracks the mesh).
   const vertexPoint = new Map(brep.vertices.map(v => [v.id, v.point as Point]));
-  // Up to three rounds: an edge chord a curved face's triangles tilt from (the chord off the surface by its sagitta,
+  // Up to two curved-face refinements: an edge chord a curved face's triangles tilt from (the chord off the surface by its sagitta,
   // the face's points near it — a dent where the faces meet, darkened by depth-based ambient occlusion, D79) has its
   // midpoint added to its edge, which both faces share, and those faces are tessellated again (PERF3 A5: only those;
   // a face's mesh reads its own loops' samples only, so the others' stand, and the mesh is the same).
@@ -395,11 +408,15 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   // tessellated again dropping its own.)
   const diagonals = new Map<string, string>();
   let dirty: Set<string> | null = null;
-  for (let round = 0; ; round++) {
+  const repairedPlanar = new Set<string>();
+  let curvedRounds = 0, planarRounds = 0, remainingCrossingChecks = 262144;
+  for (;;) {
     const splits = new Map<string, Set<number>>();
+    let curvedSplit = false, planarSplit = false;
     const along = (c: BrepCoedge) => { const s = samples.get(c.edge)!; return c.sense === 'forward' ? s : [...s].reverse(); };
+    const boundary = (loopId: string) => { const loop = loops.get(loopId)!; if (capacity) { let count = 0; for (const id of loop.coedges) count += samples.get(coedges.get(id)!.edge)!.length - 1; capacity.check('boundary', loop.face, count); } return withoutSpurs(loop.coedges, coedges).map(id => coedges.get(id)!); };
     /** A loop as one ring of points (each coedge without its last point). */
-    const ring = (loopId: string) => { const loop = loops.get(loopId)!; if (capacity) { let count = 0; for (const id of loop.coedges) count += samples.get(coedges.get(id)!.edge)!.length - 1; capacity.check('boundary', loop.face, count); } return withoutSpurs(loop.coedges, coedges).flatMap(id => along(coedges.get(id)!).slice(0, -1)); };
+    const ring = (loopId: string) => boundary(loopId).flatMap(c => along(c).slice(0, -1));
 
     let positions: number[] = [], normals: number[] = [], indices: number[] = [], faces: BrepMeshFace[] = [];
     // (`exact`: the surface's own normal at each point (along Su × Sv), where known: the shading then matches across
@@ -439,8 +456,25 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       if (plane) {
         const normal: Point = [plane.normal[0] * sign, plane.normal[1] * sign, plane.normal[2] * sign], e2 = cross(normal, plane.e1);
         const to2 = (p: Point): XY => { const d = sub(p, plane.origin); return [dot(d, plane.e1), dot(d, e2)]; };
-        const outer = ring(outerId), holes = innerIds.map(ring);
-        const tris = triangulatePolygonWithHoles(outer.map(to2), holes.map(h => h.map(to2)), undefined, capacity, face.id);
+        const outline = boundary(outerId), outer = outline.flatMap(c => along(c).slice(0, -1)), holes = innerIds.map(ring);
+        const flatOuter = outer.map(to2);
+        const tris = triangulatePolygon(flatOuter, holes.map(h => h.map(to2)), undefined, capacity, face.id);
+        if (!holes.length && (!tris || repairedPlanar.has(face.id))) {
+          // Independently sampled curves can cross as chords on a narrow planar trim. Only retry
+          // single-ring failures and propagate added stations through the existing shared-edge pass.
+          remainingCrossingChecks -= Math.max(0, flatOuter.length * (flatOuter.length - 3) / 2);
+          const retry = remainingCrossingChecks >= 0
+            ? requestCrossingChordSplits(flatOuter, outline, edges, params, facetEdges, splits) : 'blocked';
+          if (retry === 'split' && planarRounds < 6) {
+            repairedPlanar.add(face.id);
+            planarSplit = true;
+            continue;
+          }
+          if (retry !== 'clear' || !tris || !matchesPolygonBoundary(flatOuter, [], tris)) {
+            throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+          }
+        }
+        if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
         emit(face.id, 'planar', [...outer, ...holes.flat()], tris, normal);
         continue;
       }
@@ -472,15 +506,22 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
           exact.push(Math.hypot(c[0], c[1], c[2]) > 0 ? unit(c) : null);
         }
         emit(face.id, 'trimmed', pts, tris, null, exact, sign);
+        parameters?.set(face.id, { uv, at: surfaceEvaluator(face.surface), domain, own: true });
+        if (curvedRounds >= 2) continue;
         // (Its triangles on a boundary chord, tilted from the surface's normals at their corners by more than one step.)
         const cosTilt = Math.cos(Math.PI / 2 / perQuarter);
         for (const [a, b, c] of tris) {
           const na = exact[a], nb = exact[b], nc = exact[c]; if (!na || !nb || !nc) continue;
           const g = cross(sub(pts[b], pts[a]), sub(pts[c], pts[a])), l = Math.hypot(g[0], g[1], g[2]), m = add3(add3(na, nb), nc), lm = Math.hypot(m[0], m[1], m[2]);
           if (!(l > 0) || Math.abs(dot(g, m)) / (l * lm) >= cosTilt) continue;
-          for (const [x, y] of [[a, b], [b, c], [c, a]]) { const hit = segIndex.get(segmentKey(pts[x], pts[y])); if (hit) (splits.get(hit[0]) ?? splits.set(hit[0], new Set()).get(hit[0])!).add(hit[1]); }
+          for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+            const hit = segIndex.get(segmentKey(pts[x], pts[y]));
+            if (!hit) continue;
+            (splits.get(hit[0]) ?? splits.set(hit[0], new Set()).get(hit[0])!).add(hit[1]);
+            curvedSplit = true;
+          }
         }
-        parameters?.set(face.id, { uv, at: surfaceEvaluator(face.surface), domain, own: true }); continue;
+        continue;
       }
       const [r1, r2] = rails, A = along(sides[r1]), B = [...along(sides[r2])].reverse();
       const chain = (from: number, to: number) => { const out: Point[] = []; for (let i = (from + 1) % count; i !== to; i = (i + 1) % count) out.push(...along(sides[i]).slice(0, -1)); return out.slice(1); };
@@ -527,15 +568,18 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       if (left.length) fan(0, b0, 0, left.map((_, k) => l0 + k));
       emit(face.id, 'ruled', pts, tris, null, ruledNormals(pts), sign);
     }
-    if (!splits.size || round === 2) {
+    if (!splits.size) {
       // (For mass quadrature: each segment between an edge's samples with its curve and parameters, so the curved
       // strip between the chord and the edge can be integrated too.)
       if (segments) for (const e of brep.edges) {
         const ts = params.get(e.id)!, s = samples.get(e.id)!;
         for (let j = 0; j + 1 < s.length; j++) { capacity?.check('segment-entries', '', segments.size + 1); segments.set(segmentKey(s[j], s[j + 1]), { curve: e.curve, from: s[j], tFrom: ts[j], tTo: ts[j + 1] }); }
       }
+      if (retainedEdgeParameters) for (const edge of brep.edges) retainedEdgeParameters.set(edge, params.get(edge.id)!);
       return { ...joined(brep.faces.flatMap(f => meshes.get(f.id) ?? []), capacity), edges: brep.edges.map(e => ({ edgeId: e.id, points: new Float64Array(samples.get(e.id)!.flat()) })) };
     }
+    if (curvedSplit) curvedRounds++;
+    if (planarSplit) planarRounds++;
     dirty = new Set();
     for (const [id, js] of splits) {
       const ts = params.get(id)!;
