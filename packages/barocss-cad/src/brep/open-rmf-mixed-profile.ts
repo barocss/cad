@@ -9,6 +9,7 @@ import { buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
 type Four<T> = [T, T, T, T];
 type Dyadic = { m: bigint; k: number };
+type Tangent = readonly [Dyadic, Dyadic];
 const lineKnots = [0, 0, 1, 1];
 const quadraticStart = [0, 0, 0];
 const axes = [0, 1, 2];
@@ -63,18 +64,30 @@ function direction(point: readonly number[]): number {
   return -1;
 }
 
-/** A bounded sufficient convexity admission: positive quarter arcs and cardinal lines turn once. */
+const cardinalTangents = directions.map(([x, y]): Tangent => [binary64Dyadic(x), binary64Dyadic(y)]);
+const lowerHalf = ([x, y]: Tangent): boolean => y.m < 0n || (y.m === 0n && x.m < 0n);
+
+function forwardJoin(a: Tangent, b: Tangent): boolean {
+  const cross = minus(times(a[0], b[1]), times(a[1], b[0])).m;
+  const dot = plus(times(a[0], b[0]), times(a[1], b[1])).m;
+  return cross >= 0n && dot >= 0n && (cross !== 0n || dot !== 0n);
+}
+
+/** A bounded sufficient convexity admission: positive quarter arcs and forward joins turn once. */
 export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex cardinal line-and-arc section with at most eight sides.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with cardinal quarter arcs and at most eight sides.');
   if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
   const loop = buildProfileLoop(outer);
-  const turns: { start: number; end: number; quarters: number }[] = [];
+  const tangents: { start: Tangent; end: Tangent }[] = [];
+  let wraps = 0;
   const curves = loop.segments.map((segment, index): Curve => {
     const id = `mixed_section${index}`, start: Point = [segment.start[0], segment.start[1], 0], end: Point = [segment.end[0], segment.end[1], 0];
     if (segment.kind === 'line') {
-      const along = direction(sub(end, start));
-      if (along < 0) return unsupported();
-      turns.push({ start: along, end: along, quarters: 0 });
+      const along: Tangent = [
+        minus(binary64Dyadic(end[0]), binary64Dyadic(start[0])),
+        minus(binary64Dyadic(end[1]), binary64Dyadic(start[1])),
+      ];
+      tangents.push({ start: along, end: along });
       return { kind: 'curve', id, degree: 1, knots: lineKnots, controlPoints: [start, end], weights: [1, 1] };
     }
     const center: Point = [segment.center[0], segment.center[1], 0], first = sub(start, center), last = sub(end, center);
@@ -100,16 +113,20 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
       if (quarter < quarters - 1) knots.push((quarter + 1) / quarters, (quarter + 1) / quarters);
     }
     knots.push(1, 1, 1);
-    turns.push({ start: (a + 1) % 4, end: (b + 1) % 4, quarters });
+    const tangentStart = (a + 1) % 4;
+    tangents.push({ start: cardinalTangents[tangentStart], end: cardinalTangents[(b + 1) % 4] });
+    if (tangentStart + quarters >= 4) wraps++;
     return { kind: 'curve', id, degree: 2, knots, controlPoints: points, weights };
   });
-  let totalTurns = 0;
-  for (let i = 0; i < turns.length; i++) {
-    const current = turns[i], next = turns[(i + 1) % turns.length], join = (next.start - current.end + 4) % 4;
-    if (join > 1) return unsupported();
-    totalTurns += current.quarters + join;
+  // A join turns counter-clockwise by at most 90 degrees. Only a lower-to-upper
+  // half-plane transition can cross the +X cut during such a turn.
+  for (let i = 0; i < tangents.length; i++) {
+    const current = tangents[i].end, next = tangents[(i + 1) % tangents.length].start;
+    if (!forwardJoin(current, next)) return unsupported();
+    if (lowerHalf(current) && !lowerHalf(next)) wraps++;
   }
-  if (totalTurns !== 4) return unsupported();
+  // Over one monotone turn the boundary stays on the left of every tangent line.
+  if (wraps !== 1) return unsupported();
   // Positive rational weights enclose every whole boundary span in this complete control hull.
   const points = curves.flatMap(curve => curve.controlPoints);
   const left = minAt(points, 0), right = maxAt(points, 0), bottom = minAt(points, 1), top = maxAt(points, 1);

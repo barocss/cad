@@ -215,7 +215,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats.' },
   { text: /OPEN_SWEEP_PROFILE/i,
     title: 'This section cannot form a fitted Sweep',
-    hint: 'Use a square or a convex outline with horizontal and vertical lines and arcs in quarter turns. Use one closed loop without holes.' },
+    hint: 'Use a square or a convex outline with straight lines and cardinal quarter arcs. Use one closed loop without holes.' },
   { text: /OPEN_SWEEP_BREP/i,
     title: 'The fitted Sweep could not close the solid',
     hint: 'Try a shorter or smoother rail.' },

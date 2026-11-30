@@ -62,6 +62,13 @@ export function boundary(side, u) {
 
 // Simpson integration of the original rail and independent RK4 transport of its frame.
 export function measureDSection(path, spans, joins) {
+  return measureSweepSection(path, spans, joins, (side, u) => {
+    const [px, py] = boundary(side, u);
+    return [px - dCenter, py];
+  });
+}
+
+export function measureSweepSection(path, spans, joins, centeredBoundary) {
   const { at, rate } = reference(path);
   const measuredJoins = new Map(joins.map(parameter => [parameter, { deviation: 0, x: initialX }]));
   let x = initialX, lengthMM = 0, maxDeviation = 0;
@@ -74,8 +81,8 @@ export function measureDSection(path, spans, joins) {
       if (join) join.x = x;
       lengthMM += speed * step / 3 * (i === 0 || i === count ? 1 : i % 2 ? 4 : 2);
       for (const [side, wall] of evaluators.entries()) {
-        const u = ((i * 607) % 997 + 0.5) / 997, [px, py] = boundary(side, u);
-        const deviation = len(sub(wall(u, p), add(center, add(scale(x, px - dCenter), scale(y, py)))));
+        const u = ((i * 607) % 997 + 0.5) / 997, [px, py] = centeredBoundary(side, u);
+        const deviation = len(sub(wall(u, p), add(center, add(scale(x, px), scale(y, py)))));
         maxDeviation = Math.max(maxDeviation, deviation);
         if (join) join.deviation = Math.max(join.deviation, deviation);
       }
