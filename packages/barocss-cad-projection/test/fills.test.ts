@@ -139,3 +139,72 @@ test('fully occluded valid fill selection keeps its receipt and produces no colo
   const plain=projectBreps([rear,front],{view:top});
   assert.deepEqual(await renderPng(document,render),await renderPng(plain,render));
 });
+
+test('fillSegmentsPerQuarter aligns curved-boundary fills tightly with analytic circular outlines (#870)', async () => {
+  const ring = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 40 },
+      { id: 'boss', kind: 'extrude', sketch: 's1', height: 20 },
+      { id: 's2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 22 },
+      { id: 'hole', kind: 'extrude', sketch: 's2', height: 20 },
+      { id: 'ring', kind: 'difference', target: 'boss', tool: 'hole' },
+    ],
+  }).outputs[0].brep;
+  const coarse = projectBreps([ring], { view: top, segmentsPerQuarter: 6, fills: [{ bodyIndex: 0, color: blue }] });
+  const aligned = projectBreps([ring], { view: top, segmentsPerQuarter: 6, fillSegmentsPerQuarter: 32, fills: [{ bodyIndex: 0, color: blue }] });
+  assert.deepEqual(aligned.views[0].projection, coarse.views[0].projection, 'HLR analytic outlines remain unchanged');
+  const inside = (polys: readonly (readonly (readonly [number, number])[])[], x: number, y: number) => polys.some(poly => {
+    let w = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const cr = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+      if (a[1] <= y && b[1] > y && cr > 0) w++;
+      if (a[1] > y && b[1] <= y && cr < 0) w--;
+    }
+    return w !== 0;
+  });
+  const coarsePolys = coarse.views[0].fills![0].polygons, alignedPolys = aligned.views[0].fills![0].polygons;
+  let coarseUnderfill = 0, alignedUnderfill = 0, coarseBleed = 0, alignedBleed = 0;
+  for (let i = 0; i < 360; i++) {
+    const angle = (i + 0.5) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+    if (!inside(coarsePolys, 39.85 * cos, 39.85 * sin)) coarseUnderfill++;
+    if (!inside(alignedPolys, 39.85 * cos, 39.85 * sin)) alignedUnderfill++;
+    if (inside(coarsePolys, 21.92 * cos, 21.92 * sin)) coarseBleed++;
+    if (inside(alignedPolys, 21.92 * cos, 21.92 * sin)) alignedBleed++;
+  }
+  assert.ok(coarseUnderfill > 100 && coarseBleed > 100, 'coarse circular fill exhibits expected chord gap and hole bleed');
+  assert.equal(alignedUnderfill, 0, 'aligned circular fill eliminates outer crescent gap');
+  assert.equal(alignedBleed, 0, 'aligned circular fill eliminates inner circular hole bleed');
+  assert.doesNotThrow(() => renderSvg(aligned, render));
+  assert.ok((await renderPng(aligned, render)).length > 500);
+  for (const invalid of [0, -1, 1.5, 129, Number.NaN]) {
+    assert.throws(() => projectBreps([ring], { view: top, fillSegmentsPerQuarter: invalid, fills: [{ bodyIndex: 0, color: blue }] }), /fillSegmentsPerQuarter/);
+  }
+});
+
+test('high-precision curved fills handle multi-color crossing cylinders without sliver errors (#870)', async () => {
+  const vertical = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 },
+      { id: 'c', kind: 'extrude', sketch: 's', from: -20, height: 40 },
+    ],
+  }).outputs[0].brep;
+  const horizontal = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'circle', plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }, center: [0, 0], radius: 12 },
+      { id: 'c', kind: 'extrude', sketch: 's', from: -20, height: 40 },
+    ],
+  }).outputs[0].brep;
+  const document = projectBreps([vertical, horizontal], {
+    camera: { position: [80, -100, 60], target: [0, 0, 0], up: [0, 0, 1] },
+    segmentsPerQuarter: 12,
+    fillSegmentsPerQuarter: 32,
+    fills: [{ bodyIndex: 0, color: blue }, { bodyIndex: 1, color: orange }],
+  });
+  const svg = renderSvg(document, render);
+  assert.ok(svg.includes(`fill="${blue}"`) && svg.includes(`fill="${orange}"`));
+  assert.ok((await renderPng(document, render)).length > 500);
+});

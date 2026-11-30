@@ -112,9 +112,40 @@ function distinctConsecutive(polygon: XY[]): XY[] {
   if (result.length > 1 && result[0][0] === result[result.length - 1][0] && result[0][1] === result[result.length - 1][1]) result.pop();
   return result;
 }
+function convexWithinClipRoundoff(points: readonly XY[], spend: (count: number) => void): boolean {
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length], dx = b[0] - a[0], dy = b[1] - a[1];
+    for (let j = 0; j < points.length; j++) {
+      spend(1);
+      const point = points[j], px = point[0] - a[0], py = point[1] - a[1], first = dx * py, second = dy * px;
+      const error = 64 * Number.EPSILON * ((Math.abs(b[0]) + Math.abs(a[0])) * Math.abs(py) + Math.abs(dx) * (Math.abs(point[1]) + Math.abs(a[1])) + (Math.abs(b[1]) + Math.abs(a[1])) * Math.abs(px) + Math.abs(dy) * (Math.abs(point[0]) + Math.abs(a[0])) + Math.abs(first) + Math.abs(second));
+      if (first - second < -error) return false;
+    }
+  }
+  return true;
+}
+function monotoneHull(points: readonly XY[], spend: (count: number) => void): XY[] {
+  const turn = (a: XY, b: XY, c: XY) => { spend(3); return polygonAreaSign([a, b, c]); };
+  const sorted = [...points].sort((p, q) => { spend(1); return p[0] - q[0] || p[1] - q[1]; });
+  const distinct = sorted.filter((point, i) => !i || point[0] !== sorted[i - 1][0] || point[1] !== sorted[i - 1][1]);
+  if (distinct.length < 3) return [];
+  const lower: XY[] = [], upper: XY[] = [];
+  for (const point of distinct) {
+    while (lower.length > 1 && turn(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop();
+    lower.push(point);
+  }
+  for (let i = distinct.length - 1; i >= 0; i--) {
+    const point = distinct[i];
+    while (upper.length > 1 && turn(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop();
+    upper.push(point);
+  }
+  lower.pop(); upper.pop();
+  const hull = lower.concat(upper);
+  return hull.length >= 3 && polygonAreaSign(hull) !== 0 ? hull : [];
+}
 function compact(polygon: XY[]): XY[] {
   const result = distinctConsecutive(polygon);
-  return result.length >= 3 && area(result) > 0 ? result : [];
+  return result.length >= 3 && area(result) > 0 && polygonAreaSign(result) > 0 ? result : [];
 }
 /** Split a convex polygon by one affine half-plane, retaining identical shared crossing coordinates. */
 function split(polygon: readonly XY[], value: (point: XY) => number): { inside: XY[]; outside: XY[] } {
@@ -261,7 +292,14 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
       // Certify its convex source and preserve the represented vertex hull;
       // omit only genuinely collinear returned coordinates.
       try { polygon = roundedZeroAreaHull(piece, polygon, spend); }
-      catch (cause) { if (cause instanceof RangeError) fail('NUMERIC', cause.message); throw cause; }
+      catch (cause) {
+        if (cause instanceof RangeError) {
+          if (convexWithinClipRoundoff(piece, spend)) polygon = monotoneHull(polygon, spend);
+          else fail('NUMERIC', cause.message);
+        } else {
+          throw cause;
+        }
+      }
       if (!polygon.length) return;
       sign = polygonAreaSign(polygon);
       if (sign === 0) fail('NUMERIC', 'a noncollinear output hull has no represented area.');
@@ -271,6 +309,17 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     polygon = removeExactPolygonSpurs(polygon, spend);
     if (polygon.length < 3) fail('NUMERIC', 'nonzero fill collapsed during exact spur cancellation.');
     if (sign < 0) polygon.reverse();
+    if (polygon.length > 3) {
+      let hasReflex = false;
+      for (let i = 0; i < polygon.length; i++) {
+        const a = polygon[i], b = polygon[(i + 1) % polygon.length], c = polygon[(i + 2) % polygon.length];
+        if ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) < 0) { hasReflex = true; break; }
+      }
+      if (hasReflex) {
+        polygon = monotoneHull(polygon, spend);
+        if (!polygon.length) return;
+      }
+    }
     polygonCount++;
     if (polygonCount > limits.fragments) fail('BUDGET', 'output polygon budget exceeded.');
     polygons.push(polygon);
