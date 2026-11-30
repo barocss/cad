@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2357: [Sweep along a rational spline with one simple interior knot](notes/rational-spline-simple-knot-sweep-2026-11-30/README.md), #785. Certify exact homogeneous spans and preserve the original spline and fit parameter through desktop and local Agent edits.
+
 - D2356: [Sweep a mixed section across a rational cubic join](notes/rational-cubic-sweep-join-2026-11-30/README.md), #785. Prove matching velocity in the authored knot units and verify the fitted join in desktop Studio and the local Agent.
 
 - D2355: [Sweep a mixed section along a rational open cubic](notes/rational-open-cubic-sweep-2026-11-30/README.md), #785. Keep the native rail parameter, prove clearance and verify the fitted result in desktop Studio and the local Agent.

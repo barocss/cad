@@ -125,24 +125,44 @@ function clears(points: readonly Vector[], radius: bigint, coordinateScale: bigi
   return left < right;
 }
 
-function continuousJoin(values: Vector, weights: Vector, knots: readonly number[], budget: ProofBudget): boolean {
-  if (knots.length === 2) return true;
+type SpanWidths = readonly [left: bigint, right: bigint];
+
+function exactWidths(knots: readonly number[], budget: ProofBudget): SpanWidths {
   const times = knots.map(binary64Dyadic), exponent = times.reduce((largest, value) => Math.max(largest, value.k), 0);
   const [start, join, end] = times.map(value => budget.check(value.m << BigInt(exponent - value.k)));
+  return [budget.add(join, -start), budget.add(end, -join)];
+}
+
+function continuousJoin(values: Vector, weights: Vector, [left, right]: SpanWidths, budget: ProofBudget): boolean {
   // Compare authored D1 on each side. The shared endpoint weight and the cubic degree cancel.
-  const leftFactor = budget.multiply(weights[2], budget.add(end, -join));
-  const rightFactor = budget.multiply(weights[4], budget.add(join, -start));
+  const leftFactor = budget.multiply(weights[2], right);
+  const rightFactor = budget.multiply(weights[4], left);
   return axes.every(i => budget.multiply(leftFactor, budget.add(values[9 + i], -values[6 + i]))
     === budget.multiply(rightFactor, budget.add(values[12 + i], -values[9 + i])));
 }
 
-/** Sufficient full-interval source clearance for one or two clamped cubic Bézier spans.
+/** Insert the simple knot twice in homogeneous coordinates. Both Bézier spans share one positive scale. */
+function extractSimpleKnotSpans(points: readonly Vector[], [left, right]: SpanWidths, budget: ProofBudget): Vector[][] {
+  const total = budget.add(left, right), square = budget.multiply(total, total);
+  const blend = (a: Vector, b: Vector) => a.map((value, i) =>
+    budget.add(budget.multiply(right, value), budget.multiply(left, b[i])));
+  const scaled = (point: Vector, factor: bigint) => point.map(value => budget.multiply(value, factor));
+  const [a, b, c, d, e] = points;
+  const before = blend(b, c), after = blend(c, d), join = blend(before, after);
+  return [
+    [scaled(a, square), scaled(b, square), scaled(before, total), join],
+    [join, scaled(after, total), scaled(d, square), scaled(e, square)],
+  ];
+}
+
+/** Sufficient full-interval source clearance for a clamped cubic with one span or a single internal knot.
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
   paddedRadius: number): 'clear' | 'uncertified' | 'discontinuous' {
-  const spanCount = knots.length - 1;
-  if ((spanCount !== 1 && spanCount !== 2) || poles.length !== 3 * spanCount + 1
+  const oneSpan = knots.length === 2 && poles.length === 4;
+  const twoSpans = knots.length === 3 && (poles.length === 5 || poles.length === 7);
+  if ((!oneSpan && !twoSpans) || knots.some(knot => !Number.isFinite(knot))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
     || weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return 'uncertified';
@@ -153,12 +173,15 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const scale = budget.check(1n << BigInt(exponent));
     const values = exact.map(value => budget.check(value.m << BigInt(exponent - value.k)));
     const exactWeights = values.slice(3 * poles.length, -1);
-    if (!continuousJoin(values, exactWeights, knots, budget)) return 'discontinuous';
+    const widths = twoSpans ? exactWidths(knots, budget) : undefined;
+    if (widths && (widths[0] <= 0n || widths[1] <= 0n)) return 'uncertified';
+    if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, widths, budget)) return 'discontinuous';
     // Translate by the original first pole exactly. X and W share the same homogeneous scale.
     const points = poles.map((_, i) => axes.map(axis =>
       budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
       .concat(budget.multiply(exactWeights[i], scale)));
-    const spans = spanCount === 1 ? [points] : [points.slice(0, 4), points.slice(3)];
+    const spans = !widths ? [points] : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
+      : [points.slice(0, 4), points.slice(3)];
     const velocities = spans.flatMap(span => {
       const spanWeights = span.map(point => point[3]);
       return transpose(velocityNumerators(span, spanWeights, derivative(spanWeights, budget), budget));

@@ -5,24 +5,28 @@ import type { Curve, Point } from '../types.js';
 
 export type OpenRmfStation = { parameter: number; center: Point; tangent: Point };
 
-export function hasRationalBezierSpans(path: Curve, knots: readonly number[]): boolean {
-  if ((knots.length !== 2 && knots.length !== 3) || path.controlPoints.length !== 3 * (knots.length - 1) + 1
-    || path.weights.length !== path.controlPoints.length || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
+export function hasSupportedRationalKnots(path: Curve, knots: readonly number[]): boolean {
+  const poleCount = path.controlPoints.length;
+  if ((knots.length !== 2 && knots.length !== 3) || path.knots.length !== poleCount + 4
+    || path.weights.length !== poleCount || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
   const start = knots[0], end = knots[knots.length - 1];
-  const internal = knots.length === 3 ? [knots[1], knots[1], knots[1]] : [];
+  const join = knots[1];
+  const internal = knots.length === 2 ? [] : poleCount === 5 ? [join] : [join, join, join];
   const expected = [start, start, start, start, ...internal, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
 }
 
 /** Quotient velocity and the second-derivative term needed for normal curvature at the start. */
-export function rationalRailStart(path: Curve): { velocity: Point; accelerationForFold: Point } {
+export function rationalRailStart(path: Curve, knots: readonly number[]): { velocity: Point; accelerationForFold: Point } {
   const [p0, p1, p2] = path.controlPoints;
   const [w0, w1, w2] = path.weights;
   const ratio1 = w1 / w0, ratio2 = w2 / w0;
   const velocity = scale(sub(p1, p0), 3 * ratio1);
   // The other D2 terms are parallel to the tangent. Omit them before projecting
   // into the normal plane to avoid cancellation at large weight ratios.
-  return { velocity, accelerationForFold: scale(sub(p2, p0), 6 * ratio2) };
+  // In a simple-knot spline the second extracted Bézier pole includes this fraction of p2.
+  const p2Fraction = path.controlPoints.length === 5 ? (knots[1] - knots[0]) / (knots[2] - knots[0]) : 1;
+  return { velocity, accelerationForFold: scale(sub(p2, p0), 6 * ratio2 * p2Fraction) };
 }
 
 /** Sample every certified span in its authored parameter units, with one station at the shared join. */
@@ -33,7 +37,7 @@ export function sampleRationalRail(path: Curve, knots: readonly number[], interv
     const start = knots[span], end = knots[span + 1];
     for (let i = span ? 1 : 0; i <= intervals; i++) {
       const parameter = i === intervals ? end : start + (end - start) * (i / intervals);
-      const center = evaluate(parameter), atJoin = i === intervals && span === 0 && knots.length === 3;
+      const center = evaluate(parameter), atJoin = i === intervals && span === 0 && path.controlPoints.length === 7;
       // The general derivative evaluator refuses a knot of multiplicity three. Here the source
       // proof has matched the two one-sided velocities exactly, so use the original left endpoint.
       const d1 = atJoin ? { point: path.controlPoints[3],
