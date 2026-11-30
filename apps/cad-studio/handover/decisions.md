@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2367: [Sweep a short nonquarter circular arc](notes/open-sweep-short-arc-2026-11-30/README.md), #785. Preserve the original endpoints, exact tangent intersection and native cap trims.
+
 - D2366: [Sweep a section with an oblique-radius quarter arc](notes/open-sweep-oblique-quarter-arc-2026-11-30/README.md), #785. Use exact quarter rotations and keep the original rational circle controls and cap trims.
 
 - D2365: [Sweep a convex section with an oblique straight edge](notes/open-sweep-oblique-section-2026-11-30/README.md), #785. Admit the original profile by exact tangent winding and keep its native line and arc trims.

@@ -12,10 +12,11 @@ type Dyadic = { m: bigint; k: number };
 type PlaneVector = readonly [Dyadic, Dyadic];
 const lineKnots = [0, 0, 1, 1];
 const quadraticStart = [0, 0, 0];
+const quadraticKnots = [0, 0, 0, 1, 1, 1];
 const axes = [0, 1, 2];
 
 export interface OpenRmfMixedProfile {
-  /** Original XY section curves. Quarter-arc handles are their exact tangent intersections. */
+  /** Original XY section curves. Arc handles are their exact tangent intersections. */
   readonly curves: readonly Curve[];
   /** The same rational curves in the enclosing rectangle's parameter chart. */
   readonly uvCurves: readonly Curve[];
@@ -64,15 +65,42 @@ const quarterTurn = ([x, y]: PlaneVector): PlaneVector => [negative(y), x];
 const lowerHalf = ([x, y]: PlaneVector): boolean => y.m < 0n || (y.m === 0n && x.m < 0n);
 const crossesWindingCut = (from: PlaneVector, to: PlaneVector): boolean => lowerHalf(from) && !lowerHalf(to);
 
+const crossXY = (a: PlaneVector, b: PlaneVector): Dyadic => minus(times(a[0], b[1]), times(a[1], b[0]));
+const dotXY = (a: PlaneVector, b: PlaneVector): Dyadic => plus(times(a[0], b[0]), times(a[1], b[1]));
+
 function forwardJoin(a: PlaneVector, b: PlaneVector): boolean {
-  const cross = minus(times(a[0], b[1]), times(a[1], b[0])).m;
-  const dot = plus(times(a[0], b[0]), times(a[1], b[1])).m;
+  const cross = crossXY(a, b).m, dot = dotXY(a, b).m;
   return cross >= 0n && dot >= 0n && (cross !== 0n || dot !== 0n);
 }
 
-/** A bounded sufficient convexity admission: positive quarter arcs and forward joins turn once. */
+/** Divide by a positive dyadic only when the quotient has a power-of-two denominator. */
+function divideDyadic(numerator: Dyadic, denominator: Dyadic): Dyadic | undefined {
+  let odd = denominator.m, exponent = numerator.k - denominator.k;
+  while (!(odd & 1n)) { odd >>= 1n; exponent++; }
+  if (numerator.m % odd !== 0n) return;
+  const quotient = numerator.m / odd;
+  return exponent < 0 ? { m: quotient << BigInt(-exponent), k: 0 } : reduced({ m: quotient, k: exponent });
+}
+
+function shortArc(a: PlaneVector, b: PlaneVector): { handle: PlaneVector; weight: number } | undefined {
+  const radius2 = dotXY(a, a), dot = dotXY(a, b);
+  if (dot.m <= 0n || crossXY(a, b).m <= 0n || !same(radius2, dotXY(b, b))) return;
+  const sum = plus(radius2, dot);
+  const x = divideDyadic(times(radius2, plus(a[0], b[0])), sum);
+  const y = divideDyadic(times(radius2, plus(a[1], b[1])), sum);
+  if (!x || !y) return;
+
+  // Convert the positive squared half-angle cosine to binary64. This rounding
+  // applies to the weight only. The endpoints and tangent intersection are exact.
+  const exponent = Math.max(sum.k, radius2.k);
+  const ratio = (sum.m << BigInt(exponent - sum.k + 60)) / (radius2.m << BigInt(exponent - radius2.k + 1));
+  const weight = Math.sqrt(Number(ratio) * 2 ** -60);
+  if (weight < 1) return { handle: [x, y], weight };
+}
+
+/** A bounded sufficient convexity admission: positive circular arcs and forward joins turn once. */
 export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with quarter-turn arcs and at most eight sides.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with quarter-turn arcs or short arcs with exact tangent intersections, and at most eight sides.');
   if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
   const loop = buildProfileLoop(outer);
   const tangents: { start: PlaneVector; end: PlaneVector }[] = [];
@@ -89,10 +117,19 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
     const quarter = quarterTurn(first), half = quarterTurn(quarter), threeQuarters = quarterTurn(half);
     const radii = [first, quarter, half, threeQuarters];
     const quarters = radii.findIndex(([x, y]) => same(x, last[0]) && same(y, last[1]));
-    if (quarters < 1 || segment.sweep <= 0) return unsupported();
+    if (segment.sweep <= 0) return unsupported();
 
     const cx = binary64Dyadic(center[0]), cy = binary64Dyadic(center[1]);
     const atRadius = ([x, y]: PlaneVector): Point => [stored(plus(cx, x), refuse), stored(plus(cy, y), refuse), 0];
+    if (quarters < 1) {
+      const span = shortArc(first, last);
+      if (!span) return unsupported();
+      const from = quarter, to = quarterTurn(last);
+      tangents.push({ start: from, end: to });
+      if (crossesWindingCut(from, to)) wraps++;
+      return { kind: 'curve', id, degree: 2, knots: quadraticKnots,
+        controlPoints: [start, atRadius(span.handle), end], weights: [1, span.weight, 1] };
+    }
     const arcTangents = [quarter, half, threeQuarters, first];
     const points: Point[] = [start], weights = [1], knots = quadraticStart.slice();
     for (let i = 0; i < quarters; i++) {

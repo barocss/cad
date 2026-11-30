@@ -80,7 +80,7 @@ test('an oblique arc itself may cross the winding cut', () => {
   assert.ok(checkBrep(brep, { strict: true }).valid);
 });
 
-test('equal radii alone do not admit an oblique nonquarter arc', () => {
+test('a short oblique arc still requires an exact cap chart', () => {
   const segments = [...outline];
   segments[2] = { ...segments[2], start: [0.5, -0.375] };
   segments[3] = { ...segments[3], start: [0.5, 0.375] };
