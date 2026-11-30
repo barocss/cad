@@ -713,21 +713,33 @@ function sidePoint(at: (u: number, v: number) => Point, U: readonly number[], V:
  * samples, which were evaluated without fault. K13, D244.)
  */
 function nearBoundary(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], sides: Float64Array[], p: Point, near: number): boolean {
-  let side = 0, best = 0, bestD = Infinity;
-  for (let k = 0; k < 4; k++) for (let i = 0; i <= ISO_SAMPLES; i++) {
-    const s = sides[k], dx = s[3 * i] - p[0], dy = s[3 * i + 1] - p[1], dz = s[3 * i + 2] - p[2];
-    // A norm cannot be smaller than a component. bestD is still above near, or an earlier sample returned.
-    if (Math.abs(dx) > bestD || Math.abs(dy) > bestD || Math.abs(dz) > bestD) continue;
-    const d = Math.hypot(dx, dy, dz);
-    if (d <= near) return true;
-    if (d < bestD) { bestD = d; side = k; best = i; }
+  let side = 0, best = 0, bestD = Infinity, bestD2 = Infinity;
+  const near2 = near * near, px = p[0], py = p[1], pz = p[2];
+  for (let k = 0; k < 4; k++) {
+    const s = sides[k];
+    for (let i = 0, o = 0; i <= ISO_SAMPLES; i++, o += 3) {
+      const dx = s[o] - px, dy = s[o + 1] - py, dz = s[o + 2] - pz;
+      // A norm cannot be smaller than a component. bestD is still above near, or an earlier sample returned.
+      if (Math.abs(dx) > bestD || Math.abs(dy) > bestD || Math.abs(dz) > bestD) continue;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= near2) {
+        if (Math.hypot(dx, dy, dz) <= near) return true;
+      }
+      if (d2 < bestD2) {
+        const d = Math.hypot(dx, dy, dz);
+        if (d <= near) return true;
+        if (d < bestD) { bestD = d; bestD2 = d2; side = k; best = i; }
+      }
+    }
   }
   if (bestD <= near) return true;
   let a = Math.max(0, best - 1) / ISO_SAMPLES, b = Math.min(ISO_SAMPLES, best + 1) / ISO_SAMPLES;
   const g = (Math.sqrt(5) - 1) / 2;
   let x1 = b - g * (b - a), x2 = a + g * (b - a), f1 = sideDistance(at, U, V, side, x1, p), f2 = sideDistance(at, U, V, side, x2, p);
+  if (f1 <= near || f2 <= near) return true;
   for (let it = 0; it < 60 && b - a > 1e-15; it++) {
-    if (f1 < f2) { b = x2; x2 = x1; f2 = f1; x1 = b - g * (b - a); f1 = sideDistance(at, U, V, side, x1, p); } else { a = x1; x1 = x2; f1 = f2; x2 = a + g * (b - a); f2 = sideDistance(at, U, V, side, x2, p); }
+    if (f1 < f2) { b = x2; x2 = x1; f2 = f1; x1 = b - g * (b - a); f1 = sideDistance(at, U, V, side, x1, p); if (f1 <= near) return true; }
+    else { a = x1; x1 = x2; f1 = f2; x2 = a + g * (b - a); f2 = sideDistance(at, U, V, side, x2, p); if (f2 <= near) return true; }
   }
   return Math.min(bestD, f1, f2) <= near;
 }
