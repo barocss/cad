@@ -2,6 +2,7 @@ import { curveEvaluator } from '../core/math.js';
 import { add, cross, dist, dot, len, lerp, scale, sub } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import type { OpenRmfStation } from './open-rmf-rational-rail.js';
+import { varyClosedSweepSection, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { transportedSweepAxes } from './rmf-sweep-frames.js';
 
 export type SweepRailSpan = { start: number; end: number; poles: Point[] };
@@ -37,7 +38,7 @@ export function checkClosedSweepJoins(spans: readonly SweepRailSpan[], refuse: R
   }
 }
 
-function closedFrames(stations: readonly OpenRmfStation[], spans: readonly SweepRailSpan[], corners: Section, initialX: Point, guide?: ClosedSweepGuide) {
+function closedFrames(stations: readonly OpenRmfStation[], spans: readonly SweepRailSpan[], corners: Section, initialX: Point, guide?: ClosedSweepGuide, law?: ClosedSweepSectionLaw) {
   const intervalsPerSpan = (stations.length - 1) / spans.length;
   const motions = spans.map(cubicMotion);
   const raw = guide ? [] : transportedSweepAxes(stations, initialX), last = stations.length - 1;
@@ -51,7 +52,7 @@ function closedFrames(stations: readonly OpenRmfStation[], spans: readonly Sweep
       lengths.push(lengths[lengths.length - 1] + step * (speed(0) + 4 * speed(0.5) + speed(1)) / 6);
     }
   }
-  const railLengthMM = lengths[last];
+  const railLengthMM = lengths[last], start = spans[0].start, width = spans[spans.length - 1].end - start;
   const at = (i: number): FitStation => {
     const j = i === last ? 0 : i, index = Math.floor(j / intervalsPerSpan);
     const { center, tangent, parameter } = stations[j];
@@ -65,9 +66,10 @@ function closedFrames(stations: readonly OpenRmfStation[], spans: readonly Sweep
     // The Bishop derivative is tangent-only. The distributed roll adds the in-plane derivative.
     const dx = aligned?.dx ?? add(scale(tangent, -dot(x, tangentDerivative)), scale(y, roll));
     const dy = aligned ? add(cross(tangentDerivative, x), cross(tangent, dx)) : sub(scale(tangent, -dot(y, tangentDerivative)), scale(x, roll));
+    const basis = law && j !== 0 ? varyClosedSweepSection({ x, y, dx, dy }, law, (parameter - start) / width, width) : { x, y, dx, dy };
     const carry = (origin: Point, u: Point, v: Point, k: number): Point => add(origin, add(scale(u, corners[k][0]), scale(v, corners[k][1])));
     return { parameter: i === last ? stations[last].parameter : parameter,
-      corners: four(k => carry(center, x, y, k)), derivatives: four(k => carry(velocity, dx, dy, k)) };
+      corners: four(k => carry(center, basis.x, basis.y, k)), derivatives: four(k => carry(velocity, basis.dx, basis.dy, k)) };
   };
   return { sections: stations.map((_, i) => at(i)), correctionRadians, railLengthMM };
 }
@@ -100,9 +102,9 @@ function fitCarrier(id: string, samples: readonly FitStation[]): Four<Curve> {
 }
 
 export function fitClosedSweep(id: string, stations: readonly OpenRmfStation[], spans: readonly SweepRailSpan[],
-  corners: Section, initialX: Point, fitTargetMM: number, refuse: Refuse, guide?: ClosedSweepGuide) {
-  const coarse = closedFrames(stations.filter((_, i) => i % 2 === 0), spans, corners, initialX, guide);
-  const dense = closedFrames(stations, spans, corners, initialX, guide);
+  corners: Section, initialX: Point, fitTargetMM: number, refuse: Refuse, guide?: ClosedSweepGuide, law?: ClosedSweepSectionLaw) {
+  const coarse = closedFrames(stations.filter((_, i) => i % 2 === 0), spans, corners, initialX, guide, law);
+  const dense = closedFrames(stations, spans, corners, initialX, guide, law);
   let frameConvergenceMM = 0;
   coarse.sections.forEach((s, i) => s.corners.forEach((p, k) => { frameConvergenceMM = Math.max(frameConvergenceMM, dist(p, dense.sections[2 * i].corners[k])); }));
   if (!(frameConvergenceMM <= fitTargetMM / 16))
@@ -112,8 +114,8 @@ export function fitClosedSweep(id: string, stations: readonly OpenRmfStation[], 
     : { correctionRadians, railLengthMM };
   let sampledDeviationMM = Infinity;
   const intervals = dense.sections.length - 1;
-  // A guided History edit must keep the same longitudinal face and edge intervals.
-  for (const divisions of guide ? [4] : [1, 2, 4]) {
+  // Guide and section-law edits keep the same longitudinal face and edge intervals.
+  for (const divisions of guide || law ? [4] : [1, 2, 4]) {
     const count = spans.length * divisions, step = intervals / count;
     const carriers: Four<Curve>[] = [];
     sampledDeviationMM = 0;

@@ -673,6 +673,9 @@ const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? []);
 
 export const SWEEP_CURVE = 'sweep-curve';
 
+export const sweepMidpointTwist = { key: 'sweepTwist', label: 'Midpoint twist', kind: 'deg', min: -180, max: 180 } as const;
+export const sweepMidpointScale = { key: 'sweepScale', label: 'Midpoint scale', kind: 'ratio', min: 0 } as const;
+
 const sweepRepresentations = [
   { value: 'faceted', label: 'Faceted' },
   { value: 'exact', label: 'Exact circular arc' },
@@ -790,15 +793,16 @@ export const sweepCurveCommand: Command = {
     const p = oneProfile(ctx), rail = pickedPath(ctx);
     const options = typeof rail === 'string' ? sweepRepresentations :
       sweepRepresentations.map(item => ({ ...item, label: sweepRepresentationLabel(item.value, rail.path) }));
-    const guides = values?.representation === 'exact' && typeof rail !== 'string' ? sweepGuideChoices(ctx.doc, rail.path, ctx.direct?.[0]) : [];
+    const closed = values?.representation === 'exact' && typeof rail !== 'string' && closedCubic(rail.path);
+    const guides = closed ? sweepGuideChoices(ctx.doc, rail.path, ctx.direct?.[0]) : [];
     const guideField: Field[] = guides.length ? [{ key: 'guide', label: 'Section guide', kind: 'choice',
       options: [{ value: '', label: 'Automatic' }, ...guides.map(({ value, label }) => ({ value, label }))] }] : [];
-    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...guideField,
+    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...guideField, ...(closed ? [sweepMidpointTwist, sweepMidpointScale] : []),
       ...opFields(!!(p && baseOf(ctx, p.node) && !exactSweepMode(values?.representation)))];
   },
   defaults: (ctx): Values => {
     const p = oneProfile(ctx);
-    return { representation: 'faceted', guide: '', ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
+    return { representation: 'faceted', guide: '', sweepTwist: 0, sweepScale: 1, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
   },
   derive: (_ctx, values, changed) => changed.includes('representation') ? { ...values, op: 'new' } : values,
   steps: (ctx, values) => {
@@ -816,11 +820,14 @@ export const sweepCurveCommand: Command = {
     const mode = exactSweepMode(v.representation);
     if (mode) {
       if (v.op === 'join' || v.op === 'cut') throw refusal('VALUE', 'Exact Sweep creates a new body.');
-      const guide = mode === 'exact' && closedCubic(path.path) && v.guide
+      const closed = mode === 'exact' && closedCubic(path.path);
+      const guide = closed && v.guide
         ? sweepGuideChoices(ctx.doc, path.path, ctx.direct?.[0]).find(item => item.value === v.guide)?.guide : undefined;
-      if (mode === 'exact' && closedCubic(path.path) && v.guide && !guide)
+      if (closed && v.guide && !guide)
         throw refusal('VALUE', 'Choose a visible closed cubic guide with the same knots as the rail.');
-      return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path, mode, ...(guide ? { guide } : {}) });
+      const sectionLaw = closed ? { twist: Number(v.sweepTwist ?? 0), scale: Number(v.sweepScale ?? 1) } : undefined;
+      return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path, mode,
+        ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}) });
     }
     return combine(withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path }), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },

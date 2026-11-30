@@ -10,6 +10,7 @@ import { BrepError, checkBrep, type Brep, type BrepCoedge } from './brep-core.js
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { trimExactSweepEnd } from './exact-sweep-end-trim.js';
+import type { ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { openRmfSweep, type OpenSweepFitReport } from './open-rmf-sweep.js';
 import { closedRacetrackRail, racetrackSweep, rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
 import { glueAtSharedFace } from './brep-glue.js';
@@ -26,6 +27,7 @@ interface ExactSweepInput {
   readonly holes?: readonly (readonly ProfileSegmentInput[])[];
   readonly path: Curve;
   readonly guide?: Curve;
+  readonly sectionLaw?: ClosedSweepSectionLaw;
   readonly xAxis: Point;
   readonly yAxis: Point;
   readonly sideTags?: SideTags;
@@ -1535,7 +1537,9 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
 
 /** Build a native solid by carrying a profile along a selected world-space path. */
 export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
-  const { id, mode, outer, holes = [], path, guide, xAxis, yAxis, sideTags } = input;
+  const { id, mode, outer, holes = [], path, guide, sectionLaw, xAxis, yAxis, sideTags } = input;
+  if (sectionLaw && (mode !== 'exact' || path.degree !== 3))
+    return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
   if (guide && (mode !== 'exact' || path.degree !== 3))
     return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
   const disk = circleOf(outer), profileRadius = disk && circleRadius(disk);
@@ -1571,7 +1575,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     return place({ brep: brepFromPrismatic(prism, { id }), mass: density => prismaticMassProperties(prism, density) }, axes, offset);
   }
 
-  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide);
+  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide, sectionLaw);
 
   const perpendicularEnds = perpendicularQuarterEnds(path, refuse);
   if (perpendicularEnds) {

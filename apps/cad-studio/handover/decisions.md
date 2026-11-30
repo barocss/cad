@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2376: [Vary twist and scale along a closed cubic Sweep](notes/closed-cubic-sweep-section-law-2026-11-30/README.md), #786. Verify independent controls, native seam, History and local Agent approval.
+
 - D2375: [Orient a closed cubic Sweep with a guide](notes/closed-cubic-sweep-guide-2026-11-30/README.md), #786. Verify transverse alignment, the native seam, History replacement and local Agent approval.
 
 - D2374: [Correct the frame of a closed cubic Sweep](notes/closed-cubic-sweep-frame-2026-11-30/README.md), #786. Verify length-based correction, one native ring, Studio History and explicit local Agent approval.

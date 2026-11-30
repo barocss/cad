@@ -1079,6 +1079,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           controlPoints: input.controlPoints as Point[], weights: input.weights as number[] };
         try { validateCurve(guide); } catch (cause) { fail('INPUT', `[SWEEP_GUIDE] ${cause instanceof Error ? cause.message : String(cause)}`); }
       }
+      const sectionLaw = f.sectionLaw;
+      if (sectionLaw !== undefined && (!isRecord(sectionLaw) || mode !== 'exact'))
+        fail('INPUT', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail and a section law record.');
       const m = sk.frame?.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
       const xAxis: Point = [m[0], m[3], m[6]], yAxis: Point = [m[1], m[4], m[7]];
       if (mode === 'exact' || mode === 'exact-straight') {
@@ -1087,7 +1090,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           : 'Exact circular-arc sweep needs one outer profile without separate regions.');
         return () => {
           if (profiling) profiling.sweeps++;
-          const { brep, mass, sweepFit } = exactSweep({ id: at, mode, outer: sk.outer, holes: sk.holes, path: curve, guide, xAxis, yAxis, sideTags: sk.tags }, fail);
+          const { brep, mass, sweepFit } = exactSweep({ id: at, mode, outer: sk.outer, holes: sk.holes, path: curve, guide, sectionLaw, xAxis, yAxis, sideTags: sk.tags }, fail);
           return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass, ...(sweepFit ? { sweepFit } : {}) }] };
         };
       }

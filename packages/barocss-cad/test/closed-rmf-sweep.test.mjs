@@ -117,3 +117,71 @@ test('guide refuses a tangent between stations and incompatible closed guide joi
   broken.controlPoints.at(-2)[2] += 1;
   assert.throws(() => evaluateCadPart(guided(broken)), error => error.code === 'SWEEP_GUIDE' && /matching velocity/.test(error.message));
 });
+
+function withSectionLaw(sectionLaw, doc = authored()) {
+  return { ...doc, features: [doc.features[0], { ...doc.features[1], sectionLaw }] };
+}
+
+test('closed Sweep varies section twist and size independently with the same native seam and charts', () => {
+  const guide = guideCurve(8, 20);
+  const source = guided(guide);
+  const railCurve = { ...rail, kind: 'curve', id: 'rail' };
+  const guideNurbs = { ...guide, kind: 'curve', id: 'guide' };
+  const laws = [{ twist: 0, scale: 1 }, { twist: 60, scale: 1 },
+    { twist: 0, scale: 1.5 }, { twist: -60, scale: 1.5 }];
+  const reference = [];
+  for (const sectionLaw of laws) {
+    const snapshot = evaluateCadPart(withSectionLaw(sectionLaw, source)), [output] = snapshot.outputs;
+    const { brep, sweepFit } = output, check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid, check.issues.join(', '));
+    assert.deepEqual(check.topology.map(({ genus, shells }) => [genus, shells]), [[1, 1]]);
+    assert.equal(sweepFit.spanCount, 16);
+    assert.ok(sweepFit.sampledDeviationMM <= sweepFit.fitTargetMM);
+    const walls = brep.faces.filter(face => face.name.startsWith('w.side0#')).map(face => face.surface);
+    const at = t => walls.find(surface => t >= surfaceDomain(surface).v[0] && t <= surfaceDomain(surface).v[1]);
+    const expected = (u, t) => {
+      const center = evaluateCurve(railCurve, t);
+      const velocity = t > 0 && t < 4 && Number.isInteger(t)
+        ? controlPoints[t * 3 + 1].map((x, i) => 3 * (x - center[i])) : evaluateCurveD1(railCurve, t).derivative;
+      const tangent = velocity.map(x => x / Math.hypot(...velocity));
+      const offset = evaluateCurve(guideNurbs, t).map((x, i) => x - center[i]);
+      const dot = offset.reduce((sum, x, i) => sum + x * tangent[i], 0);
+      const transverse = offset.map((x, i) => x - dot * tangent[i]);
+      const x = transverse.map(v => v / Math.hypot(...transverse));
+      const y = x.map((_, i) => tangent[(i + 1) % 3] * x[(i + 2) % 3] - tangent[(i + 2) % 3] * x[(i + 1) % 3]);
+      const blend = Math.sin(Math.PI * t / 4) ** 2;
+      const angle = sectionLaw.twist * blend * Math.PI / 180, size = 1 - blend + sectionLaw.scale * blend;
+      const horizontal = 2 * u - 1;
+      return center.map((p, i) => p + size * ((horizontal * Math.cos(angle) + Math.sin(angle)) * x[i]
+        + (horizontal * Math.sin(angle) - Math.cos(angle)) * y[i]));
+    };
+    for (const t of [0, 0.37, 1.25, 2, 3.59, 4]) for (const u of [0, 0.3, 1]) {
+      const bound = [0, 1.25, 2, 4].includes(t) ? 2e-11 : sweepFit.fitTargetMM;
+      assert.ok(distance(evaluateSurface(at(t),u,t), expected(u,t)) < bound, `section at ${t}, ${u}`);
+    }
+    const h = 1e-5, t = 1.25, u = 0.3, after = expected(u,t + h);
+    const derivative = expected(u,t - h).map((v, i) => (after[i] - v) / (2 * h));
+    assert.ok(distance(evaluateSurfaceD1(at(t),u,t).dv, derivative) < 3e-7);
+    const first = evaluateSurfaceD1(walls[0],0.5,0), last = evaluateSurfaceD1(walls.at(-1),0.5,4);
+    assert.deepEqual(first.point, last.point);
+    assert.ok(distance(first.dv,last.dv) < 2e-11);
+    const names = brep.edges.map(edge => edge.name);
+    if (reference.length) assert.deepEqual(names, reference);
+    else reference.push(...names);
+    const reopened = loadCadPart(saveCadPart(snapshot));
+    assert.deepEqual(reopened.document.features[1].sectionLaw, sectionLaw);
+    assert.deepEqual(reopened.outputs[0].brep, brep);
+  }
+});
+
+test('closed Sweep offers the same section law with automatic transport and refuses invalid or oversized laws', () => {
+  const first = evaluateCadPart(withSectionLaw({ twist: 30, scale: 1.15 })).outputs[0];
+  const second = evaluateCadPart(withSectionLaw({ twist: -30, scale: 0.8 })).outputs[0];
+  assert.ok(checkBrep(first.brep, { strict: true }).valid);
+  assert.ok(checkBrep(second.brep, { strict: true }).valid);
+  assert.deepEqual(first.brep.edges.map(edge => edge.name),second.brep.edges.map(edge => edge.name));
+  assert.notDeepEqual(first.brep.vertices,second.brep.vertices);
+  for (const law of [{ twist: 181, scale: 1 }, { twist: 0, scale: 0 }, { twist: 0, scale: -1 }])
+    assert.throws(() => evaluateCadPart(withSectionLaw(law)), err => err.code === 'SWEEP_SECTION_LAW');
+  assert.throws(() => evaluateCadPart(withSectionLaw({ twist: 0, scale: 50 })), err => err.code === 'OPEN_SWEEP_CLEARANCE');
+});

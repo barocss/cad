@@ -31,7 +31,7 @@ import type { StudioDoc } from '../engine/doc';
 // sketch node, so every feature made from it follows).
 import { sectionLabel, frameGeometry, HOLE_PLANE, withExtrusionHeight, type Axis, type Dim, type FrameCorners, type FrameNotch, type HolePattern, type ModelNode, type SketchNode } from '../engine/doc';
 import { outlineFields } from '../sketch/outlineFields';
-import { racetrackPathPattern, sweepGuideChoices } from './profileCommands';
+import { racetrackPathPattern, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist } from './profileCommands';
 import { outlineOf } from '../sketch/loops';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import type { BearingAssemblyContext, BearingAssemblyInput } from '../engine/bearingContext';
@@ -508,6 +508,23 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       const rectangle = node.mode === 'exact' && sketch?.kind === 'sketch' && sketch.profile === 'rectangle'
         && !sketch.holes?.length && racetrackPathPattern(node.path);
       const fields = sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
+      if (node.sectionLaw || node.guide) {
+        fields.push({
+          kind: 'number', key: sweepMidpointTwist.key, label: sweepMidpointTwist.label, unit: '°',
+          get: n => self<typeof node>(n).sectionLaw?.twist ?? 0,
+          set: (n, twist) => {
+            const current = self<typeof node>(n);
+            return replace(n, i, { ...current, sectionLaw: { twist, scale: current.sectionLaw?.scale ?? 1 } });
+          },
+        }, {
+          kind: 'number', key: sweepMidpointScale.key, label: sweepMidpointScale.label,
+          get: n => self<typeof node>(n).sectionLaw?.scale ?? 1,
+          set: (n, scale) => {
+            const current = self<typeof node>(n);
+            return replace(n, i, { ...current, sectionLaw: { twist: current.sectionLaw?.twist ?? 0, scale } });
+          },
+        });
+      }
       if (!node.guide || !scope?.doc) return fields;
       const available = sweepGuideChoices(scope.doc, node.path);
       const saved = scope.doc.nodes?.[i], original = (saved?.kind === 'sweep-curve' ? saved.guide : undefined) ?? node.guide;
