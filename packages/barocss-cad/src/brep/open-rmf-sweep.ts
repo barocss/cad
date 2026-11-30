@@ -75,7 +75,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats, or five entries arranged as a double and a triple or as two doubles and a simple.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most five entries counting repeats and at most three entries at each knot.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -450,14 +450,14 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
   const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse);
   const knots = [...new Set(path.knots)];
-  // Keep the polynomial fallback. Split a three-span rational rail at either kind of curvature join.
+  // Keep the polynomial fallback and split the supported rational layouts at curvature jumps.
   const splitLayout = knots.length === 3 && path.controlPoints.length === 6
     || knots.length === 4 && hasSupportedRationalKnots(path, knots)
     || knots.length === 5 && rail.kind === 'rational';
   const interior = path.knots.slice(4, -4);
   const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
     const count = path.knots.filter(knot => knot === at).length;
-    return count === 2 || (count === 3 && knots.length === 4 && rail.kind === 'rational');
+    return count === 2 || (count === 3 && rail.kind === 'rational');
   }) : [];
   let initial: Axes, stations: Station[];
   if (rail.kind === 'rational') {

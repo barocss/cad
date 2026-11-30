@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2383: [Sweep across a triple knot on a four-span rational rail](notes/rational-sweep-four-span-triple-2026-11-30/README.md), #785. Verify exact source velocity, the shared section and native derivative continuity at the two simple knots.
+
 - D2382: [Sweep across two double knots on a four-span rational rail](notes/rational-sweep-four-span-two-double-2026-11-30/README.md), #785. Verify two exact shared sections and native derivative continuity at the simple knot.
 
 - D2381: [Sweep across an adjacent double and triple knot](notes/rational-sweep-adjacent-repeated-knots-2026-11-30/README.md), #785. Verify matching source velocities, two exact native section joins and Studio Save and reopen.
