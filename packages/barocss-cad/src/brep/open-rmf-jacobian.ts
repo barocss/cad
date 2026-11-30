@@ -1,5 +1,6 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Curve } from '../types.js';
+import { insertExactSweepKnot, sweepGcd } from './open-rmf-exact-knot.js';
 
 type Vector = bigint[];
 type Polynomial = { degree: number[]; values: bigint[] };
@@ -16,11 +17,6 @@ class ProofBudget {
   }
   add(a: bigint, b: bigint): bigint { return this.check(a + b); }
   multiply(a: bigint, b: bigint): bigint { return this.check(a * b); }
-}
-
-function gcd(a: bigint, b: bigint, budget: ProofBudget): bigint {
-  while (b) { const next = budget.check(a % b); a = b; b = next; }
-  return a;
 }
 
 function commonIntegers(values: readonly number[], budget: ProofBudget): bigint[] {
@@ -40,28 +36,6 @@ function cross(a: Vector, b: Vector, budget: ProofBudget): Vector {
 
 function dot(a: Vector, b: Vector, budget: ProofBudget): bigint {
   return a.reduce((sum, value, i) => budget.add(sum, budget.multiply(value, b[i])), 0n);
-}
-
-/** Exact knot insertion. One positive denominator scales all four tracks together. */
-function insert(points: Vector[][], knots: bigint[], knot: bigint, budget: ProofBudget) {
-  const span = knots.findIndex((value, i) => value <= knot && knots[i + 1] > knot);
-  const multiplicity = knots.filter(value => value === knot).length;
-  const ratios = Array.from({ length: 5 - multiplicity }, (_, j) => {
-    const i = span - 4 + j, numerator = knot - knots[i], denominator = knots[i + 5] - knots[i];
-    const divisor = gcd(numerator, denominator, budget);
-    return { i, numerator: numerator / divisor, denominator: denominator / divisor };
-  });
-  const scale = ratios.reduce((value, ratio) =>
-    budget.multiply(value / gcd(value, ratio.denominator, budget), ratio.denominator), 1n);
-  const result = points.map(track => Array.from({ length: track.length + 1 }, (_, i) => {
-    const ratio = ratios.find(value => value.i === i);
-    if (ratio) {
-      const a = budget.multiply(ratio.numerator, scale / ratio.denominator), b = scale - a;
-      return track[i].map((value, axis) => budget.add(budget.multiply(a, value), budget.multiply(b, track[i - 1][axis])));
-    }
-    return track[i <= span - 5 ? i : i - 1].map(value => budget.multiply(value, scale));
-  }));
-  return { points: result, knots: [...knots.slice(0, span + 1), knot, ...knots.slice(span + 1)] };
 }
 
 function choose(n: number, k: number): bigint {
@@ -120,7 +94,7 @@ function positive(polynomial: Polynomial, budget: ProofBudget): boolean {
   let values = polynomial.values;
   for (const axis of axes) {
     const n = degree[axis], denominator = Array.from({ length: n + 1 }, (_, k) => choose(n, k))
-      .reduce((value, divisor) => budget.multiply(value / gcd(value, divisor, budget), divisor), 1n);
+      .reduce((value, divisor) => budget.multiply(value / sweepGcd(value, divisor, budget), divisor), 1n);
     const previous = values;
     const next = previous.map(() => 0n);
     coordinates(degree, (u, v, t) => {
@@ -187,7 +161,7 @@ export function fittedSweepIsInjective(tracks: readonly Curve[]): boolean {
     const normal = cross(a, b, budget), rows = [cross(b, normal, budget), cross(normal, a, budget), normal];
     if (dot(normal, normal, budget) === 0n) return false;
     for (const knot of [...new Set(exactKnots)].slice(1, -1)) while (exactKnots.filter(value => value === knot).length < 5) {
-      const inserted = insert(points, exactKnots, knot, budget);
+      const inserted = insertExactSweepKnot(points, exactKnots, knot, 5, budget);
       points = inserted.points; exactKnots = inserted.knots;
     }
     // The same invertible output transform is used on every span. All seven positive

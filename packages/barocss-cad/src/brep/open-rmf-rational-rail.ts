@@ -7,11 +7,12 @@ export type OpenRmfStation = { parameter: number; center: Point; tangent: Point 
 
 export function hasSupportedRationalKnots(path: Curve, knots: readonly number[]): boolean {
   const poleCount = path.controlPoints.length;
-  if ((knots.length !== 2 && knots.length !== 3) || path.knots.length !== poleCount + 4
+  if (knots.length < 2 || knots.length > 4 || path.knots.length !== poleCount + 4
     || path.weights.length !== poleCount || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
   const start = knots[0], end = knots[knots.length - 1];
-  if (knots.length === 2 ? poleCount !== 4 : poleCount < 5 || poleCount > 7) return false;
-  const internal = Array<number>(poleCount - 4).fill(knots[1]);
+  const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7 : poleCount === 6;
+  if (!validCount) return false;
+  const internal = knots.length === 4 ? knots.slice(1, -1) : Array<number>(poleCount - 4).fill(knots[1]);
   const expected = [start, start, start, start, ...internal, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
 }
@@ -25,7 +26,7 @@ export function rationalRailStart(path: Curve, knots: readonly number[]): { velo
   // The other D2 terms are parallel to the tangent. Omit them before projecting
   // into the normal plane to avoid cancellation at large weight ratios.
   // In a simple-knot spline the second extracted Bézier pole includes this fraction of p2.
-  const p2Fraction = path.controlPoints.length === 5 ? (knots[1] - knots[0]) / (knots[2] - knots[0]) : 1;
+  const p2Fraction = path.knots[4] < path.knots[5] ? (path.knots[4] - knots[0]) / (path.knots[5] - knots[0]) : 1;
   return { velocity, accelerationForFold: scale(sub(p2, p0), 6 * ratio2 * p2Fraction) };
 }
 

@@ -22,8 +22,8 @@ test('the simple interior knot stays in the authored rational spline and the fit
   assert.ok(walls.every(wall => surfaceDomain(wall).v.join(',') === '2,11'));
   assert.ok(walls.every(wall => wall.knotsV.filter(knot => knot === 5).length === 4));
   assert.ok(len(sub(reference(rail).at(5).center, [760 / 33, 8 / 3, 25 / 33])) < 1e-12);
-  const evidence = measureDSection(rail, [{ start: 2, end: 5, walls }, { start: 5, end: 11, walls }], 5);
-  const { lengthMM, maxDeviation, joinDeviation } = evidence;
+  const { lengthMM, maxDeviation, joins } = measureDSection(rail, [{ start: 2, end: 5, walls }, { start: 5, end: 11, walls }], [5]);
+  const joinDeviation = joins.get(5).deviation;
   assert.ok(maxDeviation <= fit.fitTargetMM, JSON.stringify({ maxDeviation, joinDeviation, fit }));
   const volume = brepMassProperties(brep, 1).volume, idealVolume = lengthMM * Math.PI / 2;
   assert.ok(Math.abs(volume - idealVolume) < 0.005, JSON.stringify({ volume, idealVolume }));

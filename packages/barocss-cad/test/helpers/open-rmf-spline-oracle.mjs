@@ -60,27 +60,31 @@ export function boundary(side, u) {
 }
 
 // Simpson integration of the original rail and independent RK4 transport of its frame.
-export function measureDSection(path, spans, join) {
+export function measureDSection(path, spans, joins) {
   const { at, rate } = reference(path);
-  let x = initialX, lengthMM = 0, maxDeviation = 0, joinDeviation = 0, joinX = initialX;
+  const measuredJoins = new Map(joins.map(parameter => [parameter, { deviation: 0, x: initialX }]));
+  let x = initialX, lengthMM = 0, maxDeviation = 0;
   for (const { start, end, walls } of spans) {
     const evaluators = walls.map(surfaceEvaluator);
     const count = 1024, step = (end - start) / count;
     for (let i = 0; i <= count; i++) {
-      const p = start + i * step, { center, tangent, speed } = at(p, p === join && p === end), y = cross(tangent, x);
-      if (p === join) joinX = x;
+      const p = i === count ? end : start + i * step, join = measuredJoins.get(p);
+      const { center, tangent, speed } = at(p, !!join && p === end), y = cross(tangent, x);
+      if (join) join.x = x;
       lengthMM += speed * step / 3 * (i === 0 || i === count ? 1 : i % 2 ? 4 : 2);
       for (const [side, wall] of evaluators.entries()) {
         const u = ((i * 607) % 997 + 0.5) / 997, [px, py] = boundary(side, u);
         const deviation = len(sub(wall(u, p), add(center, add(scale(x, px - dCenter), scale(y, py)))));
         maxDeviation = Math.max(maxDeviation, deviation);
-        if (p === join) joinDeviation = Math.max(joinDeviation, deviation);
+        if (join) join.deviation = Math.max(join.deviation, deviation);
       }
       if (i === count) break;
       const a = rate(p, x), b = rate(p + step / 2, add(x, scale(a, step / 2)));
-      const c = rate(p + step / 2, add(x, scale(b, step / 2))), d = rate(p + step, add(x, scale(c, step)), i === count - 1 && end === join);
+      const atEnd = i === count - 1;
+      const c = rate(p + step / 2, add(x, scale(b, step / 2)));
+      const d = rate(atEnd ? end : p + step, add(x, scale(c, step)), atEnd && measuredJoins.has(end));
       x = unit(add(x, scale(add(add(a, d), scale(add(b, c), 2)), step / 6)));
     }
   }
-  return { lengthMM, maxDeviation, joinDeviation, joinX };
+  return { lengthMM, maxDeviation, joins: measuredJoins };
 }

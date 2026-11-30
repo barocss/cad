@@ -34,9 +34,10 @@ test('the mixed section becomes one solid with two native wall charts at the ori
   assert.ok(spans[1].every(wall => surfaceDomain(wall).v.join(',') === '5,11'));
   assert.equal(fit.spanCount, spans.reduce((sum, [wall]) => sum + new Set(wall.knotsV).size - 1, 0));
   assert.equal(fit.sampleCount, 129);
-  const { lengthMM, maxDeviation, joinDeviation, joinX } = measureDSection(rail, [
+  const { lengthMM, maxDeviation, joins } = measureDSection(rail, [
     { start: 2, end: 5, walls: spans[0] }, { start: 5, end: 11, walls: spans[1] },
-  ], 5);
+  ], [5]);
+  const { deviation: joinDeviation, x: joinX } = joins.get(5);
   assert.ok(maxDeviation <= fit.fitTargetMM);
   const { at } = reference(rail), left = at(5, true), right = at(5);
   assert.ok(len(sub(right.center, [80 / 3, 10 / 3, 4 / 3])) < 1e-12);

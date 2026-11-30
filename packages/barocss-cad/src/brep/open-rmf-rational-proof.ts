@@ -1,5 +1,6 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Point } from '../types.js';
+import { insertExactSweepKnot } from './open-rmf-exact-knot.js';
 
 type Vector = bigint[];
 const axes = [0, 1, 2];
@@ -127,9 +128,13 @@ function clears(points: readonly Vector[], radius: bigint, coordinateScale: bigi
 
 type SpanWidths = readonly [left: bigint, right: bigint];
 
-function exactWidths(knots: readonly number[], budget: ProofBudget): SpanWidths {
+function exactKnotValues(knots: readonly number[], budget: ProofBudget): bigint[] {
   const times = knots.map(binary64Dyadic), exponent = times.reduce((largest, value) => Math.max(largest, value.k), 0);
-  const [start, join, end] = times.map(value => budget.check(value.m << BigInt(exponent - value.k)));
+  return times.map(value => budget.check(value.m << BigInt(exponent - value.k)));
+}
+
+function exactWidths(knots: readonly number[], budget: ProofBudget): SpanWidths {
+  const [start, join, end] = exactKnotValues(knots, budget);
   return [budget.add(join, -start), budget.add(end, -join)];
 }
 
@@ -163,14 +168,24 @@ function extractDoubleKnotSpans(points: readonly Vector[], [left, right]: SpanWi
   return [[...points.slice(0, 3).map(scale), join], [join, ...points.slice(3).map(scale)]];
 }
 
-/** Sufficient full-interval source clearance for a clamped cubic with one span or a single internal knot.
+/** Insert each of the two simple knots twice to isolate the original cubic Bézier spans. */
+function extractTwoSimpleKnots(points: Vector[], knots: readonly number[], budget: ProofBudget): Vector[][] {
+  const [start, a, b, end] = exactKnotValues(knots, budget);
+  let chain = { points: [points], knots: [start, start, start, start, a, b, end, end, end, end] };
+  for (const knot of [a, a, b, b]) chain = insertExactSweepKnot(chain.points, chain.knots, knot, 3, budget);
+  const [poles] = chain.points;
+  return [poles.slice(0, 4), poles.slice(3, 7), poles.slice(6)];
+}
+
+/** Sufficient full-interval source clearance for a supported clamped cubic.
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
   paddedRadius: number): 'clear' | 'uncertified' | 'discontinuous' {
   const oneSpan = knots.length === 2 && poles.length === 4;
   const twoSpans = knots.length === 3 && poles.length >= 5 && poles.length <= 7;
-  if ((!oneSpan && !twoSpans) || knots.some(knot => !Number.isFinite(knot))
+  const threeSpans = knots.length === 4 && poles.length === 6;
+  if ((!oneSpan && !twoSpans && !threeSpans) || knots.some((knot, i) => !Number.isFinite(knot) || (i > 0 && knot <= knots[i - 1]))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
     || weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return 'uncertified';
@@ -188,7 +203,7 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const points = poles.map((_, i) => axes.map(axis =>
       budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
       .concat(budget.multiply(exactWeights[i], scale)));
-    const spans = !widths ? [points]
+    const spans = threeSpans ? extractTwoSimpleKnots(points, knots, budget) : !widths ? [points]
       : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
         : poles.length === 6 ? extractDoubleKnotSpans(points, widths, budget) : [points.slice(0, 4), points.slice(3)];
     const velocities = spans.flatMap(span => {

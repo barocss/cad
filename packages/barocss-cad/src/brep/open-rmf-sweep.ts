@@ -32,7 +32,7 @@ type Axes = [Point, Point, Point];
 type Four<T> = [T, T, T, T];
 type Section = Four<Point>;
 type Fit = { knots: number[]; tracks: Four<Curve>; report: OpenSweepFitReport };
-type FitJoin = { parameter: number; split: boolean; fallback?: boolean };
+type FitJoin = { parameters: readonly number[]; split: boolean; fallback?: boolean };
 type RailSpan = { start: number; end: number; poles: Point[] };
 type Station = OpenRmfStation;
 type FramedStation = Station & { corners: Section };
@@ -73,7 +73,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with at most one interior knot.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with at most one interior knot or two simple interior knots.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -205,15 +205,23 @@ function fitKnots(poles: number, start: number, end: number, join?: FitJoin): nu
   const interiorCount = poles - degree - 1;
   const subdivide = (low: number, high: number, count: number) =>
     Array.from({ length: count }, (_, i) => low + (high - low) * (i + 1) / (count + 1));
-  const multiplicity = Math.min(join?.split ? degree : degree - 1, interiorCount);
-  const leftCount = Math.floor((interiorCount - multiplicity) / 2);
-  const interior = join === undefined ? subdivide(start, end, interiorCount) : [
-    ...subdivide(start, join.parameter, leftCount), ...Array<number>(multiplicity).fill(join.parameter),
-    ...subdivide(join.parameter, end, interiorCount - multiplicity - leftCount),
-  ];
+  const interior = join ? fitInteriorKnots(start, end, interiorCount, join, subdivide) : subdivide(start, end, interiorCount);
   return [...Array<number>(degree + 1).fill(start),
     ...interior,
     ...Array<number>(degree + 1).fill(end)];
+}
+
+function fitInteriorKnots(start: number, end: number, count: number, join: FitJoin,
+  subdivide: (low: number, high: number, count: number) => number[]): number[] {
+  const multiplicity = Math.min(join.split ? degree : degree - 1, Math.floor(count / join.parameters.length));
+  const free = count - multiplicity * join.parameters.length, boundaries = [start, ...join.parameters, end];
+  const spans = boundaries.length - 1, internal: number[] = [];
+  for (let i = 0; i < spans; i++) {
+    const allocated = Math.floor(free * (i + 1) / spans) - Math.floor(free * i / spans);
+    for (const knot of subdivide(boundaries[i], boundaries[i + 1], allocated)) internal.push(knot);
+    if (i < join.parameters.length) for (let j = 0; j < multiplicity; j++) internal.push(join.parameters[i]);
+  }
+  return internal;
 }
 
 /** Least squares with endpoints fixed, via Householder QR. One matrix fits all corner coordinates. */
@@ -289,7 +297,7 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
     for (const s of dense) for (const k of four)
       sampledDeviationMM = Math.max(sampledDeviationMM, dist(s.corners[k], evaluators[k](s.parameter)));
     if (sampledDeviationMM <= fitTargetMM) return { tracks, knots, report: {
-      sampledDeviationMM, fitTargetMM, spanCount: layout?.split ? new Set(knots).size - 1 : poleCount - degree,
+      sampledDeviationMM, fitTargetMM, spanCount: layout && (layout.split || layout.parameters.length > 1) ? new Set(knots).size - 1 : poleCount - degree,
       frameConvergenceMM, sampleCount: dense.length,
     } };
   }
@@ -412,8 +420,9 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   // At a curvature jump the section has two one-sided longitudinal derivatives.
   const knots = [...new Set(path.knots)];
   const doubleKnot = knots.length === 3 && path.controlPoints.length === 6 && path.knots.filter(value => value === knots[1]).length === 2;
-  const fitJoin = doubleKnot ? { parameter: knots[1], split: true, fallback: rail.kind === 'polynomial' }
-    : rail.kind === 'rational' && path.controlPoints.length === 5 ? { parameter: rail.knots[1], split: false } : undefined;
+  const fitJoin = doubleKnot ? { parameters: knots.slice(1, -1), split: true, fallback: rail.kind === 'polynomial' }
+    : rail.kind === 'rational' && (path.controlPoints.length === 5 || knots.length === 4)
+      ? { parameters: knots.slice(1, -1), split: false } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
     mixed?.maximumUvShift, fitJoin);
   certifyFittedClearance(fit.tracks, tolerance, refuse);

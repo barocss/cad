@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2359: [Sweep along a three-span rational cubic](notes/rational-spline-three-span-sweep-2026-11-30/README.md), #785. Certify the whole rail after exact knot insertion and keep both authored knots in the fitted result.
+
 - D2358: [Sweep across a double interior knot with separate wall charts](notes/rational-spline-double-knot-sweep-2026-11-30/README.md), #785. Keep both one-sided derivatives on one native shell with an exact shared section.
 
 - D2357: [Sweep along a rational spline with one simple interior knot](notes/rational-spline-simple-knot-sweep-2026-11-30/README.md), #785. Certify exact homogeneous spans and preserve the original spline and fit parameter through desktop and local Agent edits.
