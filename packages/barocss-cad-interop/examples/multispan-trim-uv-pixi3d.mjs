@@ -103,7 +103,7 @@ try {
     evidence.sourceRefusals = host.runRefusals(assets.get('directed_exact'), receipt => { observer.check(before); const after = draw('source-refusals:' + receipt.name); assertBuffer(after, rgba, 'source-refusal-full-RGBA'); retained.push({ name: receipt.name, fullRGBAExact: true, frameHash: hash(after), cameraExact: true, resourcesExact: true }); });
     evidence.sourceRefusals.observations = retained; requireFact(retained.length === 11, 'Eleven genuine source refusals required'); recordPhase('source-refusals'); document.getElementById('status').textContent = 'Eleven source refusals preserve the accepted native result and the actual frame.';
   }, 'transport');
-  const url = new URL('multispan-trim-uv-pixi3d-data/directed.actual-trim-model8.source0.css', location.href).href;
+  const url = new URL('multispan-trim-uv-three-data/directed.actual-trim-model8.source0.css', location.href).href;
   document.getElementById('transport').onclick = () => action('transport', async () => {
     const before = observer.capture(), rgba = draw('transport-refusals:before'), retained = []; let previousRequests = await requestCount();
     evidence.transportRefusals = await host.runTransportRefusals(url, async receipt => {

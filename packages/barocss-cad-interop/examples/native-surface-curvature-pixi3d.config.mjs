@@ -4,8 +4,8 @@ import { defineConfig } from 'vite';
 
 const files = ['rational_cylinder_r2.original.source0.css', 'rational_sphere_r2_away_pole.original.source0.css'];
 const originals = new Map(files.map(file => [
-  `/packages/barocss-cad-interop/examples/native-surface-curvature-pixi3d-data/${file}`,
-  new URL(`./native-surface-curvature-pixi3d-data/${file}`, import.meta.url),
+  `/packages/barocss-cad-interop/examples/native-surface-curvature-babylon-data/${file}`,
+  new URL(`./native-surface-curvature-babylon-data/${file}`, import.meta.url),
 ]));
 export default defineConfig({
   root: fileURLToPath(new URL('../../../', import.meta.url)),

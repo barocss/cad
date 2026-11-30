@@ -4,72 +4,72 @@ import {parseBaroCadSource} from '@barocss/cad-interop/native';
 export const CASE_KEYS=Object.freeze(['warped_four','nonuniform_u']);
 export const PINS=Object.freeze([
   {
-    "file": "multispan-section-pixi3d-data/warped_four.full-original-request.json",
+    "file": "multispan-section-three-data/warped_four.full-original-request.json",
     "bytes": 1950,
     "sha256": "3a96aed7e8eb09f1351b9139d7ed1de2316cf18bee087a84b328de20b12c30bb"
   },
   {
-    "file": "multispan-section-pixi3d-data/warped_four.owned-result.json",
+    "file": "multispan-section-three-data/warped_four.owned-result.json",
     "bytes": 105551,
     "sha256": "2c132f5c6951223b7f8d83c2957ba23decfe54b399449f964132c0999584b1e0"
   },
   {
-    "file": "multispan-section-pixi3d-data/warped_four.actual-world.source0.css",
+    "file": "multispan-section-three-data/warped_four.actual-world.source0.css",
     "bytes": 676,
     "sha256": "3e0a17791c359b63fcb7cdda2b155fcdea2553841caebfaaf2c0133df6ac4048"
   },
   {
-    "file": "multispan-section-pixi3d-data/warped_four.surface-uv.dimensionless-only.json",
+    "file": "multispan-section-three-data/warped_four.surface-uv.dimensionless-only.json",
     "bytes": 692,
     "sha256": "d1f7709d6ee56ea917defe8bb6a2342deb2d6457a29be23cb333e5b610b6c3f9"
   },
   {
-    "file": "multispan-section-pixi3d-data/warped_four.plane-uv.dimensionless-only.json",
+    "file": "multispan-section-three-data/warped_four.plane-uv.dimensionless-only.json",
     "bytes": 759,
     "sha256": "3037fa05b716c72d45919678f6bc88a04f1e4572a3b9723577fce1459f04cb4a"
   },
   {
-    "file": "multispan-section-pixi3d-data/nonuniform_u.full-original-request.json",
+    "file": "multispan-section-three-data/nonuniform_u.full-original-request.json",
     "bytes": 1698,
     "sha256": "7b9b03f447cc7c3068f7a14b3dab480e50dc363868dedb4cc7738dfb138c4cca"
   },
   {
-    "file": "multispan-section-pixi3d-data/nonuniform_u.owned-result.json",
+    "file": "multispan-section-three-data/nonuniform_u.owned-result.json",
     "bytes": 107169,
     "sha256": "65afee12181dfc48e5027fff1bd5c38616d37a46c3c000b0eac5fddd55696621"
   },
   {
-    "file": "multispan-section-pixi3d-data/nonuniform_u.actual-world.source0.css",
+    "file": "multispan-section-three-data/nonuniform_u.actual-world.source0.css",
     "bytes": 686,
     "sha256": "99498abe90a5af3579643014d6d18d487dbecedec070f943ad74e4769f9d0a56"
   },
   {
-    "file": "multispan-section-pixi3d-data/nonuniform_u.surface-uv.dimensionless-only.json",
+    "file": "multispan-section-three-data/nonuniform_u.surface-uv.dimensionless-only.json",
     "bytes": 620,
     "sha256": "c0954cb327ee0cf0ec9a60fd2ec65ccda01276f967af9b239f75379dabb2493d"
   },
   {
-    "file": "multispan-section-pixi3d-data/nonuniform_u.plane-uv.dimensionless-only.json",
+    "file": "multispan-section-three-data/nonuniform_u.plane-uv.dimensionless-only.json",
     "bytes": 727,
     "sha256": "a4a832a640b0062a6fe2e0c0d8dd7d93b35adc3cfed29053f46b791f9af4f075"
   },
   {
-    "file": "multispan-section-pixi3d-data/warped_source.original.source0.css",
+    "file": "multispan-section-three-data/warped_source.original.source0.css",
     "bytes": 712,
     "sha256": "1363495df92d2ffe2cf2c200b2e5dc1cbfe0fa77dc8834e8f72e8687a2b8ba8c"
   },
   {
-    "file": "multispan-section-pixi3d-data/plane_source.original.source0.css",
+    "file": "multispan-section-three-data/plane_source.original.source0.css",
     "bytes": 337,
     "sha256": "e9db1dd361560b5ac6690e247924279df011f4981d9bfec0e01aed28c4d4f611"
   },
   {
-    "file": "multispan-section-pixi3d-data/shifted_source.original.source0.css",
+    "file": "multispan-section-three-data/shifted_source.original.source0.css",
     "bytes": 546,
     "sha256": "5542b28e1dfd9f4eec2b829f3ac06731d286884e9c52346b056e41a1530cc588"
   },
   {
-    "file": "multispan-section-pixi3d-data/shift_plane_source.original.source0.css",
+    "file": "multispan-section-three-data/shift_plane_source.original.source0.css",
     "bytes": 233,
     "sha256": "16d12db4e6296aee7b2866b8c1564934a9f5c09dd9154df1a9e2d66e094a255f"
   }
@@ -87,7 +87,7 @@ export function assertBuffer(actual,expected,path='buffer'){requireFact(actual?.
 export function errorReceipt(name,error){return{name,errorName:error.name,code:error.code??null,message:error.message,diagnostics:error.diagnostics??[],cause:error.cause instanceof Error?{kind:'error',name:error.cause.name,code:error.cause.code??null,message:error.cause.message,diagnostics:error.cause.diagnostics??null}:Array.isArray(error.cause)?{kind:'diagnostics',count:error.cause.length,diagnostics:structuredClone(error.cause)}:error.cause&&Array.isArray(error.cause.diagnostics)?{kind:'compile-result',value:structuredClone(error.cause)}:null};}
 export async function loadCase(key,readText){
  requireFact(CASE_KEYS.includes(key),'Original family required');const pins=[];
- async function read(name){const file='multispan-section-pixi3d-data/'+name,pin=PINS.find(pin=>pin.file===file);requireFact(pin,'Original pin missing');pins.push(pin);const text=await readText(file,pin);requireFact(typeof text==='string'&&new TextEncoder().encode(text).length===pin.bytes,'Original UTF8 bytes changed');return text;}
+ async function read(name){const file='multispan-section-three-data/'+name,pin=PINS.find(pin=>pin.file===file);requireFact(pin,'Original pin missing');pins.push(pin);const text=await readText(file,pin);requireFact(typeof text==='string'&&new TextEncoder().encode(text).length===pin.bytes,'Original UTF8 bytes changed');return text;}
  const request=JSON.parse(await read(key+'.full-original-request.json'));
  const [ownedText,worldSource,surfaceUV,planeUV,surfaceSource,planeSource]=await Promise.all([read(key+'.owned-result.json'),read(key+'.actual-world.source0.css'),read(key+'.surface-uv.dimensionless-only.json'),read(key+'.plane-uv.dimensionless-only.json'),read(request.surfaceAsset.sourceId+'.original.source0.css'),read(request.planeAsset.sourceId+'.original.source0.css')]);
  return{key,request,owned:JSON.parse(ownedText),worldSource,dualUV:{surface:JSON.parse(surfaceUV),plane:JSON.parse(planeUV)},parentSources:[surfaceSource,planeSource],pins};

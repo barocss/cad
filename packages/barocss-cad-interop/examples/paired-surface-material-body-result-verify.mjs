@@ -25,7 +25,9 @@ function retainedManifest(current,expected){
 
 const common=String.raw`
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
@@ -120,7 +122,7 @@ function remember(result,literal,input,text,key,label){
 }
 try{
  assert.ok(output&&directory&&isAbsolute(output)&&isAbsolute(directory));assert.equal(pins.reduce((n,row)=>n+row.bytes,0),1555785);same(Object.keys(DiagnosticCode).sort(),['INPUT','JSON','OWNED','BUDGET','SCHEMA','NATIVE'].sort());
- for(const expected of pins){const bytes=readFileSync(resolve(directory,expected.file));pin(bytes,expected);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(expected.file,{pin:expected,text,literal:JSON.parse(text)});}
+ for(const expected of pins){const bytes=readFixtureSync(resolve(directory,expected.file));pin(bytes,expected);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(expected.file,{pin:expected,text,literal:JSON.parse(text)});}
  for(const descriptor of cases){
   const original=originals.get(descriptor.file),literal=original.literal,parsed=invoke('parse',original.text,descriptor.key+':text',true),facts=remember(parsed,literal,original.text,original.text,descriptor.key,descriptor.key+':text');
   const owned=invoke('read',literal,descriptor.key+':owned',true);remember(owned,literal,literal,null,descriptor.key,descriptor.key+':owned');
@@ -138,7 +140,7 @@ try{
  function retained(){
   same(accepted,before);const now=refs(accepted);assert.equal(now.size,acceptedRefs.size);for(const item of now)assert.ok(acceptedRefs.has(item));same(zeros(accepted),signs);
   same(comparisonData,dataBefore);const dataNow=refs(comparisonData);assert.equal(dataNow.size,dataRefs.size);for(const item of dataNow)assert.ok(dataRefs.has(item));
-  for(const expected of pins)pin(readFileSync(resolve(directory,expected.file)),expected);for(const row of rows)pin(readFileSync(resolve(output,row.savedPin.file)),row.savedPin);
+  for(const expected of pins)pin(readFixtureSync(resolve(directory,expected.file)),expected);for(const row of rows)pin(readFileSync(resolve(output,row.savedPin.file)),row.savedPin);
  }
  const main=rows[0].native;
  function refuse(name,entry,input,code,message,eligible=false,path=null){
@@ -200,7 +202,7 @@ let attempts=0,successes=0;
 try{
  assert.ok(output&&saved&&directory&&isAbsolute(output)&&isAbsolute(saved)&&isAbsolute(directory));assert.ok(Number.isInteger(parentPID));assert.notEqual(process.pid,parentPID);assert.equal(process.ppid,parentPID);
  for(const descriptor of cases){
-  const expected=pins.find(row=>row.file===descriptor.file),bytes=readFileSync(resolve(saved,descriptor.file)),original=readFileSync(resolve(directory,descriptor.file));pin(bytes,expected);pin(original,expected);assert.ok(bytes.equals(original));
+  const expected=pins.find(row=>row.file===descriptor.file),bytes=readFileSync(resolve(saved,descriptor.file)),original=readFixtureSync(resolve(directory,descriptor.file));pin(bytes,expected);pin(original,expected);assert.ok(bytes.equals(original));
   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes),literal=JSON.parse(text),call={index:++attempts,key:descriptor.key,entry:'parse',eligibleWholeAttempt:true,outcome:'pending'};calls.push(call);let result;
   try{result=parse(text);successes++;call.outcome='accepted';}catch(error){call.outcome='refused';call.error=errorReceipt(error);throw error;}
   save('admission-first-'+descriptor.key+'.json',{key:descriptor.key,actualRead:result,call});check(result,literal,text,descriptor.key);assert.equal(intersect(refs(result.native),refs(literal)),0);assert.equal(intersect(refs(result.validationReport),refs(literal)),0);
@@ -256,7 +258,7 @@ export async function main(argv=process.argv.slice(2)){
       const ext=mode==='source'?'.ts':'.js',folder=mode==='source'?'src':'dist';
       for(const[suffix,leaf]of [['cad-interop',PREFIX],['cad-interop',PREFIX+'-json'],['cad','paired-surface-material-body']])assert.ok(own.includes(resolve(ROOT,'packages/barocss-'+suffix,folder,leaf+ext)),'Actual family leaf '+leaf);
       const externalImports=Object.values(metafile.inputs).flatMap(row=>row.imports.filter(item=>item.external).map(item=>item.path));
-      for(const specifier of externalImports)assert.ok(['node:assert/strict','node:fs','node:path','node:crypto','node:child_process'].includes(specifier),'Only actual declared Node builtin '+specifier);
+      for(const specifier of externalImports)assert.ok(['node:assert/strict','node:fs','node:path','node:crypto','node:child_process','node:zlib'].includes(specifier),'Only actual declared Node builtin '+specifier);
       const filePins=[];for(const file of own)filePins.push(await filePin(file));
       return{rawInputNames,absoluteVirtualEntry:virtual,ownSource:source.map(file=>relative(ROOT,file)),ownEmitted:emitted.map(file=>relative(ROOT,file)),ownSourceCount:source.length,ownEmittedCount:emitted.length,aliases:false,peers:[],privateModules:[],externalImports,filePins};
     }

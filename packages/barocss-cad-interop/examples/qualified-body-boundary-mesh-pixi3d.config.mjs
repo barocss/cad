@@ -1,11 +1,13 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import { createHash } from 'node:crypto';
 
 const here=dirname(fileURLToPath(import.meta.url));
 const managed=resolve(here,'../../..');
-const data=resolve(here,'qualified-body-boundary-mesh-pixi3d-data');
+const data=resolve(here,'qualified-body-boundary-mesh-data');
 const parent='515aabfe4b848f9eb6e9e45ba94b1e21724bfce7';
 const mode=process.env.BAROCSS_QUALIFIED_PIXI3D_MODE??'source';
 const output=process.env.BAROCSS_QUALIFIED_PIXI3D_OUTPUT;
@@ -55,7 +57,7 @@ export default {
         const row={index:requests.length+1,file:name,method:req.method,status:allowed?200:404,bytes:0,sha256:null,finished:false,closed:false};requests.push(row);
         const save=()=>persist('server-ledger.json',{requests});res.on('finish',()=>{row.finished=true;save();});res.on('close',()=>{row.closed=true;save();});res.statusCode=row.status;res.setHeader('Cache-Control','no-store');
         if(!allowed){res.end('Unknown original input');return;}
-        const bytes=readFileSync(resolve(data,name));row.bytes=bytes.length;row.sha256=hash(bytes);row.contentType='application/json; charset=utf-8';row.contentLength=bytes.length;
+        const bytes=readFixtureSync(resolve(data,name));row.bytes=bytes.length;row.sha256=hash(bytes);row.contentType='application/json; charset=utf-8';row.contentLength=bytes.length;
         res.setHeader('Content-Type',row.contentType);res.setHeader('Content-Length',String(bytes.length));res.end(req.method==='HEAD'?undefined:bytes);
       });
       server.httpServer?.on('close',()=>{persist('server-ledger.json',{requests});persist('server-graph.json',graph());});

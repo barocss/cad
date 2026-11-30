@@ -43,7 +43,9 @@ const plugin = { name: 'actual-published-qualified-body', setup(builder) {
 // Node file work belongs to the example, not the public reader.
 const consumer = String.raw`
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -111,7 +113,7 @@ function checkAdmission(result,reference,input,sourceText,label) {
 }
 assert.equal(PINS.reduce((sum,pin)=>sum+pin.bytes,0),6057119);
 for(const pin of PINS) {
-  const bytes=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);
+  const bytes=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);
   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes),reference=JSON.parse(text),before=structuredClone(reference);
   originals.push({pin,text,reference});
   const parsed=invoke('parse',text,pin.file+':text');checkAdmission(parsed,reference,text,text,pin.file+':text');
@@ -164,7 +166,7 @@ for(const [name,mutate]of[
   ['unsupported-quality-claim',value=>{value.report.quality.genericBoolean=true;}],
 ]){const candidate=structuredClone(originals[0].reference),before=structuredClone(candidate);mutate(candidate);const changed=structuredClone(candidate);refuse(name,'read',candidate,'NATIVE',true);equal(candidate,changed);assert.notDeepEqual(candidate,before);}
 assert.equal(refusals.length,16);assert.equal(successes,10);assert.equal(attempts,26);assert.equal(getterCalls,0);
-for(const original of originals)pinBytes(readFileSync(resolve(directory,original.pin.file)),original.pin);
+for(const original of originals)pinBytes(readFixtureSync(resolve(directory,original.pin.file)),original.pin);
 const summary={result:'qualified-body-public-file-copy-ok',pins:PINS,rows,aliasedWholeUse:{structuralEquality:true,inputAlias:true,outputAlias:false,callerAlias:false},publicCalls,counts:{attempts,successes,refusals:refusals.length,getterCalls},mutableReferenceIntersections:intersections,refusals,acceptedRetained:true,nativeCallEvidence:'One actual public validator callsite per eligible reader admission is checked statically; this consumer records public API attempts, not native validator telemetry.',scope:'Three complete literal native donors/text+owned+private file reopen/one whole-Use alias/16 genuine refusals/independent CPU copies only; no renderer, URL, byte entry, producer replay or public serializer'};
 writeFileSync(resolve(output,'summary.json'),signJSON(summary,2));
 console.log(JSON.stringify({result:summary.result,attempts,successes,refusals:refusals.length,donorBytes:6057119,getterCalls}));

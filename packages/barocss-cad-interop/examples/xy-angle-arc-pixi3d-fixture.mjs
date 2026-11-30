@@ -15,202 +15,202 @@ export const CASE_KEYS = Object.freeze([
 ]);
 export const PINS = Object.freeze([
   {
-    "file": "xy-angle-arc-pixi3d-data/arbitrary_start_full_turn_copied_seam.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/arbitrary_start_full_turn_copied_seam.actual-curve-source.source0.css",
     "bytes": 570,
     "sha256": "b88f1baa83d37dfbc2b13590fc9c94e84cf60feea198cccc9c029410ec721067"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/arbitrary_start_full_turn_copied_seam.authored-request.json",
+    "file": "xy-angle-arc-three-data/arbitrary_start_full_turn_copied_seam.authored-request.json",
     "bytes": 157,
     "sha256": "a6d4358655a55ed9e8d4489c1c8713cb961e3047134a0e2c2baed79b6e896c03"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/arbitrary_start_full_turn_copied_seam.owned-result.json",
+    "file": "xy-angle-arc-three-data/arbitrary_start_full_turn_copied_seam.owned-result.json",
     "bytes": 12830,
     "sha256": "10c044dcffcd27fcdf2c437b895ee82079ce18b10500baafb48d9e32a9f561a2"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/arbitrary_start_full_turn_copied_seam.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/arbitrary_start_full_turn_copied_seam.independent-rational-angle-witness.json",
     "bytes": 7908,
     "sha256": "dfec274cb561af693ada7cd4d9ed658a5c7569cb9c35cc991c0f3d8608ccb39f"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/authored_minus_zero_cardinal_start.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/authored_minus_zero_cardinal_start.actual-curve-source.source0.css",
     "bytes": 211,
     "sha256": "c021f08f0d2cffd5d151abeaa9e1417bded0c0a194d085e9dea0d6cfa6aabe8e"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/authored_minus_zero_cardinal_start.authored-request.json",
+    "file": "xy-angle-arc-three-data/authored_minus_zero_cardinal_start.authored-request.json",
     "bytes": 147,
     "sha256": "ad17139d3a656e776ae6cf160eb07f434b4333af6fa7aba050ebce26617a917a"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/authored_minus_zero_cardinal_start.owned-result.json",
+    "file": "xy-angle-arc-three-data/authored_minus_zero_cardinal_start.owned-result.json",
     "bytes": 4832,
     "sha256": "a1d5cd5e7d40a65e7549497486f65cbf4c54987ff8dc4854e552367267ee41f7"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/authored_minus_zero_cardinal_start.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/authored_minus_zero_cardinal_start.independent-rational-angle-witness.json",
     "bytes": 2115,
     "sha256": "ad6e01e9f9d697462fc9f3f4f8ff148af73705dd86c59c3c873adf9762a4e6a0"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/center_radius_angle_changed_request_rebuild.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/center_radius_angle_changed_request_rebuild.actual-curve-source.source0.css",
     "bytes": 287,
     "sha256": "28ee77c440f5fb4a87dd6a5ce6e97cec838c954be3f64258b444afa20f31c534"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/center_radius_angle_changed_request_rebuild.authored-request.json",
+    "file": "xy-angle-arc-three-data/center_radius_angle_changed_request_rebuild.authored-request.json",
     "bytes": 157,
     "sha256": "1461b85c7d8c5e13d7d3f81ef353d693b2affcd2ab8b88fd6afe4e0d60644b8d"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/center_radius_angle_changed_request_rebuild.owned-result.json",
+    "file": "xy-angle-arc-three-data/center_radius_angle_changed_request_rebuild.owned-result.json",
     "bytes": 5494,
     "sha256": "561ecceb139a959bc4a91e570e1975215c5142ccf7ee97516ff0f0698b5334e1"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/center_radius_angle_changed_request_rebuild.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/center_radius_angle_changed_request_rebuild.independent-rational-angle-witness.json",
     "bytes": 2395,
     "sha256": "2d02d8a4248f3cad26a520f05a696b8946172ea029b2ed888619bde3dde11c63"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/clockwise_full_turn_copied_seam.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/clockwise_full_turn_copied_seam.actual-curve-source.source0.css",
     "bytes": 586,
     "sha256": "7445a56e3758a850df43baa752203c7cb1237c4c018ae0bd9c235ecd008c5533"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/clockwise_full_turn_copied_seam.authored-request.json",
+    "file": "xy-angle-arc-three-data/clockwise_full_turn_copied_seam.authored-request.json",
     "bytes": 162,
     "sha256": "eb8023728abe03540ee265471b1b6701a1490df283c1097c9bf47660a650c7ed"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/clockwise_full_turn_copied_seam.owned-result.json",
+    "file": "xy-angle-arc-three-data/clockwise_full_turn_copied_seam.owned-result.json",
     "bytes": 12863,
     "sha256": "cb082fdfe3013466a81fe3e0ab0fe2f22a5414df53b785dfc44610c5ab903547"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/clockwise_full_turn_copied_seam.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/clockwise_full_turn_copied_seam.independent-rational-angle-witness.json",
     "bytes": 7992,
     "sha256": "db950304c438ce54674f1e8834cd7a915dc427b632806e4655eb0f9048560c4e"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/exact_authored_cardinal_quarter.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/exact_authored_cardinal_quarter.actual-curve-source.source0.css",
     "bytes": 211,
     "sha256": "70a05f9653c9a1cffa5137e249a61f818c9a2f4197c096a93a64e0b3842f26d5"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/exact_authored_cardinal_quarter.authored-request.json",
+    "file": "xy-angle-arc-three-data/exact_authored_cardinal_quarter.authored-request.json",
     "bytes": 145,
     "sha256": "a071b5c4518ba52e735d256f414037486136f9059bb63f0c55ee5789b722fa4f"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/exact_authored_cardinal_quarter.owned-result.json",
+    "file": "xy-angle-arc-three-data/exact_authored_cardinal_quarter.owned-result.json",
     "bytes": 4829,
     "sha256": "50ce43b8fb3bebc6b9f9e613c8901a816f7f7e7265fb848e3b102661ab799fe8"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/exact_authored_cardinal_quarter.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/exact_authored_cardinal_quarter.independent-rational-angle-witness.json",
     "bytes": 2115,
     "sha256": "ad6e01e9f9d697462fc9f3f4f8ff148af73705dd86c59c3c873adf9762a4e6a0"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/negative_multispan_native_c0.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/negative_multispan_native_c0.actual-curve-source.source0.css",
     "bytes": 450,
     "sha256": "feee04c65516db40dfe3c50bddbf49d9e31c8cfbf44457b06b650611007a9704"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/negative_multispan_native_c0.authored-request.json",
+    "file": "xy-angle-arc-three-data/negative_multispan_native_c0.authored-request.json",
     "bytes": 166,
     "sha256": "df5e783a146e71209e7912d59ea2b882d84e889dd014a9e359855d742305ecc7"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/negative_multispan_native_c0.owned-result.json",
+    "file": "xy-angle-arc-three-data/negative_multispan_native_c0.owned-result.json",
     "bytes": 10167,
     "sha256": "afc335088e628b4743cd3020961a09e898d95a1b8bdee97c10eb4c6996fc8083"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/negative_multispan_native_c0.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/negative_multispan_native_c0.independent-rational-angle-witness.json",
     "bytes": 6071,
     "sha256": "3f02512d70694207da91131940355f478f962cffce8eed4453774c9b6b173b01"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_clockwise_single_span.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/noncardinal_clockwise_single_span.actual-curve-source.source0.css",
     "bytes": 275,
     "sha256": "d87bdb5987851eac51d8c52218ae696d1287e752824cd593a6adddad85f16005"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_clockwise_single_span.authored-request.json",
+    "file": "xy-angle-arc-three-data/noncardinal_clockwise_single_span.authored-request.json",
     "bytes": 161,
     "sha256": "ef421046c4b425a23b5c888ee9aa29678fde7254541a68929feb5adcc1ce8224"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_clockwise_single_span.owned-result.json",
+    "file": "xy-angle-arc-three-data/noncardinal_clockwise_single_span.owned-result.json",
     "bytes": 5366,
     "sha256": "cfbeb54ee0ccb95763fac62f790bfefb6e2dda3c5f88f9f364c5308857cf2641"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_clockwise_single_span.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/noncardinal_clockwise_single_span.independent-rational-angle-witness.json",
     "bytes": 2328,
     "sha256": "581f9e58aa32b3e419acb5d04558a5435e60ae1278db708948261f574c9f4d24"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_positive_single_span.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/noncardinal_positive_single_span.actual-curve-source.source0.css",
     "bytes": 272,
     "sha256": "2ef9d1fb2c9bc37cc09fd2126b5feb7553b95d2dee6e9243dd70932ee536f375"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_positive_single_span.authored-request.json",
+    "file": "xy-angle-arc-three-data/noncardinal_positive_single_span.authored-request.json",
     "bytes": 156,
     "sha256": "67b4e89823ee35526f5e3326f684d27c63b7659780f7a857b9da4938694239c6"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_positive_single_span.owned-result.json",
+    "file": "xy-angle-arc-three-data/noncardinal_positive_single_span.owned-result.json",
     "bytes": 5368,
     "sha256": "f7a6403f908c9ab6ee5d5c6fb573c471d98e841f8e113cc39dd9fe63e035510f"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/noncardinal_positive_single_span.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/noncardinal_positive_single_span.independent-rational-angle-witness.json",
     "bytes": 2349,
     "sha256": "ef1df30c21eaf61a3e60cfcbcf6c619a3dab365d313f00d477908969684f7ca6"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/positive_multispan_native_c0.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/positive_multispan_native_c0.actual-curve-source.source0.css",
     "bytes": 480,
     "sha256": "51e43cf0bf88c7bfd1d9c8793df392c5975370325440b76caf8385ce48c7acdf"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/positive_multispan_native_c0.authored-request.json",
+    "file": "xy-angle-arc-three-data/positive_multispan_native_c0.authored-request.json",
     "bytes": 160,
     "sha256": "3b7c637cc3b57105c15c782f4172eab2a15e4a6ec6f081f692728d710017b30b"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/positive_multispan_native_c0.owned-result.json",
+    "file": "xy-angle-arc-three-data/positive_multispan_native_c0.owned-result.json",
     "bytes": 10346,
     "sha256": "1994be521e0fcdcb96d53367e4986ae83a425e358384f2a28c59d501989fe59f"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/positive_multispan_native_c0.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/positive_multispan_native_c0.independent-rational-angle-witness.json",
     "bytes": 6091,
     "sha256": "fb1394b824b2042e4bb9d32649b8d1fccdf02de85b2ed59e8f9173483f3176d6"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/same_request_deterministic_rebuild.actual-curve-source.source0.css",
+    "file": "xy-angle-arc-three-data/same_request_deterministic_rebuild.actual-curve-source.source0.css",
     "bytes": 272,
     "sha256": "2ef9d1fb2c9bc37cc09fd2126b5feb7553b95d2dee6e9243dd70932ee536f375"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/same_request_deterministic_rebuild.authored-request.json",
+    "file": "xy-angle-arc-three-data/same_request_deterministic_rebuild.authored-request.json",
     "bytes": 156,
     "sha256": "67b4e89823ee35526f5e3326f684d27c63b7659780f7a857b9da4938694239c6"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/same_request_deterministic_rebuild.owned-result.json",
+    "file": "xy-angle-arc-three-data/same_request_deterministic_rebuild.owned-result.json",
     "bytes": 5368,
     "sha256": "f7a6403f908c9ab6ee5d5c6fb573c471d98e841f8e113cc39dd9fe63e035510f"
   },
   {
-    "file": "xy-angle-arc-pixi3d-data/same_request_deterministic_rebuild.independent-rational-angle-witness.json",
+    "file": "xy-angle-arc-three-data/same_request_deterministic_rebuild.independent-rational-angle-witness.json",
     "bytes": 2349,
     "sha256": "ef1df30c21eaf61a3e60cfcbcf6c619a3dab365d313f00d477908969684f7ca6"
   }
@@ -246,7 +246,7 @@ export async function loadCase(key, readText) {
   requireFact(CASE_KEYS.includes(key), 'Unknown authored XY angle arc case');
   const text = {}, pins = [];
   for (const [role, suffix] of Object.entries(SUFFIXES)) {
-    const file = `xy-angle-arc-pixi3d-data/${key}${suffix}`, pin = PINS.find(item => item.file === file);
+    const file = `xy-angle-arc-three-data/${key}${suffix}`, pin = PINS.find(item => item.file === file);
     requireFact(pin, 'Missing original file pin');
     text[role] = await readText(file); requireFact(typeof text[role] === 'string', 'Complete UTF-8 original text required'); pins.push(pin);
   }

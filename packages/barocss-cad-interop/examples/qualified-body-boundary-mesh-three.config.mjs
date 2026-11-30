@@ -1,4 +1,6 @@
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const here=dirname(fileURLToPath(import.meta.url)),root=resolve(here,'../../..');
@@ -14,7 +16,7 @@ export default {root,configFile:false,optimizeDeps:{noDiscovery:true,entries:[re
  if(url.pathname.startsWith('/loader1381-data/')){
   const name=url.pathname.slice('/loader1381-data/'.length),allowed=names.includes(name)&&['GET','HEAD'].includes(req.method);const row={index:ledger.length+1,file:name,method:req.method,status:allowed?200:404,bytes:0,finished:false,closed:false};ledger.push(row);res.on('finish',()=>{row.finished=true;});res.on('close',()=>{row.closed=true;});
   if(!allowed){res.writeHead(404,{'Content-Length':0,'Cache-Control':'no-store'});res.end();return;}
-  const body=readFileSync(resolve(here,'qualified-body-boundary-mesh-three-data',name));row.contentLength=body.length;row.contentType='application/json;charset=utf-8';res.writeHead(200,{'Content-Type':row.contentType,'Content-Length':body.length,'Cache-Control':'no-store'});if(req.method==='HEAD')res.end();else{row.bytes=body.length;res.end(body);}return;
+  const body=readFixtureSync(resolve(here,'qualified-body-boundary-mesh-data',name));row.contentLength=body.length;row.contentType='application/json;charset=utf-8';res.writeHead(200,{'Content-Type':row.contentType,'Content-Length':body.length,'Cache-Control':'no-store'});if(req.method==='HEAD')res.end();else{row.bytes=body.length;res.end(body);}return;
  }
  if(mode==='compiled'&&/^\/packages\/barocss-(cad|cad-interop)\/src\//.test(url.pathname)){res.writeHead(403,{'Content-Length':0});res.end();return;}next();
  });}}]};

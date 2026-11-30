@@ -18,7 +18,7 @@ function cameraSnapshot(){return{position:Array.from(camera.position.array),quat
 const cameraState=cameraSnapshot(),callerDisposals={application:0,stage:0,renderer:0,camera:0,marker:0,lighting:0,canvasRemoval:0};
 for(const [name,object] of Object.entries({application:app,stage,renderer,camera,marker,lighting})){const original=object.destroy;object.destroy=function(...args){callerDisposals[name]++;return original.apply(this,args);};}
 const canvasRemove=canvas.remove;canvas.remove=function(...args){callerDisposals.canvasRemoval++;return canvasRemove.apply(this,args);};
-const gl=renderer.gl,worldURL=new URL('./section-uniform-curve-pixi3d-data/polynomial.actual-world.source0.css',location.href).href;
+const gl=renderer.gl,worldURL=new URL('./native-uniform-curve-source-data/polynomial.actual-world.source0.css',location.href).href;
 const evidence = { mode, focusedRuntime:null, requestDeltas:[], ready: false, status: 'loading', error: null, HTTPpins: [], history: [], refusals: null, transport: null, cold: null, cleanup: null, glErrors: [], consoleErrors: [], callbacks: 0, camera: cameraState };
 let host, busy = true, originalFrame, originalRecord, originalReadout;
 function fact(value, message) { if (!value) throw new Error(message); }
@@ -93,7 +93,7 @@ function checkRetained(before) {
 }
 async function originalAsset() {
   const texts = new Map(); await Promise.all(PINS.map(async pin => {
-    const response = await fetch(new URL(`./section-uniform-curve-pixi3d-data/${pin.file}`, location.href)); fact(response.ok && response.body, 'Original HTTP failed');
+    const response = await fetch(new URL(`./native-uniform-curve-source-data/${pin.file}`, location.href)); fact(response.ok && response.body, 'Original HTTP failed');
     const reader = response.body.getReader(), chunks = []; let count = 0;
     try { for (;;) { const { done, value } = await reader.read(); if (done) break; count += value.byteLength; fact(count <= 2 * 1024 * 1024, 'Original file too large'); chunks.push(value); } } finally { reader.releaseLock(); }
     const bytes = new Uint8Array(count); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }

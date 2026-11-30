@@ -3,82 +3,82 @@ import {parseBaroCadSource} from '@barocss/cad-interop/native';
 export const CASE_KEYS=Object.freeze(['directed_exact','directed_joins','directed_cap_zero']);
 export const PINS=Object.freeze([
   {
-    "file": "multispan-trim-uv-babylon-data/directed_exact.authored-classification-request.json",
+    "file": "multispan-trim-uv-three-data/directed_exact.authored-classification-request.json",
     "bytes": 169186,
     "sha256": "dfa37da475db931bb0b3cd8da38c817330a4ee595b7a92e6b5bb041e7513acd2"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed_exact.owned-classification.json",
+    "file": "multispan-trim-uv-three-data/directed_exact.owned-classification.json",
     "bytes": 179146,
     "sha256": "c03764720e0dad20ee636284e3d434b2ffd24fd6908013e8aa8d558292be69ae"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed_joins.authored-classification-request.json",
+    "file": "multispan-trim-uv-three-data/directed_joins.authored-classification-request.json",
     "bytes": 169176,
     "sha256": "7a46ba43203e75dfca6748b6ff77133345a18bf1ee38a27aac56ebe1858779a8"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed_joins.owned-classification.json",
+    "file": "multispan-trim-uv-three-data/directed_joins.owned-classification.json",
     "bytes": 177289,
     "sha256": "e39a8256f608390ad15b7f700a94e876c03368af6fe536a2174d3e37e2b86285"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed_cap_zero.authored-classification-request.json",
+    "file": "multispan-trim-uv-three-data/directed_cap_zero.authored-classification-request.json",
     "bytes": 169049,
     "sha256": "d3e256126a583e32f8588a125d612616cd03a1ff302ea24e838dd8be82d462d4"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed_cap_zero.owned-classification.json",
+    "file": "multispan-trim-uv-three-data/directed_cap_zero.owned-classification.json",
     "bytes": 173273,
     "sha256": "030d7b506e2a21e37fbf60c74f45c6d58df9f14e04a654b67de29a1f8618ce2f"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.actual-trim-model8.source0.css",
+    "file": "multispan-trim-uv-three-data/directed.actual-trim-model8.source0.css",
     "bytes": 1368,
     "sha256": "3e66311d095f81cd324812b38d5556a1603512c5f904e4e8c08905491eeeeac5"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.original-0.source0.css",
+    "file": "multispan-trim-uv-three-data/directed.original-0.source0.css",
     "bytes": 299,
     "sha256": "1ba781ea0526da7acb82a571b41fce3427ca21e5fbbae528b5c091071035260d"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.original-1.source0.css",
+    "file": "multispan-trim-uv-three-data/directed.original-1.source0.css",
     "bytes": 227,
     "sha256": "3eefd09b5c6ff8b10356d5d0755adb4ac64ab2da798e5fcb38f90501e033a6cd"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.bottom.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.bottom.dimensionless-uv.json",
     "bytes": 194,
     "sha256": "8954b4f0ea1eb760525747b28834c58d313aa09ce01c78f49710c834fedf8f0f"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.rightLow.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.rightLow.dimensionless-uv.json",
     "bytes": 200,
     "sha256": "c4a46a9c10d39ecf055aefa2f4252871901d555f562f19e404d23ebe36df10e2"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.rightHigh.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.rightHigh.dimensionless-uv.json",
     "bytes": 200,
     "sha256": "6abde241ea61f719b0a7ba54026ece11ed0859b88340c130611e08f751beb773"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.top.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.top.dimensionless-uv.json",
     "bytes": 194,
     "sha256": "927fc74dd3daabf86d17986c947c5c5d191d9c56e8a1a77bd493e3b61ab79061"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.leftLow.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.leftLow.dimensionless-uv.json",
     "bytes": 203,
     "sha256": "199eaa7795cacce213a9824ac61317e0c081626ae638670c561095ee5ed59c9a"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.leftHigh.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.leftHigh.dimensionless-uv.json",
     "bytes": 203,
     "sha256": "b11a984db581bc51f92efb29cd4df5d249c5a345cea77e1031a3a24e907c57bb"
   },
   {
-    "file": "multispan-trim-uv-babylon-data/directed.sharedCut.dimensionless-uv.json",
+    "file": "multispan-trim-uv-three-data/directed.sharedCut.dimensionless-uv.json",
     "bytes": 360,
     "sha256": "aeddcdbe4cead90e01b8b44d0355ba98a037aede4aeffaee74d492eac3ae9275"
   }
@@ -99,7 +99,7 @@ export function requireOriginalSourceBinding(source,trim){if(source!==trim.world
 export function requireOriginalSidecarBindings(sidecars,trim){for(const role of ROLES){const edge=trim.edges.find(edge=>edge.role===role);try{assertNative(sidecars[role],edge.pcurve,'original-sidecar.'+role);}catch(cause){throw new TypeError('Original dimensionless UV sidecar differs from stored trim graph',{cause});}}}
 export async function loadCase(key,readText){
  requireFact(CASE_KEYS.includes(key),'Original query group required');const pins=[];
- async function read(name){const file='multispan-trim-uv-babylon-data/'+name,pin=PINS.find(pin=>pin.file===file);requireFact(pin,'Original pin missing');pins.push(pin);const text=await readText(file,pin);requireFact(typeof text==='string'&&new TextEncoder().encode(text).length===pin.bytes,'Original byte length changed');return text;}
+ async function read(name){const file='multispan-trim-uv-three-data/'+name,pin=PINS.find(pin=>pin.file===file);requireFact(pin,'Original pin missing');pins.push(pin);const text=await readText(file,pin);requireFact(typeof text==='string'&&new TextEncoder().encode(text).length===pin.bytes,'Original byte length changed');return text;}
  const [request,owned,source,parent0,parent1,...uv]=await Promise.all([read(key+'.authored-classification-request.json'),read(key+'.owned-classification.json'),read('directed.actual-trim-model8.source0.css'),read('directed.original-0.source0.css'),read('directed.original-1.source0.css'),...ROLES.map(role=>read('directed.'+role+'.dimensionless-uv.json'))]);
  return{key,request:JSON.parse(request),owned:JSON.parse(owned),modelSource:source,parentSources:[parent0,parent1],uvSources:Object.fromEntries(ROLES.map((role,index)=>[role,JSON.parse(uv[index])])),pins};
 }

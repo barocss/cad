@@ -43,7 +43,9 @@ const plugin = { name: 'actual-published-qualified-body-boundary-mesh', setup(bu
 
 const consumer = String.raw`
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {
@@ -118,7 +120,7 @@ function checkAdmission(result,reference,input,text,pin,key,label){
 }
 assert.deepEqual(Object.keys(BaroCadQualifiedBodyBoundaryMeshDiagnosticCode).sort(),['INPUT','JSON','OWNED','BUDGET','SCHEMA','NATIVE'].sort());assert.equal(typeof BaroCadQualifiedBodyBoundaryMeshProjectionError,'function');
 assert.equal(pins.reduce((sum,pin)=>sum+pin.bytes,0),11288189);
-for(const pin of pins){const bytes=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,reference:JSON.parse(text)});}
+for(const pin of pins){const bytes=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,reference:JSON.parse(text)});}
 for(const key of['main','edited','single']){
  const{pin,text,reference}=originals.get(key+'.mesh-result.json'),request=originals.get(key+'.mesh-request.json').reference;same(request,{body:reference.body,options:reference.options});
  const parsed=invoke('parse',text,options(),key+':text');checkAdmission(parsed,reference,text,text,pin,key,key+':text');
@@ -151,7 +153,7 @@ const mutations=[
  {name:'body-source-binding',path:'$.body.models[0].source',change(value){value.body.models[0].source+=' ';}},
 ];
 for(const action of mutations){const value=structuredClone(main);action.change(value);const before=structuredClone(value);refuse(action.name,'read',value,options(),'NATIVE',true);same(value,before);refusals.at(-1).mutationPath=action.path;}
-assert.equal(attempts,25);assert.equal(successes,9);assert.equal(refusals.length,16);assert.equal(nativeRefusals,4);assert.equal(successes+nativeRefusals,13);assert.equal(getterCalls,0);for(const pin of pins)pinBytes(readFileSync(resolve(directory,pin.file)),pin);
+assert.equal(attempts,25);assert.equal(successes,9);assert.equal(refusals.length,16);assert.equal(nativeRefusals,4);assert.equal(successes+nativeRefusals,13);assert.equal(getterCalls,0);for(const pin of pins)pinBytes(readFixtureSync(resolve(directory,pin.file)),pin);
 const summary={result:'qualified-body-boundary-mesh-public-file-copy-ok',pins,totalOriginalBytes:11288189,rows,admissions:admissions.map(item=>({label:item.label,key:item.key,result:item.result,negativeZeroPaths:item.negativeZeroPaths})),counts:{publicAttempts:attempts,successes,refusals:16,getterCalls,mutableReferencePairs:pairs.length,nativeRefusalOutcomes:nativeRefusals,eligibleWholeValidatorAttempts:successes+nativeRefusals},publicCalls,mutableReferenceIntersections:pairs,refusals,editedUpperY:upperY,acceptedRetained:true,nativeCallEvidence:'Actual public outcome ledger records nine eligible successes and four genuine native-owned refusal outcomes. A separate source check verifies exactly one matching whole-validator callsite. Thirteen is eligible-attempt arithmetic, not instrumented library execution telemetry.',scope:'Neutral CPU only: six literal inputs/full eight-field native/report/profile/projection;9public reads+16refusals+3exactsign-preservingfile reopenings. No direct provider constructor, extra positive native replay, renderer, URL, public serializer or global geometry certification.'};
 writeFileSync(resolve(output,'summary.json'),signedJSON(summary));console.log(JSON.stringify({result:summary.result,attempts,successes,refusals:16,eligibleWholeValidatorAttempts:13,getterCalls}));
 `;
