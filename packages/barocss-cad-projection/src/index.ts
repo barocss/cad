@@ -4,6 +4,8 @@ import { curvePoints, validateCurve } from './curves.js';
 import { encodePng } from './png.js';
 import { rasterSegment, rasterFillPolygons } from './raster.js';
 import { checkedProjectedFills } from './fill-selection.js';
+import { compactCoord, compactDecimalsForScale, compactFillPolygons } from './compact-fills.js';
+export { compactFillPolygons } from './compact-fills.js';
 import type { ProjectedFill } from './fill-visibility.js';
 export type { ProjectedFill } from './fill-visibility.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
@@ -29,6 +31,8 @@ export interface RenderOptions {
   hiddenLines?: boolean;
   /** Sparse shape hints by default; continuous displays all visible face-guide data. */
   faceGuideStyle?: FaceGuideStyle;
+  /** Merge shared interior edges of same-color fill polygons and compact SVG coordinates to sub-pixel precision. Default: false. */
+  compactFills?: boolean;
 }
 interface Cell { id: string; projection: BrepProjection; fills?: readonly ProjectedFill[]; x: number; y: number; scale: number; ox: number; oy: number }
 function layout(doc: ProjectionDocument, options: RenderOptions) {
@@ -86,7 +90,16 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
   const { width, height, cells } = layout(doc, options);
   const groups = cells.map(cell => {
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
-    const fillInk = cell.fills?.map(fill => `<path fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`).join('') ?? '';
+    const fillInk = cell.fills?.map(fill => {
+      if (options.compactFills) {
+        const merged = compactFillPolygons(fill.polygons);
+        if (!merged.length) return '';
+        const decimals = compactDecimalsForScale(cell.scale);
+        const cPair = (p: readonly number[]) => `${compactCoord(p[0], decimals)} ${compactCoord(p[1], decimals)}`;
+        return `<path fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${merged.map(polygon => `M${polygon.map(cPair).join('L')}Z`).join('')}"/>`;
+      }
+      return `<path fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`;
+    }).join('') ?? '';
     let paths = '';
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;
