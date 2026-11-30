@@ -26,6 +26,7 @@ import { facetOutline } from './brep-hidden-facet-outline.js';
 import { createLoftRimBinder } from './brep-hidden-loft-rim.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
 import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
+import { concaveBoreRimFront } from './brep-hidden-rim-support.js';
 import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
 import { circleOf, segmentKey, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
@@ -427,6 +428,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           }
         }
         const cut = loftCut;
+        const boreFront = !rim && !axialRim && !sphereRim && !exactCircleProbe && !cut && fs.length === 2
+          ? concaveBoreRimFront(circle, faceById.get(fs[0])!, faceById.get(fs[1])!, geomOf(fs[0]), geomOf(fs[1]), toward, eps) : null;
         const sampleSteps = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
         // N original stations, an optional N-state rescan, and at most 30 tests per adjacent interval.
         // The existing sample count is unchanged; 32*N covers both local circular transaction paths.
@@ -442,7 +445,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         if (nominalRadius !== undefined) projectedCircle.nominalRadius = nominalRadius;
         const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
           ...(cut ? { nativeHiddenAt: (s: number) => cut.frontBefore ? s > cut.s : s < cut.s } : rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}),
-          probe: axialRim?.outer || sphereRim || exactCircleProbe || cut ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
+          probe: axialRim?.outer || sphereRim || exactCircleProbe || cut ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : boreFront ? s => { const p = at(s); return boreFront(p) ? p : probe(s); } : probe,
           foreignBandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, sampleSteps) };
