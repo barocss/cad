@@ -20900,5 +20900,174 @@
         "priorByteExactDurableReferences": 3994
       }
     }
+  },
+  "fullRoundWholeOwnerConformanceCheckpoint": {
+    "status": "COMPLETE_ORIGINAL_OWNER_LIVE_FULL_AND_FRESH_PACKED_PIPELINE_PASS_NOT_PRIMARY_QUALIFICATION",
+    "originalOwner": "packages/barocss-cad/test/full-round.test.mjs",
+    "originalSHA256": "7270ebcb1ca3cbd85c4069826cb5d7788cd9e2413e0fff3063476e70973dfe52",
+    "sourceFiles": 10,
+    "rootPureControls": {
+      "passed": 26,
+      "strictAllConformanceTypes": "PASS",
+      "receiptSHA256": "1285e088d5bf0e9b9faaa172beea4b2e6baf064a37a1099142a7229b81e93c05"
+    },
+    "live": {
+      "receiptSHA256": "b145bfe63b8817cfa464759171f1258ecdab505f721f792485580fc1b13e9740",
+      "originalCallbacks": 5,
+      "importedInvocations": 62,
+      "retainedCalls": 46,
+      "selectors": 16,
+      "producerAttempts": 26,
+      "originalExpectedThrows": 10,
+      "reports": 19,
+      "exchangeReturns": 1,
+      "modelGroups": 16,
+      "orderedOutputs": 16,
+      "brepOccurrences": 16,
+      "documents": 32,
+      "svgPngAssets": 96,
+      "nativeBeforeAfterOwnParity": true,
+      "nativeLogicalBytes": 5319963,
+      "nativeLogicalSHA256": "0c9064aedddae1eca7b4a83726d16aad5d22d78da9dc8b5500f36a2774c420ec",
+      "nativeGzipBytes": 200025
+    },
+    "originalSave": {
+      "bytes": 368,
+      "sha256": "ba0ae12d35a415fc77db4a50dd709a1fe13380eec64851d3ad5c499cfb43f9c0",
+      "savedBeforeOriginalCallerLoad": true
+    },
+    "savedIntegrity": {
+      "receiptSHA256": "b90cd42f2d645194ccafb27a29a5ddf076df4bcb968ef780f8a887ac5dc60099",
+      "png": 48,
+      "svg": 48,
+      "wireRecordsChecked": 70,
+      "everyWireJSONParsed": false,
+      "originalSaveByteExact": true,
+      "newNativeQueriesOrRenders": 0
+    },
+    "broad": {
+      "status": "PASS",
+      "tests": 441,
+      "pass": 441,
+      "fail": 0,
+      "skipped": 0,
+      "libraryTypes": "PASS",
+      "libraryBuild": "PASS",
+      "coverage": "PASS",
+      "sourceAfterExact": true,
+      "production443Dist886Unchanged": true,
+      "receiptSHA256": "2547bdfe71fc8aeb7c8ad68bf5b250da2a81e37c0328b8a450c3062df7801a9d"
+    },
+    "freshPacked": {
+      "status": "PASS",
+      "sourceRemoved": true,
+      "strictES2022NoDOM": true,
+      "sourceAfterExact": true,
+      "production443Dist886Unchanged": true,
+      "receiptSHA256": "fe9f96a4e915b7e7cd5b47d059f2d209501f1f9e25c70dee21fbd57fb4cc6c67",
+      "fullRoundReceiptSHA256": "85f3bed4d3d126bc972d00f0334447694bab7ddcd1f15020f02799e045115dd6",
+      "groups": 16,
+      "documents": 32,
+      "svgPngAssets": 96
+    },
+    "r15VisualFollowup": {
+      "issue": "https://github.com/barocss/cad/issues/820#issuecomment-7268923682",
+      "rawEdges": 25,
+      "pieces": 28,
+      "visible": 19,
+      "hidden": 9,
+      "all19VisibleRawSvgPathAndMatrixExact": true,
+      "selectedEndpointSeparationPx": 9.82736251160096,
+      "minimumGapCertified": false,
+      "nativeCurveMeetingOrWrongOcclusionOrCauseCertified": false,
+      "originalSelectedCheckOutputRows": 0,
+      "originalSelectedCheckBrepRows": 0,
+      "quality": "UNQUALIFIED",
+      "nativeFrE23": "degree2 rational, no ideal-circle assumption",
+      "ordinaryNurbsFaces": 11,
+      "archive": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/7c8b16a58-full-round5-r15-outline-diagnostic",
+        "inventorySHA256": "1e1d1e1330585c3513b4bcca072744d2040a9b3b0363c01caf16151d74c98bf5",
+        "files": 53,
+        "bytesCopied": 1440905
+      }
+    },
+    "authoredProtocol": {
+      "pureControls": 22,
+      "receiptSHA256": "8451ac98caf5f85e86cf14cc8601177bf64e94b5bee631e26741f60b8b273a2b",
+      "nativeCoefficientTrimBridge": "HELD",
+      "RGBQualified": false,
+      "visibilityQualified": false,
+      "contourQualified": false,
+      "sparseCIImplemented": false
+    },
+    "archives": {
+      "sourceControls": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/7c8b16a58-full-round5-source-controls",
+        "inventorySHA256": "931f0278dae7e0412e7d6e22c035e2c1771042fc58fad030a71b5418217e356e",
+        "files": 69,
+        "links": 0,
+        "bytesCopied": 2097371
+      },
+      "live": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/7c8b16a58-full-round5-live-capture",
+        "inventorySHA256": "1191d16f51db9aa72faec97e99764948093208ea049d5b3b43f2114c8589c960",
+        "files": 1208,
+        "links": 2,
+        "bytesCopied": 17474277
+      },
+      "validation": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/7c8b16a58-full-round5-validation",
+        "inventorySHA256": "924d4db13264cf3ba073770bb3ec1580a6e18079fe92a3501c5f32cbaea9a217",
+        "copiedFiles": 253,
+        "copiedBytes": 18341092,
+        "priorByteExactDurableReferences": 4122,
+        "referencedBytes": 1700596315
+      }
+    },
+    "limits": {
+      "privateCacheEquivalence": false,
+      "perStepImmutability": false,
+      "geometryQualified": false,
+      "generalPhysicalQualified": false,
+      "wholeImageQualified": false,
+      "primaryPromotion": false,
+      "fullRoundPrimaryStatus": "not-run"
+    },
+    "packedSavedComparison": {
+      "status": "PASS",
+      "receiptSHA256": "32fd681c17f54ec6700b43630f2bc5d08714bcd0d932d86bc4022aae2d466c7e",
+      "newSVGPNGByteExact": 96,
+      "newRawJSONComplete": 32,
+      "originalSaveBytes": 368,
+      "originalSaveSHA256": "ba0ae12d35a415fc77db4a50dd709a1fe13380eec64851d3ad5c499cfb43f9c0",
+      "priorFilesCompared": 4133,
+      "priorFilesByteExact": 4122,
+      "priorSVGPNGByteExact": 3180,
+      "metadataExceptionFiles": 11,
+      "exceptionScope": {
+        "stepTimestamps": 6,
+        "fileCallerReceipt": 1,
+        "subdReceipts": 2,
+        "subdFieldsEach": 6,
+        "cacheReceipts": 2,
+        "cacheFieldsEach": [
+          "cadEntry",
+          "projectionEntry"
+        ],
+        "rootsCrosscheckedWithCallerAndSuffixes": true,
+        "allOtherReceiptBytesExact": true,
+        "fullStepPrefixesSuffixesExact": true
+      },
+      "sourceAndInputsAfterExact": true,
+      "originalFilesUnmodified": true,
+      "newNativeQueriesOrRenders": 0,
+      "geometryOrWholeImageQualified": false
+    },
+    "executionHistory": {
+      "consumerPreparationFailureBeforeMutationOrSubjectExecutionPreserved": true,
+      "nativeOrProjectionFailureInThatPreparation": false,
+      "sourceAndCriteriaUnchangedByPreparationCorrection": true
+    }
   }
 }
