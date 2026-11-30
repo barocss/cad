@@ -12,7 +12,7 @@ import {rewriteOwner} from './exact-rewrite.mjs';
 
 export const SEW_SHELL_UNITS = Object.freeze({
   sew: {name: 'sew-solid.test.mjs', sha256: 'c9cdcab4cc627dff38b1ca0bed4a392e355a3985c52a46d8534558c35ed01ef2', registrations: 5},
-  'shell-walls': {name: 'part-shell-walls.test.mjs', sha256: 'bf7254d86f828d27f3973d7c2ce7d319a48c42f2cf2e4df0095767e80bf20743', registrations: 3},
+  'shell-walls': {name: 'part-shell-walls.test.mjs', sha256: '87a72f6177a677164b639db4c32912b336d9e03d1d3bce35e129ba2247c2600c', registrations: 4},
 });
 export function assertSewShellSource(unit, source) {
   assert.ok(Object.hasOwn(SEW_SHELL_UNITS, unit));

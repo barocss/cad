@@ -303,10 +303,10 @@ const {brepBounds}=await import(new URL('./brep/brep-bounds.js',cadEntry).href);
 const unit=${JSON.stringify(unit)},capture=await runOriginalExactSweep({unit,repositoryRoot:${JSON.stringify(root)},nativeAPI,internalAPI:{evaluateSurfaceD1,brepBounds}});
 assert.equal(capture.nativePassed,true,'Every original exact sweep callback and native assertion must pass.');
 assert.equal(capture.acceptanceMode,'in-memory-original-assertions');assert.equal(Object.hasOwn(capture,'finalNativeRecordDurable'),false);
-assert.equal(capture.callbacks.length,unit==='arc'?14:4);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
+assert.equal(capture.callbacks.length,unit==='arc'?16:5);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
 const output='exact-sweep-'+unit;mkdirSync(output);const assets=[];
 const result=await assertExactPublicImages(capture,projection,{unit,asset:(snapshot,name,value)=>{const filename=String(snapshot).padStart(3,'0')+'-'+name;writeFileSync(join(output,filename),value,{flag:'wx'});assets.push(filename);}});
-assert.deepEqual(result.errors,[]);assert.equal(result.missingWitnessPairs.length,0);assert.equal(capture.snapshots.length,unit==='arc'?40:11);assert.equal(result.cases.length,capture.snapshots.length);assert.equal(result.projectionCalls,2*capture.snapshots.length);assert.equal(result.renderCalls,6*capture.snapshots.length);assert.equal(result.witnessPairs,unit==='arc'?27:9);assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.exactTorusClaim,false);
+assert.deepEqual(result.errors,[]);assert.equal(result.missingWitnessPairs.length,0);assert.equal(capture.snapshots.length,unit==='arc'?43:20);assert.equal(result.cases.length,capture.snapshots.length);assert.equal(result.projectionCalls,2*capture.snapshots.length);assert.equal(result.renderCalls,6*capture.snapshots.length);assert.equal(result.witnessPairs,unit==='arc'?27:9);assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.exactTorusClaim,false);
 const expectedAssets=[];for(const snapshot of capture.snapshots)for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(String(snapshot.ordinal).padStart(3,'0')+'-'+layout+'.'+format);assert.deepEqual(assets.sort(),expectedAssets.sort());
 // Keep the compact bounded-test receipt separate from large raw document/native graph evidence.
 writeFileSync(join(output,'receipt.json'),JSON.stringify({unit,node:process.version,browser:false,gpu:false,acceptanceMode:capture.acceptanceMode,sourceProof:capture.sourceProof,callbacks:capture.callbacks.length,nativeCalls:capture.calls.length,snapshotsObserved:result.snapshotsObserved,projectionCalls:result.projectionCalls,renderCalls:result.renderCalls,witnessPairs:result.witnessPairs,missingWitnessPairs:result.missingWitnessPairs,errors:result.errors,wholeImageQualified:result.wholeImageQualified,generalPhysicalQualified:result.generalPhysicalQualified,exactTorusClaim:result.exactTorusClaim,assets},null,2)+String.fromCharCode(10),{flag:'wx'});
@@ -978,7 +978,8 @@ Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw Erro
 const repositoryRoot=${JSON.stringify(root)},conformance=join(repositoryRoot,'packages/barocss-cad-projection/conformance');
 const cadEntry=realpathSync(fileURLToPath(import.meta.resolve('@barocss/cad'))),projectionEntry=realpathSync(fileURLToPath(import.meta.resolve('@barocss/cad-projection')));
 assert.equal(existsSync(join(dirname(dirname(projectionEntry)),'node_modules')),false,'No nested native dependency may split the packed graph.');
-const names=['evaluateCadPart','outputOf','massPropertiesOf','checkOutput','reevaluate','saveCadPart','loadCadPart','evaluateSurface'];
+const names=['evaluateCadPart','outputOf','massPropertiesOf','checkOutput','reevaluate','saveCadPart','loadCadPart','evaluateSurface','checkBrep','projectBrepHiddenLines'];
+const {tessellateBrepWithEdgeParameters}=await import(new URL('./brep/brep-tessellate.js',import.meta.resolve('@barocss/cad')).href);
 const nativeBindings=Object.freeze(Object.fromEntries([...names,'CadPartError'].map(name=>[name,nativeAPI[name]])));
 for(const [name,fn]of Object.entries(nativeBindings)){assert.equal(typeof fn,'function');assert.equal(fn,nativeAPI[name]);const descriptor=Object.getOwnPropertyDescriptor(nativeBindings,name);assert.ok(descriptor&&Object.hasOwn(descriptor,'value')&&!Object.hasOwn(descriptor,'get'));}
 const output='face-thread8-conformance';mkdirSync(output);
@@ -998,7 +999,7 @@ const sourceBefore=sourceSnapshot(),errors=[],checks=[];let capture,result,nativ
 function check(stage,run){try{run();}catch(reason){checks.push({stage,reasonPresent:true,reason});}}
 function imageSummary(){if(!result)return undefined;const{cases,errors:imageErrors,...counts}=result;return{...counts,errors:imageErrors.map(row=>({stage:row.stage,group:row.group,id:row.id,layout:row.layout,format:row.format,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),cases:cases.map(row=>({group:row.group,kind:row.kind,resultRef:ref(row.result),documents:row.documents.map(doc=>({id:doc.id,outcome:doc.outcome,reasonPresent:doc.reasonPresent,reasonType:typeof doc.reason,documentRef:ref(doc.document)})),renders:row.renders.map(render=>({layout:render.layout,format:render.format,outcome:render.outcome,validated:render.validated,sinkReturned:render.sinkReturned,reasonPresent:render.reasonPresent,reasonType:typeof render.reason,sinkReasonPresent:render.sinkReasonPresent,sinkReasonType:typeof render.sinkReason}))}))};}
 try{
-capture=await runOriginalFaceThread8({repositoryRoot,nativeAPI:nativeBindings,onEvent(phase,row){
+capture=await runOriginalFaceThread8({repositoryRoot,nativeAPI:nativeBindings,internalAPI:{tessellateBrepWithEdgeParameters},onEvent(phase,row){
  if(phase==='native-returned'&&row.name==='saveCadPart'){
   assert.equal(typeof row.value,'string');const name='original-exchange-'+prefix(exchanges.length)+'.cad.json',record={call:row.ordinal,invocation:row.invocation,callback:row.callback,name,bytes:Buffer.byteLength(row.value,'utf8'),written:false};exchanges.push(record);
   // Actual original UTF8 return, before original caller load/checks. No parse/reimport/replay here.
@@ -1015,8 +1016,8 @@ nativeSummary={unit:'face-thread8',node:process.version,browser:false,gpu:false,
 // Keep available compact native facts on failure. No complete native/private/failure graph proof is claimed.
 persistFile('native-receipt.json',JSON.stringify({...nativeSummary,overallAccepted:false,phase:'native-before-2D'},null,2)+String.fromCharCode(10));
 assert.equal(capture.nativePassed,true,'All original8 assertions/refusals, observers, source and cleanup must pass before2D.');
-assert.equal(capture.callbacks.length,8);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);assert.equal(capture.acceptanceMode,'in-memory-original-assertions');
-assert.equal(capture.sourceProof.unit,'face-thread8');assert.equal(capture.sourceProof.owner,FACE_THREAD8_OWNER.name);assert.equal(capture.sourceProof.sha256,FACE_THREAD8_OWNER.sha256);assert.equal(capture.sourceProof.wholeNonImportBodyUnchanged,true);assert.equal(capture.sourceProof.directRegistrations,8);assert.equal(capture.sourceProof.queuedRegistrations,8);assert.equal(capture.sourceProof.imports.length,3);assert.equal(capture.sourceProof.actualCadPartError,nativeAPI.CadPartError);assert.equal(capture.selectorValuesRetained,false);
+assert.equal(capture.callbacks.length,9);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);assert.equal(capture.acceptanceMode,'in-memory-original-assertions');
+assert.equal(capture.sourceProof.unit,'face-thread8');assert.equal(capture.sourceProof.owner,FACE_THREAD8_OWNER.name);assert.equal(capture.sourceProof.sha256,FACE_THREAD8_OWNER.sha256);assert.equal(capture.sourceProof.wholeNonImportBodyUnchanged,true);assert.equal(capture.sourceProof.directRegistrations,9);assert.equal(capture.sourceProof.queuedRegistrations,9);assert.equal(capture.sourceProof.imports.length,4);assert.equal(capture.sourceProof.actualCadPartError,nativeAPI.CadPartError);assert.equal(capture.selectorValuesRetained,false);
 const G=capture.producerGroups.length;
 {
  assert.ok(G>0);assert.equal(G,capture.producerAttempts.filter(row=>row.callRow.outcome==='returned').length);assert.ok(capture.producerGroups.every(row=>row.complete));assert.equal(models.length,capture.snapshots.length);assert.equal(models.reduce((n,g)=>n+g.occurrences.length,0),capture.outputs.length);
@@ -1024,7 +1025,7 @@ const G=capture.producerGroups.length;
  assert.ok(capture.exchangeRows.length>0);assert.equal(exchanges.length,capture.exchangeRows.length);
  for(const[index,row]of capture.exchangeRows.entries()){assert.equal(row.name,'saveCadPart');assert.equal(row.outcome,'returned');assert.equal(typeof row.value,'string');assert.equal(exchanges[index].call,row.ordinal);assert.equal(exchanges[index].written,true);assert.ok(capture.calls.some(call=>call.name==='loadCadPart'&&call.args[0]===row.value));}
  assert.equal(pointReports.length,8,'Reconcile all original signed-rise reports after native acceptance.');for(const row of pointReports){assert.equal(row.outcome,'returned');assert.equal(capture.calls[row.ordinal],row);assert.equal(capture.producerGroups.some(group=>group.call===row.ordinal),false);assert.ok(row.args[1]===0.4||row.args[1]===0.45);assert.equal(row.args[2],0.5);}
- assert.equal(capture.originalSelectorImports,1);assert.equal(capture.originalPrivateImports,0);assert.ok(capture.counters.every(row=>names.includes(row.api)));
+ assert.equal(capture.originalSelectorImports,1);assert.equal(capture.originalPrivateImports,0);assert.ok(capture.counters.every(row=>names.includes(row.api)||row.api==='tessellateBrepWithEdgeParameters'));
 }
 // Request observation wraps only these two existing public calls, with exact original arguments and return references.
 const requested={single:new Set(),four:new Set()};

@@ -5,7 +5,7 @@ import {createExactOwner} from './exact-owner.mjs';
 
 export const SEW_SHELL_MODELS = Object.freeze(['evaluateCadPart', 'reevaluate', 'loadCadPart']);
 export const SEW_SHELL_DIRECT = Object.freeze(['importStep']);
-export const SEW_SHELL_REPORTS = Object.freeze(['checkBrep', 'faceGeometry', 'massPropertiesOf', 'brepMassProperties']);
+export const SEW_SHELL_REPORTS = Object.freeze(['checkBrep', 'faceGeometry', 'massPropertiesOf', 'brepMassProperties', 'brepSurfaceArea']);
 export const SEW_SHELL_EXCHANGES = Object.freeze(['exportStep', 'saveCadPart']);
 const producers = [...SEW_SHELL_MODELS, ...SEW_SHELL_DIRECT];
 const names = [...producers, ...SEW_SHELL_REPORTS, ...SEW_SHELL_EXCHANGES];

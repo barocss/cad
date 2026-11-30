@@ -15,7 +15,7 @@ const repositoryRoot=resolve(process.cwd(),'../..'),ts=createRequire(join(reposi
 const original=()=>readFileSync(join(repositoryRoot,'packages/barocss-cad/test',FACE_THREAD8_OWNER.name),'utf8');
 const finish=(owner,initialize,count=1,extra={})=>settleFaceThread8MemoryOwner({owner,initialize,expectedRegistrations:count,sourceGuard:()=>({pure:true}),cleanup:()=>{},...extra});
 class ActualError extends Error {constructor(code){super(code);this.code=code;}}
-const proof=()=>({unit:'face-thread8',owner:FACE_THREAD8_OWNER.name,sha256:FACE_THREAD8_OWNER.sha256,wholeNonImportBodyUnchanged:true,directRegistrations:8,queuedRegistrations:8,imports:[],actualCadPartError:ActualError});
+const proof=()=>({unit:'face-thread8',owner:FACE_THREAD8_OWNER.name,sha256:FACE_THREAD8_OWNER.sha256,wholeNonImportBodyUnchanged:true,directRegistrations:9,queuedRegistrations:9,imports:[],actualCadPartError:ActualError});
 async function fakeCapture(){const owner=createFaceThread8Owner(),brep={faces:[{}]},output={id:'actual',brep},part={outputs:[output,output]};const capture=await finish(owner,()=>owner.test('fake',()=>{owner.call('evaluateCadPart',()=>part,[]);owner.call('reevaluate',()=>part,[part,{}]);owner.call('loadCadPart',()=>({outputs:[]}),['fake recipe']);}));capture.sourceProof=proof();return{owner,capture,part,brep,output};}
 const frame={right:[1,0,0],up:[0,1,0],toward:[0,0,1],edges:[],min:[0,0],max:[1,1]};
 function fakeScene(){
@@ -26,18 +26,19 @@ function fakeScene(){
   if(!cache.has(key)){const w=options.width,h=options.height,raw=Buffer.alloc(h*(w*3+1),255);for(let y=0;y<h;y++)raw[y*(w*3+1)]=0;if(!white)raw[1]=0;const head=Buffer.alloc(13);head.writeUInt32BE(w,0);head.writeUInt32BE(h,4);head[8]=8;head[9]=2;const chunk=(name,data)=>{const row=Buffer.alloc(data.length+12);row.writeUInt32BE(data.length);row.write(name,4);data.copy(row,8);return row;};cache.set(key,Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',head),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]));}return cache.get(key);
  }};
 }
-test('whole original eight callbacks and three import spans reconstruct every original byte',()=>{
- const source=original(),result=rewriteFaceThread8Owner(source,ts);assert.equal(result.inverseWholeSource,source);assert.equal(result.registrations,8);assert.equal(result.changes.length,3);
+test('whole original nine callbacks and four import spans reconstruct every original byte',()=>{
+ const source=original(),result=rewriteFaceThread8Owner(source,ts);assert.equal(result.inverseWholeSource,source);assert.equal(result.registrations,9);assert.equal(result.changes.length,4);
  let inverse=result.body;for(const row of [...result.changes].reverse()){assert.equal(inverse.slice(row.transformedStart,row.transformedEnd),row.replacement);inverse=inverse.slice(0,row.transformedStart)+row.original+inverse.slice(row.transformedEnd);}assert.equal(inverse,source);
 });
 test('changed original ISO quadrature, clearance, signed rise, tolerance or whole-length criterion fails source pin',()=>{
  const source=original();for(const [from,to]of [['N = 100000','N = 100'],['clearance: 0','clearance: 0.01'],['r > 0.95 && r < 1.05','r > 0 && r < 2'],['1e-7 * Math.max','1e-3 * Math.max'],['A * 30','A * 20'],['reopened.document, snap.document','reopened.document, reopened.document']]){const changed=source.replace(from,to);assert.notEqual(changed,source);assert.throws(()=>assertFaceThread8Source(changed));assert.throws(()=>rewriteFaceThread8Owner(changed,ts));}
 });
-test('whole module initializes all eight names and late rise helper before any native work; class stays direct',async()=>{
+test('whole module initializes all nine names and late rise helper before any native work; class stays direct',async()=>{
  const owner=createFaceThread8Owner(),rewritten=rewriteFaceThread8Owner(original(),ts),module=await import('data:text/javascript,'+encodeURIComponent(rewritten.generated));let calls=0;
  const nativeAPI={...Object.fromEntries(FACE_THREAD8_FUNCTIONS.map(name=>[name,()=>{calls++;assert.fail('No native call during initialization.');}])),CadPartError:ActualError};
- await module.initializeOriginal({owner,assertAPI:assert,nativeAPI,internalAPI:{}});assert.equal(calls,0);assert.equal(owner.capture.registered.length,8);
- for(const [i,pattern]of [/ISO basic profile/,/flat free end/,/stepped shaft/,/tapped hole/,/any axis/,/left hand/,/upstream edit/,/refused with/].entries())assert.match(owner.capture.registered[i].name,pattern);
+ const internalAPI={tessellateBrepWithEdgeParameters:()=>{calls++;assert.fail('No native call during initialization.');}};
+ await module.initializeOriginal({owner,assertAPI:assert,nativeAPI,internalAPI});assert.equal(calls,0);assert.equal(owner.capture.registered.length,9);
+ for(const [i,pattern]of [/ISO basic profile/,/flat free end/,/stepped shaft/,/tapped hole/,/narrow blind-hole/,/any axis/,/left hand/,/upstream edit/,/refused with/].entries())assert.match(owner.capture.registered[i].name,pattern);
  assert.match(rewritten.body,/function risePerTurn/);assert.match(rewritten.body,/const CadPartError=nativeAPI.CadPartError/);assert.doesNotMatch(rewritten.body,/owner.call\("CadPartError"/);
 });
 test('shared rewrite keeps generated registrations and late helpers initialized before callbacks',async()=>{
@@ -105,7 +106,7 @@ test('source and cleanup failures preserve original falsey reason and settle lat
  let guards=0;const owner=createFaceThread8Owner(),capture=await finish(owner,()=>{owner.test('native',()=>owner.call('checkOutput',()=>{throw 0;},[]));owner.test('later',()=>7);},2,{sourceGuard(){if(++guards===2)throw false;return {first:true};},cleanup(){throw null;}});assert.equal(capture.callbacks[0].reason,0);assert.equal(capture.callbacks[0].originalFailed,true);assert.equal(capture.callbacks[1].resolution,7);assert.equal(capture.cleanupReason,null);assert.equal(capture.sourceAfterExact,false);assert.equal(capture.nativePassed,false);
 });
 test('bad original source is retained as uninvoked and cannot enter any public projection',async()=>{
- const root=mkdtempSync(join(tmpdir(),'face-thread8-source-control-'));try{mkdirSync(join(root,'packages/barocss-cad/test'),{recursive:true});writeFileSync(join(root,'packages/barocss-cad/test/face-thread.test.mjs'),'changed original');let calls=0;const nativeAPI=Object.fromEntries([...FACE_THREAD8_FUNCTIONS,'CadPartError'].map(name=>[name,()=>{calls++;assert.fail();}]));const capture=await runOriginalFaceThread8({repositoryRoot:root,nativeAPI});assert.equal(capture.nativePassed,false);assert.equal(capture.notInvoked.length,8);assert.equal(calls,0);const api=fakeScene();await assert.rejects(assertFaceThread8PublicImages(capture,api));assert.equal(api.projections.length,0);}finally{rmSync(root,{recursive:true,force:true});}
+ const root=mkdtempSync(join(tmpdir(),'face-thread8-source-control-'));try{mkdirSync(join(root,'packages/barocss-cad/test'),{recursive:true});writeFileSync(join(root,'packages/barocss-cad/test/face-thread.test.mjs'),'changed original');let calls=0;const nativeAPI=Object.fromEntries([...FACE_THREAD8_FUNCTIONS,'CadPartError'].map(name=>[name,()=>{calls++;assert.fail();}]));const capture=await runOriginalFaceThread8({repositoryRoot:root,nativeAPI});assert.equal(capture.nativePassed,false);assert.equal(capture.notInvoked.length,9);assert.equal(calls,0);const api=fakeScene();await assert.rejects(assertFaceThread8PublicImages(capture,api));assert.equal(api.projections.length,0);}finally{rmSync(root,{recursive:true,force:true});}
 });
 test('returned raw docs and every SVG/PNG reach sinks before deliberate format failure',async()=>{
  const {capture}=await fakeCapture(),api=fakeScene(),raw=[],assets=[];api.renderSvg=()=>'<bad/>';const result=await assertFaceThread8PublicImages(capture,api,{document:(...args)=>raw.push(args),asset:(...args)=>assets.push(args)}),G=capture.producerGroups.length;assert.equal(raw.length,2*G);assert.equal(assets.length,6*G);assert.equal(result.cases.length,G);assert.ok(result.errors.length>0);assert.equal(result.cases[0].renders[0].value,'<bad/>');assert.equal(capture.nativePassed,true);

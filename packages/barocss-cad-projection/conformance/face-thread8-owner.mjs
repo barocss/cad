@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {types} from 'node:util';
 import {createExactOwner} from './exact-owner.mjs';
 export const FACE_THREAD8_MODELS=Object.freeze(['evaluateCadPart','reevaluate','loadCadPart']);
-export const FACE_THREAD8_REPORTS=Object.freeze(['massPropertiesOf','checkOutput','evaluateSurface']);
+export const FACE_THREAD8_REPORTS=Object.freeze(['massPropertiesOf','checkOutput','evaluateSurface','checkBrep','projectBrepHiddenLines','tessellateBrepWithEdgeParameters']);
 export const FACE_THREAD8_EXCHANGES=Object.freeze(['saveCadPart']);
 export const FACE_THREAD8_SELECTORS=Object.freeze(['outputOf']);
 export const FACE_THREAD8_FUNCTIONS=Object.freeze([...FACE_THREAD8_MODELS,...FACE_THREAD8_REPORTS,...FACE_THREAD8_EXCHANGES,...FACE_THREAD8_SELECTORS]);
