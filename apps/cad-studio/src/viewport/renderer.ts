@@ -1,13 +1,11 @@
-import type { ViewportRecoveryNotice } from './viewportRecovery';
 // WebGL2 renderer for the studio viewport.
 // Pipeline: MSAA scene pass (background, grid, contact shadow, clay-shaded bodies, wide crease
 // edges) → resolve colour + depth → screen-space ambient occlusion composite to the canvas.
 // An ID pass serves face picking. Resources persist: camera moves only write uniforms and
 // selection changes only rewrite small state buffers.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
-import { EDGE_OPACITY, FADED, GHOST_OPACITY, HATCH_OPACITY, HIDDEN_DASH, HOVERED_EDGE_WIDTH, PALETTE, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, THREAD_OPACITY, XRAY_OPACITY, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
+import { EDGE_OPACITY, FADED, HIDDEN_DASH, HOVERED_EDGE_WIDTH, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { fmt } from '@barocss/cad-model/engine/doc';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import type { ProposalOverlay } from '../engine/client';
 import { dot, sub, type Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -15,7 +13,7 @@ import { OrbitCamera } from './camera';
 import { invert, multiply } from '@barocss/gpu/viewer';
 import { topologyKey, movedCopy } from './instanceGeometry';
 import { silhouetteLines } from './silhouette';
-import { bodyLooksOf, lookKeyOf, type InstanceRenderLook, type InstanceRenderLooks } from './instanceLook';
+import { bodyLooksOf, lookKeyOf, type InstanceRenderLook } from './instanceLook';
 import { ClearanceOverlayGL } from './clearanceOverlayGL';
 import { FrameCostTally, type CostRecord, type FrameCost } from './frameCost';
 import type { ClearanceDisplay } from './clearanceDisplay';
@@ -26,242 +24,78 @@ import { CamOverlayGeometry } from './camOverlayGeometry';
 import { OverlayGL } from './overlayGL';
 import type { OverlayDrawing } from './overlayDrawing';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
+import {
+  CONTACT_COLOR,
+  DIRECT_LOOK_RGBA,
+  GL_THEMES,
+  IDENTITY_MAT3_F32,
+  IDENTITY_MAT4_F32,
+  IDENTITY_MAT4_F64,
+  PROPOSAL_ADDED,
+  PROPOSAL_CHIP_STEP,
+  PROPOSAL_REMOVED,
+  aoRadiusOfBounds,
+  bodyEdgeOpacity,
+  bodyHatchOpacity,
+  bodySurfaceOpacity,
+  composeInstanceMatrix,
+  displayModeStatus,
+  growBounds,
+  growTransformedBounds,
+  hasCurvedSilhouette,
+  hexToRgb,
+  instanceHatchOpacity,
+  instanceThreadOpacity,
+  isBodyPickable,
+  isBodySelectedForEdges,
+  isInstanceFaded,
+  lineDisplayMode,
+  proposalChips,
+  resolveInstanceMotion,
+  sameMatrix4,
+  viewportPixelRatio,
+  type DisplayMode,
+  type DisplayModeStatus,
+  type EdgeRef,
+  type FaceRef,
+  type GlViewportTheme,
+  type InstanceItem,
+  type MouldShown,
+  type OverlayLabels,
+  type OverlayLines,
+  type OverlayPoints,
+  type RenderPathTraceSession,
+  type SectionClip,
+  type SectionHatch,
+  type ThemeName,
+  type ViewRenderer,
+  type ViewState,
+} from './viewportSceneShared';
 
-export interface FaceRef { body: number; face: number }
-export interface EdgeRef { body: number; edge: number }
-export type DisplayMode = 'shaded-with-edges' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
-export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayMode; supported: boolean; reason?: string }
-export const lineDisplayMode = (mode: DisplayMode): boolean => mode === 'hidden-lines-removed' || mode === 'hidden-lines-dashed' || mode === 'wireframe';
-/** Unsupported requests preserve the last effective appearance and leave geometry/clip state alone. */
-export function displayModeStatus(view: Pick<ViewState, 'displayMode' | 'displayModeUnsupported'>, previous: DisplayMode, localReason?: string): DisplayModeStatus {
-  const requested = view.displayMode ?? 'shaded-with-edges';
-  const known = ['shaded-with-edges', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray'].includes(requested);
-  const reason = !known ? 'Unknown CAD display mode.' : requested === 'shaded-with-edges' ? undefined : view.displayModeUnsupported ?? localReason;
-  return { requested, effective: reason ? previous : requested, supported: !reason, ...(reason ? { reason } : {}) };
-}
-export interface ViewState {
-  /** Appearance only: leaves document, geometry and picking authority unchanged. */
-  displayMode?: DisplayMode;
-  /** Scope guard from the viewport for combinations an adapter cannot observe. */
-  displayModeUnsupported?: string;
-  hoverFace: FaceRef | null; hoverEdge: EdgeRef | null;
-  selectedFaces: FaceRef[]; selectedEdges: EdgeRef[]; selectedBodies: number[];
-  offsets: Map<number, Vec3>;
-  /** Bodies shown moved by a matrix (column-major 4 × 4) while a gizmo drags them (its turn too, on WebGL2 as well: G16). */
-  transforms?: Map<number, Float64Array>;
-  ghostBodies: Set<number>;
-  /** Session-only focus: other solids fade and have no pick authority. */
-  isolatedInstances?: readonly string[];
-  /** Bodies' own colours (0…1 RGB) in the modelling view, by index; the rest are the theme's grey. */
-  bodyColors?: Map<number, [number, number, number]>;
-  /** Colours of single faces, by body and face index (WebGPU only). */
-  faceColors?: Map<number, Map<number, [number, number, number]>>;
-  /** Bodies hidden in the browser: not drawn, not picked. */
-  hiddenBodies?: Set<number>;
-  /** A body pointed at elsewhere (its row in the browser): lit a little, as a hover. */
-  hoverBody?: number;
-}
-export type ThemeName = 'dark' | 'light';
-/** A placed instance as the viewport draws it: its bodies (as placed) and the cosmetic thread rings on them (line segments). */
-/**
- * A placed part's bodies (in the world, as placed) and thread rings; with its placement (column-major 4 × 4), copies of the
- * same tessellation share one geometry, drawn through the placements' difference (G10).
- */
-export interface InstanceItem {
-  id: string; bodies: BodyResult[]; threads?: Float32Array; placement?: Float64Array;
-  /** The bodies' looks by body key (roadmap 10 ①): the occurrence's colour, face colours, hidden. A body without an entry is drawn in the base colour. */
-  looks?: InstanceRenderLooks;
-  /** CPU section packet provenance; absent means the original body/face/edge ordinal. */
-  sourceBodies?: readonly number[];
-  sourceFaces?: readonly (readonly number[])[];
-  sourceEdges?: readonly (readonly number[])[];
-  hatch?: SectionHatch;
-}
-/** The mould as the viewport shows it (G6): the loops (world polylines), the halves' bodies, the pull and the spread. */
-export interface MouldShown { pull: Vec3; loops: { points: Vec3[]; closed: boolean }[]; plus: BodyResult[]; minus: BodyResult[]; spread: number }
-/** A section's planes on the GPU (G2, G19): kept where dot(normal, p) ≥ offset for each; `bodies`: the part's bodies cut by them too (not yet exact). */
-/** A proposal's added and removed material (G12): the view triad's green and red. */
-export const PROPOSAL_ADDED = '#57b26b', PROPOSAL_REMOVED = '#e5534b';
-/**
- * Where a proposal's volume chips stand (G12): over their material's box top, or — both shown — one above the other over
- * the two boxes' top, so they never meet however the view turns (they overlapped by the hole in the docs lane's shot).
- * `stack`: 0 the lower, 1 the one above it.
- */
-/** A chip's height and the gap to the next (CSS px): 12 px type, 4 px padding, 2 px apart. */
-export const PROPOSAL_CHIP_STEP = 22;
-export function proposalChips(view: ProposalOverlay): { side: 'added' | 'removed'; at: Vec3; stack: number; text: string }[] {
-  const shown = (['added', 'removed'] as const).filter(side => !!view[side]?.mesh.indices.length);
-  if (!shown.length) return [];
-  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (const side of shown) { const b = view[side]!.mesh.bounds; for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], b.min[k]); hi[k] = Math.max(hi[k], b.max[k]); } }
-  const at: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]];
-  const scoped = view.stockRemovedMM3 !== undefined;
-  return shown.map((side, stack) => {
-    const volume = view[side]!.volume, sign = side === 'added' ? '+' : '−';
-    const text = scoped ? `Scene ${sign}${fmt(volume)} mm³` : `${sign}${Math.round(volume).toLocaleString('en-US')} mm³`;
-    return { side, at, stack, text };
-  });
-}
-/** World points for an overlay (G8): a colour each (sRGB 0–1, rgb) or one; size and border in CSS pixels. */
-export interface OverlayPoints {
-  positions: ArrayLike<number>;
-  colors?: ArrayLike<number>;
-  color?: string;
-  size: number;
-  shape?: 'circle' | 'square';
-  border?: { width: number; color: string };
-  opacity?: number;
-  over?: boolean;
-  hidden?: number;
-}
-/**
- * Text labels for an overlay (G15): each at a world point, sized in CSS pixels (or on a plane, in world units); one look
- * for the set — a colour, a chip behind each (fill and border), its opacity and depth rule as the overlay lines'.
- */
-export interface OverlayLabels {
-  labels: { text: string; at: ArrayLike<number>; size?: number; align?: readonly [number, number]; offset?: readonly [number, number]; plane?: { right: ArrayLike<number>; up: ArrayLike<number> } | null }[];
-  color: string;
-  chip?: { fill: string; border?: string; padding?: number } | null;
-  opacity?: number;
-  over?: boolean;
-  hidden?: number;
-}
-/** World line segments for an overlay (G7): six numbers a segment; a colour (CSS, sRGB), a width and dashes in CSS pixels. */
-export interface OverlayLines {
-  segments: ArrayLike<number>;
-  color: string;
-  width: number;
-  opacity?: number;
-  dash?: readonly [number, number];
-  /** Drawn over the scene, not hidden by surfaces (the SubD cage, the thing edited). */
-  over?: boolean;
-  /** Its parts behind surfaces drawn too, at this share of its opacity (0 – 1; default 0: hidden). */
-  hidden?: number;
-}
-/** The section's planes on the GPU (G2, G19); `hatch`: the caps' hatch spacing (mm, G19.3), null for none. */
-export interface SectionClip { /** Session-only whole occurrences kept uncut for a single plane. */ excludedInstances?: readonly string[]; planes: { normal: Vec3; offset: number }[]; bodies: boolean; hatch?: number | null; /** A cut-out (G20): kept on any plane's kept side. */ cutout?: boolean }
-/** The hatch on the cut drawn as lines (G19.3): each body's (by its index) segments, six numbers each. */
-export type SectionHatch = readonly { body: number; segments: Float32Array }[];
-/** What the viewport draws with: the WebGL2 Renderer here, or the WebGPU one (gpuRenderer.ts). */
-/** A frozen still session; its camera and scene do not follow live raster edits. */
-export interface RenderPathTraceSession {
-  readonly width: number; readonly height: number; readonly samples: number; readonly running: boolean;
-  sample(count?: number): Promise<number>;
-  start(onProgress?: (samples: number) => void): Promise<void>;
-  stop(): void;
-  capture(denoise?: boolean): Promise<{ width: number; height: number; samples: number; data: Uint8Array }>;
-  dispose(): void;
-}
-
-export interface ViewRenderer {
-  /** Private Studio feedback, after a recovered frame and its device queue have completed. */
-  setRecoveryHost?(host: (notice: ViewportRecoveryNotice) => void): void;
-  /** Host-driven frames (GPU viewer): its own frame requests go here instead of to its own animation frame (PERF3 A2). */
-  setRequestHost?(request: () => void): void;
-  aoEnabled: boolean;
-  /** While the camera moves: ambient occlusion is left out (it comes back, unchanged, when the camera stops). */
-  interacting: boolean;
-  setTheme(name: ThemeName): void;
-  setBodies(results: BodyResult[]): void;
-  setState(view: ViewState): void;
-  /** Current-pose assembly analysis, separate from native bodies and picking; null clears it. */
-  setClearanceDisplay?(display: ClearanceDisplay | null): void;
-  /** Model print-layer output in bed coordinates, independent of native geometry and IDs. */
-  setPrintDisplay?(display: PrintDisplay | null): void;
-  /** G23 CNC: the stock, paths, remaining stock and tool in world coordinates, independent of native geometry and IDs. */
-  setCamDisplay?(display: CamDisplay | null): void;
-  /** G24: the drawing's annotation lines and heads on the model (world), display only; null clears them. */
-  setAnnotationDrawings?(drawings: readonly OverlayDrawing[] | null): void;
-  /** G25: the renderer's GPU device for compute passes (WebGPU only; null while it is not ready). */
-  computeDevice?(): object | null;
-  getDisplayModeStatus?(): DisplayModeStatus;
-  render(camera: OrbitCamera, view: ViewState): void;
-  /** O10: count each body's draws and primitives in the frames drawn (off by default; read-only — nothing drawn changes). */
-  trackFrameCost(on: boolean): void;
-  /** O10: the last frame tracked in each display mode, for the bodies shown now (work counts, not time). */
-  frameCosts(): Partial<Record<DisplayMode, FrameCost>>;
-  /** The visible surface's world point, including curved faces, instances and section caps (Render focus). */
-  pickSurfacePoint?(x: number, y: number, camera: OrbitCamera): Vec3 | null;
-  pickFace(x: number, y: number, camera: OrbitCamera, view: ViewState): FaceRef | null;
-  pickEdge(x: number, y: number, camera: OrbitCamera, view: ViewState, radius?: number, frontOnly?: boolean): EdgeRef | null;
-  bounds(visibleOnly?: boolean): { min: Vec3; max: Vec3 } | null;
-  dispose?(): void;
-  /** Render settings (the Render workspace; WebGPU only). */
-  setRender?(settings: import('@barocss/cad-model/engine/render').RenderSettings | null): void;
-  /** The frame as a PNG. */
-  capture?(): Promise<Blob>;
-  /** Freeze the current Render camera and scene for a separate still. */
-  createPathTrace?(camera: OrbitCamera, options?: { width?: number; height?: number; bounces?: number }): Promise<RenderPathTraceSession>;
-  /** Zebra stripes or the curvature map on the bodies (WebGPU only; null: off). */
-  setAnalysis?(mode: import('./analysis').Analysis | null): void;
-  /** Cosmetic thread rings (line segments, WebGPU only). */
-  setThreads?(lines: Float32Array): void;
-  /** See-through tool regions (a hole's whole cylinder) as a mesh and its rims (WebGPU only). */
-  setRegions?(mesh: ReturnType<typeof import('@barocss/cad-model/app/holeRegion').regionMesh> | null): void;
-  /** Direct curves and surfaces, and the one under a point (WebGL2 too: G16). */
-  setDirect?(items: import('@barocss/cad-model/engine/direct').DirectDisplay[], selected: readonly string[]): void;
-  pickDirect?(x: number, y: number, camera: OrbitCamera): string | null;
-  /** Placed instances of other parts, and the one under a point. */
-  setInstances?(items: InstanceItem[], selected: readonly string[]): void;
-  /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), marked in the error colour. */
-  setContactLinks?(links: readonly string[]): void;
-  /** WebGL2: the frame drawn again in this task, before its canvas is read (the video recorder). */
-  drawNow?(): void;
-  /** Instances shown moved by a matrix each (column-major 4 × 4; posed, exploded), the rest as placed (G1). */
-  setInstanceTransforms?(transforms: ReadonlyMap<string, Float64Array> | null): void;
-  /** The section's clip plane (WebGPU only, G2): the placed parts cut and capped, the part's bodies too when `bodies`. */
-  setClip?(clip: SectionClip | null): void;
-  /**
-   * The hatch on the cut as lines (G19.3): on WebGL2 the clipped bodies' caps, on either the exact section's cut faces — a
-   * line 1 CSS pixel wide, the face's colour × 0.45 under it; null none.
-   */
-  setSectionHatch?(hatch: SectionHatch | null): void;
-  /** Analysis maps on the bodies (WebGPU only, G6): each body's scalar field in its colour map; null: the bodies' own look. */
-  setScalarMaps?(maps: readonly import('./scalarMaps').ScalarMap[] | null): void;
-  /** The map's value under a point (WebGPU only, G6), or null off the mapped bodies. */
-  scalarAt?(x: number, y: number, camera: OrbitCamera, expectedMaps?: readonly import('./scalarMaps').ScalarMap[] | null): number | null;
-  /**
-   * The mould's view (WebGPU only, G6): its parting loops as lines and its halves see-through, spread apart along the pull
-   * by `spread` (mm); while the halves show, picks reach only them (pickHalf), the part's bodies none.
-   */
-  setMould?(view: MouldShown | null): void;
-  /** Isoclines (WebGPU only, G6): world polylines drawn with the draft map, or none. */
-  setIsoclines?(lines: readonly { points: readonly Vec3[]; closed: boolean }[] | null): void;
-  /**
-   * Overlay lines drawn by the engine (WebGPU only, G7) — what were SVG paths projected every frame: world segments under a
-   * key, uploaded once and depth-tested (or over the scene); null removes them. Not picked, clipped or counted in the bounds.
-   */
-  setOverlayLines?(key: string, lines: OverlayLines | null): void;
-  /** Overlay points drawn by the engine (WebGPU only, G8): sprites at world points under a key (the overlay lines' keys apart). */
-  setOverlayPoints?(key: string, points: OverlayPoints | null): void;
-  /**
-   * A proposal's diff (G12): the material it adds (green) and takes away (red) as see-through decals over the bodies, with
-   * their edges and a volume chip each; null removes them. (Its faces' tint goes through faceColors. WebGL2, G16: the decals
-   * and edges, the chips drawn by the viewport's overlay.)
-   */
-  setProposalOverlay?(view: import('../engine/client').ProposalOverlay | null): void;
-  /** Overlay labels drawn by the engine (WebGPU only, G15) under a key — readouts, chips and drawings' texts. */
-  setOverlayLabels?(key: string, labels: OverlayLabels | null): void;
-  /** Current submitted padded glyph quads; canvas-local CSS pixels, not occlusion proof. */
-  overlayLabelBounds?(key: string, camera: OrbitCamera): import('./pmiGpuBounds').PmiGlyphSnapshot | null;
-  /** The overlay lines and points shown, segments or points a key (G7, G8; for the flow). */
-  overlayLines?(): Record<string, number>;
-  /** The overlay labels' texts, a key (G15; for the flow). */
-  overlayTexts?(): Record<string, string[]>;
-  pickHalf?(x: number, y: number, camera: OrbitCamera): { half: '+' | '-'; index: number } | null;
-  pickInstance?(x: number, y: number, camera: OrbitCamera): string | null;
-  /** Nearest kept surface: original native face, or face -1/cap true for an instance-only generated cap hit. */
-  pickInstanceFace?(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null;
-  pickInstanceEdge?(x: number, y: number, camera: OrbitCamera, radius?: number): { id: string; body: number; edge: number } | null;
-  setInstanceFaces?(faces: readonly { id: string; body: number; face: number }[]): void;
-  /** One instance shown moved by a matrix (column-major 4 × 4) while it is dragged; null: as placed. */
-  setInstancePreview?(preview: { id: string; matrix: Float64Array } | null): void;
-}
-
-interface Theme { selection: Vec3; selectionHover: Vec3; amb: number; bgTop: number[]; bgBottom: number[]; grid: number[]; gridAlpha: number[]; base: number[]; edge: number[]; shadow: number; ao: number }
-const THEMES: Record<ThemeName, Theme> = {
-  dark: { ...PALETTE.dark, amb: 0.18, gridAlpha: [0.12, 0.26], shadow: 0.55, ao: 0.85 },
-  light: { ...PALETTE.light, amb: 0.34, gridAlpha: [0.10, 0.22], shadow: 0.32, ao: 0.75 },
+export {
+  PROPOSAL_ADDED,
+  PROPOSAL_CHIP_STEP,
+  PROPOSAL_REMOVED,
+  displayModeStatus,
+  lineDisplayMode,
+  proposalChips,
+};
+export type {
+  DisplayMode,
+  DisplayModeStatus,
+  EdgeRef,
+  FaceRef,
+  InstanceItem,
+  MouldShown,
+  OverlayLabels,
+  OverlayLines,
+  OverlayPoints,
+  RenderPathTraceSession,
+  SectionClip,
+  SectionHatch,
+  ThemeName,
+  ViewRenderer,
+  ViewState,
 };
 
 const MESH_VS = `#version 300 es
@@ -284,7 +118,7 @@ void main(){
   vec3 h=normalize(key+vec3(0.0,0.0,1.0)); float spec=pow(max(dot(n,h),0.0),48.0);
   vec3 c=uBase*(uAmb+0.26*hemi+0.58*k+0.10*f)+vec3(0.08)*rim+vec3(0.10)*spec;
   c=mix(c, uSelection, max(uBodySel*0.32, step(1.5,vState)*${SELECTION_MIX}));
-  c=mix(c, vec3(0.92,0.27,0.24), uContact*0.55);
+  c=mix(c, vec3(${CONTACT_COLOR[0]},${CONTACT_COLOR[1]},${CONTACT_COLOR[2]}), uContact*0.55);
   c=mix(c, uSelectionHover, step(0.5,vState)*(1.0-step(1.5,vState))*${SELECTION_HOVER_MIX});
   o=vec4(c, uOpacity*(1.0-uGhost*0.65));
 }`;
@@ -410,9 +244,6 @@ interface ProposalShown { color: [number, number, number]; tri: Plain; line: Pla
 const DIRECT_ID = 15 << 20;
 /** Instance surface IDs are allocated per scene, above base/direct IDs, with an exact lookup (no face-count packing). */
 const INSTANCE_ID = 1 << 24;
-const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), IDENTITY3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-const INSTANCE_IDENTITY = Float64Array.from(IDENTITY);
-const DIRECT_LOOK = { surface: [0.561, 0.702, 0.851], curve: [0.369, 0.784, 0.898, 1], isos: [0.953, 0.961, 0.969, 0.55], controls: [0.788, 0.639, 1, 1] } as const;
 /** Line pick candidates tried a mesh, nearest first, before it gives up on the hidden ones (as the GPU viewer's G3). */
 const HIDDEN_TRIES = 16;
 
@@ -430,7 +261,7 @@ export class Renderer implements ViewRenderer {
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), tinted the error colour. */
   private contactLinks: ReadonlySet<string> = new Set();
   private silhouettes = new WeakMap<GpuBody, { key: string; line: Plain | null }>();
-  private fadedInstance(id: string): boolean { const ids = this.view?.isolatedInstances; return !!ids?.length && !ids.includes(id); }
+  private fadedInstance(id: string): boolean { return isInstanceFaded(this.view, id); }
   private instanceFaces: readonly { id: string; body: number; face: number }[] = [];
   private instanceTransforms: ReadonlyMap<string, Float64Array> | null = null;
   private instancePreview: { id: string; matrix: Float64Array } | null = null;
@@ -452,7 +283,7 @@ export class Renderer implements ViewRenderer {
   private rsFbo: WebGLFramebuffer | null = null; private rsColor: WebGLTexture | null = null; private rsDepth: WebGLTexture | null = null;
   private targetSize = [0, 0]; private samples: number;
   private uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
-  private theme: Theme = THEMES.dark;
+  private theme: GlViewportTheme = GL_THEMES.dark;
   private model = new Float32Array(16); private normal = new Float32Array(9);
   private view: ViewState | null = null; private lastCamera: OrbitCamera | null = null;
   private displayMode: DisplayModeStatus = { requested: 'shaded-with-edges', effective: 'shaded-with-edges', supported: true };
@@ -478,7 +309,7 @@ export class Renderer implements ViewRenderer {
     this.emptyVao = gl.createVertexArray()!;
   }
 
-  setTheme(name: ThemeName) { this.theme = THEMES[name]; }
+  setTheme(name: ThemeName) { this.theme = GL_THEMES[name]; }
 
   setClearanceDisplay(display: ClearanceDisplay | null): void {
     if (!this.clearance && !display?.overlays.length) return;
@@ -656,10 +487,10 @@ export class Renderer implements ViewRenderer {
         if (previous.looks.length !== item.bodies.length || item.bodies.some((b, k) => lookKeyOf(previous.looks[k]) !== lookKeyOf(item.looks?.get(b.key)))) previous.looks = bodyLooksOf(item.bodies, item.looks);
         return previous;
       }
-      const P = item.placement ?? INSTANCE_IDENTITY;
+      const P = item.placement ?? IDENTITY_MAT4_F64;
       return { item, looks: bodyLooksOf(item.bodies, item.looks), bodies: item.bodies.map(result => {
         // (Not shared: the copy's own world-placed mesh, drawn through its motion alone.)
-        if (!this.shareCopies) return { gpu: this.uploadBody(result), share: INSTANCE_IDENTITY };
+        if (!this.shareCopies) return { gpu: this.uploadBody(result), share: IDENTITY_MAT4_F64 };
         const key = topologyKey(result.mesh), list = this.instanceShapes.get(key) ?? [];
         let shape = list.find(x => movedCopy(x.ref, result.mesh, multiply(P, x.inverse)));
         if (!shape) {
@@ -693,9 +524,8 @@ export class Renderer implements ViewRenderer {
   }
   /** Draw geometry's reference-to-placement, then pose, then drag. Placement is never applied twice. */
   private instanceMatrix(it: InstanceShown, bi: number, shared = true): void {
-    const pose = this.instanceTransforms?.get(it.item.id), drag = this.instancePreview?.id === it.item.id ? this.instancePreview.matrix : null;
-    const motion = drag && pose ? multiply(drag, pose) : drag ?? pose ?? INSTANCE_IDENTITY;
-    this.model.set(shared ? multiply(motion, it.bodies[bi].share) : motion);
+    const motion = resolveInstanceMotion(it.item.id, this.instanceTransforms, this.instancePreview, IDENTITY_MAT4_F64);
+    this.model.set(composeInstanceMatrix(motion, it.bodies[bi].share, shared));
   }
   private placeInstance(p: WebGLProgram, it: InstanceShown, bi: number, normals = true, shared = true): void {
     this.instanceMatrix(it, bi, shared);
@@ -739,14 +569,14 @@ export class Renderer implements ViewRenderer {
         line: !surface && it.positions.length >= 6 ? this.plainLines(it.positions) : null,
         segments: surface ? null : it.positions, bounds: boundsOf(it.positions),
       });
-      if (on && it.isos?.length) this.directExtras.push({ line: this.plainLines(it.isos), color: DIRECT_LOOK.isos, width: 0.5 });
-      if (on && it.controls.length >= 6) this.directExtras.push({ line: this.plainLines(it.controls), color: DIRECT_LOOK.controls, width: 0.6 });
+      if (on && it.isos?.length) this.directExtras.push({ line: this.plainLines(it.isos), color: DIRECT_LOOK_RGBA.isos, width: 0.5 });
+      if (on && it.controls.length >= 6) this.directExtras.push({ line: this.plainLines(it.controls), color: DIRECT_LOOK_RGBA.controls, width: 0.6 });
     }
     if (this.view) this.resolveDisplayMode(this.view);
   }
 
   /** The hatch on the cut (G19.3): each body's segments, drawn with its edges (placed as it is), its face's colour × 0.45. */
-  setSectionHatch(hatch: import('./renderer').SectionHatch | null): void {
+  setSectionHatch(hatch: SectionHatch | null): void {
     for (const h of this.hatch) this.free(h.line);
     this.hatch = (hatch ?? []).filter(h => h.segments.length >= 6).map(h => ({ body: h.body, line: this.plainLines(h.segments) }));
   }
@@ -756,22 +586,22 @@ export class Renderer implements ViewRenderer {
    * drawn in front of the faces they lie on (a decal), with their edges (faint where hidden). The volume chips are drawn
    * by the viewport's overlay here (no text in this renderer).
    */
-  setProposalOverlay(view: import('../engine/client').ProposalOverlay | null): void {
+  setProposalOverlay(view: ProposalOverlay | null): void {
     for (const p of this.proposal) { this.free(p.tri); this.free(p.line); }
     this.proposal = [];
     if (view) for (const side of ['added', 'removed'] as const) {
       const s = view[side]; if (!s || !s.mesh.indices.length) continue;
       const m = s.mesh;
-      this.proposal.push({ color: hexRgb(side === 'added' ? PROPOSAL_ADDED : PROPOSAL_REMOVED), tri: this.plainMesh(m.positions, m.normals, m.indices), line: m.edgeLines.length ? this.plainLines(m.edgeLines) : null });
+      this.proposal.push({ color: hexToRgb(side === 'added' ? PROPOSAL_ADDED : PROPOSAL_REMOVED), tri: this.plainMesh(m.positions, m.normals, m.indices), line: m.edgeLines.length ? this.plainLines(m.edgeLines) : null });
     }
     for (const sheet of view?.directSheets ?? []) {
-      this.proposal.push({ color: hexRgb(PROPOSAL_ADDED), tri: this.plainMesh(sheet.positions, sheet.normals, sheet.indices), line: null });
+      this.proposal.push({ color: hexToRgb(PROPOSAL_ADDED), tri: this.plainMesh(sheet.positions, sheet.normals, sheet.indices), line: null });
     }
     if (this.view) this.resolveDisplayMode(this.view);
   }
 
   resize(): [number, number] {
-    const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    const dpr = viewportPixelRatio();
     const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr)), h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     return [w, h];
@@ -803,22 +633,13 @@ export class Renderer implements ViewRenderer {
     const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
     for (const [index, body] of this.bodies.entries()) {
       if (visibleOnly && this.view?.hiddenBodies?.has(index)) continue;
-      const box = body.result.mesh.bounds;
-      for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], box.min[k]); max[k] = Math.max(max[k], box.max[k]); }
+      growBounds(min, max, body.result.mesh.bounds);
     }
-    for (const d of this.direct) if (d.bounds) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], d.bounds.min[k]); max[k] = Math.max(max[k], d.bounds.max[k]); }
+    for (const d of this.direct) if (d.bounds) growBounds(min, max, d.bounds);
     for (const it of this.instances) for (let bi = 0; bi < it.bodies.length; bi++) {
       if (visibleOnly && it.looks[bi]?.hidden) continue;
       this.instanceMatrix(it, bi, false);
-      const box = it.bodies[bi].gpu.result.mesh.bounds;
-      for (let corner = 0; corner < 8; corner++) {
-        // (R2: the corner's coordinates, not an array a corner.)
-        const p0 = corner & 1 ? box.max[0] : box.min[0], p1 = corner & 2 ? box.max[1] : box.min[1], p2 = corner & 4 ? box.max[2] : box.min[2];
-        for (let k = 0; k < 3; k++) {
-          const x = this.model[k] * p0 + this.model[4 + k] * p1 + this.model[8 + k] * p2 + this.model[12 + k];
-          min[k] = Math.min(min[k], x); max[k] = Math.max(max[k], x);
-        }
-      }
+      growTransformedBounds(min, max, it.bodies[bi].gpu.result.mesh.bounds, this.model);
     }
     return min[0] <= max[0] ? { min, max } : null;
   }
@@ -830,14 +651,14 @@ export class Renderer implements ViewRenderer {
     if (normals) this.gl.uniformMatrix3fv(this.u(p, 'uNormal'), false, this.normal);
   }
   private unplaced(p: WebGLProgram, normals = true) {
-    this.gl.uniformMatrix4fv(this.u(p, 'uModel'), false, IDENTITY);
-    if (normals) this.gl.uniformMatrix3fv(this.u(p, 'uNormal'), false, IDENTITY3);
+    this.gl.uniformMatrix4fv(this.u(p, 'uModel'), false, IDENTITY_MAT4_F32);
+    if (normals) this.gl.uniformMatrix3fv(this.u(p, 'uNormal'), false, IDENTITY_MAT3_F32);
   }
 
   /** View-dependent display lines only: they never enter native edge/face picking. */
   private drawSilhouette(body: GpuBody, camera: OrbitCamera, mode: DisplayMode, dpr: number, cost: CostRecord | null): void {
     const mesh = body.geometry.mesh;
-    if (!mesh.faces.some(face => face.kind === 'curved' && !face.facet)) return;
+    if (!hasCurvedSilhouette(mesh)) return;
     const key = JSON.stringify([camera.eye(), camera.target, camera.ortho, Array.from(this.model)]);
     let cached = this.silhouettes.get(body);
     if (!cached || cached.key !== key) {
@@ -872,7 +693,7 @@ export class Renderer implements ViewRenderer {
   render(camera: OrbitCamera, view: ViewState) {
     const gl = this.gl; const [w, h] = this.resize(); const t = this.theme;
     const mode = this.resolveDisplayMode(view);
-    const lineOnly = mode === 'hidden-lines-removed' || mode === 'hidden-lines-dashed' || mode === 'wireframe';
+    const lineOnly = lineDisplayMode(mode);
     this.view = view; this.lastCamera = camera; this.serial++;
     camera.aspect = w / h;
     // (O10: counted only while tracked — T null otherwise, one branch a draw.)
@@ -921,7 +742,7 @@ export class Renderer implements ViewRenderer {
         gl.uniform1f(this.u(this.mesh, 'uBodySel'), view.selectedBodies.includes(bi) ? 1 : view.hoverBody === bi ? 0.55 : 0);
         gl.uniform1f(this.u(this.mesh, 'uContact'), this.contactLinks.has(BASE) ? 1 : 0);
         gl.uniform1f(this.u(this.mesh, 'uGhost'), view.ghostBodies.has(bi) ? 1 : 0);
-        gl.uniform1f(this.u(this.mesh, 'uOpacity'), (mode === 'x-ray' ? XRAY_OPACITY : 1) * (view.isolatedInstances?.length ? FADED : 1));
+        gl.uniform1f(this.u(this.mesh, 'uOpacity'), bodySurfaceOpacity(1, mode, false, !!view.isolatedInstances?.length));
         gl.uniform3fv(this.u(this.mesh, 'uBase'), view.bodyColors?.get(bi) ?? t.base);
         gl.bindVertexArray(b.vao); gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_INT, 0);
         if (T) T.add(this.costOf(b, b.result.key), pass === 1 || mode === 'x-ray' ? 'transparent' : 'surface', b.count / 3, 0, 0);
@@ -930,14 +751,14 @@ export class Renderer implements ViewRenderer {
         this.unplaced(this.mesh); gl.uniform1f(this.u(this.mesh, 'uBodySel'), 0); gl.uniform1f(this.u(this.mesh, 'uContact'), 0); gl.uniform1f(this.u(this.mesh, 'uGhost'), 0);
         for (const d of this.direct) {
           if (!d.tri) continue;
-          gl.uniform3fv(this.u(this.mesh, 'uBase'), d.on ? t.selection : DIRECT_LOOK.surface);
+          gl.uniform3fv(this.u(this.mesh, 'uBase'), d.on ? t.selection : DIRECT_LOOK_RGBA.surface);
           gl.bindVertexArray(d.tri.vao); gl.drawElements(gl.TRIANGLES, d.tri.count, gl.UNSIGNED_INT, 0);
           if (T) T.add(null, 'surface', d.tri.count / 3, 0, 0);
         }
       }
       // Instance surfaces retain nearest depth in every appearance mode, including line-only modes.
       if (this.instances.length) {
-        gl.useProgram(this.mesh); gl.depthMask(pass === 0); gl.uniform1f(this.u(this.mesh, 'uGhost'), 0); gl.uniform1f(this.u(this.mesh, 'uOpacity'), (mode === 'x-ray' ? XRAY_OPACITY : 1) * (pass === 1 ? FADED : 1));
+        gl.useProgram(this.mesh); gl.depthMask(pass === 0); gl.uniform1f(this.u(this.mesh, 'uGhost'), 0); gl.uniform1f(this.u(this.mesh, 'uOpacity'), bodySurfaceOpacity(1, mode, false, pass === 1));
         gl.uniform3fv(this.u(this.mesh, 'uBase'), t.base);
         // (R2: index loops, not a closure for each copy in each frame.)
         for (const it of this.instances) for (let bi = 0; bi < it.bodies.length; bi++) {
@@ -975,10 +796,10 @@ export class Renderer implements ViewRenderer {
       const b = this.bodies[bi];
       if (view.hiddenBodies?.has(bi)) continue;
       this.place(this.line, view, bi, false);
-      const bodySelected = view.selectedBodies.includes(bi) && !view.ghostBodies.has(bi) && !view.isolatedInstances?.length;
+      const bodySelected = isBodySelectedForEdges(view, bi);
       const edgeColor = bodySelected && !this.contactLinks.has(BASE) ? t.selection : t.edge;
       gl.uniform1f(this.u(this.line, 'uWidth'), (bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
-      gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], (view.ghostBodies.has(bi) ? GHOST_OPACITY : EDGE_OPACITY) * (view.isolatedInstances?.length ? FADED : 1));
+      gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], bodyEdgeOpacity(view.ghostBodies.has(bi), !!view.isolatedInstances?.length));
       gl.bindVertexArray(b.lineVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.segments);
       const cost = T && this.costOf(b, b.result.key);
       if (cost) T!.add(cost, 'surface', 0, b.segments, 0);
@@ -1021,8 +842,8 @@ export class Renderer implements ViewRenderer {
       if (it.bodies.length && !lineOnly) {
         this.placeInstance(this.line, it, 0, false, false);
         gl.uniform1f(this.u(this.line, 'uWidth'), 0.5 * dpr);
-        if (it.threads) { gl.uniform4f(this.u(this.line, 'uColor'), ...t.edge as [number, number, number], this.fadedInstance(it.item.id) ? THREAD_OPACITY * FADED : THREAD_OPACITY); gl.bindVertexArray(it.threads.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, it.threads.count); if (T) T.add(this.costOf(it.bodies[0], it.bodies[0].gpu.result.key, it.item.id), 'surface', 0, it.threads.count, 0); }
-        for (const hatch of it.hatch) { if (it.looks[hatch.body]?.hidden) continue; gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, this.fadedInstance(it.item.id) ? HATCH_OPACITY * FADED : HATCH_OPACITY); gl.bindVertexArray(hatch.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hatch.line.count); if (T) { const o = it.bodies[hatch.body] ?? it.bodies[0]; T.add(this.costOf(o, o.gpu.result.key, it.item.id), 'caps', 0, hatch.line.count, 0); } }
+        if (it.threads) { gl.uniform4f(this.u(this.line, 'uColor'), ...t.edge as [number, number, number], instanceThreadOpacity(this.fadedInstance(it.item.id))); gl.bindVertexArray(it.threads.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, it.threads.count); if (T) T.add(this.costOf(it.bodies[0], it.bodies[0].gpu.result.key, it.item.id), 'surface', 0, it.threads.count, 0); }
+        for (const hatch of it.hatch) { if (it.looks[hatch.body]?.hidden) continue; gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, instanceHatchOpacity(this.fadedInstance(it.item.id))); gl.bindVertexArray(hatch.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hatch.line.count); if (T) { const o = it.bodies[hatch.body] ?? it.bodies[0]; T.add(this.costOf(o, o.gpu.result.key, it.item.id), 'caps', 0, hatch.line.count, 0); } }
         gl.uniform1f(this.u(this.line, 'uWidth'), 0.62 * dpr);
       }
     }
@@ -1034,7 +855,7 @@ export class Renderer implements ViewRenderer {
       for (const h of this.hatch) {
         if (h.body >= this.bodies.length || view.hiddenBodies?.has(h.body)) continue;
         this.place(this.line, view, h.body, false);
-        gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, HATCH_OPACITY * (view.ghostBodies.has(h.body) ? GHOST_OPACITY : 1) * (view.isolatedInstances?.length ? FADED : 1));
+        gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, bodyHatchOpacity(view.ghostBodies.has(h.body), !!view.isolatedInstances?.length));
         gl.bindVertexArray(h.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, h.line.count);
         if (T) T.add(this.costOf(this.bodies[h.body], this.bodies[h.body].result.key), 'caps', 0, h.line.count, 0);
       }
@@ -1046,7 +867,7 @@ export class Renderer implements ViewRenderer {
       for (const d of this.direct) {
         if (!d.line) continue;
         gl.uniform1f(this.u(this.line, 'uWidth'), (d.on ? SELECTION_EDGE_WIDTH / 2 : 1) * dpr);
-        if (d.on) gl.uniform4f(this.u(this.line, 'uColor'), ...t.selection, 1); else gl.uniform4fv(this.u(this.line, 'uColor'), DIRECT_LOOK.curve);
+        if (d.on) gl.uniform4f(this.u(this.line, 'uColor'), ...t.selection, 1); else gl.uniform4fv(this.u(this.line, 'uColor'), DIRECT_LOOK_RGBA.curve);
         gl.bindVertexArray(d.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, d.line.count);
         if (T) T.add(null, 'surface', 0, d.line.count, 0);
       }
@@ -1082,8 +903,7 @@ export class Renderer implements ViewRenderer {
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.rsDepth); gl.uniform1i(this.u(this.ao, 'uDepth'), 1);
     gl.uniform2f(this.u(this.ao, 'uTexel'), 1 / w, 1 / h);
     gl.uniform1f(this.u(this.ao, 'uNear'), camera.near()); gl.uniform1f(this.u(this.ao, 'uFar'), camera.far()); gl.uniform1f(this.u(this.ao, 'uOrtho'), camera.ortho ? 1 : 0);
-    const size = bounds ? Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]) : 50;
-    gl.uniform1f(this.u(this.ao, 'uRadius'), Math.max(1, size * 0.045));
+    gl.uniform1f(this.u(this.ao, 'uRadius'), aoRadiusOfBounds(bounds).radius);
     const focal = h / (2 * Math.tan(camera.fovY / 2));
     gl.uniform1f(this.u(this.ao, 'uFocal'), focal);
     gl.uniform1f(this.u(this.ao, 'uOrthoPixel'), camera.ortho ? camera.distance / focal : 1);
@@ -1108,7 +928,7 @@ export class Renderer implements ViewRenderer {
   private pickPass(camera: OrbitCamera, view: ViewState) {
     const gl = this.gl; const [w, h] = [this.canvas.width, this.canvas.height];
     const vp = camera.viewProjection();
-    if (this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }
+    if (this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix4(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }
     if (!this.pickFbo || this.pickSize[0] !== w || this.pickSize[1] !== h) {
       if (this.pickFbo) { gl.deleteFramebuffer(this.pickFbo); gl.deleteTexture(this.pickTex); gl.deleteTexture(this.pickDepthTex); gl.deleteRenderbuffer(this.pickDepth); }
       this.pickTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.pickTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
@@ -1129,7 +949,7 @@ export class Renderer implements ViewRenderer {
     gl.uniformMatrix4fv(this.u(this.pick, 'uVP'), false, vp); gl.uniformMatrix4fv(this.u(this.pick, 'uView'), false, camera.view());
     gl.uniform1f(this.u(this.pick, 'uPickId'), 0); gl.uniform1ui(this.u(this.pick, 'uInstanceId'), 0);
     this.bodies.forEach((b, bi) => {
-      if (view.ghostBodies.has(bi) || view.hiddenBodies?.has(bi) || !!view.isolatedInstances?.length) return;
+      if (!isBodyPickable(view, bi)) return;
       this.place(this.pick, view, bi); gl.uniform1f(this.u(this.pick, 'uBodyId'), bi);
       gl.bindVertexArray(b.vao); gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_INT, 0);
     });
@@ -1216,7 +1036,7 @@ export class Renderer implements ViewRenderer {
     const basis = camera.basis(), tie = 1e-4;
     let shown: ((p: Vec3) => boolean) | null = null, best: EdgeRef | null = null, bestD = radius, bestDepth = Infinity;
     for (let bi = 0; bi < this.bodies.length; bi++) {
-      if (view.ghostBodies.has(bi) || view.hiddenBodies?.has(bi) || !!view.isolatedInstances?.length) continue;
+      if (!isBodyPickable(view, bi)) continue;
       placeBody(view, bi, this.model, this.normal);
       const L = this.bodies[bi].result.mesh.edgeLines, E = this.bodies[bi].result.mesh.edgeOfSegment;
       const near = nearSegments(L, this.model, vp, cw, ch, x, y, Math.min(radius, bestD + tie));
@@ -1242,7 +1062,7 @@ export class Renderer implements ViewRenderer {
     let shown: ((p: Vec3) => boolean) | null = null, best: string | null = null, bestD = 6;
     for (const d of this.direct) {
       if (!d.segments) continue;
-      const near = nearSegments(d.segments, IDENTITY, vp, cw, ch, x, y, bestD);
+      const near = nearSegments(d.segments, IDENTITY_MAT4_F32, vp, cw, ch, x, y, bestD);
       for (let k = 0; k < near.length && k < HIDDEN_TRIES; k++) {
         shown ??= this.depthsAround(x, y, 6, camera, view);
         if (!shown(near[k].at)) continue;
@@ -1286,7 +1106,7 @@ export class Renderer implements ViewRenderer {
 function placeBody(view: ViewState, bi: number, model: Float32Array, normal: Float32Array): void {
   const t = view.transforms?.get(bi);
   if (t) { model.set(t); normalMatrix(model, normal); return; }
-  model.set(IDENTITY); normal.set(IDENTITY3);
+  model.set(IDENTITY_MAT4_F32); normal.set(IDENTITY_MAT3_F32);
   const o = view.offsets.get(bi);
   if (o) { model[12] = o[0]; model[13] = o[1]; model[14] = o[2]; }
 }
@@ -1298,11 +1118,6 @@ function normalMatrix(m: Float32Array, out: Float32Array): void {
   out[0] = A / det; out[1] = B / det; out[2] = C / det;
   out[3] = (c * h - b * i) / det; out[4] = (a * i - c * g) / det; out[5] = (b * g - a * h) / det;
   out[6] = (b * f - c * e) / det; out[7] = (c * d - a * f) / det; out[8] = (a * e - b * d) / det;
-}
-
-function sameMatrix(a: Float32Array, b: Float32Array): boolean {
-  for (let k = 0; k < 16; k++) if (a[k] !== b[k]) return false;
-  return true;
 }
 
 /**
@@ -1347,10 +1162,4 @@ function vertexNormals(P: Float32Array, I: Uint32Array): Float32Array {
   }
   for (let v = 0; v < N.length; v += 3) { const l = Math.hypot(N[v], N[v + 1], N[v + 2]) || 1; N[v] /= l; N[v + 1] /= l; N[v + 2] /= l; }
   return N;
-}
-
-/** '#rrggbb' as 0–1 RGB (sRGB, as the theme's colours are given). */
-function hexRgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
