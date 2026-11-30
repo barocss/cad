@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(join(process.env.REPO_DEPS_ROOT ?? root, 'package.json'));
+const smokeOnly = process.argv.includes('--smoke') || process.env.CONSUMER_MODE === 'smoke';
 const temp = mkdtempSync(join(tmpdir(), 'cad-projection-consumer-'));
 try {
   for (const name of ['cad', 'cad-projection']) {
@@ -27,7 +28,7 @@ try {
   const smoke = `
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { evaluateCadPart, subdBrep } from '@barocss/cad';
+import { evaluateCadPart, subdBrep, shaftSolid, discCam, spurRack, buildBezierCoonsSurface, buildXYAngleArc } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectGeometry, projectGeometryFourViews, projectModel, projectDirectGeometry, renderSvg, renderPng } from '@barocss/cad-projection';
 assert.equal(typeof document, 'undefined');
 assert.equal(typeof window, 'undefined');
@@ -168,8 +169,30 @@ assert.equal(projectGeometryFourViews([{id:'plate',kind:'brep',brep:breps[0]}],{
 assert.throws(()=>projectBreps(breps,{fills:[{bodyIndex:0,color:'blue'}]}));
 assert.throws(()=>projectGeometry([{id:'plate',kind:'brep',brep:breps[0]}],{fills:[{item:'missing',color:'#dbeafe'}]}));
 
-writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), faceGuideEdges: faceGuideEdges.length, selectedFills: true, circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
-console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, selected fills, SVG, PNG, and small view.');
+const directShaft = shaftSolid({ steps: [{ diameter: 20, length: 30 }], holes: [{ diameter: 4, at: 15 }] }, { id: 'sh' });
+const directCam = discCam({ baseRadius: 16, follower: 'roller', rollerRadius: 4, thickness: 6, segments: [{ angle: 120, to: 5, law: 'cycloidal' }, { angle: 60 }, { angle: 120, to: 0, law: 'cycloidal' }, { angle: 60 }] }, { id: 'cam' });
+const directRack = spurRack({ module: 2, teeth: 4, faceWidth: 6, height: 10, rootPolicy: 'filleted' }, { id: 'rk' });
+const directArc = buildXYAngleArc({ id: 'arc', lengthUnit: 'mm', angleUnit: 'rad', centerMM: [0, 0], radiusMM: 12, startAngleRad: 0, sweepAngleRad: Math.PI / 2 });
+const mkBez = (id, poles) => ({ kind: 'curve', id, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: poles, weights: [1, 1, 1] });
+const directCoons = buildBezierCoonsSurface({
+  bottom: mkBez('b', [[0, 0, 0], [5, 0, 3], [10, 0, 0]]),
+  top: mkBez('t', [[0, 8, 0], [5, 8, 3], [10, 8, 0]]),
+  left: mkBez('l', [[0, 0, 0], [0, 4, 2], [0, 8, 0]]),
+  right: mkBez('r', [[10, 0, 0], [10, 4, 2], [10, 8, 0]]),
+}, { surfaceId: 'coons' });
+const directScene = projectGeometry([
+  { id: 'sh', kind: 'brep', brep: directShaft.brep },
+  { id: 'cam', kind: 'brep', brep: directCam.brep },
+  { id: 'rk', kind: 'brep', brep: directRack.brep },
+  { id: 'arc', kind: 'curve', curve: directArc.curve },
+  { id: 'coons', kind: 'surface', surface: directCoons.surface },
+]);
+assert.equal(directScene.complete, true);
+assert.ok(renderSvg(directScene).includes('<path'));
+assert.deepEqual(dimensions(await renderPng(directScene, { width: 320, height: 240 })), [320, 240]);
+
+writeFileSync('receipt.json', JSON.stringify({ node: process.version, browser: false, gpu: false, hiddenLinesDefault: false, camera: [500, 500], sheet: dimensions(png), single: [320, 240], small: dimensions(small), faceGuideEdges: faceGuideEdges.length, selectedFills: true, directBuilders: true, circles, diagnostics: sheet.diagnostics, notes: sheet.notes }, null, 2));
+console.log('Packed Node consumer passed: single camera, explicit four views, two exact circular rims, hidden ink, selected fills, direct builders, SVG, PNG, and small view.');
 `;
   writeFileSync(join(temp, 'smoke.mjs'), smoke);
   execFileSync(process.execPath, [join(temp, 'smoke.mjs')], { cwd: temp, stdio: 'inherit' });
@@ -207,6 +230,15 @@ const filledFour = projectGeometryFourViews(items,{fills:[{item:'0',face:'native
 void [svg,png,scene.coverage,sceneFour.complete,faceDocument,filledFour];
 `);
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(temp, 'types.mts')], { cwd: temp, stdio: 'inherit' });
+  if (smokeOnly) {
+    if (process.env.PROJECTION_OUT) {
+      const destination = resolve(process.env.PROJECTION_OUT);
+      mkdirSync(destination, { recursive: true });
+      for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
+    }
+    process.stdout.write('Packed external smoke + TypeScript consumer passed (ES2022, no DOM types).\n');
+    process.exit(0);
+  }
   // Execute the whole original owner with the same packed public CAD graph used by Projection.
   const stepSmoke = `
 import assert from 'node:assert/strict';
