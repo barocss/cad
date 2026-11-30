@@ -39,13 +39,15 @@ const plugin = { name: 'actual-published-body-mesh-three', setup(builder) { buil
 
 const consumer = String.raw`
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Scene, OrthographicCamera, SphereGeometry, MeshBasicMaterial, Mesh, BufferGeometry, MeshNormalMaterial } from 'three';
 import { BaroCADQualifiedBodyBoundaryMeshThreeLoader as Loader, BaroCadQualifiedBodyBoundaryMeshReadError } from '@barocss/cad-interop/qualified-body-boundary-mesh-three';
 import { PINS, CAMERA, sameNative, stringifyNative, negativeZeroPaths, mutableRefs, intersection, assetFromTexts, errorReceipt, observeResult, checkResult, captureRows, createCallerLedger, captureCaller, runGuards } from './qualified-body-boundary-mesh-three-observer.mjs';
-const output = process.env.LOADER1381_PRODUCT_OUTPUT, directory = resolve(process.cwd(), 'packages/barocss-cad-interop/examples/qualified-body-boundary-mesh-three-data');
+const output = process.env.LOADER1381_PRODUCT_OUTPUT, directory = resolve(process.cwd(), 'packages/barocss-cad-interop/examples/qualified-body-boundary-mesh-data');
 const texts = new Map(), records = [], allRows = [], events = [], calls = [], telemetry = [], intersections = [], guards = [];
 let accepted = null, borrowedRow = null, callbacks = 0, cleanupCalls = 0, peakLivePairs = 0, lastOperation = 'boot';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -78,7 +80,7 @@ function admit(asset,entry,label) {
 }
 try {
   assert.equal(PINS.length,6); assert.equal(PINS.reduce((n,pin)=>n+pin.bytes,0),11288189);
-  for (const pin of PINS) { const bytes = readFileSync(resolve(directory,pin.path)); pinBytes(bytes,pin); texts.set(pin.path,new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
+  for (const pin of PINS) { const bytes = readFixtureSync(resolve(directory,pin.path)); pinBytes(bytes,pin); texts.set(pin.path,new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
   const assets = new Map(['main','edited','single'].map(key=>[key,assetFromTexts(key,texts)]));
   const main = admit(assets.get('main'),'read','main-owned');
   const acceptedBefore = structuredClone(main.result.data), childrenBefore = [...scene.children], countersBefore = counts(), referenceBefore = mutableRefs(main.result.data);
@@ -92,7 +94,7 @@ try {
   assert.ok(main.rows.some((row,i)=>row.positions.some((value,j)=>!Object.is(value,edited.rows[i].positions[j]))),'Edited actual upload values must differ');
   const savedPins = [];
   for (const record of [main,edited,single]) { const pin = PINS.find(row=>row.path===record.asset.key+'.mesh-result.json'), bytes = Buffer.from(stringifyNative(record.result.data.native)); pinBytes(bytes,pin); writeFileSync(resolve(output,pin.path),bytes); savedPins.push({...pin}); }
-  const fresh = new Map(); for(const pin of PINS.filter(pin=>pin.path.startsWith('edited.'))) { const bytes = readFileSync(resolve(pin.path.endsWith('.mesh-result.json')?output:directory,pin.path)); pinBytes(bytes,pin); fresh.set(pin.path,new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
+  const fresh = new Map(); for(const pin of PINS.filter(pin=>pin.path.startsWith('edited.'))) { const bytes = readFixtureSync(resolve(pin.path.endsWith('.mesh-result.json')?output:directory,pin.path)); pinBytes(bytes,pin); fresh.set(pin.path,new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
   const freshAsset = assetFromTexts('edited',fresh); sameNative(freshAsset.request,edited.asset.request); sameNative(freshAsset.native,edited.asset.native);
   const cold = admit(freshAsset,'parse','cold-edited-text'); sameNative(cold.result.data,edited.result.data);
   const values = rows => captureRows(rows).map(({geometryDisposals,materialDisposals,...value})=>value); sameNative(values(cold.rows),values(edited.rows));
@@ -106,7 +108,7 @@ try {
   checkAll(); assert.deepEqual(scene.children,[marker]);
   for(const row of allRows){assert.equal(row.geometryDisposals,1);assert.equal(row.materialDisposals,1);}
   sameNative(counts(),{groups:4,pairs:24,livePairs:0,peakLivePairs:12,callbacks:5,cleanupCalls:2,geometryDisposals:24,materialDisposals:24}); assert.equal(peakLivePairs,Math.max(...events.map(row=>row.livePairs)));
-  for(const pin of PINS)pinBytes(readFileSync(resolve(directory,pin.path)),pin); for(const pin of savedPins)pinBytes(readFileSync(resolve(output,pin.path)),pin);
+  for(const pin of PINS)pinBytes(readFixtureSync(resolve(directory,pin.path)),pin); for(const pin of savedPins)pinBytes(readFileSync(resolve(output,pin.path)),pin);
   const summary = {result:'qualified-body-boundary-mesh-three-public-objects-ok',pins:PINS,totalOriginalBytes:11288189,cases:[main,edited,single].map(record=>({key:record.asset.key,data:record.result.data,target:captureRows(record.rows),negativeZeroPaths:negativeZeroPaths(record.result.data.native)})),cold:{key:'edited',sourceTextRole:'exact-text',savedPin:savedPins.find(pin=>pin.path==='edited.mesh-result.json'),wholeReadEqual:true,allTargetValuesEqual:true,independentFourthResources:true},savedPins,resources:captureRows(allRows),counts:counts(),events,admissions:calls,guards:guardResult,mutableReferenceIntersections:intersections,borrowedPointers:{faceId:borrowedRow.binding.faceId,currentGeometryIsCaller:borrowedRow.object.geometry===markerGeometry,currentMaterialIsCaller:borrowedRow.object.material===markerMaterial,originalGeometryDisposed:borrowedRow.geometryDisposals,originalMaterialDisposed:borrowedRow.materialDisposals,other23PointersUnchanged:allRows.filter(row=>row!==borrowedRow).every(row=>row.object.geometry===row.geometry&&row.object.material===row.material)},caller:captureCaller(caller),scope:'Four actual public target admissions, four exact early guards, captured original24pairs cleanup and borrowed caller pointers. Real Node Three objects only; no WebGL/DOM/shader/draw or public renderer certification. Static neutral-before-target order, not hidden constructor allocation telemetry.'};
   assert.equal(calls.length,4); assert.equal(guards.length,4); save('summary.json',summary); save('telemetry.json',{calls:telemetry,finalMemory:process.memoryUsage(),physicalResources:allRows.map(row=>({meshUUID:row.object.uuid,geometryUUID:row.geometry.uuid,materialUUID:row.material.uuid}))}); console.log(JSON.stringify({result:summary.result,...summary.counts,earlyGuards:4,getterCalls:0}));
 } catch(error) { let callerFailureState; try { callerFailureState = captureCaller(caller); } catch(callerError) { callerFailureState = {captureError:errorReceipt(callerError)}; } save('first-failure.json',{error:errorReceipt(error),stack:error.stack??null,lastOperation,counts:counts(),calls,guards,events,caller:callerFailureState}); save('telemetry.json',{calls:telemetry,finalMemory:process.memoryUsage()}); throw error; }

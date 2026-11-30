@@ -16,7 +16,7 @@ import { evaluateSurfaceCurvature, evaluateSurfaceD2, compileCadModel } from '@b
 import { parseBaroCadSource } from '@barocss/cad-interop/native';
 import { FIXTURES, PINS, loadFixtures, assertSame, inspectSurface } from './examples/native-surface-curvature-pixi3d-fixture.mjs';
 const output = process.env.CURVATURE_EVIDENCE;
-const data = resolve(process.cwd(), 'packages/barocss-cad-interop/examples/native-surface-curvature-pixi3d-data');
+const data = resolve(process.cwd(), 'packages/barocss-cad-interop/examples/native-surface-curvature-babylon-data');
 const options = { sourceVersion: 0, countU: 8, countV: 8, unitsPerMillimeter: 0.001 };
 const texts = new Map();
 for (const pin of PINS) {

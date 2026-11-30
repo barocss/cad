@@ -30,7 +30,7 @@ import {resolve} from 'node:path';
 import {PINS,FAMILY_NAMES,loadCurveEditAssets,proveCurveEditAsset,assertNative,assertBuffer,createNativeOptions,SourceCurveEditPixi3DHostError,runCurveEditSourceRefusals,runCurveEditTransportRefusals} from './examples/source-curve-control-polygon-pixi3d-fixture.mjs';
 import {parseBaroCadSelectedUniformCurveSource} from '@barocss/cad-interop/native-selected-uniform-curve';
 import {loadBaroCadSource} from '@barocss/cad-interop/native';
-const data=resolve(process.cwd(),'packages/barocss-cad-interop/examples/source-curve-control-polygon-pixi3d-data'),output=process.env.LOADER1178_EVIDENCE,texts=new Map();
+const data=resolve(process.cwd(),'packages/barocss-cad-interop/examples/source-curve-control-polygon-three-data'),output=process.env.LOADER1178_EVIDENCE,texts=new Map();
 for(const pin of PINS){const bytes=readFileSync(resolve(data,pin.file));assert.equal(bytes.length,pin.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),pin.sha256);texts.set(pin.file,bytes.toString('utf8'));}
 assert.equal(PINS.length,24);assert.equal(PINS.reduce((sum,pin)=>sum+pin.bytes,0),116232);
 const assets=await loadCurveEditAssets(file=>texts.get(file)),native=[];

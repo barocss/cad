@@ -40,13 +40,15 @@ async function main(){
  async function exists(file){try{await access(file);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}}
  const consumer=String.raw`
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {parseBaroCadQualifiedBodyBoundaryMesh as parse,readBaroCadQualifiedBodyBoundaryMesh as read} from '@barocss/cad-interop/qualified-body-boundary-mesh';
 import {CASE_KEYS,PINS,assetFromTexts,same,serializeSigned,plainTyped,zeroPaths} from './qualified-body-boundary-mesh-pixi3d-observer.mjs';
 const output=process.env.QUALIFIED_PIXI1383_CPU_OUTPUT;
-const directory=resolve(process.cwd(),'packages/barocss-cad-interop/examples/qualified-body-boundary-mesh-pixi3d-data');
+const directory=resolve(process.cwd(),'packages/barocss-cad-interop/examples/qualified-body-boundary-mesh-data');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const save=(file,value)=>writeFileSync(resolve(output,file),serializeSigned(plainTyped(value)),{flag:'wx'});
 function pinBytes(bytes,pin){assert.equal(bytes.length,pin.bytes,pin.file);assert.equal(hash(bytes),pin.sha256,pin.file);}
@@ -101,8 +103,8 @@ function retained(){for(const row of admissions)same(row.data,row.copy);}
 function fail(error){save('first-failure.json',{lastOperation,name:error?.name,code:error?.code??null,message:error?.message??String(error),stack:error?.stack??null,calls,successfulAdmissions:admissions.length});}
 
 try{
- const originals=[];for(const pin of PINS){const bytes=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);originals.push({...pin});}assert.equal(originals.reduce((n,p)=>n+p.bytes,0),11288189);
- for(const key of CASE_KEYS){const requestText=readFileSync(resolve(directory,key+'.mesh-request.json'),'utf8'),resultText=readFileSync(resolve(directory,key+'.mesh-result.json'),'utf8'),asset=assetFromTexts(key,requestText,resultText),entry=key==='main'?'read':'parse';
+ const originals=[];for(const pin of PINS){const bytes=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);originals.push({...pin});}assert.equal(originals.reduce((n,p)=>n+p.bytes,0),11288189);
+ for(const key of CASE_KEYS){const requestText=readFixtureSync(resolve(directory,key+'.mesh-request.json'),'utf8'),resultText=readFixtureSync(resolve(directory,key+'.mesh-result.json'),'utf8'),asset=assetFromTexts(key,requestText,resultText),entry=key==='main'?'read':'parse';
   const data=invoke(entry,entry==='read'?asset.native:asset.text,key+':primary-'+entry),row=checkAdmission(data,asset,entry==='read'?null:asset.text,key+':primary');
   if(entry==='read'){const before=asset.native.packet.positionsMM[0];asset.native.packet.positionsMM[0]=before+1;retained();asset.native.packet.positionsMM[0]=before;row.callerMutationIsolated=true;}else row.callerMutationIsolated='Text is immutable';
   writeFileSync(resolve(output,key+'.mesh-result.json'),serializeSigned(data.native),{flag:'wx'});rows.push(row);retained();
@@ -115,13 +117,15 @@ try{
 `;
  const childConsumer=String.raw`
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {parseBaroCadQualifiedBodyBoundaryMesh as parse,readBaroCadQualifiedBodyBoundaryMesh as read} from '@barocss/cad-interop/qualified-body-boundary-mesh';
 import {CASE_KEYS,PINS,assetFromTexts,same,serializeSigned,plainTyped,zeroPaths} from './qualified-body-boundary-mesh-pixi3d-observer.mjs';
 const output=process.env.QUALIFIED_PIXI1383_CPU_OUTPUT;
-const directory=resolve(process.cwd(),'packages/barocss-cad-interop/examples/qualified-body-boundary-mesh-pixi3d-data');
+const directory=resolve(process.cwd(),'packages/barocss-cad-interop/examples/qualified-body-boundary-mesh-data');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const save=(file,value)=>writeFileSync(resolve(output,file),serializeSigned(plainTyped(value)),{flag:'wx'});
 function pinBytes(bytes,pin){assert.equal(bytes.length,pin.bytes,pin.file);assert.equal(hash(bytes),pin.sha256,pin.file);}
@@ -178,7 +182,7 @@ function fail(error){save('first-failure.json',{lastOperation,name:error?.name,c
 try{
  const source=process.env.QUALIFIED_PIXI1383_SAVED_INPUT;
  for(const key of CASE_KEYS){const text=readFileSync(resolve(source,key+'.mesh-result.json'),'utf8'),pin=PINS.find(p=>p.file===key+'.mesh-result.json');pinBytes(Buffer.from(text),pin);
-  const asset=assetFromTexts(key,readFileSync(resolve(directory,key+'.mesh-request.json'),'utf8'),text),data=invoke('read',asset.native,key+':fresh-child-owned-read'),row=checkAdmission(data,asset,null,key+':fresh-child');
+  const asset=assetFromTexts(key,readFixtureSync(resolve(directory,key+'.mesh-request.json'),'utf8'),text),data=invoke('read',asset.native,key+':fresh-child-owned-read'),row=checkAdmission(data,asset,null,key+':fresh-child');
   const before=asset.native.packet.positionsMM[0];asset.native.packet.positionsMM[0]=before+1;retained();asset.native.packet.positionsMM[0]=before;row.callerMutationIsolated=true;rows.push(row);retained();
  }
  assert.equal(calls.length,3);assert.equal(pairs.length,3);

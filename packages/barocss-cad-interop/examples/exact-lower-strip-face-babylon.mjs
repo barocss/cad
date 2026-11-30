@@ -81,7 +81,7 @@ try {
     evidence.sourceRefusals = host.runRefusals(assets.get('low_wall'), receipt => { observer.check(before); const after = draw('source-refusals:' + receipt.name); assertBuffer(after, rgba, 'source-refusal-full-RGBA'); retained.push({ name: receipt.name, fullRGBAExact: true, frameHash: hash(after), cameraExact: true, resourcesExact: true }); });
     evidence.sourceRefusals.observations = retained; requireFact(retained.length === 13, 'Thirteen genuine source refusals required'); recordPhase('source-refusals'); document.getElementById('status').textContent = 'Thirteen genuine refusals preserve complete native evidence and the actual frame.';
   }, 'transport');
-  const url = key => new URL('exact-lower-strip-face-babylon-data/' + key + '.actual-model5.source0.css', location.href).href;
+  const url = key => new URL('exact-lower-strip-face-three-data/' + key + '.actual-model5.source0.css', location.href).href;
   document.getElementById('transport').onclick = () => action('transport', async () => {
     const before = observer.capture(), rgba = draw('transport-refusals:before'), retained = []; let previousRequests = await requestCount();
     evidence.transportRefusals = await host.runTransportRefusals(url('low_wall'), async receipt => { observer.check(before); const after = draw('transport-refusals:' + receipt.name); assertBuffer(after, rgba, 'transport-refusal-full-RGBA'); const currentRequests = await requestCount(), requestDelta = currentRequests - previousRequests; requireFact(requestDelta === receipt.expectedRequestDelta, 'Actual transport request delta changed'); previousRequests = currentRequests; retained.push({ name: receipt.name, requestDelta, fullRGBAExact: true, frameHash: hash(after), cameraExact: true, resourcesExact: true }); });

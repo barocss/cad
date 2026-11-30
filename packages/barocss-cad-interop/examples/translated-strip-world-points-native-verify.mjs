@@ -43,7 +43,9 @@ const plugin = { name: 'actual-published-translated-strip-world-points', setup(b
 // Node file work belongs to the example, not the public reader.
 const consumer = String.raw`
 import assert from 'node:assert/strict';
-import{readFileSync,writeFileSync}from'node:fs';
+import{existsSync,readFileSync,writeFileSync}from'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import{resolve}from'node:path';
 import{createHash}from'node:crypto';
 import{
@@ -83,7 +85,7 @@ function checkAdmission(result,reference,input,text,pin,label){
  admissions.push({label,result,mutable,inputIntersection,reportIntersection});
 }
 assert.deepEqual(Object.keys(BaroCadTranslatedStripWorldPointDiagnosticCode).sort(),['INPUT','JSON','OWNED','BUDGET','SCHEMA','NATIVE'].sort());assert.equal(pins.reduce((sum,pin)=>sum+pin.bytes,0),1660764);
-for(const pin of pins){const bytes=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,reference:JSON.parse(text)});}
+for(const pin of pins){const bytes=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,reference:JSON.parse(text)});}
 for(const pin of pins.filter(pin=>pin.role==='result')){
  const{text,reference}=originals.get(pin.file),before=structuredClone(reference);
  const parsed=invoke('parse',text,pin.file+':text');checkAdmission(parsed,reference,text,text,pin,pin.file+':text');
@@ -124,7 +126,7 @@ const mutations=[
  {name:'false-solid-claim',path:'$.report.quality.solid',change:value=>{assert.equal(value.report.quality.solid,false);value.report.quality.solid=true;}},
 ];
 for(const mutation of mutations){const candidate=structuredClone(zero);mutation.change(candidate);const before=structuredClone(candidate);refuse(mutation.name,'read',candidate,'NATIVE',true);equal(candidate,before);refusals.at(-1).mutationPath=mutation.path;}
-assert.equal(attempts,26);assert.equal(successes,9);assert.equal(refusals.length,17);assert.equal(getterCalls,0);for(const pin of pins)pinBytes(readFileSync(resolve(directory,pin.file)),pin);
+assert.equal(attempts,26);assert.equal(successes,9);assert.equal(refusals.length,17);assert.equal(getterCalls,0);for(const pin of pins)pinBytes(readFixtureSync(resolve(directory,pin.file)),pin);
 const summary={result:'translated-strip-world-points-public-file-copy-ok',pins,totalOriginalBytes:1660764,rows,counts:{attempts,successes,refusals:17,getterCalls,mutableReferencePairs:pairs.length},publicCalls,mutableReferenceIntersections:pairs,inputAndReportIntersections:admissions.map(item=>({label:item.label,input:item.inputIntersection,report:item.reportIntersection})),refusals,acceptedRetained:true,editPair:{pointMM:old.queries[0].pointMM,oldStatus:old.classifications[0].status,newStatus:fresh.classifications[0].status,totalQueries:9},oracle:{native:oracle,sourceClassificationsReportExact:true,constantWitnesses,unrepresentedRoots,noIrrationalNativeUInvented:true,publicAdmission:false},nativeCallEvidence:'Runtime counts are public reader attempts only. Static source checks record one matching whole validator callsite and family guard ordering, without native execution telemetry.',scope:'Three full native originals/text+owned+private sign-preserving file reopen/9success/17refusals/36mutablepairs/retainedindependentoracle; no constructor/parentbuilder/producerreplay/engine/URL/publicserializer'};
 writeFileSync(resolve(output,'summary.json'),signJSON(summary,2));console.log(JSON.stringify({result:summary.result,attempts,successes,refusals:17,mutableReferencePairs:pairs.length,getterCalls}));
 `;

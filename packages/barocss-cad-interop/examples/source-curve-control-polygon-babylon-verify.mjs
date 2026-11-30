@@ -35,7 +35,7 @@ import { PINS,FAMILY_NAMES,loadCurveEditAssets,proveCurveEditAsset,assertNative,
 import { createSourceCurveControlPolygonBabylonHost } from './examples/source-curve-control-polygon-babylon-checkpoint.mjs';
 import { runSelectedUniformCurveBabylonRuntimeCheckpoint } from './test/selected-uniform-curve-babylon.test.mjs';
 import { parseBaroCadSelectedUniformCurveSource } from '@barocss/cad-interop/native-selected-uniform-curve';
-const data=resolve(process.cwd(),'packages/barocss-cad-interop/examples/source-curve-control-polygon-babylon-data'), output=process.env.LOADER1160_EVIDENCE, texts=new Map();
+const data=resolve(process.cwd(),'packages/barocss-cad-interop/examples/source-curve-control-polygon-three-data'), output=process.env.LOADER1160_EVIDENCE, texts=new Map();
 for(const pin of PINS){const bytes=readFileSync(resolve(data,pin.file));assert.equal(bytes.length,pin.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),pin.sha256);texts.set(pin.file,bytes.toString('utf8'));}
 assert.equal(PINS.length,24);assert.equal(PINS.reduce((s,p)=>s+p.bytes,0),116232);
 const assets=await loadCurveEditAssets(file=>texts.get(file));const native=[];

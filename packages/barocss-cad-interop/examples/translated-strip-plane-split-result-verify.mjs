@@ -46,7 +46,9 @@ assert.equal(dedicatedCodecHash,'cf0560a0b536ab105fe6150b418d7104b1cb5a6c47e5d02
 
 const common=String.raw`
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
@@ -133,7 +135,7 @@ function invoke(entry,input,label){last=label;attempts++;const call={index:attem
 function remember(result,literal,input,text,descriptor,label){const facts=check(result,literal,text,descriptor);for(const tree of [result.native,result.validationReport])assert.equal(intersect(refs(tree),refs(input)),0);const mutable=refs(result,new Set(),true);for(const previous of admissions){const count=intersect(mutable,previous.mutable);assert.equal(count,0);pairs.push({left:label,right:previous.label,count});}admissions.push({label,key:descriptor.key,result,mutable,negativeZeroPaths:zeros(result.native),sourceTextRole:text===null?'owned-null':'exact-text',digest:readDigest(result)});return facts;}
 try{
  assert.ok(output&&isAbsolute(output));assert.equal(pins.reduce((n,p)=>n+p.bytes,0),5688499);assert.deepEqual(Object.keys(BaroCadTranslatedStripPlaneSplitDiagnosticCode).sort(),['INPUT','JSON','OWNED','BUDGET','SCHEMA','NATIVE'].sort());
- for(const pin of pins){const bytes=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,literal:JSON.parse(text)});}
+ for(const pin of pins){const bytes=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,literal:JSON.parse(text)});}
  for(const descriptor of cases){
   const original=originals.get(descriptor.file),literal=original.literal,parsed=invoke('parse',original.text,descriptor.key+':text'),facts=remember(parsed,literal,original.text,original.text,descriptor,descriptor.key+':text');
   const parsedBefore=structuredClone(parsed),owned=invoke('read',parsed.native,descriptor.key+':owned');remember(owned,literal,parsed.native,null,descriptor,descriptor.key+':owned');same(parsed,parsedBefore);
@@ -164,7 +166,7 @@ try{
  const comparisonData={records:dataRecords,nativeAdmissions:0,editorCalls:0,authoredParserCalls:0,associationPolicy:'Equal object-key membership and Object.is values/signs; arrays ordered. Originals and copies retain their own key order.',role:'Six complete request/edit/authored records DATA only; no reconstruction or editor/compiler call'};
  const dataBefore=structuredClone(comparisonData),dataRefs=refs(comparisonData);
  const accepted=admissions.map(x=>x.result),before=structuredClone(accepted),acceptedRefs=refs(accepted),signs=zeros(accepted);
- function retained(){same(accepted,before);const now=refs(accepted);assert.equal(now.size,acceptedRefs.size);for(const ref of now)assert.ok(acceptedRefs.has(ref));same(zeros(accepted),signs);same(comparisonData,dataBefore);const dataNow=refs(comparisonData);assert.equal(dataNow.size,dataRefs.size);for(const ref of dataNow)assert.ok(dataRefs.has(ref));for(const pin of pins)pinBytes(readFileSync(resolve(directory,pin.file)),pin);for(const row of rows)pinBytes(readFileSync(resolve(output,row.savedPin.file)),row.savedPin);}
+ function retained(){same(accepted,before);const now=refs(accepted);assert.equal(now.size,acceptedRefs.size);for(const ref of now)assert.ok(acceptedRefs.has(ref));same(zeros(accepted),signs);same(comparisonData,dataBefore);const dataNow=refs(comparisonData);assert.equal(dataNow.size,dataRefs.size);for(const ref of dataNow)assert.ok(dataRefs.has(ref));for(const pin of pins)pinBytes(readFixtureSync(resolve(directory,pin.file)),pin);for(const row of rows)pinBytes(readFileSync(resolve(output,row.savedPin.file)),row.savedPin);}
  const expectedMessages={
   'parse-kind-getter':'Translated strip Plane Split result text must be a string','read-root-array':'Translated strip Plane Split result owned data must be a record',
   'missing-root-cutModel':'A complete translated strip Plane Split result record with the exact six fields is required','report-schema':'The native translated strip Plane Split report schema and version 0 are required','report-version':'The native translated strip Plane Split report schema and version 0 are required',
@@ -204,7 +206,7 @@ const child=String.raw`
 const output=process.env.LOADER1450_CHILD_OUTPUT,saved=process.env.LOADER1450_SAVED_DIRECTORY,parentPID=Number(process.env.LOADER1450_PRIMARY_PID),witnesses=[],accepted=[],mutablePairs=[],calls=[];let attempts=0,successes=0;
 try{
  assert.ok(output&&saved&&isAbsolute(output)&&isAbsolute(saved));assert.ok(Number.isInteger(parentPID));assert.notEqual(process.pid,parentPID);assert.equal(process.ppid,parentPID);
- for(const descriptor of cases){const pin=pins.find(x=>x.file===descriptor.file),bytes=readFileSync(resolve(saved,pin.file)),original=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);pinBytes(original,pin);assert.ok(bytes.equals(original));const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes),literal=JSON.parse(text),call={index:++attempts,key:descriptor.key,entry:'parse',outcome:'pending'};calls.push(call);let result;
+ for(const descriptor of cases){const pin=pins.find(x=>x.file===descriptor.file),bytes=readFileSync(resolve(saved,pin.file)),original=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);pinBytes(original,pin);assert.ok(bytes.equals(original));const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes),literal=JSON.parse(text),call={index:++attempts,key:descriptor.key,entry:'parse',outcome:'pending'};calls.push(call);let result;
   try{result=parse(text);successes++;call.outcome='accepted';}catch(error){call.outcome='refused';call.error=errorReceipt(error);throw error;}check(result,literal,text,descriptor);assert.equal(intersect(refs(result.native),refs(literal)),0);const mutable=refs(result,new Set(),true);for(const previous of accepted){const count=intersect(mutable,previous.mutable);assert.equal(count,0);mutablePairs.push({left:descriptor.key,right:previous.key,count});}accepted.push({key:descriptor.key,mutable});witnesses.push({key:descriptor.key,savedPin:pin,fullNativeReportObjectIs:true,profileDeepFrozen:true,sourceTextRole:'exact-text',negativeZeroPaths:zeros(result.native),digest:readDigest(result)});
  }
  assert.equal(attempts,2);assert.equal(successes,2);assert.equal(mutablePairs.length,1);save('summary.json',{result:'fresh-public-strip-plane-split-saved-file-process-ok',pid:process.pid,parentPID,ppid:process.ppid,argv:process.argv,node:process.version,execArgv:process.execArgv,attempts,successes,calls,witnesses,mutablePairs,scope:'Actual newPID2publicparses; wholeRead4 checked against original, compact signed digest/sign witnesses. No crossprocess heap comparison.'});console.log(JSON.stringify({freshChild:true,pid:process.pid,parentPID,attempts,successes}));

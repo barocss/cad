@@ -31,7 +31,7 @@ for(const pin of PINS)texts.set(pin.file,pinnedText(pin.file,pin));assert.equal(
 for(const key of CASE_KEYS){const asset=await loadCase(key,file=>texts.get(file));assert.equal(asset.pins.length,12);assets.set(key,asset);const proof=proveCase(asset);assertNative(proof.classification,asset.owned);proofRows.push({key,classification:proof.classification,report:proof.report,queryRows:proof.queryRows,model:proof.model,native:proof.native});}
 assert.equal(proofRows.reduce((sum,row)=>sum+row.queryRows.length,0),9);
 const requests=[],server=createServer((request,response)=>{const file=decodeURIComponent(new URL(request.url,'http://localhost').pathname.slice(1)),pin=PINS.find(pin=>pin.file===file);if(!pin){response.statusCode=404;response.end();return;}const bytes=readFileSync(resolve(examples,file));requests.push({file,bytes:bytes.length,status:200});response.setHeader('Content-Type',file.endsWith('.css')?'text/plain; charset=utf-8':'application/json; charset=utf-8');response.setHeader('Content-Length',bytes.length);response.end(bytes);});
-await new Promise(done=>server.listen(0,'127.0.0.1',done));const url='http://127.0.0.1:'+server.address().port+'/multispan-trim-uv-babylon-data/directed.actual-trim-model8.source0.css';
+await new Promise(done=>server.listen(0,'127.0.0.1',done));const url='http://127.0.0.1:'+server.address().port+'/multispan-trim-uv-three-data/directed.actual-trim-model8.source0.css';
 import {NullEngine} from '@babylonjs/core/Engines/nullEngine.js';
 import {Scene} from '@babylonjs/core/scene.js';
 import {FreeCamera} from '@babylonjs/core/Cameras/freeCamera.js';

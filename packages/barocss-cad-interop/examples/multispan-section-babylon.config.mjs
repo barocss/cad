@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve, basename } from 'node:path';
-const root = process.cwd(), directory = resolve(root, 'packages/barocss-cad-interop/examples/multispan-section-babylon-data');
+const root = process.cwd(), directory = resolve(root, 'packages/barocss-cad-interop/examples/multispan-section-three-data');
 const names = new Set(['warped_four', 'nonuniform_u'].flatMap(key => ['full-original-request.json', 'owned-result.json', 'actual-world.source0.css', 'surface-uv.dimensionless-only.json', 'plane-uv.dimensionless-only.json'].map(suffix => key + '.' + suffix)));
 for (const name of ['warped_source', 'plane_source', 'shifted_source', 'shift_plane_source']) names.add(name + '.original.source0.css');
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -24,7 +24,7 @@ export default { root, resolve: { alias }, server: { host: '127.0.0.1', port: 52
         if (bundle) html = html.replace('<html lang="en">', '<html lang="en" data-loader1222-mode="compiled">').replace('./multispan-section-babylon.mjs', '/loader1222-published.mjs');
         response.setHeader('Content-Type', 'text/html'); response.setHeader('Cache-Control', 'no-store'); response.end(html); return;
       }
-      if (path.startsWith('/packages/barocss-cad-interop/examples/multispan-section-babylon-data/')) {
+      if (path.startsWith('/packages/barocss-cad-interop/examples/multispan-section-three-data/')) {
         const file = basename(path); if (!names.has(file)) { response.statusCode = 404; response.end(); return; }
         const bytes = readFileSync(resolve(directory, file)); requests.push({ sequence: requests.length + 1, file, bytes: bytes.length, status: 200 });
         response.setHeader('Content-Type', file.endsWith('.css') ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8'); response.setHeader('Content-Length', bytes.length); response.setHeader('Cache-Control', 'no-store'); response.end(bytes); return;

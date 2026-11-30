@@ -39,7 +39,7 @@ const sameBuffer = (a, b) => a?.length === b.length && Array.from(a).every((valu
 const hash = bytes => bytes.reduce((value, byte) => Math.imul(value ^ byte, 16777619) >>> 0, 2166136261);
 async function readPinned(file) {
   const pin = PINS.find(value => value.file === file); requireFact(pin, `Unknown producer file ${file}`);
-  const url = new URL(`./native-surface-curvature-pixi3d-data/${file}`, location.href);
+  const url = new URL(`./native-surface-curvature-babylon-data/${file}`, location.href);
   const response = await fetch(url); requireFact(response.ok, `HTTP ${response.status}: ${file}`);
   const bytes = await response.arrayBuffer();
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');

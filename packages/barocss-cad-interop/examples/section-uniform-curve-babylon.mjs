@@ -36,7 +36,7 @@ const callerGeometryDispose = geometry.dispose;
 geometry.dispose = function (...args) { callerDisposals.geometry++; return callerGeometryDispose.apply(this, args); };
 for (const [name, value] of Object.entries({ material, mesh: marker, engine, scene, camera })) value.onDisposeObservable.add(() => callerDisposals[name]++);
 const canvasRemove = canvas.remove; canvas.remove = function (...args) { callerDisposals.canvasRemoval++; return canvasRemove.apply(this, args); };
-const gl = canvas.getContext('webgl2'), worldURL = new URL('./section-uniform-curve-babylon-data/polynomial.actual-world.source0.css', location.href).href;
+const gl = canvas.getContext('webgl2'), worldURL = new URL('./native-uniform-curve-source-data/polynomial.actual-world.source0.css', location.href).href;
 const evidence = { ready: false, status: 'loading', error: null, HTTPpins: [], history: [], refusals: null, transport: null, cold: null, cleanup: null, glErrors: [], consoleErrors: [], callbacks: 0, camera: cameraState };
 let host, busy = true, originalFrame, originalRecord, originalReadout;
 function fact(value, message) { if (!value) throw new Error(message); }
@@ -116,7 +116,7 @@ function checkRetained(before) {
 }
 async function originalAsset() {
   const texts = new Map(); await Promise.all(PINS.map(async pin => {
-    const response = await fetch(new URL(`./section-uniform-curve-babylon-data/${pin.file}`, location.href)); fact(response.ok && response.body, 'Original HTTP failed');
+    const response = await fetch(new URL(`./native-uniform-curve-source-data/${pin.file}`, location.href)); fact(response.ok && response.body, 'Original HTTP failed');
     const reader = response.body.getReader(), chunks = []; let count = 0;
     try { for (;;) { const { done, value } = await reader.read(); if (done) break; count += value.byteLength; fact(count <= 2 * 1024 * 1024, 'Original file too large'); chunks.push(value); } } finally { reader.releaseLock(); }
     const bytes = new Uint8Array(count); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }

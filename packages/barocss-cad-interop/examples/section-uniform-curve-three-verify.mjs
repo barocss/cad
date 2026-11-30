@@ -33,7 +33,7 @@ import { compileCadModel, buildVLinearSurfacePlaneSection, validateVLinearSurfac
 import { PINS, loadSectionAsset, assertNative, assertBuffer, proveSection } from './examples/section-uniform-curve-three-fixture.mjs';
 import { createSectionUniformThreeHost } from './examples/section-uniform-curve-three-checkpoint.mjs';
 import { runUniformThreeRuntimeCheckpoint } from './test/three-uniform-curve.test.mjs';
-const data = resolve(process.cwd(), 'packages/barocss-cad-interop/examples/section-uniform-curve-three-data'), output = process.env.LOADER1089_EVIDENCE, texts = new Map();
+const data = resolve(process.cwd(), 'packages/barocss-cad-interop/examples/native-uniform-curve-source-data'), output = process.env.LOADER1089_EVIDENCE, texts = new Map();
 for (const pin of PINS) { const bytes = readFileSync(resolve(data, pin.file)); assert.equal(bytes.length, pin.bytes); assert.equal(createHash('sha256').update(bytes).digest('hex'), pin.sha256); texts.set(pin.file, bytes.toString('utf8')); }
 assert.equal(PINS.length, 5); assert.equal(PINS.reduce((sum, pin) => sum + pin.bytes, 0), 31991);
 const asset = await loadSectionAsset(file => texts.get(file)), section = proveSection(asset);

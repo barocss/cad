@@ -24,9 +24,9 @@ export default{root:examples,resolve:{alias:aliases},server:{host:'127.0.0.1',po
   if(mode==='compiled')html=html.replace('./multispan-section-pixi3d.mjs','/browser.bundle.mjs');
   bytes=Buffer.from(html);type='text/html; charset=utf-8';
  }else if(mode==='compiled'&&path==='/browser.bundle.mjs'){bytes=readFileSync(resolve(compiledDir,'browser.bundle.mjs'));type='text/javascript; charset=utf-8';}
- else if(path.startsWith('/multispan-section-pixi3d-data/')){
-  const file=decodeURIComponent(path.slice('/multispan-section-pixi3d-data/'.length));if(file!==basename(file)||!names.has(file)){response.statusCode=404;response.end();return;}
-  bytes=readFileSync(resolve(examples,'multispan-section-pixi3d-data',file));type=file.endsWith('.css')?'text/plain; charset=utf-8':'application/json; charset=utf-8';requests.push({sequence:requests.length+1,file,bytes:bytes.length,status:200});
+ else if(path.startsWith('/multispan-section-three-data/')){
+  const file=decodeURIComponent(path.slice('/multispan-section-three-data/'.length));if(file!==basename(file)||!names.has(file)){response.statusCode=404;response.end();return;}
+  bytes=readFileSync(resolve(examples,'multispan-section-three-data',file));type=file.endsWith('.css')?'text/plain; charset=utf-8':'application/json; charset=utf-8';requests.push({sequence:requests.length+1,file,bytes:bytes.length,status:200});
  }else return next();
  response.setHeader('Content-Type',type);response.setHeader('Content-Length',bytes.length);response.setHeader('Cache-Control','no-store');response.end(bytes);
 });}}]};

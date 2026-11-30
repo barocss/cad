@@ -41,7 +41,9 @@ const plugin={name:'actual-published-translated-strip-interval-boolean',setup(bu
 
 const consumer=String.raw`
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const readFixtureSync=(file,encoding)=>{const bytes=existsSync(file)?readFileSync(file):gunzipSync(readFileSync(file+'.gz'));return encoding?bytes.toString(encoding):bytes;};
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {parseBaroCadTranslatedStripIntervalBoolean as parse,readBaroCadTranslatedStripIntervalBoolean as read,BaroCadTranslatedStripIntervalBooleanReadError,BaroCadTranslatedStripIntervalBooleanDiagnosticCode} from '@barocss/cad-interop/translated-strip-interval-boolean';
@@ -104,7 +106,7 @@ function checkAdmission(result,reference,input,text,key,label,entry){
 }
 function retained(){
  for(const item of admissions){const original=originals.get(item.key+'.full-result.json');same(item.result.native,original.reference);same(item.result.validationReport,original.reference.report);same(item.result.profile,profile);frozen(item.result.profile);assert.equal(item.result.sourceText,item.sourceTextRole==='owned-null'?null:original.text);same(zeros(item.result.native),item.negativeZeroPaths);const now=refs(item.result);assert.equal(now.size,item.refs.size);for(const ref of now)assert.ok(item.refs.has(ref));}
- for(const pin of pins)pinBytes(readFileSync(resolve(directory,pin.file)),pin);
+ for(const pin of pins)pinBytes(readFixtureSync(resolve(directory,pin.file)),pin);
  for(const row of rows)pinBytes(readFileSync(resolve(output,row.savedPin.file)),row.savedPin);
 }
 const nativeErrors=[
@@ -113,7 +115,7 @@ const nativeErrors=[
 ];
 try{
  assert.deepEqual(Object.keys(BaroCadTranslatedStripIntervalBooleanDiagnosticCode).sort(),['INPUT','JSON','OWNED','BUDGET','SCHEMA','NATIVE'].sort());assert.equal(pins.reduce((sum,pin)=>sum+pin.bytes,0),17957399);
- for(const pin of pins){const bytes=readFileSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,reference:JSON.parse(text)});}
+ for(const pin of pins){const bytes=readFixtureSync(resolve(directory,pin.file));pinBytes(bytes,pin);const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);originals.set(pin.file,{pin,text,reference:JSON.parse(text)});}
  for(const key of keys){
   const{pin,text,reference}=originals.get(key+'.full-result.json'),oracleRecord=originals.get(key+'.independent-interval-volume-oracle.json'),oracle=oracleRecord.reference,oracleBefore=structuredClone(oracle);
   const parsed=invoke('parse',text,key+':text');checkAdmission(parsed,reference,text,text,key,key+':text','parse');
