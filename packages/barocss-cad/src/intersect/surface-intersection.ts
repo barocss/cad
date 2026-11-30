@@ -23,8 +23,16 @@ export class SurfaceIntersectionError extends KernelError { constructor(detail: 
 
 function derivatives(P: Patch, p: XY): { x: Point; du: Point; dv: Point } {
   const [[u0, v0], [u1, v1]] = P.box, hu = 1e-6 * (u1 - u0 || 1), hv = 1e-6 * (v1 - v0 || 1);
-  const x = P.at(p), a = P.at([p[0] + hu, p[1]]), b = P.at([p[0] - hu, p[1]]), c = P.at([p[0], p[1] + hv]), d = P.at([p[0], p[1] - hv]);
-  return { x, du: scale(sub(a, b), 1 / (2 * hu)), dv: scale(sub(c, d), 1 / (2 * hv)) };
+  // Evaluate (u+hu,v), (u-hu,v), (u,v), (u,v+hv), (u,v-hv) so surfaceEvaluator's lastU/lastV basis cache
+  // hits on 4 of the 5 calls (6 basis evaluations instead of 8, bit-identical).
+  const u = p[0], v = p[1];
+  const a = P.at([u + hu, v]), b = P.at([u - hu, v]), x = P.at(p), c = P.at([u, v + hv]), d = P.at([u, v - hv]);
+  const inv2hu = 1 / (2 * hu), inv2hv = 1 / (2 * hv);
+  return {
+    x,
+    du: [(a[0] - b[0]) * inv2hu, (a[1] - b[1]) * inv2hu, (a[2] - b[2]) * inv2hu],
+    dv: [(c[0] - d[0]) * inv2hv, (c[1] - d[1]) * inv2hv, (c[2] - d[2]) * inv2hv],
+  };
 }
 const inside = (P: Patch, p: XY, slack = 0) => p[0] >= P.box[0][0] - slack && p[0] <= P.box[1][0] + slack && p[1] >= P.box[0][1] - slack && p[1] <= P.box[1][1] + slack;
 /** Within a hundredth of each side's length of the patch's box. */
@@ -52,23 +60,40 @@ function project(P: Patch, x: Point, start: XY): XY {
  * the plane row, solved by least squares over the 4 parameters.
  */
 function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, plane?: { o: Point; n: Point }): { pa: XY; pb: XY; x: Point } | null {
+  const m = plane ? 4 : 3;
+  const r0 = [0, 0, 0, 0, 0], r1 = [0, 0, 0, 0, 0], r2 = [0, 0, 0, 0, 0], r3 = [0, 0, 0, 0, 0];
+  const rows = plane ? [r0, r1, r2, r3] : [r0, r1, r2];
+  const jj0 = new Array<number>(m), jj1 = new Array<number>(m), jj2 = new Array<number>(m), jj3 = new Array<number>(m);
+  const JJ = plane ? [jj0, jj1, jj2, jj3] : [jj0, jj1, jj2];
+  const rhs = new Array<number>(m);
   for (let it = 0; it < 40; it++) {
-    const da = derivatives(A, pa), db = derivatives(B, pb), F = sub(da.x, db.x);
+    const da = derivatives(A, pa), db = derivatives(B, pb);
+    const fx = da.x[0] - db.x[0], fy = da.x[1] - db.x[1], fz = da.x[2] - db.x[2];
     // Rows: F (3) and optionally n·(PA − o) (1); columns: a0, a1, b0, b1.
-    const rows: number[][] = [[da.du[0], da.dv[0], -db.du[0], -db.dv[0], -F[0]], [da.du[1], da.dv[1], -db.du[1], -db.dv[1], -F[1]], [da.du[2], da.dv[2], -db.du[2], -db.dv[2], -F[2]]];
-    if (plane) rows.push([dot(plane.n, da.du), dot(plane.n, da.dv), 0, 0, -dot(plane.n, sub(da.x, plane.o))]);
-    // Minimum-norm least squares: solve (J Jᵀ) y = rhs, step = Jᵀ y. (Loops, not closures per iteration: R5.2, D220;
-    // the same sums in the same order, the step's from 0 as the reduce had it.)
-    const m = rows.length, JJ: number[][] = [], rhs: number[] = [];
-    for (let i = 0; i < m; i++) { const r = rows[i], row: number[] = []; for (let k = 0; k < m; k++) { const q = rows[k]; row.push(r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]); } JJ.push(row); rhs.push(r[4]); }
+    r0[0] = da.du[0]; r0[1] = da.dv[0]; r0[2] = -db.du[0]; r0[3] = -db.dv[0]; r0[4] = -fx;
+    r1[0] = da.du[1]; r1[1] = da.dv[1]; r1[2] = -db.du[1]; r1[3] = -db.dv[1]; r1[4] = -fy;
+    r2[0] = da.du[2]; r2[1] = da.dv[2]; r2[2] = -db.du[2]; r2[3] = -db.dv[2]; r2[4] = -fz;
+    if (plane) {
+      const pn = plane.n, po = plane.o;
+      r3[0] = pn[0] * da.du[0] + pn[1] * da.du[1] + pn[2] * da.du[2];
+      r3[1] = pn[0] * da.dv[0] + pn[1] * da.dv[1] + pn[2] * da.dv[2];
+      r3[2] = 0; r3[3] = 0;
+      r3[4] = -(pn[0] * (da.x[0] - po[0]) + pn[1] * (da.x[1] - po[1]) + pn[2] * (da.x[2] - po[2]));
+    }
+    // Minimum-norm least squares: solve (J Jᵀ) y = rhs, step = Jᵀ y.
+    for (let i = 0; i < m; i++) {
+      const r = rows[i], row = JJ[i];
+      for (let k = 0; k < m; k++) { const q = rows[k]; row[k] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]; }
+      rhs[i] = r[4];
+    }
     const y = solve(JJ, rhs, m); if (!y) return null;
-    const step = [0, 0, 0, 0];
-    for (let j = 0; j < 4; j++) { let acc = 0; for (let i = 0; i < m; i++) acc = acc + rows[i][j] * y[i]; step[j] = acc; }
-    pa = [pa[0] + step[0], pa[1] + step[1]]; pb = [pb[0] + step[2], pb[1] + step[3]];
-    if (Math.abs(step[0]) + Math.abs(step[1]) + Math.abs(step[2]) + Math.abs(step[3]) < 1e-14 * (1 + Math.abs(pa[0]) + Math.abs(pa[1]) + Math.abs(pb[0]) + Math.abs(pb[1]))) break;
+    let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    for (let i = 0; i < m; i++) { const ri = rows[i], yi = y[i]; s0 += ri[0] * yi; s1 += ri[1] * yi; s2 += ri[2] * yi; s3 += ri[3] * yi; }
+    pa = [pa[0] + s0, pa[1] + s1]; pb = [pb[0] + s2, pb[1] + s3];
+    if (Math.abs(s0) + Math.abs(s1) + Math.abs(s2) + Math.abs(s3) < 1e-14 * (1 + Math.abs(pa[0]) + Math.abs(pa[1]) + Math.abs(pb[0]) + Math.abs(pb[1]))) break;
   }
   const xa = A.at(pa), xb = B.at(pb);
-  return { pa, pb, x: scale(add(xa, xb), 0.5) };
+  return { pa, pb, x: [(xa[0] + xb[0]) * 0.5, (xa[1] + xb[1]) * 0.5, (xa[2] + xb[2]) * 0.5] };
 }
 function solve(M: number[][], b: number[], n: number): number[] | null {
   for (let c = 0; c < n; c++) {
@@ -112,12 +137,6 @@ function gridTriangles(G: readonly (readonly { p: XY; x: Point }[])[], n: number
 function gridTriangle(a: { p: XY; x: Point }, b: { p: XY; x: Point }, c: { p: XY; x: Point }): GridTriangle {
   const A = a.x, B = b.x, C = c.x;
   return { pts: [A, B, C], uv: [a.p, b.p, c.p], min: [Math.min(A[0], B[0], C[0]), Math.min(A[1], B[1], C[1]), Math.min(A[2], B[2], C[2])], max: [Math.max(A[0], B[0], C[0]), Math.max(A[1], B[1], C[1]), Math.max(A[2], B[2], C[2])] };
-}
-/** The box of all the triangles' boxes. */
-function boxOfTriangles(T: readonly GridTriangle[]): { min: Point; max: Point } {
-  const min: Point = [Infinity, Infinity, Infinity], max: Point = [-Infinity, -Infinity, -Infinity];
-  for (const t of T) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], t.min[k]); max[k] = Math.max(max[k], t.max[k]); }
-  return { min, max };
 }
 const boxesMeet = (t: { min: Point; max: Point }, b: { min: Point; max: Point }, tol: number) =>
   t.max[0] >= b.min[0] - tol && t.min[0] <= b.max[0] + tol && t.max[1] >= b.min[1] - tol && t.min[1] <= b.max[1] + tol && t.max[2] >= b.min[2] - tol && t.min[2] <= b.max[2] + tol;
@@ -225,17 +244,74 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   // No chain is longer than a few times both patches' size.
   const extent = (G: { x: Point }[][]) => { let m = 0; for (const row of G) for (const c of row) m = Math.max(m, len(sub(c.x, G[0][0].x))); return m; };
   const maxSteps = Math.min(20000, Math.ceil(8 * (extent(GA) + extent(GB)) / h) + 100);
-  // Only triangles within the other patch's box can cross it.
-  const allA = gridTriangles(GA, n), allB = gridTriangles(GB, n), bA = boxOfTriangles(allA), bB = boxOfTriangles(allB);
-  const TA = allA.filter(t => boxesMeet(t, bB, tol)), TB = allB.filter(t => boxesMeet(t, bA, tol));
+  // Compute grid boxes first so disjoint patches skip triangle allocation & pair tests altogether.
+  const boxOfGrid = (G: readonly (readonly { x: Point }[])[]): { min: Point; max: Point } => {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < G.length; i++) {
+      const row = G[i];
+      for (let j = 0; j < row.length; j++) {
+        const p = row[j].x;
+        if (p[0] < x0) x0 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[2] < z0) z0 = p[2];
+        if (p[0] > x1) x1 = p[0]; if (p[1] > y1) y1 = p[1]; if (p[2] > z1) z1 = p[2];
+      }
+    }
+    return { min: [x0, y0, z0], max: [x1, y1, z1] };
+  };
+  const bA = boxOfGrid(GA), bB = boxOfGrid(GB);
   // Facet crossings, refined onto both surfaces only when reached (most lie on a chain traced by then).
   const raw: { x: Point; ua: XY; ub: XY }[] = [];
-  for (const a of TA) for (const b of TB) {
-    if (a.max[0] < b.min[0] - tol || b.max[0] < a.min[0] - tol || a.max[1] < b.min[1] - tol || b.max[1] < a.min[1] - tol || a.max[2] < b.min[2] - tol || b.max[2] < a.min[2] - tol) continue;
-    // Facets nearly parallel are a tangency or one surface twice: no curve to trace there.
-    const na = cross(sub(a.pts[1], a.pts[0]), sub(a.pts[2], a.pts[0])), nb = cross(sub(b.pts[1], b.pts[0]), sub(b.pts[2], b.pts[0]));
-    if (len(cross(na, nb)) <= 1e-4 * len(na) * len(nb)) continue;
-    for (const x of triangleCrossings(a.pts, b.pts)) raw.push({ x, ua: a.uv[0], ub: b.uv[0] });
+  if (boxesMeet(bA, bB, tol)) {
+    const TA = gridTriangles(GA, n).filter(t => boxesMeet(t, bB, tol));
+    const TB = gridTriangles(GB, n).filter(t => boxesMeet(t, bA, tol));
+    if (TA.length && TB.length) {
+      // Sweep-and-prune along TB's widest axis with prefix-max pruning; sort matched indices back into
+      // original TB order so raw seeds are emitted in the exact same order (bit-identical).
+      const sx = bB.max[0] - bB.min[0], sy = bB.max[1] - bB.min[1], sz = bB.max[2] - bB.min[2];
+      const axis = sx >= sy && sx >= sz ? 0 : sy >= sz ? 1 : 2;
+      const order = new Int32Array(TB.length);
+      for (let j = 0; j < TB.length; j++) order[j] = j;
+      order.sort((i, j) => TB[i].min[axis] - TB[j].min[axis]);
+      const tbMinA = new Float64Array(TB.length), tbMaxA = new Float64Array(TB.length), tbPrefixMax = new Float64Array(TB.length);
+      let runMax = -Infinity;
+      for (let k = 0; k < TB.length; k++) {
+        const t = TB[order[k]];
+        tbMinA[k] = t.min[axis];
+        const mx = t.max[axis];
+        tbMaxA[k] = mx;
+        if (mx > runMax) runMax = mx;
+        tbPrefixMax[k] = runMax;
+      }
+      const hits: number[] = [];
+      for (let ia = 0; ia < TA.length; ia++) {
+        const a = TA[ia];
+        const aMin0 = a.min[0] - tol, aMax0 = a.max[0] + tol;
+        const aMin1 = a.min[1] - tol, aMax1 = a.max[1] + tol;
+        const aMin2 = a.min[2] - tol, aMax2 = a.max[2] + tol;
+        const loLim = a.min[axis] - tol, hiLim = a.max[axis] + tol;
+        // Binary search upper bound: largest k with tbMinA[k] <= hiLim
+        let lo = 0, hi = TB.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (tbMinA[mid] <= hiLim) lo = mid + 1; else hi = mid; }
+        hits.length = 0;
+        for (let k = lo - 1; k >= 0; k--) {
+          if (tbPrefixMax[k] < loLim) break;
+          if (tbMaxA[k] < loLim) continue;
+          const orig = order[k], b = TB[orig];
+          if (b.max[0] < aMin0 || b.min[0] > aMax0 || b.max[1] < aMin1 || b.min[1] > aMax1 || b.max[2] < aMin2 || b.min[2] > aMax2) continue;
+          hits.push(orig);
+        }
+        if (!hits.length) continue;
+        if (hits.length > 1) hits.sort((x, y) => x - y);
+        const na = cross(sub(a.pts[1], a.pts[0]), sub(a.pts[2], a.pts[0]));
+        const naLen = len(na);
+        for (let hIdx = 0; hIdx < hits.length; hIdx++) {
+          const b = TB[hits[hIdx]];
+          // Facets nearly parallel are a tangency or one surface twice: no curve to trace there.
+          const nb = cross(sub(b.pts[1], b.pts[0]), sub(b.pts[2], b.pts[0]));
+          if (len(cross(na, nb)) <= 1e-4 * naLen * len(nb)) continue;
+          for (const x of triangleCrossings(a.pts, b.pts)) raw.push({ x, ua: a.uv[0], ub: b.uv[0] });
+        }
+      }
+    }
   }
   const chains: IntersectionChain[] = [];
   const near = (x: Point, r: number) => chains.some(c => c.points.some((p, i) => { if (len(sub(p, x)) <= 2 * r) return true; const q = c.points[i + 1]; if (!q) return false; const d = sub(q, p), t = Math.max(0, Math.min(1, dot(sub(x, p), d) / (dot(d, d) || 1))); return len(sub(add(p, scale(d, t)), x)) <= r; }));
