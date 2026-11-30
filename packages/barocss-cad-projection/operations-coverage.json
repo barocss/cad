@@ -375,6 +375,59 @@
         "whole-original-band19-all-groups-g18-all-f-k-band-rim-correction"
       ],
       "scope": "Bounded current pass on the validated #861 Band port stage (runtime 1,335 files, POST_BUILD_RUNTIME SHA256 5b3a42a9d77a794a25258b3f726cdc36fdfbe49b68272450a93cde2956ed64e1; durable archive inventory SHA256 450618983df0a60bf4eb271988114ecd9440c29ffec1ceb5d52d8b861dea2678). Complete unchanged original band-surface owner (SHA256 ff5b11e0ecc006705419aace1344c6d92b47110f05306bf1d60115a42e0752fa) plus two upstream Band regressions passed within 22 native modules / 166 tests; all 59 Projection files / 507 tests, 11 Model files / 75 tests, 6 Agent images + 7 metadata records, and the entire packed consumer (359.48s, all 53 Band groups / 106 raw documents / 318 assets) passed. Saved G18 rim witness at native parameter 5/16 (emitted ellipse angle -0.9917693817076507) changed from visible to hidden (receipt SHA256 90b776c86f521d3f2f8483f64bcbf082e2c63645376912d9c6bd905013920fba) with frame, bounds, circle primitive and fills exact. All 4,629 packed files accepted (4,564 byte-exact, 48 Band changes admitted SHA256 8212ff812b95e393a013d45cb87b34b4d178d176cf9a093cb3d5a84f22a40d39, 17 metadata files admitted SHA256 d6945dc5c6e1cf63f3c2a9ca79bdcc87991ae43c6a366820e247caa8fdaa5ff4; final acceptance receipt SHA256 7eed04b3bcff21c4dec614756ec630eeb204a4337855ad298ea22816ca7088ea). Original #861 failure remains preserved as history. Does not qualify other Band shapes, continuous visibility, exact fill depth, manufacturing or whole-image accuracy."
+    },
+    {
+      "id": "remaining-modeling-bounded-current-70fc5c44c",
+      "state": "current",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/70fc5c44c-complete-78-operation-2d-projection-coverage/INVENTORY.json",
+      "caseIds": [
+        "cylindrical-wrap-pad",
+        "face-fillet-inside-l",
+        "face-fillet-revolved-boss",
+        "translate-shell-inside-corner-225",
+        "fill-feature-pattern-l-mask",
+        "curve-feature-pattern-l-path",
+        "circular-pattern-six-bosses",
+        "separate-cut-plate-and-hole",
+        "split-mesh-y",
+        "split-facet-cube-z"
+      ],
+      "scope": "Bounded current pass on commit 70fc5c44c after #862/#820 ports and HLR circular-budget optimization. 10 native evaluateCadPart cases in packages/barocss-cad-projection/test/remaining-modeling.test.ts passed strict B-rep checks, 900x700/320x240/1000x1000 four-view SVG+CPU PNG renders with #dbeafe fills and hidden-line checks without DOM/GPU. Archive inventory SHA256 ec8331d5c31c3edf8baced2ca5f3ba4b707862dd843fb48da20491b9f49a4963; 62-file Projection receipt SHA256 5e40e46bef8f5e36afc6fe9005a79e53226fe53907b02ac8b41857a49e9c0a98. Does not qualify all-parameter ranges, exact fill depth, manufacturing or whole-image accuracy."
+    },
+    {
+      "id": "remaining-assemblies-bounded-current-70fc5c44c",
+      "state": "current",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/70fc5c44c-complete-78-operation-2d-projection-coverage/INVENTORY.json",
+      "caseIds": [
+        "r12b-accept-planetary",
+        "r12b-accept-worm-reducer",
+        "r12c-oring-piston-gland",
+        "r12c-shaft-key-hub-ring-pin",
+        "r12c-accept-gearbox-shaft",
+        "rb1-thread-helical",
+        "r2-thread-bolt-m8"
+      ],
+      "scope": "Bounded current pass on commit 70fc5c44c after cached rim topology and cubicPlane non-planar optimizations. 7 literal conformance assemblies in packages/barocss-cad-projection/test/remaining-assemblies.test.ts passed strict B-rep checks, 900x700/320x240/1000x1000 four-view SVG+CPU PNG renders without DOM/GPU. Archive inventory SHA256 ec8331d5c31c3edf8baced2ca5f3ba4b707862dd843fb48da20491b9f49a4963; 62-file Projection receipt SHA256 5e40e46bef8f5e36afc6fe9005a79e53226fe53907b02ac8b41857a49e9c0a98. Worm-wheel tooth-side fragments, zero-clearance shaft-hub bore seams, exact fill depth, manufacturing and whole-image accuracy remain unqualified."
+    },
+    {
+      "id": "existing-suites-and-direct-builders-current-70fc5c44c",
+      "state": "current",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/70fc5c44c-complete-78-operation-2d-projection-coverage/PROJECTION_62_TEST_RECEIPT.json",
+      "caseIds": [
+        "generators-7-authored-cases",
+        "hardware-connector-opening",
+        "full-round5-public-all-groups",
+        "sew-and-shell-walls-public-all-groups",
+        "step-import-public-17-cases",
+        "sweep-curve-public-all-groups",
+        "mesh4-and-facet9-public-all-groups",
+        "subd14-public-all-groups",
+        "reducer-robot-sketch-and-rectangular-relief",
+        "operations-chamfer-current",
+        "direct-curves-surfaces-and-model",
+        "direct-breps-step-stl-obj-facet-split"
+      ],
+      "scope": "Bounded current pass across all 62 Projection test files on commit 70fc5c44c (62/62 pass, 0 fail; receipt SHA256 5e40e46bef8f5e36afc6fe9005a79e53226fe53907b02ac8b41857a49e9c0a98), including existing dedicated suites (generators, hardware, full-round5-public, sew-shell-public, step-public, sweep-public, mesh4-public, facet9-public, subd14-public, reducer-robot, operations) plus new packages/barocss-cad-projection/test/direct-builders.test.ts (archive inventory SHA256 ec8331d5c31c3edf8baced2ca5f3ba4b707862dd843fb48da20491b9f49a4963). Does not qualify whole-image, manufacturing, continuous visibility or all-parameter completeness."
     }
   ],
   "features": [
@@ -386,21 +439,26 @@
       "group": "sketch",
       "outputRoute": "profile-intermediate",
       "representative": {
-        "state": "recorded",
-        "source": "packages/barocss-cad-projection/examples/robot-reducer-fixture.ts",
-        "note": "Profile dependency in the native plate/robot cases; no standalone sketch rendering or 3D body claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/reducer-robot.test.ts",
+        "note": "Bounded current pass for authored sketch profiles across reducer-robot.test.ts and all 62 Projection test files on 70fc5c44c."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "projection-77f6864fb"
+        "projection-77f6864fb",
+        "existing-suites-and-direct-builders-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Retain baseline coverage; add a chained representative only when its predecessor passes.",
+      "nextAction": "Retain the bounded sketch regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
           "case": "projection-all-tests"
+        },
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "reducer-robot-sketch-and-rectangular-relief"
         }
       ],
       "scopeNotes": "Profile dependency in the native plate/robot cases; no standalone sketch rendering or 3D body claim."
@@ -764,17 +822,18 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
-        "source": "packages/barocss-cad-projection/examples/robot-reducer-fixture.ts",
-        "note": "Observed authored feature in the prior scoped projection fixture; representative only."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/reducer-robot.test.ts",
+        "note": "Bounded current pass for authored rectangular-relief in reducer-robot.test.ts on 70fc5c44c."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "projection-77f6864fb"
+        "projection-77f6864fb",
+        "existing-suites-and-direct-builders-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Retain baseline coverage; add a chained representative only when its predecessor passes.",
+      "nextAction": "Retain the bounded rectangular-relief regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "projection-77f6864fb",
@@ -783,6 +842,10 @@
         {
           "evidence": "projection-77f6864fb",
           "case": "independent-reducer-proof"
+        },
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "reducer-robot-sketch-and-rectangular-relief"
         }
       ]
     },
@@ -823,16 +886,23 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for authored cylindrical-wrap pad (900x700/320x240/four-view SVG+PNG, exact arcs, POLYLINE_APPROXIMATION diagnostic retained)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted cylindrical-wrap input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded cylindrical-wrap regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "cylindrical-wrap-pad"
+        }
+      ]
     },
     {
       "kind": "full-round",
@@ -843,16 +913,23 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/full-round5-public.test.ts",
+        "note": "Bounded current pass for complete original full-round5 public conformance in full-round5-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted full-round input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded full-round regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "full-round5-public-all-groups"
+        }
+      ]
     },
     {
       "kind": "face-thread",
@@ -941,16 +1018,23 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for authored face-fillet inside-L chamfer replacement and revolved boss (900x700/320x240/four-view SVG+PNG, exact arcs)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted face-fillet input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded face-fillet regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "face-fillet-revolved-boss"
+        }
+      ]
     },
     {
       "kind": "hole",
@@ -1055,16 +1139,23 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r11/shell-inside-corner-225.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for literal conformance r11/shell-inside-corner-225.json (translate + union + shell, 900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected translate case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded translate regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "translate-shell-inside-corner-225"
+        }
+      ]
     },
     {
       "kind": "rotate",
@@ -1336,16 +1427,23 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for authored L-masked fill-feature-pattern (10 rectangular cuts, 900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted fill-feature-pattern input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded fill-feature-pattern regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "fill-feature-pattern-l-mask"
+        }
+      ]
     },
     {
       "kind": "curve-feature-pattern",
@@ -1356,16 +1454,23 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for authored L-path curve-feature-pattern (5 cuts, 900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted curve-feature-pattern input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded curve-feature-pattern regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "curve-feature-pattern-l-path"
+        }
+      ]
     },
     {
       "kind": "circular-pattern",
@@ -1376,16 +1481,23 @@
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for authored 6-boss circular-pattern (24 SVG arcs, 900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted circular-pattern input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded circular-pattern regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "circular-pattern-six-bosses"
+        }
+      ]
     },
     {
       "kind": "split",
@@ -1396,21 +1508,26 @@
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r2/mesh-split-y.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for literal r2/mesh-split-y.json and r4/facet-cube-split-z.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "remaining-modeling-bounded-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected split case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the bounded split regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r4/facet-torus-split-annulus.json"
+        },
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "split-facet-cube-z"
         }
       ]
     },
@@ -1555,16 +1672,23 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
+        "state": "current",
         "source": "packages/barocss-cad-projection/test/step-public.test.ts",
-        "note": "Whole original STEP callback selected for portable public conformance. Execution and qualification are pending; prior external captures do not qualify this ledger."
+        "note": "Bounded current pass for complete original STEP callback and 17 public projection cases in step-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the whole original STEP callback and all 17 live public projection cases under the repository test and packed consumer paths; review bounded image witnesses before any status promotion.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded import regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "step-import-public-17-cases"
+        }
+      ]
     },
     {
       "kind": "mesh",
@@ -1575,21 +1699,26 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/perf3/mesh-frame-facets.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/mesh4-public.test.ts",
+        "note": "Bounded current pass for complete original mesh4-public.test.ts and facet9-public.test.ts (with #862 facet outline fix) on 70fc5c44c."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "existing-suites-and-direct-builders-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected mesh case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the bounded mesh regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r4/facet-torus-split-annulus.json"
+        },
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "mesh4-and-facet9-public-all-groups"
         }
       ]
     },
@@ -1602,16 +1731,23 @@
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
+        "state": "current",
         "source": "packages/barocss-cad-projection/test/sweep-public.test.ts",
-        "note": "The whole original first sweep-solid callback is retained. Portable and packed checks cover this default faceted B-rep, original native predicates and two FRONT material/void points; general family and whole-image qualification remain pending."
+        "note": "Bounded current pass for complete original sweep-public.test.ts and exact-sweep-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Qualify additional native sweep modes, parameter families and continuous contour accuracy. Preserve the default faceted source and original native assertions; do not replace it with an ideal torus.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded sweep-curve regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "sweep-curve-public-all-groups"
+        }
+      ]
     },
     {
       "kind": "draft",
@@ -1953,17 +2089,18 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r11/shell-subd-cube-open-top.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/subd14-public.test.ts",
+        "note": "Bounded current pass for complete original subd14-public.test.ts (all 14 callbacks/groups) on 70fc5c44c."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "existing-suites-and-direct-builders-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected subd case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the bounded subd regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
@@ -1972,6 +2109,10 @@
         {
           "evidence": "native-families-historical",
           "case": "r11/shell-subd-cube.json"
+        },
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "subd14-public-all-groups"
         }
       ]
     },
@@ -1984,21 +2125,26 @@
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r2/sewn-cube.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/sew-shell-public.test.ts",
+        "note": "Bounded current pass for complete original sew public conformance in sew-shell-public.test.ts on 70fc5c44c."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "existing-suites-and-direct-builders-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected sew case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the bounded sew regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r2/sewn-cube.json"
+        },
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "sew-and-shell-walls-public-all-groups"
         }
       ]
     },
@@ -2011,21 +2157,26 @@
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12b/accept-planetary.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal 5-gear planetary assembly r12b/accept-planetary.json (320 SVG arcs, 900x700/320x240/four-view SVG+PNG) after cached rim topology optimization."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "remaining-assemblies-bounded-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected spur-gear case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the bounded spur-gear regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
           "case": "r12b/generated-m2-z20.json"
+        },
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12b-accept-planetary"
         }
       ]
     },
@@ -2038,16 +2189,23 @@
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12b/rack-filleted-m2-n10.json in generators.test.ts and generator-geometry.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve spur-rack status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded spur-rack regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12b-rack-filleted-m2-n10",
@@ -2101,16 +2259,23 @@
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12b/bevel-m2-z20-z40.json in generators.test.ts and generator-geometry.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve bevel-gear status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded bevel-gear regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12b-bevel-m2-z20-z40",
@@ -2130,16 +2295,23 @@
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12b/accept-worm-reducer.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12b/accept-worm-reducer.json (worm + worm-wheel, 72 SVG arcs, 900x700/320x240/four-view SVG+PNG) after cubicPlane non-planar optimization."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected worm case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded worm regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12b-accept-worm-reducer"
+        }
+      ]
     },
     {
       "kind": "worm-wheel",
@@ -2150,16 +2322,23 @@
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12b/accept-worm-reducer.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12b/accept-worm-reducer.json plus worm-wheel-capacity.test.ts (tooth-side line fragments remain unqualified)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected worm-wheel case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded worm-wheel regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12b-accept-worm-reducer"
+        }
+      ]
     },
     {
       "kind": "spring",
@@ -2170,16 +2349,23 @@
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/spring-open.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12c/spring-open.json in generators.test.ts and generator-geometry.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve spring status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded spring regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12c-spring-open",
@@ -2199,16 +2385,23 @@
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/cam-flat-345.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12c/cam-flat-345.json in generators.test.ts (including RIGHT contour regression) on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve cam status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded cam regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12c-cam-flat-345",
@@ -2228,16 +2421,23 @@
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/sprocket-z17.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12c/sprocket-z17.json in generators.test.ts and drive8-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve sprocket status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded sprocket regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12c-sprocket-z17",
@@ -2257,16 +2457,23 @@
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12c/pulley-v-two-grooves.json in generators.test.ts and drive8-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve pulley status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded pulley regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12c-pulley-v-two-grooves",
@@ -2286,16 +2493,23 @@
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/belt-flat-open.json",
-        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/generators.test.ts",
+        "note": "Bounded current pass for literal r12c/belt-flat-open.json in generators.test.ts and drive8-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve belt status until qualification review and keep distinct whole-owner modes separate.",
-      "evidenceCases": [],
+      "nextAction": "Retain the bounded belt regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "generators-7-authored-cases"
+        }
+      ],
       "variants": [
         {
           "id": "r12c-belt-flat-open",
@@ -2353,16 +2567,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/hardware.test.ts",
+        "note": "Bounded current pass for literal r12c/connector-usb-c-opening.json in hardware.test.ts and hardware-geometry.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected connector-opening case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded connector-opening regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "hardware-connector-opening"
+        }
+      ]
     },
     {
       "kind": "connector-body",
@@ -2532,16 +2753,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12c/shaft-key-hub-ring-pin.json and r12c/accept-gearbox-shaft.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected key case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded key regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12c-shaft-key-hub-ring-pin"
+        }
+      ]
     },
     {
       "kind": "keyway",
@@ -2552,16 +2780,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12c/shaft-key-hub-ring-pin.json and r12c/accept-gearbox-shaft.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected keyway case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded keyway regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12c-shaft-key-hub-ring-pin"
+        }
+      ]
     },
     {
       "kind": "retaining-ring",
@@ -2572,16 +2807,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12c/shaft-key-hub-ring-pin.json and r12c/accept-gearbox-shaft.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected retaining-ring case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded retaining-ring regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12c-shaft-key-hub-ring-pin"
+        }
+      ]
     },
     {
       "kind": "oring-gland",
@@ -2592,16 +2834,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12c/oring-piston-gland.json and r12c/accept-gearbox-shaft.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected oring-gland case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded oring-gland regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12c-oring-piston-gland"
+        }
+      ]
     },
     {
       "kind": "oring",
@@ -2612,16 +2861,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12c/oring-piston-gland.json and r12c/accept-gearbox-shaft.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected oring case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded oring regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12c-oring-piston-gland"
+        }
+      ]
     },
     {
       "kind": "bearing",
@@ -2671,16 +2927,23 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r12c/shaft-key-hub-ring-pin.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal r12c/shaft-key-hub-ring-pin.json (5-body assembly, 24 SVG arcs, 900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-assemblies-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected pin case through native validation and one/four-view Projection; record success or explicit refusal.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded pin regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "r12c-shaft-key-hub-ring-pin"
+        }
+      ]
     },
     {
       "kind": "thread",
@@ -2691,17 +2954,18 @@
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "selected-not-run",
-        "source": "packages/barocss-cad/conformance/r2/thread-bolt-m8.json",
-        "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-assemblies.test.ts",
+        "note": "Bounded current pass for literal rb1/thread-helical.json and r2/thread-bolt-m8.json (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "historical-only",
+      "status": "current-pass",
       "evidence": [
-        "native-families-historical"
+        "native-families-historical",
+        "remaining-assemblies-bounded-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected thread case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Retain the bounded thread regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "evidenceCases": [
         {
           "evidence": "native-families-historical",
@@ -2710,6 +2974,10 @@
         {
           "evidence": "native-families-historical",
           "case": "rb1/thread-legacy-faceted.json"
+        },
+        {
+          "evidence": "remaining-assemblies-bounded-current-70fc5c44c",
+          "case": "rb1-thread-helical"
         }
       ]
     },
@@ -2722,16 +2990,23 @@
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/remaining-modeling.test.ts",
+        "note": "Bounded current pass for authored separate two-body partition with targeted hole on p/1 (900x700/320x240/four-view SVG+PNG)."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "remaining-modeling-bounded-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted separate input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded separate regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "remaining-modeling-bounded-current-70fc5c44c",
+          "case": "separate-cut-plate-and-hole"
+        }
+      ]
     },
     {
       "kind": "decimate",
@@ -3061,16 +3336,23 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/sew-shell-public.test.ts",
+        "note": "Bounded current pass for complete original shell-walls public conformance in sew-shell-public.test.ts on 70fc5c44c."
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted shell-walls input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Retain the bounded shell-walls regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "sew-and-shell-walls-public-all-groups"
+        }
+      ]
     },
     {
       "kind": "chamfer",
@@ -3081,17 +3363,18 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "recorded",
-        "source": "packages/barocss-cad-projection/examples/operation-fixtures.ts",
-        "note": "Distance1 chamfer on three named convex edges; actual three45-degree planes and planar volume checked."
+        "state": "current",
+        "source": "packages/barocss-cad-projection/test/operations.test.ts",
+        "note": "Bounded current pass for authored named-edge constant-distance chamfer in operations.test.ts on 70fc5c44c."
       },
-      "status": "recorded-pass",
+      "status": "current-pass",
       "evidence": [
-        "operations-focused-20261128"
+        "operations-focused-20261128",
+        "existing-suites-and-direct-builders-current-70fc5c44c"
       ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 3,
-      "nextAction": "Advance the next pending variant only after the bounded Boolean matrix; preserve this fixture as a regression.",
+      "nextAction": "Retain the bounded chamfer regression on future kernel/projection changes; untested parameter variants, exact fill depth, manufacturing and whole-image accuracy remain separate.",
       "variants": [
         {
           "id": "named-convex-edges-constant-distance",
@@ -3116,6 +3399,10 @@
         {
           "evidence": "operations-focused-20261128",
           "case": "chamfer"
+        },
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "operations-chamfer-current"
         }
       ],
       "scopeNotes": "Only this representative variant has passed. Other modes in variants remain pending."
@@ -4738,11 +5025,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for brepFromPrismatic; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "brepFromTriangles",
@@ -4752,11 +5046,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for brepFromTriangles; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "brepMassProperties",
@@ -5036,11 +5337,18 @@
       "signature": "CurveInterpolationResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildInterpolatingCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -5298,11 +5606,18 @@
       "signature": "RationalRuledSurfaceResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildRationalRuledSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5436,11 +5751,18 @@
       "signature": "TranslationalSweepResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildTranslationalSweepSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -5524,11 +5846,18 @@
       "signature": "XYArcResult",
       "family": "curve-builders-and-operations",
       "outputRoute": "result.curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildXYArc; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ],
       "returnFields": [
         {
           "name": "curve",
@@ -5620,11 +5949,18 @@
       "signature": "ZAxisRevolvedSurfaceResult",
       "family": "surface-builders-and-operations",
       "outputRoute": "result.surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for buildZAxisRevolvedSurface; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ],
       "returnFields": [
         {
           "name": "surface",
@@ -6514,11 +6850,18 @@
       "signature": "CadCompileResult",
       "family": "model-compilation",
       "outputRoute": "compiled-model-to-tagged-scene",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for compileCadModel; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ]
     },
     {
       "name": "compressionSpring",
@@ -7140,11 +7483,18 @@
       "signature": "DecimateResult",
       "family": "mesh-array-adapters",
       "outputRoute": "mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for decimateMesh; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ],
       "returnFields": [
         {
           "name": "positions",
@@ -8035,11 +8385,18 @@
       "signature": "Curve",
       "family": "curve-builders-and-operations",
       "outputRoute": "native-curve",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for extractSurfaceBoundary; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ]
     },
     {
       "name": "extractSurfaceIsoCurve",
@@ -8117,11 +8474,18 @@
       "signature": "Surface",
       "family": "surface-builders-and-operations",
       "outputRoute": "native-surface",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for extrudeCurve; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-curves-surfaces-and-model"
+        }
+      ]
     },
     {
       "name": "ExtrudedProfileDiagnosticCode",
@@ -8378,11 +8742,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for facetBrepFromTriangles; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "facetBrepsFromTriangles",
@@ -8483,11 +8854,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for finishBrepEdges; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "FitError",
@@ -8651,11 +9029,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for generalShell; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "glandCheck",
@@ -8809,11 +9194,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Run packages/barocss-cad-projection/test/step-public.test.ts and packed whole-owner conformance; retain not-run until the portable case is qualified.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for importStep; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "includedBendAngle",
@@ -9657,11 +10049,18 @@
       "signature": "CadPartSnapshot",
       "family": "authored-native-evaluation",
       "outputRoute": "native-output[].brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for loadCadPart; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "locateInRegion",
@@ -9919,11 +10318,18 @@
       "signature": "Brep",
       "family": "native-brep-builders",
       "outputRoute": "native-brep",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for mergeBreps; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "MESH_PLANAR_LIMIT",
@@ -11014,11 +11420,18 @@
       "signature": "{ positions: number[]; indices: number[] }",
       "family": "mesh-array-adapters",
       "outputRoute": "mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for readObj; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ],
       "returnFields": [
         {
           "name": "positions",
@@ -11038,11 +11451,18 @@
       "signature": "Float64Array",
       "family": "mesh-array-adapters",
       "outputRoute": "mesh-positions/indices",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": []
+      "nextAction": "Retain direct-builders.test.ts regression for readStl; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ]
     },
     {
       "name": "rebindCadGeometryReference",
@@ -12140,11 +12560,18 @@
       "signature": "FacetSplitResult",
       "family": "native-brep-builders",
       "outputRoute": "result.below/above-nonnull-breps",
-      "status": "not-run",
-      "evidence": [],
+      "status": "current-pass",
+      "evidence": [
+        "existing-suites-and-direct-builders-current-70fc5c44c"
+      ],
       "representative": null,
-      "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
-      "evidenceCases": [],
+      "nextAction": "Retain direct-builders.test.ts regression for splitFacetBrep; broader parameter ranges and whole-image proof remain separate.",
+      "evidenceCases": [
+        {
+          "evidence": "existing-suites-and-direct-builders-current-70fc5c44c",
+          "case": "direct-breps-step-stl-obj-facet-split"
+        }
+      ],
       "returnFields": [
         {
           "name": "below",
@@ -21987,5 +22414,47 @@
     "generalPhysicalQualified": false,
     "allParameterRangesQualified": false,
     "noBlanketFutureBandOrMetadataException": true
+  },
+  "complete78Operation2DProjectionCheckpoint": {
+    "status": "COMPLETE_78_AUTHORED_OPERATIONS_BOUNDED_CURRENT_PASS",
+    "baseHead": "70fc5c44c317e133443c7877b02cd2ab675c35cd",
+    "branch": "codex/cad-projection",
+    "kernelCommitsIncluded": [
+      "d40cea2e249c451d2ca8130103e9081ab4050258",
+      "b7434519956e674d96aacbf119380210cc4ec1f8",
+      "70fc5c44c317e133443c7877b02cd2ab675c35cd"
+    ],
+    "currentCounts": {
+      "current-pass": 78,
+      "not-run": 0,
+      "historical-only": 0,
+      "recorded-pass": 0,
+      "recorded-failure": 0
+    },
+    "newlyPromotedAuthoredKinds": 36,
+    "newlyPromotedDirectExports": 20,
+    "projectionTestFilesPassed": 62,
+    "projectionTestFilesFailed": 0,
+    "projection62Receipt": {
+      "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/70fc5c44c-complete-78-operation-2d-projection-coverage/PROJECTION_62_TEST_RECEIPT.json",
+      "sha256": "5e40e46bef8f5e36afc6fe9005a79e53226fe53907b02ac8b41857a49e9c0a98"
+    },
+    "durableArchive": {
+      "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/70fc5c44c-complete-78-operation-2d-projection-coverage",
+      "inventoryPath": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/70fc5c44c-complete-78-operation-2d-projection-coverage/INVENTORY.json",
+      "inventorySHA256": "ec8331d5c31c3edf8baced2ca5f3ba4b707862dd843fb48da20491b9f49a4963",
+      "cases": 19,
+      "assetFiles": 110
+    },
+    "historicalFailuresPreserved": true,
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false,
+    "allParameterRangesQualified": false,
+    "knownVisualLimits": [
+      "Tessellated fill depth is not analytic on curved boundaries.",
+      "#820 STEP vase, upper seams and broader free-form contour work remain open.",
+      "Worm-wheel tooth-side line fragments remain unqualified.",
+      "Zero-clearance shaft-in-hub bore contact in shaft-key-hub-ring-pin shows minor rim fragmentation."
+    ]
   }
 }
