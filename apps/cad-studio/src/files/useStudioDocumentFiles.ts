@@ -24,7 +24,7 @@ import { prepareSignedFinishOpen, readDocumentFile, verifyDocumentFile, verifySt
 import { isImportedFile, openImportedFile } from './importedFile';
 import { MAX_TASK_CHECKPOINT_BYTES, readTaskCheckpoint, TASK_CHECKPOINT_EXT, verifyTaskCheckpoint, type CheckpointReview } from './taskCheckpoint';
 import { candidateReviewOnBaseline, decodeCandidateReview, matchesCurrentCandidateReview, MAX_TASK_CANDIDATE_BYTES, TASK_CANDIDATE_EXT, verifyCandidateReview, type CandidateReview, type CandidateReviewReceipt } from './taskCandidateReview';
-import { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT } from './taskRunHandoff';
+import { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT } from './taskRunHandoffConstants';
 import { useMeshImport } from './useMeshImport';
 import { downloadBytes } from '../ui/files';
 import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';

@@ -21,8 +21,6 @@ import { drawsMadeOnly } from '@barocss/cad-model/drawing/scope';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { signaturesOf } from '@barocss/cad-model/engine/rematch';
-import { toSig } from '@barocss/cad-model/engine/references';
 import { modelAnnotations } from '@barocss/cad-model/drawing/annotations3d';
 
 
@@ -61,12 +59,12 @@ import { newArcCenterlineId, pickArcCenterlineEdge, resolveArcCenterline } from 
 import { MIN_CENTER_MARK_GROUP_MEMBERS, newCenterMarkGroupId, pickCenterMarkGroupCircle, resolveCenterMarkGroup, validateCenterMarkGroupCandidate } from '@barocss/cad-model/drawing/centerMarkGroup';
 import { BISECTOR_EXTENSION_MM, newBisectorCenterlineId, pickBisectorCenterlineEdge, resolveBisectorCenterline } from '@barocss/cad-model/drawing/bisectorCenterline';
 import { VIRTUAL_SHARP_OVERSHOOT_MM, newVirtualSharpId, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
-import { newCenterOfMassId, resolveCenterOfMassPoint, type DrawingBodyMassSource } from '@barocss/cad-model/drawing/centerOfMass';
+import { newCenterOfMassId, type DrawingBodyMassSource } from '@barocss/cad-model/drawing/centerOfMass';
 import { newOrdinateGroupId, newOrdinateMemberId, ordinateAxisFor } from '@barocss/cad-model/drawing/ordinate';
 import { HOLE_TABLE_MAX_MEMBERS, holeTagOk, newHoleTableId, newHoleTableMemberId, nextHoleTableTag, qualifyHoleTableRim } from '@barocss/cad-model/drawing/holeTable';
 import { borderZoneFor, newRevisionMarkerId, sheetIdForIndex } from '@barocss/cad-model/drawing/revisionMarkers';
-import { captureInspectionBaseline, diffInspectionBaseline, dimensionTargetKey, inspectionItemEligible, inspectionListCsv, inspectionNumberReuseRevision, newInspectionItemId, nextInspectionNumber, resolveAllInspectionItems, validateInspectionNumber } from '@barocss/cad-model/drawing/inspectionItems';
-import { EDGE_CONDITION_DIRECTIONS, EDGE_CONDITION_SIGNS, checkEdgeConditionValues, edgeConditionMarks, newEdgeConditionId, pickEdgeConditionEdge, resolveEdgeCondition } from '@barocss/cad-model/drawing/edgeCondition';
+import { captureInspectionBaseline, dimensionTargetKey, inspectionItemEligible, inspectionListCsv, inspectionNumberReuseRevision, newInspectionItemId, nextInspectionNumber, resolveAllInspectionItems, validateInspectionNumber } from '@barocss/cad-model/drawing/inspectionItems';
+import { checkEdgeConditionValues, edgeConditionMarks, newEdgeConditionId, pickEdgeConditionEdge, resolveEdgeCondition } from '@barocss/cad-model/drawing/edgeCondition';
 import { DETAIL_PARENTS, type DetailParent, type DrawingDetail } from '@barocss/cad-model/drawing/detail';
 import { DetailsList } from './drawing/DetailsList';
 import { clipProjectionOutside } from '@barocss/cad-model/drawing/breaks';
@@ -81,7 +79,7 @@ import { ShortcutHelp } from './ShortcutHelp';
 import { today, useDrawingSheet } from './useDrawingSheet';
 import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { Icon, Kbd } from './atoms';
-import { FIELD, SIDE_NAMES, TICK, withTable } from './drawing/sheetShared';
+import { SIDE_NAMES, withTable } from './drawing/sheetShared';
 import { SheetSettings } from './drawing/SheetSettings';
 import { IssuesList } from './drawing/IssuesList';
 import { TolerancingList } from './drawing/TolerancingList';
@@ -89,7 +87,7 @@ import { DimensionsList } from './drawing/DimensionsList';
 import { DatumsEditor } from './drawing/DatumsEditor';
 import { nextDatumTargetIdentity } from './drawing/datumTargetIdentity';
 import { DatumTargetsEditor, DEFAULT_TARGET_DRAFT, type DatumTargetDraft } from './drawing/DatumTargetsEditor';
-import { checkDatumTargetOptions, datumTargetConflicts, datumTargetEndpoint, resolveDatumTarget, type DatumTargetPoint, type DrawingDatumTarget } from '@barocss/cad-model/drawing/datumTargets';
+import { checkDatumTargetOptions, datumTargetConflicts, resolveDatumTarget, type DatumTargetPoint, type DrawingDatumTarget } from '@barocss/cad-model/drawing/datumTargets';
 import { FrameEditor } from './drawing/FrameEditor';
 import { referenceCandidate } from './drawing/referenceCandidate';
 import { committedSheetSettings, commitDrawingSettings } from './drawing/commitSettings';
@@ -99,83 +97,13 @@ import { ToleranceEditor } from './drawing/ToleranceEditor';
 import { ToleranceStack } from './drawing/ToleranceStack';
 import { NotesList } from './drawing/NotesList';
 import { ExportActions } from './drawing/ExportActions';
+import { AnnotationLists } from './drawing/AnnotationLists';
+import { endpointSnap, pointIn } from './drawing/workspaceSnap';
+import { TOOLS, detailFor, showDetailHidden, viewLabel, type DetailMove, type DiameterReattachment, type DimensionGroup, type DimensionGroupDrag, type DrawingReferenceLabel, type DrawingReferencePreview, type EdgeConditionDraft, type Hover, type Pending, type Tool } from './drawing/workspaceTypes';
 import { dimensionPairLabelsMoved, dimensionPairPaperDelta, drawingDimensionPair, moveDrawingDimensionPair, type DrawingDimensionPair } from '../app/drawingDimensionGroup';
 import '../drawing/drawing.css';
 
-type Tool = 'select' | 'linear' | 'diameter' | 'radius' | 'arc-length' | 'chamfer' | 'radial-thickness' | 'cylinder-diameter' | 'circle-separation' | 'arc-centerline' | 'center-mark-group' | 'bisector-centerline' | 'virtual-sharp' | 'center-of-mass' | 'ordinate' | 'hole-table' | 'revision-marker' | 'edge-condition' | 'angle' | 'reflex-angle' | 'note' | 'detail' | 'datum-target';
-type DimensionGroup = { owner: object; pair: DrawingDimensionPair };
-type DimensionGroupDrag = { dimensionGroup: DimensionGroup; pointer: number; start: XY; scale: number; paperDelta: number };
-const TOOLS: { tool: Tool; label: string; icon: string; key: string; hint: string }[] = [
-  { tool: 'select', label: 'Select', icon: 'arrow_selector_tool', key: 'V', hint: 'Drag a dimension to move it · Shift-click a second parallel dimension in the same view to move both · Delete removes one selected annotation · drag the paper to pan, scroll to zoom' },
-  { tool: 'linear', label: 'Linear dimension', icon: 'straighten', key: 'D', hint: 'Click two points (edge ends, circle centres) or one straight edge, then where the dimension goes' },
-  { tool: 'diameter', label: 'Diameter', icon: 'radio_button_unchecked', key: 'O', hint: 'Click a circle, then where its diameter goes' },
-  { tool: 'radius', label: 'Radius', icon: 'line_end_circle', key: 'R', hint: 'Click a circle or an arc, then where its radius goes' },
-  { tool: 'arc-length', label: 'Arc length', icon: 'rounded_corner', key: 'L', hint: 'Click a partial circular arc, then where its arc length goes' },
-  { tool: 'chamfer', label: '45° Chamfer', icon: 'slash', key: 'C', hint: 'Click a 45° chamfer bevel edge, then an adjacent straight wall, then where the callout goes' },
-  { tool: 'radial-thickness', label: 'Wall thickness', icon: 'radio_button_checked', key: 'W', hint: 'Click two concentric full circles, then where the radial thickness goes' },
-  { tool: 'cylinder-diameter', label: 'Side diameter', icon: 'swap_horiz', key: 'Y', hint: 'Click a visible cylinder side silhouette, then where its diameter goes' },
-  { tool: 'circle-separation', label: 'Circle gap', icon: 'adjust', key: 'K', hint: 'Click two disjoint full circles, choose Min or Max, then click where the gap goes' },
-  { tool: 'arc-centerline', label: 'Curved centerline', icon: 'conversion_path', key: 'M', hint: 'Click two concentric partial circular arcs to add a curved centerline' },
-  { tool: 'center-mark-group', label: 'Hole row', icon: 'polyline', key: 'H', hint: 'Click 3 to 32 collinear equal-radius circular holes, then click Create row' },
-  { tool: 'bisector-centerline', label: 'Centerline', icon: 'tune', key: 'B', hint: 'Click two parallel equal-span straight edges to add a centerline' },
-  { tool: 'virtual-sharp', label: 'Virtual sharp', icon: 'add', key: 'X', hint: 'Click two non-parallel straight edges to mark their theoretical intersection' },
-  { tool: 'center-of-mass', label: 'Center of mass', icon: 'filter_center_focus', key: 'Q', hint: 'Click an unbroken front, top, or right view to place a live center-of-mass symbol' },
-  { tool: 'ordinate', label: 'Ordinate', icon: 'square_foot', key: 'U', hint: 'Click an origin point, click where the baseline sits, then click points to add ordinate members · Esc finishes' },
-  { tool: 'hole-table', label: 'Hole table', icon: 'texture', key: 'J', hint: 'Click a datum origin point, then click 1–3 plain through-hole rims and click Create hole table · Esc cancels' },
-  { tool: 'revision-marker', label: 'Revision marker', icon: 'history', key: 'I', hint: 'Click inside the sheet frame to place a revision change marker for a recorded revision' },
-  { tool: 'edge-condition', label: 'Edge condition', icon: 'crop_square', key: 'P', hint: 'Click a visible edge in front, top, or right view, then click where the edge-condition symbol goes · Esc cancels' },
-  { tool: 'angle', label: 'Angle', icon: 'architecture', key: 'A', hint: 'Click two straight edges, then the side of their corner the angle goes on' },
-  { tool: 'reflex-angle', label: 'Reflex angle', icon: 'restart_alt', key: 'G', hint: 'Pick two straight edges that share a corner in the Top view' },
-  { tool: 'note', label: 'Note', icon: 'sticky_note_2', key: 'N', hint: 'Click on the paper for a note, or on a view for a leader and then where its text goes' },
-  { tool: 'detail', label: 'Detail view', icon: 'zoom_in', key: 'E', hint: 'Click the centre of what to enlarge on a view or a section, then how far its circle reaches' },
-  { tool: 'datum-target', label: 'Datum target', icon: 'my_location', key: 'T', hint: 'Place a datum target using the kind selected under Datum targets.' },
-];
-type DiameterReattachment = {
-  original: Extract<DrawingDimension, { kind: 'diameter' | 'radius' }>;
-  settings: DrawingSettings;
-  projection: DrawingViews;
-  detailOwner?: object;
-  candidate?: { edge: string; near: Vec3; label: string; diameter: number };
-};
-type DetailMove = { detail: DrawingDetail; owner: DrawingSettings; model: StudioDoc; parentSheet: number };
-type Pending =
-  | { kind: 'standalone-frame'; view: DimView; frame: Extract<DrawingFrame, { view: DimView }>; moving: boolean; settingsKey: string; sourceDoc: StudioDoc; model: StudioDoc }
-  | { kind: 'datum-target'; view: ViewId; target: DrawingDatumTarget; moving: boolean }
-  /** A target line's first end, picked in its view (view mm). */
-  | { kind: 'datum-line'; view: ViewId; from: XY }
-  | { kind: 'linear'; view: DimView; a: DimPoint; b?: DimPoint }
-  | { kind: 'diameter' | 'radius'; view: DimView; edge: string; near: Vec3; source?: { projection: DrawingViews; settings: DrawingSettings }; owner?: string }
-  | { kind: 'arc-length'; view: DimView; arc: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'chamfer'; view: DimView; chamfer?: EdgeRef; adjacent?: EdgeRef; reselect?: Extract<DrawingDimension, { kind: 'chamfer' }>; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'radial-thickness'; view: DimView; first?: EdgeRef; second?: EdgeRef; reselect?: Extract<DrawingDimension, { kind: 'radial-thickness' }>; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'cylinder-diameter'; view: DimView; cylinder?: CylinderFaceRef; reselect?: Extract<DrawingDimension, { kind: 'cylinder-diameter' }>; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'circle-separation'; view: DimView; first?: EdgeRef; second?: EdgeRef; mode: CircleSeparationMode; reselect?: Extract<DrawingDimension, { kind: 'circle-separation' }>; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'arc-centerline'; view: SectionViewId; first: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'center-mark-group'; view: SectionViewId; members: CentreRef[]; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'bisector-centerline'; view: SectionViewId; first: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'virtual-sharp'; view: SectionViewId; first: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'ordinate-origin'; view: SectionViewId; origin: DimPoint; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'ordinate-members'; view: SectionViewId; groupId: string }
-  | { kind: 'hole-table'; view: SectionViewId; origin: DimPoint; members: DrawingHoleTableMember[]; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'edge-condition'; view: SectionViewId; edge: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
-  | { kind: 'angle'; view: DimView; a: EdgeRef; b?: EdgeRef; mode?: 'reflex'; owner?: object }
-  | { kind: 'note'; leader: { view: ViewId; at: XY } }
-  /** DR-1: a detail's circle, its centre picked on its parent. */
-  | { kind: 'detail-center'; view: DetailParent; moving: DetailMove }
-  | { kind: 'detail'; view: DetailParent; center: XY; moving?: DetailMove };
-/** `q`: the pointer on the sheet (mm); `at`: in the view under it (model mm). */
-/** `view` (O148 X2): a view, or a section the sheet placed (`section:B`). */
-interface Hover { q: XY; view: DimView; at: XY; snap: SnapPoint | null; edge: ProjectedEdge | null; visibleRimOnly?: boolean; rims?: readonly ProjectedEdge[] }
-
-const viewLabel = (v: DimView) => isSectionRef(v) ? `section ${sectionLetter(v)}–${sectionLetter(v)}` : isDetailRef(v) ? `detail ${detailLetter(v)}` : `${VIEWS[v].label.toLowerCase()} view`;
-const detailFor = (settings: DrawingSettings, view: DimView) => isDetailRef(view) ? settings.details?.find(d => d.id === detailLetter(view)) : undefined;
-const showDetailHidden = (settings: DrawingSettings, view: DimView) => {
-  const detail = detailFor(settings, view);
-  return !!(settings.hidden && detail && !isSectionRef(detail.view));
-};
-
-export interface DrawingReferencePreview { dimensionId: string; edge?: string; candidateNumber?: number }
-export interface DrawingReferenceLabel { dimensionId: string; view: DimView; text: string | null; reason?: string }
+export type { DrawingReferenceLabel, DrawingReferencePreview };
 
 export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies, settings: wholeSettings, modelInput, workerSession, sourceCurrent, fileName, onChange: sourceOnChange, onToast, onClearToast, referencePreview, onClearReferencePreview, onReferenceLabels }: {
   engine: EngineClient; doc: StudioDoc; bodies?: readonly BodyResult[]; settings: DrawingSettings; modelInput: StudioDoc; workerSession: number; sourceCurrent: boolean; fileName: string;
@@ -234,7 +162,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const [dxfSection, setDxfSection] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [circleGapMode, setCircleGapMode] = useState<CircleSeparationMode>('min');
-  const [ecDraft, setEcDraft] = useState<{ sign: EdgeConditionSign; direction: EdgeConditionDirection; upper: string; lower: string; allAround: boolean }>({ sign: '-', direction: 'any', upper: '0.5', lower: '', allAround: false });
+  const [ecDraft, setEcDraft] = useState<EdgeConditionDraft>({ sign: '-', direction: 'any', upper: '0.5', lower: '', allAround: false });
   const [shortcutHelp, setShortcutHelp] = useState(false);
   const shortcutOpener = useRef<HTMLElement | null>(null);
   const shortcutButton = useRef<HTMLButtonElement>(null);
@@ -3190,224 +3118,50 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
 
         <BreaksList settings={settings} views={views} onChange={onChange} onRefused={why => onToast({ title: 'Break unchanged', hint: why, detail: '' })} />
 
-        {(settings.arcCenterlines?.length ?? 0) > 0 && <div role="group" aria-label="Curved centerlines">
-          <div className="card-title" style={{ marginTop: 8 }}>CURVED CENTERLINES <span className="muted">{settings.arcCenterlines!.length}</span></div>
-          <div className="dw-dims">
-            {(sheet?.arcCenterlines ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'arc-centerline' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? undefined : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'arc-centerline' && selected.id === r.item.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'arc-centerline', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? `R${Math.round(r.geometry.midRadius * 100) / 100}` : 'lost'}</b><span>{r.item.id} · {r.item.view}</span>
-              </button>
-              <Button variant="ghost" size="xs" aria-label={`Remove curved centerline ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'arc-centerline', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
-
-        {(settings.centerMarkGroups?.length ?? 0) > 0 && <div role="group" aria-label="Hole rows">
-          <div className="card-title" style={{ marginTop: 8 }}>HOLE ROWS <span className="muted">{settings.centerMarkGroups!.length}</span></div>
-          <div className="dw-dims">
-            {(sheet?.centerMarkGroups ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'center-mark-group' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? undefined : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'center-mark-group' && selected.id === r.item.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'center-mark-group', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? `${r.item.members.length} holes` : 'lost'}</b><span>{r.item.id} · {r.item.view}</span>
-              </button>
-              <Button variant={r.item.connectingLines ? 'default' : 'outline'} size="xs" aria-label={`Connecting line ${r.item.id}`} aria-pressed={r.item.connectingLines} disabled={busy}
-                onClick={e => { e.stopPropagation(); toggleCenterMarkGroupLines(r.item.id); }}>Line</Button>
-              <Button variant="ghost" size="xs" aria-label={`Remove hole row ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'center-mark-group', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
-
-        {(settings.bisectorCenterlines?.length ?? 0) > 0 && <div role="group" aria-label="Centerlines">
-          <div className="card-title" style={{ marginTop: 8 }}>CENTERLINES <span className="muted">{settings.bisectorCenterlines!.length}</span></div>
-          <div className="dw-dims">
-            {(sheet?.bisectorCenterlines ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'bisector-centerline' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? undefined : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'bisector-centerline' && selected.id === r.item.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'bisector-centerline', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? `L${Math.round(r.geometry.length * 100) / 100}` : 'lost'}</b><span>{r.item.id} · {r.item.view}</span>
-              </button>
-              <Button variant="ghost" size="xs" aria-label={`Remove centerline ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'bisector-centerline', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
-
-        {(settings.virtualSharps?.length ?? 0) > 0 && <div role="group" aria-label="Virtual sharps">
-          <div className="card-title" style={{ marginTop: 8 }}>VIRTUAL SHARPS <span className="muted">{settings.virtualSharps!.length}</span></div>
-          <div className="dw-dims">
-            {(sheet?.virtualSharps ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'virtual-sharp' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? undefined : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'virtual-sharp' && selected.id === r.item.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'virtual-sharp', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? `(${Math.round(r.geometry.point[0] * 100) / 100}, ${Math.round(r.geometry.point[1] * 100) / 100})` : 'lost'}</b><span>{r.item.id} · {r.item.view}</span>
-              </button>
-              <Button variant="ghost" size="xs" aria-label={`Remove virtual sharp ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'virtual-sharp', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
-
-        {((settings.centerOfMass?.length ?? 0) > 0 || (tool === 'center-of-mass' && comBodyList.length > 1)) && <div role="group" aria-label="Center of mass">
-          <div className="card-title" style={{ marginTop: 8 }}>CENTER OF MASS <span className="muted">{settings.centerOfMass?.length ?? 0}</span></div>
-          {comBodyList.length > 1 && <label className="field"><span>Body</span><select aria-label="Center of mass body" value={activeComBodyKey} onChange={e => setComBodyChoice(e.target.value)}>
-            <option value="">Choose body…</option>
-            {comBodyList.map(b => <option key={b.key} value={b.key}>{b.name ? `${b.name} (${b.key})` : b.key}</option>)}
-          </select></label>}
-          <div className="dw-dims">
-            {(sheet?.centerOfMass ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'center-of-mass' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `${r.item.bodyKey} · ${r.geometry.massMethod}` : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'center-of-mass' && selected.id === r.item.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'center-of-mass', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? `(${Math.round(r.geometry.point[0] * 100) / 100}, ${Math.round(r.geometry.point[1] * 100) / 100})` : 'lost'}</b><span>{r.item.id} · {r.item.view}{r.item.hidden ? ' · hidden' : ''}</span>
-              </button>
-              <Button variant="ghost" size="xs" aria-label={`${r.item.hidden ? 'Show' : 'Hide'} center of mass ${r.item.id}`} onClick={e => { e.stopPropagation(); toggleCenterOfMassHidden(r.item.id); }}>{r.item.hidden ? 'Show' : 'Hide'}</Button>
-              <Button variant="ghost" size="xs" aria-label={`Remove center of mass ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'center-of-mass', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
-
-        {(settings.ordinateGroups?.length ?? 0) > 0 && <div role="group" aria-label="Ordinate groups">
-          <div className="card-title" style={{ marginTop: 8 }}>ORDINATE GROUPS <span className="muted">{settings.ordinateGroups!.length}</span></div>
-          <div className="dw-dims">
-            {(sheet?.ordinateGroups ?? []).map(r => <div key={r.group.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div className={'dw-dim' + (selected?.kind === 'ordinate-group' && selected.id === r.group.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `${r.group.axis} · baseline ${r.group.lineCoord}` : r.reason}>
-                <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'ordinate-group' && selected.id === r.group.id}
-                  onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'ordinate-group', id: r.group.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                  <b>{r.ok ? `${r.group.id} (${r.group.axis === 'horizontal' ? 'X' : 'Y'})` : 'lost'}</b><span>{r.group.view} · {r.group.members.length}</span>
-                </button>
-                <Button variant="ghost" size="xs" aria-label={`Add members to ${r.group.id}`} onClick={e => { e.stopPropagation(); setTool('ordinate'); setPending({ kind: 'ordinate-members', view: r.group.view, groupId: r.group.id }); setMessage(null); }}>+</Button>
-                <Button variant="ghost" size="xs" aria-label={`Move baseline ${r.group.id}`} onClick={e => { e.stopPropagation(); moveOrdinateBaseline(r.group.id, 6); }}>Move</Button>
-                <Button variant="ghost" size="xs" aria-label={`Remove ordinate group ${r.group.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'ordinate-group', id: r.group.id }); }}><Icon name="close" small /></Button>
-              </div>
-              {r.ok && r.members.map(m => <div key={m.member.id} className={'dw-dim' + (m.ok ? '' : ' lost')} style={{ paddingLeft: 14 }} title={m.ok ? undefined : m.reason}>
-                <b>{m.ok ? m.text : 'lost'}</b><span>{m.member.id}{m.ok && m.jog !== 0 ? ` · jog ${m.jog}` : ''}</span>
-                <span className="muted" />
-                {m.ok && <Button variant="ghost" size="xs" aria-label={`Toggle jog for ${m.member.id}`} onClick={e => { e.stopPropagation(); toggleOrdinateMemberJog(r.group.id, m.member.id); }}>{m.jog !== 0 ? 'Unjog' : 'Jog'}</Button>}
-                <Button variant="ghost" size="xs" aria-label={`Remove ordinate member ${m.member.id}`} onClick={e => { e.stopPropagation(); removeOrdinateMember(r.group.id, m.member.id); }}><Icon name="close" small /></Button>
-              </div>)}
-            </div>)}
-          </div>
-        </div>}
-
-        {(settings.holeTables?.length ?? 0) > 0 && <div role="group" aria-label="Hole tables">
-          <div className="card-title" style={{ marginTop: 8 }}>HOLE TABLES <span className="muted">{settings.holeTables!.length}</span></div>
-          <div className="dw-dims">
-            {(sheet?.holeTables ?? []).map(r => <div key={r.table.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div className={'dw-dim' + (selected?.kind === 'hole-table' && selected.id === r.table.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `${r.table.view} · ${r.table.members.length} selected holes` : r.reason}>
-                <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'hole-table' && selected.id === r.table.id}
-                  onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'hole-table', id: r.table.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                  <b>{r.ok ? `${r.table.id} (${r.table.members.length} holes)` : 'lost'}</b><span>{r.table.view}</span>
-                </button>
-                <Button variant="ghost" size="xs" aria-label={`Move hole table ${r.table.id}`} onClick={e => { e.stopPropagation(); nudgeHoleTable(r.table.id, 8, -4); }}>Move</Button>
-                <Button variant="ghost" size="xs" aria-label={`Remove hole table ${r.table.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'hole-table', id: r.table.id }); }}><Icon name="close" small /></Button>
-              </div>
-              {r.ok && r.members.map((m, idx) => <div key={m.member.id} className={'dw-dim' + (m.ok ? '' : ' lost')} style={{ paddingLeft: 12 }} title={m.ok ? `${m.member.owner} · X=${m.xText}, Y=${m.yText}, ${m.sizeText}` : m.reason}>
-                <input
-                  aria-label={`Tag for ${m.member.id}`}
-                  defaultValue={m.member.tag}
-                  key={`${m.member.id}:${m.member.tag}`}
-                  style={{ width: 42, fontSize: 11, padding: '1px 3px' }}
-                  onBlur={e => { if (e.currentTarget.value.trim() !== m.member.tag) renameHoleTableTag(r.table.id, m.member.id, e.currentTarget.value); }}
-                  onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
-                />
-                <span>{m.ok ? `(${m.xText}, ${m.yText}) ${m.sizeText}` : 'UNRESOLVED'}</span>
-                <Button variant="ghost" size="xs" disabled={idx === 0} aria-label={`Move row ${m.member.id} up`} onClick={e => { e.stopPropagation(); moveHoleTableRow(r.table.id, m.member.id, -1); }}>↑</Button>
-                <Button variant="ghost" size="xs" disabled={idx === r.members.length - 1} aria-label={`Move row ${m.member.id} down`} onClick={e => { e.stopPropagation(); moveHoleTableRow(r.table.id, m.member.id, 1); }}>↓</Button>
-              </div>)}
-            </div>)}
-          </div>
-        </div>}
-
-        {((settings.revisionMarkers?.length ?? 0) > 0 || tool === 'revision-marker') && <div role="group" aria-label="Revision markers">
-          <div className="card-title" style={{ marginTop: 8 }}>REVISION MARKERS <span className="muted">{settings.revisionMarkers?.length ?? 0}</span></div>
-          {tool === 'revision-marker' && (recordedRevisions.length > 0
-            ? <label className="field"><span>Revision</span><select aria-label="Revision marker revision" value={activeMarkerRevision} onChange={e => setRevMarkerChoice(e.target.value)}>
-              {recordedRevisions.map(r => <option key={r.revision} value={r.revision}>{r.revision} — {r.description}</option>)}
-            </select></label>
-            : <div className="empty">Record a revision in Revision history before placing markers.</div>)}
-          <div className="dw-dims">
-            {(sheet?.revisionMarkers ?? []).map(r => <div key={r.marker.id} className={'dw-dim' + (selected?.kind === 'revision-marker' && selected.id === r.marker.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `Sheet ${r.sheetNumber} · Zone ${r.zone}` : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'revision-marker' && selected.id === r.marker.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'revision-marker', id: r.marker.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? `${r.marker.revision} · ${r.zone}` : `${r.marker.revision} · lost`}</b><span>{r.marker.id}{r.marker.hidden ? ' · hidden' : ''}</span>
-              </button>
-              {r.ok && <Button variant="ghost" size="xs" aria-label={`Move revision marker ${r.marker.id}`} onClick={e => { e.stopPropagation(); nudgeRevisionMarker(r.marker.id, 55, 0); }}>Move</Button>}
-              <Button variant="ghost" size="xs" aria-label={`${r.marker.hidden ? 'Show' : 'Hide'} revision marker ${r.marker.id}`} onClick={e => { e.stopPropagation(); toggleRevisionMarkerHidden(r.marker.id); }}>{r.marker.hidden ? 'Show' : 'Hide'}</Button>
-              <Button variant="ghost" size="xs" aria-label={`Remove revision marker ${r.marker.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'revision-marker', id: r.marker.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
-
-        {((wholeSettings.inspectionItems?.length ?? 0) > 0 || (selDim && (selDim.kind === 'linear' || selDim.kind === 'diameter'))) && <div role="group" aria-label="Inspection items">
-          <div className="card-title" style={{ marginTop: 8 }}>INSPECTION ITEMS <span className="muted">{wholeSettings.inspectionItems?.length ?? 0}</span></div>
-          <label className={FIELD}><span>Inspection table</span><input className={TICK} type="checkbox" aria-label="Inspection table" checked={!!wholeSettings.tables?.some(t => t.from === 'inspection')}
-            onChange={e => commitWhole(withTable(wholeSettings, 'inspection', e.target.checked))} /></label>
-          <div className="dw-actions">
-            <Button variant="ghost" size="xs" aria-label="Add inspection item"
-              disabled={!selDim || !inspectionItemEligible(selDim).ok || !!(wholeSettings.inspectionItems?.some(i => i.dim === selDim.id)) || busy}
-              onClick={() => { if (selDim) addInspectionItemForDim(selDim); }}>Add inspection item</Button>
-            <Button variant="ghost" size="xs" aria-label="Record inspection baseline"
-              disabled={!wholeSettings.revision || !allInspectionResolved.length || !!(wholeSettings.inspectionBaselines?.some(b => b.revision === wholeSettings.revision)) || busy}
-              onClick={recordInspectionBaseline}>Record baseline ({wholeSettings.revision || '—'})</Button>
-          </div>
-          <div className="dw-dims">
-            {allInspectionResolved.map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'inspection-item' && selected.id === r.item.id ? ' sel' : '') + (r.status !== 'ok' ? ' lost' : '')} title={r.reason ?? `${r.item.id} → ${r.item.dim}${r.reusedFromRevision ? ` · reused from rev ${r.reusedFromRevision}` : ''}`}>
-              <input
-                aria-label={`Inspection number ${r.item.id}`}
-                type="number"
-                min={1}
-                max={9999}
-                defaultValue={r.item.number}
-                key={`${r.item.id}:${r.item.number}`}
-                style={{ width: 44, fontSize: 11, padding: '1px 3px' }}
-                onBlur={e => { if (Number(e.currentTarget.value.trim()) !== r.item.number) renumberInspectionItem(r.item.id, e.currentTarget.value); }}
-                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-              />
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'inspection-item' && selected.id === r.item.id}
-                onClick={() => {
-                  cancel(); setTool('select');
-                  if (r.sheetNumber && r.sheetNumber - 1 !== current) selectSheet(r.sheetNumber - 1);
-                  setSelected({ kind: 'inspection-item', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null);
-                }}>
-                <b>{r.status === 'ok' ? (r.displayText ?? r.item.dim) : r.status.toUpperCase()}</b>
-                <span>{r.item.id}{r.sheetNumber ? ` · S${r.sheetNumber}` : ''}{r.reusedFromRevision ? ` · reused(${r.reusedFromRevision})` : ''}</span>
-              </button>
-              <Button variant="ghost" size="xs" aria-label={`Remove inspection item ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'inspection-item', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-          {(wholeSettings.inspectionBaselines?.length ?? 0) > 0 && (() => {
-            const latest = wholeSettings.inspectionBaselines![wholeSettings.inspectionBaselines!.length - 1];
-            const diff = diffInspectionBaseline(latest, allInspectionResolved);
-            return <div className="empty" role="status" aria-label="Inspection baseline diff">
-              Baseline Rev {latest.revision}: {diff.map(d => `#${d.number} ${d.kind}`).join(' · ')}
-            </div>;
-          })()}
-        </div>}
-
-        {((settings.edgeConditions?.length ?? 0) > 0 || tool === 'edge-condition') && <div role="group" aria-label="Edge conditions">
-          <div className="card-title" style={{ marginTop: 8 }}>EDGE CONDITIONS <span className="muted">{settings.edgeConditions?.length ?? 0}</span></div>
-          {tool === 'edge-condition' && <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 4 }}>
-            <label className={FIELD}><span>Sign</span><select aria-label="Edge condition sign" value={ecDraft.sign} onChange={e => setEcDraft(d => ({ ...d, sign: e.target.value as EdgeConditionSign }))}>
-              {EDGE_CONDITION_SIGNS.map(s => <option key={s} value={s}>{s === '-' ? '− (removal)' : s === '+' ? '+ (burr/excess)' : s === '±' ? '± (either)' : '? (unspecified)'}</option>)}
-            </select></label>
-            <label className={FIELD}><span>Direction</span><select aria-label="Edge condition direction" value={ecDraft.direction} onChange={e => setEcDraft(d => ({ ...d, direction: e.target.value as EdgeConditionDirection }))}>
-              {EDGE_CONDITION_DIRECTIONS.map(dir => <option key={dir} value={dir}>{dir}</option>)}
-            </select></label>
-            {ecDraft.sign !== 'unspecified' && <>
-              <label className={FIELD}><span>Upper (mm)</span><input aria-label="Edge condition upper mm" type="number" step="any" min="0" style={{ width: 64 }} value={ecDraft.upper} onChange={e => setEcDraft(d => ({ ...d, upper: e.target.value }))} /></label>
-              <label className={FIELD}><span>Lower (mm)</span><input aria-label="Edge condition lower mm" type="number" step="any" min="0" style={{ width: 64 }} value={ecDraft.lower} onChange={e => setEcDraft(d => ({ ...d, lower: e.target.value }))} /></label>
-            </>}
-            <label className={FIELD}><span>All around</span><input className={TICK} type="checkbox" aria-label="Edge condition all around" checked={ecDraft.allAround} onChange={e => setEcDraft(d => ({ ...d, allAround: e.target.checked }))} /></label>
-            <div className="empty">Declared edge requirement only; does not alter part geometry or certify burr/chamfer inspection.</div>
-          </div>}
-          <div className="dw-dims">
-            {(sheet?.edgeConditions ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'edge-condition' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `${r.item.view} · ${r.summaryText}` : r.reason}>
-              <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'edge-condition' && selected.id === r.item.id}
-                onClick={() => { cancel(); setTool('select'); setSelected({ kind: 'edge-condition', id: r.item.id }); setSelectedTarget(null); setSelectedFrame(null); }}>
-                <b>{r.ok ? r.summaryText : 'lost'}</b><span>{r.item.id} · {r.item.view}</span>
-              </button>
-              {r.ok && <Button variant="ghost" size="xs" aria-label={`Move edge condition ${r.item.id}`} onClick={e => { e.stopPropagation(); updateEdgeCondition(r.item.id, { place: [Math.round((r.item.place[0] + 6) * 100) / 100, Math.round((r.item.place[1] + 4) * 100) / 100] }); }}>Move</Button>}
-              {r.ok && <Button variant="ghost" size="xs" aria-label={`Flip sign ${r.item.id}`} onClick={e => { e.stopPropagation(); updateEdgeCondition(r.item.id, { sign: r.item.sign === '-' ? '+' : '-' }); }}>{r.item.sign === '-' ? '+' : '−'}</Button>}
-              <Button variant="ghost" size="xs" aria-label={`Remove edge condition ${r.item.id}`} onClick={e => { e.stopPropagation(); removeAnnotation({ kind: 'edge-condition', id: r.item.id }); }}><Icon name="close" small /></Button>
-            </div>)}
-          </div>
-        </div>}
+        <AnnotationLists
+          settings={settings}
+          wholeSettings={wholeSettings}
+          sheet={sheet}
+          tool={tool}
+          busy={busy}
+          current={current}
+          selected={selected}
+          selDim={selDim}
+          comBodyList={comBodyList}
+          activeComBodyKey={activeComBodyKey}
+          setComBodyChoice={setComBodyChoice}
+          recordedRevisions={recordedRevisions}
+          activeMarkerRevision={activeMarkerRevision}
+          setRevMarkerChoice={setRevMarkerChoice}
+          allInspectionResolved={allInspectionResolved}
+          ecDraft={ecDraft}
+          setEcDraft={setEcDraft}
+          onSelectAnnotation={(sel, sheetIdx) => {
+            cancel();
+            setTool('select');
+            if (sheetIdx !== undefined) selectSheet(sheetIdx);
+            setSelected(sel);
+            setSelectedTarget(null);
+            setSelectedFrame(null);
+          }}
+          onRemoveAnnotation={removeAnnotation}
+          onToggleCenterMarkGroupLines={toggleCenterMarkGroupLines}
+          onToggleCenterOfMassHidden={toggleCenterOfMassHidden}
+          onStartOrdinateMembers={(view, groupId) => { setTool('ordinate'); setPending({ kind: 'ordinate-members', view, groupId }); setMessage(null); }}
+          onMoveOrdinateBaseline={moveOrdinateBaseline}
+          onToggleOrdinateMemberJog={toggleOrdinateMemberJog}
+          onRemoveOrdinateMember={removeOrdinateMember}
+          onNudgeHoleTable={nudgeHoleTable}
+          onRenameHoleTableTag={renameHoleTableTag}
+          onMoveHoleTableRow={moveHoleTableRow}
+          onNudgeRevisionMarker={nudgeRevisionMarker}
+          onToggleRevisionMarkerHidden={toggleRevisionMarkerHidden}
+          onCommitWhole={commitWhole}
+          onAddInspectionItemForDim={addInspectionItemForDim}
+          onRecordInspectionBaseline={recordInspectionBaseline}
+          onRenumberInspectionItem={renumberInspectionItem}
+          onUpdateEdgeCondition={updateEdgeCondition}
+        />
 
         <DatumsEditor settings={settings} allDatums={wholeSettings.datums ?? []} availableViews={(['front', 'top', 'right'] as const).filter(id => { const placement = placementAt(id); return !!placement && !placement.hidden; })} views={views} scale={layout?.scale ?? 1} onChange={onChange} onRefused={setMessage} />
 
@@ -3465,44 +3219,4 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       </aside>
     </div>
   );
-}
-
-/** Keep every visible straight-edge endpoint near the pointer. A 2D overlap is a choice, not a 3D match. */
-function endpointSnap(pr: DrawingViews[ViewId], at: XY, tolerance: number, bodies: readonly BodyResult[]): { points: DatumTargetPoint[]; error?: string } {
-  const out: DatumTargetPoint[] = [];
-  for (const edge of pr.edges) {
-    if (edge.kind !== 'line' || edge.circle || !edge.ends || !edge.pieces.some(piece => piece.visible)) continue;
-    // Apply the existing snap routine per edge so it cannot discard another edge's overlapping endpoint.
-    const nearby = snapPoints({ ...pr, edges: [edge] }).some(snap => snap.ref.at === 'end' && Math.hypot(snap.at[0] - at[0], snap.at[1] - at[1]) < tolerance);
-    if (!nearby) continue;
-    const matches = bodies.flatMap(body => body.mesh.edges.filter(e => e.names.includes(edge.name)).map(e => ({ body, edge: e })));
-    if (matches.length !== 1 || !matches[0].edge.straight) return { points: [], error: 'The target edge needs one current straight edge in the drawing bodies. No target was added.' };
-    const signature = signaturesOf(matches[0].body).edges.get(edge.name);
-    if (!signature || signature.kind !== 'line') return { points: [], error: 'The current target edge has no unique straight-edge signature. No target was added.' };
-    // A view along the edge can project both 3D ends to the same 2D snap. Keep both choices.
-    for (const point of edge.ends) {
-      const q = inView(pr, point);
-      if (Math.hypot(q[0] - at[0], q[1] - at[1]) < tolerance) {
-        const endpoint = datumTargetEndpoint(edge.ends, point);
-        if (!endpoint) return { points: [], error: 'The current target endpoint has no distinct min/max identity. No target was added.' };
-        out.push({ edge: edge.name, at: 'end', near: [...point] as Vec3, endpoint, sig: toSig(signature) });
-      }
-    }
-  }
-  return { points: out };
-}
-
-/** A dimension point in a view's coordinates, by its live mass source or stored model point. */
-function pointIn(pr: DrawingViews[ViewId], ref: DimPoint, comSources?: ReadonlyMap<string, DrawingBodyMassSource>): XY {
-  if (ref.at === 'com') {
-    const p = resolveCenterOfMassPoint(ref.bodyKey, comSources);
-    if (p) return inView(pr, p);
-  }
-  for (const e of pr.edges) if (e.name === ref.edge) {
-    const cands = ref.at === 'center' ? (e.circle ? [e.circle.center] : []) : (e.ends ?? []);
-    let best: readonly number[] | null = null, bd = Infinity;
-    for (const p of cands) { const d = Math.hypot(p[0] - ref.near[0], p[1] - ref.near[1], p[2] - ref.near[2]); if (d < bd) { bd = d; best = p; } }
-    if (best) return inView(pr, best);
-  }
-  return inView(pr, ref.near);
 }

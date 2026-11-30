@@ -1,5 +1,5 @@
 import { planCurveFeaturePatternPath, type CurveFeaturePatternPath, type RawNurbsPath } from '@barocss/cad/api';
-import { modelOf } from './direct';
+import { modelOf } from './directModel';
 import { finiteBinary64Integer } from './binary64';
 import { leafBodies, NODE_EXTRA_FIELDS, rectangularFeaturePatternSourceProblem, type BodyRef, type ModelNode, type StudioDoc } from './doc';
 import { BarocssError, refusal } from './refusal';

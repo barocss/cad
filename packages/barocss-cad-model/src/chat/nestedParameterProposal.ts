@@ -6,6 +6,7 @@ import { isRefusal } from '../engine/refusal';
 import { reconcileRowSources } from '../engine/rowSources';
 import { nestedRequirementDoc, nestedRequirementScope } from '../team/requirementScope';
 import { isObj } from '../util/guards';
+import { requirementEvidenceOf } from './requirementEvidence';
 import { fail, json, type ChatState, type Evaluate, type ToolOutcome } from './toolKit';
 
 export function nestedParameterPart(name: string, args: unknown): string | undefined {
@@ -107,7 +108,6 @@ export async function nestedParameterChecks(before: StudioDoc, after: StudioDoc,
   if ('error' in scope) return;
   const requirements = scope.leaf.doc.requirements;
   if (requirements === undefined || (Array.isArray(requirements) && !requirements.length)) return;
-  const { requirementEvidenceOf } = await import('./requirementEvidence');
   const old = await requirementEvidenceOf(before, part, evaluate), next = await requirementEvidenceOf(after, part, evaluate);
   if ('error' in old || 'error' in next) return { summary: `${part} local checks unavailable`, hardChanged: [], needsReview: true };
   const verdicts = (report: typeof old) => new Map(report.evidence.flatMap(row => row.requirement

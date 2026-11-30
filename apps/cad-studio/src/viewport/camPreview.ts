@@ -24,7 +24,7 @@ export function useCamPreview(active: boolean, doc: StudioDoc, bodies: BodyResul
   const [result, setResult] = useState<{ key: object; state: CamState } | null>(null);
   useEffect(() => {
     if (!active) return;
-    const next = new Worker(new URL('./cam.worker.ts', import.meta.url), { type: 'module' });
+    const next = new Worker(new URL('../workers/analysis.worker.ts', import.meta.url), { type: 'module', name: 'cam' });
     worker.current = next; metadata.current = null; range.current = null; sent.current = 0;
     return () => { request.current++; next.terminate(); if (worker.current === next) worker.current = null; };
   }, [active]);

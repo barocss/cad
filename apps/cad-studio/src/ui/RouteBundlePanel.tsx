@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { geometryOf } from '@barocss/cad-model/engine/direct';
+import { geometryOf } from '@barocss/cad-model/engine/directModel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';

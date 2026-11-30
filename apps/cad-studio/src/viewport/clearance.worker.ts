@@ -31,7 +31,7 @@ async function compute(job: ClearanceRequest): Promise<void> {
   }
   send(clearanceDisplay(map, bodies, job.request, 'ready'));
 }
-self.onmessage = (event: MessageEvent<ClearanceRequest>) => {
+export function handleMessage(event: MessageEvent<ClearanceRequest>): void {
   const job = event.data; latest = job.request;
   if (job.blobs) {
     const keep = new Set(job.blobs.map(([hash]) => hash));
@@ -40,4 +40,8 @@ self.onmessage = (event: MessageEvent<ClearanceRequest>) => {
     loadedBlobs = keep;
   }
   void compute(job).catch(error => send({ version: CLEARANCE_MAP_VERSION, request: job.request, revision: '', near: job.near, stage: 'error', pairs: [], overlays: [], error: error instanceof Error ? error.message : String(error) }));
-};
+}
+
+if (typeof self !== 'undefined' && self.name !== 'clearance') {
+  self.onmessage = handleMessage;
+}

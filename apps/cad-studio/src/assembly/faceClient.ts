@@ -1,10 +1,10 @@
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { faceKey } from '@barocss/cad-model/assembly/faces';
+import { contentKey } from '@barocss/cad-model/engine/evalMemo';
 import type { FaceTable } from '@barocss/cad-model/assembly/mates';
 
 /** Parts' mate faces from a worker, each part read once per change (by its nodes and parameters). */
 export class FaceClient {
-  private worker = new Worker(new URL('./faces.worker.ts', import.meta.url), { type: 'module' });
+  private worker = new Worker(new URL('../workers/analysis.worker.ts', import.meta.url), { type: 'module', name: 'faces' });
   private next = 1;
   private pending = new Map<number, (table: FaceTable) => void>();
   private cache = new Map<string, Promise<FaceTable>>();
@@ -17,7 +17,7 @@ export class FaceClient {
   }
 
   table(doc: StudioDoc): Promise<FaceTable> {
-    const key = faceKey(doc), have = this.cache.get(key);
+    const key = contentKey(doc), have = this.cache.get(key);
     if (have) return have;
     const id = this.next++;
     const p = new Promise<FaceTable>(resolve => { this.pending.set(id, resolve); this.worker.postMessage({ id, doc: { ...doc, render: undefined, direct: undefined, instances: undefined } }); });

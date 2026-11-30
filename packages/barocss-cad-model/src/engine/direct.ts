@@ -3,7 +3,7 @@
 // sources and objects; an operation that makes new objects hides the ones it was made from (so they
 // can be shown again), one that refines an object's own source (poles, knots, degree, interval) moves the
 // object to the refined source.
-import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, compileCadModel, type Curve, curveDomain, editSourceCurveControlPolygon, editSourceSurfaceControlNetWide, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, IGESImportError, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, removeCurveKnotPlain, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError } from '@barocss/cad';
+import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, IGESImportError, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, removeCurveKnotPlain, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError } from '@barocss/cad';
 import { curvesSource, surfacesSource } from './curveSource';
 import { keptAt, projectLoop, trimmedMesh, type TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
@@ -11,38 +11,9 @@ import { refusal } from './refusal';
 import { measureCurveCurvature } from './edgeCurvature';
 import { buildPlanarTangentFill } from './planarTangentFill';
 import { buildGuidedJunction, measureGuidedJunction } from './guidedJunction';
+import { editCurvePole, editSurfacePole, emptyDirect, geometryOf, modelOf, movePole, polesOf, type DirectGeometry, type DirectObject } from './directModel';
 
-export interface DirectObject {
-  id: string; name: string; source: string; geometry: string; hidden?: boolean;
-  /** A surface's trims: loops in its (u, v) domain, each keeping what is outside it (a hole) or inside it. */
-  trims?: TrimLoop[];
-}
-export interface DirectGeometry {
-  /** Authored CAD sources by key. */
-  sources: Record<string, string>;
-  objects: DirectObject[];
-}
-export const emptyDirect = (): DirectGeometry => ({ sources: {}, objects: [] });
-
-const compiled = new Map<string, Model>();
-/** A source's model (compiled once per text). */
-export function modelOf(text: string): Model {
-  let m = compiled.get(text);
-  if (!m) {
-    const r = compileCadModel(text, { sourceVersion: 0 });
-    if (!r.ok) throw refusal('DIRECT_SOURCE', r.diagnostics.map(d => d.message).join('; ') || 'The CAD source does not compile.');
-    m = r.model; compiled.set(text, m);
-    if (compiled.size > 256) compiled.delete(compiled.keys().next().value!);
-  }
-  return m;
-}
-
-/** An object's curve or surface. */
-export function geometryOf(d: DirectGeometry, o: DirectObject): Curve | Surface {
-  const g = modelOf(d.sources[o.source]).objects.find(x => x.id === o.geometry);
-  if (!g || (g.kind !== 'curve' && g.kind !== 'surface')) throw refusal('DIRECT_PICK', `${o.name} is not a curve or a surface of its source.`);
-  return g as Curve | Surface;
-}
+export { emptyDirect, geometryOf, modelOf, movePole, polesOf, type DirectGeometry, type DirectObject };
 
 /** Every geometry id of every source (new ids must not collide with any). */
 function usedIds(d: DirectGeometry): Set<string> {
@@ -402,10 +373,7 @@ export const directOps = {
     const o = object(d, id), r = extractSourceCurveInterval({ source: d.sources[o.source], sourceVersion: 0, curveId: o.geometry, interval: [from, to], maximumObservations: 256 });
     return refine(d, id, r.source);
   },
-  editCurvePole(d: DirectGeometry, id: string, index: number, pole: { xMM?: number; yMM?: number; zMM?: number; weight?: number }) {
-    const o = object(d, id), r = editSourceCurveControlPolygon({ source: d.sources[o.source], sourceVersion: 0, curveId: o.geometry, edits: { poleEdits: [{ index, ...pole }] } });
-    return refine(d, id, r.source);
-  },
+  editCurvePole,
   splitSurface(d: DirectGeometry, id: string, axis: 'u' | 'v', p: number) {
     const picked = selectedSurface(d, id), trims = picked.object.trims;
     if (trims !== undefined && !Array.isArray(trims)) requireWholeSurface(picked.object, 'Split surface', 'DIRECT_VALUE');
@@ -499,10 +467,7 @@ export const directOps = {
     const r = (elevateSourceSurfaceAxisDegree as (req: unknown) => { source: string })({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, axis, targetDegree, maximumObservations: 1024 });
     return refine(d, id, r.source);
   },
-  editSurfacePole(d: DirectGeometry, id: string, uIndex: number, vIndex: number, pole: { xMM?: number; yMM?: number; zMM?: number; weight?: number }) {
-    const o = object(d, id), r = editSourceSurfaceControlNetWide({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, edits: { poleEdits: [{ uIndex, vIndex, ...pole }] } });
-    return refine(d, id, r.source);
-  },
+  editSurfacePole,
   ruledSurface(d: DirectGeometry, a: string, b: string) {
     const originalFirst = curveOf(d, a), originalSecond = curveOf(d, b);
     if (mixedPolynomialDegreeCompatible(originalFirst, originalSecond)) {
@@ -903,17 +868,6 @@ function displayOf(d: DirectGeometry, o: DirectGeometry['objects'][number]): Dir
 }
 
 /** An object's parameter domain(s), for the tools' fields. */
-/** The poles of a curve (keys "i") or a surface (keys "i,j"), for picking and dragging in the viewport. */
-export function polesOf(d: DirectGeometry, id: string): { key: string; at: [number, number, number] }[] {
-  const g = geometryOf(d, object(d, id));
-  if (g.kind === 'curve') return g.controlPoints.map((p, i) => ({ key: String(i), at: [p[0], p[1], p[2]] }));
-  return g.controlPoints.flatMap((row, i) => row.map((p, j) => ({ key: `${i},${j}`, at: [p[0], p[1], p[2]] as [number, number, number] })));
-}
-/** The object with one pole (a `polesOf` key) moved to `at`. */
-export function movePole(d: DirectGeometry, id: string, key: string, at: readonly number[]): DirectGeometry {
-  const pole = { xMM: at[0], yMM: at[1], zMM: at[2] }, [i, j] = key.split(',').map(Number);
-  return key.includes(',') ? directOps.editSurfacePole(d, id, i, j, pole) : directOps.editCurvePole(d, id, i, pole);
-}
 
 export function domainsOf(d: DirectGeometry, id: string): { kind: 'curve'; t: [number, number] } | { kind: 'surface'; u: [number, number]; v: [number, number] } {
   const g = geometryOf(d, object(d, id));

@@ -3,6 +3,10 @@
 import { faceTableOf } from '@barocss/cad-model/assembly/faces';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 
-self.onmessage = (event: MessageEvent<{ id: number; doc: StudioDoc }>) => {
+export function handleMessage(event: MessageEvent<{ id: number; doc: StudioDoc }>): void {
   (self as unknown as Worker).postMessage({ id: event.data.id, table: faceTableOf(event.data.doc) });
-};
+}
+
+if (typeof self !== 'undefined' && self.name !== 'faces') {
+  self.onmessage = handleMessage;
+}
