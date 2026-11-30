@@ -5,13 +5,12 @@ import { brepMassProperties, checkBrep, evaluateCadPart, type CadPartDocument } 
 import { projectBreps, renderPng, renderSvg } from '../src/index.js';
 import { FILL_VISIBILITY_LIMITS } from '../src/fill-visibility.js';
 
-// Capacity regression only. These accepted55518 image bytes deliberately retain
-// the unresolved black tooth-side fragments. They are not a Wheel visibility oracle.
+// Capacity + smooth tooth-side silhouette continuity regression (#869).
 const expected = {
-  camera: { svg: '94980c55cebafc08aa423dcd77bb1e01c487443efd4062f16e42a09fd0fa07a0', png: '2a27691762f93dd69007e5f107bee293d08a66007eeb5925433e3221288d8565' },
-  small: { svg: 'd9374ba518d100bde467be030af21a0ddc3765891d5f0a16864a5ad5c9eae363', png: 'a874ac9d5d3ee0633660f8caa5562fe5cee0d0f29a1b11541363f302e083b85e' },
+  camera: { svg: '89b065d08b2fefa8f9e56467e8b273aa8627aef0a81ca73f10e3622726717835', png: 'b7bf74769f08b5a0c461944db439d282d97e76e377be9604c1a0e65ed7f8b349' },
+  small: { svg: '21801f814052062b9bce609d6b170186060047f1c40445f156aebfe087ab55cf', png: '4b4306a9c8a17bfc3172ed4028775b621f7869466623b9a5085d4628aa00ec8b' },
 };
-test('fresh public WormWheel completes colored capacity; known line gaps remain unqualified', async () => {
+test('fresh public WormWheel completes colored capacity with continuous tooth-side silhouettes (#869)', async () => {
   assert.deepEqual({ ...FILL_VISIBILITY_LIMITS }, { triangles: 500000, gridReferences: 2000000, indexVisits: 2000000, candidateVisits: 16000000, trianglePairs: 2000000, fragments: 250000, vertices: 16000000 });
   const input: CadPartDocument = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
     { id: 'g', kind: 'worm-wheel', worm: { axialModule: 3, starts: 2, diameter: 44, hand: 'right' }, teeth: 30, faceWidth: 20, bore: 20 },
@@ -34,6 +33,10 @@ test('fresh public WormWheel completes colored capacity; known line gaps remain 
   const fills = document.views[0].fills; assert.ok(fills);
   assert.deepEqual(fills.map(fill => fill.color), ['#dbeafe']);
   assert.equal(fills.reduce((sum, fill) => sum + fill.polygons.length, 0), 202380);
+  const fragmentedSilhouettes = document.views[0].projection.edges.filter(
+    edge => edge.kind === 'silhouette' && edge.pieces.filter(piece => piece.visible && piece.ink !== false).length >= 2,
+  );
+  assert.deepEqual(fragmentedSilhouettes.map(edge => edge.name), [], 'tooth-side silhouettes must remain continuous across smooth G1 seams');
   assert.ok(document.diagnostics.some(item => item.code === 'POLYLINE_APPROXIMATION'), 'retain honest sampled-boundary diagnostics');
   const sha = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
   for (const size of [{ name: 'camera' as const, width: 900, height: 700, padding: 40 }, { name: 'small' as const, width: 320, height: 240, padding: 16 }]) {

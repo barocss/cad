@@ -205,7 +205,7 @@ test('a valid long native identifier declines optional preparation and retains t
   const normal = projectBrepHiddenLines([loft()], FRONT, OPTIONS);
   const sides = nativeSides(body, oldRoute);
   for (const side of sides) {
-    stateAt(side, 2, true); stateAt(side, 5.2, false); stateAt(side, 12, true);
+    stateAt(side, 2, true); stateAt(side, 5.2, true); stateAt(side, 12, true);
     for (const piece of side.row.pieces) for (const point of pointsOf(piece.curve)) assert.ok(chainDistance(point, side.source) <= 4 * side.tolerance);
   }
   assert.deepEqual(oldRoute.min, normal.min); assert.deepEqual(oldRoute.max, normal.max);
