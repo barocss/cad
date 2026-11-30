@@ -7,12 +7,14 @@ import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-i
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { checkClosedSweepJoins, fitClosedSweep, type SweepRailSpan } from './closed-rmf-fit.js';
 import { cubicClearsRadius } from './open-rmf-curvature.js';
 import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
 import { certifyRationalRail } from './open-rmf-rational-proof.js';
 import { hasSupportedRationalKnots, rationalRailStart, sampleRationalRail, type OpenRmfStation } from './open-rmf-rational-rail.js';
 import { joinFittedSweepSections, splitFittedSweepTrackAtKnots } from './open-rmf-split-solid.js';
+import { transportedSweepAxes } from './rmf-sweep-frames.js';
 import { brepMassProperties, type MassProperties } from './solid-mass.js';
 
 export interface OpenSweepFitReport {
@@ -25,6 +27,8 @@ export interface OpenSweepFitReport {
   readonly frameConvergenceMM: number;
   /** Number of distinct parameters checked on all four fitted tracks. */
   readonly sampleCount: number;
+  /** Signed roll correction distributed by length around a closed rail. */
+  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number };
 }
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
@@ -33,7 +37,7 @@ type Four<T> = [T, T, T, T];
 type Section = Four<Point>;
 type Fit = { knots: number[]; tracks: Four<Curve>; report: OpenSweepFitReport };
 type FitJoin = { parameters: readonly number[]; splits?: readonly number[]; minimumSmoothMultiplicity?: number; fallback?: boolean; extraSpan?: number };
-type RailSpan = { start: number; end: number; poles: Point[] };
+type RailSpan = SweepRailSpan;
 type Station = OpenRmfStation;
 type FramedStation = Station & { corners: Section };
 
@@ -52,16 +56,16 @@ const capChart = (): Section => [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
 // Fixed work limits. The fitter also obeys the 16-pole native surface axis limit.
 const stationIntervals = 64;
 
-function squareSection(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse) {
+function squareSection(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse, scope = 'open') {
   if (outer.length !== 4 || outer.some(side => side.kind !== 'line'))
-    return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one square with straight sides.');
+    return refuse('CAPABILITY', `[OPEN_SWEEP_PROFILE] Fitted ${scope} sweep needs one square with straight sides.`);
   const loop = buildProfileLoop(outer);
   const corners = mapFour(i => sub([...loop.segments[i].start, 0], [...loop.centroid, 0]));
   const sides = mapFour(i => sub(corners[(i + 1) % 4], corners[i]));
   const side = len(sides[0]), lengthSlack = 256 * Number.EPSILON * Math.max(1, geometryScaleMM(corners, outer.map(s => s.start)));
   if (sides.some((vector, i) => Math.abs(len(vector) - side) > lengthSlack
     || Math.abs(dot(vector, sides[(i + 1) % 4])) > lengthSlack * side))
-    return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs a square.');
+    return refuse('CAPABILITY', `[OPEN_SWEEP_PROFILE] Fitted ${scope} sweep needs a square.`);
   return { corners, side, radius: maxOf(corners.map(len)), tags: loop.reversed ? tags?.outer.slice().reverse() : tags?.outer };
 }
 
@@ -144,12 +148,16 @@ function separated(a: readonly Point[], b: readonly Point[], direction: Point, m
   return maxOf(x) + margin < minOf(y) || maxOf(y) + margin < minOf(x);
 }
 
-function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: number, refuse: Refuse): void {
-  const pieces = spans.flatMap(span => quarters(span.poles)).map(poles => ({
-    poles, derivatives: derivativePoles(poles), center: midpoint(poles),
-  }));
+function rangesBetween<T>(pieces: readonly T[], i: number, j: number, closed: boolean): T[][] {
+  const direct = pieces.slice(i, j + 1);
+  return closed && i !== j ? [direct, pieces.slice(j).concat(pieces.slice(0, i + 1))] : [direct];
+}
+
+function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: number, refuse: Refuse, closed = false): void {
+  const quarters_ = spans.flatMap(span => quarters(span.poles));
   let exactCurvature: boolean | undefined;
-  for (const { poles, derivatives } of pieces) {
+  const pieces = (closed ? quarters_.flatMap(splitHalf) : quarters_).map(poles => {
+    const derivatives = derivativePoles(poles);
     const axis = unit(sub(poles[poles.length - 1], poles[0]));
     const speed = minOf(derivatives.map(d => dot(d, axis))) - tolerance;
     if (!(speed > 16 * tolerance))
@@ -160,14 +168,21 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
     if (!(speed ** 2 > (radius + tolerance) * acceleration)
       && !(exactCurvature ??= spans.length === 1 && cubicClearsRadius(spans[0].poles, radius + tolerance)))
       return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The section cannot clear the rail curvature.');
-  }
+    return { poles, derivatives, center: midpoint(poles), curvature: acceleration / speed ** 2 };
+  });
   for (let i = 0; i < pieces.length; i++) for (let j = i; j < pieces.length; j++) {
     const a = pieces[i], b = pieces[j];
     if (i !== j && separated(a.poles, b.poles, sub(b.center, a.center), 2 * radius + tolerance)) continue;
     // With radius below the curvature bound, every framed point moves forward along the rail tangent.
     // Tangents less than 90° apart preserve projection beyond the earlier section's own normal plane.
-    if (pieces.slice(i, j + 1).every(piece => piece.derivatives.every(d =>
-      a.derivatives.every(earlier => dot(d, earlier) > 1e-8 * len(d) * len(earlier))))) continue;
+    if (rangesBetween(pieces, i, j, closed).some(range => {
+      // On a cyclic interval the center moves at least cos(angle) times its length past the
+      // first normal plane. A section offset reaches back at most radius times curvature times
+      // that length, including across the seam, irrespective of roll.
+      const cosine = closed ? (radius + tolerance) * maxOf(range.map(piece => piece.curvature)) + 1e-8 : 1e-8;
+      return range.every(piece => piece.derivatives.every(d =>
+        range[0].derivatives.every(earlier => dot(d, earlier) > cosine * len(d) * len(earlier))));
+    })) continue;
     return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The section cannot be separated from another section of the rail.');
   }
 }
@@ -192,16 +207,10 @@ function sampleRail(path: Curve, spans: RailSpan[], tolerance: number, refuse: R
 }
 
 function rotationMinimizingFrames(stations: readonly Station[], corners: Section, initialX: Point): FramedStation[] {
-  const reflect = (v: Point, axis: Point): Point => sub(v, scale(axis, 2 * dot(v, axis)));
-  let x = initialX;
+  const transported = transportedSweepAxes(stations, initialX);
   return stations.map((station, i) => {
     const { center, tangent } = station;
-    if (i > 0) {
-      const prior = stations[i - 1], chord = unit(sub(center, prior.center));
-      const transported = reflect(x, chord), delta = sub(tangent, reflect(prior.tangent, chord));
-      const next = len(delta) > 1e-12 ? reflect(transported, unit(delta)) : transported;
-      x = unit(sub(next, scale(tangent, dot(next, tangent))));
-    }
+    const x = transported[i];
     const y = cross(tangent, x);
     return { parameter: station.parameter, center, tangent, corners: mapFour(k => add(center, add(scale(x, corners[k][0]), scale(y, corners[k][1])))) };
   });
@@ -338,8 +347,11 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most ${limit} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
 }
 
-function certifyFittedClearance(tracks: Four<Curve>, tolerance: number, refuse: Refuse): void {
-  const rails = tracks.map(track => bezierSpans(track).flatMap(span => quarters(span.poles)));
+function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: number, refuse: Refuse, closed = false): void {
+  const rails = four.map(k => {
+    const pieces = carriers.flatMap(tracks => bezierSpans(tracks[k]).flatMap(span => quarters(span.poles)));
+    return closed ? pieces.flatMap(splitHalf) : pieces;
+  });
   const pieces = rails[0].map((_, index) => {
     const a = rails[0][index], b = rails[1][index], c = rails[2][index], d = rails[3][index];
     const controls = [a, b, c, d];
@@ -353,15 +365,16 @@ function certifyFittedClearance(tracks: Four<Curve>, tolerance: number, refuse: 
   for (let i = 0; i < pieces.length; i++) for (let j = i; j < pieces.length; j++) {
     const a = pieces[i], b = pieces[j];
     if (i !== j && separated(a.hull, b.hull, sub(b.center, a.center), tolerance)) continue;
-    const axes = pieces[Math.floor((i + j) / 2)].axes;
     // The volume chart joins the same four corner splines by bilinear interpolation. Its three partials
     // are convex combinations of the listed control vectors. Column diagonal dominance in a fixed frame
     // makes the averaged Jacobian along any straight parameter segment invertible, so the chart is injective.
-    const dominates = (d: Point, k: number) => dot(d, axes[k]) >
-      Math.abs(dot(d, axes[(k + 1) % 3])) + Math.abs(dot(d, axes[(k + 2) % 3])) + 16 * tolerance;
-    if (pieces.slice(i, j + 1).every(piece => piece.columns.every((column, k) =>
-      column.every(d => dominates(d, k))))) continue;
-    if (fittedSweepIsInjective(tracks)) return;
+    if (rangesBetween(pieces, i, j, closed).some(range => {
+      const axes = range[Math.floor((range.length - 1) / 2)].axes;
+      const dominates = (d: Point, k: number) => dot(d, axes[k]) >
+        Math.abs(dot(d, axes[(k + 1) % 3])) + Math.abs(dot(d, axes[(k + 2) % 3])) + 16 * tolerance;
+      return range.every(piece => piece.columns.every((column, k) => column.every(d => dominates(d, k))));
+    })) continue;
+    if (!closed && fittedSweepIsInjective(carriers[0])) return;
     return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The fitted solid cannot separate two of its parameter ranges.');
   }
 }
@@ -415,6 +428,8 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse): {
     brep: ReturnType<typeof buildBrep>; mass: (density: number) => MassProperties; sweepFit: OpenSweepFitReport;
   } {
+  if (dist(path.controlPoints[0], path.controlPoints[path.controlPoints.length - 1]) === 0)
+    return closedRmfSweep(id, path, outer, holes, tags, frame, refuse);
   if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one section without holes.');
   const mixed = outer.some(side => side.kind === 'arc') && outer.some(side => side.kind === 'line')
     ? admitOpenRmfMixedProfile(outer, tags, refuse) : undefined;
@@ -465,7 +480,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       ? { parameters: knots.slice(1, -1), minimumSmoothMultiplicity: knots.length === 5 ? 3 : undefined } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
     mixed?.maximumUvShift, fitJoin);
-  certifyFittedClearance(fit.tracks, tolerance, refuse);
+  certifyFittedClearance([fit.tracks], tolerance, refuse);
   try {
     const build = (name: string, fitted: Fit) => mixed ? buildOpenRmfMixedBrep(name, mixed, fitted.tracks, refuse)
       : nativeBrep(name, fitted, section.tags);
@@ -475,6 +490,38 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     if (!report.valid || report.topology[0]?.genus !== 0)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
     return { brep, mass: density => brepMassProperties(brep, density), sweepFit: fit.report };
+  } catch (error) {
+    if (error instanceof BrepError) return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] ' + error.message);
+    throw error;
+  }
+}
+
+function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentInput[], holes: readonly (readonly ProfileSegmentInput[])[],
+  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse) {
+  const knots = [...new Set(path.knots)], count = knots.length - 1, [a, b] = curveDomain(path);
+  if (count < 2 || count > 8 || path.weights.some(w => w !== path.weights[0])
+    || !(geometryScaleMM(path.controlPoints) <= CadNumericPolicy.coordinateAbs)
+    || Math.max(Math.abs(a), Math.abs(b)) > CadNumericPolicy.geometryCoordinateAbs
+    || knots.slice(1).some((t, i) => (t - knots[i]) / (b - a) < 1e-4))
+    return refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted closed sweep needs a common-weight cubic rail with two to eight well-spaced knot spans.');
+  if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted closed sweep needs one square without holes.');
+  const section = squareSection(outer, tags, refuse, 'closed');
+  const spans = bezierSpans({ ...path, weights: path.weights.map(() => 1) });
+  const tolerance = linearToleranceMM(geometryScaleMM(path.controlPoints));
+  checkClosedSweepJoins(spans, refuse);
+  certifyRailClearance(spans, section.radius, tolerance, refuse, true);
+  const stations = sampleRail(path, spans, tolerance, refuse);
+  const initial = frame(stations[0].tangent);
+  const fit = fitClosedSweep(id, stations, spans, section.corners, initial[0], Math.min(0.01, section.side * 0.005), refuse);
+  certifyFittedClearance(fit.carriers, tolerance, refuse, true);
+  try {
+    const sections = fit.carriers.map((tracks, i) => nativeBrep(id + '_segment' + (i + 1),
+      { tracks, knots: tracks[0].knots, report: fit.report }, section.tags));
+    const brep = joinFittedSweepSections(id, sections, refuse, true);
+    const report = checkBrep(brep, { strict: true });
+    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== 1)
+      return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted closed sweep did not produce one valid ring: ' + report.issues.join(', '));
+    return { brep, mass: (density: number) => brepMassProperties(brep, density), sweepFit: fit.report };
   } catch (error) {
     if (error instanceof BrepError) return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] ' + error.message);
     throw error;

@@ -16,8 +16,13 @@ test('a cubic fitted Sweep and its tolerance refusal use Sweep labels', () => {
   const cubic = { degree: 3, controlPoints: [0, 1, 2, 3], knots: [0, 0, 0, 0, 1, 1, 1, 1], weights: [1, 1, 1, 1] };
   assert.equal(sweepRepresentationLabel('exact', cubic), 'Fitted open path');
   assert.equal(sweepRepresentationLabel('faceted', cubic), 'Faceted');
+  const closed = { ...cubic, controlPoints: [[1, 2, 3], [2, 3, 4], [0, 1, 2], [1, 2, 3]] };
+  assert.equal(sweepRepresentationLabel('exact', closed), 'Fitted closed path');
+  assert.equal(sweepRepresentationLabel('faceted', closed), 'Faceted');
   const message = '[APPROX_TOLERANCE_NOT_MET] The sampled fit error is 0.0007161 mm. The target is 0.0005000 mm.';
   assert.equal(friendly(message).title, 'The Sweep fit exceeds its tolerance');
+  assert.equal(friendly('[APPROX_TOLERANCE_NOT_MET] The closed Sweep fit error is 0.011 mm.').title, 'The Sweep fit exceeds its tolerance');
+  assert.equal(friendly('[OPEN_SWEEP_RAIL] Fitted closed sweep needs matching velocity and acceleration.').title, 'This rail cannot form a fitted closed Sweep');
   assert.equal(friendly('[SWEEP_SELF_INTERSECTS] The initial square section crosses the rail curvature center.').code, 'SWEEP_SELF_INTERSECTS');
 });
 test('History distinguishes stored path geometry from faceted output without changing the recipe', () => {

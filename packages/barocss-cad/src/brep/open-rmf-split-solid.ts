@@ -53,13 +53,13 @@ function joinReferences(first: Brep, second: Brep, refuse: Refuse) {
   return { vertices, edges };
 }
 
-function outerFaces(id: string, section: Brep, part: number, hasNext: boolean, replaceEdges: ReadonlyMap<string, string>): BrepFaceInput[] {
+function outerFaces(id: string, section: Brep, part: number, hasPrevious: boolean, hasNext: boolean, replaceEdges: ReadonlyMap<string, string>): BrepFaceInput[] {
   const loops = new Map(section.loops.map(loop => [loop.id, loop]));
   const coedges = new Map(section.coedges.map(coedge => [coedge.id, coedge]));
   const prefix = section.source.id;
   return section.faces.filter(face => {
     const sourceId = face.id.slice(face.shell.length + 1);
-    return !(part > 1 && sourceId === prefix + '_start') && !(hasNext && sourceId === prefix + '_end');
+    return !(hasPrevious && sourceId === prefix + '_start') && !(hasNext && sourceId === prefix + '_end');
   }).map(face => {
     const suffix = face.name?.slice(prefix.length);
     const name = suffix && id + suffix + (suffix.startsWith('.side') ? '#' + part : '');
@@ -77,8 +77,9 @@ function outerFaces(id: string, section: Brep, part: number, hasNext: boolean, r
 }
 
 /** Sew adjacent sweep sections by their exact shared profiles and keep only the exterior caps. */
-export function joinFittedSweepSections(id: string, sections: readonly Brep[], refuse: Refuse): Brep {
-  const joints = sections.map((section, i) => i === 0 ? undefined : joinReferences(sections[i - 1], section, refuse));
+export function joinFittedSweepSections(id: string, sections: readonly Brep[], refuse: Refuse, closed = false): Brep {
+  const joints = sections.map((section, i) => i > 0 || closed
+    ? joinReferences(sections[(i + sections.length - 1) % sections.length], section, refuse) : undefined);
   const vertices = sections.flatMap((section, i) => {
     const joint = joints[i];
     return joint ? section.vertices.filter(vertex => !joint.vertices.has(vertex.id)) : section.vertices;
@@ -92,7 +93,7 @@ export function joinFittedSweepSections(id: string, sections: readonly Brep[], r
     })) : section.edges;
   });
   const faces = sections.flatMap((section, i) =>
-    outerFaces(id, section, i + 1, i + 1 < sections.length, joints[i]?.edges ?? new Map()));
+    outerFaces(id, section, i + 1, i > 0 || closed, i + 1 < sections.length || closed, joints[i]?.edges ?? new Map()));
   return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
     bodies: [{ id, kind: 'solid', shells: [{ id: id + '_shell', faces, closed: true }] }] });
 }

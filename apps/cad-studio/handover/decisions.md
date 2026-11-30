@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2374: [Correct the frame of a closed cubic Sweep](notes/closed-cubic-sweep-frame-2026-11-30/README.md), #786. Verify length-based correction, one native ring, Studio History and explicit local Agent approval.
+
 - D2373: [Join a Loft outline to its native circular rim](notes/native-loft-rim-join-2026-11-30/README.md), #820. Recover both original lower joins while preserving rear and foreign visibility.
 
 - D2372: [Project the original facet silhouette](notes/native-facet-outline-2026-11-30/README.md), #862. Use the actual triangle edges and verify both original spheres in desktop Drawing and fresh Open.

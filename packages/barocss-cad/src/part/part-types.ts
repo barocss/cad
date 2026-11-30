@@ -622,7 +622,7 @@ export interface CadPartOutput {
   readonly representation: 'upright' | 'planar' | 'curved' | 'faceted';
   readonly brep: Brep;
   readonly bodyCount: number;
-  /** Sampled fit of a native open-path Sweep, recomputed from its authored rail. */
+  /** Sampled fit of a native Sweep, recomputed from its authored rail. */
   readonly sweepFit?: OpenSweepFitReport;
   /** Closed-reference qualification; mass requires this evaluation's owned live provider. */
   readonly cylindricalWrap?: CylindricalWrapReport;

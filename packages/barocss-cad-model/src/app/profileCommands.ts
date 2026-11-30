@@ -693,7 +693,12 @@ export function racetrackPathPattern({ degree, controlPoints, knots, weights }: 
 
 export function sweepRepresentationLabel(mode: unknown, path?: SweepRail): string {
   // Label the authored span patterns. The kernel checks the geometry.
-  if (mode === 'exact' && path?.degree === 3) return 'Fitted open path';
+  if (mode === 'exact' && path?.degree === 3) {
+    const first = path.controlPoints[0], last = path.controlPoints.at(-1);
+    const closed = Array.isArray(first) && Array.isArray(last) && first.length === 3 && last.length === 3
+      && first.every((x, i) => Number.isFinite(x) && x === last[i]);
+    return closed ? 'Fitted closed path' : 'Fitted open path';
+  }
   if (mode === 'exact' && path?.degree === 2) {
     const { controlPoints, knots, weights } = path, first = weights[0];
     if (racetrackPathPattern(path)) return 'Exact closed racetrack';
@@ -759,7 +764,7 @@ export function retargetSweep(ctx: Ctx, input: { profile: number } | { path: str
 
 export const sweepCurveCommand: Command = {
   id: SWEEP_CURVE, label: 'Sweep', icon: 'cad-sweep', group: 'create', keywords: 'sweep path rail curve along tube wire spring pipe route',
-  hint: 'Carry a finished sketch along a curve: its middle starts at the curve’s start, square to it, and follows it without twisting',
+  hint: 'Carry a finished sketch along a selected curve',
   available: ctx => {
     const profile = oneProfile(ctx);
     if (!profile) return needProfile(ctx);

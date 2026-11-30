@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2373 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2374 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2373](notes/native-loft-rim-join-2026-11-30/README.md), P2 rows 11 and 30. The original Loft lower outline joins the circular rim at both native tangencies in the issue camera and Studio Drawing. The saved shape and views match after fresh Open. [#820](https://github.com/barocss/cad/issues/820)
-- **Next MAIN:** D2374, P5 rows 07 and 30, [#786](https://github.com/barocss/cad/issues/786). Verify the first supported closed rail with accumulated frame rotation. Establish the seam correction against independent transport before admitting a Studio edit.
+- **Current position:** [D2374](notes/closed-cubic-sweep-frame-2026-11-30/README.md), P5 rows 07 and 30. A fitted nonplanar closed cubic Sweep distributes its frame correction by length and joins four native seam edges. Studio edit and fresh Open and the local Agent approval preserve the authored rail. [#786](https://github.com/barocss/cad/issues/786)
+- **Next MAIN:** D2375, P5 rows 07 and 30, [#786](https://github.com/barocss/cad/issues/786). Add the first explicit guide frame for a closed cubic rail. Verify transverse alignment, matched seam directions and refusal when the guide cannot define the frame.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#853](https://github.com/barocss/cad/issues/853) tracks periodic desktop performance checks. D2370 records the first comparable 120-bracket baseline. Revision and adaptive-LOD comparisons remain open. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.
