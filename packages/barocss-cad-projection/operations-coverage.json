@@ -20390,5 +20390,151 @@
       "geometryOrWholeImageProof": false
     },
     "classifierSupplementQualification": "NOT_EXECUTED_SOURCE_PENDING_NOT_ADOPTED"
+  },
+  "facetSavedClassifierSupplementCheckpoint": {
+    "status": "EXTERNAL_SAVED_ORIGINAL_CLASSIFIER_DISPLAY_CONSISTENCY_COMPLETED_BOUNDED_SCOPE",
+    "phase": "Later saved-only supplement; prior Facet whole-owner classifier NOT_EXECUTED label remains historical and unchanged.",
+    "originalOwnerSHA256": "0c0049df3a0d1d57f2f515c185e7257c573adb4c9c3b05b9a45add373fbe6f56",
+    "sourceFreezeSHA256": "2dffec551f36ff1283c1e5f7694145ecd199a3a4e8d0ac3409bc55aee2955d3e",
+    "sourcePeerSHA256": "6af75232030df33d88e7ebc57bf5221ab5d7b93adb13e6e7121f46f6f2a75475",
+    "preImageRulesSHA256": "268856f06a8e75ab1d6ef81db3e5190c21c400f95fa4926bb4c37fa510a8385a",
+    "actualFakeControls": {
+      "tests": 18,
+      "pass": 18,
+      "fail": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "todo": 0,
+      "receiptSHA256": "7d72b5130f217f4787634759ccc098626c53bc0c4b5bd41ec2b7072c7bce4091"
+    },
+    "savedReceiptSHA256": "fdbdf5a8dd4ddf9c7537bfd7165a74b91c8422599572257240056345b38b098b",
+    "savedReportSHA256": "da1499fe14ea77119462e49140c445956cb38eee87738e75ffc4edb49383b8c4",
+    "savedReportBytes": 2411105,
+    "originalClassifierRows": 1935,
+    "retainedClassifierRows": 1935,
+    "selectedInsideRows": 593,
+    "checkedInsideRows": 593,
+    "insideSingleAndTOPRawFillPassed": 593,
+    "insideTOPRGBQualified": 593,
+    "insideTOPRGBPassed": 593,
+    "failedInsideRows": 0,
+    "actualDisplayBindings": 3,
+    "fixedVoids": [
+      {
+        "id": "frame-hole",
+        "world": [
+          0,
+          0,
+          1
+        ],
+        "TOPRawFillPassed": true,
+        "TOPRGBQualified": true,
+        "TOPRGBPassed": true,
+        "expectedRGB": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "id": "box-exterior",
+        "world": [
+          30,
+          5,
+          2.5
+        ],
+        "status": "RAW_ONLY_OUTSIDE_TOP_VIEWPORT",
+        "TOPRawFillPassed": true,
+        "TOPRGBQualified": false,
+        "pixelRead": false
+      }
+    ],
+    "allOutsideOnAndRefusalRowsRetained": true,
+    "outsideDoesNotImplyProjectedVoid": true,
+    "sameNativeBRepAndBothActualRequestGraphsBound": true,
+    "numberAggregateFillAndNonwhiteMaterialOrInkOnly": true,
+    "noSubsetClampPointMoveOrLoopSkipChange": true,
+    "nativeQueries": 0,
+    "newProjections": 0,
+    "newRenders": 0,
+    "replay": false,
+    "sourceAndEvidenceAfterExact": true,
+    "runtime1329Exact": true,
+    "observedMaximumRSSBytes": 523485184,
+    "observedRSSIsCeiling": false,
+    "repositoryCIOrHelperFlagsChanged": false,
+    "sparseCIImplemented": false,
+    "nativeClassifierCorrectnessIndependentlyProved": false,
+    "opaquePrivateStateEquivalent": false,
+    "exactArithmeticQualified": false,
+    "continuousVisibilityQualified": false,
+    "strokeClearanceQualified": false,
+    "pixelOwnershipQualified": false,
+    "generalPhysicalQualified": false,
+    "wholeImageQualified": false,
+    "primaryPromotion": false,
+    "everyOperationEffectIsolated": false,
+    "sphere862Resolved": false,
+    "allOldRootJSONValues78Rows748Exports16FamiliesAndQualityScopesUnchanged": true,
+    "primaryCountsUnchanged": [
+      40,
+      28,
+      6,
+      3,
+      1
+    ],
+    "Band861AndLoft042Unchanged": true,
+    "durableArchive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/4edc40817-facet9-all-inside-saved-consistency",
+    "finalBoundedPeerSHA256": "2ba244d643e1c6117fbb12f8fa15199ad5017ffacdabea4582d22fc87b7b95b7",
+    "externalReproduction": {
+      "node": "/Users/user/.volta/tools/image/node/22.19.0/bin/node",
+      "controls": "/tmp/cad-projection-facet9-saved-point-source-7be/controls.mjs",
+      "savedVerifier": "/tmp/cad-projection-facet9-saved-point-source-7be/supplement.mjs",
+      "savedArguments": [
+        "/absolute/new/facet9-report.json",
+        "2dffec551f36ff1283c1e5f7694145ecd199a3a4e8d0ac3409bc55aee2955d3e"
+      ],
+      "serialGateRequired": true,
+      "newPublicAPIOption": false
+    },
+    "originalClassifierOutcomes": {
+      "inside": 593,
+      "outside": 1338,
+      "on": 3,
+      "originalRefusal": 1
+    },
+    "all1935WereSuccessfulReturns": false,
+    "insideRGBComposition": {
+      "blue": 592,
+      "darkInk": 1,
+      "darkInkRGB": [
+        68,
+        72,
+        81
+      ],
+      "originalWorldPoint": [
+        10,
+        9.9999999,
+        2.5
+      ],
+      "flatBlueOrInteriorClearanceClaim": false
+    },
+    "all36GroupImagesQualified": false,
+    "finalBoundedPeerPath": "/tmp/cad-projection-facet9-saved-point-peer-7be/actual-result-1/ACTUAL_RESULT_REVIEW.json",
+    "finalBoundedPeerFreezeSHA256": "690eb4bca73649af131a800153e5aeaa62e2f1ab063ac0c4b25c794a9b348554",
+    "durableArchiveInventorySHA256": "a82d8f8c677c431bc37d090b7b87e6be86f78431059e03b227a65b89e3829f33",
+    "durableArchiveFiles": 174,
+    "durableArchiveBytes": 140697504,
+    "allInputFilesDurablyReferenced": 2999,
+    "actualSourceGroups": [
+      30,
+      31,
+      32
+    ],
+    "insideRowsPerActualSourceGroup": [
+      2,
+      590,
+      1
+    ]
   }
 }
