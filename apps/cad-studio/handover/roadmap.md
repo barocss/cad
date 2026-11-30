@@ -1,13 +1,13 @@
 # CAD roadmap — current status and execution order
 
-Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2355 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
+Updated 2026-11-30 · Priority authority: D520 · Latest delivery: D2356 · Audit baseline: `ccce78c671c8a5c09718c1cf6005a90027b75adc`
 
 This is the only current status index. Detailed tracks define acceptance; the 34 stable row pages retain scope and issue navigation. Immutable decision notes retain results. Do not append chronological status paragraphs here. [D520 decision](notes/cad-roadmap-replan-2026-11-04/README.md) supersedes D445 execution order and historical next-item text, while retaining its safeguards and bounded proofs.
 
 ## Now and next
 
-- **Current position:** [D2355](notes/rational-open-cubic-sweep-2026-11-30/README.md), P5 rows 07 and 30. The fitted Sweep carries the mixed line-and-arc section along a clamped cubic span with positive unequal weights. Desktop manual Apply, fresh Open and approved local MCP edits agree on the native result. [#785](https://github.com/barocss/cad/issues/785)
-- **Next MAIN:** D2356, P5 rows 07 and 30, [#785](https://github.com/barocss/cad/issues/785). Reproduce and extend the fitted Sweep to a smooth join between two authored rational cubic spans. Preserve the join and its parameter, verify continuity and clearance across both spans, and reopen the edited feature in Studio.
+- **Current position:** [D2356](notes/rational-cubic-sweep-join-2026-11-30/README.md), P5 rows 07 and 30. The fitted Sweep carries the mixed section across two rational cubic Bézier spans with a matched authored velocity. Studio manual Apply and fresh Open agree with the approved local MCP result. [#785](https://github.com/barocss/cad/issues/785)
+- **Next MAIN:** D2357, P5 rows 07 and 30, [#785](https://github.com/barocss/cad/issues/785). Evaluate a clamped two-span rational B-spline with one simple internal knot. Bind the source proof to the original knot and control points, then verify frame, clearance and fitted error before testing the editable result in Studio.
 - **Issue tracking:** When a long thread makes open acceptance hard to find, move each remaining scope to a focused issue. At the top of the original issue, link the successors and the latest verified scenes. Close it once the successors carry the remaining acceptance. Record that closure as a transfer. [Exact Sweep transfer](https://github.com/barocss/cad/issues/10#issuecomment-7258227685)
 - **Separate follow-ups:** Continue Studio App extraction in cohesive parts with affected desktop checks. [#853](https://github.com/barocss/cad/issues/853) tracks periodic desktop performance checks. Its first comparable baseline is NOT_RUN. [#608 Rendering](https://github.com/barocss/cad/issues/608) stays on HOLD. API inventory drift remains open. The issue tracker records [#126](https://github.com/barocss/cad/issues/126), [#613](https://github.com/barocss/cad/issues/613), [#152](https://github.com/barocss/cad/issues/152) and [#22](https://github.com/barocss/cad/issues/22) as closed.
 - **Active repository:** [barocss/cad](https://github.com/barocss/cad), based on `origin/main`. Fetch before work and preserve unexpected changes. The [migration record](../../../docs/migration/README.md) maps the former `local/cad-dev` history and issue numbers.

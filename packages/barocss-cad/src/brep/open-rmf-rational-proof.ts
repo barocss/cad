@@ -125,31 +125,53 @@ function clears(points: readonly Vector[], radius: bigint, coordinateScale: bigi
   return left < right;
 }
 
-/** Sufficient full-interval source clearance. False means unproved, not self-intersecting.
- * The caller owns single-span cubic/nonplanar admission and the independent fitted-solid proof.
+function continuousJoin(values: Vector, weights: Vector, knots: readonly number[], budget: ProofBudget): boolean {
+  if (knots.length === 2) return true;
+  const times = knots.map(binary64Dyadic), exponent = times.reduce((largest, value) => Math.max(largest, value.k), 0);
+  const [start, join, end] = times.map(value => budget.check(value.m << BigInt(exponent - value.k)));
+  // Compare authored D1 on each side. The shared endpoint weight and the cubic degree cancel.
+  const leftFactor = budget.multiply(weights[2], budget.add(end, -join));
+  const rightFactor = budget.multiply(weights[4], budget.add(join, -start));
+  return axes.every(i => budget.multiply(leftFactor, budget.add(values[9 + i], -values[6 + i]))
+    === budget.multiply(rightFactor, budget.add(values[12 + i], -values[9 + i])));
+}
+
+/** Sufficient full-interval source clearance for one or two clamped cubic Bézier spans.
+ * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
-export function rationalCubicClearsRadius(poles: readonly Point[], weights: readonly number[], paddedRadius: number): boolean {
-  if (poles.length !== 4 || weights.length !== 4 || !Number.isFinite(paddedRadius) || paddedRadius < 0
+export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
+  paddedRadius: number): 'clear' | 'uncertified' | 'discontinuous' {
+  const spanCount = knots.length - 1;
+  if ((spanCount !== 1 && spanCount !== 2) || poles.length !== 3 * spanCount + 1
+    || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
-    || weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
+    || weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return 'uncertified';
   const budget = new ProofBudget();
   try {
     const exact = poles.flat().concat(weights, paddedRadius).map(binary64Dyadic);
     const exponent = exact.reduce((largest, value) => Math.max(largest, value.k), 0);
     const scale = budget.check(1n << BigInt(exponent));
     const values = exact.map(value => budget.check(value.m << BigInt(exponent - value.k)));
+    const exactWeights = values.slice(3 * poles.length, -1);
+    if (!continuousJoin(values, exactWeights, knots, budget)) return 'discontinuous';
     // Translate by the original first pole exactly. X and W share the same homogeneous scale.
     const points = poles.map((_, i) => axes.map(axis =>
-      budget.multiply(values[12 + i], budget.add(values[3 * i + axis], -values[axis])))
-      .concat(budget.multiply(values[12 + i], scale)));
-    const originalWeights = points.map(point => point[3]);
-    const originalVelocity = velocityNumerators(points, originalWeights, derivative(originalWeights, budget), budget);
-    if (!acute(transpose(originalVelocity), budget)) return false;
-    const halves = splitHalf(points, budget);
-    // Four fixed proof ranges. The authored curve, its knot units and all fit stations stay unchanged.
-    return halves.every(half => splitHalf(half, budget).every(piece => clears(piece, values[16], scale, budget)));
+      budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
+      .concat(budget.multiply(exactWeights[i], scale)));
+    const spans = spanCount === 1 ? [points] : [points.slice(0, 4), points.slice(3)];
+    const velocities = spans.flatMap(span => {
+      const spanWeights = span.map(point => point[3]);
+      return transpose(velocityNumerators(span, spanWeights, derivative(spanWeights, budget), budget));
+    });
+    // Compare every pair across the whole rail. Positive knot widths preserve coefficient directions.
+    if (!acute(velocities, budget)) return 'uncertified';
+    const radius = values[values.length - 1];
+    // Four proof ranges per span. Subdivision leaves the authored curve and the fit stations intact.
+    const allClear = spans.every(span => splitHalf(span, budget).every(half =>
+      splitHalf(half, budget).every(piece => clears(piece, radius, scale, budget))));
+    return allClear ? 'clear' : 'uncertified';
   } catch (error) {
-    if (error === budget) return false;
+    if (error === budget) return 'uncertified';
     throw error;
   }
 }

@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2356: [Sweep a mixed section across a rational cubic join](notes/rational-cubic-sweep-join-2026-11-30/README.md), #785. Prove matching velocity in the authored knot units and verify the fitted join in desktop Studio and the local Agent.
+
 - D2355: [Sweep a mixed section along a rational open cubic](notes/rational-open-cubic-sweep-2026-11-30/README.md), #785. Keep the native rail parameter, prove clearance and verify the fitted result in desktop Studio and the local Agent.
 
 - D2354: [Compare the revision-pinned edit across local Agent clients](notes/local-agent-client-transport-2026-11-30/README.md), #788. Record the transport bytes, strict-schema boundary, native result and delivered image on one shared edit.

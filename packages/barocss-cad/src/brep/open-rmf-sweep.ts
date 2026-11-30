@@ -10,8 +10,8 @@ import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInpu
 import { cubicClearsRadius } from './open-rmf-curvature.js';
 import { fittedSweepIsInjective } from './open-rmf-jacobian.js';
 import { admitOpenRmfMixedProfile, buildOpenRmfMixedBrep } from './open-rmf-mixed-profile.js';
-import { rationalCubicClearsRadius } from './open-rmf-rational-proof.js';
-import { rationalRailStart, sampleRationalRail, type OpenRmfStation } from './open-rmf-rational-rail.js';
+import { certifyRationalRail } from './open-rmf-rational-proof.js';
+import { hasRationalBezierSpans, rationalRailStart, sampleRationalRail, type OpenRmfStation } from './open-rmf-rational-rail.js';
 import { brepMassProperties, type MassProperties } from './solid-mass.js';
 
 export interface OpenSweepFitReport {
@@ -70,15 +70,12 @@ function bezierSpans(curve: Curve): RailSpan[] {
   }));
 }
 
-function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational' } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on one clamped span.');
+function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on one or two clamped Bézier spans.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
-  const rationalSpan = knots.length === 2 && path.controlPoints.length === 4 && path.weights.length === 4 &&
-    path.knots.length === 8 && path.knots.every((knot, i) => knot === (i < 4 ? start : end)) &&
-    path.weights.every(w => Number.isFinite(w) && w > 0);
-  if ((!commonWeights && !rationalSpan) || knots.length > 21
+  if ((!commonWeights && !hasRationalBezierSpans(path, knots)) || knots.length > 21
     || Math.max(Math.abs(start), Math.abs(end)) > CadNumericPolicy.geometryCoordinateAbs
     || !Number.isFinite(width) || knots.slice(1).some((t, i) => (t - knots[i]) / width < 1e-4)) return unsupported();
   const origin = path.controlPoints[0];
@@ -89,7 +86,7 @@ function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'poly
   if (!relative.some(p => Math.abs(dot(p, normal)) > 10 * tolerance)) return unsupported();
   if (dist(origin, path.controlPoints[path.controlPoints.length - 1]) <= 10 * tolerance)
     return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs distinct rail ends.');
-  if (!commonWeights) return { kind: 'rational' };
+  if (!commonWeights) return { kind: 'rational', knots };
   // A common positive weight is a polynomial gauge. Keep the authored curve intact and check its own D0 below.
   const spans = bezierSpans({ ...path, weights: path.weights.map(() => 1) });
   for (let i = 1; i < spans.length; i++) {
@@ -384,9 +381,12 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail needs a nonzero forward tangent at the start.');
     initial = frame(unit(velocity));
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
-    if (!rationalCubicClearsRadius(path.controlPoints, path.weights, section.radius + tolerance))
+    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance);
+    if (clearance === 'discontinuous')
+      return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
+    if (clearance !== 'clear')
       return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The rational rail cannot certify curvature clearance and separated sections.');
-    const sampled = sampleRationalRail(path, stationIntervals, tolerance);
+    const sampled = sampleRationalRail(path, rail.knots, stationIntervals, tolerance);
     if (!sampled) return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Rational rail stations cannot preserve the authored parameter and coefficients.');
     stations = sampled;
   } else {

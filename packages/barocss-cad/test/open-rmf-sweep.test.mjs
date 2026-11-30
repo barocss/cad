@@ -6,6 +6,7 @@ import {
   evaluateCurve, evaluateSurface, faceGeometry, loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, reevaluate, saveCadPart, surfaceDomain, surfaceEvaluator,
 } from '../dist/index.js';
 import { fittedSweepIsInjective } from '../dist/brep/open-rmf-jacobian.js';
+import { certifyRationalRail } from '../dist/brep/open-rmf-rational-proof.js';
 import { planFittedHelixFilletContact } from '../dist/brep/fitted-helix-fillet-bindings.js';
 import { straightRimCurve } from '../dist/brep/open-rmf-end-cut-bindings.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
@@ -425,6 +426,9 @@ function dBoundary(side, t) {
 
 const rationalRail = { degree: 3, knots: [2, 2, 2, 2, 5, 5, 5, 5],
   controlPoints: [[0, 0, 0], [14, 0, 0], [29, 6, 0], [45, 9, 6]], weights: [1, 3 / 4, 5 / 4, 1] };
+const joinedRationalRail = { degree: 3, knots: [2, 2, 2, 2, 5, 5, 5, 11, 11, 11, 11],
+  controlPoints: [[0, 0, 0], [10, 0, 0], [20, 2, 0], [30, 4, 2], [50, 8, 6], [70, 12, 18], [91, 19, 25]],
+  weights: [3 / 4, 1, 1, 1, 1, 1, 5 / 4] };
 const rationalPlane = { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
 
 function rationalReference(path) {
@@ -441,6 +445,13 @@ function rationalReference(path) {
     return { center, speed, tangent, turn: scale(sub(acceleration, scale(tangent, dot(tangent, acceleration))), 1 / speed) };
   };
   return { at, rate: (t, x) => { const { tangent, turn } = at(t); return scale(tangent, -dot(turn, x)); } };
+}
+
+// Integrate the Bishop equation independently of the production double-reflection transport.
+function referenceFrameStep(rate, t, x, step) {
+  const a = rate(t, x), b = rate(t + step / 2, add(x, scale(a, step / 2)));
+  const c = rate(t + step / 2, add(x, scale(b, step / 2))), d = rate(t + step, add(x, scale(c, step)));
+  return unit(add(x, scale(add(add(a, d), scale(add(b, c), 2)), step / 6)));
 }
 
 test('a rational open cubic keeps its authored parameter and carries the mixed section in a Bishop frame', t => {
@@ -469,10 +480,7 @@ test('a rational open cubic keeps its authored parameter and carries the mixed s
       if (i === 0 || i === intervals) near(dot(sub(native, frame.center), frame.tangent), 0, edgeToleranceMM, 'native end plane');
     }
     if (i === intervals) break;
-    // Integrate x' = -dot(T', x) T independently of the production double-reflection transport.
-    const a = rate(s, x), b = rate(s + step / 2, add(x, scale(a, step / 2)));
-    const c = rate(s + step / 2, add(x, scale(b, step / 2))), d = rate(s + step, add(x, scale(c, step)));
-    x = unit(add(x, scale(add(add(a, d), scale(add(b, c), 2)), step / 6)));
+    x = referenceFrameStep(rate, s, x, step);
   }
   assert.ok(maxDeviationMM <= fit.fitTargetMM, JSON.stringify({ maxDeviationMM, fit }));
   const volume = brepMassProperties(brep, 1).volume;
@@ -495,6 +503,71 @@ test('a rational cubic refuses an initial physical fold and an uncertified retur
   path.weights[1] = 3 / 4;
   assert.throws(() => evaluateCadPart(document(path, dSection(), { mode: 'exact' })),
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL');
+});
+
+test('two rational cubics carry one section through their join at the unequal authored knot widths', t => {
+  const path = joinedRationalRail, authored = document(path, dSection(1, rationalPlane), { mode: 'exact' });
+  const snapshot = evaluateCadPart(authored), [{ brep, sweepFit: fit }] = snapshot.outputs;
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 5, loops: 5, coedges: 18, edges: 9, vertices: 6 });
+  assert.equal(fit.sampleCount, 129);
+  const walls = dTags.map(tag => brep.faces.find(face => face.name === `w.side[${tag}]`).surface);
+  assert.ok(walls.every(wall => surfaceDomain(wall).v.join(',') === '2,11'));
+  const evaluators = walls.map(surfaceEvaluator);
+  const spans = [
+    { start: 2, width: 3, first: 0 },
+    { start: 5, width: 6, first: 3 },
+  ].map(({ start, width, first }) => ({ start, width,
+    ...rationalReference({ controlPoints: path.controlPoints.slice(first, first + 4), weights: path.weights.slice(first, first + 4) }) }));
+  const joinLeft = spans[0].at(1), joinRight = spans[1].at(0);
+  assert.deepEqual(joinLeft.center, joinRight.center);
+  near(distance(scale(joinLeft.tangent, joinLeft.speed / 3), scale(joinRight.tangent, joinRight.speed / 6)), 0, 1e-13, 'authored D1 at join');
+  const intervals = 1024, step = 1 / intervals;
+  let x = rationalPlane.xAxis, lengthMM = 0, maxDeviation = 0, joinDeviation = 0;
+  for (const { start, width, at, rate } of spans) {
+    for (let i = 0; i <= intervals; i++) {
+      const s = i * step, { speed, ...local } = at(s), v = start + width * s;
+      const frame = { ...local, x, y: cross(local.tangent, x) };
+      lengthMM += speed * step / 3 * (i === 0 || i === intervals ? 1 : i % 2 ? 4 : 2);
+      for (const [side, wall] of evaluators.entries()) {
+        const u = ((i * 607) % 997 + 0.5) / 997;
+        const [px, py] = dBoundary(side, u);
+        const deviation = distance(wall(u, v), sectionPoint(frame, [px - dCenter, py]));
+        maxDeviation = Math.max(maxDeviation, deviation);
+        if (v === 5) joinDeviation = Math.max(joinDeviation, deviation);
+      }
+      if (i === intervals) break;
+      x = referenceFrameStep(rate, s, x, step);
+    }
+  }
+  const volume = brepMassProperties(brep, 1).volume, expectedVolume = lengthMM * Math.PI / 2;
+  assert.ok(maxDeviation <= fit.fitTargetMM, JSON.stringify({ maxDeviation, joinDeviation, fit }));
+  near(volume, expectedVolume, 0.005, 'two-span volume');
+  const reopened = loadCadPart(saveCadPart(snapshot));
+  assert.deepEqual(reopened.document, snapshot.document);
+  assert.deepEqual(reopened.outputs[0].brep, brep);
+  t.diagnostic(JSON.stringify({ lengthMM, volume, expectedVolume, maxDeviation, joinDeviation, fit }));
+});
+
+test('the rational join refuses matching tangent direction at a different authored velocity', () => {
+  const cases = [
+    { ...joinedRationalRail, weights: [3 / 4, 1, 1, 1, 3 / 4, 1, 5 / 4] },
+    { ...joinedRationalRail, knots: [2, 2, 2, 2, 5, 5, 5, 8, 8, 8, 8] },
+  ];
+  for (const path of cases) {
+    assert.throws(() => evaluateCadPart(document(path, dSection(1, rationalPlane), { mode: 'exact' })),
+      error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL' && /same velocity/.test(error.message));
+  }
+});
+
+test('two locally clear rational cubics still require whole-rail section separation', () => {
+  const path = { ...joinedRationalRail,
+    controlPoints: [[0, 0, 0], [10, 0, 0], [20, 10, 0], [25, 30, 2], [35, 70, 6], [20, 90, 13], [-10, 106, 16]] };
+  assert.equal(certifyRationalRail(path.controlPoints.slice(0, 4), path.weights.slice(0, 4), [2, 5], 2), 'clear');
+  assert.equal(certifyRationalRail(path.controlPoints.slice(3), path.weights.slice(3), [5, 11], 2), 'clear');
+  assert.throws(() => evaluateCadPart(document(path, dSection(1, rationalPlane), { mode: 'exact' })),
+    error => error instanceof CadPartError && /OPEN_SWEEP_CLEARANCE/.test(error.message));
 });
 
 test('a large tangent acceleration does not create a false rational initial fold', () => {
