@@ -5,9 +5,10 @@ import type { Curve, Point } from '../types.js';
 
 export type OpenRmfStation = { parameter: number; center: Point; tangent: Point };
 
-/** Clamped cubics with three or four spans can use at most five interior entries. */
+/** Three-span clamped cubics allow five interior entries. Four-span cubics allow six. */
 export function hasSupportedMultiSpanInterior(knots: readonly number[], interior: readonly number[]): boolean {
-  if (knots.length < 4 || knots.length > 5 || interior.length > 5) return false;
+  const maximumInteriorEntries = knots.length === 4 ? 5 : 6;
+  if (knots.length < 4 || knots.length > 5 || interior.length > maximumInteriorEntries) return false;
   const joins = [...new Set(interior)];
   return joins.length === knots.length - 2 && joins.every((knot, i) => knot === knots[i + 1])
     && interior.every((knot, i) => (i === 0 || knot >= interior[i - 1]) && knot !== interior[i + 3]);

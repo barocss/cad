@@ -83,15 +83,9 @@ for (const simple of joins) {
   });
 }
 
-test('four spans with two double knots still require clearance and reject three double knots', () => {
+test('four spans with two double knots still require clearance', () => {
   const path = rail(8.5);
   const turning = { ...path, controlPoints: [[0, 0, 0], [10, 0, 0], [25, 4, 0], [38, 16, 2], [40, 28, 3], [38, 36, 5], [29, 42, 7], [14, 49, 9], [0, 50, 10]] };
   assert.throws(() => evaluateCadPart(document(turning)),
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_CLEARANCE');
-
-  const tooMany = { ...path, knots: [2, 2, 2, 2, 5, 5, 8.5, 8.5, 12, 12, 16, 16, 16, 16],
-    controlPoints: [...path.controlPoints.slice(0, 4), [30, 3, 1], ...path.controlPoints.slice(4)],
-    weights: [...path.weights.slice(0, 4), 1, ...path.weights.slice(4)] };
-  assert.throws(() => evaluateCadPart(document(tooMany)),
-    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL' && /entries counting repeats/.test(error.message));
 });

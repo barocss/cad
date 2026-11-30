@@ -54,6 +54,7 @@ const fitPoleCounts = [8, 12, 16];
 // A two-join fit has three degree-five carriers with shared endpoints. Give each
 // carrier up to two extra knots, within the native limit of 16 poles per wall.
 const threeCarrierPoleCounts = [16, 19, 22];
+const fourCarrierPoleCounts = [21, 25, 29];
 // Five entries at the split and four at each simple join require 19 poles.
 // With at most two more, the longest clamped carrier still has at most 16.
 const fourSpanSplitPoleCounts = [19, 20, 21];
@@ -75,7 +76,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most five entries counting repeats and at most three entries at each knot.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or at most five entries counting repeats across two interior knots, or at most six across three. Each knot admits up to three entries.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -290,6 +291,7 @@ function bindAffineTracks(tracks: Four<Curve>, uvShift: number): Four<Curve> {
 }
 
 function fitCounts(layout: FitJoin | undefined): readonly number[] {
+  if (layout?.splits?.length === 3) return fourCarrierPoleCounts;
   if (layout?.splits?.length === 2) return threeCarrierPoleCounts;
   if (layout?.splits?.length === 1 && layout.parameters.length === 3) return fourSpanSplitPoleCounts;
   return fitPoleCounts;
@@ -336,7 +338,11 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   if (!Number.isFinite(sampledDeviationMM))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] Fitted open sweep exceeded the wall coefficient limits.');
   const threeCarrierLimit = join?.parameters.length === 3 ? 11 : 8;
-  const limit = join?.splits?.length === 2 ? threeCarrierLimit : fitPoleCounts[fitPoleCounts.length - 1];
+  const splitCount = join?.splits?.length;
+  const defaultLimit = splitCount === 2 ? threeCarrierLimit : fitPoleCounts[fitPoleCounts.length - 1];
+  // Each split shares a pole. The extra knots divide evenly among the four charts.
+  const fourCarrierLimit = (fourCarrierPoleCounts[fourCarrierPoleCounts.length - 1] + 3) / 4;
+  const limit = splitCount === 3 ? fourCarrierLimit : defaultLimit;
   return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most ${limit} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
 }
 
