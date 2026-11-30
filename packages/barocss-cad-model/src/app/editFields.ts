@@ -31,7 +31,7 @@ import type { StudioDoc } from '../engine/doc';
 // sketch node, so every feature made from it follows).
 import { sectionLabel, frameGeometry, HOLE_PLANE, withExtrusionHeight, type Axis, type Dim, type FrameCorners, type FrameNotch, type HolePattern, type ModelNode, type SketchNode } from '../engine/doc';
 import { outlineFields } from '../sketch/outlineFields';
-import { racetrackPathPattern, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist } from './profileCommands';
+import { closedCubic, racetrackPathPattern, sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist } from './profileCommands';
 import { outlineOf } from '../sketch/loops';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import type { BearingAssemblyContext, BearingAssemblyInput } from '../engine/bearingContext';
@@ -508,7 +508,19 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       const rectangle = node.mode === 'exact' && sketch?.kind === 'sketch' && sketch.profile === 'rectangle'
         && !sketch.holes?.length && racetrackPathPattern(node.path);
       const fields = sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
-      if (node.sectionLaw || node.guide) {
+      if ((node.sectionLaw || node.frameLaw) && !node.guide && closedCubic(node.path)) fields.push({
+        kind: 'choice', key: 'sweepFrame', label: 'Section frame', options: sweepFrameOptions,
+        get: n => self<typeof node>(n).frameLaw ?? 'automatic',
+        set: (n, value) => {
+          const current = self<typeof node>(n);
+          if (value === 'frenet') return replace(n, i, { ...current, frameLaw: 'frenet' });
+          if (value !== 'automatic') return [...n];
+          const updated = { ...current, sectionLaw: current.sectionLaw ?? { twist: 0, scale: 1 } };
+          delete updated.frameLaw;
+          return replace(n, i, updated);
+        },
+      });
+      if (node.sectionLaw || node.guide || node.frameLaw) {
         fields.push({
           kind: 'number', key: sweepMidpointTwist.key, label: sweepMidpointTwist.label, unit: '°',
           get: n => self<typeof node>(n).sectionLaw?.twist ?? 0,

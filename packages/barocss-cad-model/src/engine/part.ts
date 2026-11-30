@@ -206,6 +206,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'sweep-curve': return { ...at, kind: 'sweep-curve', sketch: id(node.sketch), path: node.path,
       ...(node.guide !== undefined ? { guide: node.guide?.path ?? node.guide } : {}),
       ...(node.sectionLaw !== undefined ? { sectionLaw: node.sectionLaw } : {}),
+      ...(node.frameLaw !== undefined ? { frameLaw: node.frameLaw } : {}),
       ...(node.mode !== undefined ? { mode: node.mode } : {}) };
     case 'loft': {
       const guidedOrFramed = Object.hasOwn(node, 'guide') || Object.hasOwn(node, 'guides') || node.sections.some(s => Object.hasOwn(s, 'frame'));

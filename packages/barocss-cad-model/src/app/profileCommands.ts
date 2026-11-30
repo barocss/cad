@@ -673,6 +673,8 @@ const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? []);
 
 export const SWEEP_CURVE = 'sweep-curve';
 
+export const sweepFrameOptions = [{ value: 'automatic', label: 'Automatic' }, { value: 'frenet', label: 'Frenet' }];
+
 export const sweepMidpointTwist = { key: 'sweepTwist', label: 'Midpoint twist', kind: 'deg', min: -180, max: 180 } as const;
 export const sweepMidpointScale = { key: 'sweepScale', label: 'Midpoint scale', kind: 'ratio', min: 0 } as const;
 
@@ -684,7 +686,7 @@ const sweepRepresentations = [
 
 type SweepRail = { degree: number; controlPoints: readonly unknown[]; knots: readonly number[]; weights: readonly number[] };
 
-function closedCubic(path: SweepRail): boolean {
+export function closedCubic(path: SweepRail): boolean {
   const first = path.controlPoints[0], last = path.controlPoints.at(-1);
   return path.degree === 3 && Array.isArray(first) && Array.isArray(last) && first.length === 3 && last.length === 3
     && first.every((x, i) => Number.isFinite(x) && x === last[i]);
@@ -796,15 +798,21 @@ export const sweepCurveCommand: Command = {
     const closed = values?.representation === 'exact' && typeof rail !== 'string' && closedCubic(rail.path);
     const guides = closed ? sweepGuideChoices(ctx.doc, rail.path, ctx.direct?.[0]) : [];
     const guideField: Field[] = guides.length ? [{ key: 'guide', label: 'Section guide', kind: 'choice',
-      options: [{ value: '', label: 'Automatic' }, ...guides.map(({ value, label }) => ({ value, label }))] }] : [];
-    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...guideField, ...(closed ? [sweepMidpointTwist, sweepMidpointScale] : []),
+      options: [{ value: '', label: 'Automatic' }, ...guides.map(({ value, label }) => ({ value, label }))],
+      when: v => v.sweepFrame !== 'frenet' }] : [];
+    const frameFields: Field[] = closed ? [{ key: 'sweepFrame', label: 'Section frame', kind: 'choice', options: sweepFrameOptions }] : [];
+    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...frameFields, ...guideField,
+      ...(closed ? [sweepMidpointTwist, sweepMidpointScale] : []),
       ...opFields(!!(p && baseOf(ctx, p.node) && !exactSweepMode(values?.representation)))];
   },
   defaults: (ctx): Values => {
     const p = oneProfile(ctx);
-    return { representation: 'faceted', guide: '', sweepTwist: 0, sweepScale: 1, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
+    return { representation: 'faceted', guide: '', sweepFrame: 'automatic', sweepTwist: 0, sweepScale: 1, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
   },
-  derive: (_ctx, values, changed) => changed.includes('representation') ? { ...values, op: 'new' } : values,
+  derive: (_ctx, values, changed) => {
+    if (changed.includes('sweepFrame') && values.sweepFrame === 'frenet') return { ...values, guide: '' };
+    return changed.includes('representation') ? { ...values, op: 'new' } : values;
+  },
   steps: (ctx, values) => {
     const profile = oneProfile(ctx), path = pickedPath(ctx);
     return [
@@ -821,13 +829,15 @@ export const sweepCurveCommand: Command = {
     if (mode) {
       if (v.op === 'join' || v.op === 'cut') throw refusal('VALUE', 'Exact Sweep creates a new body.');
       const closed = mode === 'exact' && closedCubic(path.path);
+      const frameLaw = closed && v.sweepFrame === 'frenet' ? 'frenet' : undefined;
+      if (frameLaw && v.guide) throw refusal('VALUE', 'Choose Frenet or a section guide.');
       const guide = closed && v.guide
         ? sweepGuideChoices(ctx.doc, path.path, ctx.direct?.[0]).find(item => item.value === v.guide)?.guide : undefined;
       if (closed && v.guide && !guide)
         throw refusal('VALUE', 'Choose a visible closed cubic guide with the same knots as the rail.');
       const sectionLaw = closed ? { twist: Number(v.sweepTwist ?? 0), scale: Number(v.sweepScale ?? 1) } : undefined;
       return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path, mode,
-        ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}) });
+        ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}), ...(frameLaw ? { frameLaw } : {}) });
     }
     return combine(withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path }), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },

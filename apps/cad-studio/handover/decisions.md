@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2378: [Add a Frenet frame to fitted closed cubic Sweep](notes/closed-cubic-sweep-frenet-2026-11-30/README.md), #786. Verify curvature, the one-sided seam and the Studio History and Agent flows.
+
 - D2377: [Carry a centered square opening along a closed cubic Sweep](notes/closed-cubic-sweep-opening-2026-11-30/README.md), #786. Verify the independent inner shell, native ownership and Studio Section and reopen.
 
 - D2376: [Vary twist and scale along a closed cubic Sweep](notes/closed-cubic-sweep-section-law-2026-11-30/README.md), #786. Verify independent controls, native seam, History and local Agent approval.

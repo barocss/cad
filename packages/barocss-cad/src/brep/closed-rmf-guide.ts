@@ -1,5 +1,6 @@
 import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
 import type { Point } from '../types.js';
+import { bernsteinVectorLowerBound } from './bernstein-vector-bound.js';
 import { checkClosedSweepJoins, cubicMotion, type ClosedSweepGuide, type SweepRailSpan } from './closed-rmf-fit.js';
 
 const cubic = [1, 3, 3, 1], quadratic = [1, 2, 1], quintic = [1, 5, 10, 10, 5, 1];
@@ -13,23 +14,6 @@ function crossPoles(offset: Point[], velocity: Point[]): Point[] {
   return poles;
 }
 
-/** One positive projected Bernstein hull excludes a tangent alignment over the whole interval. */
-function transverseBound(poles: Point[], speed: number, threshold: number, depth: number): number {
-  const axis = unit(poles.reduce((a, b) => add(a, b), [0, 0, 0]));
-  const lower = poles.reduce((n, p) => Math.min(n, dot(axis, p)), Infinity);
-  if (lower > threshold) return (lower - threshold) / speed;
-  if (!depth) return 0;
-  const left = [poles[0]], right = [poles[poles.length - 1]];
-  let row = poles;
-  while (row.length > 1) {
-    const previous = row;
-    row = previous.slice(1).map((p, i) => lerp(previous[i], p, 0.5));
-    left.push(row[0]); right.push(row[row.length - 1]);
-  }
-  const first = transverseBound(left, speed, threshold, depth - 1);
-  return first > 0 ? Math.min(first, transverseBound(right.reverse(), speed, threshold, depth - 1)) : 0;
-}
-
 export function prepareClosedSweepGuide(rail: readonly SweepRailSpan[], guide: readonly SweepRailSpan[],
   tolerance: number, refuse: (code: 'GEOMETRY', detail: string) => never): ClosedSweepGuide {
   checkClosedSweepJoins(guide, refuse, 'guide');
@@ -40,7 +24,7 @@ export function prepareClosedSweepGuide(rail: readonly SweepRailSpan[], guide: r
     const speed = velocity.reduce((n, v) => Math.max(n, len(v)), 0);
     const reach = poles.reduce((n, p) => Math.max(n, len(p)), 0);
     const roundoff = 512 * Number.EPSILON * Math.max(1, speed * reach);
-    const bound = transverseBound(crossPoles(poles, velocity), speed, tolerance * speed + roundoff, 8);
+    const bound = bernsteinVectorLowerBound(crossPoles(poles, velocity), tolerance * speed + roundoff, 8) / speed;
     if (!(bound > 0))
       return refuse('GEOMETRY', '[SWEEP_GUIDE] The guide does not give a nonzero transverse direction along the entire rail.');
     minimumTransverseMM = Math.min(minimumTransverseMM, bound);

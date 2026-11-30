@@ -28,6 +28,7 @@ interface ExactSweepInput {
   readonly path: Curve;
   readonly guide?: Curve;
   readonly sectionLaw?: ClosedSweepSectionLaw;
+  readonly frameLaw?: 'frenet';
   readonly xAxis: Point;
   readonly yAxis: Point;
   readonly sideTags?: SideTags;
@@ -1537,7 +1538,9 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
 
 /** Build a native solid by carrying a profile along a selected world-space path. */
 export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
-  const { id, mode, outer, holes = [], path, guide, sectionLaw, xAxis, yAxis, sideTags } = input;
+  const { id, mode, outer, holes = [], path, guide, sectionLaw, frameLaw, xAxis, yAxis, sideTags } = input;
+  if (frameLaw && (mode !== 'exact' || path.degree !== 3 || guide))
+    return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail without a section guide.');
   if (sectionLaw && (mode !== 'exact' || path.degree !== 3))
     return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
   if (guide && (mode !== 'exact' || path.degree !== 3))
@@ -1575,7 +1578,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     return place({ brep: brepFromPrismatic(prism, { id }), mass: density => prismaticMassProperties(prism, density) }, axes, offset);
   }
 
-  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide, sectionLaw);
+  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide, sectionLaw, frameLaw);
 
   const perpendicularEnds = perpendicularQuarterEnds(path, refuse);
   if (perpendicularEnds) {

@@ -256,3 +256,59 @@ test('closed Sweep rejects an off-center, oversized or extra opening and preserv
     assert.throws(() => evaluateCadPart(withOpening(holes)), err => err.code === 'OPEN_SWEEP_PROFILE');
   }
 });
+
+function closedFrame(path = rail) {
+  const doc = authored(path);
+  return { ...doc, features: [doc.features[0], { ...doc.features[1], frameLaw: 'frenet' }] };
+}
+
+test('Frenet tracks the principal normal and keeps the one-sided torsion at native joins', () => {
+  for (const planar of [false, true]) {
+    const points = planar ? controlPoints.map(([x, y]) => [x, y, 0]) : controlPoints;
+    const snapshot = evaluateCadPart(closedFrame({ ...rail, controlPoints: points })), [out] = snapshot.outputs;
+    const { brep, sweepFit } = out;
+    const check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid, check.issues.join(', '));
+    assert.deepEqual(check.topology.map(x => [x.genus, x.shells]), [[1, 1]]);
+    assert.equal(sweepFit.closure.correctionRadians, 0);
+    assert.ok(sweepFit.closure.frenetMinimumCurvaturePerMM > 0);
+    assert.equal(sweepFit.spanCount, 16);
+    const expected = (span, t, x) => {
+      const [a,b,c,d] = points.slice(3*span,3*span+4), q = 1-t;
+      const v = a.map((p,i) => q*q*(b[i]-p)+2*q*t*(c[i]-b[i])+t*t*(d[i]-c[i]));
+      const a2 = a.map((p,i) => q*(c[i]-2*b[i]+p)+t*(d[i]-2*c[i]+b[i]));
+      const unit = p => p.map(x => x/Math.hypot(...p));
+      const cross = (a,b) => a.map((_,i) => a[(i+1)%3]*b[(i+2)%3]-a[(i+2)%3]*b[(i+1)%3]);
+      const bAxis = unit(cross(v,a2)), nAxis = cross(bAxis,unit(v));
+      return a.map((p,i) => q**3*p+3*q*q*t*b[i]+3*q*t*t*c[i]+t**3*d[i]+x*nAxis[i]-bAxis[i]);
+    };
+    const walls = brep.faces.filter(f => f.name.startsWith('w.side0#')).map(f => f.surface);
+    for (const [i, surface] of walls.entries()) {
+      const [lo, hi] = surfaceDomain(surface).v, span = Math.floor(i/4);
+      for (const s of [0,0.31,1]) {
+        const t = lo + (hi-lo)*s;
+        assert.ok(distance(evaluateSurface(surface,0.75,t),expected(span,t-span,0.5)) < (s % 1 ? 0.01 : 1e-11));
+      }
+      const next = walls[(i+1)%walls.length], u=0.75, start=surfaceDomain(next).v[0], left=evaluateSurfaceD1(surface,u,hi), right=evaluateSurfaceD1(next,u,start);
+      assert.deepEqual(left.point,right.point);
+      if ((i+1)%4===0) {
+        const h=1e-5, peer=(span+1)%4;
+        const p=expected(span,1,0.5), p1=expected(span,1-h,0.5), p2=expected(span,1-2*h,0.5);
+        const q=expected(peer,0,0.5), q1=expected(peer,h,0.5), q2=expected(peer,2*h,0.5);
+        const dl=p.map((x,k)=>(3*x-4*p1[k]+p2[k])/(2*h)), dr=q.map((x,k)=>(-3*x+4*q1[k]-q2[k])/(2*h));
+        assert.ok(distance(left.dv,dl)<4e-6 && distance(right.dv,dr)<4e-6);
+        assert.ok(planar ? distance(left.dv,right.dv)<1e-10 : distance(left.dv,right.dv)>0.01);
+      }
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep,brep);
+  }
+});
+
+test('Frenet refuses curvature zero between stations and does not override a selected guide', async () => {
+  const { prepareClosedSweepFrenet } = await import('../dist/brep/closed-rmf-frenet.js');
+  const poles = [[0,-.07044499699999998,0],[1/3,.10012400299999999,0],[2/3,-.142306997,0],[1,.20226200299999997,0]];
+  assert.throws(() => prepareClosedSweepFrenet([{ start:0,end:1,poles }], (_,message) => { throw new Error(message); }), /nonzero curvature/);
+  const doc=closedFrame();
+  doc.features[1].guide=guideCurve(8,20);
+  assert.throws(() => evaluateCadPart(doc), err => err.code==='SWEEP_FRENET');
+});
