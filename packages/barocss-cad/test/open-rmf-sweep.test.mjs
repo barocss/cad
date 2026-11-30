@@ -423,6 +423,95 @@ function dBoundary(side, t) {
   return scale(points.reduce((sum, p, k) => add(sum, scale(p, factors[k])), [0, 0]), 1 / weight);
 }
 
+const rationalRail = { degree: 3, knots: [2, 2, 2, 2, 5, 5, 5, 5],
+  controlPoints: [[0, 0, 0], [14, 0, 0], [29, 6, 0], [45, 9, 6]], weights: [1, 3 / 4, 5 / 4, 1] };
+const rationalPlane = { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+
+function rationalReference(path) {
+  const homogeneous = path.controlPoints.map((pole, i) => [...scale(pole, path.weights[i]), path.weights[i]]);
+  const derivatives = poles => poles.slice(1).map((pole, i) => scale(sub(pole, poles[i]), poles.length - 1));
+  const d1 = derivatives(homogeneous), d2 = derivatives(d1);
+  const casteljau = (poles, t) => poles.length === 1 ? poles[0] : casteljau(poles.slice(1).map((pole, i) => mix(poles[i], pole, t)), t);
+  const at = t => {
+    const h = casteljau(homogeneous, t), v = casteljau(d1, t), a = casteljau(d2, t);
+    const center = scale(h.slice(0, 3), 1 / h[3]);
+    const velocity = scale(sub(v.slice(0, 3), scale(center, v[3])), 1 / h[3]);
+    const acceleration = scale(sub(sub(a.slice(0, 3), scale(center, a[3])), scale(velocity, 2 * v[3])), 1 / h[3]);
+    const speed = length(velocity), tangent = scale(velocity, 1 / speed);
+    return { center, speed, tangent, turn: scale(sub(acceleration, scale(tangent, dot(tangent, acceleration))), 1 / speed) };
+  };
+  return { at, rate: (t, x) => { const { tangent, turn } = at(t); return scale(tangent, -dot(turn, x)); } };
+}
+
+test('a rational open cubic keeps its authored parameter and carries the mixed section in a Bishop frame', t => {
+  const authored = document(rationalRail, dSection(1, rationalPlane), { mode: 'exact' });
+  const snapshot = evaluateCadPart(authored), [{ brep, sweepFit: fit }] = snapshot.outputs;
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 5, loops: 5, coedges: 18, edges: 9, vertices: 6 });
+  assert.equal(report.topology[0].genus, 0);
+  assert.ok(report.maximumPcurveGap <= edgeToleranceMM && report.maximumEdgeSurfaceGap <= edgeToleranceMM);
+  const walls = dTags.map(tag => brep.faces.find(face => face.name === `w.side[${tag}]`).surface);
+  assert.ok(walls.every(surface => surfaceDomain(surface).v.join(',') === '2,5'));
+  const evaluateWalls = walls.map(surfaceEvaluator);
+  const { at, rate } = rationalReference(rationalRail);
+  const intervals = 1024, step = 1 / intervals;
+  let x = rationalPlane.xAxis, maxDeviationMM = 0, lengthMM = 0;
+  for (let i = 0; i <= intervals; i++) {
+    const s = i * step, { speed, ...local } = at(s);
+    const frame = { ...local, x, y: cross(local.tangent, x) };
+    lengthMM += speed * (i === 0 || i === intervals ? 1 : i % 2 ? 4 : 2);
+    for (const [side, wall] of evaluateWalls.entries()) {
+      const u = ((i * 607) % 997 + 0.5) / 997;
+      const [px, py] = dBoundary(side, u);
+      const native = wall(u, 2 + 3 * s);
+      maxDeviationMM = Math.max(maxDeviationMM, distance(native, sectionPoint(frame, [px - dCenter, py])));
+      if (i === 0 || i === intervals) near(dot(sub(native, frame.center), frame.tangent), 0, edgeToleranceMM, 'native end plane');
+    }
+    if (i === intervals) break;
+    // Integrate x' = -dot(T', x) T independently of the production double-reflection transport.
+    const a = rate(s, x), b = rate(s + step / 2, add(x, scale(a, step / 2)));
+    const c = rate(s + step / 2, add(x, scale(b, step / 2))), d = rate(s + step, add(x, scale(c, step)));
+    x = unit(add(x, scale(add(add(a, d), scale(add(b, c), 2)), step / 6)));
+  }
+  assert.ok(maxDeviationMM <= fit.fitTargetMM, JSON.stringify({ maxDeviationMM, fit }));
+  const volume = brepMassProperties(brep, 1).volume;
+  near(volume, lengthMM * step / 3 * Math.PI / 2, 0.005, 'rational D section volume');
+  const reopened = loadCadPart(saveCadPart(snapshot));
+  assert.deepEqual(reopened.document, snapshot.document);
+  assert.deepEqual(reopened.outputs[0].brep, brep);
+  assert.deepEqual(reopened.outputs[0].sweepFit, fit);
+  t.diagnostic(JSON.stringify({ lengthMM: lengthMM * step / 3, volume, maxDeviationMM, fit }));
+});
+
+test('a rational cubic refuses an initial physical fold and an uncertified return', () => {
+  const fold = dSection(45, rationalPlane);
+  assert.throws(() => evaluateCadPart(document(rationalRail, fold, { mode: 'exact' })),
+    error => error instanceof CadPartError && error.code === 'SWEEP_SELF_INTERSECTS');
+  const returning = { ...rationalRail, controlPoints: [[0, 0, 0], [14, 0, 0], [-21, 6, 0], [4, 9, 6]] };
+  assert.throws(() => evaluateCadPart(document(returning, dSection(1, rationalPlane), { mode: 'exact' })),
+    error => error instanceof CadPartError && /OPEN_SWEEP_CLEARANCE/.test(error.message));
+  const { path } = helixRail(2, Math.PI);
+  path.weights[1] = 3 / 4;
+  assert.throws(() => evaluateCadPart(document(path, dSection(), { mode: 'exact' })),
+    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL');
+});
+
+test('a large tangent acceleration does not create a false rational initial fold', () => {
+  const path = { ...rationalRail, controlPoints: [[0, 0, 0], [1.1e-6, 3.3e-7, 0], [0, 10, 0], [0, 0, 10]],
+    weights: [1e-6, 1e6, 100, 1] };
+  const tangent = unit(path.controlPoints[1]), normal = [-tangent[1], tangent[0], 0];
+  const half = 1460.4992390106993;
+  const initialSpeed = 3 * path.weights[1] / path.weights[0] * length(path.controlPoints[1]);
+  const curvature = 6 * path.weights[2] / path.weights[0] * dot(path.controlPoints[2], normal) / initialSpeed ** 2;
+  assert.ok(curvature * half * Math.SQRT2 < 1, 'the initial section lies inside the curvature radius');
+  const profile = { ...square, min: [-half, -half], max: [half, half], plane: {
+    origin: [0, 0, 0], normal: tangent, xAxis: scale(sub(normal, [0, 0, 1]), Math.SQRT1_2),
+  } };
+  assert.throws(() => evaluateCadPart(document(path, profile, { mode: 'exact' })),
+    error => error instanceof CadPartError && /OPEN_SWEEP_CLEARANCE/.test(error.message));
+});
+
 test('a mixed D section carries rational quarter arcs through a full open cubic turn', t => {
   const { path, spans } = helixRail(), reference = authoredReference(spans);
   const snapshot = evaluateCadPart(document(path, dSection(), { mode: 'exact' }));
