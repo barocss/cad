@@ -90,7 +90,7 @@ test('a short arc with a nondyadic tangent intersection still refuses', () => {
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
 });
 
-test('a nonquarter span beyond 90 degrees stays outside the single short-arc case', () => {
+test('a long nonquarter arc still needs an exact remainder tangent intersection', () => {
   const unsupported = [[-23 / 32, -0.75], [-0.5, -1], [0.5, -0.625], [0.5, 0.625], [-0.5, 1], [-23 / 32, 0.75]];
   assert.throws(() => evaluateCadPart(withSection(sectionFrom(unsupported))),
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');

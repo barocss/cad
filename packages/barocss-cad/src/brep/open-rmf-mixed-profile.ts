@@ -12,7 +12,6 @@ type Dyadic = { m: bigint; k: number };
 type PlaneVector = readonly [Dyadic, Dyadic];
 const lineKnots = [0, 0, 1, 1];
 const quadraticStart = [0, 0, 0];
-const quadraticKnots = [0, 0, 0, 1, 1, 1];
 const axes = [0, 1, 2];
 
 export interface OpenRmfMixedProfile {
@@ -100,7 +99,7 @@ function shortArc(a: PlaneVector, b: PlaneVector): { handle: PlaneVector; weight
 
 /** A bounded sufficient convexity admission: positive circular arcs and forward joins turn once. */
 export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with quarter-turn arcs or short arcs with exact tangent intersections, and at most eight sides.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with exact arc controls and at most eight sides.');
   if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
   const loop = buildProfileLoop(outer);
   const tangents: { start: PlaneVector; end: PlaneVector }[] = [];
@@ -112,37 +111,38 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
       tangents.push({ start: along, end: along });
       return { kind: 'curve', id, degree: 1, knots: lineKnots, controlPoints: [start, end], weights: [1, 1] };
     }
+    const original = outer[loop.reversed ? outer.length - 1 - index : index];
+    if (original.kind !== 'arc' || original.direction !== (loop.reversed ? 'cw' : 'ccw')) return unsupported();
     const center: Point = [segment.center[0], segment.center[1], 0];
     const first = differenceXY(start, center), last = differenceXY(end, center);
     const quarter = quarterTurn(first), half = quarterTurn(quarter), threeQuarters = quarterTurn(half);
-    const radii = [first, quarter, half, threeQuarters];
-    const quarters = radii.findIndex(([x, y]) => same(x, last[0]) && same(y, last[1]));
-    if (segment.sweep <= 0) return unsupported();
+    const quarterRadii = [first, quarter, half, threeQuarters];
+    const exactQuarter = quarterRadii.findIndex(([x, y]) => same(x, last[0]) && same(y, last[1]));
+    // On a counter-clockwise arc the remainder is strictly inside one of these four quadrants.
+    const quarters = exactQuarter >= 0 ? exactQuarter
+      : quarterRadii.findIndex(radial => crossXY(radial, last).m > 0n && dotXY(radial, last).m > 0n);
+    if (exactQuarter === 0 || quarters < 0) return unsupported();
+    const remainder = exactQuarter < 0 ? shortArc(quarterRadii[quarters], last) : undefined;
+    if (exactQuarter < 0 && !remainder) return unsupported();
 
+    const radii = quarterRadii.slice(0, quarters + 1);
+    if (remainder) radii.push(last);
+    const spanCount = radii.length - 1, arcTangents = radii.map(quarterTurn);
     const cx = binary64Dyadic(center[0]), cy = binary64Dyadic(center[1]);
     const atRadius = ([x, y]: PlaneVector): Point => [stored(plus(cx, x), refuse), stored(plus(cy, y), refuse), 0];
-    if (quarters < 1) {
-      const span = shortArc(first, last);
-      if (!span) return unsupported();
-      const from = quarter, to = quarterTurn(last);
-      tangents.push({ start: from, end: to });
-      if (crossesWindingCut(from, to)) wraps++;
-      return { kind: 'curve', id, degree: 2, knots: quadraticKnots,
-        controlPoints: [start, atRadius(span.handle), end], weights: [1, span.weight, 1] };
-    }
-    const arcTangents = [quarter, half, threeQuarters, first];
     const points: Point[] = [start], weights = [1], knots = quadraticStart.slice();
-    for (let i = 0; i < quarters; i++) {
+    for (let i = 0; i < spanCount; i++) {
       const [x, y] = radii[i], [nextX, nextY] = radii[i + 1];
+      const tail = i === quarters ? remainder : undefined;
       // For a quarter turn the tangent intersection is the sum of its two radii.
-      const handle = atRadius([plus(x, nextX), plus(y, nextY)]);
-      const next = i === quarters - 1 ? end : atRadius(radii[i + 1]);
-      points.push(handle, next); weights.push(Math.SQRT1_2, 1);
-      if (i < quarters - 1) knots.push((i + 1) / quarters, (i + 1) / quarters);
+      const handle = atRadius(tail?.handle ?? [plus(x, nextX), plus(y, nextY)]);
+      const next = i === spanCount - 1 ? end : atRadius(radii[i + 1]);
+      points.push(handle, next); weights.push(tail?.weight ?? Math.SQRT1_2, 1);
+      if (i < spanCount - 1) knots.push((i + 1) / spanCount, (i + 1) / spanCount);
       if (crossesWindingCut(arcTangents[i], arcTangents[i + 1])) wraps++;
     }
     knots.push(1, 1, 1);
-    tangents.push({ start: arcTangents[0], end: arcTangents[quarters] });
+    tangents.push({ start: arcTangents[0], end: arcTangents[spanCount] });
     return { kind: 'curve', id, degree: 2, knots, controlPoints: points, weights };
   });
   // A join turns counter-clockwise by at most 90 degrees. Only a lower-to-upper

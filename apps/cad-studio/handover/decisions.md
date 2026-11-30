@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2368: [Sweep a long nonquarter circular arc](notes/open-sweep-long-arc-2026-11-30/README.md), #785. Split at exact quarter radii and preserve the short remainder and both native cap trims.
+
 - D2367: [Sweep a short nonquarter circular arc](notes/open-sweep-short-arc-2026-11-30/README.md), #785. Preserve the original endpoints, exact tangent intersection and native cap trims.
 
 - D2366: [Sweep a section with an oblique-radius quarter arc](notes/open-sweep-oblique-quarter-arc-2026-11-30/README.md), #785. Use exact quarter rotations and keep the original rational circle controls and cap trims.
