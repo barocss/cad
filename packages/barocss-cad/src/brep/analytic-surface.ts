@@ -189,7 +189,7 @@ export function surfaceOf(face: BrepFace, tol: number): Surf {
  * or `other` for any other surface.
  */
 export type FaceGeometry = { readonly kind: 'plane'; readonly o: P3; readonly n: P3 } | { readonly kind: 'cylinder'; readonly c: P3; readonly a: P3; readonly r: number; readonly out: 1 | -1 } | { readonly kind: 'other' };
-export function faceGeometry(face: BrepFace, scaleMM = 1): FaceGeometry {
+export function readFaceGeometry(face: BrepFace, scaleMM = 1): FaceGeometry {
   // (A facet face: a plane when the whole region is flat — sketches, mates, glue and sections keep working on a
   // flat mesh face — else other. Never thrown on.)
   if (face.surface.kind === 'facets') {

@@ -1583,7 +1583,7 @@
       "extrudeProfileWithHoles [value]": "import,types|src/brep/brep-sweep.ts:function|q8cXmGg6j9Ra2TvvNXIk1UefiLPJssTGTqH0CEw3wto",
       "extrudedProfileError [value]": "import,types|src/features/extruded-profile-solid.ts:function|skg-m9aB_iHnXLoAurDYtDKZ4-4dh3YbcohHBef861w",
       "extrudedSurface [value]": "import,types|src/features/extruded-profile-solid.ts:function|kbsL9JVLFCeH5za4-pRsS0SS4v83M43rzaAjfEirYZs",
-      "faceGeometry [value]": "import,types|src/brep/analytic-surface.ts:function|_oSV-oDkDV9YC44n1reuBy3UCEhA2iruLnYGZ_IorDs",
+      "faceGeometry [value]": "import,types|src/brep/analytic-boolean.ts:function|_oSV-oDkDV9YC44n1reuBy3UCEhA2iruLnYGZ_IorDs",
       "facetArea [value]": "import,types|src/mesh/facet-patch.ts:function|1HkoNm3NdLs70xe8UHiz0bDlLoxIX8-vkiX2gr9y53M",
       "facetBoolean [value]": "import,types|src/mesh/facet-boolean.ts:function|yktMjmi2Q8Qd_OlmO_RkFI3OGbsooPuz8AzA_LPbMps",
       "facetBooleanError [value]": "import,types|src/mesh/facet-boolean.ts:function|J4p6A7DeZArYhvS4lLZ9aCpedTiCCd_0GKRvgl0XUmM",

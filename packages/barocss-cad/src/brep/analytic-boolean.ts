@@ -44,11 +44,12 @@ import { maxAt, maxOf, minAt, minOf } from '../core/extent.js';
 import { finiteRuledContactIntervals, finiteRuledRollingTool, type FiniteRuledRollingTool } from './finite-ruled-contact.js';
 import { prepareFittedStockInteriorProof } from './fitted-stock-volume-proof.js';
 import {
-  arcAt, faceGeometry, normalOut, nurbsNormal, nurbsParam, paramAt, surfaceOf, to2, to3, to3Extended, TWO_PI, wrap,
+  arcAt, normalOut, nurbsNormal, nurbsParam, paramAt, readFaceGeometry, surfaceOf, to2, to3, to3Extended, TWO_PI, wrap,
   type Curve3, type Cylinder, type FaceGeometry, type FiniteContactRange, type GFace, type Nurbs, type P3, type Plane, type Surf,
 } from './analytic-surface.js';
 
-export { faceGeometry, type FaceGeometry };
+export type { FaceGeometry };
+export function faceGeometry(face: BrepFace, scaleMM = 1): FaceGeometry { return readFaceGeometry(face, scaleMM); }
 export type AnalyticBooleanOperation = 'union' | 'intersection' | 'difference';
 
 // Fractions along a curve where it is checked (sample points, fixed).
