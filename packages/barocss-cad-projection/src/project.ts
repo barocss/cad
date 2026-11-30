@@ -17,6 +17,8 @@ export interface ProjectionOptions extends HiddenLineOptions {
   orientation?: Orientation;
   /** Optional opaque body/face colors. Empty or omitted preserves the original projection document. */
   fills?: readonly ProjectionFillSelection[];
+  /** Optional higher curve tessellation for curved-boundary face fills, independent of HLR segmentsPerQuarter. */
+  fillSegmentsPerQuarter?: number;
 }
 export interface ProjectionDiagnostic { code: string; view?: string; edge?: string; item?: string; message: string }
 export interface ProjectionView { id: string; projection: BrepProjection; fills?: readonly ProjectedFill[] }
@@ -64,13 +66,14 @@ function validVector(value: unknown): value is readonly [number, number, number]
 }
 function projectSelected(breps: readonly Brep[], selected: readonly { id: string; view: HiddenLineView }[], options: ProjectionOptions, preparedFills?: ResolvedFillSelections): ProjectionDocument {
   if (options.segmentsPerQuarter !== undefined && (!Number.isInteger(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)) throw new Error('segmentsPerQuarter must be a positive integer.');
+  if (options.fillSegmentsPerQuarter !== undefined && (!Number.isInteger(options.fillSegmentsPerQuarter) || options.fillSegmentsPerQuarter < 1 || options.fillSegmentsPerQuarter > 128)) throw new Error('fillSegmentsPerQuarter must be an integer from 1 to 128.');
   const resolvedFills = preparedFills ?? resolveFillSelections(breps, options.fills);
   const diagnostics: ProjectionDiagnostic[] = [];
   const views = selected.map(({ id, view }) => {
     if (!view || !validVector(view.toward) || !validVector(view.up) || !Number.isFinite(Math.hypot(...view.toward)) || Math.hypot(...view.toward) === 0 || !Number.isFinite(Math.hypot(...view.up)) || Math.hypot(...view.up) === 0) throw new Error('A view needs finite, nonzero toward and up directions.');
     const projection = projectBrepHiddenLines(breps, view, options);
     for (const edge of projection.edges) if (edge.pieces.some(p => p.curve.kind === 'polyline')) diagnostics.push({ code: 'POLYLINE_APPROXIMATION', view: id, edge: edge.name, message: 'The kernel supplies sampled polyline geometry for this edge or silhouette.' });
-    return resolvedFills ? { id, projection, fills: projectFillVisibility(breps, projection, resolvedFills.faceColors, { segmentsPerQuarter: options.segmentsPerQuarter }).fills } : { id, projection };
+    return resolvedFills ? { id, projection, fills: projectFillVisibility(breps, projection, resolvedFills.faceColors, { segmentsPerQuarter: options.fillSegmentsPerQuarter ?? options.segmentsPerQuarter }).fills } : { id, projection };
   });
   const notes = ['Visibility is computed by the kernel from tessellated faces and sampled curve probes.', 'Non-circular curves and general silhouettes can use tessellation-derived geometry.', 'SVG preserves analytic kernel arcs; PNG uses sampled arc strokes.'];
   if (resolvedFills) notes.push('Opaque fills are clipped vectors from tessellated surface geometry and retain its approximation limits.');
