@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2371: [Hide the cylinder rim behind the native Band](notes/native-band-rim-cover-2026-11-30/README.md), #861. Verify strict forward hits on the original bounded ruled surface and preserve the desktop Drawing on fresh Open.
+
 - D2370: [Desktop performance baseline for 120 placed brackets](notes/placed-brackets-desktop-baseline-2026-11-30/README.md), #853. Measure one fixed scene and verify native bounds, picks, placement and Save/Open.
 
 - D2369: [Tessellate the original blind-thread termination](notes/blind-face-thread-planar-tessellation-2026-11-30/README.md), #864. Refine crossing display chords at their original edge parameters and verify the desktop and projection consumers.

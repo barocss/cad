@@ -13,6 +13,7 @@
 import { faceGeometry } from './analytic-boolean.js';
 import { authoredBrepEdgeRadii } from './authored-circle-nominal.js';
 import type { Brep } from './brep-core.js';
+import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
 import { createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
@@ -92,6 +93,7 @@ interface Candidate {
   /** Where visibility is tested at s (default `at`): a circle's chord on the tessellation, so its own faces' facets do not stand in front of it. */
   probe?(s: number): Point;
   rimHidden?(s: number): boolean;
+  foreignBandHidden?(s: number): boolean;
   axialRim?: true;
   axialRimDuplicate?: { owner: Candidate; interval: [number, number] };
   /** Sample parameters (increasing, from s0 to s1). */
@@ -148,6 +150,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const meshSources = breps.map(b => meshOf(b, perQuarter)), meshes = meshSources.map(source => source.mesh);
   const nativeLoftProbe = createNativeLoftProbe(breps, P, toward);
   const proveAxialRim = createAxialTorusRimProof(toward);
+  const reserveBandCover = createNativeBandCover(breps, right, up, toward);
   const rimBudget = new Error('Native rim binding budget exhausted');
   let rimBindingWork = 0, rimQueryWork = 0;
   const proveRim = convexCylinderRimSupport(toward, {
@@ -332,6 +335,11 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         }
         const nativeHidden = rim?.nativeHidden;
         const front = rim;
+        const bandCover = reserveBandCover?.(bi, work);
+        const bandHidden = bandCover ? (s: number): boolean => {
+          const t = theta(s), co = Math.cos(t), si = Math.sin(t);
+          return bandCover([C[0] + U[0] * co + V[0] * si, C[1] + U[1] * co + V[1] * si], D(at(s)) + eps);
+        } : undefined;
         const nominalRadius = authoredRadii?.get(edge.id);
         const projectedCircle: ProjectedCircle = { center: circle.c, radius: circle.r, normal, full, sweep: total };
         if (sphereRim) projectedCircle.exteriorSilhouette = true;
@@ -340,6 +348,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
           probe: axialRim?.outer || sphereRim ? at : front ? s => { const p = at(s); return front(p) ? p : probe(s); } : probe,
           rimHidden: nativeHidden ? s => nativeHidden(at(s), eps) : undefined,
+          foreignBandHidden: bandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, stepsCount) };
         into.push(arc);
@@ -468,7 +477,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         }, P, minRun);
       }
     }
-    return intervals(c, s => !c.rimHidden?.(s) && !hidden((c.probe ?? c.at)(s), c), P, minRun);
+    return intervals(c, s => !c.rimHidden?.(s) && !hidden((c.probe ?? c.at)(s), c) && !c.foreignBandHidden?.(s), P, minRun);
   };
   const visibleRuns = new Map<Candidate, [number, number, boolean][]>();
   for (const c of candidates) {
