@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2382: [Sweep across two double knots on a four-span rational rail](notes/rational-sweep-four-span-two-double-2026-11-30/README.md), #785. Verify two exact shared sections and native derivative continuity at the simple knot.
+
 - D2381: [Sweep across an adjacent double and triple knot](notes/rational-sweep-adjacent-repeated-knots-2026-11-30/README.md), #785. Verify matching source velocities, two exact native section joins and Studio Save and reopen.
 
 - D2380: [Add the binormal frame to fitted closed cubic Sweep](notes/closed-cubic-sweep-binormal-2026-11-30/README.md), #786. Verify tagged side orientation, singular-rail refusal, one-sided native derivatives and the approved History edit.

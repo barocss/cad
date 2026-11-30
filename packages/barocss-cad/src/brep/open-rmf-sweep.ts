@@ -75,7 +75,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats, or one double and one triple interior knot.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats, or five entries arranged as a double and a triple or as two doubles and a simple.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -335,7 +335,8 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   }
   if (!Number.isFinite(sampledDeviationMM))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] Fitted open sweep exceeded the wall coefficient limits.');
-  const limit = join?.splits?.length === 2 ? 8 : fitPoleCounts[fitPoleCounts.length - 1];
+  const threeCarrierLimit = join?.parameters.length === 3 ? 11 : 8;
+  const limit = join?.splits?.length === 2 ? threeCarrierLimit : fitPoleCounts[fitPoleCounts.length - 1];
   return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most ${limit} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
 }
 

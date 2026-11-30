@@ -5,12 +5,14 @@ import type { Curve, Point } from '../types.js';
 
 export type OpenRmfStation = { parameter: number; center: Point; tangent: Point };
 
-/** Admit a triple and a double in either order on three spans, or keep the four-entry limit. */
+/** Admit five entries for a double and triple on three spans, or two doubles and a simple on four spans. */
 export function hasSupportedMultiSpanInterior(knots: readonly number[], interior: readonly number[]): boolean {
   if (knots.length < 4 || knots.length > 5) return false;
   const adjacentRepeated = knots.length === 4 && interior.length === 5
     && interior[1] === knots[1] && interior[3] === knots[2];
-  if (interior.length > 4 && !adjacentRepeated) return false;
+  const twoDoubles = knots.length === 5 && interior.length === 5
+    && interior.every((knot, i) => knot !== interior[i + 2]);
+  if (interior.length > 4 && !adjacentRepeated && !twoDoubles) return false;
   const joins = [...new Set(interior)];
   return joins.length === knots.length - 2 && joins.every((knot, i) => knot === knots[i + 1])
     && interior.every((knot, i) => i === 0 || knot >= interior[i - 1]);
