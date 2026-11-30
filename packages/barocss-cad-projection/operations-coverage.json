@@ -348,6 +348,15 @@
         "original-band19-callback6-group18-all-f-k-band-native-ray"
       ],
       "scope": "Post-image bounded q12 drawing-quality failure #861. Root 17 saved-math controls and exact Fraction/Bernstein native/actual emitted-point ray certificate pass; each distinct ray has a front-facing opaque Band hit at its own projected coordinates, depth >0.495 mm. Whole original19 basis/all f,k,band outputs retained; no new native queries/renders in proof. No mesh/probe cause, upstream-main repro, regression, general exact-HLR contract, whole interval/image or group050 qualification."
+    },
+    {
+      "id": "face-thread8-g12-projection-failure-3fe7-864",
+      "state": "recorded-failure",
+      "artifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/3fe7f9789-face-thread8-saved-projection-failure/INVENTORY.json",
+      "scope": "Complete original face-thread8 native memory criteria accepted; source-bound actual blind8/thread6 group12 outputth threw PROJECTION_FAILED in one camera and one aggregate four-view q12 request.52complete+2partial docs/156assets,missing6 forG12; whole pipelineFAILED. Saved artifacts/provenance and published#864/readback/handoff are separate; no exact face/cause/native geometry/main/whole-image proof.",
+      "caseIds": [
+        "original-face-thread8-callback3-group12-blind8-thread6-projection-failure"
+      ]
     }
   ],
   "features": [
@@ -836,16 +845,31 @@
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
-        "state": "not-yet-selected",
-        "source": null,
-        "note": "Select a small admitted native case from this owner before implementation."
+        "state": "recorded",
+        "source": "packages/barocss-cad/test/face-thread.test.mjs",
+        "note": "Whole original8 native criteria accepted. Actual callback3/group12/call29 outputth (blind8/thread6) failed both single and aggregate four-view q12 Projection requests24/25; #864. No original selected checkOutput report or exact failing face/cause certificate.",
+        "callback": 3,
+        "group": 12,
+        "retainedCall": 29,
+        "importedInvocation": 41,
+        "outputs": [
+          "th"
+        ],
+        "sourceOwnerSHA256": "4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f"
       },
-      "status": "not-run",
-      "evidence": [],
+      "status": "recorded-failure",
+      "evidence": [
+        "face-thread8-g12-projection-failure-3fe7-864"
+      ],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Select one admitted face-thread input from the owning source, then add a bounded native-to-Projection case.",
-      "evidenceCases": []
+      "nextAction": "Investigate #864 using the complete unchanged original8 owner and actual blind8/thread6 group12 BRep/requests24/25; identify the real triangulation owner/branch before a scoped fix. Preserve missing6 assets and failed pipeline; do not drop this group, bypass strict Scene or tune inputs/q/caps/tolerances/heap. Full471 and new packed validation remain not run.",
+      "evidenceCases": [
+        {
+          "evidence": "face-thread8-g12-projection-failure-3fe7-864",
+          "case": "original-face-thread8-callback3-group12-blind8-thread6-projection-failure"
+        }
+      ]
     },
     {
       "kind": "face-fillet",
@@ -21068,6 +21092,200 @@
       "consumerPreparationFailureBeforeMutationOrSubjectExecutionPreserved": true,
       "nativeOrProjectionFailureInThatPreparation": false,
       "sourceAndCriteriaUnchangedByPreparationCorrection": true
+    }
+  },
+  "faceThreadWholeOwnerProjectionFailureCheckpoint": {
+    "status": "ORIGINAL_NATIVE8_ACCEPTED_WHOLE_PROJECTION_PIPELINE_FAILED_G12_RECORDED_NOT_QUALIFIED",
+    "originalOwner": "packages/barocss-cad/test/face-thread.test.mjs",
+    "originalSHA256": "4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f",
+    "sourceFiles": 10,
+    "historicalScope": {
+      "priorPrimaryStatus": "not-run",
+      "remaining38AuditAnd21MetadataFixes": "Preserved exactly as their earlier source-only checkpoint, not relabelled as this execution.",
+      "priorFullRound441AndPacked": "Historical FullRound-only scope; no FaceThread471/new packed run inherited."
+    },
+    "primaryStatusChange": {
+      "kind": "face-thread",
+      "before": "not-run",
+      "after": "recorded-failure",
+      "other77RowsAndAllVariantsUnchanged": true,
+      "reason": "Status definition permits an actual bounded acceptance failure after admitted native criteria; this is not pass/input refusal and not an unexecuted case.",
+      "currentCounts": {
+        "current-pass": 40,
+        "not-run": 27,
+        "historical-only": 6,
+        "recorded-pass": 3,
+        "recorded-failure": 2
+      }
+    },
+    "rootPureAndTypes": {
+      "controls": 29,
+      "strictAllConformanceES2022NoDOM": "PASS",
+      "skipLibCheck": false,
+      "receiptSHA256": "09345a011245702fe85750929bdd92ff80a2df244e6f9af2431674bd7c42bd25"
+    },
+    "nativeAndLive": {
+      "rootSession": 12100,
+      "exitCode": 1,
+      "accepted": false,
+      "receiptSHA256": "65b2958518521a1239be9cd161a5d86ff919c3db1808b8c479734ba14f17a1b1",
+      "originalNativeCallbacks": 8,
+      "modelGroups": 27,
+      "orderedOutputOccurrences": 27,
+      "brepOccurrences": 27,
+      "producerAttempts": 42,
+      "originalExpectedThrows": 15,
+      "retainedRows": 87,
+      "originalImportedInvocations": 114,
+      "selectors": 27,
+      "reports": 44,
+      "originalSurfacePointReports": 8,
+      "originalExchangeReturns": 1,
+      "nativeMemoryAcceptance": true,
+      "nativeRecordPersisted": true,
+      "nativeOwnDescriptorBeforeAfterParity": true,
+      "sourceGuardsPassed": true,
+      "projectionAttempts": 54,
+      "returnedCompleteDocuments": 52,
+      "thrownPartialDocuments": 2,
+      "rawDocumentsSavedIncludingPartial": 54,
+      "existingValidatedSVGPNGAssets": 156,
+      "missingAssets": [
+        "000012-four.png",
+        "000012-four.svg",
+        "000012-single.png",
+        "000012-single.svg",
+        "000012-small.png",
+        "000012-small.svg"
+      ],
+      "fullPipelineAccepted": false
+    },
+    "failedCase": {
+      "caseId": "original-face-thread8-callback3-group12-blind8-thread6-projection-failure",
+      "callback": 3,
+      "group": 12,
+      "retainedCall": 29,
+      "importedInvocation": 41,
+      "output": "th",
+      "nativeBrepRef": 70379,
+      "nativeOwnDescriptorNodesBoundToEachRequest": 4580,
+      "singleRequest": 24,
+      "aggregateFourRequest": 25,
+      "fourIndependentViewsFailedProved": false,
+      "diagnostic": "PROJECTION_FAILED: B-rep: Planar face could not be triangulated",
+      "documentComplete": false,
+      "documentPartial": true,
+      "coverageItem": "original-12-output-0",
+      "originalSelectedCheckOutputCalls": 0,
+      "originalMassReport": 30,
+      "originalMassVolume": 8818.852216613706,
+      "selectedTopologyCounts": {
+        "bodies": 1,
+        "shells": 1,
+        "faces": 65,
+        "loops": 66,
+        "coedges": 284,
+        "edges": 142,
+        "vertices": 80
+      },
+      "countsAreObservedInventoryNotGeometryOracle": true
+    },
+    "savedIntegrity": {
+      "receiptSHA256": "a3ccfa829e988e182da1b383fb1ffa22c20f8814b97ce3e672d017f1e2529475",
+      "auditCompleted": true,
+      "artifactIntegrityVerified": true,
+      "fullPipelineAccepted": false,
+      "localExistingPNG": 78,
+      "localExistingSVG": 78,
+      "mirrorExistingPNG": 78,
+      "mirrorExistingSVG": 78,
+      "wirePairs": 115,
+      "gzipStreamsChecked": 230,
+      "everyWireJSONParsed": false,
+      "rawFilenameCompleteSuffixIsNotSemanticProof": true,
+      "nativeQueries": 0,
+      "newRenders": 0,
+      "sourceAndInputAfterExact": true
+    },
+    "savedExtraction": {
+      "resultSHA256": "5c461443f26032314cd03a4df67862d031c0cc2118655747081a04b8c32ad72e",
+      "all54RequestsReviewed": true,
+      "actualInputBrepAndRequestProvenanceComplete": true,
+      "sourceAndInputAfterExact": true,
+      "nativeReplayOrNewQueryOrRender": false,
+      "errorMessageEmitter": "packages/barocss-cad/src/brep/brep-tessellate.ts:277 triangulatePolygonWithHoles",
+      "helperUsedByPlanarCylinderAndGenericUVPaths": true,
+      "physicalPlanarFaceProved": false,
+      "actualFaceOrInnerCallerOrCauseProved": false,
+      "capturedStackAccessorsInvoked": false,
+      "directInnerKernelStackEstablished": false
+    },
+    "originalSave": {
+      "bytes": 318,
+      "sha256": "0bb4132a84aff923c8c76a843230d064b98afcbd3eb552c2a508c6dbaacaf5dd",
+      "beforeOriginalCallerLoad": true,
+      "localAndMirrorExact": true
+    },
+    "issue": {
+      "url": "https://github.com/barocss/cad/issues/864",
+      "published": true,
+      "readbackTitleAndBodyExact": true,
+      "authorizedParentHandoffShared": true,
+      "publicationReceiptSHA256": "7a76785119bd2aab012a60718e30cbe84622dc09e4ca8f9bf20ab521b9fba0b0"
+    },
+    "archives": {
+      "failedLive": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/3fe7f9789-face-thread8-failed-live-capture",
+        "inventorySHA256": "c0cc31109bc844afe70a13424217c6567922a80d512ea2e793525eb3cc6ad2f6",
+        "files": 1719,
+        "links": 2,
+        "bytesCopied": 227432370,
+        "pipelineAccepted": false
+      },
+      "savedExtraction": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/3fe7f9789-face-thread8-saved-projection-failure",
+        "inventorySHA256": "fb4bc8f10210d2aa297c5e24c9b8b86078feb17963108d9e976bf79a939d6433",
+        "files": 40,
+        "bytesCopied": 25790831,
+        "originalPipelineAccepted": false
+      },
+      "savedIntegrity": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/3fe7f9789-face-thread8-failed-saved-integrity",
+        "inventorySHA256": "11925ce005293c9cc4ce807752442cf6761d246443ef0d08c7511dd5c411978d",
+        "files": 17,
+        "bytesCopied": 2090739,
+        "auditReceiptSHA256": "a3ccfa829e988e182da1b383fb1ffa22c20f8814b97ce3e672d017f1e2529475",
+        "fullPipelineAccepted": false
+      },
+      "issueAndHandoff": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/3fe7f9789-face-thread8-issue864-handoff",
+        "inventorySHA256": "7a448e92d5d92c7c9c39377f3a319416cf62ef89200295010f1e2363fce74d94",
+        "files": 23,
+        "bytesCopied": 671337,
+        "issue": "https://github.com/barocss/cad/issues/864",
+        "readbackExactAndHandoffShared": true
+      }
+    },
+    "unexecuted": {
+      "full471NewPackageSuite": "NOT_RUN",
+      "newFaceThreadPackedConsumer": "NOT_RUN",
+      "consumerCandidateSHA256": "7bc57e853cf33006f0da542bff781b3c4ae54b5942d8726bceb3c51404c82262",
+      "consumerApplied": false,
+      "nextDriveRecommendation": "source-only/unapplied, no inherited pass"
+    },
+    "limits": {
+      "independentStrictNativeValidity": false,
+      "nativeCoefficientTrimFullRayRGBBridge": "HELD",
+      "idealHelixOrCircleProof": false,
+      "privateCacheEquivalence": false,
+      "geometryQualified": false,
+      "nativeVisibilityOrCauseQualified": false,
+      "upstreamCurrentMainRuntimeReproduced": false,
+      "wholeImageQualified": false,
+      "generalPhysicalQualified": false,
+      "sparseCIImplemented": false,
+      "primaryPassPromotion": false,
+      "sourceQualityCriteriaInputsQCapsTolerancesHeapChanged": false
     }
   }
 }
