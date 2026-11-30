@@ -56,8 +56,8 @@ test('four-span admission still bounds the number of repeated knots and requires
   assert.throws(() => evaluateCadPart(document(turning)),
     error => error instanceof CadPartError && /OPEN_SWEEP_CLEARANCE/.test(error.message));
 
-  const repeated = { ...rail, knots: [2, 2, 2, 2, 5, 5, 5, 8.5, 8.5, 12, 16, 16, 16, 16],
-    controlPoints: [...rail.controlPoints.slice(0, 4), [34, 5, 3], [37, 5, 3], [40, 6, 4], ...rail.controlPoints.slice(4)],
-    weights: [...rail.weights.slice(0, 4), 1, 1, 1, ...rail.weights.slice(4)] };
+  const repeated = { ...rail, knots: [2, 2, 2, 2, 5, 5, 5, 8.5, 8.5, 12, 12, 16, 16, 16, 16],
+    controlPoints: [...rail.controlPoints.slice(0, 4), [34, 5, 3], [37, 5, 3], [40, 6, 4], [42, 6, 4], ...rail.controlPoints.slice(4)],
+    weights: [...rail.weights.slice(0, 4), 1, 1, 1, 1, ...rail.weights.slice(4)] };
   assert.throws(() => evaluateCadPart(document(repeated)), error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL');
 });

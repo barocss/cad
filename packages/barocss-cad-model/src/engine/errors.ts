@@ -230,7 +230,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Use a common-weight cubic loop with matching velocity and acceleration at every span join and at the seam.' },
   { text: /OPEN_SWEEP_RAIL/i,
     title: 'This rail cannot form a fitted Sweep',
-    hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, or two or three interior knots with at most five entries counting repeats and at most three entries at each knot.' },
+    hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, or at most five entries counting repeats across two interior knots, or at most six across three. Each knot admits up to three entries.' },
   { text: /\[OPEN_SWEEP_PROFILE\] Fitted closed sweep/i,
     title: 'This section cannot form a fitted closed Sweep',
     hint: 'Use one square with straight sides and no holes.' },
