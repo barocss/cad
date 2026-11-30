@@ -1,0 +1,403 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { brepMassProperties, extrudeProfileWithHoles } from '@barocss/cad';
+import { PhysicsError } from '../src/index.ts';
+import { admitCadSurfaceProxy } from '../src/cad-proxy.ts';
+import {
+  checkAssemblyStability,
+  checkMotionClearance,
+  simulateDropSettle,
+} from '../src/engineering.ts';
+
+const near = (actual, expected, tol = 1e-6) =>
+  assert.ok(
+    Number.isFinite(actual) && Math.abs(actual - expected) <= tol,
+    `expected ${actual} to be within ${tol} of ${expected}`,
+  );
+
+const hasCode = (code) => (err) => err instanceof PhysicsError && err.code === code;
+
+function makeRectBrep(id, x0, y0, x1, y1, z0, height) {
+  return extrudeProfileWithHoles({
+    id,
+    outer: [
+      { kind: 'line', start: [x0, y0] },
+      { kind: 'line', start: [x1, y0] },
+      { kind: 'line', start: [x1, y1] },
+      { kind: 'line', start: [x0, y1] },
+    ],
+    from: z0,
+    height,
+  });
+}
+
+function makeLBracketBrep(id) {
+  // L-shaped profile in XY (100x80 outer, 20mm wall thickness), extruded 30mm in Z.
+  // Area = 100*20 + 20*60 = 3200 mm^2, Volume = 96,000 mm^3.
+  return extrudeProfileWithHoles({
+    id,
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [100, 0] },
+      { kind: 'line', start: [100, 20] },
+      { kind: 'line', start: [20, 20] },
+      { kind: 'line', start: [20, 80] },
+      { kind: 'line', start: [0, 80] },
+    ],
+    from: 0,
+    height: 30,
+  });
+}
+
+function quatFromAxisAngle(axis, angleRad) {
+  const len = Math.hypot(axis[0], axis[1], axis[2]);
+  const s = Math.sin(angleRad / 2) / len;
+  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angleRad / 2)];
+}
+
+test('checkAssemblyStability evaluates real @barocss/cad B-Rep L-bracket + payload assembly (stable)', () => {
+  const bracket = makeLBracketBrep('l_bracket');
+  const payload = makeRectBrep('payload', 30, 30, 70, 70, 30, 40); // 40x40x40 = 64,000 mm^3
+
+  const bracketProps = brepMassProperties(bracket, 2.7);
+  const payloadProps = brepMassProperties(payload, 7.85);
+  const expectedTotalMassKg = (bracketProps.mass + payloadProps.mass) / 1000;
+
+  const result = checkAssemblyStability({
+    bodies: [
+      { id: 'bracket', brep: bracket, densityGPerCm3: 2.7 },
+      { id: 'payload', brep: payload, densityKgPerM3: 7850 },
+    ],
+    // Include interior redundant points to verify 2D convex hull extraction.
+    supportPointsMM: [
+      [0, 0, 0],
+      [100, 0, 0],
+      [50, 50, 0],
+      [100, 80, 0],
+      [25, 40, 0],
+      [0, 80, 0],
+    ],
+  });
+
+  assert.equal(result.stable, true);
+  near(result.totalMassKg, expectedTotalMassKg, 1e-9);
+  assert.equal(result.supportPolygonMM.length, 4);
+  near(result.supportAreaMM2, 8000, 1e-6);
+  assert.ok(result.marginMM > 20, `expected generous margin > 20mm, got ${result.marginMM}`);
+  assert.equal(result.bodies.length, 2);
+  assert.equal(result.bodies[0].source, 'brep');
+  assert.equal(result.bodies[1].source, 'brep');
+  assert.ok(result.tippingEdge !== null);
+  near(Math.hypot(...result.tippingDirection), 1, 1e-9);
+});
+
+test('checkAssemblyStability detects overhang tipping direction, edge, and negative margin for offset B-Rep assembly', () => {
+  const basePlate = makeRectBrep('base_plate', 0, 0, 100, 100, 0, 10); // Aluminum 2.7 g/cm^3 -> 0.27 kg, CoM X=50
+  const heavyArm = makeRectBrep('heavy_arm', 0, 20, 100, 80, 10, 40); // Steel 7.85 g/cm^3 -> 1.884 kg, local CoM X=50
+
+  // Shift heavyArm +100mm along +X so its CoM sits at X=150mm, pulling composite CoM outside X=100mm support edge.
+  const result = checkAssemblyStability({
+    bodies: [
+      { id: 'base', brep: basePlate, densityGPerCm3: 2.7 },
+      { id: 'arm', brep: heavyArm, densityGPerCm3: 7.85, pose: { positionMM: [100, 0, 0] } },
+    ],
+    supportPointsMM: [
+      [0, 0, 0],
+      [100, 0, 0],
+      [100, 100, 0],
+      [0, 100, 0],
+    ],
+  });
+
+  const expectedComX = (0.27 * 50 + 1.884 * 150) / (0.27 + 1.884);
+  assert.equal(result.stable, false);
+  near(result.centerOfMassMM[0], expectedComX, 1e-6);
+  near(result.marginMM, 100 - expectedComX, 1e-6);
+  assert.ok(result.marginMM < -35, `expected overhang margin < -35mm, got ${result.marginMM}`);
+  // Tipping direction must point along +X.
+  near(result.tippingDirection[0], 1, 1e-6);
+  near(result.tippingDirection[1], 0, 1e-6);
+  near(result.tippingDirection[2], 0, 1e-6);
+  assert.ok(result.tippingEdge !== null);
+  near(result.tippingEdge.startMM[0], 100, 1e-6);
+  near(result.tippingEdge.endMM[0], 100, 1e-6);
+  near(result.tippingEdge.closestPointMM[0], 100, 1e-6);
+});
+
+test('checkAssemblyStability handles inclined planes, degenerate supports, and invalid inputs', () => {
+  // Tall tower mounted perpendicular to a 45° ramp: its CoM sits 100mm along the ramp normal,
+  // so the vertical gravity plumb line hits downhill at x = +70.7mm, well outside [-10, +10].
+  const normal = [Math.SQRT1_2, 0, Math.SQRT1_2];
+  const rampResult = checkAssemblyStability({
+    bodies: [{ id: 'tall_tower', massKg: 5, comMM: [100 * Math.SQRT1_2, 0, 100 * Math.SQRT1_2] }],
+    supportPointsMM: [
+      [-10, -20, 10],
+      [10, -20, -10],
+      [10, 20, -10],
+      [-10, 20, 10],
+    ],
+    supportPlane: { originMM: [0, 0, 0], normal },
+    gravityDirection: [0, 0, -1],
+  });
+  assert.equal(rampResult.stable, false);
+  assert.ok(rampResult.marginMM < -50, `expected steep downhill overhang, got ${rampResult.marginMM}`);
+
+  // Collinear 2-point knife-edge support has zero area and cannot be stable.
+  const knifeEdge = checkAssemblyStability({
+    bodies: [{ id: 'block', massKg: 1, comMM: [50, 0, 20] }],
+    supportPointsMM: [[0, 0, 0], [100, 0, 0]],
+  });
+  assert.equal(knifeEdge.stable, false);
+  near(knifeEdge.supportAreaMM2, 0, 1e-9);
+
+  assert.throws(
+    () => checkAssemblyStability({ bodies: [], supportPointsMM: [[0, 0, 0]] }),
+    hasCode('INVALID_CONFIG'),
+  );
+});
+
+test('checkMotionClearance verifies collision-free and colliding articulated box/sphere paths with AABB culling', () => {
+  const parts = [
+    { id: 'obstacle', geometry: { kind: 'box', halfExtentsMM: [20, 20, 20] }, initialPose: { positionMM: [100, 0, 0] } },
+    { id: 'far_fixture', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] }, initialPose: { positionMM: [500, 500, 0] } },
+    { id: 'tool', geometry: { kind: 'sphere', radiusMM: 10 } },
+  ];
+
+  // Clear pass: tool moves along Y from -60 to +60 at X=65 -> only t=0.5 (Y=0) faces obstacle Y in [-20,20],
+  // achieving unique minimum clearance 80 - (65 + 10) = 5 mm at step 2.
+  const clearSteps = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+    t,
+    poses: { tool: { positionMM: [65, -60 + 120 * t, 0] } },
+  }));
+  const clearResult = checkMotionClearance({ parts, steps: clearSteps });
+  assert.equal(clearResult.collides, false);
+  assert.equal(clearResult.firstCollision, null);
+  near(clearResult.minClearanceMM, 5, 1e-6);
+  assert.deepEqual(clearResult.minClearancePair, ['obstacle', 'tool']);
+  assert.equal(clearResult.minClearanceStepIndex, 2);
+  // Broad-phase AABB should prune far_fixture pairs in every step.
+  assert.ok(
+    clearResult.stats.narrowPhasePairsEvaluated < clearResult.stats.broadPhasePairsTested,
+    `expected broad-phase pruning: narrow=${clearResult.stats.narrowPhasePairsEvaluated} broad=${clearResult.stats.broadPhasePairsTested}`,
+  );
+
+  // Colliding pass: tool drives from X=50 toward obstacle X=[80,120] in 10mm increments.
+  // t=0 (X=50): clearance 20mm; t=1 (X=60): 10mm; t=2 (X=70): 0mm (touch/collide); t=3 (X=75): -5mm penetration.
+  const collideSteps = [
+    { t: 0.0, poses: { tool: { positionMM: [50, 0, 0] } } },
+    { t: 0.1, poses: { tool: { positionMM: [60, 0, 0] } } },
+    { t: 0.2, poses: { tool: { positionMM: [70, 0, 0] } } },
+    { t: 0.3, poses: { tool: { positionMM: [75, 0, 0] } } },
+  ];
+  const collideResult = checkMotionClearance({ parts, steps: collideSteps });
+  assert.equal(collideResult.collides, true);
+  assert.ok(collideResult.firstCollision !== null);
+  assert.equal(collideResult.firstCollision.stepIndex, 2);
+  near(collideResult.firstCollision.t, 0.2, 1e-12);
+  assert.deepEqual(collideResult.firstCollision.pair, ['obstacle', 'tool']);
+  near(collideResult.firstCollision.contactPointMM[0], 80, 1e-6);
+  near(collideResult.minClearanceMM, -5, 1e-6);
+  assert.equal(collideResult.minClearanceStepIndex, 3);
+
+  // Oriented box-vs-box exact clearance: 45° rotated 20x20x20 box (half-diagonal 10*sqrt(2)) near stationary box.
+  const obbResult = checkMotionClearance({
+    parts: [
+      { id: 'boxA', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] }, initialPose: { positionMM: [0, 0, 0] } },
+      { id: 'boxB', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] } },
+    ],
+    steps: [
+      {
+        t: 0,
+        poses: {
+          boxB: {
+            positionMM: [30, 0, 0],
+            orientationXYZW: quatFromAxisAngle([0, 0, 1], Math.PI / 4),
+          },
+        },
+      },
+    ],
+  });
+  assert.equal(obbResult.collides, false);
+  near(obbResult.minClearanceMM, 30 - 10 - 10 * Math.SQRT2, 1e-6);
+});
+
+test('checkMotionClearance evaluates real @barocss/cad B-Rep sweep clearance and reports offending face IDs', () => {
+  const baseBrep = makeRectBrep('stator', 0, 0, 60, 60, 0, 40);
+  const armBrep = makeRectBrep('rotor_arm', 0, -10, 80, 10, 10, 20);
+
+  // 1. Clear pass above base along Z (arm translated +50mm in Z -> bottom at Z=60 vs base top Z=40 -> 20mm gap).
+  const clearResult = checkMotionClearance({
+    parts: [
+      { id: 'stator', geometry: { kind: 'brep', brep: baseBrep } },
+      { id: 'arm', geometry: { kind: 'brep', brep: armBrep } },
+    ],
+    steps: [
+      { t: 0, poses: { arm: { positionMM: [0, 30, 50] } } },
+      { t: 1, poses: { arm: { positionMM: [20, 30, 50], orientationXYZW: quatFromAxisAngle([0, 0, 1], Math.PI / 6) } } },
+    ],
+  });
+  assert.equal(clearResult.collides, false);
+  near(clearResult.minClearanceMM, 20, 1e-5);
+  assert.equal(clearResult.firstCollision, null);
+
+  // 2. Colliding swing: arm pivoted at (-20, 30, 0) swings in XY into stator X=[0,60].
+  const anglesDeg = [-75, -60, -30, 0];
+  const swingSteps = anglesDeg.map((deg, idx) => ({
+    t: idx * 0.25,
+    poses: {
+      arm: {
+        positionMM: [-20, 30, 0],
+        orientationXYZW: quatFromAxisAngle([0, 0, 1], (deg * Math.PI) / 180),
+      },
+    },
+  }));
+  const swingResult = checkMotionClearance({
+    parts: [
+      { id: 'stator', geometry: { kind: 'brep', brep: baseBrep } },
+      { id: 'arm', geometry: { kind: 'brep', brep: armBrep } },
+    ],
+    steps: swingSteps,
+  });
+
+  assert.equal(swingResult.collides, true);
+  assert.ok(swingResult.firstCollision !== null);
+  assert.deepEqual(swingResult.firstCollision.pair, ['stator', 'arm']);
+  assert.ok(swingResult.firstCollision.stepIndex >= 1, 'arm should start clear and collide mid-swing');
+  assert.ok(
+    typeof swingResult.firstCollision.faceAId === 'string' && swingResult.firstCollision.faceAId.length > 0,
+    `expected real B-Rep faceAId, got ${swingResult.firstCollision.faceAId}`,
+  );
+  assert.ok(
+    typeof swingResult.firstCollision.faceBId === 'string' && swingResult.firstCollision.faceBId.length > 0,
+    `expected real B-Rep faceBId, got ${swingResult.firstCollision.faceBId}`,
+  );
+
+  // 3. ignorePairs skips excluded joint-adjacent pairs.
+  const ignoredResult = checkMotionClearance({
+    parts: [
+      { id: 'stator', geometry: { kind: 'brep', brep: baseBrep } },
+      { id: 'arm', geometry: { kind: 'brep', brep: armBrep } },
+    ],
+    steps: swingSteps,
+    ignorePairs: [['stator', 'arm']],
+  });
+  assert.equal(ignoredResult.collides, false);
+  assert.equal(ignoredResult.minClearanceMM, Infinity);
+});
+
+test('simulateDropSettle settles flat and tilted CAD boxes onto datum planes via createPhysicsWorld', () => {
+  // 1. Flat box drop onto Z=0 datum plane.
+  const flatResult = simulateDropSettle({
+    part: {
+      kind: 'box',
+      id: 'mounting_block',
+      massKg: 1.2,
+      halfExtentsMM: [40, 30, 15],
+      initialPose: { positionMM: [0, 0, 80] },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+  });
+
+  assert.equal(flatResult.converged, true);
+  assert.equal(flatResult.inContact, true);
+  assert.equal(flatResult.profileUsed, 'rigid-persistent-box-v1');
+  near(flatResult.contactHeightMM, 0, 1.0);
+  near(flatResult.clearanceToDatumMM, 0, 1.0);
+  near(flatResult.finalPose.positionMM[2], 15, 1.0);
+  assert.ok(flatResult.tiltAngleDeg < 0.5, `expected flat tilt < 0.5 deg, got ${flatResult.tiltAngleDeg}`);
+
+  // 2. Tilted box (15 deg about X) dropped onto an elevated datum plane at Z=25mm settles flat.
+  const tiltedResult = simulateDropSettle({
+    part: {
+      kind: 'box',
+      id: 'tilted_block',
+      massKg: 2.0,
+      halfExtentsMM: [60, 50, 20],
+      initialPose: {
+        positionMM: [10, 20, 90],
+        orientationXYZW: quatFromAxisAngle([1, 0, 0], (15 * Math.PI) / 180),
+      },
+    },
+    datumPlane: { originMM: [0, 0, 25], normal: [0, 0, 1] },
+    maxSteps: 900,
+  });
+
+  assert.equal(tiltedResult.converged, true);
+  assert.equal(tiltedResult.inContact, true);
+  near(tiltedResult.contactHeightMM, 25, 1.5);
+  near(tiltedResult.clearanceToDatumMM, 0, 1.5);
+  assert.ok(tiltedResult.tiltAngleDeg < 2.0, `expected settled tilt < 2 deg, got ${tiltedResult.tiltAngleDeg}`);
+  assert.ok(tiltedResult.rotationDeltaDeg > 10, `expected box to rotate flat (~15 deg), got ${tiltedResult.rotationDeltaDeg}`);
+});
+
+test('simulateDropSettle supports real @barocss/cad B-Rep solids and CadSurfaceProxy on arbitrary datum planes', () => {
+  // 1. Real @barocss/cad B-Rep plate starting 40mm above Z=0 datum plane.
+  const plateBrep = makeRectBrep('plate', 0, 0, 100, 80, 40, 20);
+  const expectedMassKg = brepMassProperties(plateBrep, 2.7).mass / 1000;
+  const brepResult = simulateDropSettle({
+    part: {
+      kind: 'brep',
+      id: 'alu_plate',
+      brep: plateBrep,
+      densityGPerCm3: 2.7,
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+  });
+
+  assert.equal(brepResult.converged, true);
+  near(brepResult.massKg, expectedMassKg, 1e-9);
+  near(brepResult.contactHeightMM, 0, 1.0);
+  near(brepResult.partTransformMM.translationMM[2], -40, 1.0);
+  assert.ok(brepResult.tiltAngleDeg < 0.5);
+
+  // 2. CadSurfaceProxy dropped onto a Y-up datum plane (Y=0).
+  const cadSource = `@model drop_plate {
+  version: 0;
+  length-unit: mm;
+  @surface #plate_top {
+    type: nurbs;
+    degree-u: 1;
+    degree-v: 1;
+    knots-u: [0,0,1,1];
+    knots-v: [0,0,1,1];
+    control-points: [[[0,60,0],[0,60,80]],[[100,80,0],[100,80,80]]];
+    weights: [[1,1],[1,1]];
+  }
+}`;
+  const proxy = admitCadSurfaceProxy(cadSource, {
+    sourceVersion: 0,
+    sourceRevision: 'rev1',
+    modelId: 'drop_plate',
+    surfaceId: 'plate_top',
+    kind: 'dynamic',
+    proxy: 'box',
+    massKg: 1.5,
+  });
+
+  const proxyResult = simulateDropSettle({
+    part: { kind: 'cad-proxy', proxy },
+    datumPlane: { originMM: [0, 0, 0], normal: [0, 1, 0] },
+  });
+  assert.equal(proxyResult.converged, true);
+  assert.equal(proxyResult.inContact, true);
+  near(proxyResult.contactHeightMM, 0, 1.0);
+  near(proxyResult.finalPose.positionMM[1], 10, 1.0);
+  assert.ok(proxyResult.tiltAngleDeg < 0.5);
+
+  // 3. Invalid drop configs are cleanly rejected.
+  assert.throws(
+    () => simulateDropSettle({
+      part: { kind: 'box', massKg: 1, halfExtentsMM: [20, 20, 20], initialPose: { positionMM: [0, 0, -50] } },
+      datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+    }),
+    hasCode('INITIAL_OVERLAP'),
+  );
+  assert.throws(
+    () => simulateDropSettle({
+      part: { kind: 'box', massKg: 1, halfExtentsMM: [20, 20, 20], initialPose: { positionMM: [0, 0, 50] } },
+      datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+      gravityMps2: [0, 0, 9.81],
+    }),
+    hasCode('INVALID_CONFIG'),
+  );
+});

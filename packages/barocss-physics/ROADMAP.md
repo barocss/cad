@@ -1,15 +1,44 @@
 ---
 work_id: physics-api-roadmap-2276
 artifact_type: architecture-and-development-roadmap
-status: contact_coherence_two_three512_pass_extended866_no_go
+status: pivoted_to_cad_engineering_verification_893
 owner_role: independent-physics-algorithm-work
 source_request: redesign the unreleased Physics library and reorganize its roadmap; preserve HOLD, NO_GO and first failures
-last_updated: 2026-11-04
+last_updated: 2026-12-01
 ---
 
 # Physics library design and roadmap
 
-## Current contact coherence checkpoint (2026-11-04)
+## Architectural Scope Pivot — CAD Engineering Verification Engine (2026-12-01, #893)
+
+`@barocss/physics` has officially pivoted from general game-engine / visual-effects features and indefinite stationary cube-stack proofs to a **CAD Engineering Verification Engine** focused on **CAD Assembly Kinematics, Clearance & Stability Verification** callable by both Studio UI and AI agents.
+
+### Active Direction (`@barocss/physics/engineering`)
+
+1. **Gravity & Center-of-Mass Tipping Stability (`checkAssemblyStability`)**:
+   - Consumes multi-body mass/CoM inputs or `@barocss/cad` `Brep` solids + density (automatically evaluated via `brepMassProperties`).
+   - Computes total mass, composite CoM, support-plane projection, 2D support polygon convex hull, signed stability margin (`marginMM`), tipping verdict (`stable`), tipping direction, and critical support edge.
+2. **Articulated Motion Sweep Clearance (`checkMotionClearance`)**:
+   - Evaluates multi-step rigid/articulated pose trajectories (`steps: { t, poses }`) across boxes, spheres, triangle meshes, and `@barocss/cad` `Brep` solids (`tessellateBrep`).
+   - Uses AABB broad-phase culling plus exact narrow-phase distance/intersection checks to report `minClearanceMM`, `collides`, and first collision step, part pair, contact point, and offending B-Rep/mesh face IDs.
+3. **Datum-Plane Drop & Settle Verification (`simulateDropSettle`)**:
+   - Runs gravity-driven settling of CAD parts, `Brep` solids, or `CadSurfaceProxy` objects onto a datum plane via `createPhysicsWorld`.
+   - Returns converged final pose, part transform, contact height, datum clearance, tilt angle, and convergence diagnostics.
+4. **Next Engineering Integration**:
+   - Unify `@barocss/physics/cad-proxy` and `@barocss/physics/engineering` with `@barocss/cad-model` assembly mates and robot FK/IK sweeps.
+
+### Frozen / Legacy Modules
+
+The following subsystems are **frozen / legacy** as of `#893`. All existing root, `/cad-proxy`, and `/replay` exports remain 100% backwards-compatible so existing `apps/library-docs` samples and tests continue to pass, but no new roadmap investment or feature work will target these modules:
+
+- **Character controller & upright capsule query**: `src/character/*`, `src/character-controller.ts`, `src/capsule-query*`
+- **Visual cloth simulation**: `src/cloth/*`, `src/domain/cloth.ts`, `cloth-*` profiles
+- **Visual fluid simulation**: `src/fluid/*`, `src/domain/fluid.ts`, `src/cad-fluid-data.ts`, `fluid-*` profiles
+- **Stationary cube-stack proof loops**: `src/stack/*`, `rigid-stationary-cube-stack-v1` (historical checkpoints below are preserved unmodified as archival evidence)
+
+---
+
+## Historical Archive: Contact coherence checkpoint (2026-11-04)
 
 The production contact phase now projects positions once, assembles all actual
 final-pose feature contacts, and solves/applies normal motion at those same

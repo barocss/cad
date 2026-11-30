@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": false,
   "type": "module",
-  "description": "Renderer-independent fixed-step simulation for rigid bodies, visual cloth, and visual water",
+  "description": "CAD engineering verification engine (assembly stability, motion clearance, drop-settle) and fixed-step rigid-body simulation",
   "repository": {"type": "git", "url": "git+https://github.com/barocss/cad.git", "directory": "packages/barocss-physics"},
   "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-physics#readme",
   "bugs": {"url": "https://github.com/barocss/cad/issues"},
@@ -18,6 +18,11 @@
       "barocss-source": "./src/cad-proxy.ts",
       "types": "./src/cad-proxy.ts",
       "import": "./src/cad-proxy.ts"
+    },
+    "./engineering": {
+      "barocss-source": "./src/engineering.ts",
+      "types": "./src/engineering.ts",
+      "import": "./src/engineering.ts"
     },
     "./replay": {
       "barocss-source": "./src/replay.ts",
@@ -55,6 +60,11 @@
         "barocss-source": "./dist/cad-proxy.js",
         "types": "./dist/cad-proxy.d.ts",
         "import": "./dist/cad-proxy.js"
+      },
+      "./engineering": {
+        "barocss-source": "./dist/engineering.js",
+        "types": "./dist/engineering.d.ts",
+        "import": "./dist/engineering.js"
       },
       "./replay": {
         "barocss-source": "./dist/replay.js",
