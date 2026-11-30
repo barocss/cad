@@ -3,165 +3,45 @@ import { projectedGlyphBounds, type LabelBoundsSnapshot } from './label-bounds.j
 // lived buffers and every pipeline it needs, renders on demand (one frame per animation frame at most),
 // follows the canvas size and pixel ratio, and recreates its device and re-uploads the scene when the
 // device is lost. Meshes carry a transform and a material; lights and the camera are plain data.
-import { ATLAS_CELLS, ATLAS_SIZE, GLYPH_CELL, GlyphAtlas, layoutLabels, type LabelInput } from './glyphs.js';
+import { ATLAS_CELLS, ATLAS_SIZE, GLYPH_CELL, GlyphAtlas, layoutLabels } from './glyphs.js';
 import { boxCenter, boxInFrustum, boxRadius, frustumPlanes, growBox, screenRect, transformBox, type Box3 } from './bounds.js';
 import type { PathTraceSession, PathTraceOptions } from './path-trace.js';
 import { RenderTargetTexture, ViewerRenderTarget, type RenderTarget, type RenderTargetOptions } from './render-target.js';
 import { Camera } from './camera.js';
 import { orthographicDepth } from './orthographic-depth-internal.js';
-import { OrbitControls, type OrbitOptions } from './controls.js';
+import { OrbitControls } from './controls.js';
 import { clippedRay, clippedRayFull, localPlane, nearestPoint, pointInstances, sceneNear, sceneRay, sceneTree, type SceneTree, prepareGeometry, scalarAt, segmentInstances, contourInstances, lineCount, nearestSegment, type ClippedHit, type GeometryInput } from './geometry.js';
 import { BufferUsage, MapMode, TextureUsage, gpuOf, type BindGroup, type Buffer, type CanvasContext, type Device, type Pipeline, type RenderPass, type Texture } from './gpu.js';
-type View = ReturnType<Texture['createView']>;
 // (R2c: the scene objects are scene.ts's; their public names exported here as before.)
 import { Geometry, ImageTexture, INSTANCE_STRIDE, Mesh, ViewerError, packColorMap, packInstances, type AddMeshOptions, type CapHatch, type ClipPlane, type ColorMap, type InstancesInput, type Material, type ShaderMaterial, type TextureOptions, type TextureSource } from './scene.js';
 export { Geometry, ImageTexture, Mesh, ViewerError, packColorMap };
 export type { AddMeshOptions, CapHatch, ClipPlane, ColorMap, InstancesInput, Material, ShaderMaterial, TextureOptions, TextureSource };
-import { defaultLights, directionalLights, spotLights, pointLights, packFrame, packOutput, parseColor, type Background, type ClipFrame, type Color, type ContactFrame, type Environment, type GridFrame, type Light, type ShadowFrame } from './lights.js';
+import { defaultLights, directionalLights, spotLights, pointLights, packFrame, packOutput, parseColor, type Background, type ClipFrame, type ContactFrame, type Environment, type GridFrame, type Light, type ShadowFrame } from './lights.js';
 import { spotShadowFrame, validateSpotShadowLights } from './spot-shadow.js';
 import { pointShadowFrames, validatePointShadowLights } from './point-shadow.js';
-import { add, cross, dot, identity, invert, lookAt, multiply, normalize, orthographic, scale, srgbToLinear, sub, transformPoint, type Mat4, type Vec3 } from './math.js';
+import { add, cross, dot, identity, invert, lookAt, multiply, normalize, orthographic, scale, sub, transformPoint, type Mat4, type Vec3 } from './math.js';
 import { captureRaster, decodeRasterPoint, packRasterMetadata, rasterInputs, rasterModel, sameRasterInputs, ZERO_RASTER_ORIGIN, type RasterCapture } from './relative-raster.js';
 import { rasterOrigin, rasterPositions, setRasterOrigin } from './geometry.js';
-import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADOW_START, MAX_OUTLINES, OBJECT_BYTES, OBJECT_STRIDE, OUTPUT_BYTES, bloomWGSL, BLOOM_LEVELS, depthOfFieldWGSL, capProbeSamplesWGSL, envWGSL, ENV_LEVELS, IRRADIANCE_SIZE, BRDF_LUT_SIZE, gridWGSL, labelWGSL, lineWGSL, mipWGSL, oitWGSL, pointWGSL, outputWGSL, pickWGSL, surfaceWGSL } from './shaders.js';
+import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADOW_START, MAX_OUTLINES, OBJECT_BYTES, OBJECT_STRIDE, OUTPUT_BYTES, BRDF_LUT_SIZE, surfaceWGSL } from './shaders.js';
+import {
+  FRAME_PASSES, SCENE_FORMAT, SAMPLES, CAP_SAMPLES_FORMAT, OBJECT_RUN_GAP, OIT_ACCUM, OIT_REVEAL,
+  backgroundOf, pixelRatioOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
+  type View, type GridOptions, type BackgroundInput, type ViewerOptions, type PickHit, type LineHit,
+  type TextLabel, type PointHit, type FramePass, type MeshCost, type FrameStats, type PipelineKey,
+  type SurfaceDescriptorFn, type ViewerTargets, type ViewerBloomChain, type ViewerFocusPass,
+} from './viewer-types.js';
+export { FRAME_PASSES };
+export type { GridOptions, BackgroundInput, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
+import {
+  clipBox, packLabelColor, labelInput, boxMissesRect, screenBoxMisses,
+  computeContactFrame, computeOcclusionFrame,
+  NO_LIGHTS, SHADOW_VIEWPORT, ascending, MAX_HIDDEN_SEGMENTS,
+} from './viewer-helpers.js';
+export { clipBox };
+import { createViewerPipelines } from './viewer-pipelines.js';
+import { ensureEnvLighting, generateTextureMips, runEnvPass } from './viewer-env.js';
+import { drawBloomChain, drawFocusPass, ensureBloomChain, isFocusEnabled, releaseBloomChain } from './viewer-post.js';
 
-/** The ground grid on the plane across the camera's up axis. */
-export interface GridOptions {
-  visible?: boolean;
-  /** Cell size; by default a power of ten fitted to the view distance. */
-  cell?: number;
-  /** Cells per major line (default 10). */
-  major?: number;
-  color?: Color;
-  /** 0–1 (default 0.5). */
-  opacity?: number;
-  /** Offset of the plane along the up axis (default 0). */
-  height?: number;
-}
-
-export type BackgroundInput = Color | { top: Color; bottom: Color } | 'transparent';
-const backgroundOf = (b: BackgroundInput | undefined): Background => {
-  if (b === 'transparent') return null;
-  if (b && typeof b === 'object' && !Array.isArray(b) && 'top' in b) return { top: parseColor(b.top), bottom: parseColor(b.bottom) };
-  const c = parseColor(b as Color | undefined, [0.12, 0.125, 0.135]);
-  return { top: c, bottom: c };
-};
-
-const pixelRatioOf = (ratio: number): number => {
-  if (!Number.isFinite(ratio) || ratio <= 0) throw new ViewerError('SIZE_INVALID', 'A pixel ratio must be finite and positive');
-  return ratio;
-};
-
-export interface ViewerOptions {
-  /** 4× multisampling (default true). */
-  antialias?: boolean;
-  /** The labels' font (G15), a CSS font family with an optional weight ("500 'IBM Plex Mono', monospace"): one the page already has. */
-  labelFont?: string;
-  /** Canvas background (sRGB): a colour, a vertical gradient, or 'transparent' (the page shows through). */
-  background?: BackgroundInput;
-  /** Device pixels per CSS pixel; default devicePixelRatio, capped at 2. */
-  pixelRatio?: number;
-  /** Orbit controls on the canvas (default true), with options. */
-  controls?: boolean | OrbitOptions;
-  lights?: Light[];
-  environment?: Environment;
-  camera?: Partial<Pick<Camera, 'projection' | 'position' | 'target' | 'up' | 'fovY'>>;
-  /** A ground grid (default none). */
-  grid?: boolean | GridOptions;
-  /** Follow the canvas's CSS size (default true); false: the application sets the backing size with setSize. */
-  autoResize?: boolean;
-  /** GPU errors the browser reports outside any check (default: console.error). */
-  onError?: (message: string) => void;
-  /**
-   * Host-driven frames: the viewer asks the host for a frame (a mesh, light or size changed) instead of scheduling its
-   * own, and the host calls render() once in its own animation frame. An application that renders the viewer in its
-   * frame loop then draws one frame per animation frame, not its own and the viewer's (PERF3 A2).
-   */
-  onRequestRender?: () => void;
-}
-
-export interface PickHit {
-  mesh: Mesh;
-  /** World point under the pixel. */
-  point: Vec3;
-  /** The triangle of the mesh's geometry under the pixel, when a ray finds it. */
-  triangle: number | null;
-  /** That triangle's face id (GeometryInput.faces), when the geometry has them. */
-  face: number | null;
-  /** Which instance, for an instanced mesh. */
-  instance: number | null;
-  /** Reversed depth of the pixel (1 near, 0 far). */
-  depth: number;
-  /** On the clip plane's cap of the mesh (triangle and face are null then). */
-  cap?: boolean;
-  /** On a cap: the index of its clip plane in clipPlanes (G19). */
-  capPlane?: number;
-  /** The mesh's scalar field at the point (G6: its triangle's, or its vertices' interpolated), when it has one; NaN where none. */
-  scalar?: number;
-}
-
-export interface LineHit {
-  mesh: Mesh;
-  /** The segment of the mesh's geometry nearest the point, and its id (GeometryInput.edges). */
-  segment: number; edge: number | null;
-  /** The nearest world point on the segment, and its distance from the point on screen (CSS pixels). */
-  point: Vec3; distance: number;
-}
-
-/**
- * A text label (G15): its text (lines split at '\n'), where it is, and how it looks. A screen label is `size` CSS pixels
- * high (default 12) whatever the zoom, placed by `align` (0–1 across and down its box; default its centre) and `offset`
- * (CSS pixels); with `plane` it lies on a plane in the world (along its right and up), `size` its height in world units.
- * `background`: a rounded box behind it, `padding` and `radius` in CSS pixels (scaled with a plane label), a 1-pixel border.
- */
-export interface TextLabel {
-  text: string;
-  at: ArrayLike<number>;
-  size?: number;
-  color?: Color;
-  align?: readonly [number, number];
-  offset?: readonly [number, number];
-  background?: { color: Color; opacity?: number; padding?: number; radius?: number; border?: Color | null } | null;
-  plane?: { right: ArrayLike<number>; up: ArrayLike<number> } | null;
-}
-
-/** A point picked (G8): its mesh, its index (the geometry's element: its vertex, or its entry in indices), where it is, and its distance on screen (CSS pixels). */
-export interface PointHit { mesh: Mesh; index: number; point: Vec3; distance: number }
-
-/** The passes a frame draws meshes in (O10): where a mesh's draws went. Caps include their probes. */
-export type FramePass = 'shadow' | 'surface' | 'transparent' | 'oit' | 'hiddenLines' | 'caps' | 'outlineMask';
-export const FRAME_PASSES: readonly FramePass[] = ['shadow', 'surface', 'transparent', 'oit', 'hiddenLines', 'caps', 'outlineMask'];
-/**
- * What a mesh cost the last frame drawn while Viewer.costs is on (O10): its draw calls, the primitives they drew, and
- * its draws by pass. Work counts, not time: a frame's time is FrameStats.cpuTime.
- */
-export interface MeshCost { draws: number; triangles: number; lines: number; points: number; passes: Record<FramePass, number> }
-const zeroCost = (c: MeshCost): void => { c.draws = 0; c.triangles = 0; c.lines = 0; c.points = 0; const p = c.passes; p.shadow = 0; p.surface = 0; p.transparent = 0; p.oit = 0; p.hiddenLines = 0; p.caps = 0; p.outlineMask = 0; };
-const newCost = (): MeshCost => ({ draws: 0, triangles: 0, lines: 0, points: 0, passes: { shadow: 0, surface: 0, transparent: 0, oit: 0, hiddenLines: 0, caps: 0, outlineMask: 0 } });
-
-/** The viewer's running counts; `cpuTime` is the last frame's CPU time to record and submit it, in milliseconds. */
-export interface FrameStats { frames: number; drawCalls: number; culled: number; triangles: number; lines: number; points: number; deviceLosses: number; cpuTime: number }
-
-/** Built-in pipelines by name; a shader material's are `shader<id>:<variant>`. */
-type PipelineKey = string;
-/** The scene target: linear, half float (blendable and multisampled everywhere). */
-const SCENE_FORMAT = 'rgba16float';
-
-const SAMPLES = 4;
-/** The caps' samples (G9): a triangle's key a sample, 2 bytes (was rgba16float's 8: its depth's bits and a flag). */
-const CAP_SAMPLES_FORMAT = 'r16uint';
-/** Clean object blocks a dirty run may span (writeUniforms). */
-const OBJECT_RUN_GAP = 4;
-/** G11's order-independent transparency: the accumulation (premultiplied colour × weight) and the revealage. */
-const OIT_ACCUM = 'rgba16float', OIT_REVEAL = 'r16float';
-/** Whether a mesh goes through the order-independent pass (G11): a see-through surface (a shadow catcher darkens, it stays). */
-const oitSurface = (m: Mesh): boolean => m.geometry.topology === 'triangles' && m.transparent && !m.material.shadowOnly;
-
-const sortKeys = new Map<Mesh, number>();
-const pipelineIds = new Map<string, number>();
-const pipelineOrder = (key: string): number => { let i = pipelineIds.get(key); if (i === undefined) { i = pipelineIds.size; pipelineIds.set(key, i); } return i; };
-const byPipeline = (a: Mesh, b: Mesh): number => { const x = sortKeys.get(a)!, y = sortKeys.get(b)!; return x < y ? -1 : x > y ? 1 : 0; };
-const farFirst = (a: { d: number }, b: { d: number }): number => b.d - a.d;
 export class Viewer {
   readonly camera: Camera;
   readonly controls: OrbitControls | null = null;
@@ -250,7 +130,7 @@ export class Viewer {
   private materialLayout!: object;
   private surfaceLayout!: object;
   /** The surface pipeline description for a shader module and variant (lit or not, two-sided, transparent). */
-  private surfaceDescriptor!: (module: object, lit: boolean, two: boolean, transparent: boolean | 'oit', decal?: boolean) => object;
+  private surfaceDescriptor!: SurfaceDescriptorFn;
   /** Shader materials by their WGSL: an id and their module (made on first use). */
   private shaders = new Map<string, { id: number; module: object | null; device: Device | null }>();
   /** A shader material's surface WGSL (made once per material: the sort and the draw ask for it per mesh). */
@@ -289,14 +169,14 @@ export class Viewer {
   // (Their views made once with them: a frame reuses them.)
   /** G15d.2: the bloom chain of the targets' size (its levels, each pass's bind group and parameters, the output's group
    *  reading it), made when bloom is first on. */
-  private bloomChain: { targets: NonNullable<Viewer['targets']>; levels: Texture[]; views: View[]; prefilter: BindGroup; down: BindGroup[]; up: BindGroup[]; params: Buffer[]; output: BindGroup } | null = null;
+  private bloomChain: ViewerBloomChain | null = null;
   /** (The bloom's threshold and knee this frame, written into each pass's parameters.) */
   private bloomKnee = new Float32Array(2);
-  private focusPass: { targets: NonNullable<Viewer['targets']>; color: Texture; params: Buffer; group: BindGroup; output: BindGroup; bloom: Texture } | null = null;
+  private focusPass: ViewerFocusPass | null = null;
   private focusPipeline: Pipeline | null = null;
   private focusParams = new Float32Array(20);
   private black!: Texture;
-  private targets: { width: number; height: number; msaa: Texture | null; scene: Texture; depth: Texture; mask: Texture; maskDepth: Texture; capFront: Texture; capFrontSamples: Texture | null; output: BindGroup; views: { msaa: View | null; scene: View; depth: View; mask: View; maskDepth: View; capFront: View; capFrontSamples: View | null } } | null = null;
+  private targets: ViewerTargets | null = null;
   private outputBuffer!: Buffer;
   private pickTargets: { width: number; height: number; id: Texture; depth: Texture; z: Texture; instance: Texture; read: Buffer; views: { id: View; z: View; instance: View; depth: View } } | null = null;
   private meshes: Mesh[] = [];
@@ -479,254 +359,12 @@ export class Viewer {
   }
 
   private async createPipelines(): Promise<void> {
-    const d = this.device;
-    const modules = { surface: d.createShaderModule({ code: surfaceWGSL(), label: 'viewer surface' }), line: d.createShaderModule({ code: lineWGSL, label: 'viewer line' }), point: d.createShaderModule({ code: pointWGSL, label: 'viewer point' }), label: d.createShaderModule({ code: labelWGSL, label: 'viewer label' }), pick: d.createShaderModule({ code: pickWGSL, label: 'viewer pick' }) };
-    const capModules = this.options.antialias === false ? { surface: modules.surface, probe: modules.pick } : {
-      surface: d.createShaderModule({ code: surfaceWGSL(undefined, true), label: 'viewer cap samples' }),
-      probe: d.createShaderModule({ code: capProbeSamplesWGSL, label: 'viewer cap probe samples' }),
-    };
-    // (Each module checked once: without antialias the caps reuse the surface and pick modules, and a second
-    // getCompilationInfo on one module never settles in Chrome — the viewer then never started.)
-    const checked = new Set<object>();
-    for (const [name, m] of [...Object.entries(modules), ...Object.entries(capModules)]) {
-      if (checked.has(m)) continue;
-      checked.add(m);
-      const errors = (await m.getCompilationInfo()).messages.filter(x => x.type === 'error');
-      if (errors.length) throw new ViewerError('SHADER', `${name} shader: ${errors.map(e => `${e.lineNum}: ${e.message}`).join('; ')}`);
-    }
-    const frameLayout = d.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: 3, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: 2, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
-      { binding: 2, visibility: 2, sampler: { type: 'comparison' } },
-      { binding: 3, visibility: 2, texture: { sampleType: 'float' } }, { binding: 4, visibility: 2, sampler: { type: 'filtering' } },
-      { binding: 5, visibility: 2, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 6, visibility: 2, texture: { sampleType: 'uint', multisampled: true } },
-      { binding: 7, visibility: 2, texture: { sampleType: 'float' } }, { binding: 8, visibility: 2, texture: { sampleType: 'float' } },
-    ] });
-    const objectLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: 3, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: OBJECT_BYTES } }] });
-    const layout = d.createPipelineLayout({ bindGroupLayouts: [frameLayout, objectLayout] });
-    // Surfaces add the material's colour map.
-    this.materialLayout = d.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: 2, texture: { sampleType: 'float' } }, { binding: 1, visibility: 2, sampler: { type: 'filtering' } },
-      { binding: 2, visibility: 2, buffer: { type: 'uniform', minBindingSize: 64 } },
-      ...[3, 5, 7].flatMap(binding => [
-        { binding, visibility: 2, texture: { sampleType: 'float' } },
-        { binding: binding + 1, visibility: 2, sampler: { type: 'filtering' } },
-      ]),
-      { binding: 9, visibility: 2, buffer: { type: 'uniform', minBindingSize: 16 } },
-    ] });
-    const surfaceLayout = this.surfaceLayout = d.createPipelineLayout({ bindGroupLayouts: [frameLayout, objectLayout, this.materialLayout] });
-    // Labels add the glyph atlas (G15).
-    this.atlasLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2, texture: { sampleType: 'float' } }, { binding: 1, visibility: 2, sampler: { type: 'filtering' } }] });
-    const labelLayout = d.createPipelineLayout({ bindGroupLayouts: [frameLayout, objectLayout, this.atlasLayout] });
-    const instance = { arrayStride: INSTANCE_STRIDE, stepMode: 'instance', attributes: [
-      ...[0, 1, 2, 3].map(k => ({ shaderLocation: 3 + k, offset: k * 16, format: 'float32x4' })), { shaderLocation: 7, offset: 64, format: 'unorm8x4' },
-    ] };
-    const position = { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] };
-    // Surfaces: position, normal, colour, instance. Pick, mask and shadow passes: position, instance.
-    const vertex = (module: object) => ({
-      module, entryPoint: 'vs',
-      buffers: [position, { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }] }, { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: 'unorm8x4' }] }, instance,
-        { arrayStride: 8, attributes: [{ shaderLocation: 8, offset: 0, format: 'float32x2' }] }],
-    });
-    const positionOnly = (module: object) => ({ module, entryPoint: 'vs', buffers: [position, instance] });
-    // Premultiplied colour over the target.
-    const blend = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
-    const ms = { count: this.options.antialias === false ? 1 : SAMPLES };
-    const make = (key: PipelineKey, desc: object) => d.createRenderPipelineAsync({ label: `viewer ${key}`, layout: /^(lit|unlit|catcher|depthOnly|depthCap)/.test(key) ? surfaceLayout : layout, ...desc }).then(p => { this.pipelines.set(key, p); });
-    const jobs: Promise<void>[] = [];
-    d.pushErrorScope('validation');
-    // (G11's order-independent variant: the accumulation summed, the revealage multiplied, in any order.)
-    const oitTargets = [{ format: OIT_ACCUM, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } } },
-      { format: OIT_REVEAL, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src' }, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src' } } }];
-    this.surfaceDescriptor = (module, lit, two, t, decal = false) => ({
-      vertex: vertex(module),
-      fragment: t === 'oit' ? { module, entryPoint: lit ? 'fsLitOit' : 'fsUnlitOit', targets: oitTargets } : { module, entryPoint: lit ? 'fsLit' : 'fsUnlit', targets: [{ format: SCENE_FORMAT, ...(t ? { blend } : {}) }] },
-      primitive: { topology: 'triangle-list', cullMode: two ? 'none' : 'back', frontFace: 'ccw' },
-      // Faces sit a little behind lines drawn on them (reversed depth: lower is further); a decal a little in front (G12).
-      depthStencil: { format: 'depth32float', depthWriteEnabled: !t, depthCompare: 'greater-equal', depthBias: decal ? 2 : -2, depthBiasSlopeScale: decal ? 1.5 : -1.5 },
-      multisample: ms,
-    });
-    for (const lit of [true, false]) for (const two of [false, true]) for (const t of [false, true, 'oit' as const]) for (const decal of [false, true])
-      jobs.push(make(`${lit ? 'lit' : 'unlit'}${two ? '2' : ''}${t === 'oit' ? 'O' : t ? 'T' : ''}${decal ? 'D' : ''}`, this.surfaceDescriptor(modules.surface, lit, two, t, decal)));
-    // CAD line-only views: keep surface depth, including clipped faces, without painting a colour plane.
-    for (const two of [false, true]) jobs.push(make(two ? 'depthOnly2' : 'depthOnly', {
-      vertex: vertex(modules.surface),
-      fragment: { module: modules.surface, entryPoint: 'fsUnlit', targets: [{ format: SCENE_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: two ? 'none' : 'back', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal', depthBias: -2, depthBiasSlopeScale: -1.5 },
-      multisample: ms,
-    }));
-    const oitModule = d.createShaderModule({ code: oitWGSL, label: 'viewer oit' });
-    jobs.push(d.createRenderPipelineAsync({
-      label: 'viewer oit composite', layout: 'auto',
-      vertex: { module: oitModule, entryPoint: 'vs' },
-      fragment: { module: oitModule, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
-      multisample: ms,
-    }).then(p => { this.pipelines.set('oitComposite', p); }));
-    jobs.push(make('catcher', {
-      vertex: vertex(modules.surface),
-      fragment: { module: modules.surface, entryPoint: 'fsShadow', targets: [{ format: SCENE_FORMAT, blend }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
-      multisample: ms,
-    }));
-    for (const t of [false, true, 'over' as const, 'hidden' as const]) jobs.push(make(t === 'over' ? 'lineOver' : t === 'hidden' ? 'lineHidden' : t ? 'lineT' : 'line', {
-      vertex: {
-        module: modules.line, entryPoint: 'vs',
-        buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
-          { shaderLocation: 2, offset: 24, format: 'unorm8x4' }, { shaderLocation: 3, offset: 28, format: 'unorm8x4' },
-        ] }],
-      },
-      fragment: { module: modules.line, entryPoint: t === 'hidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, ...(t ? { blend } : {}) }] },
-      primitive: { topology: 'triangle-list' },
-      // Lines test depth but do not write it: no occlusion halos around them. (Over the scene: not tested; their hidden
-      // parts: only behind a surface.)
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: t === 'over' ? 'always' : t === 'hidden' ? 'less' : 'greater-equal' },
-      multisample: ms,
-    }));
-    // A curved surface's contour (G8): its triangles an instance each, the segment found in the vertex shader; as lines.
-    for (const t of [false, true, 'over' as const, 'hidden' as const]) jobs.push(make(t === 'over' ? 'contourOver' : t === 'hidden' ? 'contourHidden' : t ? 'contourT' : 'contour', {
-      vertex: {
-        module: modules.line, entryPoint: 'vsContour',
-        buffers: [{ arrayStride: 72, stepMode: 'instance', attributes: [0, 1, 2, 3, 4, 5].map(k => ({ shaderLocation: k, offset: 12 * k, format: 'float32x3' })) }],
-      },
-      fragment: { module: modules.line, entryPoint: t === 'hidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, ...(t ? { blend } : {}) }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: t === 'over' ? 'always' : t === 'hidden' ? 'less' : 'greater-equal' },
-      multisample: ms,
-    }));
-    // Points (G8): a screen-space quad each, blended (their edges and borders are coverage); tested like lines, over the
-    // scene, or only behind surfaces (their hidden parts).
-    for (const k of ['point', 'pointOver', 'pointHidden'] as const) jobs.push(make(k, {
-      vertex: {
-        module: modules.point, entryPoint: 'vs',
-        buffers: [{ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'unorm8x4' }] }],
-      },
-      fragment: { module: modules.point, entryPoint: k === 'pointHidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: k === 'pointOver' ? 'always' : k === 'pointHidden' ? 'less' : 'greater-equal' },
-      multisample: ms,
-    }));
-    // Labels (G15): glyph and box quads, blended; tested like points, over the scene, or only behind surfaces.
-    for (const k of ['label', 'labelOver', 'labelHidden'] as const) jobs.push(d.createRenderPipelineAsync({
-      label: `viewer ${k}`, layout: labelLayout,
-      vertex: {
-        module: modules.label, entryPoint: 'vs',
-        buffers: [{ arrayStride: 80, stepMode: 'instance', attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'unorm8x4' }, { shaderLocation: 2, offset: 16, format: 'float32x4' },
-          { shaderLocation: 3, offset: 32, format: 'float32x4' }, { shaderLocation: 4, offset: 48, format: 'float32x4' }, { shaderLocation: 5, offset: 64, format: 'float32x4' },
-        ] }],
-      },
-      fragment: { module: modules.label, entryPoint: k === 'labelHidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: k === 'labelOver' ? 'always' : k === 'labelHidden' ? 'less' : 'greater-equal' },
-      multisample: ms,
-    }).then(p => { this.pipelines.set(k, p); }));
-    for (const manual of [false, true]) for (const two of [false, true]) jobs.push(make(manual ? (two ? 'pickManual2' : 'pickManual') : (two ? 'pick2' : 'pick'), {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: manual ? 'fsManual' : 'fs', targets: [{ format: 'r32uint' }, { format: 'r32float' }, { format: 'r32uint' }] },
-      primitive: { topology: 'triangle-list', cullMode: two ? 'none' : 'back' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    }));
-    const gridModule = d.createShaderModule({ code: gridWGSL, label: 'viewer grid' });
-    jobs.push(make('grid', {
-      vertex: { module: gridModule, entryPoint: 'vs' },
-      fragment: { module: gridModule, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
-      multisample: ms,
-    }));
-    // Colour-mapped surfaces (G6): position, normal, instance, scalar (location 9); one- and two-sided.
-    for (const two of [false, true]) jobs.push(make(two ? 'litMap2' : 'litMap', {
-      vertex: { module: modules.surface, entryPoint: 'vsMap', buffers: [position, { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }] }, instance, { arrayStride: 4, attributes: [{ shaderLocation: 9, offset: 0, format: 'float32' }] }] },
-      fragment: { module: modules.surface, entryPoint: 'fsMap', targets: [{ format: SCENE_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: two ? 'none' : 'back', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal', depthBias: -2, depthBiasSlopeScale: -1.5 },
-      multisample: ms,
-    }));
-    // Caps (G2): a kept back face seen through the cut, at the plane's depth (written by the fragment).
-    for (const depthOnly of [false, true]) jobs.push(make(depthOnly ? 'depthCap' : 'litCap', {
-      vertex: vertex(capModules.surface),
-      fragment: { module: capModules.surface, entryPoint: 'fsCap', targets: [{ format: SCENE_FORMAT, ...(depthOnly ? { writeMask: 0 } : {}) }] },
-      primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
-      multisample: ms,
-    }));
-    // (A see-through mesh's caps, G19.4: in the order-independent pass, tested against the opaque depth, none written.)
-    jobs.push(make('oitCap', {
-      vertex: vertex(capModules.surface),
-      fragment: { module: capModules.surface, entryPoint: 'fsCapOit', targets: oitTargets },
-      primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
-      multisample: ms,
-    }));
-    // (The caps' probe, G19: the capped meshes' faces, both sides, unclipped.)
-    jobs.push(make('capFront', {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: 'fsCapProbe', targets: [{ format: 'rg32float' }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    }));
-    if (ms.count > 1) jobs.push(make('capFrontSamples', {
-      vertex: positionOnly(capModules.probe),
-      fragment: { module: capModules.probe, entryPoint: 'fsCapProbe', targets: [{ format: CAP_SAMPLES_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-      multisample: ms,
-    }));
-    for (const manual of [false, true]) jobs.push(make(manual ? 'capPickManual' : 'capPick', {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: manual ? 'fsCapPickManual' : 'fsCapPick', targets: [{ format: 'r32uint' }, { format: 'r32float' }, { format: 'r32uint' }] },
-      primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    }));
-    jobs.push(make('capMask', {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: 'fsCapMask', targets: [{ format: 'r32uint' }] },
-      primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    }));
-    // (G19.4: the caps' probe from the light — the shadow map's depth, nearer smaller — and the caps into the shadow map.)
-    jobs.push(make('shadowProbe', {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: 'fsCapProbe', targets: [{ format: 'rg32float' }], constants: { nearer: -1 } },
-      primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
-    }));
-    jobs.push(make('shadowCap', {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: 'fsCapShadow', targets: [] },
-      primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
-    }));
-    jobs.push(make('shadow', {
-      vertex: positionOnly(modules.pick),
-      // (Depth only; the fragment drops what the clip plane cuts away.)
-      fragment: { module: modules.pick, entryPoint: 'fsDepth', targets: [] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
-    }));
-    for (const two of [false, true]) jobs.push(make(two ? 'mask2' : 'mask', {
-      vertex: positionOnly(modules.pick),
-      fragment: { module: modules.pick, entryPoint: 'fsMask', targets: [{ format: 'r32uint' }] },
-      primitive: { topology: 'triangle-list', cullMode: two ? 'none' : 'back' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    }));
-    const output = d.createShaderModule({ code: outputWGSL(this.options.antialias !== false), label: 'viewer output' });
-    jobs.push(d.createRenderPipelineAsync({
-      label: 'viewer output', layout: 'auto',
-      vertex: { module: output, entryPoint: 'vs' },
-      fragment: { module: output, entryPoint: 'fs', targets: [{ format: this.format }] },
-      primitive: { topology: 'triangle-list' },
-    }).then(p => { this.pipelines.set('output', p); }));
-    const results = await Promise.allSettled(jobs);
-    const scope = await d.popErrorScope();
-    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-    if (failed || scope) throw new ViewerError('PIPELINE', String(failed ? (failed.reason as Error)?.message ?? failed.reason : scope!.message));
+    const bundle = await createViewerPipelines(this.device, this.format, this.options.antialias !== false);
+    this.pipelines = bundle.pipelines;
+    this.materialLayout = bundle.materialLayout;
+    this.surfaceLayout = bundle.surfaceLayout;
+    this.atlasLayout = bundle.atlasLayout;
+    this.surfaceDescriptor = bundle.surfaceDescriptor;
   }
 
   private growObjects(slots: number): void {
@@ -1011,64 +649,16 @@ export class Viewer {
    * (ENV_LEVELS, from at most 1024 across), and its diffuse light (IRRADIANCE_SIZE) — made on first use and kept with it.
    */
   private envLighting(map: ImageTexture): { specular: Texture; irradiance: Texture } {
-    const gpu = map.gpu!;
-    if (gpu.lighting) return gpu.lighting;
-    const srcW = map.width, srcLevels = Math.floor(Math.log2(Math.max(map.width, map.height))) + 1;
-    const w = Math.max(8, Math.min(1024, 2 ** Math.floor(Math.log2(srcW)))), levels = Math.min(ENV_LEVELS, Math.floor(Math.log2(w / 2)) + 1);
-    const specular = this.device.createTexture({ size: [w, w / 2], format: 'rgba16float', mipLevelCount: levels, usage: TextureUsage.TEXTURE_BINDING | TextureUsage.RENDER_ATTACHMENT, label: 'viewer environment reflections' });
-    const irradiance = this.device.createTexture({ size: [IRRADIANCE_SIZE[0], IRRADIANCE_SIZE[1]], format: 'rgba16float', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.RENDER_ATTACHMENT, label: 'viewer environment diffuse' });
-    for (let level = 0; level < levels; level++) this.envPass('fsSpecular', gpu.texture, specular, level, 'rgba16float', [levels > 1 ? level / (levels - 1) : 0, srcW, srcLevels, 128]);
-    this.envPass('fsIrradiance', gpu.texture, irradiance, 0, 'rgba16float', [0, srcW, srcLevels, 512]);
-    gpu.lighting = { specular, irradiance };
-    return gpu.lighting;
+    return ensureEnvLighting(this.device, this.envPipelines, this.envSampler, map);
   }
   /** One environment pass: an entry point of envWGSL from a source into a target's level, with its four parameters. */
   private envPass(entry: string, source: Texture, target: Texture, level: number, format: string, params: readonly number[]): void {
-    const key = `${entry}:${format}`;
-    let pipeline = this.envPipelines.get(key);
-    if (!pipeline) {
-      const module = this.device.createShaderModule({ code: envWGSL, label: 'viewer environment' });
-      pipeline = (this.device as unknown as { createRenderPipeline(d: object): Pipeline }).createRenderPipeline({
-        label: `viewer environment ${entry}`, layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: entry, targets: [{ format }] }, primitive: { topology: 'triangle-list' },
-      });
-      this.envPipelines.set(key, pipeline);
-    }
-    // (The BRDF table reads nothing: its pass has no bindings.)
-    const sourced = entry !== 'fsLut', buffer = sourced ? this.device.createBuffer({ size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST, label: 'viewer environment parameters' }) : null;
-    try {
-      if (buffer) this.device.queue.writeBuffer(buffer, 0, new Float32Array(params));
-      const group = buffer ? this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: source.createView() }, { binding: 1, resource: this.envSampler }, { binding: 2, resource: { buffer } },
-      ] }) : null;
-      const enc = this.device.createCommandEncoder();
-      const pass = enc.beginRenderPass({ label: `viewer environment ${entry}`, colorAttachments: [{ view: target.createView({ baseMipLevel: level, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
-      pass.setPipeline(pipeline); if (group) pass.setBindGroup(0, group); pass.draw(3); pass.end();
-      this.device.queue.submit([enc.finish()]);
-    } finally {
-      buffer?.destroy();
-    }
+    runEnvPass(this.device, this.envPipelines, this.envSampler, entry, source, target, level, format, params);
   }
 
   /** Fill a texture's mip levels, each a filtered half of the one above. */
   private generateMips(texture: Texture, format: string, levels: number): void {
-    let pipeline = this.mipPipelines.get(format);
-    if (!pipeline) {
-      const module = this.device.createShaderModule({ code: mipWGSL, label: 'viewer mips' });
-      // (Synchronous creation: mips are made while drawing.)
-      pipeline = (this.device as unknown as { createRenderPipeline(d: object): Pipeline }).createRenderPipeline({
-        label: 'viewer mips', layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' },
-      });
-      this.mipPipelines.set(format, pipeline);
-    }
-    const enc = this.device.createCommandEncoder();
-    for (let level = 1; level < levels; level++) {
-      const group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: texture.createView({ baseMipLevel: level - 1, mipLevelCount: 1 }) }, { binding: 1, resource: this.mipSampler },
-      ] });
-      const pass = enc.beginRenderPass({ label: 'viewer mip', colorAttachments: [{ view: texture.createView({ baseMipLevel: level, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
-      pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.draw(3); pass.end();
-    }
-    this.device.queue.submit([enc.finish()]);
+    generateTextureMips(this.device, this.mipPipelines, this.mipSampler, texture, format, levels);
   }
 
   // ---- Size and frames ----------------------------------------------------------------------------
@@ -1224,8 +814,7 @@ export class Viewer {
   }
 
   private focusEnabled(): boolean {
-    const f = this.environment.depthOfField;
-    return !!f && Number.isFinite(f.focus) && f.focus > 0 && Number.isFinite(f.blur ?? 8) && (f.blur ?? 8) > 0;
+    return isFocusEnabled(this.environment);
   }
 
   private releaseFocus(): void {
@@ -1233,90 +822,31 @@ export class Viewer {
   }
 
   /** One half-resolution gather from the resolved scene, before the existing tone map, grade and outlines. */
-  private drawFocus(enc: ReturnType<Device['createCommandEncoder']>, t: NonNullable<Viewer['targets']>, bloom: Texture, aspect: number): BindGroup {
-    if (!this.focusPipeline) {
-      const module = this.device.createShaderModule({ code: depthOfFieldWGSL(this.options.antialias !== false), label: 'viewer depth of field' });
-      this.focusPipeline = this.device.createRenderPipeline({ label: 'viewer depth of field', layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT }] }, primitive: { topology: 'triangle-list' } });
-    }
-    if (!this.focusPass || this.focusPass.targets !== t) {
-      this.releaseFocus();
-      const color = this.device.createTexture({ size: [Math.max(1, Math.ceil(t.width / 2)), Math.max(1, Math.ceil(t.height / 2))], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer focus half' });
-      const params = this.device.createBuffer({ size: 80, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST, label: 'viewer focus params' });
-      const group = this.device.createBindGroup({ layout: this.focusPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.scene.createView() }, { binding: 1, resource: t.depth.createView() }, { binding: 2, resource: { buffer: params } }] });
-      this.focusPass = { targets: t, color, params, group, bloom, output: this.outputGroup(t.scene, t.mask, t.depth, bloom, color) };
-    }
-    const f = this.focusPass;
-    if (f.bloom !== bloom) { f.bloom = bloom; f.output = this.outputGroup(t.scene, t.mask, t.depth, bloom, f.color); }
-    const cfg = this.environment.depthOfField;
-    this.focusParams.set(invert(this.camera.projectionMatrix(aspect)));
-    this.focusParams[16] = cfg ? cfg.focus : 1;
-    this.focusParams[17] = cfg ? Math.max(0, Math.min(24, cfg.blur ?? 8)) * this.pixelRatio : 0;
-    this.device.queue.writeBuffer(f.params, 0, this.focusParams);
-    const pass = enc.beginRenderPass({ label: 'viewer depth of field', colorAttachments: [{ view: f.color.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }] });
-    pass.setPipeline(this.focusPipeline); pass.setBindGroup(0, f.group); pass.draw(3); pass.end();
-    return f.output;
+  private drawFocus(enc: ReturnType<Device['createCommandEncoder']>, t: ViewerTargets, bloom: Texture, aspect: number): BindGroup {
+    const res = drawFocusPass(
+      this.device, this.focusPipeline, this.focusPass, this.focusParams, enc, t, bloom, aspect,
+      this.camera, this.environment, this.pixelRatio, this.options.antialias !== false,
+      (scene, mask, depth, b, focus) => this.outputGroup(scene, mask, depth, b, focus),
+    );
+    this.focusPipeline = res.pipeline;
+    this.focusPass = res.pass;
+    return res.output;
   }
 
-  /** G15d.2: the bloom chain for these targets — levels from half their size down (BLOOM_LEVELS, at least 2 px); made
-   *  again for new targets (a resize), so its first pass never reads a destroyed scene. */
-  private ensureBloom(t: NonNullable<Viewer['targets']>): NonNullable<Viewer['bloomChain']> {
-    const b = this.bloomChain;
-    if (b && b.targets === t) return b;
-    this.releaseBloom();
-    const levels: Texture[] = [], views: View[] = [], params: Buffer[] = [];
-    for (let i = 0, w = Math.max(2, t.width >> 1), h = Math.max(2, t.height >> 1); i < BLOOM_LEVELS && w >= 2 && h >= 2; i++, w >>= 1, h >>= 1) {
-      const level = this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: `viewer bloom ${i}` });
-      levels.push(level); views.push(level.createView());
-    }
-    // (Each pass's parameters: its source's texel, then the threshold and knee, written each frame.)
-    const prefilter = this.bloomGroup('fsPrefilter', t.views.scene, params, t.width, t.height);
-    const down: BindGroup[] = [], up: BindGroup[] = [];
-    for (let i = 0; i + 1 < levels.length; i++) down.push(this.bloomGroup('fsDown', views[i], params, levels[i].width, levels[i].height));
-    for (let i = 1; i < levels.length; i++) up.push(this.bloomGroup('fsUp', views[i], params, levels[i].width, levels[i].height));
-    this.bloomChain = { targets: t, levels, views, prefilter, down, up, params, output: this.outputGroup(t.scene, t.mask, t.depth, levels[0]) };
+  private ensureBloom(t: ViewerTargets): ViewerBloomChain {
+    this.bloomChain = ensureBloomChain(
+      this.device, this.bloomPipelines, this.rampSampler, t, this.bloomChain,
+      (scene, mask, depth, bloom, focus) => this.outputGroup(scene, mask, depth, bloom, focus),
+    );
     return this.bloomChain;
   }
-  /** A bloom pass's bind group reading `src` (its parameters' buffer added to `params`, its texel set once). */
-  private bloomGroup(entry: string, src: View, params: Buffer[], width: number, height: number): BindGroup {
-    const buffer = this.device.createBuffer({ size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST, label: 'viewer bloom parameters' });
-    params.push(buffer);
-    this.device.queue.writeBuffer(buffer, 0, new Float32Array([1 / width, 1 / height, 0, 0]));
-    return this.device.createBindGroup({ layout: this.bloomPipeline(entry).getBindGroupLayout(0), entries: [{ binding: 0, resource: src }, { binding: 1, resource: this.rampSampler }, { binding: 2, resource: { buffer } }] });
-  }
   private releaseBloom(): void {
-    const b = this.bloomChain;
-    if (!b) return;
-    for (const l of b.levels) l.destroy();
-    for (const p of b.params) p.destroy();
-    this.bloomChain = null;
-  }
-  private bloomPipeline(entry: string): Pipeline {
-    let p = this.bloomPipelines.get(entry);
-    if (!p) {
-      const module = this.device.createShaderModule({ code: bloomWGSL, label: 'viewer bloom' });
-      const add = entry === 'fsUp' ? { blend: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } } } : {};
-      p = (this.device as unknown as { createRenderPipeline(d: object): Pipeline }).createRenderPipeline({
-        label: `viewer bloom ${entry}`, layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: entry, targets: [{ format: SCENE_FORMAT, ...add }] }, primitive: { topology: 'triangle-list' },
-      });
-      this.bloomPipelines.set(entry, p);
-    }
-    return p;
+    this.bloomChain = releaseBloomChain(this.bloomChain);
   }
   /** G15d.2: the bloom chain drawn from the scene — the prefilter, down the levels, back up adding into each. */
-  private drawBloom(enc: { beginRenderPass(d: object): RenderPass }, t: NonNullable<Viewer['targets']>): BindGroup {
-    // (The threshold is on the light as exposed; the chain reads the scene before its exposure, so it is divided by it.)
-    const b = this.ensureBloom(t), cfg = this.environment.bloom || {}, exposure = Math.max(1e-6, this.environment.exposure ?? 1);
-    const k = this.bloomKnee;
-    k[0] = Math.max(0, cfg.threshold ?? 1) / exposure; k[1] = Math.max(1e-6, cfg.knee ?? (cfg.threshold ?? 1) * 0.25) / exposure;
-    for (const p of b.params) this.device.queue.writeBuffer(p, 8, k);
-    this.bloomPass(enc, b.views[0], 'fsPrefilter', b.prefilter, false);
-    for (let i = 0; i < b.down.length; i++) this.bloomPass(enc, b.views[i + 1], 'fsDown', b.down[i], false);
-    for (let i = b.up.length - 1; i >= 0; i--) this.bloomPass(enc, b.views[i], 'fsUp', b.up[i], true);
-    return b.output;
-  }
-  private bloomPass(enc: { beginRenderPass(d: object): RenderPass }, target: View, entry: string, group: BindGroup, load: boolean): void {
-    const pass = enc.beginRenderPass({ label: 'viewer bloom', colorAttachments: [{ view: target, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: load ? 'load' : 'clear', storeOp: 'store' }] });
-    pass.setPipeline(this.bloomPipeline(entry)); pass.setBindGroup(0, group); pass.draw(3); pass.end();
+  private drawBloom(enc: { beginRenderPass(d: object): RenderPass }, t: ViewerTargets): BindGroup {
+    const b = this.ensureBloom(t);
+    return drawBloomChain(this.device, this.bloomPipelines, enc, b, this.environment, this.bloomKnee);
   }
 
   private ensureCapSamples(t: NonNullable<Viewer['targets']>): void {
@@ -1978,22 +1508,11 @@ export class Viewer {
 
   /** G15b: the contact shadows' ray toward the shadow-casting light, in view space (none without one or when off). */
   private contactFrame(aspect: number): ContactFrame | null {
-    const c = this.environment.contactShadows, scene = this.sceneBounds(), light = c ? directionalLights(this.lights).find(l => l.castShadow) : undefined;
-    if (!c || !scene || !light) return null;
-    const v = this.camera.view(), l = normalize(light.direction), to: Vec3 = [-l[0], -l[1], -l[2]];
-    const dir = normalize([v[0] * to[0] + v[4] * to[1] + v[8] * to[2], v[1] * to[0] + v[5] * to[1] + v[9] * to[2], v[2] * to[0] + v[6] * to[1] + v[10] * to[2]]);
-    // (A blocker is taken to be twice the ray's length thick: a solid seen from above shows only its top in the depth
-    // buffer, so a point beside its wall finds that top well above the ray.)
-    const length = c.length ?? boxRadius(scene) / 40;
-    const projection = this.camera.projectionMatrix(aspect);
-    return { projection, inverseProjection: invert(projection), direction: dir, length, strength: c.strength ?? 0.6, thickness: length * 2 };
+    return computeContactFrame(this.environment, this.lights, this.camera, this.sceneBounds(), aspect);
   }
 
   private occlusionFrame(aspect: number, height: number) {
-    const ao = this.environment.ambientOcclusion, scene = this.sceneBounds();
-    if (!ao || !scene) return null;
-    const proj = this.camera.projectionMatrix(aspect);
-    return { inverseProjection: invert(proj), radius: ao.radius ?? boxRadius(scene) / 12, pixelsPerUnit: proj[5] * height / 2, perspective: this.camera.projection === 'perspective' };
+    return computeOcclusionFrame(this.environment, this.camera, this.sceneBounds(), aspect, height);
   }
 
   /** Select one complete upload frame; public matrices remain world inputs to CPU culling and queries. */
@@ -2506,81 +2025,15 @@ export class Viewer {
   }
 }
 
-/** A box cut by a clip plane along an axis (dot(n, p) ≥ offset, n ±x, ±y or ±z); null when it is wholly cut away; as it is for another plane. */
-/** A box cut by the clip planes that are axis-aligned (each of `planes`, else the one); the others leave it. A cut-out leaves it (G20). */
-export function clipBox(b: Box3 | null, c: { normal: ArrayLike<number>; offset: number; planes?: readonly { normal: ArrayLike<number>; offset: number }[]; cutout?: boolean }): Box3 | null {
-  if (!b) return b;
-  const min = [b.min[0], b.min[1], b.min[2]], max = [b.max[0], b.max[1], b.max[2]], list = c.planes ?? [c];
-  // (A cut-out, G20: the box itself — a corner taken off leaves its extent — or none when the removed corner holds all of
-  // it: every corner of the box on every plane's cut-away side, R convex.)
-  if (c.cutout) {
-    for (let i = 0; i < 8; i++) {
-      const x = i & 1 ? max[0] : min[0], y = i & 2 ? max[1] : min[1], z = i & 4 ? max[2] : min[2];
-      if (list.some(p => p.normal[0] * x + p.normal[1] * y + p.normal[2] * z >= p.offset)) return b;
-    }
-    return null;
-  }
-  let cut = false;
-  for (let i = 0; i < list.length; i++) {
-    const n = list[i].normal, k = Math.abs(n[0]) === 1 ? 0 : Math.abs(n[1]) === 1 ? 1 : Math.abs(n[2]) === 1 ? 2 : -1;
-    if (k < 0) continue;
-    cut = true;
-    if (n[k] > 0) min[k] = Math.max(min[k], list[i].offset); else max[k] = Math.min(max[k], -list[i].offset);
-    if (min[k] > max[k]) return null;
-  }
-  // (No axis plane: the box itself.)
-  return cut ? { min: min as unknown as Vec3, max: max as unknown as Vec3 } : b;
-}
-
- /** The segments of a mesh found hidden during one line pick (kept from pick to pick), and how many are tried. */
+/** The segments of a mesh found hidden during one line pick (kept from pick to pick), and how many are tried. */
 const hiddenSegments = new Set<number>();
-/** A label's colour (sRGB, 0–1, three or four numbers) as linear RGBA8 in one word (G15). */
-function packLabelColor(c: readonly number[] | undefined, alpha: number): number {
-  const r = c ?? [1, 1, 1], a = Math.max(0, Math.min(1, (c && c.length > 3 ? c[3] : 1) * alpha));
-  const byte = (v: number) => Math.max(0, Math.min(255, Math.round(srgbToLinear(v) * 255)));
-  return (byte(r[0]) | (byte(r[1]) << 8) | (byte(r[2]) << 16) | (Math.round(a * 255) << 24)) >>> 0;
-}
-/** A label of the public API (colours as Color) as the layout reads it (sRGB numbers). */
-function labelInput(l: TextLabel): LabelInput {
-  const bg = l.background;
-  return {
-    text: l.text, at: l.at, size: l.size, align: l.align, offset: l.offset, plane: l.plane ?? null,
-    color: l.color === undefined ? undefined : [...parseColor(l.color)],
-    background: bg ? { color: [...parseColor(bg.color)], opacity: bg.opacity, padding: bg.padding, radius: bg.radius, border: bg.border ? [...parseColor(bg.border)] : null } : null,
-  };
-}
-/** Whether a box wholly in front of the eye lands on screen (device pixels, w × h) clear of a rectangle (x0, y0, x1, y1). */
-function boxMissesRect(m: ArrayLike<number>, b: Box3, r: readonly number[], w: number, h: number): boolean {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let i = 0; i < 8; i++) {
-    const x = i & 1 ? b.max[0] : b.min[0], y = i & 2 ? b.max[1] : b.min[1], z = i & 4 ? b.max[2] : b.min[2];
-    const cw = m[3] * x + m[7] * y + m[11] * z + m[15]; if (!(cw > 1e-9)) return false;
-    const sx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / cw * 0.5 + 0.5) * w, sy = (0.5 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / cw * 0.5) * h;
-    if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
-  }
-  return x1 < r[0] || x0 > r[2] || y1 < r[1] || y0 > r[3];
-}
 // (G13: scratch kept across frames — the object block's normal matrix, its 32-bit words, a draw's dynamic offset.)
 const dynamicOffset = new Uint32Array(1), frameBlock = new Float32Array(FRAME_BYTES / 4), frameViewport = [1, 1, 1, 0];
 // (R2: the shadow pass's frame block and the output block, kept from frame to frame like frameBlock; the shadow frame's
 // arguments as constants.)
 const shadowFrameBlock = new Float32Array(FRAME_BYTES / 4), outputBlock = new ArrayBuffer(OUTPUT_BYTES), outputBytes = new Uint8Array(outputBlock);
-const NO_LIGHTS: readonly Light[] = [], SHADOW_VIEWPORT: readonly number[] = [1, 1, 1];
 // (The scene trees' candidates, reused a pick: leaves, where a ray enters them, their order by entry; G9.)
 const candLeaves: number[] = [], candTs: number[] = [], candOrder: number[] = [], markOut: Mesh[] = [];
 const byEntry = (a: number, b: number): number => candTs[a] - candTs[b] || candLeaves[a] - candLeaves[b];
-const ascending = (a: number, b: number): number => a - b;
-/** Whether a box wholly in front of the eye lands on screen farther than `reach` pixels from a point (CSS): nothing in it can be nearer. */
-function screenBoxMisses(M: ArrayLike<number>, bx: Box3, x: number, y: number, cw: number, ch: number, reach: number): boolean {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let c = 0; c < 8; c++) {
-    const px = c & 1 ? bx.max[0] : bx.min[0], py = c & 2 ? bx.max[1] : bx.min[1], pz = c & 4 ? bx.max[2] : bx.min[2];
-    const w = M[3] * px + M[7] * py + M[11] * pz + M[15]; if (w < 1e-6) return false;
-    const sxp = ((M[0] * px + M[4] * py + M[8] * pz + M[12]) / w * 0.5 + 0.5) * cw, syp = (0.5 - (M[1] * px + M[5] * py + M[9] * pz + M[13]) / w * 0.5) * ch;
-    x0 = Math.min(x0, sxp); x1 = Math.max(x1, sxp); y0 = Math.min(y0, syp); y1 = Math.max(y1, syp);
-  }
-  return x < x0 - reach || x > x1 + reach || y < y0 - reach || y > y1 + reach;
-}
-const MAX_HIDDEN_SEGMENTS = 16;
 
 export const createViewer = (canvas: HTMLCanvasElement, options?: ViewerOptions): Promise<Viewer> => Viewer.create(canvas, options);
