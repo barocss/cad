@@ -5,10 +5,10 @@ import { brepMassProperties, checkBrep, evaluateCadPart, type CadPartDocument } 
 import { projectBreps, renderPng, renderSvg } from '../src/index.js';
 import { FILL_VISIBILITY_LIMITS } from '../src/fill-visibility.js';
 
-// Capacity + smooth tooth-side silhouette continuity regression (#869).
+// Capacity + smooth tooth-side silhouette continuity (#869) + trim-safe NURBS contour refinement (#820).
 const expected = {
-  camera: { svg: '89b065d08b2fefa8f9e56467e8b273aa8627aef0a81ca73f10e3622726717835', png: 'b7bf74769f08b5a0c461944db439d282d97e76e377be9604c1a0e65ed7f8b349' },
-  small: { svg: '21801f814052062b9bce609d6b170186060047f1c40445f156aebfe087ab55cf', png: '4b4306a9c8a17bfc3172ed4028775b621f7869466623b9a5085d4628aa00ec8b' },
+  camera: { svg: '4b5ce14484b31a9f12677c2af5c481d16802357ce29cbd3f580f6ddaecd98b48', png: '47383931008911eb735adcac30431bbc14b72691f806a3f0d26bd42c7c64f489' },
+  small: { svg: '731543c5c129442f8abae643e7ea323e5aa7b174f846267c682a69a672034049', png: '34b59fc63b982615189fc63b8e1e1ff09ba929d9cc3b2e87f2afee77f26e80f0' },
 };
 test('fresh public WormWheel completes colored capacity with continuous tooth-side silhouettes (#869)', async () => {
   assert.deepEqual({ ...FILL_VISIBILITY_LIMITS }, { triangles: 500000, gridReferences: 2000000, indexVisits: 2000000, candidateVisits: 16000000, trianglePairs: 2000000, fragments: 250000, vertices: 16000000 });

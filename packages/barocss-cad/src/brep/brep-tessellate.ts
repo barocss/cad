@@ -331,6 +331,13 @@ export function tessellateBrepWithEdgeParameters(brep: Brep, options: BrepTessel
   return { mesh: tessellate(brep, options, null, null, null, undefined, edgeParameters), edgeParameters };
 }
 
+/** Internal HLR preparation: retain face UV parameters (and optional loft edge stations) in one pass. */
+export function tessellateBrepForHiddenLine(brep: Brep, options: BrepTessellationOptions = {}, trackEdges = false) {
+  const parameters = new Map<string, FaceParameters>();
+  const edgeParameters = trackEdges ? new Map<BrepEdge, readonly number[]>() : undefined;
+  return { mesh: tessellate(brep, options, parameters, null, null, undefined, edgeParameters), edgeParameters, parameters };
+}
+
 /** A face's vertices in a parameter domain of its surface, and the exact surface there (mass quadrature). */
 export interface FaceParameters {
   readonly uv: readonly XY[]; readonly at: (u: number, v: number) => Point;

@@ -26,9 +26,10 @@ import { facetOutline } from './brep-hidden-facet-outline.js';
 import { createLoftRimBinder } from './brep-hidden-loft-rim.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
 import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
-import { concaveBoreRimFront } from './brep-hidden-rim-support.js';
+import { concaveBoreRimFront, convexCylinderRimFront } from './brep-hidden-rim-support.js';
+import { createNurbsContourRefiner } from './brep-hidden-nurbs-contour.js';
 import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
-import { circleOf, segmentKey, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
+import { circleOf, segmentKey, tessellateBrepForHiddenLine, type FaceParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guides.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
@@ -165,15 +166,15 @@ function geometryOfFace(face: Brep['faces'][number]): ReturnType<typeof faceGeom
   if (!g) { try { g = faceGeometry(face); } catch { g = { kind: 'other' }; } faceGeometries.set(face, g); }
   return g;
 }
+type HiddenMeshSource = NativeLoftMesh & { readonly parameters?: ReadonlyMap<string, FaceParameters> };
 // A B-rep's tessellation per quality, made once: a drawing projects the same part in several views.
-const meshCache = new WeakMap<Brep, Map<number, NativeLoftMesh>>();
-function meshOf(b: Brep, perQuarter: number): NativeLoftMesh {
+const meshCache = new WeakMap<Brep, Map<number, HiddenMeshSource>>();
+function meshOf(b: Brep, perQuarter: number): HiddenMeshSource {
   let byQuality = meshCache.get(b); if (!byQuality) meshCache.set(b, byQuality = new Map());
   let source = byQuality.get(perQuarter);
   if (!source) {
     const options = { segmentsPerQuarter: perQuarter };
-    source = tracksNativeLoftOutline(b, perQuarter)
-      ? tessellateBrepWithEdgeParameters(b, options) : { mesh: tessellateBrep(b, options) };
+    source = tessellateBrepForHiddenLine(b, options, tracksNativeLoftOutline(b, perQuarter));
     byQuality.set(perQuarter, source);
   }
   return source;
@@ -246,6 +247,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     if (boundaryProbeWork > 16000000) throw new Error('Approximate boundary visibility probe work budget exceeded.');
   };
   const smoothNeighbors = new Map<number, SmoothSupport[]>();
+  let contourWork = 50_000;
+  const chargeContour = (units: number) => {
+    if (contourWork < units) return false;
+    contourWork -= units;
+    return true;
+  };
   const h = size / 300; // sampling step along a curve (view units)
   breps.forEach((brep, bi) => {
     const mesh = meshes[bi];
@@ -431,7 +438,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         }
         const cut = loftCut;
         const boreFront = !rim && !axialRim && !sphereRim && !exactCircleProbe && !cut && fs.length === 2
-          ? concaveBoreRimFront(circle, faceById.get(fs[0])!, faceById.get(fs[1])!, geomOf(fs[0]), geomOf(fs[1]), toward, eps) : null;
+          ? (concaveBoreRimFront(circle, faceById.get(fs[0])!, faceById.get(fs[1])!, geomOf(fs[0]), geomOf(fs[1]), toward, eps)
+            ?? convexCylinderRimFront(circle, faceById.get(fs[0])!, faceById.get(fs[1])!, geomOf(fs[0]), geomOf(fs[1]), toward, eps)) : null;
         const sampleSteps = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
         // N original stations, an optional N-state rescan, and at most 30 tests per adjacent interval.
         // The existing sample count is unchanged; 32*N covers both local circular transaction paths.
@@ -570,11 +578,23 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const si = s(i), sj = s(j); return lerp3(pi, pj, si / (si - sj));
       };
       const segs: [Point, Point][] = [];
+      const faceParams = g.kind === 'other' && !selfHidden && !meshSources[bi].edgeParameters ? meshSources[bi].parameters?.get(f.faceId) : undefined;
+      const refiner = faceParams ? createNurbsContourRefiner({
+        face, params: faceParams, vertexOffset: f.vertexOffset, toward, project2D: P,
+        chordTol2D: 5e-4 * size, charge: chargeContour,
+      }) : null;
       for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
         const v = [I[t], I[t + 1], I[t + 2]], neg = v.map(x => s(x) < 0);
         const n = neg.filter(Boolean).length; if (n === 0 || n === 3) continue;
         const odd = neg.findIndex(x => x === (n === 1)), o1 = (odd + 1) % 3, o2 = (odd + 2) % 3;
-        segs.push([crossing(v[odd], v[o1]), crossing(v[odd], v[o2])]);
+        const pA = crossing(v[odd], v[o1]), pB = crossing(v[odd], v[o2]);
+        if (refiner) {
+          const hasNativeA = Boolean(rimCrossings?.has(segmentKey(pos(v[odd]), pos(v[o1]))));
+          const hasNativeB = Boolean(rimCrossings?.has(segmentKey(pos(v[odd]), pos(v[o2]))));
+          for (const seg of refiner.refineTriangleSegment(v[0], v[1], v[2], odd, o1, o2, pA, pB, hasNativeA, hasNativeB)) segs.push(seg);
+        } else {
+          segs.push([pA, pB]);
+        }
       }
       if (!segs.length) return;
       const cyl = g.kind === 'cylinder' ? g : null;
