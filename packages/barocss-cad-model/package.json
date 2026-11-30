@@ -31,7 +31,9 @@
   "scripts": {
     "lint": "eslint src test",
     "type-check": "tsc --noEmit -p .",
-    "test": "node scripts/test.mjs"
+    "type-check:src": "tsc --noEmit -p tsconfig.src.json",
+    "test": "node scripts/test.mjs",
+    "test:affected": "node scripts/test.mjs --affected"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",
