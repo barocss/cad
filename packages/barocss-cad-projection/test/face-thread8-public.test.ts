@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import * as nativeAPI from '@barocss/cad';
+import {tessellateBrepWithEdgeParameters} from '../../barocss-cad/src/brep/brep-tessellate.js';
 import * as projection from '../src/index.js';
 test('whole original face-thread8: every returned model/output reaches public single/four/small CPU images',async()=>{
  const repositoryRoot=resolve(process.cwd(),'../..'),base=join(repositoryRoot,'packages/barocss-cad-projection/conformance');
@@ -10,12 +11,12 @@ test('whole original face-thread8: every returned model/output reaches public si
  const {assertFaceThread8PublicImages}:typeof import('../conformance/face-thread8-images.mjs')=await import(pathToFileURL(join(base,'face-thread8-images.mjs')).href);
  for(const key of ['document','window','OffscreenCanvas'])assert.equal(key in globalThis,false);
  // Explicit own-data bindings of the same bundled CAD value graph; no second native import.
- const bindings=Object.freeze({evaluateCadPart:nativeAPI.evaluateCadPart,reevaluate:nativeAPI.reevaluate,loadCadPart:nativeAPI.loadCadPart,massPropertiesOf:nativeAPI.massPropertiesOf,checkOutput:nativeAPI.checkOutput,saveCadPart:nativeAPI.saveCadPart,outputOf:nativeAPI.outputOf,CadPartError:nativeAPI.CadPartError,evaluateSurface:nativeAPI.evaluateSurface});
+ const bindings=Object.freeze({evaluateCadPart:nativeAPI.evaluateCadPart,reevaluate:nativeAPI.reevaluate,loadCadPart:nativeAPI.loadCadPart,massPropertiesOf:nativeAPI.massPropertiesOf,checkOutput:nativeAPI.checkOutput,saveCadPart:nativeAPI.saveCadPart,outputOf:nativeAPI.outputOf,CadPartError:nativeAPI.CadPartError,evaluateSurface:nativeAPI.evaluateSurface,checkBrep:nativeAPI.checkBrep,projectBrepHiddenLines:nativeAPI.projectBrepHiddenLines});
  for(const name of Object.keys(bindings) as (keyof typeof bindings)[]){assert.equal(bindings[name],nativeAPI[name]);assert.equal(typeof bindings[name],'function');const d=Object.getOwnPropertyDescriptor(bindings,name);assert.ok(d&&Object.hasOwn(d,'value')&&!Object.hasOwn(d,'get'));}
- const capture=await runOriginalFaceThread8({repositoryRoot,nativeAPI:bindings});
+ const capture=await runOriginalFaceThread8({repositoryRoot,nativeAPI:bindings,internalAPI:{tessellateBrepWithEdgeParameters}});
  assert.equal(capture.nativePassed,true,'All original criteria, observation, source and cleanup must pass before2D.');
- assert.equal(capture.callbacks.length,8);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
- assert.equal(capture.sourceProof?.directRegistrations,8);assert.equal(capture.sourceProof?.queuedRegistrations,8);assert.equal(capture.sourceProof?.actualCadPartError,nativeAPI.CadPartError);
+ assert.equal(capture.callbacks.length,9);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);
+ assert.equal(capture.sourceProof?.directRegistrations,9);assert.equal(capture.sourceProof?.queuedRegistrations,9);assert.equal(capture.sourceProof?.actualCadPartError,nativeAPI.CadPartError);
  assert.equal(capture.acceptanceMode,'in-memory-original-assertions');assert.equal(capture.selectorValuesRetained,false);
  const G=capture.producerGroups.length;assert.ok(G>0);assert.equal(G,capture.producerAttempts.filter(row=>row.callRow.outcome==='returned').length);
  assert.equal(G,capture.snapshots.length);assert.ok(capture.producerGroups.every(row=>row.complete));

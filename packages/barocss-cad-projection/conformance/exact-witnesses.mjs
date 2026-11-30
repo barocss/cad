@@ -8,78 +8,6 @@ export const exactWitnessPlan = {
   "witnesses": [
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 3,
-      "snapshotWithinCallback": 0,
-      "view": "top",
-      "materialWorld": [
-        27.14213562373095,
-        7.142135623730949,
-        9
-      ],
-      "voidWorld": [
-        16.535533905932738,
-        -3.4644660940672627,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 1.5707963267948966
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 3,
-      "snapshotWithinCallback": 1,
-      "view": "top",
-      "materialWorld": [
-        27.14213562373095,
-        7.142135623730949,
-        9
-      ],
-      "voidWorld": [
-        16.535533905932738,
-        -3.4644660940672627,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 1.5707963267948966
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 3,
-      "snapshotWithinCallback": 2,
-      "view": "top",
-      "materialWorld": [
-        27.14213562373095,
-        7.142135623730949,
-        9
-      ],
-      "voidWorld": [
-        16.535533905932738,
-        -3.4644660940672627,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 1.5707963267948966
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 3,
-      "snapshotWithinCallback": 3,
-      "view": "top",
-      "materialWorld": [
-        27.14213562373095,
-        7.142135623730949,
-        9
-      ],
-      "voidWorld": [
-        16.535533905932738,
-        -3.4644660940672627,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 1.5707963267948966
-    },
-    {
-      "owner": "exact-arc-sweep",
       "callbackIndex": 5,
       "snapshotWithinCallback": 0,
       "view": "top",
@@ -149,100 +77,172 @@ export const exactWitnessPlan = {
       ],
       "proofFamily": "planar-D-profile-R20",
       "turnRadiansFromOriginal": 1.5707963267948966
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 6,
-      "snapshotWithinCallback": 0,
-      "view": "top",
-      "materialWorld": [
-        23.0,
-        10.320508075688771,
-        9
-      ],
-      "voidWorld": [
-        15.5,
-        -2.6698729810778072,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 2.0943951023931953
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 6,
-      "snapshotWithinCallback": 1,
-      "view": "top",
-      "materialWorld": [
-        23.0,
-        10.320508075688771,
-        9
-      ],
-      "voidWorld": [
-        15.5,
-        -2.6698729810778072,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 2.0943951023931953
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 6,
-      "snapshotWithinCallback": 2,
-      "view": "top",
-      "materialWorld": [
-        23.0,
-        10.320508075688771,
-        9
-      ],
-      "voidWorld": [
-        15.5,
-        -2.6698729810778072,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 2.0943951023931953
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 6,
-      "snapshotWithinCallback": 3,
-      "view": "top",
-      "materialWorld": [
-        23.0,
-        10.320508075688771,
-        9
-      ],
-      "voidWorld": [
-        15.5,
-        -2.6698729810778072,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 2.0943951023931953
-    },
-    {
-      "owner": "exact-arc-sweep",
-      "callbackIndex": 6,
-      "snapshotWithinCallback": 4,
-      "view": "top",
-      "materialWorld": [
-        23.0,
-        10.320508075688771,
-        9
-      ],
-      "voidWorld": [
-        15.5,
-        -2.6698729810778072,
-        4
-      ],
-      "proofFamily": "planar-D-profile-R20",
-      "turnRadiansFromOriginal": 2.0943951023931953
     },
     {
       "owner": "exact-arc-sweep",
       "callbackIndex": 7,
+      "snapshotWithinCallback": 0,
+      "view": "top",
+      "materialWorld": [
+        27.14213562373095,
+        7.142135623730949,
+        9
+      ],
+      "voidWorld": [
+        16.535533905932738,
+        -3.4644660940672627,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 1.5707963267948966
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 7,
+      "snapshotWithinCallback": 1,
+      "view": "top",
+      "materialWorld": [
+        27.14213562373095,
+        7.142135623730949,
+        9
+      ],
+      "voidWorld": [
+        16.535533905932738,
+        -3.4644660940672627,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 1.5707963267948966
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 7,
+      "snapshotWithinCallback": 2,
+      "view": "top",
+      "materialWorld": [
+        27.14213562373095,
+        7.142135623730949,
+        9
+      ],
+      "voidWorld": [
+        16.535533905932738,
+        -3.4644660940672627,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 1.5707963267948966
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 7,
+      "snapshotWithinCallback": 3,
+      "view": "top",
+      "materialWorld": [
+        27.14213562373095,
+        7.142135623730949,
+        9
+      ],
+      "voidWorld": [
+        16.535533905932738,
+        -3.4644660940672627,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 1.5707963267948966
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 8,
+      "snapshotWithinCallback": 0,
+      "view": "top",
+      "materialWorld": [
+        23,
+        10.320508075688771,
+        9
+      ],
+      "voidWorld": [
+        15.5,
+        -2.6698729810778072,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 2.0943951023931953
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 8,
+      "snapshotWithinCallback": 1,
+      "view": "top",
+      "materialWorld": [
+        23,
+        10.320508075688771,
+        9
+      ],
+      "voidWorld": [
+        15.5,
+        -2.6698729810778072,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 2.0943951023931953
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 8,
+      "snapshotWithinCallback": 2,
+      "view": "top",
+      "materialWorld": [
+        23,
+        10.320508075688771,
+        9
+      ],
+      "voidWorld": [
+        15.5,
+        -2.6698729810778072,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 2.0943951023931953
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 8,
+      "snapshotWithinCallback": 3,
+      "view": "top",
+      "materialWorld": [
+        23,
+        10.320508075688771,
+        9
+      ],
+      "voidWorld": [
+        15.5,
+        -2.6698729810778072,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 2.0943951023931953
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 8,
+      "snapshotWithinCallback": 4,
+      "view": "top",
+      "materialWorld": [
+        23,
+        10.320508075688771,
+        9
+      ],
+      "voidWorld": [
+        15.5,
+        -2.6698729810778072,
+        4
+      ],
+      "proofFamily": "planar-D-profile-R20",
+      "turnRadiansFromOriginal": 2.0943951023931953
+    },
+    {
+      "owner": "exact-arc-sweep",
+      "callbackIndex": 9,
       "snapshotWithinCallback": 0,
       "view": "top",
       "materialWorld": [
@@ -261,7 +261,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 7,
+      "callbackIndex": 9,
       "snapshotWithinCallback": 1,
       "view": "top",
       "materialWorld": [
@@ -279,7 +279,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 7,
+      "callbackIndex": 9,
       "snapshotWithinCallback": 2,
       "view": "top",
       "materialWorld": [
@@ -297,11 +297,11 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 8,
+      "callbackIndex": 10,
       "snapshotWithinCallback": 0,
       "view": "top",
       "materialWorld": [
-        23.0,
+        23,
         10.320508075688771,
         9
       ],
@@ -315,11 +315,11 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 8,
+      "callbackIndex": 10,
       "snapshotWithinCallback": 1,
       "view": "top",
       "materialWorld": [
-        23.0,
+        23,
         10.320508075688771,
         9
       ],
@@ -333,11 +333,11 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 8,
+      "callbackIndex": 10,
       "snapshotWithinCallback": 2,
       "view": "top",
       "materialWorld": [
-        23.0,
+        23,
         10.320508075688771,
         9
       ],
@@ -351,11 +351,11 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 8,
+      "callbackIndex": 10,
       "snapshotWithinCallback": 3,
       "view": "top",
       "materialWorld": [
-        23.0,
+        23,
         10.320508075688771,
         9
       ],
@@ -369,11 +369,11 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 8,
+      "callbackIndex": 10,
       "snapshotWithinCallback": 4,
       "view": "top",
       "materialWorld": [
-        23.0,
+        23,
         10.320508075688771,
         9
       ],
@@ -387,7 +387,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 9,
+      "callbackIndex": 11,
       "snapshotWithinCallback": 0,
       "view": "top",
       "materialWorld": [
@@ -406,7 +406,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 9,
+      "callbackIndex": 11,
       "snapshotWithinCallback": 1,
       "view": "top",
       "materialWorld": [
@@ -424,7 +424,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 9,
+      "callbackIndex": 11,
       "snapshotWithinCallback": 2,
       "view": "top",
       "materialWorld": [
@@ -442,7 +442,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 0,
+      "callbackIndex": 2,
       "snapshotWithinCallback": 0,
       "view": "front",
       "materialWorld": [
@@ -459,7 +459,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 0,
+      "callbackIndex": 2,
       "snapshotWithinCallback": 1,
       "view": "front",
       "materialWorld": [
@@ -476,7 +476,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-arc-sweep",
-      "callbackIndex": 0,
+      "callbackIndex": 2,
       "snapshotWithinCallback": 2,
       "view": "front",
       "materialWorld": [
@@ -561,7 +561,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-straight-sweep",
-      "callbackIndex": 1,
+      "callbackIndex": 2,
       "snapshotWithinCallback": 0,
       "view": "top",
       "materialWorld": [
@@ -578,7 +578,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-straight-sweep",
-      "callbackIndex": 1,
+      "callbackIndex": 2,
       "snapshotWithinCallback": 1,
       "view": "top",
       "materialWorld": [
@@ -595,7 +595,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-straight-sweep",
-      "callbackIndex": 2,
+      "callbackIndex": 3,
       "snapshotWithinCallback": 0,
       "view": "top",
       "materialWorld": [
@@ -612,7 +612,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-straight-sweep",
-      "callbackIndex": 2,
+      "callbackIndex": 3,
       "snapshotWithinCallback": 1,
       "view": "top",
       "materialWorld": [
@@ -629,7 +629,7 @@ export const exactWitnessPlan = {
     },
     {
       "owner": "exact-straight-sweep",
-      "callbackIndex": 2,
+      "callbackIndex": 3,
       "snapshotWithinCallback": 2,
       "view": "top",
       "materialWorld": [

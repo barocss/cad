@@ -10,7 +10,7 @@ import {createExactOwner} from './exact-owner.mjs';
 import {rewriteOwner} from './exact-rewrite.mjs';
 import {finishStepCleanup} from './step-cleanup.mjs';
 export {createExactOwner,rewriteOwner};
-export const EXACT_OWNER_UNITS={arc:{name:'exact-arc-sweep.test.mjs',sha256:'911c3c16d3150679a2f217f8cd10b02950e673c533200ec6a69ee7283884e34a',registrations:14},straight:{name:'exact-straight-sweep.test.mjs',sha256:'bff55490defaa7a2cfc85b493882612c5c096ca41b007076d88a53c17cbb1875',registrations:4}};
+export const EXACT_OWNER_UNITS={arc:{name:'exact-arc-sweep.test.mjs',sha256:'4d8a6691a79d888beef6f0beb811eebed9c5fd52a3270d25aeae0bb3be1d11a7',registrations:16},straight:{name:'exact-straight-sweep.test.mjs',sha256:'9db02ea53733a94decb548dd5cb08cf72c7fa477e06490801b1fb834163ca4a0',registrations:5}};
 export function assertExactSource(unit,source){assert.ok(Object.hasOwn(EXACT_OWNER_UNITS,unit));assert.equal(createHash('sha256').update(source).digest('hex'),EXACT_OWNER_UNITS[unit].sha256,'Review the complete original exact sweep owner before changing this pin.');}
 export async function settleExactMemoryOwner({owner,initialize,expectedRegistrations,sourceGuard,cleanup}){
  const capture=owner.capture,note=(stage,reason)=>capture.lifecycleErrors.push({stage,reason});
