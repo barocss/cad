@@ -1,6 +1,5 @@
 {
  "spread-minmax": {
-  "src/brep/analytic-boolean.ts": 21,
   "src/brep/axis-inertia.ts": 1,
   "src/brep/brep-core.ts": 2,
   "src/brep/brep-glue.ts": 1,
@@ -31,7 +30,6 @@
   "src/mesh/mesh-repair.ts": 2
  },
  "spread-push": {
-  "src/brep/analytic-boolean.ts": 6,
   "src/brep/brep-tessellate.ts": 1,
   "src/intersect/multispan-vlinear-plane-section.ts": 5,
   "src/intersect/multispan-vlinear-plane-trim.ts": 1,
@@ -45,7 +43,7 @@
   "src/mesh/facet-split.ts": 2
  },
  "loop-spread": {
-  "src/brep/analytic-boolean.ts": 45,
+  "src/brep/analytic-boolean.ts": 32,
   "src/brep/brep-adapters.ts": 1,
   "src/brep/brep-core.ts": 6,
   "src/brep/brep-euler.ts": 1,
@@ -90,7 +88,6 @@
   "src/mesh/facet-split.ts": 1
  },
  "loop-literal": {
-  "src/brep/analytic-boolean.ts": 2,
   "src/brep/brep-core.ts": 1,
   "src/brep/brep-glue.ts": 3,
   "src/brep/brep-hidden-line.ts": 1,
