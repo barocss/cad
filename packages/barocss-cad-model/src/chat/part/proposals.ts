@@ -21,6 +21,7 @@ import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTilte
 import { trapezoidalCavityProposal } from '../trapezoidalCavityProposalReview';
 import { racetrackBoreProposal } from '../racetrackBoreProposalReview';
 import { racetrackAccessProposal } from '../racetrackAccessProposalReview';
+import { placedHeightProposal } from '../placedHeightProposalReview';
 import { racetrackPathProposal } from '../racetrackPathProposalReview';
 import { racetrackCavityWidthProposal } from '../racetrackCavityWidthProposalReview';
 import { racetrackCavityDepthProposal } from '../racetrackCavityDepthProposalReview';
@@ -465,7 +466,8 @@ async function listProposalsTool(state: ChatState, args: Record<string, unknown>
     const { ops, ...details } = p;
     const direct = directReviewRevision(p);
     const model = state.partOf ? undefined
-      : racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
+      : placedHeightProposal(state.doc, p)?.revision
+        ?? racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
         ?? racetrackCavityWidthProposal(state.doc, p)?.revision
         ?? racetrackCavityDepthProposal(state.doc, p)?.revision
         ?? racetrackAccessProposal(state.doc, p)?.revision

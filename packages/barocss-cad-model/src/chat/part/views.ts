@@ -63,7 +63,8 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
     const { image, ...views } = review.result;
     const duct = 'rectangularDuct' in review.geometry ? review.geometry.rectangularDuct : undefined;
     const intersection = 'rectangularDuctIntersection' in review.geometry ? review.geometry.rectangularDuctIntersection : undefined;
-    const label = 'racetrackPathEdit' in review.geometry ? 'Closed racetrack Sweep path edit'
+    const label = 'placedHeightEdit' in review.geometry ? 'Placed extrusion height proposal'
+      : 'racetrackPathEdit' in review.geometry ? 'Closed racetrack Sweep path edit'
       : 'racetrackCavityDepthEdit' in review.geometry ? 'Closed racetrack Sweep second-cavity depth edit'
       : 'racetrackAccess' in review.geometry ? 'Exact Sweep access Subtract'
       : 'racetrackCavityWidthEdit' in review.geometry ? 'Closed racetrack Sweep cavity width edit'
@@ -177,9 +178,14 @@ async function inspectNativeFaces(state: ChatState, args: Record<string, unknown
     (expectedRevision !== undefined && (proposal !== undefined || expectedProposalRevision !== undefined)))) {
     const review = await reviewModelCandidate(state, args, evaluate, dispatch, true);
     if ('refusal' in review) return review.refusal;
+    if (review.native) {
+      const visible = new Set(Object.values(review.result.views).flatMap(view => view.visible_faces));
+      if (faces.some(name => !visible.has(name)))
+        return fail(state, 'Use an exact occurrence face from the candidate views.', { code: 'NATIVE_FACE_NAME' });
+    }
     return nativeFaceReview(state, review.preview.doc, review.preview.bodies, faces, {
       candidate: review.candidate, ...review.geometry, imageSha256: review.result.imageSha256,
-    });
+    }, review.native);
   }
   if (proposal === undefined && expectedProposalRevision === undefined) {
     if (expectedDirectRevision !== undefined || typeof expectedRevision !== 'string' || !/^[a-f0-9]{16}$/.test(expectedRevision))

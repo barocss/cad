@@ -38,6 +38,18 @@ const heldFinishRecovery = {
 const versionPin = o({ id: str, snapshot: str, revision: str, evidenceRevision: str }, ['id', 'snapshot', 'revision', 'evidenceRevision']);
 const directCandidatePin = o({ proposal: str, proposalRevision: str, baseDirectRevision: str, directRevision: str },
   ['proposal', 'proposalRevision', 'baseDirectRevision']);
+const modelCandidatePin = o({ proposal: str, proposalRevision: str, baseRevision: str, bodySha256: str, assemblySha256: str,
+  reviewRevision: str, orientation: { type: 'string', const: 'opposite' } },
+  ['proposal', 'proposalRevision', 'baseRevision', 'bodySha256', 'reviewRevision']);
+const visualCandidatePin = { anyOf: [directCandidatePin, modelCandidatePin] };
+const placedPlateMeasurement = o({ heightMm: num, volumeMm3: num, boundsMm: o({ min: arr, max: arr }, ['min', 'max']), bodySha256: str },
+  ['heightMm', 'volumeMm3', 'boundsMm', 'bodySha256']);
+const placedHeightReview = o({ occurrence: str, parameter: str, volumeChangeMm3: num,
+  occurrences: { type: 'array', items: o({ occurrence: str, body: str, placement: o({ m: arr, t: arr }, ['m', 't']),
+    before: placedPlateMeasurement, after: placedPlateMeasurement }, ['occurrence', 'body', 'placement', 'before', 'after']) },
+  hardChecks: { type: 'array', items: o({ id: str, measured: { type: ['number', 'null'] }, verdict: { type: 'string', const: 'pass' } },
+    ['id', 'measured', 'verdict']) },
+}, ['occurrence', 'parameter', 'volumeChangeMm3', 'occurrences', 'hardChecks']);
 const footprint = o({ widthMm: num, depthMm: num }, ['widthMm', 'depthMm']);
 const stepIds: JsonSchema = { type: 'array', items: str };
 const savedStepState = o({ index: { type: 'integer', minimum: 0 }, step_id: str, installed: stepIds, active: stepIds, waiting: stepIds, unresolved: stepIds, unassigned: stepIds }, ['index', 'step_id', 'installed', 'active', 'waiting', 'unresolved', 'unassigned']);
@@ -160,9 +172,10 @@ const READ: Record<string, JsonSchema | null> = {
   list_proposals: o({ proposals: arr }, ['proposals']),
   render_views: o({ revision: str, imageSha256: str, legend: obj, views: obj, layout: str, notes: arr,
     directObjects: { type: 'array', items: o({ id: str, name: str, kind: { type: 'string', enum: ['curve', 'surface'] } }, ['id', 'name', 'kind']) },
-    candidate: directCandidatePin },
+    candidate: visualCandidatePin, placedHeightEdit: placedHeightReview },
   ['views', 'revision', 'imageSha256']),
-  inspect: o({ faces: arr, edges: arr, revision: str, unit: { type: 'string', const: 'mm' }, candidate: directCandidatePin,
+  inspect: o({ faces: arr, edges: arr, revision: str, unit: { type: 'string', const: 'mm' }, candidate: visualCandidatePin,
+    placedHeightEdit: placedHeightReview, imageSha256: str,
     curveJoin: o({ curveId: str, parameter: num, point: nativePoint, angleDegrees: num, unit: { type: 'string', const: 'degrees' }, revision: str },
     ['curveId', 'parameter', 'point', 'angleDegrees', 'unit', 'revision']),
     surfacePoint: o({ surfaceId: str, u: num, v: num, point: nativePoint, normal: nativePoint, unit: { type: 'string', const: 'mm' }, revision: str },
@@ -238,13 +251,14 @@ export function annotationsOf(name: string): ToolAnnotations {
 export const outputSchemaOf = (name: string): JsonSchema | undefined => READ[name] ?? undefined;
 
 /** Problems of a value against a schema (type, required, properties, items, enum); empty when it conforms. */
-/** The keywords `validate` evaluates; any other (pattern, minLength, anyOf, if/then ...) is ignored, so it must not decide a oneOf. */
-const EVALUATED = new Set(['type', 'properties', 'required', 'items', 'enum', 'const', 'not', 'additionalProperties', 'minimum', 'maximum', 'exclusiveMinimum', 'oneOf', 'description', 'title']);
+/** The keywords `validate` evaluates; other keywords must not decide a oneOf or anyOf. */
+const EVALUATED = new Set(['type', 'properties', 'required', 'items', 'enum', 'const', 'not', 'additionalProperties', 'minimum', 'maximum', 'exclusiveMinimum', 'oneOf', 'anyOf', 'description', 'title']);
 function evaluated(schema: unknown): boolean {
   if (!schema || typeof schema !== 'object') return true;
   const s = schema as JsonSchema;
   if (Object.keys(s).some(k => !EVALUATED.has(k)) || (s.additionalProperties !== undefined && s.additionalProperties !== false)) return false;
-  return Object.values(s.properties ?? {}).every(evaluated) && (s.items === undefined || evaluated(s.items)) && (s.not === undefined || evaluated(s.not)) && (!Array.isArray(s.oneOf) || (s.oneOf as unknown[]).every(evaluated));
+  return Object.values(s.properties ?? {}).every(evaluated) && (s.items === undefined || evaluated(s.items)) && (s.not === undefined || evaluated(s.not)) &&
+    (!Array.isArray(s.oneOf) || (s.oneOf as unknown[]).every(evaluated)) && (!s.anyOf || s.anyOf.every(evaluated));
 }
 export function validate(schema: JsonSchema, value: unknown, at = '$'): string[] {
   const out: string[] = [];
@@ -263,6 +277,7 @@ export function validate(schema: JsonSchema, value: unknown, at = '$'): string[]
   if (schema.not && typeof schema.not === 'object' && !validate(schema.not as JsonSchema, value, at).length) out.push(`${at}: matches a form it must not`);
   // (oneOf is checked only when every form uses keywords this validator evaluates; else a form that matches too much would give a false "matches 2".)
   if (Array.isArray(schema.oneOf) && (schema.oneOf as JsonSchema[]).every(evaluated)) { const fits = (schema.oneOf as JsonSchema[]).filter(s => !validate(s, value, at).length).length; if (fits !== 1) out.push(`${at}: matches ${fits} of the ${schema.oneOf.length} forms, not exactly one`); }
+  if (schema.anyOf?.every(evaluated) && !schema.anyOf.some(form => !validate(form, value, at).length)) out.push(`${at}: matches none of the allowed forms`);
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const rec = value as Record<string, unknown>;
     for (const k of schema.required ?? []) if (!(k in rec)) out.push(`${at}.${k}: missing`);

@@ -12,9 +12,9 @@ type NativeReviewEvidence = { candidate: DirectCandidatePin & { directRevision: 
   ({ candidate: ModelReview['candidate']; imageSha256: string } & ModelReview['geometry']);
 
 export function nativeFaceReview(state: ChatState, doc: StudioDoc, bodies: readonly BodyResult[], names: readonly string[],
-  review?: NativeReviewEvidence): ToolOutcome {
+  review?: NativeReviewEvidence, placed?: readonly { key: string; brep: Brep }[]): ToolOutcome {
   const keys = new Set(bodies.map(body => body.key));
-  const native = partBreps(doc).filter(({ key }) => keys.has(key));
+  const native = placed ?? partBreps(doc).filter(({ key }) => keys.has(key));
   const owners = native.flatMap(({ key, brep }) => brep.faces.map(face => ({ key, brep, face })));
   const reviewedPlates = new Map<Brep, ReturnType<typeof readTwoThroughBorePlate>>();
   function throughBorePlate(brep: Brep) {
