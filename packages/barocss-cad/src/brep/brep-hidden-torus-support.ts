@@ -6,7 +6,7 @@ import { curveDomain, surfaceDomain } from '../core/math.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop, BrepVertex } from './brep-core.js';
 import type { CircleSilhouetteSupport, CircularTorusSupport } from './brep-hidden-circle-support.js';
-import { directionOf } from './sweep-circular-join-bindings.js';
+import { circularBoundaryDirection as directionOf } from './sweep-circular-join-bindings.js';
 
 interface Topology {
   loops: Map<string, BrepLoop>; coedges: Map<string, BrepCoedge>;

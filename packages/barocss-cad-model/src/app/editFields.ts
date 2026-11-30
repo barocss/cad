@@ -19,6 +19,7 @@ import { hasLineArcScrewSections, hasLineArcTurnSections } from './lineArcScrew'
 import { copyLoftGuide } from './loftGuides';
 import { add, dot, scale, sub } from '../engine/vec3';
 import { boxShellWalls, sameWallNormal } from '../engine/shellWalls';
+import { canSetShellCorner, shellCornerOptions } from './shellCorner';
 import { rectangularShellFaces, rectangularShellOpening } from '../engine/rectangularShellOpening';
 import { SEW_TOLERANCE_LABEL, sewTolerance } from '../engine/sew';
 import { circularPatternCountRange, circularPatternStep } from '../engine/circularPatternSpan';
@@ -30,6 +31,7 @@ import type { StudioDoc } from '../engine/doc';
 // sketch node, so every feature made from it follows).
 import { sectionLabel, frameGeometry, HOLE_PLANE, withExtrusionHeight, type Axis, type Dim, type FrameCorners, type FrameNotch, type HolePattern, type ModelNode, type SketchNode } from '../engine/doc';
 import { outlineFields } from '../sketch/outlineFields';
+import { closedCubic, racetrackPathPattern, sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist } from './profileCommands';
 import { outlineOf } from '../sketch/loops';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import type { BearingAssemblyContext, BearingAssemblyInput } from '../engine/bearingContext';
@@ -70,6 +72,23 @@ function shellOpeningField(index: number): EditField {
       if (!mode || node?.kind !== 'shell' || (!face && value !== 'closed') || mode === value) return [...nodes];
       // Keep old signatures until the unchanged native parent is proved at Apply.
       return nodes.map((n, i) => i === index ? { ...node, open: face ? [`${featureId(nodes, 1)}.${face.suffix}`] : [] } : n);
+    },
+  };
+}
+
+function shellCornerField(index: number): EditField {
+  return { kind: 'choice', key: 'join', label: 'Inner corner', options: shellCornerOptions,
+    get: nodes => {
+      const node = nodes[index];
+      return node?.kind === 'shell' ? node.join ?? 'default' : 'default';
+    },
+    set: (nodes, value) => {
+      const node = nodes[index];
+      if (node?.kind !== 'shell' || (value !== 'default' && value !== 'sharp' && value !== 'arc')) return [...nodes];
+      const next = { ...node };
+      if (value === 'default') delete next.join;
+      else next.join = value;
+      return nodes.map((n, i) => i === index ? next : n);
     },
   };
 }
@@ -317,7 +336,7 @@ export type BindableField = Extract<EditField, { kind: 'number' }> & { param(nod
  * Where a part-scoped edit stands (O167, F6), when no assembly input is given: the part draft's bearing context (its
  * occurrence and the other parts, as the bearing command reads it) and the fit tables the draft sees.
  */
-export interface EditScope { readonly originalLoft?: Extract<ModelNode, { kind: 'loft' }>; readonly context?: BearingAssemblyContext; readonly fits?: StudioFits; readonly doc?: Pick<StudioDoc, 'direct'> & Partial<Pick<StudioDoc, 'parameters' | 'drives' | 'frames' | 'fastenerSizes' | 'instances'>> }
+export interface EditScope { readonly originalLoft?: Extract<ModelNode, { kind: 'loft' }>; readonly context?: BearingAssemblyContext; readonly fits?: StudioFits; readonly doc?: Pick<StudioDoc, 'direct'> & Partial<Pick<StudioDoc, 'parameters' | 'drives' | 'frames' | 'fastenerSizes' | 'instances' | 'nodes'>> }
 export function editFields(nodes: Nodes, i: number, params?: Record<string, number>, bearingAssembly?: BearingAssemblyInput, scope?: EditScope): EditField[] {
   const node = nodes[i], recipe = nodes[1];
   if (recipe?.kind === 'rounded-rectangle-inset') {
@@ -483,8 +502,58 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
       break;
     }
-    case 'sweep-curve':
-      return node.mode ? sketchFields(nodes, node.sketch, '', parameters).filter(field => field.key === 'dia') : [];
+    case 'sweep-curve': {
+      if (!node.mode) return [];
+      const sketch = nodes[node.sketch];
+      const rectangle = node.mode === 'exact' && sketch?.kind === 'sketch' && sketch.profile === 'rectangle'
+        && !sketch.holes?.length && racetrackPathPattern(node.path);
+      const fields = sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
+      if ((node.sectionLaw || node.frameLaw) && !node.guide && closedCubic(node.path)) fields.push({
+        kind: 'choice', key: 'sweepFrame', label: 'Section frame', options: sweepFrameOptions,
+        get: n => self<typeof node>(n).frameLaw ?? 'automatic',
+        set: (n, value) => {
+          const current = self<typeof node>(n);
+          if (value === 'frenet') return replace(n, i, { ...current, frameLaw: 'frenet' });
+          if (value !== 'automatic') return [...n];
+          const updated = { ...current, sectionLaw: current.sectionLaw ?? { twist: 0, scale: 1 } };
+          delete updated.frameLaw;
+          return replace(n, i, updated);
+        },
+      });
+      if (node.sectionLaw || node.guide || node.frameLaw) {
+        fields.push({
+          kind: 'number', key: sweepMidpointTwist.key, label: sweepMidpointTwist.label, unit: '°',
+          get: n => self<typeof node>(n).sectionLaw?.twist ?? 0,
+          set: (n, twist) => {
+            const current = self<typeof node>(n);
+            return replace(n, i, { ...current, sectionLaw: { twist, scale: current.sectionLaw?.scale ?? 1 } });
+          },
+        }, {
+          kind: 'number', key: sweepMidpointScale.key, label: sweepMidpointScale.label,
+          get: n => self<typeof node>(n).sectionLaw?.scale ?? 1,
+          set: (n, scale) => {
+            const current = self<typeof node>(n);
+            return replace(n, i, { ...current, sectionLaw: { twist: current.sectionLaw?.twist ?? 0, scale } });
+          },
+        });
+      }
+      if (!node.guide || !scope?.doc) return fields;
+      const available = sweepGuideChoices(scope.doc, node.path);
+      const saved = scope.doc.nodes?.[i], original = (saved?.kind === 'sweep-curve' ? saved.guide : undefined) ?? node.guide;
+      if (available.length) fields.push({
+        kind: 'choice', key: 'sweepGuide', label: 'Section guide',
+        options: [{ value: '', label: original.name + ' (copied)' }, ...available.map(({ value, label }) => ({ value, label }))],
+        get: n => {
+          const guide = JSON.stringify(self<typeof node>(n).guide);
+          return guide === JSON.stringify(original) ? '' : available.find(item => JSON.stringify(item.guide) === guide)?.value ?? '';
+        },
+        set: (n, value) => {
+          const guide = value === '' ? original : available.find(item => item.value === value)?.guide;
+          return guide ? replace(n, i, { ...self<typeof node>(n), guide }) : [...n];
+        },
+      });
+      return fields;
+    }
     case 'sweep':
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
       node.path.forEach((st, k) => {
@@ -1109,7 +1178,17 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       number('crease', 'Crease angle', '°', n => (n as D).featureAngle ?? 0, (n, v) => v > 0 ? { ...(n as D), featureAngle: v } : without(n as D, 'featureAngle'));
       break;
     }
-    case 'shell': if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes,i)) out.push(shellOpeningField(i)); number('t', 'Wall', 'mm', n => num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v })); break;
+    case 'shell':
+      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
+      number('t', 'Wall', 'mm', n => num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
+      if (node.floorThickness !== undefined)
+        number('floorThickness', 'Floor thickness', 'mm', n => (n as typeof node).floorThickness!,
+          (n, v) => ({ ...(n as typeof node), floorThickness: v }));
+      if (node.ceilingThickness !== undefined)
+        number('ceilingThickness', 'Ceiling thickness', 'mm', n => (n as typeof node).ceilingThickness!,
+          (n, v) => ({ ...(n as typeof node), ceilingThickness: v }));
+      if (node.join !== undefined || canSetShellCorner(nodes, node.parent, node.open)) out.push(shellCornerField(i));
+      break;
     case 'shell-walls':
       for (const side of boxShellWalls) {
         const face = Object.keys(node.walls).find(name => sameWallNormal(node.sigs[name]?.d, side.normal));
@@ -1125,8 +1204,7 @@ function editFieldsRaw(nodes: Nodes, i: number, bearingAssembly?: BearingAssembl
       if (node.pivot) [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm', n => num((n as typeof node).pivot![k]), (n, v) => { const p = [...(n as typeof node).pivot!] as [Dim, Dim, Dim]; p[k] = v; return { ...(n as typeof node), pivot: p }; }));
       break;
     case 'mirror': {
-      const options = node.keep === false ? [{ value: 'yz', label: 'YZ' }] :
-        [{ value: 'yz', label: 'YZ' }, { value: 'xz', label: 'XZ' }, { value: 'xy', label: 'XY' }];
+      const options = [{ value: 'yz', label: 'YZ' }, { value: 'xz', label: 'XZ' }, { value: 'xy', label: 'XY' }];
       out.push({ kind: 'choice', key: 'plane', label: 'Plane', options, get: n => self<typeof node>(n).plane, set: (n, v) => replace(n, i, { ...self<typeof node>(n), plane: v as typeof node.plane }) });
       break;
     }

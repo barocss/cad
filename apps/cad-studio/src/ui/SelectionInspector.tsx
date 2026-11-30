@@ -1,6 +1,6 @@
 import { selectedFaceGeometry } from './selectedFaceGeometry';
 import { bodyTopologyLabel, nativeBoundaryLabel } from './bodyTopologyLabel';
-import { useId, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { useId, type ReactNode, type Dispatch, type SetStateAction, type MouseEventHandler } from 'react';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { selectedBodies, refOf, type Selection } from '@barocss/cad-model/app/commands';
@@ -21,7 +21,7 @@ interface SelectionInspectorProps {
   selection: Selection;
   materialSettings: { material: string; setMaterial: Dispatch<SetStateAction<string>> };
   display: { showBox: boolean; setShowBox: Dispatch<SetStateAction<boolean>>; inertiaAt: 'centre' | 'origin'; setInertiaAt: Dispatch<SetStateAction<'centre' | 'origin'>> };
-  changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void };
+  changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void; vertexExtrude?: { disabled: boolean; open: MouseEventHandler<HTMLButtonElement> }; matchBoxDimensions?: { width?: () => void; depth?: () => void; height?: () => void } };
   children: ReactNode;
 }
 /** Properties of the accepted selection; document adoption and feature editing stay in App. */
@@ -30,7 +30,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
   const { doc, evaluated, bodies, fresh, busy, massReady } = model;
   const { material, setMaterial } = materialSettings;
   const { showBox, setShowBox, inertiaAt, setInertiaAt } = display;
-  const { commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate } = changes;
+  const { commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate, vertexExtrude, matchBoxDimensions } = changes;
   const density = MATERIALS.find(m => m.id === material) ?? MATERIALS[0];
   const groupMass = (list: BodyResult[]) => {
     const parts = [];
@@ -52,6 +52,10 @@ export function SelectionInspector({ model, selection, materialSettings, display
         {selection.vertices?.length ? (<>
           <div className="card-title">SELECTION · {selection.vertices.length === 1 ? 'POINT' : `${selection.vertices.length} POINTS`}</div>
           {selection.vertices.map((v, k) => <div key={k} className="kv">{selection.vertices!.length > 1 ? `Point ${k + 1}` : 'X Y Z'} <b>{v.at.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ')}</b></div>)}
+          {vertexExtrude && <button className="ghost small" disabled={vertexExtrude.disabled} onClick={vertexExtrude.open}>Edit Extrude</button>}
+          {matchBoxDimensions?.width && <button className="ghost small" onClick={matchBoxDimensions.width}>Match Box Width</button>}
+          {matchBoxDimensions?.depth && <button className="ghost small" onClick={matchBoxDimensions.depth}>Match Box Depth</button>}
+          {matchBoxDimensions?.height && <button className="ghost small" onClick={matchBoxDimensions.height}>Match Box Height</button>}
           {selection.vertices.length === 2 && (() => { const [a, b] = selection.vertices!.map(v => v.at), d = [0, 1, 2].map(k => b[k] - a[k]); return <><div className="kv">Distance <b>{fmt(Math.round(Math.hypot(d[0], d[1], d[2]) * 1000) / 1000)} mm</b></div><div className="kv">ΔX ΔY ΔZ <b>{d.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ')}</b></div></>; })()}
         </>) : sel1?.kind === 'face' && sel1.face ? (<>
           <div className="card-title">SELECTION · {edges ? `${faces} FACE${faces === 1 ? '' : 'S'}, ${edges} EDGE${edges === 1 ? '' : 'S'}` : `${faces} FACE${faces === 1 ? '' : 'S'}`}</div>
@@ -100,6 +104,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
             <label className="kv"><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
             <div className="kv" aria-label="Body topology">Type <b>{bodyTopologyLabel(b)}</b></div>
             <div className="kv muted" aria-label="Native boundaries">{nativeBoundaryLabel(b)}</div>
+            {b.sweepFit && <div className="kv" aria-label="Sweep sampled deviation">Sweep fit · sampled <b>{sig3(b.sweepFit.sampledDeviationMM)} / {sig3(b.sweepFit.fitTargetMM)} mm</b></div>}
             {/* (O18: a mass still being worked out reads "…", never 0 or the last revision's.) */}
             {b.volume !== null ? <div className="kv">Volume <b>{quantityText(b.volume, fmt(Math.round(b.volume)))} mm³</b></div> : b.massRef !== undefined ? <div className="kv">Volume <b aria-label="Mass pending">…</b></div> : null}
             {/* (O179: a volume the kernel found from the mesh, said so with its bound — its mass is as good.) */}

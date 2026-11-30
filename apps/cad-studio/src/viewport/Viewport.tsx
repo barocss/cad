@@ -159,8 +159,7 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   offsets?: Map<number, Vec3>;
   /** Bodies shown moved while a gizmo drags them (by body index; see ViewState.transforms). */
   transforms?: Map<number, Float64Array> | null;
-  /** Direct curves and surfaces, and the selected ones. */
-  direct?: DirectDisplay[];
+  /** The selected Direct curves and surfaces. */
   directSelection?: string[];
   /** Cosmetic thread rings (line segments). */
   threads?: Float32Array;
@@ -598,7 +597,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   useLayoutEffect(() => {
     const d = drag.current;
     if (d.mode === 'gizmo' && d.gizmo && (!gizmoPresent || !Object.is(gizmoSessionKey, d.sessionKey))) cancelGizmo('session-change');
-  }, [gizmoPresent, gizmoSessionKey]);
+    input.checkWorldAngleSource();
+  }, [gizmoPresent, gizmoSessionKey, props.handles]);
   useEffect(() => () => cancelGizmo('unmount'), []);
   const renderActive = !!props.render && !props.sketch;
   useEffect(() => { if (!renderActive) { const done = focusPick.current; focusPick.current = null; setPickingFocus(false); if (canvas.current) canvas.current.style.cursor = ''; done?.(null); } }, [renderActive]);

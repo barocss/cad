@@ -11,9 +11,9 @@ import { faceTableFrom, rememberFaceTable } from '../assembly/faces';
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, checkOutput, massPropertiesOf, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type RackPlacement, type SubdSummary, type CutPiece, exportStep } from '@barocss/cad';
+import { BarocssError, checkOutput, massPropertiesOf, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type RackPlacement, type SubdSummary, type CutPiece, exportStep, stepProductNameHasLoss } from '@barocss/cad';
 import { bodyMesh, canonicalSweepCapSamples, withoutNativeFaces, type DisplayEdge, type DisplayMesh } from './mesh';
-import { cylinderDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
+import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
 import { boreWallOffsetFrame } from '@barocss/cad/internal/bored-cap-offset';
 import { halfRingFilletReferenceRims } from '@barocss/cad/internal/quarter-rim-fillet';
 import { arcSweepDisplayMesh } from './arcSweepDisplay';
@@ -23,10 +23,11 @@ import { loftDisplayMesh, smoothTurnDisplayMesh } from './loftDisplay';
 import { hasExternalScrewSections, smoothScrewWindingRule } from '../app/smoothLoftTurn';
 import { lumpTouches } from './lumps';
 import { friendlyCause, type FriendlyError } from './errors';
+import type { Datum } from './schema/references';
 import { bodyKeyOf, partSnapshot } from './part';
 import { bodyKey, isAnnularReplacementSource, placedBase, placedDoc, type PartInstance, type BodyRef, type ModelNode, type Side, type StudioDoc } from './doc';
 import { placementOf } from './placement';
-import { bodyKeyFor, bodyNodeOf, featureId, serialOf } from './ids';
+import { bodyKeyFor, bodyNodeOf, featureId, nodeIndexOf, serialOf } from './ids';
 import { registerPartBox, type PartBox } from './assemblyCut';
 import { boundsOf } from './bounds';
 import { evaluationKey } from './evalMemo';
@@ -93,6 +94,7 @@ export interface BodyResult {
   cylindricalWrap?: CadPartOutput['cylindricalWrap'];
   /** B2: a band surface's report — exact ruled patches, closed or open, the measured boundary deviation, and the sentence shown (kernel `band`). */
   band?: CadPartOutput['band'];
+  sweepFit?: CadPartOutput['sweepFit'];
   /** 'infill' (O60): a print infill body (its node's role) — in the mass and 3MF, left out of STEP. */
   role?: 'infill';
   volume: number | null; mass: number | null;
@@ -314,7 +316,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   const nativeVerticalFillets = node?.kind === 'fillet' && typeof node.radius === 'number' && !node.radii && !node.section &&
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
   const halfRingFilletRims = node?.kind === 'intersect' ? halfRingFilletReferenceRims(o.brep) : undefined;
-  return { ...at, topology: nativeBodyTopology(o.brep), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh: meshOf(o.brep, revision, quality), ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, meshOf(o.brep, revision, quality)) } : {}),
+  return { ...at, topology: nativeBodyTopology(o.brep), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh: meshOf(o.brep, revision, quality), ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, meshOf(o.brep, revision, quality)) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
@@ -329,7 +331,16 @@ const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && 
 
 /** A failed evaluation: its refusal in words, and the time it took (every evaluation's catch). */
 function failed(revision: number, cause: unknown, t0: number, doc?: StudioDoc): EvalResult {
-  return { ok: false, revision, error: doc ? sewGapLocation(doc, cause, holeMissLocation(doc, cause, friendlyCause(cause))) : friendlyCause(cause), wallTime: (performance.now() - t0) / 1000 };
+  let error = friendlyCause(cause);
+  if (doc) {
+    if (error.code === 'GEOMETRY' && error.feature && doc.nodes[nodeIndexOf(doc.nodes, error.feature)]?.kind === 'intersect'
+      && /^B-rep: analytic Boolean: the result is not a manifold solid \(edge \d+ (?:from [^\n]+ )?has \d+ uses\b/.test(error.detail)) {
+      error = { ...error, title: 'Intersect could not form a solid',
+        hint: 'The attempted intersection contains an edge with an invalid number of adjacent faces.' };
+    }
+    error = sewGapLocation(doc, cause, holeMissLocation(doc, cause, error));
+  }
+  return { ok: false, revision, error, wallTime: (performance.now() - t0) / 1000 };
 }
 /** A part's bodies from its snapshot, its face table remembered (evaluateDoc's and evaluatePart's one path; R4 C3). */
 function partResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, quality: number, shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
@@ -417,6 +428,9 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
         || (node?.kind === 'sweep-curve' && node.mode === 'exact-straight')
         || (body.ref && uprightTubeDisplaySource(doc.nodes, body.ref.node, snapshot.outputs[0].brep))) {
         const mesh = cylinderDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
+        if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
+      } else if (node?.kind === 'extrude' && node.draft && source?.kind === 'sketch' && source.profile === 'loop') {
+        const mesh = draftedSectorDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
         if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
       } else if (node?.kind === 'sweep-curve' && node.mode === 'exact') {
         const { brep } = snapshot.outputs[0];
@@ -770,29 +784,44 @@ export interface StudioStepScope {
   occurrences: number;
   nativeBodies: number;
 }
-export interface StudioStep { text: string; source: string; omitted?: string[]; scope: StudioStepScope }
-// The writer keeps printable ASCII and replaces other header/product-name characters with underscores.
+export interface StudioStep {
+  text: string;
+  source: string;
+  omitted?: string[];
+  omittedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
+  scope: StudioStepScope;
+}
 function stepNameLosses(name: string): string[] {
-  return /[^\x20-\x7e]/.test(name)
-    ? ['Non-ASCII and control characters in the STEP header file name and product name are replaced with underscores.']
+  return stepProductNameHasLoss(name)
+    ? ['Control characters and invalid Unicode in the STEP header file name and product name are replaced with underscores.']
     : [];
 }
-const STEP_NATIVE_NAME_LOSS = 'Non-ASCII and control characters in native face and edge names are not retained in this STEP file.';
-const OUTSIDE_STEP_NATIVE_ASCII = /[^\x20-\x7e]/;
-/** Only selected native name fields: no ids, source text or writer-conversion policy. */
+const STEP_EXACT_NAME_LOSS = 'Control characters and invalid Unicode in native STEP face and edge names are replaced with underscores.';
+const STEP_FACET_NAME_LOSS = 'Non-ASCII and control characters in face and edge names on mesh bodies are not retained in this STEP file.';
+/** The exact writer preserves Unicode. Mesh bodies still follow the existing facet writer and conversion policy. */
 function stepNativeNameLosses(breps: readonly Brep[]): string[] {
+  let exact = false, facets = false;
+  const outsideAscii = /[^\x20-\x7e]/;
   for (const brep of breps) {
-    for (const face of brep.faces) if (OUTSIDE_STEP_NATIVE_ASCII.test(face.name ?? '')) return [STEP_NATIVE_NAME_LOSS];
-    for (const edge of brep.edges) if (OUTSIDE_STEP_NATIVE_ASCII.test(edge.name ?? '')) return [STEP_NATIVE_NAME_LOSS];
+    if (brep.faces.some(face => face.surface.kind === 'facets')) {
+      const lossy = ({ name }: { name?: string }) => outsideAscii.test(name ?? '');
+      facets ||= brep.faces.some(lossy) || brep.edges.some(lossy);
+    } else {
+      const lossy = ({ name }: { name?: string }) => stepProductNameHasLoss(name ?? '');
+      exact ||= brep.faces.some(lossy) || brep.edges.some(lossy);
+    }
   }
-  return [];
+  return [...(exact ? [STEP_EXACT_NAME_LOSS] : []), ...(facets ? [STEP_FACET_NAME_LOSS] : [])];
 }
+export const stepDirectGeometryLoss = 'Direct curves and surfaces are not included.';
+
 // These losses describe this exporter, not STEP's full format capabilities. They do not affect bytes or revision.
 function stepProfileLosses(doc: StudioDoc): string[] {
-  let history = false, parameters = false, labels = false, appearance = false, assembly = false, pmi = false, datums = false;
+  let history = false, parameters = false, directGeometry = false, labels = false, appearance = false, assembly = false, pmi = false, datums = false;
   const visit = (part: StudioDoc) => {
     history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh');
     parameters ||= Object.keys(part.parameters ?? {}).length > 0;
+    directGeometry ||= !!part.direct?.objects.length;
     pmi ||= !!part.drawing;
     datums ||= !!part.references?.datums.length;
     for (const look of Object.values(part.bodies ?? {})) {
@@ -809,6 +838,7 @@ function stepProfileLosses(doc: StudioDoc): string[] {
   return [
     ...(history ? ['Native feature history is not included; STEP contains the resulting geometry.'] : []),
     ...(parameters ? ['Native parameters and expressions are not included.'] : []),
+    ...(directGeometry ? [stepDirectGeometryLoss] : []),
     ...(assembly ? ['Visible placed parts are flattened at their placements; assembly hierarchy and shared definitions are not included.'] : []),
     ...(labels ? ['User body and occurrence labels are not included; the file/product name and generated face names are separate.'] : []),
     ...(appearance ? ['Body, face and occurrence colours and materials are not included.'] : []),
@@ -878,7 +908,9 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   // This inspects only our writer's fixed record; text() removes newlines from names.
   // A quoted product name therefore cannot forge a whole bbox record.
   if (!/^#\d+=REPRESENTATION\('bounding box',\(#\d+,#\d+\),#\d+\);$/m.test(text)) omitted.push('Bounding-box validation is not included in this STEP file.');
-  return omitted.length ? { text, source, omitted, scope } : { text, source, scope };
+  const omittedRootDatums = doc.references?.datums.map(({ id, name, kind }) => ({ id, name, kind }));
+  return { text, source, ...(omitted.length ? { omitted } : {}), scope,
+    ...(omittedRootDatums?.length ? { omittedRootDatums } : {}) };
 }
 
 /** Return null for unavailable tessellation. A Float32 serialization refusal must stop export instead of triggering a fallback. */

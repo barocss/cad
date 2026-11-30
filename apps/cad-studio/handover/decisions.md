@@ -1,5 +1,322 @@
 # CAD decisions — current navigation
 
+- D2378: [Add a Frenet frame to fitted closed cubic Sweep](notes/closed-cubic-sweep-frenet-2026-11-30/README.md), #786. Verify curvature, the one-sided seam and the Studio History and Agent flows.
+
+- D2377: [Carry a centered square opening along a closed cubic Sweep](notes/closed-cubic-sweep-opening-2026-11-30/README.md), #786. Verify the independent inner shell, native ownership and Studio Section and reopen.
+
+- D2376: [Vary twist and scale along a closed cubic Sweep](notes/closed-cubic-sweep-section-law-2026-11-30/README.md), #786. Verify independent controls, native seam, History and local Agent approval.
+
+- D2375: [Orient a closed cubic Sweep with a guide](notes/closed-cubic-sweep-guide-2026-11-30/README.md), #786. Verify transverse alignment, the native seam, History replacement and local Agent approval.
+
+- D2374: [Correct the frame of a closed cubic Sweep](notes/closed-cubic-sweep-frame-2026-11-30/README.md), #786. Verify length-based correction, one native ring, Studio History and explicit local Agent approval.
+
+- D2373: [Join a Loft outline to its native circular rim](notes/native-loft-rim-join-2026-11-30/README.md), #820. Recover both original lower joins while preserving rear and foreign visibility.
+
+- D2372: [Project the original facet silhouette](notes/native-facet-outline-2026-11-30/README.md), #862. Use the actual triangle edges and verify both original spheres in desktop Drawing and fresh Open.
+
+- D2371: [Hide the cylinder rim behind the native Band](notes/native-band-rim-cover-2026-11-30/README.md), #861. Verify strict forward hits on the original bounded ruled surface and preserve the desktop Drawing on fresh Open.
+
+- D2370: [Desktop performance baseline for 120 placed brackets](notes/placed-brackets-desktop-baseline-2026-11-30/README.md), #853. Measure one fixed scene and verify native bounds, picks, placement and Save/Open.
+
+- D2369: [Tessellate the original blind-thread termination](notes/blind-face-thread-planar-tessellation-2026-11-30/README.md), #864. Refine crossing display chords at their original edge parameters and verify the desktop and projection consumers.
+
+- D2368: [Sweep a long nonquarter circular arc](notes/open-sweep-long-arc-2026-11-30/README.md), #785. Split at exact quarter radii and preserve the short remainder and both native cap trims.
+
+- D2367: [Sweep a short nonquarter circular arc](notes/open-sweep-short-arc-2026-11-30/README.md), #785. Preserve the original endpoints, exact tangent intersection and native cap trims.
+
+- D2366: [Sweep a section with an oblique-radius quarter arc](notes/open-sweep-oblique-quarter-arc-2026-11-30/README.md), #785. Use exact quarter rotations and keep the original rational circle controls and cap trims.
+
+- D2365: [Sweep a convex section with an oblique straight edge](notes/open-sweep-oblique-section-2026-11-30/README.md), #785. Admit the original profile by exact tangent winding and keep its native line and arc trims.
+
+- D2364: [Sweep across a double knot on a four-span rational rail](notes/rational-spline-four-span-double-sweep-2026-11-30/README.md), #785. Share the exact section at the double knot and retain both simple knots in their wall charts.
+
+- D2363: [Sweep along a four-span rational cubic](notes/rational-spline-four-span-sweep-2026-11-30/README.md), #785. Prove clearance across the whole rail and keep all three authored simple knots in its fitted walls.
+
+- D2362: [Sweep along a rational rail with a simple and a triple knot](notes/rational-spline-three-span-triple-sweep-2026-11-30/README.md), #785. Require exact velocity agreement and sew the walls at the authored triple knot.
+
+- D2361: [Sweep along a rational rail with two double knots](notes/rational-spline-two-double-knots-sweep-2026-11-30/README.md), #785. Keep both authored curvature jumps and sew three wall charts by exact shared sections.
+
+- D2360: [Sweep along a rational rail with a simple and a double knot](notes/rational-spline-mixed-knot-sweep-2026-11-30/README.md), #785. Keep both authored joins and use one exact shared section at the actual curvature jump.
+
+- D2359: [Sweep along a three-span rational cubic](notes/rational-spline-three-span-sweep-2026-11-30/README.md), #785. Certify the whole rail after exact knot insertion and keep both authored knots in the fitted result.
+
+- D2358: [Sweep across a double interior knot with separate wall charts](notes/rational-spline-double-knot-sweep-2026-11-30/README.md), #785. Keep both one-sided derivatives on one native shell with an exact shared section.
+
+- D2357: [Sweep along a rational spline with one simple interior knot](notes/rational-spline-simple-knot-sweep-2026-11-30/README.md), #785. Certify exact homogeneous spans and preserve the original spline and fit parameter through desktop and local Agent edits.
+
+- D2356: [Sweep a mixed section across a rational cubic join](notes/rational-cubic-sweep-join-2026-11-30/README.md), #785. Prove matching velocity in the authored knot units and verify the fitted join in desktop Studio and the local Agent.
+
+- D2355: [Sweep a mixed section along a rational open cubic](notes/rational-open-cubic-sweep-2026-11-30/README.md), #785. Keep the native rail parameter, prove clearance and verify the fitted result in desktop Studio and the local Agent.
+
+- D2354: [Compare the revision-pinned edit across local Agent clients](notes/local-agent-client-transport-2026-11-30/README.md), #788. Record the transport bytes, strict-schema boundary, native result and delivered image on one shared edit.
+
+- D2353: [Pin the selected drawing sheet image to the pending proposal](notes/drawing-proposal-image-2026-11-30/README.md), #789. Compare the working and candidate SVGs, reject stale image pins and verify the approved marks after fresh Open.
+
+- D2352: [Review one placed plate with the same native data in Agent and Studio](notes/placed-height-agent-review-2026-11-30/README.md), #789. Verify the image and face read, user approval and reopened assembly.
+
+- D2351: [Measure the original straight circular Sweep Fillet](notes/straight-sweep-rim-fillet-charts-2026-11-30/README.md), #787. Restore all 20 native parameter curves and verify the original three Sweep profiles against their downstream acceptance.
+- D2350: [Keep straight circular Sweep rims after a disjoint box Subtract](notes/straight-sweep-disjoint-box-charts-2026-11-30/README.md), #787. Prove finite cylinder clearance and bind the unchanged rim geometry to its original cap and wall charts.
+- D2349: [Measure fitted square helix Fillet contacts](notes/fitted-helix-contact-pcurves-2026-11-30/README.md), #787. Bind the cap and selected-wall channels to their native tool curves and verify desktop and local Agent measurements.
+- D2348: [Finish the fitted square helix end Fillets](notes/fitted-helix-end-contact-2026-11-30/README.md), #787. Retain the finite ruled-wall contact intervals, revisit the missed neighboring cut and verify two editable Fillets in Studio.
+- D2347: [Make fitted helix end edges addressable for Fillet](notes/fitted-helix-terminal-fillet-2026-11-30/README.md), #787. Use the original pick names and qualify the editable Fillet on one terminal edge in Studio.
+- D2346: [Bind the edges of a quarter Sweep radial box cut](notes/quarter-sweep-radial-box-charts-2026-11-30/README.md), #787. Prove the finite cut and keep the source torus charts with their rational seam parameters.
+- D2345: [Retain charts on a straight circular Sweep box cut](notes/straight-sweep-terminal-box-charts-2026-11-30/README.md), #787. Preserve the native Boolean result, measure all six edges and verify the edited cut after desktop Open.
+- D2344: [Bind the circular quarter Sweep Fillet contacts](notes/quarter-sweep-fillet-contact-charts-2026-11-30/README.md), #787. Verify both support charts and the same contact measurements in desktop Studio and the local Agent.
+- D2343: [Bound the circular quarter Sweep end Fillet](notes/quarter-sweep-fillet-radius-limit-2026-11-30/README.md), #787. Refuse the oversized ball and qualify the editable positive result against an independent contact and volume calculation.
+- D2342: [Measure the fitted helix cut rim](notes/fitted-helix-straight-cut-rim-2026-11-30/README.md), #787. Qualify four straight rim edges, then verify independent native angles and desktop reopening.
+- D2341: [D2341](notes/fitted-helix-terminal-cut-bindings-2026-11-30/README.md), #787. Restore all native charts after the finite box removes the end of the fitted square helix.
+- D2340: [D2340](notes/open-mixed-d-section-sweep-2026-11-30/README.md), #785. Preserve a rational line-and-arc section through a fitted open Sweep, with independent native measures and explicit Studio approval.
+- D2339: [D2339](notes/short-helix-curvature-boundary-2026-11-30/README.md), #785. Prove the authored rail curvature and the fitted volume at the safe side of the short helix boundary.
+- D2338: [D2338](notes/native-open-square-helix-sweep-2026-11-30/README.md), #785. Fit a square section along a supported open cubic path and verify the shared B-rep, sampled deviation and desktop approval.
+- D2337: [D2337](notes/racetrack-stock-removal-preview-2026-11-30/README.md), #789. Show exact stock removal and label the independent scene and output volume changes before approval.
+- D2336: [D2336](notes/pinned-racetrack-access-proposal-2026-11-30/README.md), #789. Pin the local Agent access image, native walls and stock removal to the accepted Studio candidate.
+- D2335: [D2335](notes/paired-racetrack-access-cut-2026-11-30/README.md), #787. Restore native edge bindings after a box opens the second racetrack cavity.
+- D2334: [D2334](notes/pinned-paired-racetrack-cavity-depth-review-2026-11-30/README.md), #789. Pin the second cavity depth image and moved-wall inspection to the same native candidate.
+- D2333: [D2333](notes/agent-paired-racetrack-cavity-depth-2026-11-30/README.md), #789. Propose one revision-pinned second cavity depth edit and require explicit Studio approval.
+- D2332: [D2332](notes/paired-racetrack-cavity-depth-history-2026-11-30/README.md), #786. Move the second cavity’s web-facing wall in History. Preserve the first cavity and exact exterior and verify fresh Open.
+- D2331: [D2331](notes/exact-paired-rectangular-racetrack-cavities-2026-11-30/README.md), #10. Seal two axially separated rectangular cavities in the exact closed racetrack, verify native material and reopen in Studio.
+- D2330: [D2330](notes/pinned-rectangular-racetrack-cavity-width-review-2026-11-30/README.md), #324. Pin the image and native measurements of the pending rectangular cavity width. Match manual History, Studio approval and fresh Open.
+
+- D2329: [D2329](notes/agent-rectangular-racetrack-cavity-width-2026-11-29/README.md), #324. Propose the rectangular racetrack cavity width from the local Agent and verify approval ownership, native parity and fresh Open.
+
+- D2328: [D2328](notes/rectangular-racetrack-cavity-width-history-2026-11-29/README.md), #10. Edit the width of the centered rectangular racetrack cavity in History and verify rejected contact, an unchanged exterior and fresh Open.
+
+- D2327: [D2327](notes/exact-rectangular-racetrack-cavity-2026-11-29/README.md), #10. Add a centered rectangular cavity to the exact closed racetrack and verify wall clearance, signed shells and fresh Open.
+
+- D2326: [D2326](notes/exact-rectangular-racetrack-sweep-2026-11-29/README.md), #10. Add a filled rectangular Exact Sweep on the closed racetrack and verify a width change, native closure and fresh Open.
+
+- D2325: [D2325](notes/pinned-annular-racetrack-path-review-2026-11-29/README.md), #324. Pin the pending path image and native review to the changed exterior and preserved bore. Match approval and reopen to the manual result.
+
+- D2324: [D2324](notes/agent-annular-racetrack-path-2026-11-29/README.md), #324. Propose the path replacement through local MCP, pin the source curve and model, and verify explicit Studio approval and fresh Open.
+
+- D2323: [D2323](notes/annular-racetrack-history-path-2026-11-29/README.md), #10. Replace the copied rail of the closed racetrack with a concentric bore while keeping the sketch, bore parameter and prior approvals.
+
+- D2322: [D2322](notes/pinned-racetrack-bore-review-2026-11-29/README.md), #324. Give the pending bore proposal revision-pinned Agent render and inspection. Bind the candidate to the approved native body and verify the preserved exterior.
+
+- D2321: [D2321](notes/agent-annular-racetrack-bore-2026-11-29/README.md), #324. Compare the explicit Studio approval of a local Agent bore proposal with a manual edit and verify the reopened cavity.
+
+- D2320: [D2320](notes/exact-annular-racetrack-sweep-2026-11-29/README.md), #10. Add one concentric bore to the exact closed racetrack and check wall clearance, signed shells and the reopened cavity.
+
+- D2319: [D2319](notes/exact-closed-racetrack-sweep-2026-11-29/README.md), #10. Build an exact cap-free disk Sweep on a closed racetrack and verify path replacement and the reopened closure in Studio.
+
+- D2318: [D2318](notes/agent-upstream-notch-depth-2026-11-29/README.md), #324. Compare manual Studio and local Agent approval of one upstream notch edit and remeasure the original downstream Fillet after fresh Open.
+
+- D2317: [D2317](notes/notched-ring-fillet-new-contacts-2026-11-29/README.md), #10. Bind both cylinder and both cone Fillet contacts above the notch and keep the 14 inherited joints.
+
+- D2316: [D2316](notes/notched-ring-inherited-fillet-joints-2026-11-29/README.md), #10. Retain the untouched circular joints through the existing single-tool Fillet with actual stock-face lineage and both current charts.
+
+- D2315: [D2315](notes/notched-ring-circular-fillet-2026-11-29/README.md), #10. Qualify the existing Fillet after the box Subtract and isolate the loss of already bound untouched circular joints.
+
+- D2314: [D2314](notes/agent-circular-fillet-revision-review-2026-11-29/README.md), #324. Qualify one revision-pinned local Agent Fillet radius proposal against the manual Studio B-rep and read its four reopened native contacts.
+
+- D2313: [D2313](notes/chamfered-ring-fillet-cone-contacts-2026-11-29/README.md), #10. Bind the two new cone and Fillet contacts by proving the complete interior cone isocurves against the traced blend boundaries and checking the reconstructed endpoints against their stored allowances.
+
+- D2312: [D2312](notes/chamfered-ring-fillet-cylinder-contacts-2026-11-29/README.md), #10. Restore the two complete cylinder and blend contacts using the actual full-circle tool and both current native chart boundaries.
+
+- D2311: [D2311](notes/chamfered-ring-constant-fillet-2026-11-29/README.md), #10. Qualify the existing constant Fillet of one complete exterior chamfered-ring rim and isolate the missing bindings on the new blend contacts.
+
+- D2310: [D2310](notes/chamfered-ring-cap-joins-2026-11-29/README.md), #10. Restore original cone and cap circle bindings by mapping the full rational curve into each rebuilt affine plane chart.
+
+- D2309: [D2309](notes/chamfered-ring-box-subtract-2026-11-29/README.md), #10. Preserve original cylinder and cone circle bindings through the qualified box Subtract on the exact chamfered ring.
+
+- D2308: [D2308](notes/closed-chamfered-rectangle-cavity-2026-11-29/README.md), #10. Sweep one rectangular cavity inside the original chamfered section, with a separate inward closed shell and positive wall clearance.
+
+- D2307: [D2307](notes/closed-chamfered-rectangle-sweep-2026-11-29/README.md), #10. Carry the original filled straight chamfered rectangular section around an exact closed circular rail.
+
+- D2306: [D2306](notes/placed-six-hexagon-walls-draft-2026-11-29/README.md), #14. Admit the original full hexagon wall set after authored Z rotation and translation in the fixed world datum path.
+
+- D2305: [D2305](notes/placed-closed-capsule-shell-2026-11-29/README.md), #13. Verify the existing exact closed Shell after one authored rigid Rotate and Translate.
+
+- D2304: [D2304](notes/six-hexagon-walls-draft-2026-11-29/README.md), #14 and #12. Draft all six original wall supports with a fixed interior plane and preserve the proven single original Fillet on angle edit.
+
+- D2303: [D2303](notes/five-wall-draft-wraparound-fillet-2026-11-29/README.md), #12. Keep the original terminal R0.5 Fillet during a valid signed angle edit of the five-wall Draft.
+
+- D2302: [D2302](notes/studio-document-inspector-panels-2026-11-29/README.md), #44. Give the five document inspector panels one presentation boundary and compare actual order and edit ownership.
+
+- D2301: [D2301](notes/imported-capsule-axial-silhouette-2026-11-29/README.md), #16. Restore the original capsule's external end circle and preserve the correct Drawing classification.
+
+- D2300: [D2300](notes/five-hexagon-walls-draft-2026-11-29/README.md), #14. Draft five consecutive original hexagon walls with the sixth planar support and four compound corners retained.
+
+- D2299: [D2299](notes/imported-capsule-top-silhouette-2026-11-29/README.md), #16. Check visibility on the proved native spherical meridians and retain both uncut TOP outlines.
+
+- D2298: [D2298](notes/imported-capsule-drawing-section-2026-11-29/README.md), #16. Verify the STEP-imported capsule centre section and material hatch in Studio and SVG.
+
+- D2297: [D2297](notes/four-wall-draft-wraparound-fillet-2026-11-29/README.md), #12. Keep the signed R0.5 wraparound Fillet while editing the original four-wall Draft.
+
+- D2296: [D2296](notes/closed-capsule-step-exchange-2026-11-29/README.md), #16. Qualify the closed capsule STEP cavity, measured native geometry, actual history loss and project reopen.
+
+- D2295: [D2295](notes/closed-revolved-capsule-shell-2026-11-29/README.md), #13. Verify a closed capsule Shell with separate signed native boundaries and actual Studio edit and reopen.
+
+- D2294: [D2294](notes/four-hexagon-walls-draft-2026-11-29/README.md), #14. Draft four consecutive original hexagon walls about one interior neutral with all three common edges.
+
+- D2293: [D2293](notes/studio-browser-panel-routing-2026-11-29/README.md), #44. Extract Browser panels and preserve exact reveal, body-row edit source and reference placement.
+
+- D2292: [D2292](notes/agent-drafted-corner-fillet-review-2026-11-29/README.md), #12. Propose the upstream Draft angle with its original signed Fillet and require explicit Studio approval.
+
+- D2291: [D2291](notes/drafted-hexagon-corner-fillet-2026-11-29/README.md), #12. Keep the original signed Fillet through a bounded hexagon Draft angle edit.
+
+- D2290: [D2290](notes/three-hexagon-walls-draft-2026-11-29/README.md), #14. Draft three consecutive original hexagon walls about one interior neutral with both native common edges.
+
+- D2289: [D2289](notes/step-coaxial-void-separation-2026-11-29/README.md), #16. Refuse certified annular STEP voids that touch or overlap along their common axial interval.
+
+- D2288: [D2288](notes/paired-trapezoidal-cavity-step-2026-11-29/README.md), #16. Verify both original cavity owners, signed volumes and the remaining wall in actual Studio STEP exchange.
+
+- D2287: [D2287](notes/agent-fixed-neutral-draft-2026-11-29/README.md), #14. Use the Agent's explicit Draft neutral coordinate and verify the same named two-wall result through Studio approval and reopen.
+
+- D2286: [D2286](notes/nested-part-inspector-routing-2026-11-29/README.md), #44. Extract nested inspector routing and compare actual selection, face-diagnosis attachment and outgoing pin.
+
+- D2285: [D2285](notes/adjacent-hexagon-draft-2026-11-29/README.md), #14. Turn two original adjacent hexagonal prism walls about an interior neutral plane and retain the native common edge.
+
+- D2284: [D2284](notes/agent-paired-trapezoidal-cavity-review-2026-11-29/README.md), #324. Pin the second cavity's axial wall edit, retained first shell and web through local Agent review and explicit Studio approval.
+
+- D2283: [D2283](notes/exact-closed-trapezoid-paired-cavities-2026-11-29/README.md), #10. Carry two sealed offset rectangular cavities in the exact closed radial trapezoid and protect their axial web.
+
+- D2282: [D2282](notes/closed-triangle-cavity-rim-fillet-2026-11-29/README.md), #12. Qualify the original triangular ring Fillet and retain its sealed cavity through native editing and reopen.
+
+- D2281: [D2281](notes/shared-studio-origin-routing-2026-11-29/README.md), #321. Share pre-navigation Studio-origin routing in two existing desktop pilots and compare their native output.
+
+- D2280: [D2280](notes/browser-box-height-match-2026-11-29/README.md), #204. Add the dedicated one-use Height proposal and verify original approval and reopened geometry through real WebMCP.
+
+- D2279: [D2279](notes/agent-box-height-from-corners-2026-11-29/README.md), #629. Propose the exact Box height match from original native endpoints and verify Studio approval and reopen.
+
+- D2278: [D2278](notes/studio-box-height-from-corners-2026-11-29/README.md), #629. Match an original Box height to the second Box corner and retain both native owners through Studio reopen.
+
+- D2277: [D2277](notes/gearbox-gland-rim-reconstruction-2026-11-29/README.md), #780. Restore the original no-pcurve gland rim in raw projection, SVG, CPU PNG and actual Studio Drawing.
+
+- D2276: [D2276](notes/app-history-preview-routing-2026-11-29/README.md), #44. Extract Align and opposite Flange preview routing and compare the original desktop state and native outputs.
+
+- D2275: [D2275](notes/exact-closed-triangle-cavity-2026-11-29/README.md), #10. Add one exact sealed rectangular cavity to the closed circular triangular Sweep and verify the original editable profile in Studio.
+
+- D2274: [D2274](notes/step-tapered-cavity-drawing-2026-11-29/README.md), #16. Qualify both original STEP cavity contours, material hatch and current SVG in actual Studio Drawing.
+
+- D2273: [D2273](notes/browser-box-depth-match-2026-11-29/README.md), #204. Share a one-use native Box depth proposal through actual browser WebMCP and verify explicit Studio approval.
+
+- D2272: [D2272](notes/closed-trapezoidal-cavity-step-2026-11-29/README.md), #16. Qualify exact STEP exchange of the tapered ring cavity and report the original omitted Direct geometry.
+
+- D2271: [D2271](notes/agent-box-depth-from-corners-2026-11-29/README.md), #629. Propose one exact Box depth match through the local Agent and require explicit Studio approval.
+
+- D2270: [D2270](notes/studio-box-depth-from-corners-2026-11-29/README.md), #629. Match authored Box depth to a second original native corner from the Studio viewport.
+
+- D2269: [D2269](notes/closed-trapezoid-outer-rim-fillet-2026-11-29/README.md), #12. Verify the complete native cone-to-plane exterior rim Fillet on an exact trapezoidal Sweep.
+
+- D2268: [D2268](notes/studio-command-launch-routing-2026-11-29/README.md), #44. Extract Studio command launch routing and verify matching actual Sketch, Sweep and Fillet behavior.
+
+- D2267: [D2267](notes/agent-trapezoidal-cavity-review-2026-11-29/README.md), #324. Pin one sealed trapezoidal Sweep cavity edit to exact native wall evidence and Studio approval.
+
+- D2266: [D2266](notes/exact-trapezoidal-sweep-cavity-2026-11-29/README.md), #10. Carry one enclosed rectangular cavity with an exact closed trapezoidal Sweep and preserve its authored placement.
+
+- D2265: [D2265](notes/closed-trapezoid-inner-rim-fillet-2026-11-29/README.md), #12. Verify the original complete inner-rim Fillet after a closed trapezoidal Sweep and an upstream width edit.
+
+- D2264: [D2264](notes/exact-closed-trapezoidal-sweep-2026-11-29/README.md), #10. Sweep one filled radial trapezoid on the native closed circle and verify its editable Studio history.
+
+- D2263: [D2263](notes/exact-closed-triangular-sweep-2026-11-29/README.md), #10. Add one exact closed circular Sweep profile for a straight filled triangular section and verify actual native history.
+
+- D2262: [D2262](notes/studio-document-adoption-2026-11-29/README.md), #44. Move accepted document installation out of App and compare actual desktop edit, history and Open.
+
+- D2261: [D2261](notes/browser-box-width-match-2026-11-29/README.md), #204. Use a one-use browser grant and exact two-Box ownership to stage a user-approved width match.
+
+- D2260: [D2260](notes/drawing-tolerance-pdf-closeout-2026-11-29/README.md), #35. Verify the original diameter tolerance and H7 fit values in actual Studio PDF and reconcile the original acceptance.
+
+- D2259: [D2259](notes/sharp-native-arch-rails-2026-11-29/README.md), #779. Retain both sharp native arch rails in default projection and both STEP representations in actual Studio.
+
+- D2258: [D2258](notes/studio-box-width-from-corners-2026-11-29/README.md), #629. Match Box width through two actual native viewport corner picks and the existing Studio preview session.
+
+- D2257: [D2257](notes/agent-box-reference-width-2026-11-29/README.md), #629. Match the original Box width to an exact second Box corner through local Agent proposal and Studio approval.
+
+- D2256: [D2256](notes/rounded-corpus-step-area-recheck-2026-11-29/README.md), #12. Recheck the six corpus STEP area reports and the two actual Studio exports after D2242.
+
+- D2255: [D2255](notes/exact-axial-oring-outline-2026-11-29/README.md), #778. Draw the complete original O-ring equators axially and keep sampled output when exact visible replacement is incomplete.
+
+- D2254: [D2254](notes/common-gauge-native-circle-2026-11-29/README.md), #772. Preserve the native Drawing arc for the same circle under a common positive weight scale.
+
+- D2253: [D2253](notes/agent-box-vertex-width-2026-11-29/README.md), #629. Connect one original native Box corner to an explicitly approved, revision-pinned width edit.
+
+- D2252: [D2252](notes/cylinder-cap-rim-visibility-2026-11-29/README.md), #766. Restore both native cylinder rim intervals while retaining physical occlusion and the original grazing allowance.
+
+- D2251: [D2251](notes/represented-arch-mass-2026-11-29/README.md). Restore analytic mass for both represented STEP arches and verify actual Studio project reopen.
+
+- D2250: [D2250](notes/represented-native-cap-stations-2026-11-29/README.md), #777. Keep the full elevated and inserted cap representations through strict validation, mesh, projection and Studio reopen.
+
+- D2249: [D2249](notes/smooth-loft-outline-visibility-2026-11-29/README.md), #769. Bind the original smooth Loft seam and retain the complete sampled Front and Right outlines with real cover.
+
+- D2248: [D2248](notes/agent-native-vertex-move-2026-11-29/README.md), #629. Move one original native vertex to another through local Agent proposal and verify explicit desktop approval and native reopen.
+
+- D2247: [D2247](notes/agent-native-vertex-rotate-2026-11-29/README.md), #629. Propose Rotate about a named original native vertex and verify exact Studio approval and project reopen.
+
+- D2246: [D2246](notes/non-gp-quadratic-cap-2026-11-29/README.md), #776. Restore the original non-GP quadratic cap in strict validation, native mesh and drawing, and verify the closed STEP mass.
+
+- D2245: [D2245](notes/original-through-bore-h7-boundary-2026-11-29/README.md), #35. Use the original through-bore diameter for the H7 callout and verify both fit rows through project reopen.
+
+- D2244: [D2244](notes/recovery-later-open-ownership-2026-11-29/README.md), #170. Preserve a newer Open when a previous recovery request resolves, and confirm explicit retry in Studio.
+
+- D2243: [D2243](notes/typed-disconnected-shell-refusal-2026-11-29/README.md), #13. Publish the existing Shell refusal code and verify the disconnected and adjacent wall cases.
+
+- D2242: [D2242](notes/rounded-step-default-area-2026-11-29/README.md), #16. Integrate the original qualified sphere boundaries for default surface area and verify the two rounded-box STEP replays in Studio.
+
+- D2241: [D2241](notes/blind-drill-cone-projection-2026-11-29/README.md), #775. Bind the native cone at an interior generator point and verify true silhouettes and Top drawing ink.
+
+- D2240: [D2240](notes/agent-cardinal-edge-rotate-2026-11-29/README.md). Reuse exact cardinal-edge admission for a local Agent Rotate proposal and verify approval, fixed endpoints and native project reopen.
+
+- D2120: [Verify Union at one exact sphere-box vertex contact](notes/sphere-box-point-union-2026-11-28/README.md), #7. Match both actual Studio pick orders, two native solids, independent mass properties and exact fresh Open.
+
+- D2119: [Pin a local Agent Shell corner to the original bottom cap](notes/agent-open-bottom-l-shell-2026-11-28/README.md), #324. Verify the exact bottom cap and current revision through explicit Studio approval and native reopen.
+
+- D2118: [Choose the inner corner of an open-bottom L Shell](notes/open-bottom-l-shell-corner-2026-11-28/README.md), #13. Verify both corner modes, original lower rim, intact top and exact native desktop reopen.
+
+- D2117: [Pin a local Agent Shell corner to the original top cap](notes/agent-open-top-l-shell-2026-11-28/README.md), #324. Verify exact top selection, current revision, explicit desktop approval and native geometry equality.
+
+- D2116: [Choose the inner corner of an open-top L Shell](notes/open-top-l-shell-corner-2026-11-28/README.md), #13. Verify both cavity corners, original rim ownership, intact bottom and exact desktop reopen.
+
+- D2115: [Draft an original cylinder on an explicit XY plane](notes/placed-xy-cylinder-draft-2026-11-28/README.md), #14. Verify signed axial Draft, original native trim records and the History cap default on translated stock.
+
+- D2114: [Extract Studio assembly document edits from App](notes/studio-assembly-commits-2026-11-28/README.md). Match actual desktop pattern, cut, linked revision and batch fixation states.
+
+- D2113: [Restore the original cap when editing cylindrical Draft](notes/cylindrical-draft-history-neutral-2026-11-28/README.md), #14. Resolve signed cap defaults from historical native stock and verify actual Studio Undo/Redo and fresh Open.
+
+- D2112: [Measure the current local MCP review contract](notes/local-mcp-review-evidence-2026-11-28/README.md), #324. Record wire cost and refusal diagnostics, decode both revision-bound images, and verify native Studio Open.
+
+- D2111: [Draft an original cylinder on a cardinal sketch plane](notes/cardinal-cylindrical-wall-draft-2026-11-28/README.md), #14. Verify signed axial pull, original world trim records and native desktop reopen.
+
+- D2110: [Draft the complete wall of an original cylinder](notes/original-cylindrical-wall-draft-2026-11-28/README.md), #14. Verify exact signed frusta, original parameter curves, axis-collapse refusal and native desktop reopen.
+- D2109: [Bind an Agent Shell corner proposal to its original body](notes/agent-closed-l-shell-corner-2026-11-28/README.md), #324. Reject missing and stale revisions, then verify explicit Studio approval and exact reopened geometry.
+- D2108: [Extract Studio worker recovery from App](notes/studio-worker-recovery-2026-11-28/README.md). Match Stop, Retry engine, native Worker lifetime and Undo/Redo across 16 desktop states.
+- D2107: [Choose the inner corner of a closed L Shell](notes/closed-l-shell-corner-2026-11-28/README.md), #13. Verify explicit Sharp and Round, the strict wall limit, old Default and native desktop reopen.
+- D2106: [Draft a circular segment with a noncardinal chord](notes/oblique-circular-segment-draft-2026-11-28/README.md), #14. Verify exact source admission, both signed drafts, original endpoints and native desktop reopen.
+- D2105: [Draft an original major circular segment](notes/major-circular-segment-draft-2026-11-28/README.md), #14. Verify signed drafts, full cap charts, preview cancellation and native desktop reopen.
+- D2104: [Draft an original minor circular segment](notes/minor-circular-segment-draft-2026-11-28/README.md), #14. Verify both signed drafts with exact off-centre seams, collapse refusal and native desktop reopen.
+- D2103: [Extract Studio Agent turn application](notes/studio-agent-turn-application-2026-11-28/README.md). Match direct and concurrent application, selection and Undo in actual desktop Studio.
+- D2102: [Draft a half-disk extrusion outward](notes/outward-half-disk-draft-2026-11-28/README.md), #14. Verify full cone charts, exact seams, range refusal, signed History and native desktop reopen.
+- D2101: [Reverse an Offset on the same original rectangular wall](notes/reverse-native-box-wall-offset-2026-11-28/README.md), #17. Verify two native features, exact original geometry, seeded independent rays and desktop reopen. Reconcile the original issue acceptance.
+- D2100: [Offset an original rectangular extrusion wall](notes/native-box-wall-offset-2026-11-28/README.md), #17. Keep original native incidence in one signed operation and verify rollback, legacy History and desktop reopen.
+- D2099: [Open any two original box faces in per-face Shell](notes/all-box-shell-opening-pairs-2026-11-28/README.md), #13. Verify all ten additional pairs, exact world cavities, downstream Split and native Studio reopen.
+- D2098: [Link a convex polygon wall Offset to an exact parallel plane](notes/octagonal-wall-offset-reference-plane-2026-11-28/README.md), #17. Verify donor movement and repick, stale and collapsing donor refusal and native desktop reopen.
+- D2097: [Offset an original convex polygon wall](notes/polygon-wall-offset-2026-11-28/README.md), #17. Verify both signed offsets, original supports, edge collapse refusal, revision-pinned local Agent use and desktop native reopen.
+- D2096: [Shell an original box through its top and bottom](notes/opposite-open-per-face-box-shell-2026-11-28/README.md), #13. Verify four independent side walls, two exact cap rings, collapse refusal and native Studio reopen.
+- D2095: [Shell an original box with its top and one side open](notes/adjacent-open-per-face-box-shell-2026-11-28/README.md), #13. Qualify four independent wall thicknesses, connected native rims, collapse refusal and explicit Studio Agent approval.
+- D2094: [Keep a Shell opening on its original face through Split edits](notes/split-original-shell-face-2026-11-28/README.md), #4. Use actual native lineage on the selected output and verify live refusal, cold rebuild and two-cap ambiguity.
+- D2093: [Read native topology evolution of a coordinate-plane Split](notes/split-topology-evolution-2026-11-28/README.md), #3. Map original face and edge images and generated cut boundaries. Verify refusal and native Studio reopen.
+- D2092: [Pivot a convex polygon wall after Rotate](notes/rotated-polygon-pivot-face-2026-11-28/README.md), #629 and #14. Keep the exact world cap, hinge, native IDs and trim owners through signed edits and an upstream Rotate.
+- D2091: [Pivot original convex polygon extrusion walls](notes/polygon-pivot-face-2026-11-28/README.md), #629 and #14. Qualify both original cap hinges on triangular and octagonal stock, including explicit Studio approval of an Agent hinge change.
+- D2090: [Pivot an original hexagonal extrusion wall](notes/hex-pivot-face-2026-11-28/README.md), #629 and #14. Preserve the exact fixed native cap edge and seven other supports, with Studio refusal, History and reopen.
+- D2089: [Drag a Pivot face angle around its fixed edge](notes/pivot-angle-handle-2026-11-28/README.md), #629. Measure the pointer in the native hinge plane and verify cancellation, signed History edits and fresh Open.
+- D2088: [Pivot a face after the original stock rotates](notes/rotated-pivot-face-2026-11-28/README.md), #629. Follow the exact native hinge through an upstream Rotate edit and fresh Open, and stage a local Agent proposal.
+- D2087: [Propose a saved Pivot face hinge replacement](notes/agent-pivot-fixed-edge-2026-11-28/README.md), #629. Discover the exact source edge on a pinned revision and verify explicit Studio approval and native Open.
+- D2086: [Replace a Pivot face fixed edge in History](notes/pivot-fixed-edge-history-2026-11-28/README.md), #629. Bind the new edge to the original stock and verify preview, Cancel, Apply, Undo, Redo and native Open.
+- D2085: [Keep a Pivot face hinge on translated stock](notes/translated-pivot-face-2026-11-28/README.md), #629. Follow the original edge through a height and Move edit, native reopen and local Agent proposal.
+- D2084: [Pivot a stock face about its original straight edge](notes/pivot-face-edge-2026-11-28/README.md), #629. Verify signed face tilt, unchanged native hinge, History, reopen and explicit Agent approval.
+- D2083: [Adopt a static assembly review manifest](notes/repeated-assembly-presentation-2026-11-28/README.md), #278. Distinguish same-definition placements, hold a missing reference, and compare native requirements and exact STEP geometry through the desktop review.
+- D2082: [Read a saved static assembly presentation from the local Agent](notes/saved-assembly-presentation-2026-11-28/README.md), #278. Pin the synthetic reference checklist to exact occurrence IDs, camera and explode scale, and verify the submitted Studio view after reopening.
+- D2081: [Verify STEP from the approved four-part reference draft](notes/two-view-draft-step-2026-11-27/README.md), #747. Verify the real output's four solids, active units, placement and axis.
+- D2080: [Propose a four-part native draft from two reference views](notes/two-view-native-draft-2026-11-27/README.md), #747. Save the proposal and verify approval, independent edits and native reopening in Studio.
+- D2079: [Calibrate visible part envelopes from two attached views](notes/two-view-reference-scale-2026-11-27/README.md), #747. Verify one measured diameter, paired outlines, explicit unknown depth and mismatched view refusal through Studio and local MCP.
+- D2078: [Review a face-attached Rib from the local Agent](notes/attached-rib-agent-2026-11-27/README.md), #324. Share the Studio command, pin native image review, and match the explicitly approved file and thickness edit.
+- D2077: [Attach a straight Rib to the original top or bottom face](notes/attached-rib-2026-11-27/README.md), #755. Verify the selected cap and fixed protrusion through a stock thickness edit and native Studio Open.
+- D2076: [Set curvature comb density independently from scale](notes/curvature-comb-density-2026-11-27/README.md), #762. Verify 2, 4, and 8 spokes per span while keeping native measurements and clipped tip lines.
+- D2075: [Read pinned native Guided Fill evidence](notes/agent-guided-fill-evidence-2026-11-27/README.md), #324. Read the same original guide contact, coefficient normal bound and open native topology before and after Studio approval.
+- D2074: [Review and approve a Guided Fill from the local Agent](notes/agent-guided-fill-approval-2026-11-27/README.md), #324. Refuse stale revisions and require explicit Studio approval of the same native open patch.
+- D2073: [Fill one guided handle-to-body junction](notes/guided-handle-junction-2026-11-27/README.md), #753. Match three native boundaries and an interior guide, verify open topology and preserve the result through Studio Save/Open.
+- D2072: [Match one planar seam with Tangent Fill](notes/planar-tangent-fill-2026-11-27/README.md), #751. Verify the original G0 angle, preserved boundaries, one native G1 seam and desktop Save/Open.
+- D2071: [Create an independent native Bridge Curve](notes/native-bridge-curve-2026-11-27/README.md), #750. Preview exact G0/G1 across two selected straight edges and preserve the source B-reps and curve through Studio Save and fresh Open.
 - D2060: [Measure actual Fillet radius drag and release timing](notes/fillet-radius-desktop-timing-2026-11-27/README.md), #214. Compare the same Studio case across the two exact versions and verify final radius ownership.
 - D2059: [Discard an interrupted Fillet radius drag](notes/fillet-radius-pointer-capture-loss-2026-11-27/README.md), #214. Retire the owned radius draft on capture loss and verify accepted state, retry and native Save/fresh Open.
 - D2058: [Anchor the shared History radius to the first of four upper box rims](notes/four-top-history-fillet-radius-2026-11-27/README.md), #214. Use a verified original edge for end-on drag and preserve all four rounds through Save and fresh Open.

@@ -7,6 +7,10 @@ import {emptyDoc,withNode,type StudioDoc,type ModelNode} from '../src/engine/doc
 import {emptyDirect,importSource} from '../src/engine/direct';
 import {toPartDocument} from '../src/engine/part';
 import {encodeStudioFile,readStudioFile} from '../src/engine/container';
+import { proposalIsStale } from '../src/chat/proposals';
+import type { Proposal } from '../src/engine/schema/proposals';
+import { requirementEvidenceRevision } from '../src/util/digest';
+import { revisionOf } from '../src/util/revision';
 const source=(x:number,h:number,unit='mm')=>`@model rail { version: 0; length-unit: ${unit}; @curve #line { type: nurbs; degree: 1; knots: [0,0,1,1]; control-points: [[${x},0,0],[${x},0,${h}]]; weights: [1,1]; } }`;
 function fixture(){const direct=importSource(importSource(emptyDirect(),source(0,32),'Rail A'),source(30,22),'Rail B');return withNode(withNode({...emptyDoc(),direct},{kind:'sketch',profile:'circle',center:[9,7],radius:3}),{kind:'sweep-curve',sketch:0,name:'Saved A',mode:'exact-straight',path:{degree:1,knots:[0,0,1,1],controlPoints:[[0,0,0],[0,0,32]],weights:[1,1]}});}
 const ctx=(doc:StudioDoc):Ctx=>({doc,bodies:[],selection:{bodies:[],faces:[],edges:[]}});
@@ -46,4 +50,84 @@ test('structurally safe nonstraight and zero-length curves stay selectable but n
   const d=fixture(),b=d.direct!.objects[1];d.direct!.sources[b.source]=text;const before=structuredClone(d),c=command(d),f=c.fields!(ctx(d))[0];
   assert.ok(f.kind==='choice');assert.ok(f.options.some(o=>o.value===b.id));assert.throws(()=>c.build!(ctx(d),{path:b.id}));assert.deepEqual(d,before);
  }
+});
+
+function racetrackPath(x: number, radius = 10, endZ = 0, offset: [number, number, number] = [0, 0, 0]) {
+  const q = Math.SQRT1_2;
+  const points = [[-x, -radius, 0], [0, -radius, 0], [x, -radius, 0], [x + radius, -radius, 0],
+    [x + radius, 0, 0], [x + radius, radius, 0], [x, radius, 0], [0, radius, 0], [-x, radius, 0],
+    [-x - radius, radius, 0], [-x - radius, 0, 0], [-x - radius, -radius, 0], [-x, -radius, endZ]];
+  return { degree: 2, knots: [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6],
+    weights: [1, 1, 1, q, 1, q, 1, 1, 1, q, 1, q, 1],
+    controlPoints: points.map(([a, b, c]): [number, number, number] => [a + offset[0], b + offset[1], c + offset[2]]) };
+}
+const track = ({ knots, weights, controlPoints }: ReturnType<typeof racetrackPath>) =>
+  `@model track { version: 0; length-unit: mm; @curve #rail { type: nurbs; degree: 2;
+  knots: ${JSON.stringify(knots)}; control-points: ${JSON.stringify(controlPoints)}; weights: ${JSON.stringify(weights)}; } }`;
+
+test('exact racetrack replacement copies an admitted rail and refuses an open candidate without changing the original', () => {
+ const direct = importSource(importSource(importSource(emptyDirect(), track(racetrackPath(18)), 'Long track'),
+  track(racetrackPath(15, 10, .1)), 'Open track'), source(0,32), 'Line');
+ const d = withNode(withNode({...emptyDoc(),direct},{kind:'sketch',profile:'circle',center:[0,0],radius:2}),
+  {kind:'sweep-curve',sketch:0,name:'Short track',mode:'exact',path:racetrackPath(15)});
+ const before = structuredClone(d), edit = command(d);
+ const field = edit.fields!(ctx(d))[0];
+ assert.ok(field.kind === 'choice');
+ assert.deepEqual(field.options.slice(1).map(option=>option.value), [direct.objects[0].id,direct.objects[1].id]);
+ assert.throws(() => edit.build!(ctx(d), {path:direct.objects[1].id}), /racetrack sweep needs two equal parallel lines/);
+ const next = edit.build!(ctx(d), {path:direct.objects[0].id});
+ assert.deepEqual(next.nodes[1], {...d.nodes[1],path:racetrackPath(18),name:direct.objects[0].name});
+ assert.deepEqual(d,before);
+ assert.equal(next.direct,d.direct);
+ const [native] = evaluateCadPart(toPartDocument(next)).outputs;
+ near(massPropertiesOf(native).volume, 4*Math.PI*(72+20*Math.PI));
+ assert.equal(checkBrep(native.brep,{strict:true}).topology[0].genus,1);
+});
+
+test('annular racetrack replacement preserves the bore and previous approvals and stales open proposals', async () => {
+  const offset: [number, number, number] = [50, -20, 7];
+  const original = racetrackPath(18), replacement = racetrackPath(23, 13, 0, offset);
+  const candidates = [original, replacement, racetrackPath(18, 10, .05), racetrackPath(18, 1.75)];
+  const direct = candidates.reduce((state, path, index) => importSource(state, track(path), `Rail ${index}`), emptyDirect());
+  const part = withNode(withNode({ ...emptyDoc(), parameters: { BoreRadius: 1.5 }, direct }, {
+    kind: 'sketch', profile: 'circle', center: [0, 0], radius: 2,
+    holes: [[{ kind: 'arc', start: [{ parameter: 'BoreRadius' }, 0], center: [0, 0], direction: 'cw' }]],
+  }), { kind: 'sweep-curve', sketch: 0, name: direct.objects[0].name, mode: 'exact', path: original });
+  const proposal: Proposal = {
+    id: 'P2', title: 'Change bore radius', status: 'open', by: { agent: 'chat' }, at: '2026-11-29T00:00:00Z', base: 'test',
+    base_evidence_revision: requirementEvidenceRevision(part), ops: [{ tool: 'set_parameters', args: { set: { BoreRadius: 1.25 } } }],
+    risk: { level: 'medium', features_touched: 0, references_broken: 0, hard_requirements_changed: [], approval: [] }, summary: 'Change bore radius',
+  };
+  const accepted: Proposal = { ...proposal, id: 'P1', status: 'accepted', decided: { by: 'user', at: proposal.at, model_hash: 'original' } };
+  const doc: StudioDoc = { ...part, proposals: [accepted, proposal],
+    history: [{ id: 'H1', at: proposal.at, kind: 'accept', by: { agent: 'user' }, proposal: 'P1', model_hash: 'original' }] };
+  const before = structuredClone(doc), edit = command(doc);
+  assert.equal(proposalIsStale(proposal, requirementEvidenceRevision(doc)), false);
+  assert.equal(edit.build!(ctx(doc), { path: direct.objects[0].id }), doc);
+  assert.throws(() => edit.build!(ctx(doc), { path: direct.objects[2].id }), /racetrack sweep needs two equal parallel lines/);
+  assert.throws(() => edit.build!(ctx(doc), { path: direct.objects[3].id }), /positive radial clearance/);
+  const updated = edit.build!(ctx(doc), { path: direct.objects[1].id });
+  assert.deepEqual(doc, before);
+  assert.equal(updated.parameters, doc.parameters);
+  assert.equal(updated.direct, doc.direct);
+  assert.equal(updated.nodes[0], doc.nodes[0]);
+  assert.equal(updated.history, doc.history);
+  assert.equal(updated.proposals, doc.proposals);
+  assert.deepEqual(updated.nodes[1], { ...doc.nodes[1], name: direct.objects[1].name, path: replacement });
+  assert.notEqual(revisionOf(updated), revisionOf(doc));
+  assert.equal(proposalIsStale(proposal, requirementEvidenceRevision(updated)), true);
+  assert.throws(() => edit.build!(ctx(updated), { path: direct.objects[0].id }), /Open the current Sweep/);
+
+  const reopened = await readStudioFile(encodeStudioFile(updated));
+  assert.ok('doc' in reopened);
+  assert.deepEqual(reopened.doc, updated);
+  const [native] = evaluateCadPart(toPartDocument(reopened.doc)).outputs;
+  const check = checkBrep(native.brep, { strict: true });
+  assert.equal(check.valid, true);
+  assert.equal(check.topology[0].genus, 2);
+  assert.deepEqual(check.counts, { bodies: 1, shells: 2, faces: 16, loops: 16, coedges: 64, edges: 32, vertices: 16 });
+  assert.ok(native.brep.coedges.every(use => use.pcurve));
+  const props = massPropertiesOf(native);
+  near(props.volume, 1.75 * Math.PI * (92 + 26 * Math.PI));
+  offset.forEach((value, index) => near(props.centroid[index], value));
 });

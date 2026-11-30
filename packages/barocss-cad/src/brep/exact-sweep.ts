@@ -10,6 +10,9 @@ import { BrepError, checkBrep, type Brep, type BrepCoedge } from './brep-core.js
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { trimExactSweepEnd } from './exact-sweep-end-trim.js';
+import type { ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
+import { openRmfSweep, type OpenSweepFitReport } from './open-rmf-sweep.js';
+import { closedRacetrackRail, racetrackSweep, rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
 import { glueAtSharedFace } from './brep-glue.js';
 import { transformBrep } from './brep-transform.js';
 import { curveTolerance, intersectSegments, locateInRegion, segDistance, type CurveSegment2 } from './curved-arrangement.js';
@@ -23,13 +26,16 @@ interface ExactSweepInput {
   readonly outer: readonly ProfileSegmentInput[];
   readonly holes?: readonly (readonly ProfileSegmentInput[])[];
   readonly path: Curve;
+  readonly guide?: Curve;
+  readonly sectionLaw?: ClosedSweepSectionLaw;
+  readonly frameLaw?: 'frenet';
   readonly xAxis: Point;
   readonly yAxis: Point;
   readonly sideTags?: SideTags;
 }
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
-type SweepSolid = { brep: Brep; mass: (density: number) => MassProperties };
+type SweepSolid = { brep: Brep; mass: (density: number) => MassProperties; sweepFit?: OpenSweepFitReport };
 type Circle = Extract<ProfileSegmentInput, { kind: 'arc' }>;
 type SweepAxes = [Point, Point, Point];
 const identityAxes: SweepAxes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -444,8 +450,8 @@ function bindClosedRing(brep: Brep, tolerance: number, shellCount: 1 | 2): Brep 
   return { ...brep, coedges };
 }
 
-/** Map a trimmed line or rational circle into the rectangle ring's affine planar wall chart. */
-function closedRectanglePlaneBinding(edge: Curve, surface: Surface, tolerance: number): Curve | undefined {
+/** Map a trimmed line or rational circle into an affine planar chart. */
+function closedRingPlaneBinding(edge: Curve, surface: Surface, tolerance: number): Curve | undefined {
   if (surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2
     || surface.controlPoints[0].length !== 2 || surface.weights.some(row => row.some(weight => weight !== surface.weights[0][0]))) return;
   const [[o, pv], [pu, puv]] = surface.controlPoints, a = sub(pu, o), b = sub(pv, o);
@@ -464,11 +470,12 @@ function closedRectanglePlaneBinding(edge: Curve, surface: Surface, tolerance: n
   return { ...edge, id: 'pcurve', controlPoints };
 }
 
-/** Preserve both canonical edge charts on the four annular half-walls and four cylinder half-walls. */
-function bindClosedRectangle(brep: Brep, tolerance: number, shellCount: 1 | 2 | 3): Brep | undefined {
-  if (brep.bodies.length !== 1 || brep.shells.length !== shellCount
-    || brep.shells.some(shell => !shell.closed || shell.faces.length !== 8)
-    || brep.faces.length !== 8 * shellCount || brep.coedges.length !== 32 * shellCount) return;
+/** Bind the two native half-faces of each straight meridian side. */
+function bindClosedStraightRing(brep: Brep, tolerance: number, sidesPerShell: readonly (3 | 4 | 8)[]): Brep | undefined {
+  const faceCount = 2 * sidesPerShell.reduce<number>((sum, sides) => sum + sides, 0);
+  if (brep.bodies.length !== 1 || brep.shells.length !== sidesPerShell.length
+    || brep.shells.some((shell, i) => !shell.closed || shell.faces.length !== 2 * sidesPerShell[i])
+    || brep.faces.length !== faceCount || brep.coedges.length !== 4 * faceCount) return;
   const facesByLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
   const edges = new Map(brep.edges.map(edge => [edge.id, edge])), bound = new Set<string>(), coedges: BrepCoedge[] = [];
   for (const { id, edge, sense, loop, next, prev, twin } of brep.coedges) {
@@ -476,7 +483,7 @@ function bindClosedRectangle(brep: Brep, tolerance: number, shellCount: 1 | 2 | 
     if (!face || face.surface.kind !== 'surface' || !curve) return;
     const planar = faceGeometry(face).kind === 'plane';
     const match = planar ? undefined : ringChartEdge(curve, face.surface, tolerance);
-    const pcurve = planar ? closedRectanglePlaneBinding(curve, face.surface, tolerance) : match?.pcurve;
+    const pcurve = planar ? closedRingPlaneBinding(curve, face.surface, tolerance) : match?.pcurve;
     if (!pcurve || match && bound.has(`${face.id}/${match.side}`)) return;
     if (match) bound.add(`${face.id}/${match.side}`);
     coedges.push({ id, edge, sense, loop, next, prev, twin, pcurve });
@@ -584,25 +591,32 @@ function rectangleSection(outer: ExactSweepInput['outer']) {
 const ductWallError = (refuse: Refuse) =>
   refuse('GEOMETRY', 'Exact rectangular duct sweep needs strictly positive wall clearance around the opening.');
 
-/** Keep the authored order and winding so the two producers agree on the opening's side tags. */
-function rectangularOpening(rectangle: NonNullable<ReturnType<typeof rectangleSection>>,
-  holes: NonNullable<ExactSweepInput['holes']>, tolerance: number, refuse: Refuse): RectangularOpening {
-  const unsupported = () => refuse('CAPABILITY', 'Exact rectangular duct sweep needs one centered rectangular opening aligned with the outer rectangle.');
-  const hole = holes[0];
-  if (holes.length !== 1 || hole.length !== 4 || hole.some(segment => segment.kind !== 'line')) return unsupported();
-  const points = hole.map(segment => segment.start);
+/** Read four distinct, consecutive axis-aligned corners without changing their authored order. */
+function rectangularLoop(loop: ExactSweepInput['outer']) {
+  if (loop.length !== 4 || loop.some(segment => segment.kind !== 'line')) return;
+  const points = loop.map(segment => segment.start);
   const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points;
-  const minX = Math.min(x0, x1, x2, x3), maxX = Math.max(x0, x1, x2, x3);
-  const minY = Math.min(y0, y1, y2, y3), maxY = Math.max(y0, y1, y2, y3);
-  if (maxX - minX < ExtrudedProfileLimits.minimumLengthMM || maxY - minY < ExtrudedProfileLimits.minimumLengthMM) return unsupported();
+  const low: XY = [Math.min(x0, x1, x2, x3), Math.min(y0, y1, y2, y3)];
+  const high: XY = [Math.max(x0, x1, x2, x3), Math.max(y0, y1, y2, y3)];
+  if (high[0] - low[0] < ExtrudedProfileLimits.minimumLengthMM || high[1] - low[1] < ExtrudedProfileLimits.minimumLengthMM) return;
   const corners = points.map(([x, y]): XY => [
-    x === minX ? -1 : x === maxX ? 1 : 0,
-    y === minY ? -1 : y === maxY ? 1 : 0,
+    x === low[0] ? -1 : x === high[0] ? 1 : 0,
+    y === low[1] ? -1 : y === high[1] ? 1 : 0,
   ]);
   if (new Set(corners.map(([x, y]) => 2 * x + y)).size !== 4 || corners.some(([x, y], i) => {
     const [nextX, nextY] = corners[(i + 1) % 4];
     return !x || !y || (x === nextX) === (y === nextY);
-  })) return unsupported();
+  })) return;
+  return { points, low, high, corners };
+}
+
+/** Keep the authored order and winding so the two producers agree on the opening's side tags. */
+function rectangularOpening(rectangle: NonNullable<ReturnType<typeof rectangleSection>>,
+  holes: NonNullable<ExactSweepInput['holes']>, tolerance: number, refuse: Refuse): RectangularOpening {
+  const unsupported = () => refuse('CAPABILITY', 'Exact rectangular duct sweep needs one centered rectangular opening aligned with the outer rectangle.');
+  const opening = holes.length === 1 ? rectangularLoop(holes[0]) : undefined;
+  if (!opening) return unsupported();
+  const { points, low: [minX, minY], high: [maxX, maxY], corners } = opening;
   const { min, max } = rectangle;
   const clearance = Math.min(minX - min[0], max[0] - maxX, minY - min[1], max[1] - maxY);
   if (!(clearance > 10 * tolerance)) return ductWallError(refuse);
@@ -620,7 +634,7 @@ type PairedRectangularProfiles = readonly [readonly ProfileSegmentInput[], reado
 
 /** Two bores share the radial centre and retain their separate authored axial offsets. */
 function pairedRectangularApertures(rectangle: NonNullable<ReturnType<typeof rectangleSection>>,
-  holes: NonNullable<ExactSweepInput['holes']>, section: JoinedSection, tolerance: number, refuse: Refuse,
+  holes: NonNullable<ExactSweepInput['holes']>, section: Pick<JoinedSection, 'bendCentre'>, tolerance: number, refuse: Refuse,
   style = 'closed-circle rectangular'): { profiles: PairedRectangularProfiles; clearance: number } {
   const unsupported = () => refuse('CAPABILITY', `Exact ${style} sweep needs two axis-aligned rectangular cavities.`);
   if (holes.length !== 2) return unsupported();
@@ -629,15 +643,9 @@ function pairedRectangularApertures(rectangle: NonNullable<ReturnType<typeof rec
   const profiles: ProfileSegmentInput[][] = [], intervals: [number, number][] = [];
   let roundoff = 0, clearance = Infinity;
   for (const hole of holes) {
-    if (hole.length !== 4 || hole.some(segment => segment.kind !== 'line')) return unsupported();
-    const points = hole.map(segment => segment.start), [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points;
-    const low: XY = [Math.min(x0, x1, x2, x3), Math.min(y0, y1, y2, y3)];
-    const high: XY = [Math.max(x0, x1, x2, x3), Math.max(y0, y1, y2, y3)];
-    if (high[0] - low[0] < ExtrudedProfileLimits.minimumLengthMM || high[1] - low[1] < ExtrudedProfileLimits.minimumLengthMM) return unsupported();
-    const corners = points.map(([x, y]): XY => [x === low[0] ? -1 : x === high[0] ? 1 : 0, y === low[1] ? -1 : y === high[1] ? 1 : 0]);
-    if (new Set(corners.map(([x, y]) => 2 * x + y)).size !== 4 || corners.some(([x, y], i) => {
-      const next = corners[(i + 1) % 4]; return !x || !y || (x === next[0]) === (y === next[1]);
-    })) return unsupported();
+    const opening = rectangularLoop(hole);
+    if (!opening) return unsupported();
+    const { points, low, high } = opening;
     const margin = 8 * Number.EPSILON * Math.max(1, geometryScaleMM([min, max], points));
     roundoff = Math.max(roundoff, margin);
     if (Math.abs((low[radial] + high[radial]) - (min[radial] + max[radial])) > margin)
@@ -658,27 +666,122 @@ function pairedRectangularApertures(rectangle: NonNullable<ReturnType<typeof rec
   return { profiles: [profiles[0], profiles[1]], clearance: Math.min(clearance, web) };
 }
 
-/** A canonical bend frame can keep the section's roll only along the radial and binormal directions. */
+/** Preserve an authored roll that matches the bend radial and binormal axes. */
+function alignedBendFrame([x, y, tangent]: SweepAxes, { toCentre, radius, tolerance }: Pick<JoinedRail, 'toCentre' | 'radius' | 'tolerance'>,
+  extent: number): { axes: SweepAxes; bendCentre: XY; radial: 0 | 1 } | undefined {
+  const inward = unit(sub(toCentre, scale(tangent, dot(toCentre, tangent))));
+  const signX = Math.sign(dot(inward, x)), signY = Math.sign(dot(inward, y));
+  const radialX = scale(inward, signX), radialY = scale(inward, signY);
+  const alignment = Math.min(CadNumericPolicy.relativeComparison, tolerance / extent);
+  if (len(sub(x, radialX)) <= alignment) return {
+    axes: [radialX, unit(cross(tangent, radialX)), tangent],
+    bendCentre: [signX * radius, 0], radial: 0,
+  };
+  if (len(sub(y, radialY)) <= alignment) return {
+    axes: [unit(cross(radialY, tangent)), radialY, tangent],
+    bendCentre: [0, signY * radius], radial: 1,
+  };
+}
+
 function rectangularElbowSection(rectangle: NonNullable<ReturnType<typeof rectangleSection>>,
   holes: NonNullable<ExactSweepInput['holes']>, axes: SweepAxes,
   rail: Pick<JoinedRail, 'toCentre' | 'radius' | 'tolerance'>, refuse: Refuse,
   style = holes.length ? 'rectangular duct' : 'rectangular elbow'): { section: JoinedSection; axes: SweepAxes } {
-  const [x, y, tangent] = axes, { toCentre, radius, tolerance } = rail, { halfX, halfY, profile } = rectangle;
-  const inward = unit(sub(toCentre, scale(tangent, dot(toCentre, tangent))));
-  const signX = Math.sign(dot(inward, x)), signY = Math.sign(dot(inward, y));
-  const radialX = scale(inward, signX), radialY = scale(inward, signY);
-  const alignment = Math.min(CadNumericPolicy.relativeComparison, tolerance / Math.hypot(halfX, halfY));
-  const opening = holes.length ? rectangularOpening(rectangle, holes, tolerance, refuse) : undefined;
-  const common = { profile, opening, extent: Math.max(halfX, halfY), edgeCount: opening ? 8 as const : 4 as const };
-  if (len(sub(x, radialX)) <= alignment) return {
-    axes: [radialX, unit(cross(tangent, radialX)), tangent],
-    section: { ...common, bendCentre: [signX * radius, 0], radialReach: halfX },
-  };
-  if (len(sub(y, radialY)) <= alignment) return {
-    axes: [unit(cross(radialY, tangent)), radialY, tangent],
-    section: { ...common, bendCentre: [0, signY * radius], radialReach: halfY },
-  };
-  return refuse('CAPABILITY', `Exact ${style} sweep needs the rectangle's original axes aligned to the bend radial and binormal.`);
+  const { halfX, halfY, profile } = rectangle;
+  const opening = holes.length ? rectangularOpening(rectangle, holes, rail.tolerance, refuse) : undefined;
+  const aligned = alignedBendFrame(axes, rail, Math.hypot(halfX, halfY));
+  if (!aligned) return refuse('CAPABILITY', `Exact ${style} sweep needs the rectangle's original axes aligned to the bend radial and binormal.`);
+  return { axes: aligned.axes, section: { profile, opening, extent: Math.max(halfX, halfY), edgeCount: opening ? 8 : 4,
+    bendCentre: aligned.bendCentre, radialReach: aligned.radial === 0 ? halfX : halfY } };
+}
+
+/** Require two opposite, unequal sides at exact axial stations. The rectangle retains its own path. */
+function hasUnequalRadialSides([a, b, c, d]: readonly XY[], radial: 0 | 1, tolerance: number): boolean {
+  const axial = radial === 0 ? 1 : 0;
+  const pair = (p: XY, q: XY, r: XY, s: XY) => p[axial] === q[axial] && r[axial] === s[axial] && p[axial] !== r[axial]
+    && Math.abs(Math.abs(p[radial] - q[radial]) - Math.abs(r[radial] - s[radial])) > tolerance;
+  return pair(a, b, c, d) || pair(b, c, d, a);
+}
+
+function rectangularRingCavities(profile: ExactSweepInput['outer'], holes: NonNullable<ExactSweepInput['holes']>,
+  center: XY, axial: 0 | 1, tolerance: number, style: 'triangular' | 'trapezoidal' | 'chamfered rectangular', refuse: Refuse): ProfileSegmentInput[][] {
+  const maxCavities = style === 'trapezoidal' ? 2 : 1;
+  const supported = maxCavities === 1 ? 'one axis-aligned rectangular cavity' : 'one or two axis-aligned rectangular cavities';
+  const unsupported = () => refuse('CAPABILITY', `Exact closed-circle ${style} sweep accepts ${supported}.`);
+  if (holes.length > maxCavities) return unsupported();
+
+  const openings = holes.map(hole => rectangularLoop(hole) ?? unsupported());
+  const outerSides = buildProfileLoop(profile).segments;
+  const cover = 10 * tolerance;
+  const cavities = openings.map(({ points }) => {
+    const centered = points.map(([x, y]): XY => [x - center[0], y - center[1]]);
+    // The admitted outer section is convex. All four cavity corners must lie inside each inset side.
+    for (const { start: [x, y], end, length } of outerSides) {
+      if (centered.some(([px, py]) => (end[0] - x) * (py - y) - (end[1] - y) * (px - x) <= cover * length))
+        return refuse('GEOMETRY', `Exact closed-circle ${style} sweep needs strictly positive wall clearance around the opening.`);
+    }
+    return centered.map((start): ProfileSegmentInput => ({ kind: 'line', start }));
+  });
+  if (openings.length === 2) {
+    const [first, second] = openings;
+    const firstLow = first.low[axial] - center[axial], firstHigh = first.high[axial] - center[axial];
+    const secondLow = second.low[axial] - center[axial], secondHigh = second.high[axial] - center[axial];
+    const web = Math.max(secondLow - firstHigh, firstLow - secondHigh);
+    const roundoff = 8 * Number.EPSILON * Math.max(1, geometryScaleMM([center], first.points, second.points));
+    if (!(web > cover + 2 * roundoff))
+      return refuse('GEOMETRY', 'Exact closed-circle trapezoidal sweep needs strictly positive axial web clearance between the cavities.');
+  }
+  return cavities;
+}
+
+function chamferedRectangle(corners: readonly XY[], minX: number, minY: number, maxX: number, maxY: number, tolerance: number): boolean {
+  const cut = Math.min(...corners.filter(([, y]) => y === minY).map(([x]) => x)) - minX;
+  if (!(cut > tolerance && maxX - minX - 2 * cut > tolerance && maxY - minY - 2 * cut > tolerance)) return false;
+  const expected: XY[] = [[minX + cut, minY], [maxX - cut, minY], [maxX, minY + cut], [maxX, maxY - cut],
+    [maxX - cut, maxY], [minX + cut, maxY], [minX, maxY - cut], [minX, minY + cut]];
+  const roundoff = 32 * Number.EPSILON * Math.max(1, Math.abs(minX), Math.abs(minY), Math.abs(maxX), Math.abs(maxY));
+  return expected.some((_, start) => [1, -1].some(direction => corners.every(([x, y], i) => {
+    const [a, b] = expected[(start + i * direction + 8) % 8];
+    return Math.hypot(x - a, y - b) <= roundoff;
+  })));
+}
+
+function closedStraightProfileRing(id: string, outer: ExactSweepInput['outer'], holes: NonNullable<ExactSweepInput['holes']>,
+  initialAxes: SweepAxes, rail: Pick<JoinedRail, 'toCentre' | 'radius' | 'tolerance'>, sideTags: SideTags | undefined, refuse: Refuse) {
+  const corners = outer.map(segment => segment.start);
+  const sectionSides = outer.length === 3 ? 3 : outer.length === 8 ? 8 : 4;
+  const triangular = sectionSides === 3, chamfered = sectionSides === 8;
+  const style = triangular ? 'triangular' : chamfered ? 'chamfered rectangular' : 'trapezoidal';
+  if (triangular && rail.radius > CadNumericPolicy.coordinateAbs)
+    return refuse('PARAMETER', 'Exact closed-circle sweep path radius must be at most 10000 mm.');
+  const xs = corners.map(([x]) => x), ys = corners.map(([, y]) => y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const halfX = (maxX - minX) / 2, halfY = (maxY - minY) / 2;
+  const extent = Math.hypot(halfX, halfY), { radius, tolerance } = rail;
+  if (chamfered && !chamferedRectangle(corners, minX, minY, maxX, maxY, tolerance)) return;
+  const aligned = alignedBendFrame(initialAxes, rail, extent);
+  if (!aligned) {
+    if (triangular || chamfered || hasUnequalRadialSides(corners, 0, tolerance) || hasUnequalRadialSides(corners, 1, tolerance))
+      return refuse('CAPABILITY', `Exact closed-circle ${style} sweep needs the sketch axes aligned to the bend radial and binormal.`);
+    return;
+  }
+  if (sectionSides === 4 && !hasUnequalRadialSides(corners, aligned.radial, tolerance)) return;
+  if (!triangular && radius > CadNumericPolicy.coordinateAbs)
+    return refuse('PARAMETER', 'Exact closed-circle sweep path radius must be at most 10000 mm.');
+
+  // Carry the bounds centre on the rail. Preserve the authored side order and asymmetric meridian.
+  const cx = minX + halfX, cy = minY + halfY, [dx, dy] = aligned.bendCentre;
+  const profile: ProfileSegmentInput[] = corners.map(([x, y]) => ({ kind: 'line', start: [x - cx, y - cy] }));
+  const clearance = () => refuse('PARAMETER', `Exact closed-circle ${style} sweep needs strictly positive radial clearance.`);
+  const cavities = holes.length
+    ? rectangularRingCavities(profile, holes, [cx, cy], aligned.radial === 0 ? 1 : 0, tolerance, style, refuse) : [];
+  const revolve: RevolveInput = { id, profile, axis: { origin: [dx, dy], direction: [-dy, dx] }, angle: 360, sideTags: sideTags?.outer,
+    ...(cavities.length ? { holes: cavities, holeTags: sideTags?.holes } : {}) };
+  const ring = revolveSweepProfile(revolve, { minimum: tolerance, refuse: clearance });
+  const sidesPerShell: readonly (3 | 4 | 8)[] = [sectionSides, ...cavities.map(() => 4 as const)];
+  const brep = bindClosedStraightRing(ring, 128 * Number.EPSILON * Math.max(1, radius + extent), sidesPerShell);
+  if (!brep) return refuse('GEOMETRY', `The exact closed-circle ${style} sweep could not bind the native ring seams.`);
+  return { axes: aligned.axes, style, shellCount: sidesPerShell.length, local: { brep, mass: (density: number) => revolveMassProperties(revolve, density) } };
 }
 
 function closedRectangularRing(id: string, section: JoinedSection, tolerance: number, sideTags: SideTags | undefined, refuse: Refuse,
@@ -690,7 +793,8 @@ function closedRectangularRing(id: string, section: JoinedSection, tolerance: nu
   const revolve: RevolveInput = { id, profile, axis: { origin: [dx, dy], direction: [-dy, dx] }, angle: 360, sideTags: sideTags?.outer,
     ...(holes ? { holes, holeTags: sideTags?.holes } : {}) };
   const ring = revolveSweepProfile(revolve, { minimum: tolerance, refuse: clearance });
-  const brep = bindClosedRectangle(ring, 128 * Number.EPSILON * Math.max(1, radius + extent), cavities ? 3 : opening ? 2 : 1);
+  const brep = bindClosedStraightRing(ring, 128 * Number.EPSILON * Math.max(1, radius + extent),
+    cavities ? [4, 4, 4] : opening ? [4, 4] : [4]);
   if (!brep) return refuse('GEOMETRY', 'The exact closed-circle rectangular sweep could not bind the native ring seams.');
   return { brep, mass: density => revolveMassProperties(revolve, density) };
 }
@@ -1434,7 +1538,13 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
 
 /** Build a native solid by carrying a profile along a selected world-space path. */
 export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
-  const { id, mode, outer, holes = [], path, xAxis, yAxis, sideTags } = input;
+  const { id, mode, outer, holes = [], path, guide, sectionLaw, frameLaw, xAxis, yAxis, sideTags } = input;
+  if (frameLaw && (mode !== 'exact' || path.degree !== 3 || guide))
+    return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail without a section guide.');
+  if (sectionLaw && (mode !== 'exact' || path.degree !== 3))
+    return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
+  if (guide && (mode !== 'exact' || path.degree !== 3))
+    return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
   const disk = circleOf(outer), profileRadius = disk && circleRadius(disk);
   if (profileRadius !== undefined && profileRadius < ExtrudedProfileLimits.minimumRadiusMM)
     return refuse('PARAMETER', `Exact sweep needs a profile radius of at least ${ExtrudedProfileLimits.minimumRadiusMM} mm.`);
@@ -1467,6 +1577,8 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     const offset = sub(start, add(scale(x, section.anchor[0]), scale(y, section.anchor[1])));
     return place({ brep: brepFromPrismatic(prism, { id }), mass: density => prismaticMassProperties(prism, density) }, axes, offset);
   }
+
+  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide, sectionLaw, frameLaw);
 
   const perpendicularEnds = perpendicularQuarterEnds(path, refuse);
   if (perpendicularEnds) {
@@ -1549,8 +1661,18 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
         return refuse('GEOMETRY', 'The exact closed-circle rectangular sweep did not produce one valid closed ring.');
       return result;
     }
+    if ((outer.length === 3 || outer.length === 4 || outer.length === 8) && outer.every(side => side.kind === 'line')) {
+      const straight = closedStraightProfileRing(id, outer, holes, frame(closed.tangent), closed, sideTags, refuse);
+      if (straight) {
+        const result = place(straight.local, straight.axes, closed.start), report = checkBrep(result.brep, { strict: true });
+        const { shellCount } = straight;
+        if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shellCount || report.topology[0].genus !== shellCount)
+          return refuse('GEOMETRY', `The exact closed-circle ${straight.style} sweep did not produce one valid closed ring.`);
+        return result;
+      }
+    }
     if (profileRadius === undefined)
-      return refuse('CAPABILITY', 'Exact closed-circle sweep needs one circular disk or one bend-aligned rectangular section.');
+      return refuse('CAPABILITY', 'Exact closed-circle sweep needs a disk, an aligned rectangle, a straight triangle, a radial trapezoid, or an aligned chamfered rectangle.');
     const hole = circularHole(holes, 'closed-circle', refuse);
     const bore = hole && concentricBore(disk!, hole, refuse, 'closed-circle');
     const { start, tangent, toCentre, radius, tolerance } = closed;
@@ -1679,6 +1801,49 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1
       || report.topology[0].genus !== (paired ? 2 : bore || joined.section.opening ? 1 : 0))
       return refuse('GEOMETRY', 'The exact two-arc sweep did not produce a valid closed solid.');
+    return result;
+  }
+
+  const racetrack = closedRacetrackRail(path, refuse);
+  if (racetrack) {
+    const { start, axes, length, radius, tolerance } = racetrack;
+    const rectangle = rectangleSection(outer);
+    const section = () => {
+      if (rectangle) {
+        const { halfX, halfY, profile } = rectangle;
+        const aligned = alignedBendFrame(frame(axes[0]), { toCentre: scale(axes[1], radius), radius, tolerance }, Math.hypot(halfX, halfY));
+        if (!aligned)
+          return refuse('CAPABILITY', "Exact rectangular closed racetrack sweep needs the rectangle's original axes aligned to the bend radial and binormal.");
+        const { radial, bendCentre } = aligned;
+        if (!(radius - (radial === 0 ? halfX : halfY) > tolerance))
+          return refuse('PARAMETER', 'Exact rectangular closed racetrack sweep needs radial half-width smaller than the path radius.');
+        const sign = Math.sign(bendCentre[radial]);
+        const inRailFrame = ({ start: [x, y] }: ProfileSegmentInput): XY => radial === 0 ? [sign * x, sign * y] : [sign * y, -sign * x];
+        const opening = holes.length === 1 ? rectangularOpening(rectangle, holes, tolerance, refuse) : undefined;
+        if (opening && !(opening.clearance > 10 * tolerance)) return ductWallError(refuse);
+        const cavities = holes.length > 1
+          ? pairedRectangularApertures(rectangle, holes, aligned, tolerance, refuse, 'closed racetrack rectangular').profiles
+          : opening ? [opening.profile] : [];
+        return rectangularRacetrackSweep(id, length, radius, { corners: profile.map(inRailFrame), tags: sideTags?.outer },
+          cavities.map((cavity, i) => ({ corners: cavity.map(inRailFrame), tags: sideTags?.holes?.[i] })));
+      }
+      if (!disk || profileRadius === undefined)
+        return refuse('CAPABILITY', 'Exact closed racetrack sweep needs a circular disk, concentric annulus, or bend-aligned rectangle.');
+      if (!(radius - profileRadius > tolerance))
+        return refuse('PARAMETER', 'Exact closed racetrack sweep needs strictly positive radial clearance.');
+      const hole = circularHole(holes, 'closed racetrack', refuse);
+      const bore = hole && concentricBore(disk, hole, refuse, 'closed racetrack');
+      const boreRadius = bore && circleRadius(bore);
+      if (boreRadius !== undefined && !(profileRadius - boreRadius > 10 * tolerance))
+        return refuse('GEOMETRY', 'Exact closed racetrack sweep needs strictly positive wall clearance around the bore.');
+      return racetrackSweep(id, length, radius, { radius: profileRadius, tag: sideTags?.outer[0] },
+        boreRadius === undefined ? undefined : { radius: boreRadius, tag: sideTags?.holes?.[0]?.[0] });
+    };
+    const result = place(section(), axes, start);
+    const report = checkBrep(result.brep, { strict: true });
+    const shells = 1 + holes.length;
+    if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shells || report.topology[0].genus !== shells)
+      return refuse('GEOMETRY', 'Exact closed racetrack sweep did not produce one valid closed ring.');
     return result;
   }
 
@@ -1834,7 +1999,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
       for (const use of pair) {
         const face = owners.get(use.loop), actual = use.pcurve;
         if (!face || face.surface.kind !== 'surface' || !actual) return;
-        const expected = face === start[0] || face === end[0] ? closedRectanglePlaneBinding(edge.curve, face.surface, roundoff)
+        const expected = face === start[0] || face === end[0] ? closedRingPlaneBinding(edge.curve, face.surface, roundoff)
           : ringChartEdge(edge.curve, face.surface, roundoff)?.pcurve;
         if (!expected || actual.degree !== expected.degree || actual.knots.length !== expected.knots.length
           || actual.controlPoints.length !== expected.controlPoints.length || actual.weights.length !== expected.weights.length

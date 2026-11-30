@@ -1,6 +1,8 @@
-import type { Field, Values } from './commands';
+import { faceGeometry, type Brep } from '@barocss/cad';
+import type { Ctx, Field, Values } from './commands';
 import { partBreps } from '../engine/evaluate';
-import type { StudioDoc } from '../engine/doc';
+import type { BodyRef, StudioDoc } from '../engine/doc';
+import { featureId } from '../engine/ids';
 import { refusal } from '../engine/refusal';
 
 const pulls = ['z', '-z', 'x', '-x', 'y', '-y'] as const;
@@ -10,6 +12,68 @@ export const draftLabel = (pull: DraftPull): string =>
 export const isDraftPull = (value: unknown): value is DraftPull => pulls.some(pull => pull === value);
 export const readDraftPull = (value: unknown): DraftPull => isDraftPull(value) ? value : 'z';
 export const draftPulls = pulls;
+
+function exactAxis(vector: readonly number[]): number {
+  const axis = vector.findIndex(value => Math.abs(value) === 1);
+  return vector.length === 3 && axis >= 0 && vector.every((value, i) => i === axis || value === 0) ? axis : -1;
+}
+
+function originalCylinderDraftSource(doc: StudioDoc, ref: BodyRef, axis: number) {
+  if (ref.side !== 'solid') return;
+  const extrusion = doc.nodes[ref.node];
+  if (extrusion?.kind !== 'extrude' || extrusion.cutDepth !== undefined || (extrusion.draft !== undefined && extrusion.draft !== 0)) return;
+  const sketch = doc.nodes[extrusion.sketch];
+  if (sketch?.kind !== 'sketch' || sketch.profile !== 'circle' || sketch.on || sketch.association
+    || sketch.pocketFloor || sketch.regions?.length) return;
+  const plane = sketch.plane;
+  if (plane) {
+    const x = exactAxis(plane.xAxis);
+    if (exactAxis(plane.normal) !== axis || x < 0 || x === axis || !plane.origin.every(Number.isFinite)) return;
+  } else if (axis !== 2) return;
+  const owner = featureId(doc.nodes, ref.node);
+  if (sketch.holes?.length) {
+    const [bore] = sketch.holes, [arc] = bore;
+    if (axis !== 2 || sketch.holes.length !== 1 || bore.length !== 1 || arc.kind !== 'arc'
+      || typeof extrusion.height !== 'number' || !Number.isFinite(extrusion.height) || extrusion.height <= 0
+      || extrusion.from !== undefined && (typeof extrusion.from !== 'number' || !Number.isFinite(extrusion.from))
+      || typeof sketch.radius !== 'number' || !Number.isFinite(sketch.radius) || sketch.radius <= 0
+      || !arc.center.every((value, i) => typeof value === 'number' && Number.isFinite(value) && value === sketch.center[i])
+      || !arc.start.every(value => typeof value === 'number' && Number.isFinite(value))) return;
+    return { owner, wall: `${owner}.side`, bore: `${owner}.hole0.side`, faceCount: 6, needsBothWalls: !!plane };
+  }
+  return { owner, wall: `${owner}.side`, faceCount: 4, needsBothWalls: false };
+}
+
+const draftEnd = (pull: DraftPull, bottom: number, top: number) => pull.startsWith('-') ? Math.max(bottom, top) : Math.min(bottom, top);
+
+function draftWallRole(source: NonNullable<ReturnType<typeof originalCylinderDraftSource>>, name: string) {
+  if (source.bore && name.startsWith(source.bore)) return 'bore';
+  if (name.startsWith(source.wall)) return 'outside';
+}
+
+/** Complete picked walls on original circular or coaxial annular stock. */
+export function originalCylinderDraftSelection(ctx: Ctx, pull: DraftPull): { faces: string[]; end: number } | undefined {
+  const picks = ctx.selection.faces;
+  if (!picks.length || picks.length > 2 || picks.some(pick => pick.body !== picks[0].body)) return;
+  const direction = pull.slice(-1), axis = 'xyz'.indexOf(direction);
+  const body = ctx.bodies[picks[0].body], ref = body?.ref;
+  if (!ref || body.topology?.bodyCount !== 1) return;
+  const source = originalCylinderDraftSource(ctx.doc, ref, axis);
+  if (!source || source.needsBothWalls && picks.length !== 2 || body.mesh.faces.length !== (source.bore ? 4 : 3)) return;
+  const roles = new Set<string>(), faces: string[] = [];
+  for (const pick of picks) {
+    const face = body.mesh.faces[pick.face], role = face && draftWallRole(source, face.name);
+    if (!role || roles.has(role) || face.exact?.kind !== 'cylinder'
+      || exactAxis(face.exact.a) !== axis || face.nativeFaces?.length !== 2) return;
+    const pair = face.nativeFaces.map(member => member.name).sort();
+    if (pair[0] !== face.name + '#1' || pair[1] !== face.name + '#2') return;
+    roles.add(role);
+    faces.push(...pair);
+  }
+  const [bottom, top] = ['bottom', 'top'].map(cap => body.mesh.faces.find(candidate => candidate.nativePlaneName === source.owner + '.' + cap)?.nativeAxisPlane);
+  if (bottom?.axis !== direction || top?.axis !== direction) return;
+  return { faces: faces.sort(), end: draftEnd(pull, bottom.at, top.at) };
+}
 
 export const draftInputs = (): Field[] => [
   { key: 'deg', label: 'Angle', kind: 'deg', min: -45, max: 45, step: 1 },
@@ -45,13 +109,41 @@ export function draftNeutralDefault(values: Values, changed: readonly string[], 
   return { ...values, neutral: automatic(readDraftPull(values.pull)) ?? '' };
 }
 
-/** Exact body-end coordinate for straight-edged Draft stock. */
-export function draftBodyEnd(doc: StudioDoc, key: string, pull: DraftPull): number | undefined {
+interface SavedDraftWall { parent: BodyRef; faces: readonly string[] }
+
+function cylinderDraftBodyEnd(doc: StudioDoc, target: Brep, wall: SavedDraftWall, pull: DraftPull, axis: number): number | undefined {
+  const source = originalCylinderDraftSource(doc, wall.parent, axis);
+  if (!source || target.bodies.length !== 1 || target.bodies[0].kind !== 'solid' || target.faces.length !== source.faceCount
+    || source.needsBothWalls && wall.faces.length !== 4
+    || (wall.faces.length !== 2 && !(source.bore && wall.faces.length === 4))) return;
+  const first = wall.faces.filter(name => name.endsWith('#1'));
+  const roles = first.map(name => draftWallRole(source, name));
+  if (first.length * 2 !== wall.faces.length || roles.some(role => !role) || new Set(roles).size !== roles.length
+    || first.some(name => !wall.faces.includes(name.slice(0, -1) + '2'))) return;
+  const sameWall = target.faces.filter(face => face.name !== undefined && wall.faces.includes(face.name));
+  if (sameWall.length !== wall.faces.length || sameWall.some(face => {
+    const geometry = faceGeometry(face);
+    const bore = !!face.name && draftWallRole(source, face.name) === 'bore';
+    return geometry.kind !== 'cylinder' || exactAxis(geometry.a) !== axis || source.bore !== undefined && geometry.out !== (bore ? -1 : 1);
+  })) return;
+  const stations = ['bottom', 'top'].map(end => {
+    const surface = target.faces.find(face => face.name === source.owner + '.' + end)?.surface;
+    if (!surface || surface.kind !== 'surface') return undefined;
+    const poles = surface.controlPoints.flat(), at = poles[0]?.[axis];
+    return typeof at === 'number' && Number.isFinite(at) && poles.every(p => p[axis] === at) ? at : undefined;
+  });
+  const [bottom, top] = stations;
+  return bottom !== undefined && top !== undefined && bottom !== top ? draftEnd(pull, bottom, top) : undefined;
+}
+
+/** Exact end of straight stock, or the authored cap of a saved complete cylindrical wall. */
+export function draftBodyEnd(doc: StudioDoc, key: string, pull: DraftPull, wall?: SavedDraftWall): number | undefined {
   try {
     const target = partBreps(doc).find(output => output.key === key)?.brep;
-    if (!target || target.faces.some(face => face.surface.kind === 'facets')
-      || target.edges.some(edge => edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2)) return undefined;
+    if (!target || target.faces.some(face => face.surface.kind === 'facets')) return undefined;
     const axis = 'xyz'.indexOf(pull.slice(-1)), max = pull.startsWith('-');
+    if (target.edges.some(edge => edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2))
+      return wall && cylinderDraftBodyEnd(doc, target, wall, pull, axis);
     let coordinate = max ? -Infinity : Infinity;
     const include = (point: readonly number[]) => {
       coordinate = max ? Math.max(coordinate, point[axis]) : Math.min(coordinate, point[axis]);

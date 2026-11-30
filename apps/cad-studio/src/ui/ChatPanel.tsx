@@ -12,6 +12,8 @@ import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import { ACCEPT, imageUrl, prepareImage, type ChatImage } from '../chat/images';
 import { AUTONOMY_TIPS, useStudioChat } from '../chat/useStudioChat';
 import { START_CHAT_COMMAND } from '../chat/client';
+import { useBrowserPartSummary, type BrowserPartSummarySource } from '../chat/useBrowserPartSummary';
+import { useBrowserPartProposal, type BrowserPartProposalSource } from '../chat/useBrowserPartProposal';
 import { compactLocalPaths } from '../chat/localPathDisplay';
 import type { StudioMessage } from '../chat/transport';
 import { isLocalTaskRunHost, type SavedTaskRunPlan, type TaskRunChatOutput, type TaskRunCheckpointRequest, type TaskRunFindingSelection, type TaskRunLaunch, type TaskRunReplanSelection, type TaskRunReviewRequest, type TaskRunStatus } from '../chat/taskRunOffer';
@@ -20,6 +22,7 @@ import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvi
 import type { WorkingApprovalChecks } from '../files/workingApprovalChecks';
 import type { CheckpointReview } from '../files/taskCheckpoint';
 import { Message } from '@/components/ai/message';
+import { Button } from '@/components/ui/button';
 import { Tool } from '@/components/ai/tool';
 import { ProposalLink } from '@/components/ai/proposal';
 import { Reasoning } from '@/components/ai/reasoning';
@@ -30,6 +33,8 @@ import './chat.css';
 const toolLabel = (name: string, input: unknown) => { const a = input && typeof input === 'object' ? (input as { action?: unknown }).action : undefined; return typeof a === 'string' ? `${name}.${a}` : name; };
 
 export interface ChatPanelProps {
+  browserSummary?: BrowserPartSummarySource;
+  browserProposal?: BrowserPartProposalSource;
   approvalAttachment?: import('../chat/useApprovalEvidenceAttachment').ApprovalEvidenceAttachment;
   onClearApprovalAttachment?(attachment: NonNullable<ChatPanelProps['approvalAttachment']>): void;
   faceDiagnosis?: import('../chat/useFaceDiagnosisAttachment').FaceDiagnosisAttachment;
@@ -102,6 +107,8 @@ interface RunStatuses {
 
 export function ChatPanel(props: ChatPanelProps) {
   const chat = useStudioChat(props), { status, autonomy, messages, running } = chat;
+  const browserSummary = useBrowserPartSummary(props.browserSummary);
+  const browserProposal = useBrowserPartProposal(props.browserSummary, props.browserProposal, !!browserSummary?.enabled);
   useEffect(() => { props.onRunning?.(running); return () => props.onRunning?.(false); }, [running]);
   const [text, setText] = useState('');
   const [taskFinding, setTaskFinding] = useState<TaskRunFindingSelection>();
@@ -195,13 +202,26 @@ export function ChatPanel(props: ChatPanelProps) {
       onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled && !running) void attach(e.dataTransfer.files); }}>
       <div className="card-title">CHAT <span className="muted">{status?.model ?? ''}</span>
         <span className="grow" />
+        {browserSummary && <Button type="button" size="xs" variant={browserSummary.enabled ? 'default' : 'outline'}
+          aria-label="Share part summary and plane measurements with browser tools"
+          title="Share this part's read-only summary and plane measurements with browser tools" aria-pressed={browserSummary.enabled}
+          disabled={!browserSummary.ready && !browserSummary.enabled} onClick={browserSummary.toggle}>WebMCP</Button>}
+        {browserProposal?.options.map(option => <Button key={option.kind} type="button" size="xs" variant={option.enabled ? 'default' : 'outline'}
+          aria-label={`Allow one browser ${option.kind} proposal`}
+          title={option.pending ? 'Cancel this browser proposal evaluation' : option.title}
+          aria-pressed={option.enabled} aria-busy={option.pending || undefined} disabled={!browserProposal.ready && !option.enabled}
+          onClick={() => browserProposal.toggle(option.kind)}>{option.pending ? 'Evaluating…' : option.kind === 'Extrude' ? 'Propose' : option.kind}</Button>)}
         <select className="chat-autonomy" aria-label="Autonomy" title={AUTONOMY_TIPS[autonomy - 1]} value={autonomy} disabled={running}
-          onChange={e => chat.setAutonomy(Number(e.currentTarget.value))}>
+          onChange={e => {
+            browserProposal?.revoke();
+            chat.setAutonomy(Number(e.currentTarget.value));
+          }}>
           {AUTONOMY_TIPS.map((t, i) => <option key={i} value={i + 1} title={t}>L{i + 1}</option>)}</select>
         <button className="tool small" aria-label="New conversation" title="New conversation" disabled={running || !messages.length} onClick={newConversation}><Icon name="restart_alt" small /></button>
         <button className="tool small" aria-label="Close chat" title="Close" onClick={props.onClose}><Icon name="close" small /></button>
       </div>
       <div className="chat-log" ref={log} aria-live="polite">
+        {(browserSummary?.failed || browserProposal?.failed) && <div className="chat-msg notice" role="status">Browser tools are unavailable.</div>}
         {status && !enabled && <div className="chat-setup" role="note">
           <b>Chat is off.</b>
           {status.reason ? <span>{status.reason}</span> : <>

@@ -21,10 +21,14 @@
 // other edges are refused with a typed reason (TANGENT_FACES, RADIUS_EXCEEDS_FACE, RADIUS_EXCEEDS_CURVATURE,
 // NOT_ANALYTIC_PAIR). Every finish must fit on its faces: its contact at most each face's true reach across
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep } from '../brep/brep-core.js';
-import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { planHalfRingFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
+import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
+import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
+import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
+import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
+import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { revolveProfile } from '../features/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
@@ -32,7 +36,7 @@ import { circleOf } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type SectionShape } from './rolling-ball.js';
+import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -197,6 +201,12 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // At the tube radius all inward normals meet the centerline. Beyond it the ball crosses the opposite tube wall.
   if (halfRing && !(size < halfRing.radius - halfRing.roundoff))
     refuseFillet('CONTACT_LEAVES_FACE', `A complete half-ring rim fillet needs a radius smaller than the ${+halfRing.radius.toPrecision(9)} mm tube radius.`);
+  const quarterRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 2
+    ? planQuarterSweepRimFillet(body, [...chain.values()].map(edge => edge.name ?? edge.id)) : undefined;
+  const fittedHelixRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 1
+    ? planFittedHelixFilletContact(body, chain.values().next().value!) : undefined;
+  if (quarterRim && !(size < quarterRim.radius - quarterRim.roundoff))
+    refuseFillet('CONTACT_LEAVES_FACE', `A complete circular Sweep rim fillet needs a radius smaller than the ${+quarterRim.radius.toPrecision(9)} mm tube radius.`);
   // Capture the original body's scope. Phased passes can use newly generated names.
   if (options.tangentTargets) {
     options.tangentTargets.clear();
@@ -272,6 +282,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
 
   const convexTools: Brep[] = [], concaveTools: Brep[] = [], cornerTools: Brep[] = [], concaveCorners: Brep[] = [], handled = new Set<string>(), rings: { brep: Brep; convex: boolean; contactFaces: string[]; sides: string[]; report: FilletReport }[] = [];
+  let straightSweepRimTool: Brep | undefined;
+  let circularStock: { cylinders: BrepFace[]; cones: BrepFace[] } | undefined;
   // (Rings with an end square on a face, by that edge's name: a Boolean failing there is that end's refusal.)
   const squareEnds = new Map<object, string>();
   // Corner blends: where three filleted straight edges between three planes meet at a convex vertex,
@@ -410,7 +422,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // (A variable radius: the points on this chain's edges.)
     const radiiHere = options.radii?.filter(p => comp.some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM)));
     if (options.radii && !radiiHere!.length) refuse('SELECTION', `edge ${comp[0].name}: no radius point lies on its chain; give the radius at a point of it`);
-    const ring = generalRing(body, (loop ?? open)!, usesOf, ends, size, id, scaleMM, !!loop, past, cornerOf, radiiHere, clipped, options.shape, endTangents);
+    const ring = generalRing(body, (loop ?? open)!, usesOf, ends, size, id, scaleMM, {
+      closed: !!loop, past, cornerOf, radii: radiiHere, clipped, shape: options.shape, endTangents, quarterSweepContact: quarterRim,
+    });
     try {
       for (const c of clips) {
         // The end face's side away from the chain (the fillet lies on the chain's side) is cut from the tool.
@@ -515,6 +529,23 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, ends1[i] * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * len(sub(E1.x, E0.x)), 4 * size) });
     }
     (tool.convex ? convexTools : concaveTools).push(tool.brep);
+    if (kind === 'fillet' && pair === 'plane-cylinder' && tool.convex && closedCircle.has(e.id) && chain.size === 2
+      && !options.radii && !options.shape && !options.phased && straightSweepRimFilletCandidate(body)) {
+      straightSweepRimTool = tool.brep;
+    }
+    if (kind === 'fillet' && pair === 'coaxial' && tool.convex && closedCircle.has(e.id) && chain.size === 2
+      && (body.source.family === 'sweep-curve' || (body.source.family === 'analytic-boolean' && body.coedges.some(use => use.pcurve)))
+      && !options.radii && !options.shape && !options.phased) {
+      const pairs = [...chain.values()].flatMap(edge => {
+        const owners = usesOf.get(edge.id) ?? [];
+        const cylinder = owners.find(use => use.geometry.kind === 'cylinder' && use.geometry.out === 1);
+        const cone = owners.find(use => use.geometry.kind === 'revolution' && use.geometry.R.profile.kind === 'line');
+        return cylinder && cone ? [{ cylinder: cylinder.face, cone: cone.face }] : [];
+      });
+      if (pairs.length === 2 && pairs[0].cylinder.id !== pairs[1].cylinder.id) {
+        circularStock = { cylinders: pairs.map(pair => pair.cylinder), cones: pairs.map(pair => pair.cone) };
+      }
+    }
   }
   // Tools apart from the others (touching at most along lines: a corner blend's trimmed tools) are applied
   // together, as one B-rep of several bodies; those sharing a face or volume with another (a tangent
@@ -543,11 +574,35 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     refuseFillet('CONTACT_LEAVES_FACE', 'The two half-ring rim fillets must stay on separate ends of the ring.');
   for (const ring of rings) {
     const was = out.bodies.length, square = squareEnds.get(ring);
-    try { out = booleanAnalytic(out, ring.brep, ring.convex ? 'difference' : 'union', { id, contactFaces: ring.contactFaces, contactWith: ring.sides }); }
+    try {
+      const operation = ring.convex ? 'difference' : 'union';
+      const contact = { id, contactFaces: ring.contactFaces, contactWith: ring.sides };
+      if (quarterRim && ring.convex && rings.length === 1 && out === body) {
+        const trace = booleanAnalyticTraced(body, ring.brep, operation, contact);
+        out = bindQuarterSweepFilletContacts(body, ring.brep, quarterRim.capId, trace);
+      } else if (fittedHelixRim && ring.convex && rings.length === 1 && out === body && ring.brep.source.family === 'rolling-ball-tool') {
+        const trace = booleanAnalyticTraced(body, ring.brep, operation, contact);
+        out = bindFittedHelixFilletContacts(trace, ring.brep, fittedHelixRim);
+      } else out = booleanAnalytic(out, ring.brep, operation, contact);
+    }
     catch (cause) { throw square ? squareRefusal(cause, square) : cause; }
     if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`);
   }
-  apply(convexTools, 'difference');
+  const singleConvexTool = convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length
+    ? convexTools[0] : undefined;
+  if (singleConvexTool && (circularStock || singleConvexTool === straightSweepRimTool)) {
+    const trace = booleanAnalyticTraced(body, singleConvexTool, 'difference', { id });
+    if (circularStock) {
+      const brep = retainTracedCircularJoinBindings(body, trace);
+      const blends = singleConvexTool.faces.filter(face => face.name === `${id}.face`);
+      out = retainCircularFilletContacts({ ...trace, brep }, [...chain.values()], circularStock, blends);
+    } else {
+      const rimNames = Array.from(chain.values(), edge => edge.name ?? edge.id);
+      out = bindStraightSweepRimFilletBindings(body, singleConvexTool, trace.brep, tol, trace, rimNames, size) ?? trace.brep;
+    }
+  } else {
+    apply(convexTools, 'difference');
+  }
   apply(cornerTools, 'difference');
   apply(concaveTools, 'union');
   apply(concaveCorners, 'union');
@@ -558,7 +613,12 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
   if (halfRing && rings.length === halfRing.rims.length && rings.every(ring => ring.convex) && !convexTools.length && !cornerTools.length
     && !concaveTools.length && !concaveCorners.length) return retainHalfRingFilletCharts(out, halfRing);
-  return retainSweepCircularJoinBindings(body, out);
+  const result = retainSweepCircularJoinBindings(body, out);
+  if (kind === 'fillet' && !options.phased && !options.radii && (!options.shape || options.shape.kind === 'circular')
+    && names.length === 12 && chain.size === 12 && trims.size === 12
+    && convexTools.length === 12 && cornerTools.length === 8 && !concaveCorners.length && !concaveTools.length && !rings.length)
+    recordSphericalBoxArea(body, result, size);
+  return result;
   } finally { if (usedCylinder) used.cylinder = true; }
 }
 
@@ -700,11 +760,15 @@ function closedLoop(comp: readonly Edge[]): { e: Edge; reversed: boolean }[] | n
   const tail = out.at(-1)!, back = tail.reversed ? tail.e.vertices[0] : tail.e.vertices[1];
   return out.length === comp.length && back === (comp[0].vertices[0]) ? out : null;
 }
+type GeneralRingOptions = Pick<RingInput, 'closed' | 'past' | 'radii' | 'clipped' | 'shape' | 'endTangents' | 'quarterSweepContact'>
+  & { readonly cornerOf: ReadonlyMap<string, CornerJoin> };
+
 /**
  * The rolling-ball tool of a closed loop (R10.2a): its faces sorted to the loop's two sides (by the first edge's,
  * then by a shared face or by the normals where consecutive edges meet), its convexity from the first edge.
  */
-function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf: Map<string, Use[]>, ends: Ends, r: number, id: string, scaleMM: number, closed = true, past: (EndPlane | null)[] = [null, null], cornerOf: ReadonlyMap<string, CornerJoin> = new Map(), radii?: readonly RadiusAt[], clipped: readonly [boolean, boolean] = [false, false], shape?: SectionShape, endTangents?: readonly [Point, Point]): { brep: Brep; convex: boolean; report: FilletReport; contactFaces: string[]; mid: Point; sides: string[] } {
+function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf: Map<string, Use[]>, ends: Ends,
+  r: number, id: string, scaleMM: number, { cornerOf, ...options }: GeneralRingOptions) {
   const normalAt = (f: Brep['faces'][number], x: Point) => { const s = sheetOf(f.surface as Surface, f.sense); return normalOn(s, ...invertOn(s, x)); };
   const first = loop[0], u0 = usesOf.get(first.e.id)!, A = new Set([u0[0].face.id]), B = new Set([u0[1].face.id]), sideA = [u0[0].face], sideB = [u0[1].face];
   // Into each face at the loop's start, square to the edge (the face left of its coedge seen from outside).
@@ -725,13 +789,16 @@ function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf:
   const tolMM = 0.25 * 10 * linearToleranceMM(scaleMM), names = loop.map(l => l.e.name ?? l.e.id);
   // (The corners where the ball rolls round an edge: after which of the loop's edges, and on which side that edge stands.)
   const faceOf = new Map(body.faces.map(f => [f.id, f])), corners: CornerInput[] = [];
-  for (let k = 0; k < (closed ? loop.length : loop.length - 1); k++) {
+  for (let k = 0; k < (options.closed === false ? loop.length - 1 : loop.length); k++) {
     const c = cornerOf.get(`${loop[k].e.id}|${loop[(k + 1) % loop.length].e.id}`);
     if (!c) continue;
     const before = c.e === loop[k].e.id ? c.before : c.next, next = c.e === loop[k].e.id ? c.next : c.before;
     corners.push({ after: k, side: B.has(before) ? 'B' : 'A', shared: faceOf.get(c.shared)!, edge: c.edge.curve, before: faceOf.get(before)!, next: faceOf.get(next)! });
   }
-  const { brep, report, contactFaces, sides } = ringFillet(body, { loop: loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), facesOf: loop.map(l => usesOf.get(l.e.id)!.map(u => u.face.id)), names, sideA, sideB, start: { wA: into[0].w, wB: into[1].w }, convex, r, id, scaleMM, tolMM, closed, past, corners, clipped, endTangents, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}) });
+  const { brep, report, contactFaces, sides } = ringFillet(body, {
+    ...options, loop: loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), facesOf: loop.map(l => usesOf.get(l.e.id)!.map(u => u.face.id)),
+    names, sideA, sideB, start: { wA: into[0].w, wB: into[1].w }, convex, r, id, scaleMM, tolMM, corners,
+  });
   // (A point of the chain halfway along it: the side of an end plane the fillet lies on.)
   const m = loop[Math.floor(loop.length / 2)], [t0, t1] = curveDomain(m.e.curve), mid = evaluateCurve(m.e.curve, (t0 + t1) / 2);
   return { brep, convex, report, contactFaces, mid, sides };

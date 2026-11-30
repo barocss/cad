@@ -68,10 +68,11 @@ export function trimFits(chart: Chart, point: Point, roundoff: number): boolean 
 }
 
 /** Each nonincident corner must lie strictly inside every continued wall support. */
-function keepsSection(points: readonly Point[], walls: readonly Wall[], selected: number, distance: number, extent: number): boolean {
+export function keepsPrismSection(points: readonly Point[], walls: readonly Wall[], extent: number,
+  movedWall?: { readonly index: number; readonly distance: number }): boolean {
   const linear = linearToleranceMM(extent), roundoff = allowance(extent);
   return walls.every(({ origin: [ox, oy], normal: [nx, ny] }, i) => {
-    const j = next(i, walls.length), edge = sub(points[j], points[i]), shift = i === selected ? distance : 0;
+    const j = next(i, walls.length), edge = sub(points[j], points[i]), shift = movedWall?.index === i ? movedWall.distance : 0;
     return nx * edge[1] - ny * edge[0] > linear && points.every(([x, y], vertex) => {
       const signed = (x - ox) * nx + (y - oy) * ny - shift;
       return vertex === i || vertex === j ? Math.abs(signed) <= roundoff : signed < -linear;
@@ -80,7 +81,7 @@ function keepsSection(points: readonly Point[], walls: readonly Wall[], selected
 }
 
 /** Prove both straight cap rings and their matching wall loops from native incidence. */
-function admittedPrism(brep: Brep): Prism | undefined {
+export function admittedPrism(brep: Brep, includeRectangles = false): Prism | undefined {
   const { bodies, shells, faces, loops, coedges, edges, vertices } = brep;
   const count = faces.length - 2;
   if (!supportsPrismSides(count) || bodies.length !== 1 || bodies[0].kind !== 'solid' || shells.length !== 1 || bodies[0].shells.length !== 1
@@ -169,9 +170,9 @@ function admittedPrism(brep: Brep): Prism | undefined {
     if (!face.chart.surface.controlPoints.flat().every(point => Math.abs(dot(sub(point, origin), normal)) <= roundoff)) return undefined;
     walls.push({ face, origin, normal });
   }
-  // Four right angles identify a rectangle, which has its own replacement path.
-  if (count === 4 && walls.every(({ normal }, i) => Math.abs(dot(normal, walls[next(i, count)].normal)) <= allowance(1))) return undefined;
-  if (!keepsSection(upper.map(vertex => vertex.point), walls, -1, 0, extent)
+  // Replacement retains its separate rectangular path. Pivot alone also admits rectangular polygon stock.
+  if (!includeRectangles && count === 4 && walls.every(({ normal }, i) => Math.abs(dot(normal, walls[next(i, count)].normal)) <= allowance(1))) return undefined;
+  if (!keepsPrismSection(upper.map(vertex => vertex.point), walls, extent)
     || !checkBrep(brep, { strict: true }).valid) return undefined;
   return { caps: [caps[0], caps[1]], walls, lower, upper, extent };
 }
@@ -195,9 +196,9 @@ function namedPrismFace(brep: Brep, name: string, kind: 'cap' | 'wall'): boolean
   return (Math.abs(z) > Math.hypot(x, y)) === (kind === 'cap');
 }
 
-function admittedWallPrism(brep: Brep, faceName: string): WallPrism | undefined {
+function admittedWallPrism(brep: Brep, faceName: string, includeRectangles = false): WallPrism | undefined {
   if (!namedPrismFace(brep, faceName, 'wall')) return undefined;
-  const prism = admittedPrism(brep);
+  const prism = admittedPrism(brep, includeRectangles);
   if (!prism) return undefined;
   const selected = prism.walls.findIndex(wall => wall.face.original.name === faceName);
   if (selected < 0) return undefined;
@@ -207,9 +208,9 @@ function admittedWallPrism(brep: Brep, faceName: string): WallPrism | undefined 
   return { ...prism, selected };
 }
 
-/** The face center and outward unit normal used by the signed offset handle. */
-export function prismWallOffsetFrame(brep: Brep, faceName: string): { anchor: Point; normal: Point } | undefined {
-  return brep.faces.length === HEXAGON_SIDE_COUNT + 2 ? prismWallReplacementFrame(brep, faceName) : undefined;
+/** The signed Offset frame. The caller proves original polygon ancestry before opting into other side counts. */
+export function prismWallOffsetFrame(brep: Brep, faceName: string, allowOriginalPolygon = false): { anchor: Point; normal: Point } | undefined {
+  return allowOriginalPolygon || brep.faces.length === HEXAGON_SIDE_COUNT + 2 ? prismWallReplacementFrame(brep, faceName) : undefined;
 }
 
 /** The face center and outward unit normal for the exact prism Replace face. */
@@ -225,7 +226,7 @@ export function prismWallReplacementFrame(brep: Brep, faceName: string): { ancho
 }
 
 /** Intersect the two supports in coordinates local to their old corner. */
-function meet(a: Wall, b: Wall, corner: Point, offset: number, refuse = fail): Point {
+export function meetPrismSupports(a: Wall, b: Wall, corner: Point, offset: number, refuse = fail): Point {
   const [nx, ny] = a.normal, [mx, my] = b.normal, determinant = nx * my - ny * mx;
   if (Math.abs(determinant) <= 64 * Number.EPSILON) refuse('GEOMETRY', 'the selected wall and its neighbor are parallel');
   const p = offset - dot(sub(corner, a.origin), a.normal), q = -dot(sub(corner, b.origin), b.normal);
@@ -268,18 +269,18 @@ export function uvPoint(chart: Chart, point: Point): Point {
   return [at(u, U), at(v, V), 0];
 }
 
-/** Offset one upright wall of a straight convex hexagonal prism. */
-export function offsetPrismWall(brep: Brep, faceName: string, distance: number): Brep {
+/** Offset a hexagonal wall, or another admitted polygon wall when its caller proves original ancestry. */
+export function offsetPrismWall(brep: Brep, faceName: string, distance: number, allowOriginalPolygon = false): Brep {
   if (typeof distance !== 'number' || !Number.isFinite(distance)) fail('INPUT', 'distance must be finite');
   if (!namedFace(brep, faceName)) fail('INPUT', 'the selected face name is missing or ambiguous');
-  const prism = brep.faces.length === HEXAGON_SIDE_COUNT + 2 && admittedWallPrism(brep, faceName);
-  if (!prism) return fail('GEOMETRY', 'pick an upright wall of one straight convex hexagonal prism');
+  const prism = (allowOriginalPolygon || brep.faces.length === HEXAGON_SIDE_COUNT + 2) && admittedWallPrism(brep, faceName);
+  if (!prism) return fail('GEOMETRY', `pick an upright wall of one straight convex ${allowOriginalPolygon ? 'polygon' : 'hexagonal'} prism`);
   return offsetWall(brep, prism, distance);
 }
 
 /** The Part route uses this for a valid request before it tries the rectangular taper recipe. */
-export function offsetPrismWallIfAdmitted(brep: Brep, faceName: string, distance: number): Brep | undefined {
-  if (brep.faces.length !== HEXAGON_SIDE_COUNT + 2) return undefined;
+export function offsetPrismWallIfAdmitted(brep: Brep, faceName: string, distance: number, allowOriginalPolygon = false): Brep | undefined {
+  if (!allowOriginalPolygon && brep.faces.length !== HEXAGON_SIDE_COUNT + 2) return undefined;
   const prism = admittedWallPrism(brep, faceName);
   return prism && offsetWall(brep, prism, distance);
 }
@@ -289,12 +290,13 @@ function offsetWall(brep: Brep, prism: WallPrism, distance: number): Brep {
   if (Math.abs(distance) <= allowance(prism.extent)) fail('GEOMETRY', 'distance is too small to move the wall');
   const { lower, upper, walls, selected, caps } = prism;
   const wall = walls[selected], end = next(selected, walls.length), previous = prev(selected, walls.length);
-  const a = meet(wall, walls[previous], upper[selected].point, distance);
-  const b = meet(wall, walls[end], upper[end].point, distance);
+  const a = meetPrismSupports(wall, walls[previous], upper[selected].point, distance);
+  const b = meetPrismSupports(wall, walls[end], upper[end].point, distance);
   const extent = Math.max(prism.extent, geometryScaleMM([a, b]));
   if (!Number.isFinite(extent) || extent > CadNumericPolicy.coordinateAbs) fail('GEOMETRY', 'the offset exceeds the modeling coordinate range');
   const section = upper.map((vertex, i) => i === selected ? a : i === end ? b : vertex.point);
-  if (!keepsSection(section, walls, selected, distance, extent)) fail('GEOMETRY', 'the offset would collapse or cross a wall of the hexagonal section');
+  if (!keepsPrismSection(section, walls, extent, { index: selected, distance }))
+    fail('GEOMETRY', `the offset would collapse or cross a wall of the ${walls.length === HEXAGON_SIDE_COUNT ? 'hexagonal' : 'polygon'} section`);
 
   const moved = new Map<string, Point>();
   for (const i of [selected, end]) {
@@ -313,7 +315,10 @@ function offsetWall(brep: Brep, prism: WallPrism, distance: number): Brep {
   return result;
 }
 
-function rebindPrismTrim(brep: Brep, moved: ReadonlyMap<string, Point>, charts: ReadonlyMap<Face, Chart>): Brep {
+export type PrismTrimFace = Pick<Face, 'original' | 'loop' | 'chart'>;
+
+/** Keep native owners while rebinding changed planar trims, including after rigid placement. */
+export function rebindPrismTrim(brep: Brep, moved: ReadonlyMap<string, Point>, charts: ReadonlyMap<PrismTrimFace, Chart>): Brep {
   const vertices = brep.vertices.map(vertex => {
     const point = moved.get(vertex.id);
     return point ? { ...vertex, point } : vertex;
@@ -435,26 +440,72 @@ export function replacePrismCapIfAdmitted(brep: Brep, faceName: string, plane: R
 export function replacePrismWallIfAdmitted(brep: Brep, faceName: string, plane: ReplacementPlane): Brep | undefined {
   const prism = admittedWallPrism(brep, faceName);
   if (!prism) return undefined;
+  return replacePrismWall(brep, prism, plane);
+}
+
+type PivotFailure = (code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY', detail: string) => never;
+
+/** Turn one original convex polygon wall about its exact shared edge with the signed world-Z start cap. */
+export function pivotPrismWall(brep: Brep, faceName: string, edgeName: string, angle: number, pull: 'z' | '-z', refuse: PivotFailure): Brep {
+  return pivotPrismWallAtCap(brep, faceName, edgeName, angle, refuse, pull).brep;
+}
+
+/** Omitted-pull Rotate mode derives its original signed pull from native cap incidence. */
+export function pivotPrismWallFromCap(brep: Brep, faceName: string, edgeName: string, angle: number, refuse: PivotFailure): { brep: Brep; capName: string } {
+  return pivotPrismWallAtCap(brep, faceName, edgeName, angle, refuse);
+}
+
+function pivotPrismWallAtCap(brep: Brep, faceName: string, edgeName: string, angle: number, refuse: PivotFailure,
+  pull?: 'z' | '-z'): { brep: Brep; capName: string } {
+  if (!Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= Math.PI / 4)
+    return refuse('INPUT', 'Pivot face needs a nonzero angle below 45 degrees in size.');
+  const faces = brep.faces.filter(face => face.name === faceName), edges = brep.edges.filter(edge => edge.name === edgeName);
+  if (faces.length !== 1 || edges.length !== 1)
+    return refuse('REFERENCE', 'The original Pivot face or edge is missing or ambiguous.');
+  const prism = admittedWallPrism(brep, faceName, true);
+  if (!prism) return refuse('CAPABILITY', 'Pivot face needs an original upright wall of one straight convex polygon extrusion.');
+  const wall = prism.walls[prism.selected], [edge] = edges;
+  const uses = brep.coedges.filter(use => use.edge === edge.id);
+  const incident = uses.map(use => brep.loops.find(loop => loop.id === use.loop)?.face);
+  const fixed = pull === undefined ? prism.caps.findIndex(cap => cap.edges.includes(edge)) : pull === 'z' ? 0 : 1;
+  if (fixed !== 0 && fixed !== 1) return refuse('SELECTION', 'The Pivot edge must join the selected original side to an original cap.');
+  const cap = prism.caps[fixed];
+  if (uses.length !== 2 || uses[0].sense === uses[1].sense || !incident.includes(wall.face.original.id)
+    || !incident.includes(cap.original.id) || !wall.face.edges.includes(edge) || !cap.edges.includes(edge)
+    || edge.curve.controlPoints.some(point => point[2] !== cap.corners[0].point[2]))
+    return refuse('SELECTION', 'The Pivot edge must join the selected original side to the start cap of the signed Z pull.');
+  const c = Math.cos(angle), s = Math.sin(angle) * (fixed === 0 ? 1 : -1);
+  const normal: Point = [wall.normal[0] * c, wall.normal[1] * c, s];
+  const result = replacePrismWall(brep, prism, { origin: edge.curve.controlPoints[0], normal }, fixed,
+    (code, detail) => refuse(code === 'INPUT' ? 'INPUT' : 'GEOMETRY', `Pivot face: ${detail}`));
+  return { brep: result, capName: cap.original.name! };
+}
+
+/** Replacement and hinge drafting share the support proof, chart extension and native trim binding. */
+function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane, fixedCap?: 0 | 1,
+  refuse: typeof replacementFailure = replacementFailure): Brep {
   const { origin, normal: unit } = replacementPlaneInput(plane);
   const { selected, walls, lower, upper, caps } = prism;
   const wall = walls[selected], previous = prev(selected, walls.length), end = next(selected, walls.length);
   const horizontal = Math.hypot(unit[0], unit[1]), angularRoundoff = 64 * Number.EPSILON;
   const alignment = dot(unit, wall.normal), projected = Math.abs(alignment);
   if (horizontal <= angularRoundoff || projected <= angularRoundoff)
-    return replacementFailure('GEOMETRY', 'the reference plane is too close to perpendicular to the selected wall.');
+    return refuse('GEOMETRY', 'the reference plane is too close to perpendicular to the selected wall.');
   const normal = alignment > 0 ? unit : scale(unit, -1);
   const horizontalNormal: Point = [normal[0] / horizontal, normal[1] / horizontal, 0];
   const sourceExtent = Math.max(prism.extent, geometryScaleMM([origin]));
   if (!(sourceExtent <= CadNumericPolicy.coordinateAbs))
-    return replacementFailure('GEOMETRY', 'the replacement exceeds the modeling coordinate range.');
+    return refuse('GEOMETRY', 'the replacement exceeds the modeling coordinate range.');
   const supportAt = (point: Point) => dot(sub(point, origin), normal);
-  const refuseParallel = (code: BrepError['code']) => replacementFailure(code, 'the reference plane is parallel to an adjacent wall.');
-  const sections = [lower, upper].map(corners => {
+  const refuseParallel = (code: BrepError['code']) => refuse(code, 'the reference plane is parallel to an adjacent wall.');
+  const sections = [lower, upper].map((corners, capIndex) => {
     const anchor: Point = [wall.origin[0], wall.origin[1], corners[0].point[2]];
     const support = { ...wall, origin: add(anchor, scale(horizontalNormal, -supportAt(anchor) / horizontal)), normal: horizontalNormal };
     const supports = walls.map((original, i) => i === selected ? support : original);
+    // The fixed cap and hinge records never enter an intersection or roundoff-snap calculation.
+    if (capIndex === fixedCap) return { corners, points: corners.map(vertex => vertex.point), supports };
     function fitCorner(index: number, neighbor: Wall): Point {
-      const old = corners[index].point, point = meet(support, neighbor, old, 0, refuseParallel);
+      const old = corners[index].point, point = meetPrismSupports(support, neighbor, old, 0, refuseParallel);
       return dist(point, old) <= allowance(sourceExtent) ? old : point;
     }
     const a = fitCorner(selected, walls[previous]), b = fitCorner(end, walls[end]);
@@ -462,19 +513,19 @@ export function replacePrismWallIfAdmitted(brep: Brep, faceName: string, plane: 
   });
   const extent = Math.max(sourceExtent, geometryScaleMM(...sections.map(section => section.points)));
   if (!(extent <= CadNumericPolicy.coordinateAbs))
-    return replacementFailure('GEOMETRY', 'the replacement exceeds the modeling coordinate range.');
+    return refuse('GEOMETRY', 'the replacement exceeds the modeling coordinate range.');
   const roundoff = allowance(extent), linear = linearToleranceMM(extent);
   const displacements = wall.face.corners.map(vertex => supportAt(vertex.point) / projected);
   if (Math.max(...displacements) - Math.min(...displacements) <= linear)
-    return replacementFailure('GEOMETRY', 'the reference plane tilt is too small for this wall.');
+    return refuse('GEOMETRY', 'the reference plane tilt is too small for this wall.');
   const incident = (i: number) => i === selected || i === end;
   // Intersections and signed plane distances are affine in Z, so both certified end sections prove the entire slab.
   for (const { points, supports } of sections) {
-    if (!keepsSection(points, supports, selected, 0, extent)
+    if (!keepsPrismSection(points, supports, extent)
       || points.some((point, i) => !incident(i) && supportAt(point) >= -linear * horizontal))
-      return replacementFailure('GEOMETRY', 'the replacement would collapse or cross a wall of the polygon section.');
+      return refuse('GEOMETRY', 'the replacement would collapse or cross a wall of the polygon section.');
     if (points.some((point, i) => incident(i) && Math.abs(supportAt(point)) > roundoff))
-      return replacementFailure('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
+      return refuse('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
   }
 
   const moved = new Map<string, Point>();
@@ -490,15 +541,15 @@ export function replacePrismWallIfAdmitted(brep: Brep, faceName: string, plane: 
     const surface = face.chart.surface;
     const seed = face === wall.face ? affineChart({ ...surface, controlPoints: surface.controlPoints.map(row => row.map(lift)) }, face.original.sense) : face.chart;
     const fitted = seed && coverAffineTrim(seed, face.original.sense, corners, roundoff);
-    if (!fitted) return replacementFailure('GEOMETRY', 'the replacement cannot preserve the planar supports and their trims.');
+    if (!fitted) return refuse('GEOMETRY', 'the replacement cannot preserve the planar supports and their trims.');
     if (face === wall.face) {
       const poles = fitted.surface.controlPoints.flat(), supportRoundoff = allowance(Math.max(extent, geometryScaleMM(poles)));
       if (len(sub(fitted.normal, normal)) > 128 * Number.EPSILON || poles.some(point => Math.abs(supportAt(point)) > supportRoundoff))
-        return replacementFailure('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
+        return refuse('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
     }
     charts.set(face, fitted);
   }
   const result = rebindPrismTrim(brep, moved, charts), report = checkBrep(result, { strict: true });
-  if (!report.valid) return replacementFailure('GEOMETRY', `the replacement solid is invalid: ${report.issues[0]}`);
+  if (!report.valid) return refuse('GEOMETRY', `the replacement solid is invalid: ${report.issues[0]}`);
   return result;
 }

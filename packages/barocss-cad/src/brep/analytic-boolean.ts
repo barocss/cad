@@ -18,11 +18,17 @@
 // operation's rule, split at shared vertices and stitched into shells; negative shells are cavities.
 // Works in binary64 with the numeric policy's tolerance at the inputs' scale.
 import { revolutionOf, profileCrossings, onPatch, patchMargin, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
+import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
 import { bindHalfRingIntersection } from './exact-ring-intersect.js';
 import { bindHalfRectangularDuctIntersection } from './exact-rectangular-duct-intersect.js';
-import { affinePlaneBinding } from './affine-plane-binding.js';
+import { exactCoincidentGear } from './exact-coincident-gear.js';
+import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
+import { bindRacetrackAccessBindings, racetrackAccessCandidate } from './racetrack-access-bindings.js';
+import { bindOpenRmfEndCutBindings, openRmfEndCutCandidate } from './open-rmf-end-cut-bindings.js';
+import { bindStraightSweepDisjointBoxBindings, bindStraightSweepEndCutBindings, straightSweepEndCutCandidate } from './straight-sweep-end-cut-bindings.js';
+import { bindQuarterSweepRadialCutBindings, quarterSweepRadialCutCandidate } from './quarter-sweep-radial-cut-bindings.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf, tessellateBrep } from './brep-tessellate.js';
 import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
@@ -36,6 +42,8 @@ import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { maxAt, minAt } from '../core/extent.js';
+import { finiteRuledContactIntervals, finiteRuledRollingTool, type FiniteRuledRollingTool } from './finite-ruled-contact.js';
+import { prepareFittedStockInteriorProof } from './fitted-stock-volume-proof.js';
 
 export type AnalyticBooleanOperation = 'union' | 'intersection' | 'difference';
 
@@ -48,13 +56,13 @@ const INNER_QUARTERS: readonly number[] = [0.25, 0.5, 0.75], INNER_3: readonly n
 // ---- surfaces and face domains ------------------------------------------------------------------
 type Plane = { kind: 'plane'; o: P3; n: P3; e1: P3; e2: P3 };
 /** Axis a (canonical sign), frame e1, e2 ⊥ a, U = s·r·θ with θ unwrapped about `ref`, V = height along a from c. */
-type Cylinder = { kind: 'cylinder'; c: P3; a: P3; e1: P3; e2: P3; r: number; s: 1 | -1; ref: number };
+type Cylinder = { kind: 'cylinder'; mappedChord?: boolean; c: P3; a: P3; e1: P3; e2: P3; r: number; s: 1 | -1; ref: number };
 // (ref is reassigned for a full-turn wall: its domain is centred opposite the seam.)
 /**
  * Any other smooth surface patch: domain coordinates (ku·u, kv·v), scaled to arc length, with ku < 0 for
  * a reversed face so loops run counter-clockwise in the domain. Points map back by Newton projection.
  */
-type Nurbs = { kind: 'nurbs'; S: Surface; rev?: Revolution | null; ev: (u: number, v: number) => P3; ku: number; kv: number; U: [number, number]; V: [number, number]; sense: 1 | -1;
+type Nurbs = { kind: 'nurbs'; exactDomainMap?: boolean; S: Surface; rev?: Revolution | null; ev: (u: number, v: number) => P3; ku: number; kv: number; U: [number, number]; V: [number, number]; sense: 1 | -1;
   /** 25 × 25 samples of the patch (made on first use). */
   readonly grid: { p: XY; x: P3; pole?: boolean }[]; last: { p: XY }; size: number;
   /** The box of the control points: the patch lies inside it (positive weights). */
@@ -119,11 +127,21 @@ const nurbsNormal = (s: Nurbs, p: XY): P3 => {
 };
 interface GFace {
   solid: 0 | 1; surf: Surf; region: CurveRegion2; out: 1 | -1; min: P3; max: P3; name?: string; cuts: CurveSegment2[];
+  /** A clipped marched cut against a general patch of the other input. */
+  tracedGeneralPair?: boolean;
+  /** A clipped cut made against the other input by a supported sphere/cylinder surface pair. */
+  sphereCylinderCut?: boolean;
+  /** A refused march omitted after the native sphere/cone seam certificate. */
+  isolatedSeam?: boolean;
   /** The source face's id. */
   id: string;
   /** Whole, natively bound cylinder joins inherited from an Exact Sweep, including their planar peers. */
   nativeRulings?: readonly Curve[];
+  /** Original tool contact subranges enclosed on this finite, coefficient-bound stock wall. */
+  finiteContacts?: ReadonlyMap<Curve, FiniteContactRange>;
+  clippedContactOwners?: Set<string>;
 }
+interface FiniteContactRange { readonly ranges: readonly [number, number][]; readonly owners: readonly string[] }
 /** A 3D curve piece: a segment, or an arc about c in the plane ⊥ n from u through `sweep` (≥ 0, CCW about n). */
 type Curve3 = { kind: 'line'; p: P3; q: P3 } | { kind: 'arc'; c: P3; n: P3; r: number; u: P3; sweep: number }
   /** A smooth curve on the parameter range t0 → t1 (either order). */
@@ -237,12 +255,27 @@ function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string): CurveS
     };
     // (The source curve's interior knots as fractions of the range: its pieces' joins, D150.)
     const breaks = k.kind === 'param' && k.src ? [...new Set(k.src.knots)].map(x => (x - t0) / (t1 - t0)).filter(u => u > 0 && u < 1) : [];
-    return { kind: 'curve', f: tabulated(s, g, at3, t0, t1, breaks), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, at3, t0, t1, breaks), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
   }
   if (k.kind === 'param') return { kind: 'curve', f: cached(x => to2(f, k.at(x))), t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
   if (k.kind === 'line') {
     const a = to2(f, k.p), b = to2(f, k.q);
-    if (s.kind === 'cylinder' && Math.abs(a[0] - b[0]) > Math.max(tol, 1e-9 * s.r)) throw new BrepError('GEOMETRY', 'analytic Boolean: a straight edge on a cylinder runs across its axis direction');
+    if (s.kind === 'cylinder' && Math.abs(a[0] - b[0]) > Math.max(tol, 1e-9 * s.r)) {
+      // A retained short chord can be within the native tolerance of the wall without being a generator.
+      // Its radial squared distance is a convex quadratic: endpoints give the maximum, its vertex the minimum.
+      const radial = (x: P3): P3 => { const d = sub(x, s.c); return sub(d, scale(s.a, dot(d, s.a))); };
+      const p = radial(k.p), q = radial(k.q), radialStep = sub(q, p);
+      const radialStepSquared = dot(radialStep, radialStep);
+      const nearest = radialStepSquared ? Math.min(1, Math.max(0, -dot(p, radialStep) / radialStepSquared)) : 0;
+      const minRadius = len(add(p, scale(radialStep, nearest))), maxRadius = Math.max(len(p), len(q));
+      if (!(s.r > tol && Math.abs(a[0] - b[0]) < Math.PI * s.r
+        && Math.max(Math.abs(minRadius - s.r), Math.abs(maxRadius - s.r)) <= tol))
+        throw new BrepError('GEOMETRY', 'analytic Boolean: a straight edge on a cylinder runs across its axis direction');
+      const chord = sub(k.q, k.p);
+      const at = (u: number): P3 => add(k.p, scale(chord, u));
+      s.mappedChord = true;
+      return { kind: 'curve', f: cached(u => to2(f, at(u))), t0: 0, t1: 1, src: at, exact: true, ...t } as CurveSegment2 & { exact: true };
+    }
     return { kind: 'line', a, b: s.kind === 'cylinder' ? [a[0], b[1]] : b, ...t };
   }
   const start = arcAt(k, 0);
@@ -426,65 +459,14 @@ function curve3Of(f: { surf: Surf }, g: CurveSegment2): Curve3 {
   return { kind: 'line', p: to3(f, [u, g.a[1]]), q: to3(f, [u, g.b[1]]) };
 }
 
-/** A complete linear edge, in either direction, agrees coefficient by coefficient. */
-function rulingDirection(edge: Curve, poles: readonly Point[], roundoff: number): 1 | -1 | undefined {
-  if (edge.degree !== 1 || edge.controlPoints.length !== 2 || edge.weights.length !== 2
-    || edge.weights[0] !== edge.weights[1] || edge.knots.length !== 4 || poles.length !== 2) return;
-  const [start, end] = curveDomain(edge);
-  if (!(start < end) || edge.knots[0] !== start || edge.knots[1] !== start || edge.knots[2] !== end || edge.knots[3] !== end) return;
-  const forward = edge.controlPoints.every((point, i) => len(sub(point, poles[i])) <= roundoff);
-  const reverse = edge.controlPoints.every((point, i) => len(sub(point, poles[1 - i])) <= roundoff);
-  if (forward !== reverse) return forward ? 1 : -1;
-}
-
-/** Bind only a whole boundary ruling of a rational cylinder chart; no projection or fitting. */
-function cylinderRulingBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
-  if (surface.degreeU !== 2 || surface.degreeV !== 1 || surface.knotsV.length !== 4
-    || surface.controlPoints.some(row => row.length !== 2)) return;
-  const { u, v } = surfaceDomain(surface), matches: Curve[] = [], [start, end] = curveDomain(edge);
-  if (!surface.knotsU.slice(0, 3).every(knot => knot === u[0]) || !surface.knotsU.slice(-3).every(knot => knot === u[1])
-    || surface.knotsV[0] !== v[0] || surface.knotsV[1] !== v[0] || surface.knotsV[2] !== v[1] || surface.knotsV[3] !== v[1]) return;
-  for (const side of [0, 1]) {
-    const row = side ? surface.controlPoints.length - 1 : 0, weights = surface.weights[row];
-    if (weights.length !== 2 || weights[0] !== weights[1]) continue;
-    const direction = rulingDirection(edge, surface.controlPoints[row], roundoff);
-    if (direction === undefined) continue;
-    const range = direction === 1 ? v : [v[1], v[0]];
-    matches.push({ kind: 'curve', id: 'pcurve', degree: 1, knots: [start, start, end, end],
-      controlPoints: [[u[side], range[0], 0], [u[side], range[1], 0]], weights: [1, 1] });
-  }
-  if (matches.length === 1) return matches[0];
-}
-
-function nativeRulingMatches(edge: Curve, surface: Surface, binding: Curve | null, roundoff: number): boolean {
-  if (!binding) return false;
-  const expected = cylinderRulingBinding(edge, surface, roundoff) ?? planarRulingBinding(edge, surface, roundoff);
-  return expected !== undefined && binding.degree === 1 && binding.controlPoints.length === 2
-    && binding.weights.length === 2 && binding.weights[0] === binding.weights[1]
-    && binding.knots.length === expected.knots.length && binding.knots.every((k, i) => k === expected.knots[i])
-    && binding.controlPoints.every((point, i) => len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON);
-}
-
-/** A whole inherited line in an affine planar chart. Solve its coefficients, without fitting a curve. */
-function planarRulingBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
-  if (rulingDirection(edge, edge.controlPoints, roundoff) !== 1
-    || surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2
-    || surface.controlPoints.some(row => row.length !== 2)
-    || surface.weights.some(row => row.some(weight => weight !== surface.weights[0][0]))) return;
-  const { u, v } = surfaceDomain(surface);
-  if (surface.knotsU.length !== 4 || surface.knotsV.length !== 4
-    || !surface.knotsU.every((k, i) => k === u[i < 2 ? 0 : 1])
-    || !surface.knotsV.every((k, i) => k === v[i < 2 ? 0 : 1])) return;
-  return affinePlaneBinding(edge, surface, roundoff);
-}
-
-function facesOf(brep: Brep, solid: 0 | 1, tol: number): GFace[] {
+function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false): GFace[] {
   const edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c])), loops = new Map(brep.loops.map(l => [l.id, l]));
   const nativeSource = brep.source.family === 'sweep-curve';
   const owners = nativeSource ? new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))) : undefined;
   const roundoff = nativeSource ? 512 * Number.EPSILON * Math.max(1, geometryScaleMM(brep.vertices.map(vertex => vertex.point))) : 0;
   return brep.faces.map(face => {
     const surf = surfaceOf(face, tol), g = { surf };
+    if (surf.kind === 'nurbs' && exactDomainMap) surf.exactDomainMap = true;
     const outer = face.loops.find(l => loops.get(l)!.kind === 'outer')!, ordered = [outer, ...face.loops.filter(l => l !== outer)];
     // A full-turn wall uses its seam (a generator) twice. Its domain is centred opposite the seam, so the
     // seam lies on both domain edges: the coedge going up (V increasing) on the right, down on the left
@@ -750,6 +732,7 @@ const boxesMeet = (f: GFace, g: GFace, tol: number) => [0, 1, 2].every(k => f.mi
 
 /** Where a cut is tested for lying along its face's boundary, and where, then, for running off it too (D258). */
 const ON_BOUNDARY_AT = [0.2, 0.5, 0.8], PARTLY_OFF_AT = [0.05, 0.1, 0.35, 0.65, 0.9, 0.95];
+class StitchIncidenceError extends BrepError { constructor(detail: string) { super('TOPOLOGY', detail); } }
 class Refused extends BrepError { constructor(detail: string) { super('GEOMETRY', 'analytic Boolean: ' + detail); } }
 
 /** The source curves already cut into a face along a contact (each once). */
@@ -761,6 +744,86 @@ function edgeOnSurface(f: GFace, g: GFace, tol: number): boolean {
     if (AT_QUARTERS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) return true;
   }
   return false;
+}
+function finiteContactOn(stock: GFace, face: string): boolean {
+  if (!stock.finiteContacts) return false;
+  for (const record of stock.finiteContacts.values()) if (record.ranges.length && record.owners.includes(face)) return true;
+  return false;
+}
+
+function nativeEdgeOwners(brep: Brep): Map<string, string[]> {
+  const faces = new Map(brep.loops.map(loop => [loop.id, loop.face]));
+  const uses = new Map<string, Brep['coedges'][number][]>();
+  for (const use of brep.coedges) {
+    const list = uses.get(use.edge);
+    if (list) list.push(use); else uses.set(use.edge, [use]);
+  }
+  const result = new Map<string, string[]>();
+  for (const [id, list] of uses) {
+    if (list.length !== 2 || list[0].twin !== list[1].id || list[1].twin !== list[0].id || list[0].sense === list[1].sense) continue;
+    const a = faces.get(list[0].loop), b = faces.get(list[1].loop);
+    if (a && b && a !== b) result.set(id, [a, b]);
+  }
+  return result;
+}
+
+/** Bind a continued rolling tool to every blend patch's actual contact edge on its original stock wall. */
+function prepareFiniteContactCuts(receipt: FiniteRuledRollingTool, a: Brep, b: Brep, A: readonly GFace[], B: readonly GFace[],
+  contact: ReadonlySet<string>, rounded: ReadonlySet<string>, tol: number) {
+  const refuse = () => new Refused('the continued rolling-tool contact cannot be bound to its original finite boundary');
+  if (receipt.stock !== a || receipt.contacts.length !== 1 || b.source.family !== 'rolling-ball-tool') throw refuse();
+  const insideStock = prepareFittedStockInteriorProof(a);
+  if (!insideStock) throw refuse();
+  const { chart, rim } = receipt.contacts[0], stock = A.find(face => face.id === chart.face.id);
+  if (!stock || stock.surf.kind !== 'nurbs' || !rounded.has(baseName(chart.face.name ?? '')) || !rounded.has(baseName(rim.cap.name ?? ''))) throw refuse();
+  const toolFaces = new Map(B.map(face => [face.id, face])), toolOwners = nativeEdgeOwners(b);
+  const blendName = `${b.source.id}.face`, wallName = `${b.source.id}.wall`;
+  const blends = new Set(B.filter(face => face.name === blendName && contact.has(face.id)).map(face => face.id));
+  const bound = new Set<string>(), curves = new Map<Curve, FiniteContactRange>();
+  const seams: { curve: Curve3; a: GFace; b: GFace }[] = [];
+  for (const edge of b.edges) {
+    const owners = toolOwners.get(edge.id);
+    if (!owners || !owners.every(id => contact.has(id))) continue;
+    const blend = owners.find(id => blends.has(id));
+    if (!blend) continue;
+    const peer = owners.find(id => id !== blend)!;
+    if (blends.has(peer)) {
+      seams.push({ curve: curve3(edge.curve, true), a: toolFaces.get(blend)!, b: toolFaces.get(peer)! });
+    } else if (toolFaces.get(peer)?.name === wallName) {
+      const ranges = finiteRuledContactIntervals(chart, edge.curve, tol);
+      if (!ranges) continue;
+      if (bound.has(blend)) throw refuse();
+      bound.add(blend); curves.set(edge.curve, { ranges, owners });
+    }
+  }
+  if (!bound.size || bound.size !== blends.size) throw refuse();
+  const clippedOwners = new Set<string>();
+  stock.finiteContacts = curves;
+  stock.clippedContactOwners = clippedOwners;
+  const stockOwners = nativeEdgeOwners(a), neighbors = new Set<GFace>();
+  for (const track of chart.tracks) {
+    const peer = stockOwners.get(track.id)?.find(id => id !== stock.id), face = A.find(f => f.id === peer);
+    if (face?.surf.kind === 'nurbs') neighbors.add(face);
+  }
+  return { clippedOwners, blendName, blends, neighbors, seams, insideStock };
+}
+
+/** A cut can reach a shared blend seam after its next patch has already been visited. */
+function revisitFiniteContactSeams(plan: ReturnType<typeof prepareFiniteContactCuts>, uncut: ReadonlyMap<GFace, Set<GFace>>,
+  tol: number, span: number, touched: P3[]): void {
+  for (const [stock, remaining] of uncut) for (const seam of plan.seams) {
+    const target = remaining.has(seam.a) ? seam.a : remaining.has(seam.b) ? seam.b : undefined;
+    if (!target) continue;
+    const donor = target === seam.a ? seam.b : seam.a;
+    if (remaining.has(donor)) continue;
+    const reachesSeam = donor.cuts.some(cut => [0, 1].some(u => {
+      const point = to3(donor, segAtAny(cut, u));
+      return offSurface(stock, point, tol) <= tol && onCurve(seam.curve, point, tol) !== null;
+    }));
+    if (!reachesSeam) continue;
+    remaining.delete(target);
+    cutPair(stock, target, tol, span, false, touched);
+  }
 }
 /** A face's domain box for marching (its boundary's samples, padded; a patch's clamped to its domain), made once a face. */
 const marchBoxes = new WeakMap<GFace, [XY, XY]>();
@@ -800,6 +863,21 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) for (const ring of [f.region.outer, ...f.region.holes]) for (const seg of ring) {
       const k = curve3Of(f, seg), key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
       if (key && seen.has(key)) continue;
+      const finite = k.kind === 'param' && k.src ? g.finiteContacts?.get(k.src) : undefined;
+      if (finite && k.kind === 'param') {
+        let added = false, clipped = false;
+        for (const [a, b] of finite.ranges) {
+          const lo = Math.max(Math.min(k.t0, k.t1), a), hi = Math.min(Math.max(k.t0, k.t1), b);
+          if (!(hi > lo)) continue;
+          const piece = { ...k, t0: k.t1 > k.t0 ? lo : hi, t1: k.t1 > k.t0 ? hi : lo };
+          if (len(sub(startOf(piece), endOf(piece))) <= tol) continue;
+          g.cuts.push(curve2(g, piece, tol)); added = true;
+          clipped ||= lo > Math.min(k.t0, k.t1) || hi < Math.max(k.t0, k.t1);
+        }
+        if (key && added) { seen.add(key); contactCuts.set(g, seen); }
+        if (clipped) for (const owner of finite.owners) g.clippedContactOwners?.add(owner);
+        continue;
+      }
       if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) continue;
       const c2 = curve2(g, k, tol);
       if (g.surf.kind === 'plane' && INNER_3.every(u => locateInRegion(segAtAny(c2, u), g.region, 10 * tol) === 'out')) {
@@ -812,12 +890,18 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     }
     return;
   }
+  let sphereCylinderPair = false;
   const addCut = (k: Curve3): void => {
     // (A traced curve through a pole of either face — Viviani's curve through a ball's poles — is cut there: on the pole's
     // surface its two halves arrive at the pole's side of the domain at two places, and one curve across it left the face
     // with no region at all. L4 fuzz 110, D235.)
     if (k.kind === 'param') { const tp = throughPole(k, fa, fb, tol); if (tp !== null) { addCut({ ...k, t1: tp }); addCut({ ...k, t0: tp }); return; } }
-    fa.cuts.push(curve2(fa, k, tol)); fb.cuts.push(curve2(fb, k, tol)); };
+    fa.cuts.push(curve2(fa, k, tol)); fb.cuts.push(curve2(fb, k, tol));
+    if (sphereCylinderPair) {
+      fa.sphereCylinderCut = true;
+      fb.sphereCylinderCut = true;
+    }
+  };
   // (Each probe on fa first: where it misses fa, fb's search — on a cylinder, its seam scan — is skipped; the overlap is empty either way.)
   const lineCuts = (p: P3, d: P3) => {
     const ia = intervals(fa, { kind: 'line', p, d, lo: -span, hi: span }, tol); if (!ia.length) return;
@@ -834,7 +918,13 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
   const paramCuts = (at: (t: number) => P3, lo: number, hi: number, march = false) => {
     const ia = intervals(fa, { kind: 'param', at, lo, hi }, tol); if (!ia.length) return;
     for (const [a, b] of overlaps(ia, intervals(fb, { kind: 'param', at, lo, hi }, tol)))
-      if (len(sub(at(b), at(a))) > tol || b - a > 1e-6 * (hi - lo)) addCut(march && (A.kind === 'plane' || B.kind === 'plane') ? snapEnds(fa, fb, at, a, b, tol) : { kind: 'param', at, t0: a, t1: b });
+      if (len(sub(at(b), at(a))) > tol || b - a > 1e-6 * (hi - lo)) {
+        if (march && A.kind === 'nurbs' && B.kind === 'nurbs') {
+          fa.tracedGeneralPair = true;
+          fb.tracedGeneralPair = true;
+        }
+        addCut(march && (A.kind === 'plane' || B.kind === 'plane') ? snapEnds(fa, fb, at, a, b, tol) : { kind: 'param', at, t0: a, t1: b });
+      }
   };
   const same = (g: GFace, into: GFace) => { for (const ring of [g.region.outer, ...g.region.holes]) for (const seg of ring) into.cuts.push(curve2(into, curve3Of(g, seg), tol)); };
   const A = fa.surf, B = fb.surf;
@@ -893,7 +983,17 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     // Ends of curves already found on either face (from their other neighbours) that lie on both surfaces.
     const given = [fa, fb].flatMap(f => f.cuts.flatMap(g => [0, 1].map(u => to3(f, segAtAny(g, u))))).filter(x => offSurface(fa, x, 100 * tol) <= 100 * tol && offSurface(fb, x, 100 * tol) <= 100 * tol);
     try { chains = intersectPatches(PA, PB, { step: Math.max(diag / 80, 50 * tol), tolerance: 100 * tol, ...(along.length ? { skip: onAlong, skipNear: alongWithin } : {}), ...(given.length ? { seeds: given } : {}) }); }
-    catch (e) { if (e instanceof SurfaceIntersectionError) throw new Refused(`the surfaces of ${fa.name ?? 'a face'} and ${fb.name ?? 'a face'} meet along a curve that cannot be traced (${e.message.replace(/^Surface intersection: /, '')})`); throw e; }
+    catch (e) {
+      if (!(e instanceof SurfaceIntersectionError)) throw e;
+      const detail = e.message.replace(/^Surface intersection: /, '');
+      if (detail === 'boundary bracket has no inside starting point' && A.kind === 'nurbs' && B.kind === 'nurbs' && A.rev && B.rev) {
+        const isolated = A.rev.profile.kind === 'arc'
+          ? isolatedSphereConeSeams(A, B, A.rev, B.rev, tol)
+          : isolatedSphereConeSeams(B, A, B.rev, A.rev, tol);
+        if (isolated) { fa.isolatedSeam = true; return; }
+      }
+      throw new Refused(`the surfaces of ${fa.name ?? 'a face'} and ${fb.name ?? 'a face'} meet along a curve that cannot be traced (${detail})`);
+    }
     const reach = Math.max(diag / 80, 50 * tol);
     for (const chain of chains) {
       // A chain running along such an edge is that edge again.
@@ -1017,6 +1117,8 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       return false;
     };
     const RA = revOf(A), RB = revOf(B);
+    const sphere = (R: Revolution | null) => R?.profile.kind === 'arc' && Math.abs(R.profile.c[0]) <= tol;
+    sphereCylinderPair = (A.kind === 'cylinder' && sphere(RB)) || (B.kind === 'cylinder' && sphere(RA));
     if (A.kind === 'plane' && RB) return withPlane(A, RB);
     if (B.kind === 'plane' && RA) return withPlane(B, RA);
     if (RA && RB && len(cross(RA.a, RB.a)) <= 1e-12 && len(cross(sub(RB.c, RA.c), RA.a)) <= tol) {
@@ -1128,7 +1230,10 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       const firstUp = disc(zeros[0] + 1e-6) > 0, ordered = firstUp ? zeros : [...zeros.slice(1), zeros[0] + TWO_PI];
       for (let k = 0; k < ordered.length; k += 2) {
         const ta = ordered[k], tb = ordered[k + 1], mid = (ta + tb) / 2, half = (tb - ta) / 2;
-        paramCuts(psi => point(mid - half * Math.cos(psi), Math.sin(psi) >= 0 ? 1 : -1), 0, TWO_PI);
+        const at = (psi: number) => point(mid - half * Math.cos(psi), Math.sin(psi) >= 0 ? 1 : -1);
+        // Keep each return branch open for trim lookup at the loop's coincident start and end.
+        paramCuts(at, 0, Math.PI);
+        paramCuts(at, Math.PI, TWO_PI);
       }
       return;
     }
@@ -1349,7 +1454,7 @@ function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tol: number
         const den = dot(s.n, dir); if (Math.abs(den) < 1e-9) { if (Math.abs(dot(s.n, sub(x, s.o))) <= 10 * tol && locateInRegion(to2(g, x), g.region, 10 * tol) !== 'out') bad = true; continue; }
         hits.push(dot(s.n, sub(s.o, x)) / den);
       } else if (s.kind === 'nurbs') {
-        const r = rayHits(s, x, dir, tol); if (r === null) { bad = true; break; } hits.push(...r);
+        const r = rayHits(s, g.region, x, dir, tol); if (r === null) { bad = true; break; } hits.push(...r);
       } else {
         const w = sub(x, s.c), wp = sub(w, scale(s.a, dot(w, s.a))), dp = sub(dir, scale(s.a, dot(dir, s.a)));
         const A = dot(dp, dp), B = 2 * dot(wp, dp), C = dot(wp, wp) - s.r * s.r;
@@ -1380,9 +1485,21 @@ function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tol: number
  * Ray parameters where x + t·dir meets a NURBS patch: candidate triangles of its grid, each refined by
  * Newton on (u, v, t). Null when a hit grazes the surface (degenerate ray).
  */
-function rayHits(s: Nurbs, x: P3, dir: P3, tol: number): number[] | null {
+function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tol: number): number[] | null {
   // (The patch lies in its control points' box: a ray that misses the box, widened, meets nothing.)
   if (rayMissesBox(s.hullMin, s.hullMax, x, dir, 10 * tol)) return [];
+  const solveTolerance = tol * 1e-3;
+  const atExcludedPole = (point: P3, residual: P3, u: number, v: number) => {
+    if (!s.poles.length || !(len(residual) < solveTolerance)) return false;
+    const bounds = regionBox(region);
+    return s.poles.some(pole => {
+      // The varying coordinate is undefined at a pole. Its fixed coordinate must exclude the whole collapsed side.
+      const axis = pole.along === 0 ? 1 : 0;
+      const fixed = axis === 1 ? v * s.kv : u * s.ku;
+      return (pole.at < bounds[axis] - 20 * tol || pole.at > bounds[axis + 2] + 20 * tol)
+        && Math.abs(fixed - pole.at) <= solveTolerance && len(sub(point, pole.point)) <= solveTolerance;
+    });
+  };
   const n = 24, G = (i: number, j: number) => s.grid[i * 25 + j], out: number[] = [];
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (const tri of [[G(i, j), G(i + 1, j), G(i + 1, j + 1)], [G(i, j), G(i + 1, j + 1), G(i, j + 1)]]) {
     const e1 = sub(tri[1].x, tri[0].x), e2 = sub(tri[2].x, tri[0].x), h = cross(dir, e2), a = dot(e1, h);
@@ -1398,15 +1515,21 @@ function rayHits(s: Nurbs, x: P3, dir: P3, tol: number): number[] | null {
       const P = s.ev(pu, pv), Su = scale(sub(s.ev(ia, pv), P), 1 / (ia - pu)), Sv = scale(sub(s.ev(pu, ib), P), 1 / (ib - pv));
       const F = sub(P, add(x, scale(dir, t))), M = [[Su[0], Sv[0], -dir[0]], [Su[1], Sv[1], -dir[1]], [Su[2], Sv[2], -dir[2]]];
       const det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-      if (Math.abs(det) < 1e-12 * len(Su) * len(Sv)) return null; // grazing
+      if (det === 0 || Math.abs(det) < 1e-12 * len(Su) * len(Sv)) {
+        if (atExcludedPole(P, F, pu, pv)) break;
+        return null; // grazing
+      }
       const inv = (r: number, c: number) => { const m = [0, 1, 2].filter(k => k !== r), q = [0, 1, 2].filter(k => k !== c); return ((r + c) % 2 ? -1 : 1) * (M[m[0]][q[0]] * M[m[1]][q[1]] - M[m[0]][q[1]] * M[m[1]][q[0]]) / det; };
       const du = inv(0, 0) * F[0] + inv(1, 0) * F[1] + inv(2, 0) * F[2], dv = inv(0, 1) * F[0] + inv(1, 1) * F[1] + inv(2, 1) * F[2], dt = inv(0, 2) * F[0] + inv(1, 2) * F[1] + inv(2, 2) * F[2];
       // (A step that is not a number — the patch degenerate there, a ball's pole — makes the ray degenerate: another is
       // cast, not the patch evaluated at NaN, R10.B, D99.)
-      if (!Number.isFinite(du) || !Number.isFinite(dv) || !Number.isFinite(dt)) return null;
+      if (!Number.isFinite(du) || !Number.isFinite(dv) || !Number.isFinite(dt)) {
+        if (atExcludedPole(P, F, pu, pv)) break;
+        return null;
+      }
       // Clamped to the domain (a hit beyond it is no hit: tested below).
       pu = Math.min(s.U[1], Math.max(s.U[0], pu - du)); pv = Math.min(s.V[1], Math.max(s.V[0], pv - dv)); t -= dt;
-      if (len(F) < tol * 1e-3) { ok = true; break; }
+      if (len(F) < solveTolerance) { ok = true; break; }
     }
     if (!ok || pu < s.U[0] - 1e-9 || pu > s.U[1] + 1e-9 || pv < s.V[0] - 1e-9 || pv > s.V[1] + 1e-9) continue;
     if (!out.some(o => Math.abs(o - t) <= 10 * tol)) out.push(t);
@@ -1432,23 +1555,43 @@ interface Piece { face: GFace; region: CurveRegion2; out: 1 | -1; key: P3 }
 interface BooleanFaceSource { readonly operand: 0 | 1; readonly faceId: string }
 /** Exhaustive possible sources, not an exact area attribution after coplanar/cylindrical merging. */
 interface BooleanFaceSourceSet { readonly sources: readonly BooleanFaceSource[]; readonly complete: boolean }
+interface BooleanEdgeSourceOwner { readonly operand: 0 | 1; readonly edgeId: string }
+/** The selected native carrier, in the returned edge's direction. This is not a coefficient-equality certificate:
+ * pieceOf normalizes knots and replaces its end poles with stitched vertices. Consumers must verify that change. */
+interface BooleanEdgeSource {
+  readonly curve: Curve;
+  readonly t0: number;
+  readonly t1: number;
+  readonly owners: readonly BooleanEdgeSourceOwner[];
+}
 interface BooleanFaceSourceReceipt {
   readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>;
   readonly complete: boolean;
+  /** Partial: absent for fitted/reconstructed edges or a shortcut with no selected-carrier receipt. */
+  readonly edgeSources?: ReadonlyMap<string, BooleanEdgeSource>;
 }
 interface BooleanFaceSourceTrace {
   readonly inputs: WeakMap<GFace, BooleanFaceSourceSet>;
   readonly pieces: WeakMap<Piece, BooleanFaceSourceSet>;
   readonly results: WeakMap<Brep, BooleanFaceSourceReceipt>;
   readonly unknown: BooleanFaceSourceSet;
+  /** Built only for an explicitly traced request. Curve identity, never a curve id or endpoint match. */
+  readonly edgeOwners?: WeakMap<Curve, readonly BooleanEdgeSourceOwner[]>;
 }
 interface SourceShell { readonly members: readonly number[] }
 interface SourceBody { readonly outer: SourceShell; readonly cavities: readonly SourceShell[] }
-function faceSourceTrace(a: Brep, b: Brep): BooleanFaceSourceTrace {
+function faceSourceTrace(a: Brep, b: Brep, withEdges = false): BooleanFaceSourceTrace {
   const all: BooleanFaceSource[] = [];
   for (const face of a.faces) all.push({ operand: 0, faceId: face.id });
   for (const face of b.faces) all.push({ operand: 1, faceId: face.id });
-  return { inputs: new WeakMap(), pieces: new WeakMap(), results: new WeakMap(), unknown: { sources: all, complete: false } };
+  const trace: BooleanFaceSourceTrace = { inputs: new WeakMap(), pieces: new WeakMap(), results: new WeakMap(), unknown: { sources: all, complete: false } };
+  if (!withEdges) return trace;
+  const edgeOwners = new WeakMap<Curve, BooleanEdgeSourceOwner[]>();
+  for (const [operand, brep] of [[0, a], [1, b]] as const) for (const edge of brep.edges) {
+    const owners = edgeOwners.get(edge.curve), owner = { operand, edgeId: edge.id };
+    if (owners) owners.push(owner); else edgeOwners.set(edge.curve, [owner]);
+  }
+  return { ...trace, edgeOwners };
 }
 function registerFaceSources(faces: readonly GFace[], trace: BooleanFaceSourceTrace): void {
   for (const face of faces) trace.inputs.set(face, { sources: [{ operand: face.solid, faceId: face.id }], complete: true });
@@ -1471,7 +1614,7 @@ function sourcesOfCluster(group: readonly Piece[], cluster: readonly number[], t
   }
   return { sources, complete };
 }
-function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: readonly SourceBody[], id: string, trace: BooleanFaceSourceTrace): void {
+function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: readonly SourceBody[], id: string, trace: BooleanFaceSourceTrace, edgeSources?: ReadonlyMap<string, BooleanEdgeSource>): void {
   const faceSources = new Map<string, BooleanFaceSourceSet>();
   let at = 0, complete = true;
   // Check the body/shell/face ids supplied to buildBrep as well as its visitation order.
@@ -1489,7 +1632,20 @@ function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: reado
   }
   if (at !== result.faces.length || faceSources.size !== result.faces.length) complete = false;
   for (const face of result.faces) if (!faceSources.has(face.id)) faceSources.set(face.id, trace.unknown);
-  trace.results.set(result, { faceSources, complete });
+  trace.results.set(result, { faceSources, complete, ...(edgeSources ? { edgeSources } : {}) });
+}
+/** A post-stitch binding may change pcurves, but cannot transfer a carrier receipt to changed edge coefficients. */
+function unchangedEdgeSources(stitched: Brep, result: Brep, sources: ReadonlyMap<string, BooleanEdgeSource>): ReadonlyMap<string, BooleanEdgeSource> {
+  const before = new Map(stitched.edges.map(edge => [edge.id, edge.curve])), kept = new Map<string, BooleanEdgeSource>();
+  for (const edge of result.edges) {
+    const source = sources.get(edge.id), curve = before.get(edge.id), next = edge.curve;
+    if (!source || !curve || curve.degree !== next.degree || curve.knots.length !== next.knots.length
+      || curve.weights.length !== next.weights.length || curve.controlPoints.length !== next.controlPoints.length) continue;
+    if (curve.knots.every((value, i) => Object.is(value, next.knots[i]))
+      && curve.weights.every((value, i) => Object.is(value, next.weights[i]))
+      && curve.controlPoints.every((point, i) => point.every((value, j) => Object.is(value, next.controlPoints[i][j])))) kept.set(edge.id, source);
+  }
+  return kept;
 }
 /** Whether far faces kept whole are frozen in the stitch (D283). A switch for the differential test against the full
  * rebuild (test/incremental-stitch-differential.test.mjs) only; not exported from the package. */
@@ -1546,32 +1702,68 @@ type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /*
  * INTERNAL: the ordinary Boolean plus exhaustive possible input-face sources for each returned face.
  * Not exported from the package entrypoint or stored in B-rep JSON. A merged face may list extra sources from its
  * merge cluster; source presence does not prove full-face preservation. A consumer must reject incomplete receipts.
+ * edgeSources is partial: it records only an input carrier actually used to build an edge, in that edge's direction.
+ * Its source range is not a claim that the stitched end-pole changes preserve a native chart within tolerance.
  * Only the final returned B-rep's receipt is published, including after a rejudge or frozen-stitch retry.
  */
-export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions = {}): { readonly brep: Brep; readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>; readonly complete: boolean } {
-  const trace = faceSourceTrace(a, b), brep = analyticBoolean(a, b, operation, options, true, trace);
+export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions = {}): { readonly brep: Brep; readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>; readonly edgeSources: ReadonlyMap<string, BooleanEdgeSource>; readonly complete: boolean } {
+  const trace = faceSourceTrace(a, b, true), brep = analyticBoolean(a, b, operation, options, true, trace);
   const receipt = trace.results.get(brep);
-  if (receipt) return { brep, faceSources: receipt.faceSources, complete: receipt.complete };
+  if (receipt) return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
   // A future shortcut that does not pass through stitch cannot silently claim complete provenance.
   const faceSources = new Map<string, BooleanFaceSourceSet>();
   for (const face of brep.faces) faceSources.set(face.id, trace.unknown);
-  return { brep, faceSources, complete: false };
+  return { brep, faceSources, edgeSources: new Map(), complete: false };
 }
-function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace): Brep {
+function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false): Brep {
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
   if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') throw new BrepError('INPUT', `analytic Boolean: operation must be union, intersection or difference, not ${String(operation)}`);
   const id = options.id ?? `analytic-${operation}`;
   for (const br of [a, b]) if (br.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'analytic Boolean: faceted (mesh) faces are not supported yet');
   let scale = 1; for (const br of [a, b]) for (const v of br.vertices) for (const x of v.point) scale = Math.max(scale, Math.abs(x));
   const tol = linearToleranceMM(scale) * 10, span = 4 * scale + 1;
+  // Qualified rebinds need the actual stitched face sources, including merged planar owners.
+  // Reuse a caller's trace and carry it through the existing retry paths.
+  const racetrackAccess = operation === 'difference' && racetrackAccessCandidate(a, b);
+  const fittedSweepEndCut = operation === 'difference' && options.exactEdges !== false && openRmfEndCutCandidate(a, b);
+  const straightSweepEndCut = operation === 'difference' && options.exactEdges !== false && straightSweepEndCutCandidate(a, b);
+  const quarterSweepRadialCut = operation === 'difference' && options.exactEdges !== false && quarterSweepRadialCutCandidate(a, b);
+  if (racetrackAccess || fittedSweepEndCut || straightSweepEndCut || quarterSweepRadialCut) trace ??= faceSourceTrace(a, b);
   if (options.edgeFitTolerance !== undefined && !(Number.isFinite(options.edgeFitTolerance) && options.edgeFitTolerance > 0)) throw new BrepError('INPUT', 'analytic Boolean: edge fit tolerance must be positive and finite');
   const edgeFit = options.edgeFitTolerance === undefined ? undefined : Math.min(tol / 4, options.edgeFitTolerance);
-  const A = facesOf(a, 0, tol), B = facesOf(b, 1, tol);
+  if ((operation === 'intersection' || operation === 'union') && !exactDomainMap) {
+    const identity = exactCoincidentGear(a, b, id);
+    if (identity) {
+      if (trace) {
+        const faceSources = new Map<string, BooleanFaceSourceSet>();
+        for (const [face, [first, second]] of identity.facePairs)
+          faceSources.set(face, { complete: true, sources: [{ operand: 0, faceId: first }, { operand: 1, faceId: second }] });
+        trace.results.set(identity.brep, { complete: true, faceSources });
+      }
+      return identity.brep;
+    }
+  }
+  const A = facesOf(a, 0, tol, exactDomainMap), B = facesOf(b, 1, tol, exactDomainMap);
   if (trace) { registerFaceSources(A, trace); registerFaceSources(B, trace); }
   // 1. Cuts.
   const contact = new Set(options.contactFaces ?? []), rounded = new Set((options.contactWith ?? []).map(baseName));
-  const touchedAt: P3[] = [];
-  for (const fa of A) for (const fb of B) if (boxesMeet(fa, fb, tol)) cutPair(fa, fb, tol, span, contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? '')) && edgeOnSurface(fb, fa, tol), touchedAt);
+  const receipt = finiteRuledRollingTool(b);
+  if (receipt && operation !== 'difference') throw new Refused('a continued rolling tool requires a Difference');
+  const finite = receipt && prepareFiniteContactCuts(receipt, a, b, A, B, contact, rounded, tol);
+  const touchedAt: P3[] = [], uncut = new Map<GFace, Set<GFace>>();
+  for (const fa of A) for (const fb of B) if (boxesMeet(fa, fb, tol)) {
+    const before = fa.cuts.length;
+    const touching = contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? ''))
+      && (finiteContactOn(fa, fb.id) || edgeOnSurface(fb, fa, tol));
+    cutPair(fa, fb, tol, span, touching, touchedAt);
+    if (finite?.neighbors.has(fa) && finite.blends.has(fb.id) && fa.cuts.length === before) {
+      let candidates = uncut.get(fa);
+      if (!candidates) uncut.set(fa, candidates = new Set<GFace>());
+      candidates.add(fb);
+    }
+  }
+  if (finite) revisitFiniteContactSeams(finite, uncut, tol, span, touchedAt);
+  if (finite && !finite.clippedOwners.size) throw new Refused('the continued rolling tool has no admitted partial contact on its original wall');
   // A cut running along a face's own boundary (two finished edges meeting in a mitre already edged
   // there) adds nothing but slivers. (One that runs along it for most of its length and across the face for the rest —
   // a coplanar floor's line across a wall's foot, then along the floor's own edge — keeps the parts off the boundary,
@@ -1599,6 +1791,10 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       const p2 = regionInteriorPoint(region); if (!p2 || Math.abs(regionArea(region)) <= tol * tol) continue;
       const x = to3(f, p2), other = f.solid === 0 ? B : A;
       let where = classify(x, normalOut(f, x), other, tol);
+      // A narrow blend piece can fall between the sampled rays used for a fitted stock wall.
+      // Only reclassify an affected tool face when its actual region witness is certified inside the original shell.
+      if (where === 'out' && f.solid === 1 && finite?.clippedOwners.has(f.id)
+        && f.name === finite.blendName && finite.insideStock(x)) where = 'in';
       // (A piece whose point lies on the other solid's surface where that surface only touches it — a plane tangent to
       // a cylinder along a ruling, the domain's middle on that line — is judged at other points of it, the first clear
       // one deciding; a piece on a coincident surface stays on it. L4 fuzz 56, D205. Planar pieces too: a box's face
@@ -1628,15 +1824,56 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     return [q]; });
   // (A tolerant input's — a fitted offset's, D110, D113 — pieces keep its tolerance: the result is tolerant as its worst.)
   const inputTol = Math.max(0, ...[a, b].flatMap(x => [...x.edges.map(e => e.tolerance), ...x.vertices.map(v => v.tolerance)]));
-  const stitched = stitch(mergePieces(kept, tol, trace), id, tol, options.exactEdges !== false, inputTol, undefined, edgeFit, frozen, trace);
-  const result = operation === 'intersection' && options.exactEdges !== false
-    ? bindHalfRingIntersection(a, b, stitched, tol) ?? bindHalfRectangularDuctIntersection(a, b, stitched, tol) ?? stitched : stitched;
-  if (trace && result !== stitched) {
-    // The qualified rebind preserves all stitched face IDs, including each face's source attribution.
-    const sources = trace.results.get(stitched);
-    if (sources) trace.results.set(result, sources);
+  let stitched: Brep;
+  try { stitched = stitch(mergePieces(kept, tol, trace), id, tol, options.exactEdges !== false, inputTol, undefined, edgeFit, frozen, trace); }
+  catch (failure) {
+    if (operation !== 'intersection' || !(failure instanceof StitchIncidenceError) || exactDomainMap
+      || !A.some(f => f.tracedGeneralPair) || !B.some(f => f.tracedGeneralPair)) throw failure;
+    // A sampled inverse chart can overshoot near a singular flank. Rebuild with the original
+    // surfaces and tolerance, evaluating the domain maps directly.
+    try {
+      const retry = analyticBoolean(a, b, operation, options, rejudge, trace, true);
+      if (retry.bodies.length && checkBrep(retry, { strict: true }).valid && !openByBody(retry)) return retry;
+    } catch (retryFailure) { if (!(retryFailure instanceof BrepError)) throw retryFailure; }
+    throw failure;
   }
-  if (!touches.length) return touchChecked(result, touchedAt);
+  let result = stitched;
+  if (options.exactEdges !== false) {
+    if (operation === 'intersection')
+      result = bindHalfRingIntersection(a, b, stitched, tol) ?? bindHalfRectangularDuctIntersection(a, b, stitched, tol) ?? stitched;
+    else if (racetrackAccess)
+      result = bindRacetrackAccessBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+    else if (fittedSweepEndCut)
+      result = bindOpenRmfEndCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+    else if (straightSweepEndCut) {
+      const sources = trace?.results.get(stitched);
+      result = bindStraightSweepEndCutBindings(a, b, stitched, tol, sources)
+        ?? bindStraightSweepDisjointBoxBindings(a, b, stitched, tol, sources) ?? stitched;
+    } else if (quarterSweepRadialCut)
+      result = bindQuarterSweepRadialCutBindings(a, b, stitched, tol, trace?.results.get(stitched)) ?? stitched;
+  }
+  if (trace && result !== stitched) {
+    // Qualified rebinds preserve all stitched face IDs, including each face's source attribution.
+    const sources = trace.results.get(stitched);
+    if (sources) trace.results.set(result, { ...sources, ...(sources.edgeSources ? { edgeSources: unchangedEdgeSources(stitched, result, sources.edgeSources) } : {}) });
+  }
+  if (finite) {
+    const report = checkBrep(result, { strict: true });
+    if (!report.valid || result.bodies.length !== 1 || report.topology[0]?.genus !== 0 || openByBody(result))
+      throw new Refused(`the clipped rolling-tool contact does not leave one closed solid${report.issues[0] ? `: ${report.issues[0]}` : ''}`);
+  }
+  if (!touches.length) {
+    const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;
+    const curvedDifference = operation === 'difference' && A.some(f => f.sphereCylinderCut);
+    const retainedChord = A.some(usedChord) || B.some(usedChord);
+    if (curvedDifference || retainedChord || A.some(f => f.isolatedSeam)) {
+      const report = checkBrep(result, { strict: true });
+      const context = curvedDifference ? 'sphere/cylinder difference'
+        : retainedChord ? 'result with a retained cylinder chord' : 'result after isolated sphere/cone seam checks';
+      if (!report.valid) throw new BrepError('GEOMETRY', `analytic Boolean: ${context} is not a valid manifold solid: ${report.issues[0]}`, report);
+    }
+    return touchChecked(result, touchedAt);
+  }
   // (A piece re-judged where a surface only touches it leaves the result's boundary touching there. Two lumps meeting
   // there are two bodies, as D204 has them; one lump touching itself — empty on both sides of the touch, or the same
   // body on both — is not a manifold solid: refused as such, even with no vertex there. A result that is not valid or
@@ -1645,7 +1882,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const self = selfTouch(result, t.x, t.n, tol);
     if (self) throw new Refused(`the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`);
   }
-  if (!checkBrep(result, { strict: true }).valid || openByBody(result)) return analyticBoolean(a, b, operation, options, false, trace);
+  if (!checkBrep(result, { strict: true }).valid || openByBody(result)) return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
   return touchChecked(result, touchedAt);
 }
 /**
@@ -2292,23 +2529,33 @@ function regionLength(region: CurveRegion2): number {
 
 /** `names`: per piece, its face's name as given (a face split keeps every other face's name exactly, D149). */
 /**
- * Each edge used by four faces — two forward, two reversed — whose uses fall in two lumps (pieces joined through the
- * edges used once each way), one forward and one reversed in each: the second lump's uses moved to a copy of the edge.
+ * Each edge whose uses fall in separate lumps (pieces joined through edges used once each way), exactly one forward
+ * and one reversed use in each lump: every further lump's uses move to a copy of the edge.
  */
 function splitTouchingEdges(loops: { edge: string; sense: string; index: number }[][][], edges: { id: string }[], id: string, count: number): void {
   const uses = new Map<number, { piece: number; use: { edge: string; sense: string; index: number } }[]>();
   loops.forEach((ls, pi) => { for (const ring of ls) for (const u of ring) { const l = uses.get(u.index); if (l) l.push({ piece: pi, use: u }); else uses.set(u.index, [{ piece: pi, use: u }]); } });
   const root = Array.from({ length: count }, (_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
   for (const l of uses.values()) if (l.length === 2 && l[0].use.sense !== l[1].use.sense) root[find(l[0].piece)] = find(l[1].piece);
-  for (const [e, l] of uses) {
-    if (l.length !== 4 || l.filter(u => u.use.sense === 'forward').length !== 2) continue;
-    const lumps = [...new Set(l.map(u => find(u.piece)))];
-    if (lumps.length !== 2) continue;
-    const second = l.filter(u => find(u.piece) === lumps[1]);
-    if (second.length !== 2 || second[0].use.sense === second[1].use.sense) continue;
-    const copy = { ...edges[e], id: `${id}_e${edges.length}` }, k = edges.length;
-    edges.push(copy);
-    for (const u of second) { u.use.edge = copy.id; u.use.index = k; }
+  for (const [edge, incidences] of uses) {
+    if (incidences.length < 4 || incidences.length % 2 !== 0) continue;
+    const byComponent = new Map<number, typeof incidences>();
+    for (const incidence of incidences) {
+      const component = find(incidence.piece), group = byComponent.get(component);
+      if (group) group.push(incidence);
+      else byComponent.set(component, [incidence]);
+    }
+    const groups = [...byComponent.values()];
+    if (groups.length !== incidences.length / 2 ||
+      groups.some(group => group.length !== 2 || group[0].use.sense === group[1].use.sense)) continue;
+    for (let i = 1; i < groups.length; i++) {
+      const index = edges.length, copy = { ...edges[edge], id: `${id}_e${index}` };
+      edges.push(copy);
+      for (const { use } of groups[i]) {
+        use.edge = copy.id;
+        use.index = index;
+      }
+    }
   }
 }
 /**
@@ -2459,9 +2706,9 @@ function stitchWith(pieces: Piece[], id: string, tol: number, exactEdges = false
     ls.forEach((ring, k) => unspike(ring, k > 0 ? 0 : 3, f.surf.kind === 'cylinder' ? f : undefined, edges, tol));
     for (let k = ls.length - 1; k > 0; k--) if (!ls[k].length) ls.splice(k, 1);
   });
-  // (Two lumps touching along a curve: one edge used by four faces, two of each lump. Its uses are paired by lump —
-  // the pieces joined through every edge used once each way — and the second lump's pair gets an edge of its own, so
-  // each lump is a body on its own, as lumps apart are. A lump touching itself there, all four uses in one, stays
+  // (Lumps touching along a curve: its edge uses are paired by lump — the pieces joined through every edge used once
+  // each way — and every further lump's pair gets an edge of its own, so each lump is a body on its own, as lumps apart
+  // are. A lump touching itself there, more than two uses in one component, stays
   // refused below. L4 fuzz 49, 50, 100, 131, D204.)
   splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point (two solids touching at a point keep two vertices).
@@ -2477,7 +2724,7 @@ function stitchWith(pieces: Piece[], id: string, tol: number, exactEdges = false
   const uses = new Map<number, { piece: number; sense: string }[]>();
   loops.forEach((ls, pi) => ls.flat().forEach(u => { const list = uses.get(u.index), use = { piece: pi, sense: u.sense }; if (list) list.push(use); else uses.set(u.index, [use]); }));
   for (const [e, list] of uses) if (list.length !== 2 || list[0].sense === list[1].sense)
-    throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${list.length} uses; the inputs touch along an edge or at a vertex)`);
+    throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${list.length} uses; the inputs touch along an edge or at a vertex)`);
   // Shells by connectivity, signed volume by the divergence theorem (exact on these pieces).
   const root = pieces.map((_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
   for (const list of uses.values()) root[find(list[0].piece)] = find(list[1].piece);
@@ -2604,6 +2851,22 @@ function stitchWith(pieces: Piece[], id: string, tol: number, exactEdges = false
     const strict = checkBrep(result, { strict: true });
     if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(20 * tol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
   }
-  if (trace) recordFaceSources(result, pieces, bodies, id, trace);
+  if (trace) {
+    const edgeSources = trace.edgeOwners ? new Map<string, BooleanEdgeSource>() : undefined;
+    if (edgeSources) {
+      const outputIds = new Set(result.edges.map(edge => edge.id));
+      for (const edge of edges) {
+        if (!outputIds.has(edge.id)) continue;
+        // The first selected edge wins in edgeOf. A later coincident native copy does not supply its provenance.
+        let curve: Curve, t0: number, t1: number;
+        if (edge.curve) { curve = edge.curve; [t0, t1] = curveDomain(curve); }
+        else if (edge.k.kind === 'param' && edge.k.src) { curve = edge.k.src; t0 = edge.k.t0; t1 = edge.k.t1; }
+        else continue;
+        const owners = trace.edgeOwners!.get(curve);
+        if (owners) edgeSources.set(edge.id, { curve, t0, t1, owners });
+      }
+    }
+    recordFaceSources(result, pieces, bodies, id, trace, edgeSources);
+  }
   return result;
 }

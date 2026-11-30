@@ -11,6 +11,7 @@ import { directInspectionRevision } from '../sweepSource';
 import { isDirectPin, pinnedDirectCandidate, type DirectCandidatePin } from './directCandidate';
 import { reviewModelCandidate } from './modelCandidate';
 import { nativeFaceReview } from './nativeFaceReview';
+import { inspectGuidedFill } from './guidedFillInspection';
 import { evaluateCurve, surfaceDomain } from '@barocss/cad';
 
 async function renderDirectReview(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, dispatch: PartRun): Promise<ToolOutcome> {
@@ -62,7 +63,13 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
     const { image, ...views } = review.result;
     const duct = 'rectangularDuct' in review.geometry ? review.geometry.rectangularDuct : undefined;
     const intersection = 'rectangularDuctIntersection' in review.geometry ? review.geometry.rectangularDuctIntersection : undefined;
-    const label = duct
+    const label = 'placedHeightEdit' in review.geometry ? 'Placed extrusion height proposal'
+      : 'racetrackPathEdit' in review.geometry ? 'Closed racetrack Sweep path edit'
+      : 'racetrackCavityDepthEdit' in review.geometry ? 'Closed racetrack Sweep second-cavity depth edit'
+      : 'racetrackAccess' in review.geometry ? 'Exact Sweep access Subtract'
+      : 'racetrackCavityWidthEdit' in review.geometry ? 'Closed racetrack Sweep cavity width edit'
+      : 'racetrackBoreEdit' in review.geometry ? 'Closed racetrack Sweep bore edit'
+      : 'trapezoidalCavityEdit' in review.geometry ? 'Trapezoidal Sweep cavity edit' : duct
       ? ('closedCavities' in duct && duct.closedCavities ? 'Closed duct with two sealed cavities' : `Rectangular ${duct.pathKind ?? 'S-bend'} duct`)
       : intersection ? ('centroid' in intersection
         ? `${intersection.offset === 0 ? 'Centered' : 'Offset'} two-cavity duct Intersect` : 'Offset rectangular duct Intersect')
@@ -76,7 +83,8 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
             : 'pairedTiltedInletReplacement' in review.geometry ? 'Paired duct tilted inlet replacement'
             : 'pairedTiltedOppositeCapReplacement' in review.geometry ? 'Paired duct second tilted cap replacement'
             : 'chamferResize' in review.geometry ? 'Saved Chamfer resize'
-            : 'cornerBatch' in review.geometry ? 'Sketch corner proposal' : 'Bored wall proposal';
+            : 'cornerBatch' in review.geometry ? 'Sketch corner proposal'
+            : 'attachedRib' in review.geometry ? 'Attached Rib proposal' : 'Bored wall proposal';
     return { state, content: json({ revision: review.revision, ...views, candidate: review.candidate, ...review.geometry }),
       isError: false, changed: false, summary: `${label} ${review.candidate.proposal}`, images: [{ data: image, mediaType: 'image/png' }] };
   }
@@ -170,9 +178,14 @@ async function inspectNativeFaces(state: ChatState, args: Record<string, unknown
     (expectedRevision !== undefined && (proposal !== undefined || expectedProposalRevision !== undefined)))) {
     const review = await reviewModelCandidate(state, args, evaluate, dispatch, true);
     if ('refusal' in review) return review.refusal;
+    if (review.native) {
+      const visible = new Set(Object.values(review.result.views).flatMap(view => view.visible_faces));
+      if (faces.some(name => !visible.has(name)))
+        return fail(state, 'Use an exact occurrence face from the candidate views.', { code: 'NATIVE_FACE_NAME' });
+    }
     return nativeFaceReview(state, review.preview.doc, review.preview.bodies, faces, {
       candidate: review.candidate, ...review.geometry, imageSha256: review.result.imageSha256,
-    });
+    }, review.native);
   }
   if (proposal === undefined && expectedProposalRevision === undefined) {
     if (expectedDirectRevision !== undefined || typeof expectedRevision !== 'string' || !/^[a-f0-9]{16}$/.test(expectedRevision))
@@ -196,6 +209,7 @@ async function inspectNativeFaces(state: ChatState, args: Record<string, unknown
 }
 
 const inspectTool: PartHandler = async (state, args, evaluate, _options, dispatch) => {
+  if (args.guidedFill !== undefined) return inspectGuidedFill(state, args, evaluate, _options, dispatch);
   if (args.orientation === 'opposite' && (args.expectedReviewRevision === undefined || args.expectedDirectRevision !== undefined))
     return fail(state, 'Use opposite orientation with the pinned pending solid image.', { code: 'MODEL_REVIEW_INPUT' });
   if (args.expectedRevision !== undefined || args.proposal !== undefined || args.expectedProposalRevision !== undefined || args.expectedReviewRevision !== undefined)

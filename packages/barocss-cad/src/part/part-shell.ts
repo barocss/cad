@@ -1,20 +1,22 @@
 // R5.3 (D225): the part model's shell and thicken features, moved out of part-model.ts's operation() as they were
 // there. Since D361 the shell helpers (`shellOf` and the rest) live here too and reach part-model.ts's values through a
 // function-level import. The dispatcher calls `shellOperation` for those kinds.
-import { BrepError, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { booleanPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { erodeSection } from '../features/section-offset.js';
 import { booleanCurveRegions, curveTolerance, regionMoments, segReverse, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
-import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { revolveProfile, revolveMassProperties, type RevolveInput } from '../features/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { unsupportedNativeMass } from '../internal/native-si-mass-state.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { generalShell } from '../blend/general-shell.js';
-import { boxShellWallLimit, boxShellWithWalls } from './part-box-shell.js';
+import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
+import { closedBoxShellWithWalls, threeOrFourOpeningBoxShellWithWalls, twoOpeningBoxShellWithWalls, boxShellWallLimit, boxShellWithWalls } from './part-box-shell.js';
+import { originalCylinderCaps, closedCylinderCaps, topOpenCylinderFloor, bottomOpenCylinderCeiling } from './part-cylinder-shell-caps.js';
 import { openRevolvedCapsuleShell } from './part-capsule-shell.js';
 import { offsetCavity, offsetShell, smoothOffsetBody } from '../blend/offset-cavity.js';
 import { regionShell } from '../blend/region-shell.js';
@@ -66,7 +68,38 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (!Array.isArray(open) || open.length > CadPartLimits.edges || !open.every(x => typeof x === 'string')) fail('INPUT', 'open must list up to 64 face names');
       if (target.length !== 1) fail('REFERENCE', 'shell one part at a time (name it as id/k)');
       const names = open as string[], part = target[0], expect = expectOf(f, fail);
+      const join = f.join;
+      if (join !== undefined && join !== 'sharp' && join !== 'arc') fail('INPUT', 'Shell join must be sharp or arc.');
+      const floorThickness = f.floorThickness;
+      if (floorThickness !== undefined && (typeof floorThickness !== 'number' || !Number.isFinite(floorThickness) || floorThickness < ExtrudedProfileLimits.minimumLengthMM))
+        fail('PARAMETER', `Shell floor thickness must be at least ${ExtrudedProfileLimits.minimumLengthMM} mm.`);
+      const ceilingThickness = f.ceilingThickness;
+      if (ceilingThickness !== undefined && (typeof ceilingThickness !== 'number' || !Number.isFinite(ceilingThickness) || ceilingThickness < ExtrudedProfileLimits.minimumLengthMM))
+        fail('PARAMETER', `Shell ceiling thickness must be at least ${ExtrudedProfileLimits.minimumLengthMM} mm.`);
+      const pairedCaps = floorThickness !== undefined && ceilingThickness !== undefined;
+      if (pairedCaps && names.length)
+        fail('INPUT', 'Independent Shell floor and ceiling thicknesses need a closed body with no openings.');
+      const capThickness = floorThickness ?? ceilingThickness, capLabel = floorThickness !== undefined ? 'floor' : 'ceiling';
+      const limit = join === undefined && capThickness === undefined ? undefined : originalClosedLShellLimit(f.target, part, t);
+      const cylinder = capThickness !== undefined ? originalCylinderCaps(f.target, part, t) : undefined;
+      if (cylinder && join !== undefined)
+        fail('CAPABILITY', 'Independent cylindrical Shell caps do not support an explicit join.');
       const [targetId, output] = f.target.split('/'), capPrefix = `${targetId}.cut.`;
+      const capOpening = names.length === 1 && (names[0] === `${targetId}.top` || names[0] === `${targetId}.bottom`);
+      const openingSign = names[0] === `${targetId}.bottom` ? -1 : 1;
+      if (pairedCaps && limit === undefined && cylinder === undefined)
+        fail('CAPABILITY', 'Independent closed Shell caps need one original zero-draft upright orthogonal L extrusion.');
+      if (!pairedCaps && floorThickness !== undefined && (limit === undefined && cylinder === undefined || names.length !== 1 || names[0] !== `${targetId}.top`))
+        fail('CAPABILITY', 'Independent Shell floor needs one original zero-draft upright orthogonal L or literal unplaced XY solid-circle extrusion with only its exact top cap opened.');
+      if (!pairedCaps && ceilingThickness !== undefined && (limit === undefined && cylinder === undefined || names.length !== 1 || names[0] !== `${targetId}.bottom`))
+        fail('CAPABILITY', 'Independent Shell ceiling needs one original zero-draft upright orthogonal L or literal unplaced XY solid-circle extrusion with only its exact bottom cap opened.');
+      if (join !== undefined && (names.length > 0 && !capOpening || limit === undefined))
+        fail('CAPABILITY', 'Explicit Shell join needs one original closed zero-draft upright orthogonal L extrusion, or its single exact original top cap or bottom cap.');
+      if (capThickness !== undefined && limit !== undefined
+        && (thickness < ExtrudedProfileLimits.minimumLengthMM || 2 * (limit - thickness) < ExtrudedProfileLimits.minimumLengthMM))
+        fail('PARAMETER', 'The Shell side thickness leaves no supported L cavity.');
+      if (limit !== undefined && thickness >= limit)
+        fail('PARAMETER', `Shell join wall thickness must be less than ${limit} mm to keep both L arms and the closed height.`);
       const caps = names.length && output !== undefined && t.featureKind(targetId) === 'split'
         ? names.filter(name => name.startsWith(capPrefix) && /^(?:side[0-3]|top|bottom)$/.test(name.slice(capPrefix.length))) : [];
       return () => {
@@ -79,6 +112,86 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
           }
           if (expect) checkExpected(brep, expect, false, 'shell', fail);
         }
+        if (floorThickness !== undefined && ceilingThickness !== undefined) {
+          if (cylinder) return { kind: 'solid', parts: [closedCylinderCaps(part, cylinder, thickness, floorThickness, ceilingThickness, at, fail)] };
+          const original = brepOf(part, f.target), input = checkBrep(original, { strict: true });
+          const stock = part.solid.kind === 'upright' ? part.solid.solid : fail('CAPABILITY', 'Independent closed Shell caps need original upright stock.');
+          if (!input.valid || original.bodies.length !== 1 || original.bodies[0].kind !== 'solid' || original.shells.length !== 1
+            || !original.shells[0].closed || original.faces.length !== 8 || new Set(original.faces.map(face => face.name)).size !== 8)
+            fail('REFERENCE', 'Independent closed Shell caps need one strict original L prism.');
+          const slab = stock.slabs[0], height = slab.z1 - slab.z0, z0 = slab.z0 + floorThickness, z1 = slab.z1 - ceilingThickness;
+          if (!(height - floorThickness - ceilingThickness >= ExtrudedProfileLimits.minimumLengthMM
+            && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && z0 > slab.z0 && z1 < slab.z1))
+            fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.');
+          const sharp = join === 'sharp', hollow = independentLCapHollow(stock, thickness, z0, z1, sharp, at, fail);
+          const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, hollow, 'difference') } };
+          const brep = brepOf(result, at), report = checkBrep(brep, { strict: true });
+          if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== 2
+            || brep.shells.length !== 2 || !brep.shells.every(shell => shell.closed) || report.topology[0]?.genus !== 0
+            || report.counts.faces !== (sharp ? 16 : 17) || report.counts.loops !== (sharp ? 16 : 17)
+            || report.counts.coedges !== (sharp ? 72 : 78) || report.counts.edges !== (sharp ? 36 : 39) || report.counts.vertices !== (sharp ? 24 : 26)
+            || !brep.coedges.every(use => !!use.pcurve) || !closedLCapCavity(brep, original, stock, z0, z1, at)
+            || !lWallSupports(brep, original, stock, thickness, at, sharp))
+            fail('GEOMETRY', '[SHELL_NOT_CLOSED] independent closed L caps could not retain one strict cavity and the original outer supports.');
+          return { kind: 'solid', parts: [{ ...result, brep }] };
+        }
+        if (capThickness !== undefined) {
+          if (cylinder) return { kind: 'solid', parts: [floorThickness !== undefined
+            ? topOpenCylinderFloor(part, cylinder, thickness, floorThickness, names[0], at, fail)
+            : bottomOpenCylinderCeiling(part, cylinder, thickness, capThickness, names[0], at, fail)] };
+          const original = brepOf(part, f.target), input = checkBrep(original, { strict: true });
+          const caps = original.faces.filter(face => face.name === names[0]), support = caps[0] && faceGeometry(caps[0]);
+          const capName = openingSign === 1 ? 'top' : 'bottom', station = (openingSign === 1 ? Math.max : Math.min)(...original.vertices.map(vertex => vertex.point[2]));
+          if (!input.valid || original.bodies.length !== 1 || original.shells.length !== 1 || original.faces.length !== 8
+            || new Set(original.faces.map(face => face.name)).size !== 8 || caps.length !== 1 || caps[0].loops.length !== 1
+            || support?.kind !== 'plane' || support.n[2] !== openingSign || support.o[2] !== station)
+            fail('REFERENCE', `Independent Shell ${capLabel} needs one strict original L prism and its unambiguous exact ${capName} cap.`);
+          const stock = part.solid.kind === 'upright' ? part.solid.solid : fail('CAPABILITY', `Independent Shell ${capLabel} needs original upright stock.`);
+          const slab = stock.slabs[0], height = slab.z1 - slab.z0;
+          if (!(height - capThickness >= ExtrudedProfileLimits.minimumLengthMM))
+            fail('PARAMETER', `The Shell ${capLabel} thickness leaves no cavity height.`);
+          const sharp = join === 'sharp', hollow = floorThickness !== undefined && !sharp
+            ? hollowOf(stock, thickness, names, at, fail, floorThickness).hollow
+            : independentLCapHollow(stock, thickness, openingSign === 1 ? slab.z0 + capThickness : slab.z0 - 1,
+              openingSign === 1 ? slab.z1 + 1 : slab.z1 - capThickness, sharp, at, fail);
+          const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, hollow, 'difference') } };
+          const brep = brepOf(result, at), report = checkBrep(brep, { strict: true });
+          if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1
+            || !brep.shells[0].closed || report.topology[0]?.genus !== 0 || report.counts.faces !== (sharp ? 15 : 16)
+            || report.counts.loops !== (sharp ? 16 : 17) || report.counts.edges !== (sharp ? 36 : 39) || report.counts.vertices !== (sharp ? 24 : 26)
+            || !brep.coedges.every(use => !!use.pcurve) || !singleLCapOpening(brep, original, names[0], capThickness, openingSign)
+            || !lWallSupports(brep, original, stock, thickness, at, sharp)
+            || !original.faces.every(face => {
+              const matches = brep.faces.filter(candidate => candidate.name === face.name), old = faceGeometry(face);
+              const current = matches[0] && faceGeometry(matches[0]);
+              return matches.length === 1 && old.kind === 'plane' && current?.kind === 'plane'
+                && old.n.every((value, axis) => value === current.n[axis]) && dot(old.n, sub(current.o, old.o)) === 0;
+            }))
+            fail('GEOMETRY', `[SHELL_NOT_CLOSED] independent L ${capLabel} could not retain one strict ${sharp ? 'Sharp' : 'Round'} ${capName} opening and its original outer supports.`);
+          return { kind: 'solid', parts: [{ ...result, brep }] };
+        }
+        if (join !== undefined) {
+          const original = brepOf(part, f.target), input = checkBrep(original, { strict: true });
+          if (!input.valid || original.bodies.length !== 1 || original.shells.length !== 1 || original.faces.length !== 8)
+            fail('CAPABILITY', 'Explicit Shell join needs one strict original L prism.');
+          if (capOpening) {
+            const caps = original.faces.filter(face => face.name === names[0]), cap = caps[0], support = cap && faceGeometry(cap);
+            const station = (openingSign === 1 ? Math.max : Math.min)(...original.vertices.map(vertex => vertex.point[2]));
+            if (caps.length !== 1 || cap.loops.length !== 1 || support?.kind !== 'plane' || support.n[2] !== openingSign || support.o[2] !== station)
+              fail('REFERENCE', `Explicit Shell join needs one unambiguous original ${openingSign === 1 ? 'top' : 'bottom'} cap.`);
+          }
+          try {
+            const brep = generalShell(original, thickness, new Set(names), at, join), report = checkBrep(brep, { strict: true });
+            if (!report.valid || brep.bodies.length !== 1 || brep.shells.length !== (capOpening ? 1 : 2)
+              || capOpening && (brep.bodies[0].kind !== 'solid' || !brep.shells[0].closed || report.topology[0]?.genus !== 0 || !singleLCapOpening(brep, original, names[0], thickness, openingSign)))
+              fail('CAPABILITY', `[SHELL_NOT_CLOSED] the explicit L join did not produce one strict body with ${capOpening ? `one connected ${openingSign === 1 ? 'top' : 'bottom'} opening` : 'one cavity'}: ${report.issues[0] ?? 'unexpected topology'}`);
+            return one({ kind: 'brep', brep });
+          } catch (cause) {
+            const message = cause instanceof BrepError ? /CAPABILITY: shell: (.*)$/s.exec(cause.message) : null;
+            if (message) fail('CAPABILITY', message[1]);
+            throw cause;
+          }
+        }
         return { kind: 'solid', parts: [shellOf(part, thickness, names, at, fail)] };
       };
     }
@@ -86,9 +199,28 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const target = solids(f.target, 'target'), part = target[0];
       if (target.length !== 1 || t.featureKind(f.target) !== 'extrude' || part.solid.kind !== 'upright')
         return fail('CAPABILITY', 'Per-face Shell needs one original upright box extrusion.');
-      const { opening, walls } = f;
-      if (typeof opening !== 'string' || !opening || !isRecord(walls))
-        return fail('INPUT', 'Per-face Shell needs an opening name and a map of wall thicknesses.');
+      const { opening, secondOpening, thirdOpening, fourthOpening, walls } = f;
+      if ((opening !== null && (typeof opening !== 'string' || !opening)) || !isRecord(walls))
+        return fail('INPUT', 'Per-face Shell needs an opening name or an explicit closed mode and a map of wall thicknesses.');
+      if (secondOpening !== undefined && (opening === null || typeof secondOpening !== 'string' || !secondOpening || secondOpening === opening))
+        return fail('INPUT', 'Per-face Shell needs two distinct original opening names for two openings.');
+      if (thirdOpening !== undefined && (opening === null || secondOpening === undefined || typeof thirdOpening !== 'string'
+        || !thirdOpening || thirdOpening === opening || thirdOpening === secondOpening))
+        return fail('INPUT', 'Per-face Shell needs three distinct original opening names.');
+      if (fourthOpening !== undefined && (thirdOpening === undefined || typeof fourthOpening !== 'string'
+        || !fourthOpening || fourthOpening === opening || fourthOpening === secondOpening || fourthOpening === thirdOpening))
+        return fail('INPUT', 'Per-face Shell needs four distinct original opening names.');
+      if (opening === null || secondOpening !== undefined) {
+        const parent = t.ref(f.target, 'Per-face Shell stock').author;
+        const sketch = parent?.kind === 'extrude' ? t.ref(parent.sketch, 'Per-face Shell sketch') : undefined;
+        if (parent?.kind !== 'extrude' || (parent.draft !== undefined && parent.draft !== 0)
+          || sketch?.author?.kind !== 'sketch' || sketch.author.profile !== 'rectangle'
+          || sketch.result.kind !== 'sketch' || sketch.result.holes?.length || sketch.result.regions?.length)
+          return fail('CAPABILITY', opening === null ? 'Closed per-face Shell needs one original zero-draft rectangular extrusion.'
+            : thirdOpening === undefined ? 'Two-opening per-face Shell needs one original zero-draft rectangular extrusion.'
+              : fourthOpening === undefined ? 'Three-opening per-face Shell needs one original zero-draft rectangular extrusion.'
+                : 'Four-opening per-face Shell needs one original zero-draft rectangular extrusion.');
+      }
       const stock = part.solid.solid, expect = expectOf(f, fail);
       return () => {
         const original = brepOf(part, f.target);
@@ -96,12 +228,156 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
           if (expect.size !== 6) fail('REFERENCE', 'Per-face Shell needs all six original face signatures.');
           checkExpected(original, expect, false, 'shell-walls', fail);
         }
-        const { solid, brep } = boxShellWithWalls(stock, original, opening, walls, at, fail);
+        const { solid, brep } = opening === null ? closedBoxShellWithWalls(stock, original, walls, at, fail)
+          : secondOpening === undefined ? boxShellWithWalls(stock, original, opening, walls, at, fail)
+            : thirdOpening === undefined ? twoOpeningBoxShellWithWalls(stock, original, [opening, secondOpening], walls, at, fail)
+              : threeOrFourOpeningBoxShellWithWalls(stock, original,
+                fourthOpening === undefined ? [opening, secondOpening, thirdOpening] : [opening, secondOpening, thirdOpening, fourthOpening], walls, at, fail);
         return { kind: 'solid', parts: [{ solid: { kind: 'upright', solid }, brep }] };
       };
     }
   }
   throw new Error(`shellOperation: ${f.kind} is not one of its features`);
+}
+
+/** An opened L has one cap annulus, an intact opposite cap, and a cavity floor/ceiling at the wall depth. */
+function singleLCapOpening(brep: Brep, original: Brep, capName: string, thickness: number, sign: 1 | -1): boolean {
+  const levels = [...new Set(original.vertices.map(v => v.point[2]))].sort((a, b) => a - b), [lo, hi] = levels;
+  if (levels.length !== 2) return false;
+  const roundoff = 128 * Number.EPSILON * Math.max(1, Math.abs(lo), Math.abs(hi), thickness);
+  const horizontal = brep.faces.map(face => ({ face, support: faceGeometry(face) })).filter(item => item.support.kind === 'plane' && Math.abs(item.support.n[2]) === 1);
+  const at = (z: number, sign: number) => horizontal.filter(item => item.support.kind === 'plane' && item.support.n[2] === sign && Math.abs(item.support.o[2] - z) <= roundoff);
+  const rimStation = sign === 1 ? hi : lo, retainedStation = sign === 1 ? lo : hi;
+  const rim = at(rimStation, sign), retained = at(retainedStation, -sign), cavity = at(retainedStation + sign * thickness, sign), cap = rim[0]?.face;
+  if (horizontal.length !== 3 || rim.length !== 1 || retained.length !== 1 || cavity.length !== 1 || cap?.name !== capName
+    || retained[0].face.loops.length !== 1 || cavity[0].face.loops.length !== 1 || cap.loops.length !== 2) return false;
+  const loops = cap.loops.map(id => brep.loops.find(loop => loop.id === id));
+  if (loops.filter(loop => loop?.kind === 'outer').length !== 1 || loops.filter(loop => loop?.kind === 'inner').length !== 1) return false;
+  const coedges = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  return loops.every(loop => loop && loop.coedges.every(id => {
+    const use = coedges.get(id), edge = use && edges.get(use.edge);
+    return edge && edge.curve.controlPoints.every(point => Math.abs(point[2] - rimStation) <= roundoff);
+  }));
+}
+
+/** The named inner planes and optional Round chart belong to the certified original side supports. */
+function lWallSupports(brep: Brep, original: Brep, stock: PrismaticSolid, thickness: number, id: string, sharp: boolean): boolean {
+  const roundoff = 128 * Number.EPSILON * Math.max(1, thickness, ...original.vertices.flatMap(vertex => vertex.point.map(Math.abs)));
+  for (const face of original.faces) {
+    const source = faceGeometry(face);
+    if (source.kind !== 'plane' || source.n[2] !== 0) continue;
+    const inner = brep.faces.filter(candidate => candidate.name?.replace(/#\d+$/, '') === `${id}.in.${face.name}`)
+      .map(candidate => faceGeometry(candidate)).filter(geometry => geometry.kind === 'plane');
+    const plane = inner[0];
+    if (inner.length !== 1 || plane?.kind !== 'plane' || !source.n.every((value, axis) => Math.abs(value + plane.n[axis]) <= roundoff)
+      || Math.abs(dot(source.n, sub(plane.o, source.o)) + thickness) > roundoff) return false;
+  }
+  const ring = stock.slabs[0].regions[0].outer;
+  const reflex = ring.filter((segment, i) => {
+    const previous = ring[(i + ring.length - 1) % ring.length];
+    return segment.kind === 'line' && previous.kind === 'line'
+      && (previous.b[0] - previous.a[0]) * (segment.b[1] - segment.a[1]) - (previous.b[1] - previous.a[1]) * (segment.b[0] - segment.a[0]) < 0;
+  });
+  const cylinders = brep.faces.map(face => faceGeometry(face)).filter(geometry => geometry.kind === 'cylinder'), corner = reflex[0];
+  if (sharp) return reflex.length === 1 && cylinders.length === 0 && brep.faces.every(face => faceGeometry(face).kind === 'plane');
+  const cylinder = cylinders[0];
+  return reflex.length === 1 && corner?.kind === 'line' && cylinders.length === 1 && cylinder?.kind === 'cylinder'
+    && Math.abs(cylinder.r - thickness) <= roundoff && Math.abs(cylinder.c[0] - corner.a[0]) <= roundoff
+    && Math.abs(cylinder.c[1] - corner.a[1]) <= roundoff && cylinder.out === 1
+    && Math.abs(cylinder.a[2]) === 1;
+}
+
+/** A certified cardinal L retains its side inset and uses the caller's exact cavity stations. */
+function independentLCapHollow(stock: PrismaticSolid, thickness: number, z0: number, z1: number, sharp: boolean, id: string, fail: Tools['fail']): PrismaticSolid {
+  const slab = stock.slabs[0], ring = slab.regions[0].outer;
+  const lines = ring.filter((segment): segment is Extract<CurveSegment2, { kind: 'line' }> => segment.kind === 'line');
+  if (stock.slabs.length !== 1 || slab.regions.length !== 1 || slab.regions[0].holes.length || lines.length !== 6 || ring.length !== 6)
+    return fail('CAPABILITY', 'Independent Shell cap needs one certified original L section.');
+  let inner: CurveRegion2[];
+  if (sharp) {
+    const normals = lines.map(segment => [-Math.sign(segment.b[1] - segment.a[1]), Math.sign(segment.b[0] - segment.a[0])] as XY);
+    if (normals.some((normal, i) => {
+      const previous = normals[(i + 5) % 6];
+      return Math.abs(normal[0]) + Math.abs(normal[1]) !== 1 || normal[0] * previous[0] + normal[1] * previous[1] !== 0;
+    })) return fail('CAPABILITY', 'Independent Sharp Shell cap needs exact orthogonal side supports.');
+    const points = lines.map((segment, i): XY => {
+      const normal = normals[i], previous = normals[(i + 5) % 6];
+      return [segment.a[0] + thickness * (previous[0] + normal[0]), segment.a[1] + thickness * (previous[1] + normal[1])];
+    });
+    const outer = lines.map((segment, i): CurveSegment2 => ({ kind: 'line', a: points[i], b: points[(i + 1) % 6], tag: `${id}.in.${segment.tag ?? 'wall'}` }));
+    if (points.some(point => point.some(value => !Number.isFinite(value))) || lines.some((segment, i) => {
+      const a = points[i], b = points[(i + 1) % 6];
+      return (b[0] - a[0]) * Math.sign(segment.b[0] - segment.a[0])
+        + (b[1] - a[1]) * Math.sign(segment.b[1] - segment.a[1]) < ExtrudedProfileLimits.minimumLengthMM;
+    })) return fail('PARAMETER', 'The Shell side thickness leaves no supported Sharp L cavity.');
+    inner = [{ outer, holes: [] }];
+  } else inner = erodeSection(slab.regions, thickness, () => false, tag => `${id}.in.${tag ?? 'wall'}`, curveTolerance([ring]));
+  const hollow = prismaticExtrude(inner.flatMap(region => [region.outer, ...region.holes]), z0, z1), cavity = hollow.slabs[0];
+  if (hollow.slabs.length !== 1 || !cavity || cavity.regions.length !== 1 || cavity.regions[0].holes.length
+    || cavity.regions[0].outer.length !== (sharp ? 6 : 7)
+    || cavity.regions[0].outer.filter(segment => segment.kind === 'line').length !== 6
+    || cavity.regions[0].outer.filter(segment => segment.kind === 'arc').length !== (sharp ? 0 : 1))
+    return fail('GEOMETRY', 'Independent Shell cap could not retain one exact L cavity with its chosen corner.');
+  const regions = cavity.regions;
+  return { ...hollow, caps: [{ z: z0, regions, tag: `${id}.floor` }, { z: z1, regions, tag: `${id}.ceiling` }] };
+}
+
+/** The eight original faces enclose one internal shell whose floor and ceiling oppose each other. */
+function closedLCapCavity(brep: Brep, original: Brep, stock: PrismaticSolid, z0: number, z1: number, id: string): boolean {
+  const [outer, cavity] = brep.bodies[0].shells;
+  const originalNames = new Set(original.faces.map(face => face.name)), outerFaces = brep.faces.filter(face => face.shell === outer);
+  const innerFaces = brep.faces.filter(face => face.shell === cavity);
+  if (outer === cavity || outerFaces.length !== 8 || outerFaces.some(face => !originalNames.has(face.name))
+    || innerFaces.length !== brep.faces.length - 8 || new Set(brep.faces.map(face => face.name)).size !== brep.faces.length) return false;
+  if (!original.faces.every(face => {
+    const matches = outerFaces.filter(candidate => candidate.name === face.name), old = faceGeometry(face), current = matches[0] && faceGeometry(matches[0]);
+    return matches.length === 1 && matches[0].loops.length === 1 && old.kind === 'plane' && current?.kind === 'plane'
+      && old.n.every((value, axis) => value === current.n[axis]) && dot(old.n, sub(current.o, old.o)) === 0;
+  })) return false;
+  const horizontal = brep.faces.filter(face => { const support = faceGeometry(face); return support.kind === 'plane' && Math.abs(support.n[2]) === 1; });
+  const roundoff = 128 * Number.EPSILON * Math.max(1, Math.abs(z0), Math.abs(z1), ...original.vertices.flatMap(vertex => vertex.point.map(Math.abs)));
+  const capAt = (name: string, shell: string, z: number, normal: number) => {
+    const matches = horizontal.filter(face => face.name === name), face = matches[0], support = face && faceGeometry(face);
+    return matches.length === 1 && face.shell === shell && face.loops.length === 1 && support?.kind === 'plane'
+      && support.n[2] === normal && Math.abs(support.o[2] - z) <= roundoff;
+  };
+  const slab = stock.slabs[0];
+  const originals = horizontal.filter(face => originalNames.has(face.name));
+  if (horizontal.length !== 4 || originals.length !== 2
+    || !originals.every(face => { const support = faceGeometry(face); return support.kind === 'plane'
+      && (support.n[2] === -1 && Math.abs(support.o[2] - slab.z0) <= roundoff || support.n[2] === 1 && Math.abs(support.o[2] - slab.z1) <= roundoff); })
+    || !capAt(`${id}.floor`, cavity, z0, 1) || !capAt(`${id}.ceiling`, cavity, z1, -1)) return false;
+  const loops = new Map(brep.loops.map(loop => [loop.id, loop])), uses = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  return innerFaces.every(face => face.loops.length === 1 && face.loops.every(loopId => {
+    const loop = loops.get(loopId);
+    return loop?.coedges.every(useId => {
+      const use = uses.get(useId), edge = use && edges.get(use.edge);
+      return edge && edge.curve.controlPoints.every(point => point[2] >= z0 - roundoff && point[2] <= z1 + roundoff);
+    });
+  }));
+}
+
+/** Authored ownership and the evaluated straight section must describe the same unplaced original L. */
+function originalClosedLShellLimit(reference: string, part: Part, t: Tools): number | undefined {
+  const owner = t.ref(reference, 'Shell join stock'), author = owner.author;
+  if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
+    || (author.draft !== undefined && author.draft !== 0) || part.solid.kind !== 'upright') return undefined;
+  const sketch = t.ref(author.sketch, 'Shell join sketch'), source = sketch.author;
+  if (source?.kind !== 'sketch' || (source.profile !== 'polygon' && source.profile !== 'loop') || source.plane !== undefined
+    || source.holes?.length || source.regions?.length || sketch.result.kind !== 'sketch' || sketch.result.frame
+    || sketch.result.holes?.length || sketch.result.regions?.length) return undefined;
+  const raw = source.profile === 'polygon' ? source.points : source.segments.every(s => s.kind === 'line') ? source.segments.map(s => s.start) : [];
+  if (raw.some(p => p.some(v => typeof v !== 'number'))) return undefined;
+  const points = raw.map(p => [p[0] as number, p[1] as number] as XY), height = t.dim(author.height, 'Shell join stock height'), from = t.dim(author.from ?? 0, 'Shell join stock from');
+  const limit = closedLShellWallLimit(points, height), slabs = part.solid.solid.slabs, slab = slabs[0];
+  if (limit === undefined || slabs.length !== 1 || slab.z0 !== from || slab.z1 !== from + height
+    || slab.regions.length !== 1 || slab.regions[0].holes.length) return undefined;
+  const outer = slab.regions[0].outer;
+  const lines = outer.filter((g): g is Extract<CurveSegment2, { kind: 'line' }> => g.kind === 'line');
+  if (lines.length !== outer.length || closedLShellWallLimit(lines.map(g => g.a), height) !== limit) return undefined;
+  if (!lines.every((g, i) => points.some(p => p[0] === g.a[0] && p[1] === g.a[1])
+    && g.b[0] === lines[(i + 1) % lines.length].a[0] && g.b[1] === lines[(i + 1) % lines.length].a[1])) return undefined;
+  return limit;
 }
 
 // Shell helpers moved from part-model.ts (3b, D361).
@@ -358,7 +634,7 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
  * — the section at z is the intersection of the sections over [z − t, z + t], eroded (exact for lines
  * and arcs); offset walls and ledges meet sharply, as offset faces do. It runs on through open faces.
  */
-function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, fail: Tools['fail']): { hollow: PrismaticSolid; sides: Set<string>; tops: Set<string>; bottoms: Set<string> } {
+function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, fail: Tools['fail'], floorThickness?: number): { hollow: PrismaticSolid; sides: Set<string>; tops: Set<string>; bottoms: Set<string> } {
   const slabs = [...solid.slabs].sort((a, b) => a.z0 - b.z0), rings = slabs.flatMap(s => s.regions.flatMap(r => [r.outer, ...r.holes])), tol = curveTolerance(rings);
   for (let k = 1; k < slabs.length; k++) if (slabs[k].z0 > slabs[k - 1].z1 + tol) fail('CAPABILITY', 'shell works on one body at a time (this one has pieces apart along its height)');
   const zmin = slabs[0].z0, zmax = slabs[slabs.length - 1].z1;
@@ -370,7 +646,7 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
     if (!sides.has(name) && !tops.has(name) && !bottoms.has(name)) fail('SELECTION', `no face named ${name} to open; faces: ${[...tops, ...bottoms, ...sides].slice(0, 12).join(', ')}`);
   }
   const openTop = open.some(n => tops.has(n)), openBottom = open.some(n => bottoms.has(n)), openSides = new Set(open.filter(n => sides.has(n)));
-  const lo = openBottom ? zmin - 1 : zmin + t, hi = openTop ? zmax + 1 : zmax - t;
+  const lo = openBottom ? zmin - 1 : zmin + (floorThickness ?? t), hi = openTop ? zmax + 1 : zmax - t;
   if (!(hi > lo + tol)) fail('PARAMETER', `a wall of ${t} mm leaves no hollow between the top and the bottom`);
   // Heights where the window [z − t, z + t] takes in another section.
   const cuts = [...new Set([lo, hi, ...slabs.slice(1).flatMap(s => [s.z0 - t, s.z0 + t])].filter(z => z >= lo - tol && z <= hi + tol))].sort((a, b) => a - b);

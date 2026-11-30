@@ -1,13 +1,16 @@
 // The v2 `features` group's handlers (R3, moved verbatim from chat/tools.ts's runPartTool): the feature tree's
 // commands, raw nodes, edits and deletes, materials, and the person's rows (stock, frame stock, sections, welds).
 import { commandById, commands, givenValues, shownFields, type Ctx, type Values } from '../../app/commands';
-import { boxShellSelection } from '../../app/boxShellSelection';
-import { updateBoxFootprint } from '../../app/editCommand';
+import { agentRotatePivot } from './agentRotatePivot';
+import { agentVertexMove } from './agentVertexMove';
+import { boxVertexChange, boxVertexDimension, hasBoxVertexFootprintValues } from './agentBoxVertexFootprint';
+import { canSetAgentClosedShellCaps, canSetAgentShellCap, canSetAgentShellCorner } from '../../app/shellCorner';
+import { PIVOT_FACE } from '../../app/pivotFaceCommand';
+import { isEditableBox, isEditableCylinder, updateBoxFootprint } from '../../app/editCommand';
 import { editFields, type BindableField } from '../../app/editFields';
-import { extrudeEndFaceValues } from '../../app/extrudeEndFacePick';
+import { followDraftCornerFillet } from '../../app/draftCornerFinish';
 import { editSavedOffsetFaceCommand } from '../../app/offsetFaceEdit';
 import { currentOffsetBody } from '../../app/nativeOffsetFace';
-import { extrudeCommand } from '../../app/profileCommands';
 import { smoothScrewAngleField, smoothScrewAngleKey, smoothScrewWindingRule, smoothScrewPitchAdvance, smoothScrewPitchField, smoothScrewPitchKey, smoothScrewTurns, smoothTurnAngleKey, smoothTurnAngleLimit, smoothTurnWidthBounds, smoothTurnWidthInvalid, smoothTurnWidthKey } from '../../app/smoothLoftTurn';
 import { hasLineArcScrewSections, hasLineArcTurnSections } from '../../app/lineArcScrew';
 import { dropStaleMade, exactSemicylinderRadialBoreSource, exactSemicylinderWallAfterReplacement, featureLabel, isAnnularReplacementSource, prefixDoc, withNode, type ModelNode, type StudioDoc } from '../../engine/doc';
@@ -16,6 +19,7 @@ import { detachFaceEndExtrude } from '../../engine/faceEndExtrude';
 import { currentFaceEndDistance } from '../../engine/part';
 import { isExactThickenEdit } from '../../engine/exactThickenEdit';
 import { DIRECT_RULED_COMMAND, proposeDirectRuledCommand } from '../directRuledProposal';
+import { DIRECT_GUIDED_FILL_COMMAND, proposeDirectGuidedFillCommand } from '../directGuidedFillProposal';
 import { DIRECT_THICKEN_COMMAND, proposeDirectThickenCommand } from '../directThickenProposal';
 import { loadPersonRows } from '../rows';
 import { ROWS_NOT_FROM_PERSON } from '../../engine/rowFiles';
@@ -40,10 +44,16 @@ import { firstProblem, isRefusal } from '../../engine/refusal';
 import { REFERENCE_CODES } from '../../engine/schema/references';
 import { addParameters, bindParameter, parameterUses, PARAMETER_CODES, removeParameter, renameParameter, withParameters, type Binding } from '../../engine/parameters';
 import { bodyKeyFor, featureId } from '../../engine/ids';
+import { pairedRacetrackCavityDepthKey, rectangularSweepCavityWidthKey } from '../../app/rectangularSweepCavityEdit';
 import { sweepSourceRevision } from '../sweepSource';
 import { isReferencePlaneEdit } from '../../app/offsetPlanePick';
 import { preparePairedFixedSpanHoleEdit } from '../../app/patternHoleSpacing';
-import { editSketchCorner, sketchEditChamfers, sketchEditCorners, sketchEditFillets } from './sketchCorner';
+import { editSketchCorner, sketchEditChamfers, sketchEditCorners, sketchEditFillets, sketchEditTwoDistanceChamfers } from './sketchCorner';
+import { editSavedPivotHinge, readSavedPivotHinge, savedPivotHingeKey } from './pivotHingeEdit';
+import { editSavedSweepPath, readSavedSweepPath } from './sweepPathEdit';
+import { editSweepCavityDepth, editSweepCavityWidth, readSweepCavityDepth, readSweepCavityWidth } from './sweepCavityWidthEdit';
+import { extrudeReviewedDraft, extrudeToReviewedFace } from './reviewedExtrude';
+import { reviewedShellWallsProblem } from './reviewedShellWalls';
 
 /** Commands the chat can run (the ones that build; sketch-mode and measure UI actions are tools of their own). */
 // (Loft takes sketches picked in the studio, Align a face clicked there; chat writes a loft node with
@@ -54,6 +64,10 @@ export const CHAT_COMMANDS = commands.filter(c => c.build && c.id !== 'loft' && 
 
 /** What each command needs selected and what its values mean. */
 export const COMMAND_DOCS: Record<string, { selection: string; values: Record<string, string> }> = {
+  rib: {
+    selection: 'Pass one exact original top or bottom native face name in faces and expectedRevision from query.rebuild for the same base part. Use proposals.propose to stage the attached Rib for Studio review.',
+    values: { length: 'positive X length in mm', width: 'positive Y width in mm', height: 'positive outward protrusion in mm', x: 'world X centre in mm', y: 'world Y centre in mm' },
+  },
   'ruled-turn': {
     selection: 'Use features.command with values.sketch and expectedRevision from query.rebuild. Requires one standalone rectangle.',
     values: { sketch: 'stable sketch ID from query.summary', height: 'positive height in mm', angle: 'signed degrees from −450 to +450' },
@@ -71,20 +85,25 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   text: { selection: 'none: creates a standalone solid', values: { text: 'one scalar run, without shaping or kerning', font: 'JSON FontSource descriptor of an already loaded static TTF, prepared by fontFromBytes or the Studio font chooser', size: 'em height in model units', height: 'positive extrusion height', tolerance: 'explicit quadratic-to-chord deviation', tracking: 'extra spacing between scalars' } },
   'cylindrical-wrap': { selection: 'faces: [one selected merged cylinder wall]; the operation binds its original +Y native half and uses its first quarter', values: { u0: 'native U start, strictly above 0', u1: 'native U end, strictly below 0.5 and above u0', v0: 'native V start, strictly above 0', v1: 'native V end, strictly below 1 and above v0', height: 'positive outward height, must equal the source radius; one rectangle only, no text or holes' } },
   'text-relief': { selection: 'faces: [one uniquely named flat +Z top face of one supported upright solid]', values: { text: 'one scalar run without shaping or kerning', font: 'JSON FontSource of an already loaded static TTF', size: 'em height', depth: 'positive relief depth; engrave keeps a bottom web', tolerance: 'quadratic chord deviation, also added to boundary clearance', tracking: 'extra scalar spacing', x: 'world X of the baseline', y: 'world Y of the baseline', mode: 'emboss | engrave' } },
-  extrude: { selection: 'For To face, give one exact native face name in faces and the current expectedRevision. Otherwise use the newest finished sketch no feature uses yet.', values: {
+  extrude: { selection: 'For a distance Draft, give one stable sketch ID and the current expectedRevision. For To face, also give one exact native face name in faces. Without a sketch ID, Extrude uses the newest unused finished sketch or the selected planar face.', values: {
     h: 'distance along the sketch normal', draft: 'wall draft degrees (0: straight)', op: 'join | new | cut (only for a sketch drawn on a body face)',
     depth: 'distance | through (a cut only) | to-face (new body at a named native face)',
-    sketch: 'for to-face only: stable finished sketch ID from query.summary. Send only values.sketch and values.depth.',
+    sketch: 'stable finished sketch ID from query.summary. For a distance Draft on a standalone sketch, send sketch, numeric h and nonzero numeric draft, with optional depth: distance. For To face, send only sketch and depth: to-face.',
   } },
   revolve: { selection: 'none: the newest finished sketch no feature uses yet', values: { axis: 'y | x: the sketch axis to turn about', deg: 'angle, up to 360', op: 'join | new | cut (sketch on a body face)' } },
   pipe: { selection: 'none: the newest finished sketch no feature uses yet', values: { h: 'straight run before and after the bend', bend: 'bend radius', bendAngle: 'bend angle', toward: 'x | -x | y | -y', op: 'join | new | cut (sketch on a body face)' } },
   'sweep-curve': { selection: 'none: provide the sketch and Direct curve IDs from query.summary', values: {
-    sketch: 'stable ID of a finished sketch. On a straight path or single arc use one closed line-and-arc outline and up to one strictly interior circular hole. A single arc needs clearance from the bend axis. Line–arc, arc–line, line–arc–line, arc–line–arc and both coplanar two-arc paths accept a disk with an optional concentric bore or a bend-aligned rectangle. A pair of perpendicular quarter arcs accepts a circular disk with an optional concentric bore and optional straight tangent inlet and outlet spans. A closed circle accepts a disk with an optional concentric bore or an aligned rectangle with an optional centered rectangular opening. A bend-aligned rectangular duct accepts one centered rectangular opening. Closed-circle and line–arc ducts accept two rectangular openings that are radially centered and axially separated. An arc–line duct also accepts this paired section. A line–arc–line duct also accepts this paired section. An opposite-turn arc–line–arc duct accepts this paired section. Same-turn arc–line–arc ducts also accept this paired section. Line–arc–line–arc ducts accept this paired section with same-turn or opposite-turn bends when the straight lead stays separate from the second bend. Line–arc–line–arc–line ducts accept this paired section with opposite-turn bends and tangent straight connections at both ends. Two directly joined opposite-turn arcs accept this paired section. Two directly joined unequal-radius same-turn arcs accept this paired section. Leave clearance from the bend axes and positive wall clearance around every opening.',
+    sketch: 'stable ID of a finished sketch. On a straight path or single arc use one closed line-and-arc outline and up to one strictly interior circular hole. A single arc needs clearance from the bend axis. Line–arc, arc–line, line–arc–line, arc–line–arc and both coplanar two-arc paths accept a disk with an optional concentric bore or a bend-aligned rectangle. A pair of perpendicular quarter arcs accepts a circular disk with an optional concentric bore and optional straight tangent inlet and outlet spans. A closed circle accepts a disk with an optional concentric bore or an aligned rectangle with an optional centered rectangular opening. A closed racetrack accepts a disk with an optional concentric bore or a bend-aligned rectangle with one centered opening or two radially centered, axially separated rectangular cavities. A bend-aligned rectangular duct accepts one centered rectangular opening. Closed-circle and line–arc ducts accept two rectangular openings that are radially centered and axially separated. An arc–line duct also accepts this paired section. A line–arc–line duct also accepts this paired section. An opposite-turn arc–line–arc duct accepts this paired section. Same-turn arc–line–arc ducts also accept this paired section. Line–arc–line–arc ducts accept this paired section with same-turn or opposite-turn bends when the straight lead stays separate from the second bend. Line–arc–line–arc–line ducts accept this paired section with opposite-turn bends and tangent straight connections at both ends. Two directly joined opposite-turn arcs accept this paired section. Two directly joined unequal-radius same-turn arcs accept this paired section. For the fitted open cubic path, use one square or one convex mixed outline with axis-aligned lines and quarter arcs. Use no holes. The mixed outline is limited to eight sides and its control coordinates must bind exactly within the bounding rectangle. A fitted closed cubic path needs one square with at most one centered square opening. Leave positive clearance around its whole perimeter. Leave clearance from the bend axes and positive wall clearance around every opening.',
     path: 'stable ID of one visible Direct curve; its current path is copied',
     pathRevision: 'revision of that curve from query.summary; changed geometry requires a new proposal',
-    representation: 'required: exact-straight for one straight segment, or exact for a 30°–120° circular arc with an optional tangent lead or tail, or with both. Exact also accepts two coplanar tangent circular arcs of opposite curvature or two coplanar tangent unequal-radius arcs that turn in the same direction (30°–120° per arc). Exact accepts two tangent quarter arcs in perpendicular planes with a circular disk or a concentric annulus and optional straight tangent inlet and outlet spans. One straight tangent span can separate two coplanar bends that turn in the same or opposite directions. A closed circle uses four rational quadratic quarter spans. Join any mixed path as rational quadratic spans. The path starts at the outer profile’s area centroid. Creates a new body.',
+    guide: 'optional visible Direct closed cubic curve ID for a fitted closed path. Its knots must match the rail. The projected rail-to-guide vector orients the section X axis.',
+    guideRevision: 'required with guide. Use its current revision from query.summary.',
+    sweepFrame: 'fitted closed cubic only. automatic (default) or frenet. Frenet uses the principal normal and needs nonzero curvature throughout. Omit a section guide in Frenet mode.',
+    sweepTwist: 'fitted closed cubic only. Signed midpoint twist in degrees (−180 to 180). Returns to zero at the seam.',
+    sweepScale: 'fitted closed cubic only. Positive midpoint scale factor. Returns to 1 at the seam.',
+    representation: 'required: exact-straight for one straight segment, or exact for a 30°–120° circular arc with an optional tangent lead or tail, or with both. Exact also accepts two coplanar tangent circular arcs of opposite curvature or two coplanar tangent unequal-radius arcs that turn in the same direction (30°–120° per arc). Exact accepts two tangent quarter arcs in perpendicular planes with a circular disk or a concentric annulus and optional straight tangent inlet and outlet spans. One straight tangent span can separate two coplanar bends that turn in the same or opposite directions. A closed circle uses four rational quadratic quarter spans. A closed racetrack uses two equal straight spans and two equal semicircles made from tangent quarter spans. Join mixed line-and-arc paths as rational quadratic spans. For a fitted native open path, use a regular nonplanar cubic rail with continuous velocity. Use uniform weights for several spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats. At a triple knot, the two velocities must match. A fitted closed cubic path has matching endpoints, common positive weights and two to eight well-spaced spans. Velocity and acceleration must match at each join, including the seam. The solver distributes the closure correction by rail length. Read sweep_fit from query.summary for the sampled deviation and closed-path correction. The path starts at the outer profile’s area centroid. Creates a new body.',
   } },
-  'offset-face': { selection: 'Distance: faces [source]. A paired line–arc–line Exact Sweep accepts a signed distance at its original straight inlet or outlet. A paired arc–line accepts its original straight outlet. An opposite-turn paired line–arc–line–arc–line Exact Sweep accepts its original straight inlet or outlet. A perpendicular quarter-arc Exact Sweep with a concentric bore and both straight spans accepts a signed distance at either original straight end. To plane: faces [source, reference] in that order, on distinct current solids. On a paired Exact Sweep, only the original five-span inlet and outlet accept To plane. The original perpendicular annular inlet and outlet also accept To plane.', values: { offsetMode: 'distance (default) | to-plane (direct native source face and a parallel reference face)', d: 'distance along the face normal: + out (material added), − in (taken off)' } },
+  'offset-face': { selection: 'Distance: faces [source]. An original upright rectangular or convex polygon extrusion accepts a signed distance on an exact wall. A paired line–arc–line Exact Sweep accepts a signed distance at its original straight inlet or outlet. A paired arc–line accepts its original straight outlet. An opposite-turn paired line–arc–line–arc–line Exact Sweep accepts its original straight inlet or outlet. A perpendicular quarter-arc Exact Sweep with a concentric bore and both straight spans accepts a signed distance at either original straight end. To plane: faces [source, reference] in that order, on distinct current solids. On a paired Exact Sweep, only the original five-span inlet and outlet accept To plane. The original perpendicular annular inlet and outlet also accept To plane.', values: { offsetMode: 'distance (default) | to-plane (direct native source face and a parallel reference face)', d: 'distance along the face normal: + out (material added), − in (taken off)' } },
   'replace-face': { selection: 'Give faces [source, reference] on distinct current solids. The source can be a supported extrusion face, a straight cylinder or tube cap, a rectangular through-bore plate cap, the original Exact semicylinder upper cap, or either original straight cap of a five-span paired Exact Sweep. The reference must be tilted. For a paired sweep cap it must stay inside its original straight span. Either original cap can follow one inward tilted replacement of the opposite cap.', values: {} },
   box: { selection: 'none (or a top face to stack on)', values: { w: 'width along X', d: 'depth along Y', h: 'height along Z', x: 'min corner X', y: 'min corner Y', z: 'base Z' } },
   cylinder: { selection: 'none', values: { r: 'radius', h: 'height', x: 'centre X', y: 'centre Y', z: 'base Z' } },
@@ -137,25 +156,39 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   prism: { selection: 'none', values: { n: 'sides (3–12)', s: 'size across the flats', h: 'height', x: 'centre X', y: 'centre Y', z: 'base Z' } },
   hole: { selection: 'faces: [one flat face facing ±X/±Y/±Z]', values: { type: 'through | blind | blind-drill (fixed 118° point on the original rectangular stock top) | counterbore | countersink (90°) | tapped', d: 'diameter (tapped: the tap drill, set from thread)', depth: 'flat-bottom blind depth (also tapped with tend blind)', drillDepth: 'positive cylindrical depth for blind-drill; the conical point adds to total depth', cd: 'counterbore diameter', ch: 'counterbore depth', csd: 'countersink diameter at the face', thread: 'tapped: M3 | M4 | M5 | M6 | M8 | M10 | M12 (coarse, cosmetic thread)', tend: 'tapped: through | blind', pat: 'one | row | circle (copies on the face, the first at x, y)', pn: 'copies in all (2–64)', pa: 'row: step along the first axis', pb: 'row: step along the second axis', qa: 'circle: its centre, first axis', qb: 'circle: its centre, second axis', x: 'centre, first axis of the face plane (Z face: X; X face: Y; Y face: X)', y: 'centre, second axis (Z face: Y; X face: Z; Y face: Z)' } },
   chamfer: { selection: 'edges: [edges of one body]', values: { distance: 'chamfer distance' } },
-  draft: { selection: 'faces: flat side faces of one body square to the pull axis. Use disjoint faces, two adjacent or three distinct sides of an exact rectangular box at its pull-start plane, or every side of an extruded body with +Z pull.', values: { deg: 'draft angle in degrees (positive: the top leans in), below 45', pull: 'the pull axis: z (default) | -z | x | -x | y | -y; each face turns about the body\'s end facing away from it' } },
+  draft: {
+    selection: 'faces: flat side faces of one body square to the pull axis. Use disjoint faces, two adjacent or three distinct sides of an exact rectangular box at its pull-start plane, or every side of an extruded body with +Z pull. With a fixed interior neutral and z or -z pull, select two to five consecutive original walls or all six original walls of an upright convex hexagonal extrusion by name. The complete six-wall cycle also supports authored Z rotations and translations with a fixed world Z neutral. For one original coaxial annular extrusion, select either or both complete walls by name with z or -z pull. On a placed cardinal XY sketch, select both complete walls.',
+    values: {
+      deg: 'draft angle in degrees, below 45 in size. Positive removes material in the pull direction, which widens an inner bore or narrows an outside wall.',
+      pull: 'pull axis: z (default) | -z | x | -x | y | -y',
+      neutral: 'optional fixed world coordinate along the pull axis in mm. Omit for the body end by default.',
+      neutralMode: 'optional explicit neutral selection: fixed | auto. Sending neutral alone selects fixed.',
+    },
+  },
+  [PIVOT_FACE]: { selection: 'Give the current expectedRevision, one exact native face in faces, and its original straight edge in edges. Use a rectangular extrusion, or a side wall and original cap edge of a convex polygon extrusion. The stock can include Move and Rotate.', values: { deg: 'signed angle in degrees, nonzero and below 45 in size. Positive tilts inward.' } },
   'face-thread': { selection: 'faces: [one whole cylindrical face: a shaft or a hole (its tap drill)]', values: { pitch: 'thread pitch (the user\'s size data, else say it is an estimate)', d: 'nominal diameter: a hole\'s thread only (a shaft\'s is its own)', len: 'threaded length from the end (0: the whole face)', end: '+ (the end further along the axis) | -', relief: 'groove width where the thread stops at a shoulder (default one pitch)', clear: 'a hole\'s thread only: its clearance on a bolt\'s, mm (default 0.04, a modelled nut\'s)', hand: 'right (default) | left' } },
   'face-fillet': { selection: 'faces: [two faces of one body: two flat ones not parallel; a flat one and a round one across its axis (a boss, a rim, a hole: whole round) or along it (a tube on a plate, a shaft\'s flat); two parallel round ones (bosses joined); a cone, sphere or torus with a plane or cylinder about its axis (a tapered boss, a countersink, a ball on a stem, a dome, a bead); or planes and cylinders at any angle (a pipe tee, a tilted pin or hole: the rolling ball, slower). They need not touch — a chamfer or step between them is replaced; every corner they make is rounded]', values: { r: 'fillet radius (mm)' } },
   'full-round': { selection: 'faces: [flat tops of one body facing +Z, each an axis-aligned rectangle: a rib or wall top]', values: { along: 'auto (each face\'s longer side) | x | y' } },
   fillet: { selection: 'edges: [edges of one body]', values: { radius: 'fillet radius (with endRadius: at the chain\'s start)', endRadius: 'optional: the radius at the other end of one open chain (0: the same); the radius varies along it', stationMode: 'ends (default) | interior | two-interior. Interior controls need one original straight edge. Two interior controls need a convex edge outside a tangent chain.', stationAt: 'first interior position in percent from the authored start, strictly between 0 and 100', stationRadius: 'positive radius in mm at the first interior position', station2At: 'two-interior only: second position in percent, after stationAt and below 100', station2Radius: 'two-interior only: positive radius in mm at station2At', shape: 'optional section: circular (default) | conic | g2 (curving as the faces do at the contacts)', rho: 'conic: 0–1 exclusive (0.5 a parabola; smaller flatter, larger fuller)', tension: 'g2: 0–1 exclusive (default 0.5)' } },
   decimate: { selection: 'bodies: [one mesh body] (an imported STL, OBJ or scan: facet faces)', values: { keep: 'per cent of the triangles to keep (1–99)', maxError: 'mm: no collapse past it (0: none)', crease: 'degrees: also keep edges sharper than this (0: only the regions\u2019 boundaries and open edges)' } },
-  shell: { selection: 'faces to open on one body, or one body for a closed hollow', values: {
+  shell: { selection: 'Choose distinct faces to open on one body, or choose one body for a closed hollow. For an original full capsule Revolve, use one or both complete hemisphere names from query.summary. Pass expectedRevision from query.rebuild for the reviewed part.', values: {
     t: 'uniform wall thickness in mm',
-    wallMode: 'uniform | per-face. For per-face, give expectedRevision from query.rebuild, one exact original face of an upright rectangular extrusion, and all five kept wall values. Omit the wall at the opening.',
+    join: 'default | sharp | arc. Sharp and Round need expectedRevision from query.rebuild and one exact original upright L body ID or its single original end cap name.',
+    wallMode: 'uniform | per-face | separate-floor | separate-ceiling | separate-caps. Give expectedRevision from query.rebuild. For a closed rectangular Shell, name its original body and supply all six thicknesses. For an open rectangular Shell, name one or two original faces, three original faces sharing a corner or including an opposite pair, or four original faces leaving two adjacent walls. Give every kept wall thickness. For separate-floor, name the single exact original top cap of an upright L or circular extrusion and supply t and floorThickness. For separate-ceiling, name the single exact original bottom cap of an upright L or circular extrusion and supply t and ceilingThickness. For separate-caps, name one original upright L or cylindrical body and supply t, floorThickness, and ceilingThickness. On an L body the inner corner can be Default, Sharp, or Round.',
+    floorThickness: 'positive literal floor thickness in mm for separate-floor or separate-caps',
+    ceilingThickness: 'positive literal ceiling thickness in mm for separate-ceiling or separate-caps',
     bottomWall: 'bottom thickness in mm', frontWall: 'front thickness in mm', rightWall: 'right thickness in mm',
     backWall: 'back thickness in mm', leftWall: 'left thickness in mm', topWall: 'top thickness in mm',
   } },
-  move: { selection: 'bodies: [one body]', values: { x: 'ΔX', y: 'ΔY', z: 'ΔZ', ax: 'to X (the box corner; the HUD keeps it with ΔX — give one of the two)', ay: 'to Y', az: 'to Z' } },
-  rotate: { selection: 'bodies: [one body]', values: { axis: 'x | y | z', angle: 'degrees', px: 'pivot x mm (default: the body\'s centre)', py: 'pivot y mm', pz: 'pivot z mm' } },
+  move: { selection: 'Choose one body for ordinary Move. For mode=vertex-to-vertex, give two exact native straight edges from query.summary in source, destination order and the current expectedRevision from query.rebuild. Use proposals.propose for Studio review.',
+    values: { x: 'ΔX', y: 'ΔY', z: 'ΔZ', ax: 'to X (the box corner; the HUD keeps it with ΔX — give one of the two)', ay: 'to Y', az: 'to Z', mode: 'vertex-to-vertex: place one original native vertex at the other', sourceEndpoint: 'from | to on the first edge', destinationEndpoint: 'from | to on the second edge' } },
+  rotate: { selection: 'Choose one body for ordinary Rotate. For about=edge or about=vertex, give one exact native edge name from query.summary in edges and expectedRevision from query.rebuild for the same standalone solid. Stage with proposals.propose for Studio review.',
+    values: { axis: 'x | y | z for ordinary Rotate or about=vertex', angle: 'signed degrees (for about=edge or about=vertex, nonzero with magnitude below 360)', px: 'pivot x mm (default: the body\'s centre)', py: 'pivot y mm', pz: 'pivot z mm', about: 'edge: use the exact straight X, Y or Z edge as the axis and give angle. vertex: use one exact native endpoint as the pivot and give endpoint, axis and angle.', endpoint: 'from | to, matching the named edge in query.summary, for about=vertex' } },
   scale: { selection: 'bodies: [one body]', values: { factor: 'uniform factor (1 = unchanged)', px: 'pivot x mm (default: the body\'s centre)', py: 'pivot y mm', pz: 'pivot z mm' } },
   mount: { selection: 'faces: [one flat face facing ±X/±Y/±Z]', values: { row: 'a mount row\'s id (the person\'s datasheet rows, loaded with features.load_rows kind mounts)', x: 'the output axis on the face, first axis (as hole)', y: 'the output axis, second axis', turn: '0 | 90 | 180 | 270 (degrees about the face\'s normal)', pilot: 'through | recess (the pilot its depth, the shaft through), for a row with a pilot depth' } },
   fastener: { selection: 'none', values: { kind: 'hex-bolt (ISO 4017) | socket-screw (ISO 4762) | csk-screw (ISO 10642, countersunk: the head sinks below z, its top flush) | hex-nut (ISO 4032) | washer (ISO 7089)', size: 'M3 | M4 | M5 | M6 | M8 | M10 | M12 (coarse pitch)', length: 'bolt/screw length in mm, from the size\'s standard lengths (ISO 4017 for hex bolts, ISO 4762 for cap screws, ISO 10642 for countersunk screws, overall; as text, e.g. "20")', joint: 'free (on its own) | nut (through a clearance hole: washer + nut under the far face, `grip` below the seat) | tapped (into a tapped hole)', grip: 'with joint nut: the clamped thickness in mm below the seat (the bolt must reach grip + washer + nut + 2 pitches)', x: 'axis X', y: 'axis Y', z: 'seat Z: heads, nuts and washers sit on it, a shank goes down from it (a hole\'s rim)', insert: 'part (its features join this part) | instance (a part of its own placed in the assembly: in the bill of materials, mated like any part)', model: 'hex-bolt and hex-nut: cosmetic (a plain cylinder, the thread drawn) | modelled (the ISO 68-1 thread as helical B-spline faces: true shape and mass)' } },
   duplicate: { selection: 'bodies: [one body]', values: { dx: 'copy offset X', dy: 'copy offset Y', dz: 'copy offset Z' } },
-  mirror: { selection: 'bodies: [one body]', values: { plane: 'yz | xz | xy', at: 'where the plane crosses its axis (yz: X; 0: through the origin)', result: 'combined (default) | reflected (sheet body, YZ at X = 0)' } },
+  mirror: { selection: 'bodies: [one body]', values: { plane: 'yz | xz | xy', at: 'where the plane crosses its axis (yz: X; 0: through the origin)', result: 'combined (default) | reflected (sheet body, XY, XZ or YZ through the origin)' } },
   'linear-pattern': { selection: 'bodies: [one body]', values: { axis: 'x | y | z', distanceMode: 'spacing (default) | span (One body only)', spacing: 'mm between copies in spacing mode', span: 'positive first-to-last distance in mm in span mode', count: 'copies including the original', result: 'one (one output) | separate (each its own body) | join-plate (rectangular boss on its original plate, X or Y, spacing mode)' } },
   'fill-feature-pattern': { selection: 'bodies: [one current unsuppressed subtract result]', values: { source: 'optional stable feature ID of an earlier Subtract in a contiguous chain of original rectangular through-Subtracts on the same stock, or the first original circular through-Subtract followed by one original rectangular through-Subtract. Requires expectedRevision from query.rebuild.', region: 'stable sketch index to capture one closed straight world XY region snapshot; later sketch edits do not change it', anchorX: 'authored reference X', anchorY: 'authored reference Y', spacing: 'positive X distance at most 10000', count: 'columns 1–64', spacing2: 'positive Y distance at most 10000', count2: 'rows 1–64; count × count2 at most 64 including original' } },
   'curve-feature-pattern': { selection: 'bodies: [one current unsuppressed Subtract result]', values: {
@@ -208,47 +241,37 @@ function checkFeatureRevision(state: ChatState, expectedRevision: unknown, actio
     });
 }
 
-async function extrudeToReviewedFace(state: ChatState, args: Record<string, unknown>, values: Record<string, unknown>,
-  evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
-  if (args.expectedRevision === undefined || typeof values.sketch !== 'string' || Object.keys(values).length !== 2
-      || !Array.isArray(args.faces) || args.faces.length !== 1 || typeof args.faces[0] !== 'string' || !args.faces[0].trim()
-      || args.bodies !== undefined || args.edges !== undefined || args.point !== undefined || state.partOf)
-    return fail(state, 'Extrude to face needs the current expectedRevision, one exact native face name, and only values.depth and values.sketch for this base part.',
-      { code: 'COMMAND_INPUT' });
-  const { doc, bodies } = state, sketch = values.sketch, face = args.faces[0];
-  const matches = doc.nodes.flatMap((node, index) => node.id === sketch ? [index] : []);
-  const index = matches[0], source = doc.nodes[index];
-  if (matches.length !== 1 || source?.kind !== 'sketch' || source.suppressed || source.held)
-    return fail(state, 'Extrude to face needs one active finished sketch with the given ID.', { code: 'COMMAND_INPUT' });
-  const { selection, unknown } = resolveNames(bodies, { faces: [face] }, true);
-  if (unknown.length || selection.faces.length !== 1)
-    return fail(state, 'Extrude to face needs one unique original native face on the current part.', { code: 'COMMAND_INPUT' });
-  const [hit] = selection.faces;
-  if (bodies[hit.body].mesh.faces[hit.face].nativePlaneName !== face)
-    return fail(state, 'Extrude to face needs the exact original planar face name.', { code: 'COMMAND_INPUT' });
-  const ctx: Ctx = { doc, bodies, selection: { bodies: [], faces: [], edges: [], sketches: [index] }, viewportEndFace: true };
-  const picked = extrudeEndFaceValues(ctx, { depth: 'to-face' }, hit);
-  if (!picked)
-    return fail(state, 'Extrude to face needs one original planar face of a current solid.', { code: 'COMMAND_INPUT' });
-  let next: StudioDoc;
-  try { next = extrudeCommand.build!(ctx, picked); }
-  catch (error) {
-    if (isRefusal(error, 'VALUE', 'BAD_REFERENCE')) return fail(state, error.message, { code: 'COMMAND_INPUT' });
-    throw error;
-  }
-  return accept(state, next, evaluate, options, 'Extrude to face', { sketch, target: face,
-    added: [`${doc.nodes.length}: Extrude to face`] });
-}
-
 async function runCommandTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   if (args.command === DIRECT_RULED_COMMAND.command) return proposeDirectRuledCommand(state, args, evaluate, options);
+  if (args.command === DIRECT_GUIDED_FILL_COMMAND.command) return proposeDirectGuidedFillCommand(state, args, evaluate, options);
   if (args.command === DIRECT_THICKEN_COMMAND.command) return proposeDirectThickenCommand(state, args, evaluate, options);
   const refusal = checkFeatureRevision(state, args.expectedRevision, 'COMMAND');
   if (refusal) return refusal;
   const cmd = commandById(String(args.command));
   if (!cmd?.build) return fail(state, `Unknown command "${String(args.command)}". Commands: ${CHAT_COMMANDS.join(', ')}.`);
-  if (cmd.id === 'extrude' && isObj(args.values) && args.values.depth === 'to-face')
-    return extrudeToReviewedFace(state, args, args.values, evaluate, options);
+  const rib = cmd.id === 'rib';
+  if (rib) {
+    const face = Array.isArray(args.faces) && args.faces.length === 1 ? args.faces[0] : undefined;
+    if (state.partOf || args.expectedRevision === undefined || typeof face !== 'string'
+      || list(args.edges).length || list(args.bodies).length || args.point !== undefined
+      || state.bodies.flatMap(body => body.mesh.faces.filter(candidate => candidate.nativePlaneName === face)).length !== 1)
+      return fail(state, 'Rib needs the current expectedRevision and one exact original native face name in the base part.', { code: 'COMMAND_INPUT' });
+    if (args.values !== undefined && (!isObj(args.values) || Object.values(args.values).some(value => !Number.isFinite(value))))
+      return fail(state, 'Rib values must be finite numbers in mm.', { code: 'COMMAND_INPUT' });
+  }
+  if (cmd.id === PIVOT_FACE) {
+    const face = Array.isArray(args.faces) && args.faces.length === 1 ? args.faces[0] : undefined;
+    const edge = Array.isArray(args.edges) && args.edges.length === 1 ? args.edges[0] : undefined;
+    if (args.expectedRevision === undefined || typeof face !== 'string' || typeof edge !== 'string'
+      || list(args.bodies).length || args.point !== undefined
+      || state.bodies.flatMap(body => body.mesh.faces.filter(candidate => candidate.nativePlaneName === face)).length !== 1
+      || state.bodies.flatMap(body => body.mesh.edges.filter(candidate => candidate.nativeLine && candidate.names.length === 1 && candidate.names[0] === edge)).length !== 1)
+      return fail(state, 'Pivot face needs the current expectedRevision and exact, unique names for one native face and its straight edge.', { code: 'COMMAND_INPUT' });
+  }
+  if (cmd.id === 'extrude' && isObj(args.values)) {
+    if (args.values.depth === 'to-face') return extrudeToReviewedFace(state, args, args.values, evaluate, options);
+    if (Object.hasOwn(args.values, 'sketch')) return extrudeReviewedDraft(state, args, args.values, evaluate, options);
+  }
   const sketchTurn = cmd.id === 'ruled-turn' || cmd.id === 'smooth-turn' || cmd.id === 'smooth-screw';
   if (sketchTurn) {
     if (args.expectedRevision === undefined)
@@ -269,9 +292,38 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   }
   if (deleteFace && selection.faces.length !== sel.names.faces.length)
     return fail(state, 'Delete face needs distinct original faces; duplicate names or aliases of the same face are not supported.');
+  if (cmd.id === 'shell' && new Set(sel.names.faces).size !== sel.names.faces.length)
+    return fail(state, 'Shell needs distinct face names for its openings. Send each opening once.', { code: 'COMMAND_INPUT' });
   const point = Array.isArray(args.point) && args.point.length === 3 ? args.point.map(Number) as [number, number, number] : undefined;
   let given = isObj(args.values) ? args.values : {};
+  if (cmd.id === 'draft' && Object.hasOwn(given, 'neutral') && !Object.hasOwn(given, 'neutralMode'))
+    given = { ...given, neutralMode: 'fixed' };
   const perFaceShell = cmd.id === 'shell' && given.wallMode === 'per-face';
+  const separateShellCaps = cmd.id === 'shell' && given.wallMode === 'separate-caps';
+  const separateShellCap = cmd.id === 'shell'
+    ? given.wallMode === 'separate-floor' ? 'floor' : given.wallMode === 'separate-ceiling' ? 'ceiling' : undefined
+    : undefined;
+  if (separateShellCap) {
+    const thickness = given[`${separateShellCap}Thickness`], opening = separateShellCap === 'floor' ? 'top' : 'bottom';
+    if (state.partOf || args.expectedRevision === undefined || args.bodies !== undefined || args.edges !== undefined ||
+      args.point !== undefined || typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0 ||
+      !canSetAgentShellCap({ doc: state.doc, bodies: state.bodies, selection }, args.faces, separateShellCap)) {
+      return fail(state, `A separate Shell ${separateShellCap} needs a revision, one exact original upright L or circular ${opening} face and a positive numeric ${separateShellCap} thickness.`, { code: 'COMMAND_INPUT' });
+    }
+  }
+  if (separateShellCaps) {
+    const caps = [given.floorThickness, given.ceilingThickness];
+    if (state.partOf || args.expectedRevision === undefined || args.faces !== undefined || args.edges !== undefined || args.point !== undefined
+      || caps.some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+      || !canSetAgentClosedShellCaps({ doc: state.doc, bodies: state.bodies, selection }, args.bodies))
+      return fail(state, 'Separate Shell floor and ceiling need a revision, one exact original upright L or cylindrical body ID and two positive numeric thicknesses.', { code: 'COMMAND_INPUT' });
+  }
+  if (cmd.id === 'shell' && (given.join === 'sharp' || given.join === 'arc')) {
+    if (args.expectedRevision === undefined)
+      return fail(state, 'An explicit Shell inner corner needs expectedRevision from query.rebuild for the same part.', { code: 'COMMAND_INPUT' });
+    if (state.partOf || args.point !== undefined || !canSetAgentShellCorner({ doc: state.doc, bodies: state.bodies, selection }, args.bodies, args.faces))
+      return fail(state, 'An explicit Shell inner corner needs one exact original body ID for a closed upright L extrusion, or its single original end cap name.', { code: 'COMMAND_INPUT' });
+  }
   const toPlane = isReferencePlaneEdit(cmd.id, { offsetMode: typeof given.offsetMode === 'string' ? given.offsetMode : '' });
   const [sourceFace, referenceFace] = selection.faces;
   if (toPlane && (sel.names.faces.length !== 2 || selection.faces.length !== 2 ||
@@ -279,8 +331,21 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     return fail(state, `${cmd.id === 'offset-face' ? 'Offset face to plane' : cmd.label} needs two unique native face names in source, reference order.`);
   let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: toPlane ? { ...selection, faces: [sourceFace] } : selection, pick: point };
   let cutSource: { source: string; target: string; body: string } | undefined;
-  if (cmd.id === 'sweep-curve') {
-    const { sketch, path, pathRevision, representation, ...other } = given;
+  let rotatePivot: { edge: string; endpoint?: 'from' | 'to' } | undefined;
+  let moveReferences: Values | undefined;
+  if (cmd.id === 'rotate' && Object.hasOwn(given, 'about')) {
+    const pivot = agentRotatePivot(ctx, args, given, state.partOf);
+    if ('error' in pivot) return fail(state, pivot.error, { code: 'COMMAND_INPUT' });
+    rotatePivot = pivot;
+    given = pivot.values;
+  } else if (cmd.id === 'move' && given.mode === 'vertex-to-vertex') {
+    const move = agentVertexMove(ctx, args, given, state.partOf);
+    if ('error' in move) return fail(state, move.error, { code: 'COMMAND_INPUT' });
+    ctx = move.context;
+    moveReferences = move.references;
+    given = {};
+  } else if (cmd.id === 'sweep-curve') {
+    const { sketch, path, pathRevision, representation, guide, guideRevision, ...other } = given;
     if (typeof sketch !== 'string' || typeof path !== 'string' || !sketch.trim() || !path.trim()
       || typeof pathRevision !== 'string' || !/^[0-9a-f]{64}$/.test(pathRevision))
       return fail(state, 'Sweep needs a stable sketch ID, a visible Direct curve ID and its revision from query.summary.');
@@ -295,8 +360,18 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     const source = await sweepSourceRevision(state.doc, path);
     if ('error' in source) return fail(state, source.error);
     if (source.revision !== pathRevision) return fail(state, 'The Sweep path geometry changed. Read the current curve and make a new proposal.');
+    if (other.sweepFrame === 'frenet' && (guide !== undefined || guideRevision !== undefined))
+      return fail(state, 'Choose Frenet or a section guide.');
+    if (guide !== undefined || guideRevision !== undefined) {
+      if (representation !== 'exact' || typeof guide !== 'string' || guide === path
+        || typeof guideRevision !== 'string' || !/^[0-9a-f]{64}$/.test(guideRevision))
+        return fail(state, 'Guided Sweep needs a distinct guide curve ID and its revision from query.summary.');
+      const copied = await sweepSourceRevision(state.doc, guide);
+      if ('error' in copied) return fail(state, copied.error);
+      if (copied.revision !== guideRevision) return fail(state, 'The Sweep guide geometry changed. Read the current curve and make a new proposal.');
+    }
     ctx = { ...ctx, selection: { ...selection, sketches: [index] }, direct: [path] };
-    given = { ...other, representation };
+    given = { ...other, representation, ...(typeof guide === 'string' ? { guide } : {}) };
   } else if (sketchTurn) {
     const { sketch, ...other } = given;
     if (typeof sketch !== 'string' || !sketch.trim())
@@ -326,25 +401,13 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     cutSource = { source, target: featureId(state.doc.nodes, body.ref.node), body: body.key };
   }
   if (perFaceShell) {
-    if (args.expectedRevision === undefined)
-      return fail(state, 'Per-face Shell needs expectedRevision from query.rebuild for the same part.', { code: 'COMMAND_INPUT' });
-    const name = sel.names.faces[0];
-    if (!Array.isArray(args.faces) || args.faces.length !== 1 || selection.faces.length !== 1
-      || selection.edges.length || selection.bodies.length || args.point !== undefined
-      || state.bodies[sourceFace.body]?.mesh.faces[sourceFace.face]?.nativePlaneName !== name
-      || state.bodies.flatMap(body => body.mesh.faces.filter(face => face.nativePlaneName === name)).length !== 1)
-      return fail(state, 'Per-face Shell needs one exact original native face as its opening.', { code: 'COMMAND_INPUT' });
-    const box = boxShellSelection(ctx);
-    if (!box)
-      return fail(state, 'Per-face Shell needs an original face of one upright rectangular extrusion.', { code: 'COMMAND_INPUT' });
-    const invalid = box.walls.filter(({ key }) => !Object.hasOwn(given, key) || !Number.isFinite(given[key]));
-    if (invalid.length)
-      return fail(state, `Give a finite thickness in mm for each kept wall: ${invalid.map(({ key }) => key).join(', ')}.`, { code: 'COMMAND_INPUT' });
+    const problem = reviewedShellWallsProblem(ctx, sel.names, args, given);
+    if (problem) return fail(state, problem, { code: 'COMMAND_INPUT' });
   }
   const avail = cmd.available(ctx);
   if (!avail.ok) return fail(state, `${cmd.label} can’t run: ${avail.reason}`);
   const fieldMode: Values | undefined = cmd.id === 'sweep-curve' ? { representation: String(given.representation) }
-    : perFaceShell ? { wallMode: 'per-face' } : undefined;
+    : perFaceShell || separateShellCap || separateShellCaps ? { wallMode: String(given.wallMode) } : undefined;
   const fields = cmd.fields?.(ctx, fieldMode) ?? [];
   const bad = Object.keys(given).filter(k => !fields.some(f => f.key === k));
   if (bad.length) return fail(state, `${cmd.label} has no value ${bad.map(k => `"${k}"`).join(', ')}; its values are ${fields.map(f => `${f.key} (${f.label})`).join(', ') || 'none'}.`);
@@ -359,8 +422,12 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   // (A command's own refusal — its build throws it — comes back as the tool's, the part unchanged; O14's typed ones among them.)
   let next: StudioDoc;
   try { next = cmd.build(ctx, values); } catch (e) { return fail(state, `${cmd.label}: ${e instanceof Error ? e.message : String(e)}`); }
-  const shown: Values = {};
+  const shown: Values = { ...moveReferences };
   if (cutSource) shown.source = cutSource.source;
+  if (rotatePivot) {
+    shown.edge = rotatePivot.edge;
+    if (rotatePivot.endpoint) shown.endpoint = rotatePivot.endpoint;
+  }
   for (const field of shownFields(fields, values)) shown[field.key] = field.kind === 'file' ? field.filename(values[field.key]) ?? 'Font file' : values[field.key];
   const offset = next.nodes[state.doc.nodes.length];
   if (toPlane && offset?.kind === 'offset-face' && offset.target && state.doc.nodes[offset.parent.node]?.kind === 'sweep-curve') {
@@ -506,7 +573,7 @@ function featureEditFields(state: ChatState, index: number, parameters?: StudioD
   return fields;
 }
 
-async function listFeatureEditFields(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
+async function listFeatureEditFields(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate): Promise<ToolOutcome> {
   const { doc } = state, { nodes } = doc, { index } = args;
   if (typeof index !== 'number' || !Number.isInteger(index) || !nodes[index])
     return fail(state, `No feature at index ${String(index)}. Use get_part_summary to find its current index.`, { code: 'EDIT_FIELDS_INDEX' });
@@ -522,19 +589,61 @@ async function listFeatureEditFields(state: ChatState, args: Record<string, unkn
     return { key, label, kind, value, ...(field.kind === 'choice' ? { options: field.options } : {}) };
   });
   if (wall) fields.push({ key: savedWallDistanceKey, label: 'Offset distance', kind: 'number', unit: 'mm', value: wall.distance });
+  const pivot = await readSavedPivotHinge(state, index, evaluate);
+  if (pivot) fields.push({ ...pivot.field, value: pivot.values[savedPivotHingeKey] });
+  const sweepPath = readSavedSweepPath(state, index);
+  if (sweepPath) fields.push({ ...sweepPath.field, value: '' });
+  for (const cavity of [readSweepCavityWidth(state, index), readSweepCavityDepth(state, index)]) if (cavity) fields.push({ key: cavity.key, label: cavity.label, kind: cavity.kind, unit: cavity.unit,
+    value: cavity.get(nodes), integerRange: cavity.integerRange });
   const label = featureLabel(nodes[index], index, nodes);
   const corners = args.includeSketchCorners === true ? { sketchCorners: sketchEditCorners(doc, index) } : {};
   const chamfers = args.includeSketchCorners === true ? sketchEditChamfers(doc, index) : [];
+  const twoDistanceChamfers = args.includeSketchCorners === true ? sketchEditTwoDistanceChamfers(doc, index) : [];
   const fillets = args.includeSketchCorners === true ? sketchEditFillets(doc, index) : [];
   return { state, content: json({ index, id: featureId(nodes, index), label, revision: revisionOf(doc), fields, ...corners,
-    ...(chamfers.length ? { sketchChamfers: chamfers } : {}), ...(fillets.length ? { sketchFillets: fillets } : {}) }),
+    ...(chamfers.length ? { sketchChamfers: chamfers } : {}),
+    ...(twoDistanceChamfers.length ? { sketchTwoDistanceChamfers: twoDistanceChamfers } : {}),
+    ...(fillets.length ? { sketchFillets: fillets } : {}) }),
     isError: false, changed: false, summary: `${fields.length} edit fields for ${label}` };
 }
 
 async function editFeatureTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   const refusal = checkFeatureRevision(state, args.expectedRevision, 'EDIT');
   if (refusal) return refusal;
-  const given = isObj(args.values) ? args.values : {};
+  let given = isObj(args.values) ? args.values : {}, index = Number(args.index);
+  if (Object.hasOwn(given, 'sweepFrame') && (args.expectedRevision === undefined || args.feature !== undefined || Object.keys(given).length !== 1))
+    return fail(state, 'A Sweep frame edit needs the current part revision and only sweepFrame.');
+  if ((Object.hasOwn(given, 'sweepTwist') || Object.hasOwn(given, 'sweepScale'))
+    && (args.expectedRevision === undefined || args.feature !== undefined
+      || Object.keys(given).some(key => key !== 'sweepTwist' && key !== 'sweepScale')))
+    return fail(state, 'A Sweep section edit needs the current part revision and only sweepTwist or sweepScale values.');
+  if (state.doc.nodes[index]?.kind === 'sweep-curve' && (Object.hasOwn(given, 'sweepGuide') || Object.hasOwn(given, 'guideRevision'))) {
+    const { sweepGuide, guideRevision } = given;
+    if (args.expectedRevision === undefined || args.feature !== undefined || Object.keys(given).length !== 2
+      || typeof sweepGuide !== 'string' || typeof guideRevision !== 'string' || !/^[0-9a-f]{64}$/.test(guideRevision))
+      return fail(state, 'A Sweep guide edit needs the expected part revision and only sweepGuide and its guideRevision.');
+    const copied = await sweepSourceRevision(state.doc, sweepGuide);
+    if ('error' in copied) return fail(state, copied.error);
+    if (copied.revision !== guideRevision) return fail(state, 'The Sweep guide geometry changed. Read the current curve and make a new proposal.');
+    given = { sweepGuide };
+  }
+  if (Object.hasOwn(given, pairedRacetrackCavityDepthKey))
+    return editSweepCavityDepth(state, args, given, evaluate, options);
+  if (Object.hasOwn(given, rectangularSweepCavityWidthKey))
+    return editSweepCavityWidth(state, args, given, evaluate, options);
+  if (Object.hasOwn(given, 'pathRevision') || (Object.hasOwn(given, 'path') && state.doc.nodes[index]?.kind === 'sweep-curve'))
+    return editSavedSweepPath(state, args, given, evaluate, options);
+  let boxFeature: ModelNode | undefined;
+  if (hasBoxVertexFootprintValues(given)) {
+    const dimension = boxVertexDimension(given);
+    if (!options.proposal) return fail(state, `Use proposals.propose and approve the Box vertex ${dimension} edit in Studio.`, { code: 'EDIT_INPUT' });
+    const box = boxVertexChange(state, args, given);
+    if ('error' in box) return fail(state, box.error, { code: 'EDIT_INPUT' });
+    if ('height' in box) {
+      index = 1;
+      given = { h: box.height };
+    } else boxFeature = box.feature;
+  }
   const detach = Object.hasOwn(given, 'detachToDistance');
   if (detach && (given.detachToDistance !== true || args.expectedRevision === undefined || typeof args.index !== 'number'
     || args.feature !== undefined || Object.keys(given).length !== 1 || args.sketchChamfer !== undefined
@@ -553,17 +662,23 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
   if (editWallDistance && (args.expectedRevision === undefined || args.feature !== undefined || Object.keys(given).length !== 1))
     return fail(state, 'Edit a supported saved wall Offset with only values.offsetDistance and the current expectedRevision from query.render or query.rebuild.',
       { code: 'EDIT_INPUT' });
-  const index = Number(args.index), nodes = state.doc.nodes;
+  const editPivotHinge = Object.hasOwn(given, savedPivotHingeKey);
+  if (editPivotHinge && (args.expectedRevision === undefined || typeof args.index !== 'number' || args.feature !== undefined
+    || args.sketchChamfer !== undefined || args.sketchRound !== undefined || args.retainBoxCommand !== undefined
+    || Object.keys(given).length !== 1))
+    return fail(state, 'Edit a saved Pivot face with only values.hingeEdge, its index and the current expectedRevision.', { code: 'EDIT_INPUT' });
+  const nodes = state.doc.nodes;
   if (!Number.isInteger(index) || !nodes[index]) return fail(state, `There is no feature ${String(args.index)} (features 0–${nodes.length - 1}).`);
   const chamfer = args.sketchChamfer !== undefined;
   const round = args.sketchRound !== undefined;
   if ((chamfer || round) && ((chamfer && round) || args.expectedRevision === undefined || args.feature !== undefined
     || args.values !== undefined || args.retainBoxCommand !== undefined))
     return fail(state, 'Pass only index, expectedRevision and one sketch corner edit.', { code: 'EDIT_INPUT' });
-  const retainBox = args.retainBoxCommand === true;
+  const retainBox = boxFeature !== undefined || args.retainBoxCommand === true;
   if (args.retainBoxCommand !== undefined && (!retainBox || args.feature === undefined || args.values !== undefined || nodes.length !== 2 || index !== 0))
     return fail(state, 'Retaining the Box command requires a replacement sketch for one standard Box.');
   if (editWallDistance) return editReviewedWallDistance(state, index, given[savedWallDistanceKey], evaluate, options);
+  if (editPivotHinge) return editSavedPivotHinge(state, index, given[savedPivotHingeKey], evaluate, options);
   let next: ModelNode[];
   if (detach) {
     const node = nodes[index];
@@ -584,11 +699,12 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
     if (result.node === nodes[index]) return fail(state,
       round ? 'The selected Fillets already have this radius.' : 'The selected Chamfers already have this distance.', { code: 'EDIT_INPUT' });
     next = dropStaleMade(nodes, nodes.map((node, at) => at === index ? result.node : node));
-  } else if (args.feature !== undefined) {
-    const why = checkNode(args.feature, nodes.slice(0, index), state.doc.parameters, state.doc.frames?.sections, state.partOf ? null : state.doc.instances ?? []);
+  } else if (boxFeature !== undefined || args.feature !== undefined) {
+    const replacement = boxFeature ?? args.feature;
+    const why = checkNode(replacement, nodes.slice(0, index), state.doc.parameters, state.doc.frames?.sections, state.partOf ? null : state.doc.instances ?? []);
     if (why) return fail(state, `Feature ${index}: ${why}`);
     // (The replacement is the same feature: it keeps its id, so the names of its faces stay.)
-    next = nodes.map((n, i) => i === index ? { ...withFollowed(state.doc, args.feature as ModelNode), id: n.id } : n);
+    next = nodes.map((n, i) => i === index ? { ...withFollowed(state.doc, replacement as ModelNode), id: n.id } : n);
     if (retainBox) {
       const updated = updateBoxFootprint(nodes, next, index);
       if (updated === next) return fail(state, 'Change a Box extent while retaining its minimum corner and command limits.');
@@ -631,7 +747,11 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
           if (Math.abs(v) > limit)
             return fail(state, `The existing Smooth Turn takes an angle from −${limit}° to +${limit}°.`, { code: 'EDIT_INPUT' });
         }
-        next = f.set(next, v);
+        if (key === 'h' && v >= 1 && Object.keys(given).length === 1 && node.kind === 'extrude' && node.made &&
+          (isEditableBox(nodes, index - 1) || (nodes.length === 2 && isEditableCylinder(nodes, index - 1)))) {
+          const { made } = node;
+          next[index] = { ...node, height: v, made: { ...made, values: { ...made.values, h: v } } };
+        } else next = f.set(next, v);
       }
       else if (f.kind === 'choice') { if (!f.options.some(o => o.value === v)) return fail(state, `"${key}" is one of ${f.options.map(o => o.value).join(', ')}.`); next = f.set(next, String(v)); }
       else next = f.set(next, Boolean(v));
@@ -647,8 +767,17 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
   if (held) return fail(state, held);
   const paired = preparePairedFixedSpanHoleEdit(state.doc, next, index);
   if ('error' in paired) return fail(state, `${paired.error.title}. ${paired.error.hint}`, { kept: 'the part is unchanged' });
+  const candidate = prefixDoc({ ...state.doc, nodes: paired.nodes }, paired.nodes.length);
+  if (!state.partOf && nodes[index].kind === 'draft' && args.feature === undefined && Object.keys(given).length === 1 && Object.hasOwn(given, 'deg')) {
+    const proved = followDraftCornerFillet(state.doc, candidate, index);
+    if (proved !== candidate) {
+      if (!options.proposal || args.expectedRevision === undefined)
+        return fail(state, 'Propose the Draft angle with the current expectedRevision and approve it in Studio to retain the original Fillet.', { code: 'EDIT_INPUT' });
+      return accept(state, proved, evaluate, options, `edited ${index}: ${featureLabel(proved.nodes[index], index, proved.nodes)} with its original Fillet`);
+    }
+  }
   // (Names later features store, renumbered by this edit, matched again by their geometry: engine/rematch.ts.)
-  const rm = await rematchNames(state.doc, prefixDoc({ ...state.doc, nodes: paired.nodes }, paired.nodes.length), evaluate);
+  const rm = await rematchNames(state.doc, candidate, evaluate);
   if ('error' in rm) return fail(state, rm.error, { kept: 'the part is unchanged' });
   const evaluateEdit: Evaluate = screwField === smoothScrewAngleKey ? async candidate => {
     const result = await evaluate(candidate, index);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
+import { sphericalTrimAreas } from '../dist/brep/spherical-trim-area.js';
+import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
 import { openEdgesByBody } from '../scripts/rb/stages.mjs';
 
 const pi = Math.PI, corner = r => r * r * (1 - pi / 4), k = (10 - 3 * pi) / (12 - 3 * pi);
@@ -174,6 +175,63 @@ test('every edge of a box filleted: strictly valid, watertight, volume and area 
     assert.ok(Math.abs(surfaceAreaOf(o) - area) <= 5e-5 * area, `r ${r} area ${surfaceAreaOf(o)} vs ${area}`);
     m.centroid.forEach((x, k) => assert.ok(Math.abs(x - [a / 2, b / 2, c / 2][k]) < 5e-4, `r ${r} centroid ${m.centroid}`));
   }
+});
+
+test('the exact spherical area belongs to the current complete circular cube Fillet', () => {
+  const side = 20, stock = prism(rect(0, 0, side, side), side, 'e');
+  const all = stock.edges.map(edge => edge.name);
+  for (const radius of [2, 2.5]) {
+    const result = finishBrepEdges(stock, all, radius, 'fillet', 'f');
+    const area = 6 * side ** 2 + (6 * pi - 24) * side * radius + (24 - 8 * pi) * radius ** 2;
+    const strict = checkBrep(result, { strict: true });
+    assert.ok(strict.valid, strict.issues.join('\n'));
+    assert.equal(strict.counts.faces, 34);
+    assert.ok(near(brepSurfaceArea(result), area, 1e-9));
+    const inner = side - 2 * radius;
+    assert.equal(brepSurfaceArea(result), 6 * inner ** 2 + 6 * pi * inner * radius + 4 * pi * radius ** 2);
+    const quadrature = brepSurfaceArea(result, { quadratureSegments: 8 });
+    assert.ok(!near(quadrature, area, 1e-9));
+    assert.ok(near(brepSurfaceArea({ ...result }), area, 1e-9));
+    const moved = transformBrep(result, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [11, 13, 17] });
+    assert.ok(near(brepSurfaceArea(moved), area, 1e-9));
+  }
+  const partial = finishBrepEdges(stock, ['e.side0|e.top', 'e.side1|e.top'], 2, 'fillet', 'm');
+  assert.equal(brepSurfaceArea(partial), brepSurfaceArea(partial, { quadratureSegments: 8 }));
+});
+
+test('a complete unequal cuboid Fillet measures its analytic area without changing explicit quadrature', () => {
+  const width = 40, depth = 30, height = 20.0004;
+  const stock = prism(rect(0, 0, width, depth), height, 'e');
+  const edges = stock.edges.map(edge => edge.name);
+  for (const radius of [2, 2.5]) {
+    const fillet = finishBrepEdges(stock, edges, radius, 'fillet', 'f');
+    const [a, b, c] = [width, depth, height].map(length => length - 2 * radius);
+    const expected = 2 * (a * b + b * c + c * a) + 2 * pi * radius * (a + b + c) + 4 * pi * radius ** 2;
+    const exact = brepSurfaceArea(fillet), quadrature = brepSurfaceArea(fillet, { quadratureSegments: 8 });
+    assert.ok(near(exact, expected, 1e-9));
+    assert.ok(!near(quadrature, expected, 1e-6));
+    assert.ok(near(brepSurfaceArea({ ...fillet }), expected, 1e-9));
+    const report = checkBrep(fillet, { strict: true });
+    assert.ok(report.valid && report.counts.faces === 34);
+  }
+});
+
+test('the sphere boundary area requires the entire carrier tensor and each native trim', () => {
+  const stock = prism(rect(0, 0, 30, 20), 12, 'e');
+  const r = 3, fillet = finishBrepEdges(stock, stock.edges.map(edge => edge.name), r, 'fillet', 'f');
+  const areas = sphericalTrimAreas(fillet);
+  assert.equal(areas.size, 16);
+  assert.ok(near([...areas.values()].reduce((sum, area) => sum + area, 0), 4 * pi * r ** 2, 1e-9));
+  const changed = structuredClone(fillet);
+  const face = changed.faces.find(face => areas.has(face.id));
+  face.surface.controlPoints[1][1][0] += 1e-4;
+  assert.equal(sphericalTrimAreas(changed).has(face.id), false);
+
+  const trim = structuredClone(fillet);
+  const loop = trim.loops.find(loop => loop.id === face.loops[0]);
+  const use = trim.coedges.find(use => use.id === loop.coedges[0]);
+  trim.edges.find(edge => edge.id === use.edge).curve.controlPoints[1][0] += 1e-4;
+  assert.equal(sphericalTrimAreas(trim).has(face.id), false);
 });
 
 

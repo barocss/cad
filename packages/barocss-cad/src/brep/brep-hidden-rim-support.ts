@@ -6,7 +6,7 @@ import type { Curve, Point } from '../types.js';
 import type { FaceGeometry } from './analytic-boolean.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core.js';
 import type { circleOf } from './brep-tessellate.js';
-import { directionOf as circularBoundaryDirection } from './sweep-circular-join-bindings.js';
+import { circularBoundaryDirection } from './sweep-circular-join-bindings.js';
 
 type Circle = NonNullable<ReturnType<typeof circleOf>>;
 type Plane = Extract<FaceGeometry, { kind: 'plane' }>;

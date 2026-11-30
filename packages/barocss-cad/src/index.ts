@@ -412,6 +412,7 @@ export { helicalSweep, compressionSpring, hookedSpring, springDimensions, spring
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh/mesh-repair.js';
 export { isoThreadRadius, threadSolid, type ThreadSolidRequest } from './machine/thread-solid.js';
 export { sweepSolid, type SweepSolidRequest } from './brep/sweep-solid.js';
+export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';
 // B2: a band surface's report (the output's `band`).
 export type { CadBandReport } from './features/band-surface.js';
@@ -452,6 +453,8 @@ export type { MassInertiaAxis } from './brep/axis-inertia.js';
 export { evaluateCadPart, loadCadPart, emptyCadPart, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, outputOf, reevaluate, saveCadPart, CadPartError, CadPartLimits, stepSizeProblem, type GearPlacement, type RackPlacement, FACET_EXPLODE_TRIANGLES, FACET_PREVIEW_TRIANGLES } from './part/part-model.js';
 export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
+export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';
+export type { SplitTopologyKind, SplitTopologySide, SplitTopologySource, SplitTopologyImage, SplitTopologyMapping, SplitTopologySideReceipt, SplitTopologyEvolutionReceipt, SplitTopologyResolution } from './part/split-topology-evolution.js';
 export type { AnalyticBooleanOperation } from './brep/analytic-boolean.js';
 export { curveFaceRegions, locateInRegion, regionInteriorPoint } from './brep/curved-arrangement.js';
 export { revolveProfile, revolveMassProperties } from './features/revolve.js';
@@ -459,7 +462,7 @@ export type { RevolveInput } from './features/revolve.js';
 export { blindDrillPointHeight } from './part/part-blind-drill-hole.js';
 export { finishBrepEdges } from './blend/edge-finish.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
-export { exportStep, importStep, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepTessellatedChars, stepValidationProperties, compareValidationProperties, type StepValidationProperties, type ValidationCheck } from './io/step.js';
+export { exportStep, importStep, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss, stepTessellatedChars, stepValidationProperties, compareValidationProperties, type StepValidationProperties, type ValidationCheck } from './io/step.js';
 export { stepGeometryRecipeKey } from './io/step-import.js';
 export type { StepExportOptions } from './io/step.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';

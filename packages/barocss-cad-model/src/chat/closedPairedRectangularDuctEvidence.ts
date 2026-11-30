@@ -3,7 +3,7 @@ import {
   measureBrepEdgeContinuity, type Brep, type BrepShell, type Curve, type Point,
 } from '@barocss/cad';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';
-import { closedDuctCircle, isolatedDuctShell } from './closedRectangularDuctEvidence';
+import { closedDuctCircle, isolatedDuctShell, outwardDuctCavity } from './closedRectangularDuctEvidence';
 
 interface Source {
   readonly outer: readonly number[];
@@ -49,14 +49,6 @@ function dimensions(source: Source, frame: NonNullable<ReturnType<typeof closedD
   if (!(axialWeb > 10 * tolerance)) return;
   return { exterior: { radial: source.outer[radial], axial: source.outer[axial], interval: [-source.outer[axial] / 2, source.outer[axial] / 2] as Interval },
     cavities, axialWeb };
-}
-
-/** Positive void volume uses a copied outward shell; the original inward orientation is checked separately. */
-function outwardCopy(brep: Brep): Brep {
-  const reverse = (sense: 'forward' | 'reversed') => sense === 'forward' ? 'reversed' as const : 'forward' as const;
-  return { ...brep, faces: brep.faces.map(face => ({ ...face, sense: reverse(face.sense) })),
-    loops: brep.loops.map(loop => ({ ...loop, coedges: loop.coedges.slice().reverse() })),
-    coedges: brep.coedges.map(use => ({ ...use, sense: reverse(use.sense), next: use.prev, prev: use.next })) };
 }
 
 function walls(brep: Brep, shell: BrepShell, names: Set<string>, expected: { radial: number; axial: number; interval: Interval },
@@ -111,7 +103,7 @@ function walls(brep: Brep, shell: BrepShell, names: Set<string>, expected: { rad
   }
   if (seams.length !== 8 || corners.length !== 8 || !(maximumGapMM <= tolerance)) return;
   const analytic = 2 * Math.PI * frame.radius * expected.radial * expected.axial;
-  const mass = brepMassProperties(inward ? outwardCopy(native) : native, 1);
+  const mass = brepMassProperties(inward ? outwardDuctCavity(native) : native, 1);
   const center = add(frame.center, scale(frame.axis, (h0 + h1) / 2));
   if (mass.method !== 'quadrature' || !volumeNear(mass.volume, analytic) || !near(len(sub(mass.centroid, center)), 0)) return;
   return { faces: native.faces.map(face => face.name!), shell: shell.id, seams, corners,

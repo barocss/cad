@@ -6,6 +6,7 @@
 // property newly required) needs a new contract version. (O105: the handlers' own 83-tool list, v1, is no longer served.)
 
 import { GROUPS } from './groups';
+import { stepDigestSchema } from './assemblyStepPresentation';
 
 /** The consolidated tools (A5.3, O11): 13 tools, each action a handler (groups.ts), frozen in `tools-v2.json`; the only surface (O105). */
 export const TOOL_CONTRACT_V2 = 'barocss-cad-tools-v2';
@@ -37,6 +38,18 @@ const heldFinishRecovery = {
 const versionPin = o({ id: str, snapshot: str, revision: str, evidenceRevision: str }, ['id', 'snapshot', 'revision', 'evidenceRevision']);
 const directCandidatePin = o({ proposal: str, proposalRevision: str, baseDirectRevision: str, directRevision: str },
   ['proposal', 'proposalRevision', 'baseDirectRevision']);
+const modelCandidatePin = o({ proposal: str, proposalRevision: str, baseRevision: str, bodySha256: str, assemblySha256: str,
+  reviewRevision: str, orientation: { type: 'string', const: 'opposite' } },
+  ['proposal', 'proposalRevision', 'baseRevision', 'bodySha256', 'reviewRevision']);
+const visualCandidatePin = { anyOf: [directCandidatePin, modelCandidatePin] };
+const placedPlateMeasurement = o({ heightMm: num, volumeMm3: num, boundsMm: o({ min: arr, max: arr }, ['min', 'max']), bodySha256: str },
+  ['heightMm', 'volumeMm3', 'boundsMm', 'bodySha256']);
+const placedHeightReview = o({ occurrence: str, parameter: str, volumeChangeMm3: num,
+  occurrences: { type: 'array', items: o({ occurrence: str, body: str, placement: o({ m: arr, t: arr }, ['m', 't']),
+    before: placedPlateMeasurement, after: placedPlateMeasurement }, ['occurrence', 'body', 'placement', 'before', 'after']) },
+  hardChecks: { type: 'array', items: o({ id: str, measured: { type: ['number', 'null'] }, verdict: { type: 'string', const: 'pass' } },
+    ['id', 'measured', 'verdict']) },
+}, ['occurrence', 'parameter', 'volumeChangeMm3', 'occurrences', 'hardChecks']);
 const footprint = o({ widthMm: num, depthMm: num }, ['widthMm', 'depthMm']);
 const stepIds: JsonSchema = { type: 'array', items: str };
 const savedStepState = o({ index: { type: 'integer', minimum: 0 }, step_id: str, installed: stepIds, active: stepIds, waiting: stepIds, unresolved: stepIds, unassigned: stepIds }, ['index', 'step_id', 'installed', 'active', 'waiting', 'unresolved', 'unassigned']);
@@ -47,8 +60,21 @@ const drawingCalloutFields = { source: str, callouts: { type: 'array',
   items: o({ id: str, view: str, kind: { type: 'string', enum: ['diameter', 'radius'] },
     lines: { type: 'array', items: str, minItems: 1 } }, ['id', 'view', 'kind', 'lines']) },
 } satisfies Record<string, JsonSchema>;
+const drawingSheetImage = o({ mediaType: { type: 'string', const: 'image/svg+xml' }, text: str, sha256: str },
+  ['mediaType', 'text', 'sha256']);
 const nativeJointRead = { body: str, revision: str };
 const nativePoint = { type: 'array', items: num, minItems: 3, maxItems: 3 };
+const nullableStepDigest = { ...stepDigestSchema, type: ['string', 'null'] };
+const stepPresentationFields = {
+  scope: { type: 'string', const: 'saved-static-assembly-step' },
+  step: o({ index: { type: 'integer', minimum: 0 }, id: str, name: str }, ['index', 'id', 'name']),
+  camera: { ...o({ eye: nativePoint, target: nativePoint, up: nativePoint }, ['eye', 'target', 'up']), type: ['object', 'null'] },
+  explode_scale: { type: 'number', minimum: 0, maximum: 2 },
+  visibility: o({ waiting_policy: { type: 'string', const: 'hide' }, shown: stepIds, hidden_by_document: stepIds }, ['waiting_policy', 'shown', 'hidden_by_document']),
+  installed: stepIds, active: stepIds, waiting: stepIds, unresolved: stepIds,
+  evidence: o({ reference_digest: nullableStepDigest, checklist_digest: nullableStepDigest }, ['reference_digest', 'checklist_digest']),
+  model_revision: stepDigestSchema, revision: stepDigestSchema,
+} satisfies Record<string, JsonSchema>;
 const curveSample = o({ parameter: num, magnitude: num, point: nativePoint, vector: nativePoint },
   ['parameter', 'magnitude', 'point', 'vector']);
 const READ: Record<string, JsonSchema | null> = {
@@ -73,8 +99,8 @@ const READ: Record<string, JsonSchema | null> = {
       o({ status: { type: 'string', const: 'unavailable' }, reason: { type: 'string', enum: ['non-tangent', 'derivative-unavailable'] } }, ['status', 'reason']),
     ] },
   }, ['body', 'revision', 'unit', 'status', 'edgeId', 'faces', 'sampleCount', 'minimumAngleDegrees', 'maximumAngleDegrees', 'samples']),
-  get_drawing_dimensions: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields,
-    candidate: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields, proposal: str, proposalRevision: str },
+  get_drawing_dimensions: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields, image: drawingSheetImage,
+    candidate: o({ ...drawingRead, dimensions: arr, ...drawingCalloutFields, proposal: str, proposalRevision: str, image: drawingSheetImage, reviewRevision: str },
       [...drawingReadRequired, 'dimensions', 'source', 'callouts', 'proposal', 'proposalRevision']),
   }, [...drawingReadRequired, 'dimensions']),
   calculate_drawing_tolerance_stack: o({ ...drawingRead, method: { type: 'string', const: 'worst-case' }, nominal: str, minimum: str, maximum: str, terms: arr },
@@ -106,8 +132,17 @@ const READ: Record<string, JsonSchema | null> = {
   output_bundle: o({ revision: str, files: arr }, ['revision', 'files']),
   get_part_summary: o({ feature_count: num, facts: obj, parameters: obj, features: arr, bodies: arr, held_finish_recovery: heldFinishRecovery, direct_curves: arr, direct_surfaces: arr, direct_revision: str, note: str, followed_changed: arr, variability: obj }, ['feature_count', 'facts', 'parameters', 'features', 'bodies']),
   get_image_layers: null,
+  measure_photo_pair: o({
+    calibration: o({ name: str, diameterMM: num, frontMMPerPixel: num, sideMMPerPixel: num, registrationToleranceMM: num },
+      ['name', 'diameterMM', 'frontMMPerPixel', 'sideMMPerPixel', 'registrationToleranceMM']),
+    parts: { type: 'array', items: o({ name: str, frontLayer: str, sideLayer: { type: ['string', 'null'] }, widthMM: num, heightMM: num,
+      depthMM: { type: ['number', 'null'] }, topFromReferenceMM: num, widthEvidence: str, heightEvidence: str, depthEvidence: str },
+      ['name', 'frontLayer', 'sideLayer', 'widthMM', 'heightMM', 'depthMM', 'topFromReferenceMM', 'widthEvidence', 'heightEvidence', 'depthEvidence']) },
+    evidence: o({ frontImage: num, sideImage: num, traceRevision: str }, ['frontImage', 'sideImage', 'traceRevision']),
+    unknown: { type: 'array', items: str },
+  }, ['calibration', 'parts', 'evidence', 'unknown']),
   measure: o({ label: str, area: num, length: num, radius: num, distance: num, from: arr, to: arr, angle: num, normalDistance: num, resolved: arr }),
-  mass_properties: o({ bodies: arr, note: str }, ['bodies']),
+  mass_properties: o({ bodies: arr, note: str, revision: str, direct_revision: str }, ['bodies']),
   interference: o({ pairs: arr, note: str }, ['pairs']),
   section: o({ axis: str, at: num, cut: arr }, ['axis', 'at', 'cut']),
   wall_thickness: o({ body: str, thinnest: num, at: arr, face: str, note: str }, ['body']),
@@ -131,6 +166,7 @@ const READ: Record<string, JsonSchema | null> = {
     sketchCorners: { type: 'array', items: o({ point: { type: 'array', items: num, minItems: 2, maxItems: 2 },
       sides: { type: 'array', items: str, minItems: 2, maxItems: 2 } }, ['point', 'sides']) },
     sketchChamfers: { type: 'array', items: o({ bevel: str, distance: num }, ['bevel', 'distance']) },
+    sketchTwoDistanceChamfers: { type: 'array', items: o({ bevel: str, distance: num, outgoingDistance: num }, ['bevel', 'distance', 'outgoingDistance']) },
     sketchFillets: { type: 'array', items: o({ fillet: str, radius: num }, ['fillet', 'radius']) },
   }, ['index', 'id', 'label', 'revision', 'fields']),
   rebuild_report: o({ revision: str, evaluation: num, basis: str, evaluationTime: num, features: arr, built: num, builtTime: num, slowest: { type: ['string', 'null'] }, reused: num, mates: arr, loops: arr, limits: str }, ['revision', 'basis', 'evaluationTime', 'features', 'built', 'builtTime', 'slowest', 'reused', 'mates', 'loops', 'limits']),
@@ -138,13 +174,21 @@ const READ: Record<string, JsonSchema | null> = {
   list_proposals: o({ proposals: arr }, ['proposals']),
   render_views: o({ revision: str, imageSha256: str, legend: obj, views: obj, layout: str, notes: arr,
     directObjects: { type: 'array', items: o({ id: str, name: str, kind: { type: 'string', enum: ['curve', 'surface'] } }, ['id', 'name', 'kind']) },
-    candidate: directCandidatePin },
+    candidate: visualCandidatePin, placedHeightEdit: placedHeightReview },
   ['views', 'revision', 'imageSha256']),
-  inspect: o({ faces: arr, edges: arr, revision: str, unit: { type: 'string', const: 'mm' }, candidate: directCandidatePin,
+  inspect: o({ faces: arr, edges: arr, revision: str, unit: { type: 'string', const: 'mm' }, candidate: visualCandidatePin,
+    placedHeightEdit: placedHeightReview, imageSha256: str,
     curveJoin: o({ curveId: str, parameter: num, point: nativePoint, angleDegrees: num, unit: { type: 'string', const: 'degrees' }, revision: str },
     ['curveId', 'parameter', 'point', 'angleDegrees', 'unit', 'revision']),
     surfacePoint: o({ surfaceId: str, u: num, v: num, point: nativePoint, normal: nativePoint, unit: { type: 'string', const: 'mm' }, revision: str },
-      ['surfaceId', 'u', 'v', 'point', 'normal', 'unit', 'revision']) }),
+      ['surfaceId', 'u', 'v', 'point', 'normal', 'unit', 'revision']),
+    guidedFill: o({
+      surfaceId: str, sources: o({ seam: str, first: str, second: str, guide: str, donor: str }, ['seam', 'first', 'second', 'guide', 'donor']),
+      boundaryMaximumGapMM: num, guideMaximumGapMM: num, seamNormalAngleBoundDegrees: num, sampleCount: num,
+      topology: o({ kind: { type: 'string', const: 'sheet' }, closed: { type: 'boolean', const: false },
+        faceCount: num, edgeCount: num, openEdges: num }, ['kind', 'closed', 'faceCount', 'edgeCount', 'openEdges']),
+      revision: str,
+    }, ['surfaceId', 'sources', 'boundaryMaximumGapMM', 'guideMaximumGapMM', 'seamNormalAngleBoundDegrees', 'sampleCount', 'topology', 'revision']) }),
   select: o({ ok: bool, selected: obj }, ['ok']),
   checkpoint: o({ ok: bool, checkpoint: str, model_hash: str, checkpoints: arr }, ['ok', 'checkpoint']),
   // (CG6, DA-8: a version and a branch change the version log, not the document, as a checkpoint keeps a snapshot.)
@@ -157,7 +201,8 @@ const READ: Record<string, JsonSchema | null> = {
   subd_select: o({ ok: bool, faces: arr, vertices: arr, edges: arr, count: num, cageRevision: str }, ['ok']),
   drawing_issues: o({ sheet: obj, issues: arr }, ['sheet', 'issues']),
   tolerance_suggestions: o({ mode: str, suggestions: arr }, ['mode', 'suggestions']),
-  get_assembly: o({ base: obj, instances: arr, mates: arr, note: str, assembly_steps: savedInstructions }, ['base']),
+  get_assembly: o({ base: obj, instances: arr, mates: arr, note: str, assembly_steps: savedInstructions,
+    assembly_step_presentation: o(stepPresentationFields, Object.keys(stepPresentationFields)) }, ['base']),
   list_library: o({ libraries: arr, note: str }, ['libraries']),
   check_printability: o({ direction: { type: ['object', 'null'] }, rules: arr }, ['rules']),
   link_inertia: o({ links: arr }, ['links']),
@@ -179,7 +224,7 @@ const READ: Record<string, JsonSchema | null> = {
   get_joints: o({ version: num, base: str, links: arr, joints: arr, loops: arr, couplings: arr, problems: arr, notes: arr, frames: arr }, ['version', 'base', 'links', 'joints', 'loops', 'couplings', 'problems', 'notes']),
 };
 /** Changes that only add (a feature, a part, a mate, a proposal, a library): nothing there before is altered. */
-const ADDS = new Set(['add_assembly_step', 'run_command', 'add_features', 'extrude_image_layer', 'inflate_image_layer', 'add_part', 'add_mate', 'pattern_part', 'insert_part', 'add_library', 'add_library_part', 'propose']);
+const ADDS = new Set(['add_assembly_step', 'run_command', 'add_features', 'extrude_image_layer', 'inflate_image_layer', 'add_part', 'add_mate', 'pattern_part', 'insert_part', 'add_library', 'add_library_part', 'propose', 'propose_photo_pair']);
 /** Changes that may alter or remove what is there; `true`: the same call twice has no further effect. */
 const ALTERS: Record<string, boolean> = {
   load_rows: true, edit_feature: true, delete_feature: true, apply_ops: false, run_script: false, restore: true, restore_best: true, set_requirements: true, set_brief: true, set_material: true, set_stock: true, set_casting: true, set_frame_stock: true, set_parameters: false, set_frame_sections: true, set_welds: true, ask_user: false, add_reference: false, add_datum: false, add_keepout: false, delete_reference_item: true, import_drawing: false, accept_proposal: true,
@@ -208,13 +253,14 @@ export function annotationsOf(name: string): ToolAnnotations {
 export const outputSchemaOf = (name: string): JsonSchema | undefined => READ[name] ?? undefined;
 
 /** Problems of a value against a schema (type, required, properties, items, enum); empty when it conforms. */
-/** The keywords `validate` evaluates; any other (pattern, minLength, anyOf, if/then ...) is ignored, so it must not decide a oneOf. */
-const EVALUATED = new Set(['type', 'properties', 'required', 'items', 'enum', 'const', 'not', 'additionalProperties', 'minimum', 'maximum', 'exclusiveMinimum', 'oneOf', 'description', 'title']);
+/** The keywords `validate` evaluates; other keywords must not decide a oneOf or anyOf. */
+const EVALUATED = new Set(['type', 'properties', 'required', 'items', 'enum', 'const', 'not', 'additionalProperties', 'minimum', 'maximum', 'exclusiveMinimum', 'oneOf', 'anyOf', 'description', 'title']);
 function evaluated(schema: unknown): boolean {
   if (!schema || typeof schema !== 'object') return true;
   const s = schema as JsonSchema;
   if (Object.keys(s).some(k => !EVALUATED.has(k)) || (s.additionalProperties !== undefined && s.additionalProperties !== false)) return false;
-  return Object.values(s.properties ?? {}).every(evaluated) && (s.items === undefined || evaluated(s.items)) && (s.not === undefined || evaluated(s.not)) && (!Array.isArray(s.oneOf) || (s.oneOf as unknown[]).every(evaluated));
+  return Object.values(s.properties ?? {}).every(evaluated) && (s.items === undefined || evaluated(s.items)) && (s.not === undefined || evaluated(s.not)) &&
+    (!Array.isArray(s.oneOf) || (s.oneOf as unknown[]).every(evaluated)) && (!s.anyOf || s.anyOf.every(evaluated));
 }
 export function validate(schema: JsonSchema, value: unknown, at = '$'): string[] {
   const out: string[] = [];
@@ -233,6 +279,7 @@ export function validate(schema: JsonSchema, value: unknown, at = '$'): string[]
   if (schema.not && typeof schema.not === 'object' && !validate(schema.not as JsonSchema, value, at).length) out.push(`${at}: matches a form it must not`);
   // (oneOf is checked only when every form uses keywords this validator evaluates; else a form that matches too much would give a false "matches 2".)
   if (Array.isArray(schema.oneOf) && (schema.oneOf as JsonSchema[]).every(evaluated)) { const fits = (schema.oneOf as JsonSchema[]).filter(s => !validate(s, value, at).length).length; if (fits !== 1) out.push(`${at}: matches ${fits} of the ${schema.oneOf.length} forms, not exactly one`); }
+  if (schema.anyOf?.every(evaluated) && !schema.anyOf.some(form => !validate(form, value, at).length)) out.push(`${at}: matches none of the allowed forms`);
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const rec = value as Record<string, unknown>;
     for (const k of schema.required ?? []) if (!(k in rec)) out.push(`${at}.${k}: missing`);

@@ -1,5 +1,11 @@
+import { useStudioDirectCommit } from './state/useStudioDirectCommit';
+import { adoptStudioDocument, canChangeStudioDocument, type StudioDocumentUndo } from './state/studioDocumentAdoption';
+import { useFitTableCommit } from './state/useFitTableCommit';
+import { useVertexExtrudeEntry } from './state/useVertexExtrudeEntry';
+import { useBoxDimensionEntry } from './state/useBoxDimensionEntry';
 import { useStudioSheetPatterns } from './app/useStudioSheetPatterns';
-import { useStudioModelEvaluation, type RouteEvaluationHandoff, type StudioParameterEdit } from './state/useStudioModelEvaluation';
+import { useStudioEvaluatedSource, useStudioModelEvaluation, type RouteEvaluationHandoff, type StudioParameterEdit } from './state/useStudioModelEvaluation';
+import { useStudioWorkerRecovery } from './state/useStudioWorkerRecovery';
 import { useStudioInspectionViews } from './app/useStudioInspectionViews';
 import { useStudioMeasurementReadouts, useStudioMeasurementSession } from './app/useStudioMeasurementReadouts';
 import { selectedInstanceActions } from './assembly/selectedInstanceActions';
@@ -19,11 +25,12 @@ import { useStudioKeyboard } from './app/useStudioKeyboard';
 import { useFilletEndpointDisplay } from './state/useFilletEndpointDisplay';
 import { createCommandReferencePicking, type CommandPickScope } from './app/commandReferencePicking';
 import { retireStudioNotice, type StudioNotice } from './app/studioNotice';
-import { filletStationInputKey } from './app/filletEndpoints';
-import { readFilletPickedEdgeHighlight, type FilletPickedEdgeRequest } from './app/filletPickedEdgeHighlight';
+import { useStudioPartInsertion } from './app/studioPartInsertion';
+import { readFilletPickedEdgeHighlight } from './app/filletPickedEdgeHighlight';
 import { useSketchReopenCamera } from './sketch/useSketchReopenCamera';
 import { useBrowserActions } from './app/useBrowserActions';
-import { createCommandApplyQueue } from './state/commandApply';
+import { useStudioCommandSession } from './state/useStudioCommandSession';
+import { useStudioPreferences } from './app/useStudioPreferences';
 import { useStudioCommandApply } from './state/useStudioCommandApply';
 import { sketchOffsetTarget } from './app/sketchOffsetTarget';
 import { useStudioReferenceReview } from './app/useStudioReferenceReview';
@@ -31,6 +38,7 @@ import { bodyTopologyCounts } from './ui/bodyTopologyLabel';
 import { viewportRecoveryToast } from './viewport/viewportRecovery';
 import { useSpecificationActions } from './state/useSpecificationActions';
 import { useViewportPicking, type ViewportMenu } from './viewport/useViewportPicking';
+import { currentSolidMoveVertices, currentSolidVertexPick } from './viewport/vertexPick';
 import { useViewportHoleRegions } from './viewport/useViewportHoleRegions';
 import { isOutlinePickIssue, studioSketchViewportActions } from './viewport/studioSketchViewportActions';
 import { sewPreviewDirect } from './viewport/sewPreviewDirect';
@@ -51,6 +59,10 @@ import { useModelChecks } from './state/useModelChecks';
 import { ViewContextMenu } from './ui/ViewContextMenu';
 import { useCommandPreview } from './state/useCommandPreview';
 import { DirectInspector } from './ui/DirectInspector';
+import { BridgeCurvePanel } from './ui/BridgeCurvePanel';
+import { useBridgeCurve } from './app/useBridgeCurve';
+import { DirectFillPanel } from './ui/DirectFillPanel';
+import { useDirectFill } from './app/useDirectFill';
 import { ModelTools } from './ui/ModelTools';
 import { useStudioHistoryHandles } from './viewport/useStudioHistoryHandles';
 import { useModelAppearance } from './viewport/useModelAppearance';
@@ -72,12 +84,10 @@ import { DeleteDependentsDialog } from './ui/DeleteDependentsDialog';
 import { useFeatureHistory } from './state/useFeatureHistory';
 import { createStudioHistoryControls } from './state/studioHistoryControls';
 import { useDocumentHistoryActions } from './state/useDocumentHistoryActions';
-import { useAlignHistoryPreview } from './app/useAlignHistoryPreview';
-import { useOppositeFlangeRadiusPreview } from './app/useOppositeFlangeRadiusPreview';
-import { carrySketchSelection } from './state/profileSelection';
+import { useStudioHistoryPreviews } from './app/useStudioHistoryPreviews';
+import { commitStudioModel } from './state/studioModelCommit';
 import { ModelBrowser } from './ui/ModelBrowser';
-import { RequirementsBrowser } from './ui/RequirementsBrowser';
-import { DesignHistory } from './ui/DesignHistory';
+import { StudioBrowserPanels } from './ui/StudioBrowserPanels';
 import { InterferenceInspector } from './ui/MeasurementInspector';
 import { useInterferenceCheck } from './state/useInterferenceCheck';
 import { useLiveMeasurement } from './state/useLiveMeasurement';
@@ -86,44 +96,39 @@ import { useDirectCurveCurvature } from './app/useDirectCurveCurvature';
 import { useNativeEdgeInspection } from './app/useNativeEdgeInspection';
 import { MeshFileDialogs } from './files/MeshFileDialogs';
 import { useRouteBundleEditor } from './state/useRouteBundleEditor';
-import { prepareCutPatternLaunch } from './app/commandLaunchContext';
-import { prepareStudioFeatureCommand, useStudioCommandEntry } from './app/useStudioCommandEntry';
+import { launchStudioCommand } from './app/studioCommandLaunch';
+import { useStudioCommandEntry } from './app/useStudioCommandEntry';
 import { moveRenderAppearance } from './app/moveRenderAppearance';
-import { curvePatternInputKey, curvePatternDocumentProblem, directCommandDocument, insertedCurvePartProblem, prepareDirectCurveCandidate, type DirectCurveEdit } from './app/directCurveCandidate';
-import { createRoundedInsetHistoryEdit, LINKED_INSET_EXTRUDE } from './app/roundedInsetCommand';
-import { ReferenceDecisions } from './ui/ReferenceDecisions';
+import { curvePatternInputKey, directCommandDocument } from './app/directCurveCandidate';
+import { createRoundedInsetHistoryEdit } from './app/roundedInsetCommand';
 import { useRobotExports } from './robot/useRobotExports';
 import { RobotInspector } from './robot/RobotInspector';
 import { useHistoryReferenceActions } from './app/useHistoryReferenceActions';
-import { filletLaunchAvailability, filletType } from './app/filletFamily';
-import { currentNativePlanePick, SKETCH_AT_MIDPOINT } from './app/midpointSketch';
+import { filletType } from './app/filletFamily';
 import { createInsetSourceReview } from './sketch/insetSourceReview';
-import { PROJECT_TO_SKETCH } from './app/materialFootprint';
-import { launchDerivedSketch } from './app/launchDerivedSketch';
 import { useModelExports } from './files/useModelExports';
 import { ModelExportDialogs } from './files/ModelExportDialogs';
 import { StepExportPanel } from './files/StepExportPanel';
-import { changesBeyondVariability } from './app/documentChanges';
 import { sameMeshes, withMasses, samePlacement } from './app/bodyResults';
 import { sketchRegion } from './app/sketchControls';
 import { createDocumentReplacement, type ReplacementIntent } from './app/documentReplacement';
 import { createStudioVersionActions } from './app/studioVersionActions';
 import { createStudioDocumentEntryActions } from './app/studioDocumentEntryActions';
+import { createStudioChatTurnActions } from './app/studioChatTurnActions';
 import { createStudioParameterActions } from './app/studioParameterActions';
-import { activeKey, type Active } from './app/commandState';
+import { createStudioAssemblyCommits, createStudioAssemblyFeatureActions } from './app/studioAssemblyChanges';
+import type { Active } from './app/commandState';
+import { useStudioShapePlacement } from './app/useStudioShapePlacement';
 import { emptySel, NO_INSTANCES, BROWSER_PLACEMENT, PALETTE_EXTRA } from './app/studioConstants';
-import { routeMessage } from './app/routeSession';
 import { CursorReadout } from './ui/CursorReadout';
 import { revokePersonRowFiles, isPersonRowFiles, type PersonRowFiles } from '@barocss/cad-model/engine/rowFiles';
 import { Profiler, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { EngineClient, type ProposalOverlay } from './engine/client';
-import { beginWork, createWorkOwnership, finishWork, invalidateWork, reserveAcceptedChange, stopOwnedWork, workEditRefusal, type WorkHistory } from './state/workOwnership';
+import { EngineClient } from './engine/client';
+import { createWorkOwnership, finishWork, workEditRefusal, type WorkHistory } from './state/workOwnership';
 import type { OpenScope } from './state/openOwnership';
-import { scheduleProjectOpenFit } from './app/projectOpenFit';
-import { prepareSignedFinishOpen, verifyStoredNativeOpen } from './files/documentFile';
+import { createStudioProjectCallbacks } from './app/studioProjectCallbacks';
 import type { SectionPick } from './viewport/useSectionSelection';
 import { useViewportSelectionPresentation } from './viewport/useViewportSelectionPresentation';
-import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import { usePlacedCandidatePreview } from './viewport/usePlacedCandidatePreview';
 import { usePlacedBodyEvaluation, type PlacedBodyMap } from './app/usePlacedBodyEvaluation';
 import { acceptedPlacedSketchSnaps } from './viewport/placedSketchSnaps';
@@ -131,28 +136,23 @@ import { supportsPlacedBoxSnapRotation } from './viewport/placedBoxSnap';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
 import { bearingFaceInput } from './app/bearingEdit';
 import { usePlacedBearingEditor } from './app/usePlacedBearingEditor';
-import { carryOver, featureLabel, fmt, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import { featureId, nextSerial } from '@barocss/cad-model/engine/ids';
-import { modelHash } from '@barocss/cad-model/chat/spec';
-import { captureSignatures, type Problem as RefProblem } from '@barocss/cad-model/engine/references';
+import { featureLabel, fmt, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { nextSerial } from '@barocss/cad-model/engine/ids';
+import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
-import { commands, patchValues, refOf, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
-import type { MeasurePick } from '@barocss/cad-model/app/measure';
-import { captureMeasureTarget, type PlacedMeasureSource } from './app/measureTargets';
-import { hostsOf, nestedCard, renderKeysOf, singleNested, singleTop, viewportInstanceSelection } from './assembly/nestedSelection';
-import { NestedPartPanel } from './ui/NestedPartPanel';
-import { DRAG_TYPE, snapshotInstanceIsolation, type Spot, type SketchState, type ViewportHandle } from './viewport/Viewport';
+import { commands, refOf, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
+import type { PlacedMeasureSource } from './app/measureTargets';
+import { hostsOf, renderKeysOf, singleTop, viewportInstanceSelection } from './assembly/nestedSelection';
+import { snapshotInstanceIsolation, type SketchState, type ViewportHandle } from './viewport/Viewport';
 import { countRender, onBlockRender } from './devRenders';
 import { AssemblyCutHud } from './ui/AssemblyCutHud';
-import { nextInstanceId } from '@barocss/cad-model/assembly/takenIds';
 import { AssemblyStepsPanel } from './ui/AssemblyStepsPanel';
-import { STEPS_COMMAND, shownSelection as litSelection } from './app/assemblySteps';
+import { shownSelection as litSelection } from './app/assemblySteps';
 import { useAssemblyStepReview } from './app/useAssemblyStepReview';
 import type { CutDraft } from './app/assemblyCutDraft';
 import { useAssemblyCutEditor } from './app/useAssemblyCutEditor';
-import { deleteAssemblyCut } from '@barocss/cad-model/assembly/cuts';
 import { useJoints } from './state/useJoints';
 import { refuseMotionSweep, timedMotion } from './state/motion';
 import { timedPathOf } from '@barocss/cad-model/robot/motion';
@@ -166,23 +166,22 @@ import { useViewportBodyDetails } from './state/useViewportBodyDetails';
 import { useInstanceGizmo } from './assembly/useInstanceGizmo';
 import type { CamOptions } from './viewport/camDisplay';
 import { withPrintPreviewSettings, type PrintPreviewPatch } from './viewport/printSettings';
-import { refusal } from '@barocss/cad-model/engine/refusal';
 import { StudioNoticeStack } from './ui/StudioNoticeStack';
 import { InPlaceEditStatus } from './ui/InPlaceEditStatus';
 import { FlatPatternDialog } from './ui/FlatPatternDialog';
 import { CutListDialog } from './ui/CutListDialog';
 import { StudioTopBar } from './ui/StudioTopBar';
-import { BomPanel, bomHasLinkedHousing } from './ui/BomPanel';
-import { RebuildPanel, rebuildStoreOf } from './ui/RebuildPanel';
+import { bomHasLinkedHousing } from './ui/BomPanel';
+import { rebuildStoreOf } from './ui/RebuildPanel';
 import { useVariants } from './state/useVariants';
-import { VariantsPanel } from './ui/VariantsPanel';
 // (CG6: a project — a folder or one kept in this browser — its documents' versions and branches: src/storage/.)
 import { useProject } from './storage/useProject';
-import { VersionsPanel, currentComparisonVersion, type VersionComparison } from './storage/VersionsPanel';
+import { VersionsPanel } from './storage/VersionsPanel';
+import { useWorkingVersionComparison } from './storage/useWorkingVersionComparison';
 import type { CheckpointReview } from './files/taskCheckpoint';
 import { isLocalTaskRunHost, retiresTaskRunReview, type TaskRunLaunch, type TaskRunStatus } from './chat/taskRunOffer';
 import { useApprovalEvidenceAttachment } from './chat/useApprovalEvidenceAttachment';
-import { useFaceDiagnosisAttachment } from './chat/useFaceDiagnosisAttachment';
+import { useStudioNestedPartInspector } from './app/useStudioNestedPartInspector';
 import type { CandidateReview } from './files/taskCandidateReview';
 import { linkSource } from './storage/linked';
 import { partCutList } from '@barocss/cad-model/app/cutList';
@@ -194,30 +193,25 @@ import { InsetSourceReview } from './ui/InsetSourceReview';
 import { MidpointSketchReview } from './ui/MidpointSketchReview';
 import { StudioSketchInspector } from './ui/StudioSketchInspector';
 import { Timeline } from './ui/Timeline';
-import { clearRecovery, keepRecovery, offerRecovery, settleRecovery, type Recovery } from './app/recovery';
-import { blobStats, collectRecoveryBlobs, evictBlobs, loadRecoveryBlobs, saveRecoveryBlobs, setBlobStore } from '@barocss/cad-model/engine/blobs';
+import { keepRecovery } from './app/recovery';
+import { createStudioRecoveryActions, useStudioRecoveryOffer } from './app/studioRecoveryActions';
+import { blobStats, evictBlobs, saveRecoveryBlobs, setBlobStore } from '@barocss/cad-model/engine/blobs';
 import { indexedDbBlobStore } from './ui/blobStore';
 // (The recovery copy's blobs kept in this browser's IndexedDB: the store set before the studio reads or writes one — PKG-g2.)
 setBlobStore(indexedDbBlobStore());
 import { convexHull } from '@barocss/cad';
-import { readStudioFile } from '@barocss/cad-model/engine/container';
-import { ParametersPanel } from './ui/ParametersPanel';
-import { LibraryPanel } from './ui/LibraryPanel';
+import { StudioDocumentInspectorPanels } from './ui/StudioDocumentInspectorPanels';
 import { CagePanel } from './ui/CagePanel';
 import { useCageEditor } from './subd/useCageEditor';
-import { SKETCH3D_COMMAND, useSkeletonEditor } from './skeleton/useSkeletonEditor';
+import { useSkeletonEditor } from './skeleton/useSkeletonEditor';
 import { SkeletonPanel } from './ui/SkeletonPanel';
 import { RouteBundlePanel } from './ui/RouteBundlePanel';
-import { assertRouteBundleDocument } from '@barocss/cad-model/engine/routeBundle';
 import { loadUserLibraries, setLibraryStore } from '@barocss/cad-model/library/libraries';
 import { browserStore } from './ui/browserStore';
 import { processProfile } from '@barocss/cad-model/library/materials';
 import { useInstanceLooks } from './state/useInstanceLooks';
-import { expandPatterns } from '@barocss/cad-model/assembly/patterns';
-/** The document with its instance patterns' occurrences made again from their seeds (roadmap 10 ③): every instance edit keeps them in step. */
-const withPatterns = (d: StudioDoc): StudioDoc => d.instancePatterns?.length ? expandPatterns(d) : d;
 import { TooltipLayer } from './ui/Tooltip';
-import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
+import type { NameSelection } from '@barocss/cad-model/chat/names';
 import { defaultDrawing, type DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { MatePanel } from './ui/MatePanel';
 import { sweepLinks } from '@barocss/cad-model/robot/sweep';
@@ -228,14 +222,8 @@ import type { Analysis } from './viewport/analysis';
 import { type MapKind } from './viewport/scalarMaps';
 import { useStudioSectionOverlayDevHooks, useStudioViewportDevHooks } from './viewport/useStudioViewportDevHooks';
 import { sectionSketchAction } from './app/sectionSketch';
-import { describeChange, lookOf } from '@barocss/cad-model/app/bodies';
-import { readBrief } from '@barocss/cad-model/chat/brief';
-import { BriefPanel } from './ui/BriefPanel';
-import { SpecifyPanel } from './ui/SpecifyPanel';
-import { ReferencesPanel } from './ui/ReferencesPanel';
+import { lookOf } from '@barocss/cad-model/app/bodies';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
-import { confirmDimension, liveDrafts } from '@barocss/cad-model/chat/drafts';
-import { DraftsPanel } from './ui/DraftsPanel';
 import { isBodyEyeVisibilityOnly } from './state/bodyVisibilityReferenceProblems';
 import { heldDraftFacePreviewClear, heldDraftFaceWorkCurrent } from './state/heldDraftFaceSession';
 import { useHeldDraftFace } from './state/useHeldDraftFace';
@@ -243,11 +231,8 @@ import { useStudioHeldReferences } from './app/useStudioHeldReferences';
 import { resolveShopRows } from '@barocss/cad-model/engine/shopRows';
 import { openAccepted, type InPlaceSession } from './app/editInPlace';
 import { editInPlaceActions } from './app/editInPlaceActions';
-import { freshPartId, revisionOf } from '@barocss/cad-model/assembly/definitions';
-import { BASE, type Mate } from '@barocss/cad-model/assembly/mates';
-import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
+import { BASE } from '@barocss/cad-model/assembly/mates';
 import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
-import { FontUpload } from './app/fontUpload';
 import { boundsOf } from '@barocss/cad-model/engine/bounds';
 import { defaultRender, type RenderCamera, type RenderSettings } from '@barocss/cad-model/engine/render';
 import { downloadBytes } from './ui/files';
@@ -259,7 +244,6 @@ import { Dock } from './layout/Dock';
 import { PreviewSection, type PreviewMode } from './layout/PreviewSection';
 import { CHAT_DEFAULT, CHAT_STRIP } from './layout/useLayout';
 import { sketchDxf } from '@barocss/cad-model/sketch/dxf';
-import { prepareSketchLaunch, resolveSketchLaunchVertices } from './sketch/sketchLaunch';
 import { planeLabel } from '@barocss/cad-model/sketch/plane';
 
 // Workspaces off the first screen load when first opened (the chat's tools, the drawing and the render panel).
@@ -317,53 +301,15 @@ export function App() {
   const replacement = useRef<ReplacementIntent | null>(null);
   const workCompletion = useRef<object | null>(null);
   const shownVariant = useRef<string | null>(null);
-  const undoFor = useRef<{ entry: WorkHistory<StudioDoc>; scope: object; base: StudioDoc; beforeInput: StudioDoc } | null>(null);
-  const canChangeDocument = () => {
-    const why = !replacement.current && doc !== docNow.current ? 'stale' : workEditRefusal(workOwnership.current, replacement.current?.scope ?? acceptanceScope, workCompletion.current);
-    if (!why) return true;
-    undoFor.current = null;
-    setToast({ title: 'Change not applied', hint: why === 'pending' ? 'Wait for the computation to finish, or stop it, before changing the document.' : 'The document or operation changed. Try this edit again.', detail: '' });
-    return false;
-  };
-  const setDoc = (next: StudioDoc, whole = false): boolean => {
-    const intent = undoFor.current; undoFor.current = null;
-    const why = !replacement.current && (intent?.base ?? doc) !== docNow.current ? 'stale' : workEditRefusal(workOwnership.current, replacement.current?.scope ?? intent?.scope ?? acceptanceScope, workCompletion.current);
-    if (why) { setToast({ title: 'Change not applied', hint: why === 'pending' ? 'Wait for the computation to finish, or stop it, before changing the document.' : 'The document or operation changed. Try this edit again.', detail: '' }); return false; }
-    const insetEdit = parameterEditNow.current;
-    const acceptsInsetEdit = !whole && workCompletion.current !== null && insetEdit?.roundedInset
-      && insetEdit.base === docNow.current && insetEdit.next === next;
-    if (!replacement.current && !acceptsInsetEdit && (docNow.current.nodes.some(node => node.kind === 'rounded-rectangle-inset')
-      || next.nodes.some(node => node.kind === 'rounded-rectangle-inset'))) {
-      setToast({ title: 'Change not applied', hint: 'Use the Extrude editor to change the inset distance or detach it.', detail: 'The document is unchanged.' });
-      return false;
-    }
-    const pathProblem = curvePatternDocumentProblem(next);
-    if (pathProblem) { setToast({ title: 'Change not applied', hint: pathProblem, detail: 'The document is unchanged.' }); return false; }
-    if (!whole && shownVariant.current && changesBeyondVariability(docNow.current, next)) { setToast({ title: 'Can’t change the part now', hint: `Showing ${shownVariant.current}: show the master to edit.`, detail: '' }); return false; }
-    if (next !== docNow.current) discardRouteRef.current();
-    if (routeAcceptedHandoff.current?.doc !== next) routeAcceptedHandoff.current = null;
-    if (intent) {
-      const copied = clipboard.current;
-      const current = docNow.current;
-      // Undo may restore the earlier ID counter. A new edit can then reuse the absent producer's ID.
-      if (copied && !Object.hasOwn(current.outputs, copied.key)
-        && !current.nodes.some((_, i) => featureId(current.nodes, i) === copied.featureId)
-        && next.nodes.some((_, i) => featureId(next.nodes, i) === copied.featureId)) {
-        clearBodyClipboard();
-      }
-      const identity = replacement.current?.identity;
-      const entry: WorkHistory<StudioDoc> = replacement.current
-        ? { ...intent.entry, documentBoundary: true, ...(identity ? { documentIdentity: identity } : {}) } : intent.entry;
-      setUndo(u => [...u.slice(-49), entry]); setRedo([]);
-      workOwnership.current = reserveAcceptedChange(workOwnership.current, entry, next, intent.beforeInput);
-    }
-    const previous = docNow.current;
-    const problems = referenceProblems.current.get(previous);
-    if (!whole && problems?.length && next.nodes === previous.nodes && next.drawing === previous.drawing
-        && next.mates === previous.mates && next.bodies === previous.bodies) referenceProblems.current.set(next, problems);
-    docNow.current = next; setDocState(next);
-    return true;
-  };
+  const undoFor = useRef<StudioDocumentUndo | null>(null);
+  const documentOwner = { doc, docNow, acceptanceScope, replacement, workOwnership, workCompletion, undoFor,
+    setToast: (next: StudioNotice) => setToast(next) };
+  const canChangeDocument = () => canChangeStudioDocument(documentOwner);
+  const setDoc = (next: StudioDoc, whole = false) => adoptStudioDocument(documentOwner, {
+    edit: { parameterEdit: parameterEditNow, shownVariant, discardRoute: discardRouteRef, routeAcceptedHandoff },
+    history: { clipboard, clearBodyClipboard, setUndo, setRedo },
+    install: { referenceProblems, setDocState },
+  }, next, whole);
   const [marker, setMarker] = useState<number | null>(null);
   const markerNow = useRef(marker); markerNow.current = marker;
   const [undo, setUndo] = useState<WorkHistory<StudioDoc>[]>([]);
@@ -389,25 +335,8 @@ export function App() {
   const [selection, setSelection] = useState<Selection>(emptySel);
   const cutSourceIntent = useRef<{ doc: StudioDoc; selection: Selection; index: number } | null>(null);
   const [pick, setPick] = useState<Vec3 | null>(null);
-  // (R1d: the running command outside React state — see activeKey. The HUD subscribes to all of it.)
-  const activeStore = useMemo(() => createValueStore<Active | null>(null), []), setActive = activeStore.set;
-  const commandApply = useMemo(createCommandApplyQueue, []);
-  const fontUpload = useMemo(() => new FontUpload(), []);
-  useEffect(() => {
-    const sync = () => fontUpload.sync(activeStore.get()?.ctx ?? null);
-    sync();
-    const unsubscribe = activeStore.subscribe(sync);
-    return () => { unsubscribe(); fontUpload.sync(null); };
-  }, [activeStore, fontUpload]);
-  const hudValues = useRef<Values | null>(null);
-  useSyncExternalStore(activeStore.subscribe, () => activeKey(activeStore.get(), hudValues.current));
-  useSyncExternalStore(activeStore.subscribe, () => filletStationInputKey(activeStore.get()));
-  const active = activeStore.get();
-  const [filletPickedEdgeRequest, setFilletPickedEdgeRequest] = useState<FilletPickedEdgeRequest | null>(null);
-  useEffect(() => activeStore.subscribe(() => {
-    const current = activeStore.get();
-    setFilletPickedEdgeRequest(request => request && (!current || request.owner.cmd !== current.cmd || request.owner.ctx !== current.ctx) ? null : request);
-  }), [activeStore]);
+  const { active, activeStore, setActive, commandApply, fontUpload, hudValues,
+    filletPickedEdgeRequest, setFilletPickedEdgeRequest } = useStudioCommandSession();
   const [previewBodies, setPreviewBodies] = useState<BodyResult[] | null>(null);
   /**
    * A Move or Rotate gizmo drag: the body follows at once by this matrix on the evaluated part; once let
@@ -509,57 +438,30 @@ export function App() {
   const currentDocumentIdentity = useCallback(() => ({ fileName: fileNameNow.current, dirty: dirtyNow.current }), []);
   /** Unsaved work kept from an earlier visit, offered back once. */
   // (The copy offered is set aside until answered: this session's copies do not write over it, O-log flow-39 note.)
-  const [recovery, setRecovery] = useState<Recovery | null>(() => offerRecovery());
+  const { offer: recovery, pending: recoveryRequest, dismiss: dismissRecovery } = useStudioRecoveryOffer();
   // Keep a recovery copy a moment after each change while unsaved; none once saved. When the browser cannot keep it
   // (the document too large for its storage, or storage refused), the older copy is removed and that is said once for
   // the document (until a copy is written again).
   const recoveryOff = useRef<string | null>(null);
   // (CG6: with a project open and the document saved in it, the work is kept in the project instead: storage/project.ts.)
-  const project = useProject({
-    onOpenIntent: beginOpenIntent,
-    currentOpenScope,
-    isOpenCurrent,
-    confirmOpen: focus => new Promise(resolve => workspaceModeExit.switchWhenReady(() => resolve(true), {
-      originFocus: focus, onKeep: () => resolve(false),
-    })),
-    validateRestore: (doc, current) => verifyStoredNativeOpen(doc, d => engine.part(d, revision.current++, 'read'), d => engine.verifyStoredInsets(d), current),
-    validateOpen: async (doc, current) => {
-      await verifyStoredNativeOpen(doc, d => engine.part(d, revision.current++, 'read'), d => engine.verifyStoredInsets(d), current);
-      return prepareSignedFinishOpen(doc, d => engine.part(d, revision.current++, 'refs'), current);
+  const project = useProject(createStudioProjectCallbacks({
+    owner: { onOpenIntent: beginOpenIntent, currentOpenScope, isOpenCurrent },
+    evaluation: { part: (next, mode) => engine.part(next, revision.current++, mode), insets: next => engine.verifyStoredInsets(next) },
+    document: {
+      canReplace: () => openAccepted(inPlaceNow.current), replace: next => replaceDoc(next, 'project-open'),
+      recordProblems: (next, problems) => referenceProblems.current.set(next, problems),
+      clearReferenceChoices: () => clearReferenceChoices(), clearComparison: () => setCompareBase(null),
+      setFileName, setDirty, commitLinkedParts: next => commitParts(next),
     },
-    onOpened: (d, path, notes, prepared) => {
-      const next = prepared?.doc ?? d;
-      if (!openAccepted(inPlaceNow.current) || !replaceDoc(next, 'project-open')) return false;
-      if (prepared?.problems.length) referenceProblems.current.set(next, prepared.problems);
-      clearReferenceChoices();
-      setCompareBase(null);
-      const accepted = openIntent.current;
-      setFileName(path.replace(/\.bcad$/i, '').split('/').pop()!); setDirty(notes.length > 0 || next !== d);
-      return accepted;
-    },
-    onOpenReady: accepted => scheduleProjectOpenFit(accepted, isOpenCurrent, () => viewport.current?.fit()),
-    onError: (title, hint) => setToast({ title, hint, detail: '' }),
-    canOpen: () => { if (openAccepted(inPlaceNow.current)) return true; setToast({ title: 'A part is being edited', hint: 'Finish or cancel it before opening a project file.', detail: '' }); return false; },
-    onLinked: l => {
-      if (!openAccepted(inPlaceNow.current)) return;
-      const accepted = l.offered.length && commitParts(l.doc) ? openIntent.current : undefined;
-      setToast({ title: l.offered.length ? `Newer files for ${l.offered.length} placed part${l.offered.length > 1 ? 's' : ''}` : 'Placed parts without their files',
-        hint: [l.offered.length ? `${l.offered.join(', ')}: Revision waiting in the part's panel (Accept or Keep).` : '', l.missing.length ? `Not in the project any more: ${l.missing.join(', ')}.` : ''].filter(Boolean).join(' '), detail: '' });
-      return accepted;
-    },
-  });
+    switchWhenReady: workspaceModeExit.switchWhenReady, fit: () => viewport.current?.fit(), notice: setToast,
+  }));
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [reopenedTaskRun, setReopenedTaskRun] = useState<TaskRunLaunch>();
   const [decidedTaskRun, setDecidedTaskRun] = useState<TaskRunStatus>();
   const [checkpointReview, setCheckpointReview] = useState<CheckpointReview | null>(null);
-  const [compareBase, setCompareBase] = useState<VersionComparison | null>(null);
   const approvalAttachmentsEnabled = !inPlace && isLocalTaskRunHost(window.location.hostname);
   const approvalAttachments = useApprovalEvidenceAttachment(approvalAttachmentsEnabled,
     () => project.opening() ? undefined : project.taskSourceKey());
-  const [versionDiff, setVersionDiff] = useState<{ source: VersionComparison; doc: StudioDoc; overlay: ProposalOverlay } | null>(null);
-  const workingComparison = useMemo(() => compareBase && !compareBase.target && currentComparisonVersion(project.view, compareBase) ? compareBase : null,
-    [compareBase, project.view]);
-  const compareOverlay = versionDiff?.source === workingComparison && versionDiff.doc === doc ? versionDiff.overlay : null;
   useEffect(() => { void project.loadRecent(); }, []);
   useEffect(() => {
     if (!dirty || inPlace) return;
@@ -600,7 +502,8 @@ export function App() {
   // (G24: the drawing's annotations on the model, session only, and the one picked.)
   const [pmiEnabled, setPmiEnabled] = useState(false);
   const [isolatedInstances, setIsolatedInstances] = useState<readonly string[] | undefined>();
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => { try { return (localStorage.getItem('cad-studio-theme') as 'dark' | 'light') || 'dark'; } catch { return 'dark'; } });
+  const { theme, setTheme, pickFilter, pickFilterRef, cyclePickFilter, snapStep, cycleSnapStep, browserOpen,
+    setBrowserOpen, toggleBrowser, material, setMaterial } = useStudioPreferences(viewport);
   /** A surface analysis look on the bodies (modelling view only). */
   const [analysis, setAnalysis] = useState<'zebra' | 'curvature' | 'overhang' | null>(null);
   // (G6: an analysis map on the bodies — IM4 wall thickness; IM2 draft and CNC access when their data lands — and its value under the pointer.)
@@ -624,12 +527,7 @@ export function App() {
   /** Bodies whose features the browser lists under them (by key). */
   const [expanded, setExpanded] = useState<string[]>([]);
   const [help, setHelp] = useState(false);
-  /** The grid step (mm): sketch points, placing, gizmo moves and dimension arrows (0: off). */
-  /** The selection filter (kept between visits). */
-  const [pickFilter, setPickFilter] = useState<'all' | 'face' | 'edge' | 'body'>(() => { try { const v = localStorage.getItem('studio.pick'); return v === 'face' || v === 'edge' || v === 'body' ? v : 'all'; } catch { return 'all'; } });
-  const pickFilterRef = useRef(pickFilter); pickFilterRef.current = pickFilter;
   const [objectSnapKinds, setObjectSnapKinds] = useState(defaultObjectSnapKinds);
-  const [snapStep, setSnapStep] = useState(() => { try { const v = Number(localStorage.getItem('studio.snap') ?? '1'); return [1, 0.5, 0.1, 5, 10, 0].includes(v) ? v : 1; } catch { return 1; } });
   /** The history chip right-clicked: its menu (edit, edit sketch, roll back here, delete). */
   const [historyMenu, setHistoryMenu] = useState<HistoryMenuTarget | null>(null);
   /**
@@ -671,7 +569,6 @@ export function App() {
   const activeRef = useRef<Active | null>(null);
   /** The body whose browser row the pointer is on (lit in the viewport). */
   const [rowHover, setRowHover] = useState<number | null>(null);
-  const [browserOpen, setBrowserOpen] = useState(() => { try { return localStorage.getItem('cad-studio.browser') !== 'closed'; } catch { return true; } });
   const measurementSession = useStudioMeasurementSession(docGeneration, workerSession, project.view.store);
   const { measure, setMeasure, meshCirclePick, measurementFocus, setMeasurementFocus,
     measureNativeReady, pinnedFaces, clearPinnedFaces } = measurementSession;
@@ -684,20 +581,18 @@ export function App() {
   const cageInputActive = modelEditorInput && !!cageEd.session;
   const sketch3dInputActive = modelEditorInput && !cageInputActive;
   const skel = useSkeletonEditor(doc, useCallback((next: StudioDoc) => commitRef.current(next), []), useCallback((title: string, hint: string) => setToast({ title, hint, detail: '' }), []), snapStep, sketch3dInputActive);
-  const [material, setMaterial] = useState<string>(() => { try { return localStorage.getItem('studio.material') ?? 'al6061'; } catch { return 'al6061'; } });
-  useEffect(() => { try { localStorage.setItem('studio.material', material); } catch { /* storage unavailable */ } }, [material]);
   const [lastMs, setLastMs] = useState(0);
   // (The same time for the drag preview's whole-part cost, read while dragging: roadmap 20 ①.)
   const lastEvalMs = useRef(0);
   const [menu, setMenu] = useState<ViewportMenu | null>(null);
   const revision = useRef(1);
+  const { compareBase, setCompareBase, workingComparison, compareOverlay } = useWorkingVersionComparison(doc, project.view, engine, lanes, revision);
   const bearingEditor = usePlacedBearingEditor({ doc, instanceSel, editNode, engine, lanes, revision, onNotice: setToast });
   const { instanceEdit, setInstanceEdit, scope: bearingEditScope } = bearingEditor;
   const evaluateVersion = useCallback((input: StudioDoc) => engine.part(input, revision.current++, 'read'), [engine]);
   const requestNativeOpen = useRef<(accept: () => void, focus: HTMLElement | null) => void>(() => {});
   requestNativeOpen.current = (accept, focus) => workspaceModeExit.switchWhenReady(accept, { originFocus: focus });
 
-  useEffect(() => { document.documentElement.dataset.theme = theme; viewport.current?.setTheme(theme); try { localStorage.setItem('cad-studio-theme', theme); } catch { /* storage unavailable */ } }, [theme]);
   useEffect(() => { viewport.current?.setAo(ao); }, [ao]);
 
   // (Render settings do not change the model: nodes, parameters and consumed direct paths re-evaluate it.)
@@ -767,26 +662,18 @@ export function App() {
   const namesDoc = fresh || !bodiesFor ? doc : bodiesFor;
 
   const bodiesRef = useRef(bodies); bodiesRef.current = bodies;
-  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, selection, pick: pick ?? undefined, direct: directSel, bearingAssembly: { root: doc, owner: 'base' } };
-  const evaluatedRef = useRef(evaluated); evaluatedRef.current = evaluated;
-  const interferenceGeneration = workOwnership.current.generation;
-  const interferenceSource = useMemo(() => ({
-    document: doc, input: evaluated, generation: interferenceGeneration, worker: workerSession, marker,
-  }), [doc, evaluated, interferenceGeneration, workerSession, marker]);
-  const ownsEvaluatedSource = useCallback(() => docNow.current === interferenceSource.document &&
-    evaluatedRef.current === interferenceSource.input && workOwnership.current.generation === interferenceSource.generation &&
-    workerSessionNow.current === interferenceSource.worker && markerNow.current === interferenceSource.marker, [interferenceSource]);
-  const interference = useInterferenceCheck(interferenceSource, ownsEvaluatedSource, engine);
-  const checkInterference = useCallback(() => {
-    if (!fresh || busy) {
-      setToast({ title: 'Interference check not started', hint: 'Wait for the current part to finish evaluating.', detail: '' });
-      return;
-    }
-    const picked = selectedBodies(selection);
-    const list = picked.length > 1 ? picked.map(index => bodies[index]).filter(Boolean) : bodies.slice();
-    setEditNode(null);
-    void interference.start(list, picked.length > 1 ? 'selected' : 'all');
-  }, [fresh, busy, selection, bodies, interference.start, setToast]);
+  const nativeVertexReady = fresh && !busy && marker === null && !inPlace && !doc.instances?.length &&
+    !active && !rendering && !drawing && !section && previewMode === 'none';
+  const nativePicks = nativeVertexReady && shownDoc === doc ? selection.vertices : undefined;
+  const solidVertex = currentSolidVertexPick(doc, bodies, nativePicks);
+  const solidVertexPair = currentSolidMoveVertices(doc, bodies, nativePicks);
+  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, selection, pick: pick ?? undefined, direct: directSel,
+    rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' } };
+  const { evaluatedRef, source: evaluatedSource, ownsEvaluatedSource } = useStudioEvaluatedSource(
+    { doc, evaluated, workerSession, marker }, { docNow, workOwnership, workerSessionNow, markerNow });
+  const interference = useInterferenceCheck(evaluatedSource, ownsEvaluatedSource, engine,
+    { ready: fresh && !busy, selection, bodies, setEditNode, setToast });
+  const checkInterference = interference.checkSelection;
   discardDirectCandidateRef.current = () => {
     const pending = parameterEditNow.current;
     if (pending?.kind !== 'direct') return;
@@ -800,62 +687,19 @@ export function App() {
 
   /** The document as it is, kept for undo (redo is gone once something new is done). */
   const pushUndo = () => { undoFor.current = { entry: { doc: docNow.current, marker: markerNow.current }, scope: replacement.current?.scope ?? acceptanceScope, base: doc, beforeInput: evaluatedRef.current }; };
-  // (`capture`: references this change wrote were picked on the bodies shown; a whole document replaced was not.
-  // `whole`: a new or opened document, nothing of the one before carried into it.)
-  // A proposal replay uses the authored document, so its result needs no fields from the evaluated copy.
-  const commit = useCallback((next: StudioDoc, capture = true, whole = false, authored = false) => {
-    if (!canChangeDocument()) return false;
-    // Counted as the History bar shows them: sketches are part of the feature made from them.
-    const nextFeatureIds = marker !== null ? new Set(next.nodes.map((_, i) => featureId(next.nodes, i))) : null;
-    const dropped = !whole && marker !== null && nextFeatureIds ? doc.nodes.slice(marker).filter((n, i) => n.kind !== 'sketch' && n.kind !== 'driven-sketch' && !nextFeatureIds.has(featureId(doc.nodes, marker + i))).length : 0;
-    // Commands build on the evaluated document, which follows the model only: what they leave as it was
-    // there (every field but the model's own: engine/doc.ts carryOver) is the document's newest.
-    const was = evaluatedRef.current;
-    if (!whole && !authored) next = carryOver(next, was, doc);
-    // (References written by this change get their signatures from the bodies they were picked on, engine/references.ts.)
-    if (capture) next = captureSignatures(next, bodies);
-    pushUndo();
-    if (!setDoc(next, whole)) return false;
-    setMarker(null); setDirty(true); setEditNode(null);
-    const hasBodies = Object.keys(next.outputs).length > 0;
-    if (!hasBodies) { setBodies([]); claimBodies.current = true; }
-    if (whole) {
-      if (!hasBodies) setSelection(emptySel);
-    } else {
-      setSelection(current => {
-        const carried = carrySketchSelection(current, doc, next);
-        if (hasBodies) return carried;
-        const { sketches } = carried;
-        return sketches?.length ? { ...emptySel, sketches } : emptySel;
-      });
-    }
-    if (dropped > 0) setToast({ title: `Removed ${dropped} later feature${dropped > 1 ? 's' : ''}`, hint: 'You added a feature while rolled back. Undo restores them.', detail: '' });
-    return true;
-  }, [doc, marker, bodies, acceptanceScope]);
+  const commit = useCallback((next: StudioDoc, capture = true, whole = false, authored = false) => commitStudioModel({
+    next, mode: { capture, whole, authored },
+    source: { doc, marker, bodies, evaluated: () => evaluatedRef.current },
+    changes: { canChangeDocument, pushUndo, setDoc, setMarker, setDirty, setEditNode, setSelection, setToast,
+      retireBodies: () => { setBodies([]); claimBodies.current = true; } },
+  }), [doc, marker, bodies, acceptanceScope]);
   commitRef.current = commit; cageEdRef.current = cageEd;
-  const fitTableRequest = useRef<object | null>(null);
-  const commitFitTables = async (next: StudioDoc) => {
-    if (project.opening() || !canChangeDocument()) return;
-    if (shownVariant.current) {
-      setToast({ title: 'Can’t change the part now', hint: `Showing ${shownVariant.current}: show the master to edit.`, detail: '' });
-      return;
-    }
-    const request = {}, open = openIntent.current, generation = workOwnership.current.generation;
-    fitTableRequest.current = request;
-    const current = () => fitTableRequest.current === request && docNow.current === doc &&
-      openIntent.current === open && workOwnership.current.generation === generation &&
-      workerSessionNow.current === workerSession && evaluatedRef.current === evaluated;
-    // The library commit returns to the end of History. Check that full model before changing it.
-    const candidate = inPlace ? resolveShopRows(next, inPlace.assembly).doc : next;
-    try {
-      const reply = await engine.part(prefixDoc(candidate, candidate.nodes.length), revision.current++, 'read');
-      if (!current()) return;
-      if (!reply.ok) { setToast({ ...reply.error, documentSource: { doc } }); return; }
-      commit(next, false);
-    } catch (cause) {
-      if (current()) setToast({ title: 'Fit tables not changed', hint: 'The current tables are still in use.', detail: String(cause), documentSource: { doc } });
-    }
-  };
+  const commitFitTables = useFitTableCommit({
+    model: { doc, evaluated, workerSession, assembly: inPlace?.assembly },
+    current: { doc: docNow, evaluated: evaluatedRef, workerSession: workerSessionNow, workOwnership,
+      openIntent, variant: shownVariant },
+    worker: { engine, revision }, opening: project.opening, canChangeDocument, commit, setToast,
+  });
   /** One undoable change of the render settings (the model and the rollback marker stay). */
   const commitRender = useCallback((next: RenderSettings) => {
     if (!canChangeDocument()) return;
@@ -881,88 +725,36 @@ export function App() {
     setDirty(true);
     return true;
   }, [doc, marker, acceptanceScope]);
-  const stageFeatureCandidate = useCallback((candidate: { next: StudioDoc; input: StudioDoc; failureTitle?: string; roundedInset?: 'create' | 'edit' | 'detach' }, select?: string[]) => {
-    if (bodiesFor !== evaluatedRef.current || !massReady || shownVariant.current) { setToast({ title: candidate.failureTitle ?? 'Direct geometry not changed', hint: 'Wait for the accepted part and its mass results to finish evaluating.', detail: '' }); return; }
-    const edit = { ...candidate, kind: 'direct' as const, request: ++parameterRequest.current, base: doc, baseInput: evaluatedRef.current,
-      accept: (accepted: StudioDoc) => { if (commit(accepted, false, false, !!candidate.roundedInset) && select) setDirectSel(select); } };
-    // Reserve before React renders so a second edit cannot change the accepted input.
-    workOwnership.current = beginWork(workOwnership.current, doc, candidate.input, true);
-    parameterEditNow.current = edit; setParameterEdit(edit); setBusy(true);
-  }, [doc, bodiesFor, massReady, commit]);
+  const { stageFeatureCandidate, commitDirect } = useStudioDirectCommit({
+    model: { doc, marker, acceptanceScope, bodiesFor, fresh, busy, massReady, workerFailure },
+    current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, marker: markerNow, variant: shownVariant,
+      inPlace: inPlaceNow, active: activeStore.get, opening: project.opening, ownsEvaluatedSource, referenceProblems: referenceProblems.current },
+    work: { ownership: workOwnership, request: parameterRequest, edit: parameterEditNow, setEdit: setParameterEdit, setBusy },
+    changes: { canChangeDocument, commit, pushUndo, setDoc, setDirty, setDirectSel, setToast },
+  });
   const applyRoundedInsetEdit = createRoundedInsetHistoryEdit({
     doc, index: editNode, canChangeDocument, ready: () => markerNow.current === null && !shownVariant.current && fresh && !busy,
     stage: stageFeatureCandidate, notice: setToast,
   });
-  /** One undoable change of the direct geometry (the model stays as evaluated). */
-  const commitDirect = useCallback((next: DirectGeometry, select?: string[], edit?: DirectCurveEdit) => {
-    if (!canChangeDocument()) return false;
-    try { assertRouteBundleDocument({ ...doc, direct: next }); }
-    catch (error) { setToast({ title: 'Direct geometry not changed', hint: `${routeMessage(error)} Detach the route bundle before editing a bound member.`, detail: '' }); return false; }
-    try {
-      // The advisory belongs to the current, displayed Model, not a stale or rolled-back authoring snapshot.
-      const currentEdit = edit && fresh && !busy && !workerFailure && docNow.current === doc && shownDocNow.current === doc
-        && ownsEvaluatedSource() && markerNow.current === null && !shownVariant.current && !inPlaceNow.current
-        && !activeStore.get() && !parameterEditNow.current && !project.opening() && !referenceProblems.current.get(doc)?.length
-        ? edit : undefined;
-      const candidate = prepareDirectCurveCandidate(doc, next, currentEdit);
-      if (candidate) {
-        stageFeatureCandidate(candidate, select);
-        return false;
-      }
-    } catch (error) { setToast({ title: 'Direct geometry not changed', hint: routeMessage(error), detail: '' }); return false; }
-    pushUndo();
-    if (!setDoc({ ...doc, direct: next })) return false; setDirty(true);
-    if (select) setDirectSel(select);
-    return true;
-  }, [doc, marker, acceptanceScope, stageFeatureCandidate, fresh, busy, workerFailure, ownsEvaluatedSource, activeStore, project.opening]);
   // The direct tools load when the document first has direct geometry (state: re-render once they are in).
   const [directReady, setDirectReady] = useState(() => !!directNow());
   useEffect(() => { if (doc.direct?.objects.length && !directReady) void loadDirect().then(() => setDirectReady(true)); }, [doc.direct, directReady]);
   const D = directReady ? directNow() : null;
-  /** One undoable change of the placed instances. */
-  const commitInstances = useCallback((next: PartInstance[], select?: string[]) => {
-    if (!canChangeDocument()) return false;
-    pushUndo();
-    if (!setDoc(withPatterns({ ...doc, instances: next }))) return false; setDirty(true);
-    if (select) setInstanceSel(select);
-    return true;
-  }, [doc, marker, acceptanceScope]);
+  const { commitInstances, commitParts, commitAssembly } = useMemo(() => createStudioAssemblyCommits(doc, {
+    canChangeDocument, pushUndo, setDoc, markDirty: () => setDirty(true), selectInstances: setInstanceSel,
+  }), [doc, marker, acceptanceScope]);
+  const { patternEdit, deleteCut } = createStudioAssemblyFeatureActions(doc, commit, setToast);
   const { instanceSources, sceneInstanceBodies, renderGeometryReady } = usePlacedBodyEvaluation({
     model: { doc, shown: shownDoc, current: docNow, currentShown: shownDocNow },
     worker: { client: engine, lanes, revision, session: workerSession, currentSession: workerSessionNow },
     accepted: { bodies: instanceBodies, update: setInstanceBodies },
     draft: cutDraft, rendering, onNotice: setToast,
   });
-  /** One undoable change of the instances and their mates together. */
-  /** One undoable change of the placed parts and their waiting revisions (shared definitions). */
-  const commitParts = useCallback((next: Pick<StudioDoc, 'instances' | 'pendingParts'>) => {
-    if (!canChangeDocument()) return false;
-    pushUndo();
-    if (!setDoc(withPatterns({ ...doc, instances: next.instances, pendingParts: next.pendingParts }))) return false; setDirty(true);
-    return true;
-  }, [doc, marker, acceptanceScope]);
-  const commitAssembly = useCallback((instances: PartInstance[], mates: Mate[]) => {
-    if (!canChangeDocument()) return false;
-    pushUndo();
-    if (!setDoc(withPatterns({ ...doc, instances, mates }))) return false; setDirty(true);
-    return true;
-  }, [doc, marker, acceptanceScope]);
-  // Roadmap 10 ③: a pattern edit through the model (its refusal as a notice), committed with its occurrences.
-  const patternEdit = (run: () => { doc: StudioDoc }, refused = 'Pattern not changed', inline = false): string | undefined => {
-    let next: StudioDoc;
-    try { next = run().doc; } catch (e) {
-      const hint = e instanceof Error ? e.message : String(e);
-      if (!inline) setToast({ title: refused, hint, detail: '' });
-      return hint;
-    }
-    return commit(next) ? undefined : 'The change was not accepted. Review the document notice before trying again.';
-  };
   const cutEditor = useAssemblyCutEditor({
     doc, draft: cutDraft, setDraft: setCutDraft, instanceSelection: instanceSel, instanceBodies,
     setInstanceEdit, commit, onNotice: setToast,
   });
   const { open: openCut } = cutEditor;
-  const deleteCut = (id: string) => patternEdit(() => deleteAssemblyCut(doc, id), 'Cut not deleted');
   const readLinkedFaces = useCallback(async (owner: string, input: StudioDoc) => {
     const result = await engine.part(bearingFaceInput(doc, owner, input), revision.current++, 'read');
     return result.ok ? result.faceTable ?? null : null;
@@ -1046,23 +838,10 @@ export function App() {
   // The CPU section clips the dragged placement. Other views use the viewport's preview matrix.
   const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances);
   const instancePreview = cpuInstanceSection ? null : dragPreview;
-  // (`source`: what the instance names as its file — CG6: `./<path>` for a project document, storage/linked.ts.)
-  const insertPart = async (file: File, source = file.name) => {
-    try {
-      const read = await readStudioFile(new Uint8Array(await file.arrayBuffer()));
-      if ('error' in read) throw new Error(read.error);
-      const parsed = read.doc;
-      const pathProblem = insertedCurvePartProblem(parsed);
-      if (pathProblem) throw new Error(pathProblem);
-      if (parsed.schema === 4 || Object.prototype.hasOwnProperty.call(parsed, 'routeBundles')) throw refusal('BAD_REFERENCE', 'Route bundle: inserting a linked route document as a part is not supported. Detach the bundle first.');
-      const list = doc.instances ?? [], newId = nextInstanceId(doc, 'inst');
-      // Placed to the right of everything shown.
-      const right = Math.max(0, ...bodies.map(b => b.mesh.bounds.max[0]), ...[...instanceBodies.values()].flatMap(v => v.bodies.map(b => b.mesh.bounds.max[0])));
-      const inst: PartInstance = { id: newId, name: file.name.replace(/\.(bcad|json)$/i, ''), doc: { ...parsed, render: undefined, direct: undefined }, position: [Math.ceil(right + 20), 0, 0], rotation: [0, 0, 0], part: { id: freshPartId(doc), rev: revisionOf(parsed), source } };
-      if (!commitInstances([...list, inst], [inst.id])) return; setSelection(emptySel); setDirectSel([]);
-      setTimeout(() => viewport.current?.fit(), 600);
-    } catch (e) { setToast({ title: 'Could not insert this part', hint: e instanceof Error ? e.message : String(e), detail: '' }); }
-  };
+  const insertPart = useStudioPartInsertion({
+    doc, bodies, instanceBodies, commitInstances, setNotice: setToast,
+    clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
+  });
   const { play, animatedAt, videoBusy, recordVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });
 
   const { rememberOpener, restoreOpener, holeCloseFocus } = useStudioCommandEntry(openIntent, activeStore.get, restoreEditorFocusAfterClose);
@@ -1108,110 +887,76 @@ export function App() {
     draft: { fontUpload, hudValues, setRestart },
   });
 
-  const nativeVertexReady = fresh && !busy && marker === null && !inPlace && !doc.instances?.length &&
-    !active && !rendering && !drawing && !section && previewMode === 'none';
-  const start = useCallback((cmd: Command, initial?: Values) => {
-    const request = ++projectionRequest.current;
-    cancelNativeReview();
-    if (modelUnavailable && (cmd.build || cmd.action === 'sketch' || cmd.action === 'measure' || cmd.action === 'cage')) {
-      setPalette(false);
-      setToast({ title: `${cmd.label} not started`, hint: 'Fix the model evaluation or undo the last change first.', detail: '', documentSource: { doc, evaluated } });
-      return;
-    }
-    if (cmd.id === SKETCH_AT_MIDPOINT.id || cmd.id === PROJECT_TO_SKETCH.id) {
-      setPalette(false);
-      launchDerivedSketch(cmd.id === SKETCH_AT_MIDPOINT.id ? 'midpoint' : 'projection', { ctx, doc, evaluated }, {
-        readOwner: () => ({
-          doc: docNow.current, evaluated: evaluatedRef.current, selection: footprintState.current.selection,
+  const start = useCallback((cmd: Command, initial?: Values) => launchStudioCommand(cmd, initial, {
+    model: { doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady,
+      hasPlacedSelection: instanceSel.length > 0, variant: variants.showing },
+    owner: { begin: () => { const request = ++projectionRequest.current; cancelNativeReview(); return request; },
+      canChangeDocument, cutIntent: () => cutSourceIntent.current,
+      canUseEarlierCut: () => marker === null && !inPlaceNow.current && fresh && !busy,
+      canStartLinkedInset: () => markerNow.current === null && !inPlaceNow.current && fresh && !busy },
+    view: { closePalette: () => setPalette(false), notice: setToast,
+      closeWorkspaceDrafts: cmd => {
+        discardRouteRef.current(); setRoutePanelOpen(false);
+        if (cmd.action !== 'assembly-cut') setCutDraft(null);
+        setPalette(false); setRendering(false); setPlaying(false); setDrawing(false);
+      },
+      clearInputNotice: cmd => setToast(current => current?.inputPick === cmd ? null : current) },
+    entry: {
+      derived: request => ({
+        readOwner: () => ({ doc: docNow.current, evaluated: evaluatedRef.current, selection: footprintState.current.selection,
           open: openIntent.current, worker: workerSessionNow.current, scope: workOwnership.current.scope,
-          generation: workOwnership.current.generation, sketchRevision: sketchGeneration.current, commandActive: !!activeStore.get(),
-        }),
+          generation: workOwnership.current.generation, sketchRevision: sketchGeneration.current, commandActive: !!activeStore.get() }),
         projection: { request, currentRequest: () => projectionRequest.current, ready: () => footprintState.current.ready },
         midpoint: { ready: () => footprintState.current.midpointReady, review: midpointSketch.start },
         engine, canChangeDocument, notice: setToast,
-        editor: {
-          discardFeatureDraft, setSketch, clearPreview: () => setPreviewBodies(null),
-          clearHistoryEditor: () => setEditNode(null), frame: (min, max, plane) => viewport.current?.frameSketch(min, max, plane),
-        },
-      });
-      return;
-    }
-    if ((cmd.build || cmd.action === 'sketch' || cmd.action === 'cage' || cmd.action === 'assembly-cut' || cmd.id === SKETCH3D_COMMAND.id) && !canChangeDocument()) return;
-    if (cmd.action === 'cage' && cageEdRef.current.session) {
-      const editor = cageEdRef.current, owner = docNow.current, n = subdNodeOf(ctx);
-      if (n === null) return;
-      const target = owner.nodes[n];
-      setPalette(false);
-      if (editor.session?.node === n) { editor.begin(n); return; }
-      workspaceModeExit.switchWhenReady(() => {
-        if (docNow.current !== owner || docNow.current.nodes[n] !== target) return;
-        if (!cageEdRef.current.begin(n, true)) return;
-        discardRouteRef.current(); setRoutePanelOpen(false); setCutDraft(null);
-        setRendering(false); setPlaying(false); setDrawing(false);
-        setSelection(emptySel); setEditNode(null);
-      }, { readFeature: () => cageEdRef.current.session, title: 'Discard cage draft and edit another cage?' });
-      return;
-    }
-    const vertices = cmd.id === 'sketch' ? resolveSketchLaunchVertices(doc, ctx, nativeVertexReady) : null;
-    if (vertices?.ok === false) { setToast(vertices.notice); return; }
-    discardRouteRef.current(); setRoutePanelOpen(false);
-    if (cmd.action !== 'assembly-cut') setCutDraft(null);
-    setPalette(false); setRendering(false); setPlaying(false); setDrawing(false);
-    const family = filletType(cmd.id);
-    if (family && (!fresh || busy)) { setToast({ title: 'Fillet not started', hint: 'Wait for the current part to finish evaluating.', detail: '' }); return; }
-    const cut = prepareCutPatternLaunch({ command: cmd, ctx, doc, selection, intent: cutSourceIntent.current,
-      canUseEarlier: marker === null && !inPlaceNow.current && fresh && !busy });
-    if ('notice' in cut) { setToast(cut.notice); return; }
-    const avail = family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
-    if (!avail.ok) { setToast({ title: `${cmd.label} can’t run here`, hint: avail.reason, detail: '' }); return; }
-    if (variants.showing) { setToast({ title: `${cmd.label} can’t run here`, hint: `Showing ${variants.showing}: show the master to edit.`, detail: '' }); return; }
-    if (cmd === LINKED_INSET_EXTRUDE && (markerNow.current !== null || inPlaceNow.current || !fresh || busy)) {
-      setToast({ title: 'Linked inset not started', hint: 'Show the latest History of a standalone part.', detail: '' });
-      return;
-    }
-    if (cmd.id === SKETCH3D_COMMAND.id) { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); return; }
-    if (cmd.id === STEPS_COMMAND.id) { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); return; }
-    if (cmd.action === 'sketch') {
-      const launch = prepareSketchLaunch({ command: cmd.id, doc, ctx, hasPlacedSelection: instanceSel.length > 0, vertexPlane: vertices?.plane });
-      if (!launch.ok) { setToast(launch.notice); return; }
-      discardFeatureDraft();
-      setSketch(launch.sketch); setPreviewBodies(null);
-      viewport.current?.frameSketch(...launch.bounds, launch.sketch.plane); return;
-    }
-    if (cmd.action === 'assembly-cut') { cancel(); openCut(null); return; }
-    if (cmd.action === 'interference') { checkInterference(); return; }
-    if (cmd.action === 'cage') { const n = subdNodeOf(ctx); if (n !== null && cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } return; }
-    if (cmd.action === 'measure') {
-      // Start from the selected face, edge, or vertex.
-      const face = selection.faces[0], edge = selection.edges[0], vertex = selection.vertices?.[0];
-      const first: MeasurePick | undefined = face ?? edge ?? (vertex ? { body: vertex.body, vertex: vertex.at } : undefined);
-      const target = first && captureMeasureTarget(first, doc, bodies[first.body],
-        !!face && measureNativeReady.current && !!currentNativePlanePick(ctx, face, doc));
-      setMeasure(target ? [target] : []); setSelection(emptySel); setEditNode(null); return;
-    }
-    if (!cmd.fields) {
-      const candidate = cmd.build!(ctx, {});
-      engine.evaluate(candidate, revision.current++).then(result => {
-        if (!result) return;
-        if (result.ok) commit(candidate); else setToast(result.error);
-      });
-      return;
-    }
-    const next = prepareStudioFeatureCommand({
-      launch: { command: cmd, ctx, doc, shownDoc, selection, cutSource: cut.source, hasDirectSelection: directSel.length > 0,
-        nativePlaneReady: footprintState.current.midpointReady || footprintState.current.insetReady, snapStep },
-      evaluated, viewport, initial, rememberOpener, family,
-      prepareFillet: () => { commandPreview.retire(); commandApply.clearApply(); },
-      join: { available: marker === null && shownDoc === doc, readScope: () => joinViewNow.current,
-        captureOwner: () => {
-          const open = openIntent.current;
-          return () => openIntent.current === open && !project.opening() && ownsEvaluatedSource()
-            && shownDocNow.current === doc && bodiesRef.current === bodies;
-        } },
-    });
-    if (family) setSelection(next.ctx.selection);
-    setActive(next);
-  }, [ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
+        editor: { discardFeatureDraft, setSketch, clearPreview: () => setPreviewBodies(null),
+          clearHistoryEditor: () => setEditNode(null), frame: (min, max, plane) => viewport.current?.frameSketch(min, max, plane) },
+      }),
+      switchHeldCage: () => {
+        const editor = cageEdRef.current;
+        if (!editor.session) return false;
+        const owner = docNow.current, n = subdNodeOf(ctx);
+        if (n === null) return true;
+        const target = owner.nodes[n];
+        setPalette(false);
+        if (editor.session.node === n) editor.begin(n);
+        else workspaceModeExit.switchWhenReady(() => {
+          if (docNow.current !== owner || docNow.current.nodes[n] !== target) return;
+          if (!cageEdRef.current.begin(n, true)) return;
+          discardRouteRef.current(); setRoutePanelOpen(false); setCutDraft(null);
+          setRendering(false); setPlaying(false); setDrawing(false);
+          setSelection(emptySel); setEditNode(null);
+        }, { readFeature: () => cageEdRef.current.session, title: 'Discard cage draft and edit another cage?' });
+        return true;
+      },
+      sketch: next => { discardFeatureDraft(); setSketch(next.sketch); setPreviewBodies(null); viewport.current?.frameSketch(...next.bounds, next.sketch.plane); },
+      sketch3D: () => { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); },
+      steps: () => { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
+      cut: () => { cancel(); openCut(null); }, interference: checkInterference,
+      cage: n => { if (cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } },
+      measureReady: () => measureNativeReady.current,
+      measure: targets => { setMeasure(targets); setSelection(emptySel); setEditNode(null); },
+      immediate: candidate => {
+        engine.evaluate(candidate, revision.current++).then(result => {
+          if (!result) return;
+          if (result.ok) commit(candidate); else setToast(result.error);
+        });
+      },
+      feature: ({ command, cutSource }) => ({
+        launch: { command, ctx, doc, shownDoc, selection, cutSource, hasDirectSelection: directSel.length > 0,
+          nativePlaneReady: footprintState.current.midpointReady || footprintState.current.insetReady, snapStep },
+        evaluated, viewport, rememberOpener,
+        prepareFillet: () => { commandPreview.retire(); commandApply.clearApply(); },
+        join: { available: marker === null && shownDoc === doc, readScope: () => joinViewNow.current,
+          captureOwner: () => {
+            const open = openIntent.current;
+            return () => openIntent.current === open && !project.opening() && ownsEvaluatedSource()
+              && shownDocNow.current === doc && bodiesRef.current === bodies;
+          } },
+      }),
+      select: setSelection, activate: setActive,
+    },
+  }), [ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
 
   const sheetRuleSource = { doc, evaluated, bodies, open: openIntent.current, worker: workerSession,
     generation: workOwnership.current.generation,
@@ -1235,31 +980,18 @@ export function App() {
       openFromHistory, setEditNode,
     },
   });
+  const vertexExtrude = useVertexExtrudeEntry({ doc, bodies, vertex: solidVertex, editNode, open: openHistoryFeatureAt,
+    canOpen: () => ownsEvaluatedSource() && !project.opening() && editNodeNow.current === null });
+  const matchBoxDimensions = useBoxDimensionEntry({ doc, bodies, start,
+    picks: editNode === null && !sketch && !measure && !variants.showing && !assembly.draft ? solidVertexPair : undefined,
+    canOpen: () => ownsEvaluatedSource() && !project.opening() && editNodeNow.current === null && !activeStore.get() });
 
   // Shift-Enter: once the part has its new bodies (and the selection followed them), the command again.
   useEffect(() => { if (restart && !active) { setRestart(null); start(commands.find(c => c.id === restart.id) ?? restart); } }, [restart, active, start]);
-  // Placing a new shape: it follows the pointer over the ground and upward faces; a click or a drop sets
-  // it there. Dragging a shape's button from the rail onto the viewport starts it as the drag comes in.
-  const dragCmd = useRef<string | null>(null);
+  const { dragCmd, toolDragStart, toolDragEnd, onSpot } = useStudioShapePlacement(ctx, setActive, setPreviewBodies);
   const editInstanceRow = useCallback((id: string, index: number) => {
     setBomOpen(false); setLibraryOpen(false); setParamsOpen(false); setSelection(emptySel); setDirectSel([]); setEditNode(null); setInstanceSel([id]); setInstanceEdit({ owner: id, index });
   }, []);
-  const onSpot = useCallback((spot: Spot | null, done: boolean) => {
-    const dragged = dragCmd.current ? commands.find(c => c.id === dragCmd.current) : undefined;
-    if (done) dragCmd.current = null;
-    setActive(a => {
-      let cur = a;
-      if (!cur?.placing) {
-        if (cur || !dragged?.place || !dragged.available(ctx).ok) return a;
-        cur = { cmd: dragged, values: dragged.defaults?.(ctx) ?? {}, preview: 'busy', ctx: { ...ctx }, placing: true };
-      }
-      if (!spot || !cur.cmd.place) return done ? { ...cur, placing: false } : cur;
-      const placed = cur.cmd.place(cur.values, spot.point, spot.normal, spot.hole), same = Object.keys(placed).every(k => placed[k] === cur.values[k]);
-      if (same) return done ? { ...cur, placing: false } : cur;
-      return { ...cur, values: patchValues(cur.cmd, cur.ctx, cur.values, placed), preview: 'busy', ...(done ? { placing: false } : {}) };
-    });
-  }, [ctx]);
-
   useEffect(() => {
     if (sketch && sketchOffsetTarget(sketch)) setToast(current => current?.title === 'Nothing to offset' ? null : current);
   }, [sketch]);
@@ -1314,7 +1046,7 @@ export function App() {
       clearQueuedApply: commandApply.clear },
     selection: { setSelection, setDirectSel }, onNotice: setToast,
   });
-  const { readAlignHistoryTargets, replaceRevolveAxis, startRevolveAxisReplacement } = useHistoryReferenceActions({
+  const { readAlignHistoryTargets, replaceRevolveAxis, startRevolveAxisReplacement, editPivotFace } = useHistoryReferenceActions({
     model: { doc, commandDoc, editNode, marker, fresh, busy, bodies, ctx },
     owner: { scope: bearingEditScope, openIntent, markerNow, shownVariant, ownsEvaluatedSource, canChangeDocument,
       hasDraft: () => !!activeStore.get() || !!nodeEditorDraft.current },
@@ -1361,44 +1093,21 @@ export function App() {
     && !activeStore.get() && !halvesShownRef.current;
   const { onPick, picking } = useViewportPicking({ meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
-    scene: { active, section, sketch: !!sketch, bodies, selection, setMenu } });
+    scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, setMenu } });
   const finishEdgePick = finishEdgeEditor.current ? finishEdgeEditor.pick : undefined;
   const pickProfile = picking.onPickProfile;
   const { freeSketches, innerSteps, profiles } = useStudioProfilePresentation(
     doc.nodes, evaluated, shownDoc.parameters, selection, sketch,
   );
-  // A computation running past a second can be stopped (D42: a committed Boolean on a mesh of up to 20000
-  // triangles takes a few seconds): the worker restarts and the change that started it is taken back.
-  const [slow, setSlow] = useState(false);
-  useEffect(() => { if (!busy) { setSlow(false); return; } const t = setTimeout(() => setSlow(true), 1000); return () => clearTimeout(t); }, [busy]);
-  const invalidateDocumentWork = useCallback(() => {
-    workOwnership.current = invalidateWork(workOwnership.current); undoFor.current = null; workCompletion.current = null;
-    parameterRequest.current++; parameterEditNow.current = null; setParameterEdit(null); evaluationEvidence.clearHandoff();
-    evaluationEvidence.discardUninstalled();
-    setBusy(false);
-  }, [evaluationEvidence]);
-  // A failed or restarted worker cannot supply current caches or finish an older import.
-  const invalidateWorkerResults = () => {
-    // A content match cannot carry worker provenance across restart. Keep old pixels stale until recomputed.
-    setCandidateReview(null);
-    evaluationEvidence.reset(); routeAcceptedHandoff.current = null;
-    claimBodies.current = false; setBodiesFor(null); discardRouteRef.current();
-    setInstanceBodies(new Map()); workerSessionNow.current++; setWorkerSession(workerSessionNow.current);
-    setBusy(false); setSlow(false); setPreviewBodies(null);
-  };
-  const restartDocumentWorker = () => {
-    invalidateWorkerResults();
-    const ready = engine.restart();
-    if (ready) setWorkerFailure(null);
-    return ready;
-  };
-  workerFailureHandler.current = error => {
-    beginOpenIntent(); invalidateDocumentWork(); invalidateWorkerResults(); cancelStepExportRef.current(); setWorkerFailure(error);
-  };
-  const retryWorker = () => {
-    beginOpenIntent(); invalidateDocumentWork();
-    if (restartDocumentWorker()) { setToast(null); setImportWorkerRecovery(value => value + 1); }
-  };
+  const { slow, invalidateDocumentWork, retryWorker, stopImport, stopDocumentWork } = useStudioWorkerRecovery({
+    busy, setBusy, work: { ownership: workOwnership, undoFor, completion: workCompletion, evidence: evaluationEvidence },
+    parameters: { request: parameterRequest, edit: parameterEditNow, setEdit: setParameterEdit },
+    worker: { engine, session: workerSessionNow, setSession: setWorkerSession, failureHandler: workerFailureHandler,
+      setFailure: setWorkerFailure, setImportRecovery: setImportWorkerRecovery },
+    view: { setCandidateReview, routeHandoff: routeAcceptedHandoff, claimBodies, setBodiesFor,
+      discardRoute: discardRouteRef, clearInstances: () => setInstanceBodies(new Map()), setPreviewBodies },
+    beginOpenIntent, cancelStepExport: cancelStepExportRef, setNotice: setToast,
+  });
   const activeNotice = noticeExpired ? null : notice;
   const toast = workerFailure ? { ...workerFailure, action: { label: 'Retry engine', run: retryWorker } } : activeNotice;
   const clearHistoryBoundaryDraft = useCallback(() => {
@@ -1417,30 +1126,14 @@ export function App() {
     setFileName(identity.fileName);
     setDirty(identity.dirty);
   }, [setFileName, setDirty]);
-  const { reverseHistoryEntry, restoreHistoryEntry, doUndo, doRedo } = useDocumentHistoryActions({
+  const { doUndo, doRedo, cancelWork } = useDocumentHistoryActions({
     history: { undo, redo, setUndo, setRedo },
-    document: { doc, current: docNow, marker, setDoc: setDocState, setMarker, setSelection },
+    document: { doc, current: docNow, marker, currentMarker: markerNow, setDoc: setDocState, setMarker, setSelection },
     boundary: { clearDraft: clearHistoryBoundaryDraft, resetView: resetHistoryBoundaryView, identity: currentDocumentIdentity,
       captureBinding: project.documentBinding, restoreBinding: project.restoreDocument, restoreIdentity: restoreHistoryIdentity },
+    stop: { evaluated: evaluatedRef, take: stopDocumentWork, markDirty: () => setDirty(true), notice: setToast },
     invalidateWork: invalidateDocumentWork, cancelReview: cancelNativeReview, cancel,
   });
-  const cancelWork = () => {
-    if (!workOwnership.current.run) { setBusy(false); setSlow(false); return; }
-    const stopped = stopOwnedWork(workOwnership.current, docNow.current, evaluatedRef.current, undo[undo.length - 1]);
-    workOwnership.current = stopped.state; undoFor.current = null; workCompletion.current = null;
-    // Invalidate before restart resolves pending promises. An unaccepted candidate has no history to undo.
-    parameterRequest.current++;
-    parameterEditNow.current = null; setParameterEdit(null);
-    restartDocumentWorker();
-    const target = stopped.target;
-    if (target) {
-      const redoEntry = reverseHistoryEntry(target, docNow.current, markerNow.current);
-      setRedo(r => [...r, redoEntry]); setUndo(u => u.slice(0, -1));
-      restoreHistoryEntry(target);
-      if (!target.documentIdentity) setDirty(true);
-      setToast({ title: 'Stopped', hint: 'The computation was stopped and its change taken back.', detail: '' });
-    } else setToast({ title: 'Stopped', hint: 'The computation was stopped; no unrelated change was taken back.', detail: 'The document is unchanged. The view is not up to date.' });
-  };
   // (The latest undo, for a toast made before the change it takes back was committed.)
   const undoNow = useRef(doUndo); undoNow.current = doUndo;
 
@@ -1513,8 +1206,7 @@ export function App() {
       canOpenImport: () => openAccepted(inPlaceNow.current),
       requestNativeOpen: (accept, focus) => requestNativeOpen.current(accept, focus),
       canReviewLocalCandidate: occurrence => localCandidateView.current(occurrence) },
-    worker: { engine, workerSessionNow, nextRevision: () => revision.current++,
-      stopImport: () => { beginOpenIntent(); invalidateDocumentWork(); if (restartDocumentWorker()) setImportWorkerRecovery(value => value + 1); } },
+    worker: { engine, workerSessionNow, nextRevision: () => revision.current++, stopImport },
     changes: { replaceDoc, setDocState, setFileName, setDirty,
       onTaskRunReopened: run => { setReopenedTaskRun(run); setChat(true); },
       onTaskRunDecided: setDecidedTaskRun,
@@ -1590,14 +1282,6 @@ export function App() {
   routeContext.current = { blocked: busy || !fresh || !!parameterEdit || marker !== null || !!shownVariant.current || !!active || !!sketch || rendering || drawing || !!measure || !!assembly.draft || !!cageEd.session || !!skel.session || !!ghost };
   const footprintReady = nativeVertexReady && !routeContext.current.blocked && !routePanelOpen && !bodyDrag;
   useEffect(() => routeEditor.discardBlocked(), [busy, fresh, parameterEdit, marker, active, sketch, rendering, drawing, measure, assembly.draft, cageEd.session, skel.session, ghost, doc]);
-  // (CG6: a version compared with the working document — its geometry's difference on the same overlay, version → working.)
-  useEffect(() => {
-    if (!workingComparison) { setVersionDiff(null); return; }
-    const at = revision.current++, key = `version:${workingComparison.id}`;
-    void lanes.run('version-diff', { revision: at, source: key }, () => engine.proposalDiff(workingComparison.doc, doc, at, { revision: modelHash(doc), proposal: key }))
-      .then(reply => { if (!reply.stale) setVersionDiff('error' in reply.result ? null : { source: workingComparison, doc, overlay: reply.result }); });
-    return () => lanes.cancel('version-diff');
-  }, [workingComparison, doc]);
   const { setRequirement, answerQuestions, acceptAll, refTool, addDrawingFile, addReferenceFile, placeRef, removeRef, confirmBrief } =
     useSpecificationActions({ doc, bodies, commit, engine, revision, setToast, setChat, setChatOutbox });
   const { showWorkspace, requestWorkspace, requestSketchWorkspace } = createWorkspaceNavigation({
@@ -1651,9 +1335,9 @@ export function App() {
     if (!import.meta.env.DEV) return;
     (window as unknown as { __studioLayoutReset: () => void }).__studioLayoutReset = () => {
       layout.setChatOpen(false); layout.setChatWidth(CHAT_DEFAULT); layout.setDockSheet(false);
-      setToast(null); setRecovery(null); setCascade(null); setMeshAsk(null); setRepairAsk(null); clearStepAsk();
+      setToast(null); dismissRecovery(); setCascade(null); setMeshAsk(null); setRepairAsk(null); clearStepAsk();
     };
-  }, [layout.setChatOpen, layout.setChatWidth, layout.setDockSheet]);
+  }, [layout.setChatOpen, layout.setChatWidth, layout.setDockSheet, dismissRecovery]);
   const historyControls = createStudioHistoryControls({
     document: { current: doc, undo, redo, replay: (forward, event) => workspaceModeExit.switchWhenReady(() => {
       setEditNode(null);
@@ -1726,10 +1410,6 @@ export function App() {
   // (R1c: the buttons memoised, their handlers stable — `start` through a ref to the latest.)
   const startRef = useRef(start); startRef.current = start;
   const startTool = useCallback((c: Command) => startRef.current(c), []);
-  const toolDragStart = useCallback((c: Command, e: React.DragEvent) => { e.dataTransfer.setData(DRAG_TYPE, c.id); e.dataTransfer.effectAllowed = 'copy'; dragCmd.current = c.id; }, []);
-  const toolDragEnd = useCallback((c: Command, e: React.DragEvent) => {
-    if (dragCmd.current && e.dataTransfer.dropEffect === 'none') { dragCmd.current = null; setActive(x => x?.placing && x.cmd.id === c.id ? null : x); setPreviewBodies(null); }
-  }, []);
   activeRef.current = active;
   /** The viewport selection by name, for the chat's context chips (A4.3). */
   const chatContext = useMemo(() => [
@@ -1737,24 +1417,15 @@ export function App() {
     ...selection.edges.flatMap(e => { const n = bodies[e.body]?.mesh.edges[e.edge]?.names[0]; return n ? [{ kind: 'edge' as const, name: n }] : []; }),
     ...selection.bodies.flatMap(b => bodies[b] ? [{ kind: 'body' as const, name: bodies[b].key }] : []),
   ].slice(0, 12).filter(() => fresh), [selection, bodies, fresh]);
-  const evaluateHistoryAlign = useCallback((candidate: StudioDoc) => engine.preview(candidate, revision.current++), [engine]);
   const historyPreviewEnabled = fresh && !busy && marker === null
     && !variants.showing && !active && !sketch && !section && !ghost && !compareOverlay && !rendering && !drawing
     && !measure && !routePanelOpen && !inPlace && !cageEd.session && !skel.session && !assembly.draft && !exploded && !bodyDrag
     && previewMode === 'none';
-  const historyAlign = useAlignHistoryPreview({ doc, index: editNode, workerSession, enabled: historyPreviewEnabled }, evaluateHistoryAlign);
-  const historyPreviewRevision = useCallback(() => revision.current++, []);
-  const readFlangeHistoryRefs = useCallback((source: StudioDoc, rev: number) => engine.part(source, rev, 'refs'), [engine]);
-  const readFlangeHistoryPreview = useCallback((source: StudioDoc, rev: number) => engine.part(source, rev, 'check'), [engine]);
-  const ownsFlangePreview = useCallback((owner: {doc: StudioDoc; evaluated: StudioDoc; workerSession: number; open: object}) =>
-    docNow.current === owner.doc && evaluatedRef.current === owner.evaluated && workerSessionNow.current === owner.workerSession
-    && openIntent.current === owner.open && markerNow.current === null && !shownVariant.current, []);
-  const oppositeRadiusPreview = useOppositeFlangeRadiusPreview({ doc, evaluated, index: editNode, workerSession,
-    open: openIntent.current, enabled: historyPreviewEnabled }, historyPreviewRevision, readFlangeHistoryRefs, readFlangeHistoryPreview, ownsFlangePreview);
-  const alignPreviewBodies = historyAlign.result?.kind === 'ready' ? historyAlign.result.bodies : null;
-  const oppositeRadiusPreviewBodies = oppositeRadiusPreview.result?.result.kind === 'ready' ? oppositeRadiusPreview.result.result.bodies : null;
-  const historyPreviewBodies = (heldDraftFace.view?.kind === 'ready' ? heldDraftFace.view.bodies : null)
-    ?? alignPreviewBodies ?? oppositeRadiusPreviewBodies;
+  const { historyAlign, oppositeRadiusPreview, historyPreviewBodies, alignPreviewBodies } = useStudioHistoryPreviews({
+    model: { doc, evaluated, index: editNode, workerSession }, worker: { engine, revision },
+    live: { doc: docNow, evaluated: evaluatedRef, workerSession: workerSessionNow, open: openIntent, marker: markerNow, variant: shownVariant },
+    enabled: historyPreviewEnabled, heldBodies: heldDraftFace.view?.kind === 'ready' ? heldDraftFace.view.bodies : null,
+  });
   const shownPreviewBodies = previewBodies ?? historyPreviewBodies;
   const inspection = useStudioInspectionViews({
     model: { doc, evaluated, bodies, selected: selection.bodies },
@@ -1836,7 +1507,20 @@ export function App() {
   const ghostExtra = useMemo(() => inPlace ? [...refShown, ...inPlace.context] : refShown, [refShown, inPlace?.context]);
   const viewBodies = useMemo(() => (ghostExtra.length ? [...shownBodies, ...ghostExtra] : shownBodies), [shownBodies, ghostExtra]);
   const sewCandidateShown = !!previewBodies?.length && shownBodies === previewBodies && !cageEd.session;
-  const viewportDirect = useMemo(() => sewPreviewDirect(directShown, active?.cmd.id, active?.ctx, sewCandidateShown), [directShown, active?.cmd.id, active?.ctx, sewCandidateShown]);
+  const directDraftReady = placedMeasureContext && !section && !measure && !bodyDrag && !exploded && !jointTree && editNode === null
+    && !instanceSel.length && !workingComparison && !candidateReview?.shown
+    && !ghost && !previewBodies && !variants.showing && shownDoc === doc && fresh && !busy && !workerFailure
+    && viewBodies === drawnBodies && sameMeshes(drawnBodies, bodies);
+  const ownsDirectDraft = () => placedMeasureContextReady() && ownsEvaluatedSource() && !parameterEditNow.current && !project.opening();
+  const bridge = useBridgeCurve({ model: { doc, evaluated, bodies, selection, directSelection: directSel, ready: directDraftReady },
+    engine, current: ownsDirectDraft,
+    commit: (next, id) => { if (!commitDirect(next, [id])) return false; setSelection(emptySel); return true; } });
+  const directFill = useDirectFill({ doc, selected: directSel, ready: directDraftReady && directReady,
+    current: ownsDirectDraft, commit: (next, id) => commitDirect(next, [id]) });
+  const viewportDirect = useMemo(() => {
+    const items = sewPreviewDirect(directShown, active?.cmd.id, active?.ctx, sewCandidateShown);
+    return bridge.preview.length || directFill.preview.length ? [...items, ...bridge.preview, ...directFill.preview] : items;
+  }, [directShown, active?.cmd.id, active?.ctx, sewCandidateShown, bridge.preview, directFill.preview]);
   viewBodiesRef.current = viewBodies;
   sectionPickRef.current = viewportSelection.sectionPick;
   const sectionVertex = useStudioSectionVertex({
@@ -1914,10 +1598,13 @@ export function App() {
     : shownDoc !== doc || marker !== null || inPlace || jointTree || exploded || stepsDisp || cutDraft || workingComparison
       || section || previewMode !== 'none' || routePanelOpen || isolatedInstances
       ? 'Return to the current master Model without a pose, section, isolation or step preview to move parts.' : null;
-  const nestedSelected = singleNested(instanceSel);
-  const canAttachFaceDiagnosis = approvalAttachmentsEnabled && shownDoc === doc && marker === null && !cutDraft && !rendering && !drawing && !sketch;
-  const faceDiagnosis = useFaceDiagnosisAttachment({ enabled: canAttachFaceDiagnosis, part: nestedSelected ?? null, project: project.view.store,
-    owner: () => project.opening() ? undefined : openIntent.current });
+  const { panel: nestedPartPanel, diagnosis: faceDiagnosis } = useStudioNestedPartInspector({
+    model: { doc, shown: shownDoc, evaluate: evaluateVersion, workerSession },
+    instances: { selection: instanceSel, bodies: instanceBodies, sources: instanceSources },
+    view: { rendering, drawing, sketching: !!sketch, measuring: !!measure, cutting: !!cutDraft },
+    approval: { enabled: approvalAttachmentsEnabled, working: marker === null, chatRunning, project: project.view.store,
+      owner: () => project.opening() ? undefined : openIntent.current, openChat: () => setChat(true) },
+  });
   // (A nested path lights only the host's bodies from that part; a top-level id, the whole placed part.)
   const viewportInstanceSel = useMemo(() => viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies]) as string[];
   const { threads, instancesStepped, hasInstances } = useViewportBodyDetails({
@@ -1947,7 +1634,7 @@ export function App() {
     candidate: candidateReview, setCandidate: setCandidateReview, reviewView, showInVersions: versionsVisible && candidateView,
     dockVisible: dockDocked || layout.dockSheet, localCandidateView,
     instances: instancesStepped, placements: instancesPlaced, isolatedInstances,
-    proposalBodies: placedPreviewEnabled && ghost?.after && ghost.placed?.kind === 'ready' ? ghost.placed.bodies : undefined,
+    proposal: placedPreviewEnabled && ghost?.after && ghost.placed?.kind === 'ready' ? ghost.placed : undefined,
     reviewTaskRun, setToast,
   });
   const placedSnapsEligible = sketch?.tool === 'rectangle' && sketch.editNode === undefined && !sketch.base
@@ -1972,7 +1659,7 @@ export function App() {
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
       instanceFaces: mateFaces ? assembly.highlight.instanceFaces : liveMeasurement.instanceFaces,
     },
-    actions: picking, historyPreview: !!historyPreviewBodies,
+    actions: { ...picking, onPick: (hit, additive) => { bridge.rememberPick(hit, additive); onPick(hit, additive); } }, historyPreview: !!historyPreviewBodies,
     draftFace: !heldDraftFace.view ? null : heldDraftFace.view.kind === 'ready' ? { kind: 'ready' } : { kind: 'picking', pick: heldDraftFace.pick },
     shellFace: shellFaceEditor.current ? shellFaceEditor.pick : undefined,
     finishEdge: finishEdgePick, proposedInstances: placedProposal,
@@ -2020,7 +1707,7 @@ export function App() {
   const viewDisplay = useSceneDisplayMode({
     draggingInstance: !!instancePreview, assemblyEdit: !!assembly.draft, outsideModel: rendering || drawing,
     analysisOverlay: !!(viewAnalysis || scalarMaps?.length || mouldShown),
-    directOverlay: !!(directShown.length || ghost && proposalOverlay),
+    directOverlay: !!(viewportDirect.length || ghost && proposalOverlay),
     editorActive: !!(sketch || cageInputActive || skel.tool || active || regions.length),
     sectionClipped: !!sectionClip, hasInstances,
   });
@@ -2046,35 +1733,27 @@ export function App() {
   const midpointReview = midpointSketch.currentReview();
   const insetReview = insetRelink.currentReview();
   useEffect(() => { if (!dockDocked && (bomOpen || libraryOpen || paramsOpen || routePanelOpen || stepAsk || midpointReview || insetReview)) layout.setDockSheet(true); }, [dockDocked, bomOpen, libraryOpen, paramsOpen, routePanelOpen, stepAsk, midpointReview, insetReview, layout.setDockSheet]);
-  // Reference decisions stay in the existing Browser panel. Preview never commits a candidate.
-  const referenceDecisions = !sketch && !active && !rendering && (refMarks.length > 0 || refProblems.length > 0)
-    ? <ReferenceDecisions doc={doc} referenceLabels={referenceLabels} refMarks={refMarks} refProblems={refProblems} refChoices={refChoices}
-      previewReference={previewReference} settleRef={settleRef} showRefChoices={showRefChoices} /> : null;
-  const bodyRevealBlocked = !fresh || busy || workerFailure || shownDoc !== doc || marker !== null
-    ? 'Wait for the current model result before finding the selection.'
-    : active || sketch || editNode !== null || instanceEdit || renaming || parameterEdit || assembly.draft || cageEd.session || skel.session || cutDraft
-      ? 'Finish or cancel the current edit before finding the selection.'
-      : rendering || drawing || inPlace || section || measure || printEnabled || camEnabled || pmiEnabled || previewMode !== 'none' || routePanelOpen || stepsDisp || isolatedInstances || ghost || workingComparison
-        ? 'Return to the ordinary Model view before finding the selection.'
-        : bodyDrag || instDrag || poleEditor.dragging || sectionDragFrom || dragCmd.current
-          ? 'Finish the current drag before finding the selection.'
-          : project.opening() || workspaceModeExit.pending || askDiscard || palette || cascade || flatPatternOpen || cutListView || stepAsk || stlAsk
-            ? 'Finish the current document or dialog operation before finding the selection.' : null;
   const bodyRevealOpenIntent = openIntent.current;
-  const isolationAddBlocked = !fresh || busy || workerFailure || shownDoc !== doc || marker !== null || variants.showing
-    ? 'Wait for the current main Model result.'
-    : displayScopeReason || active || sketch || editNode !== null || instanceEdit || renaming || parameterEdit || assembly.draft || inPlace || section || measure || previewMode !== 'none' || pmiEnabled || routePanelOpen || stepsDisp || ghost || workingComparison || cutDraft
-      ? 'Finish the current operation and return to ordinary Model view.'
-      : bodyDrag || instDrag || poleEditor.dragging || sectionDragFrom || dragCmd.current || project.opening() || workspaceModeExit.pending || askDiscard || palette || cascade || flatPatternOpen || cutListView || stepAsk || stlAsk
-        ? 'Finish the current drag or dialog first.' : null;
   const browserActions = useBrowserActions({
     model: { doc, evaluated, bodies, generation: docGeneration, workerSession, openIntent: bodyRevealOpenIntent },
     instances: { entries: instanceBodies, sources: instanceSources },
     selection: { model: selection, instances: instanceSel, direct: directSel, selectBodies: indices => {
       setDirectSel([]); setInstanceSel([]); setSelection({ faces: [], edges: [], bodies: indices });
     } },
-    browser: { open: browserOpen, setOpen: setBrowserOpen, blocked: bodyRevealBlocked },
-    isolation: { ids: isolatedInstances, setIds: setIsolatedInstances, blocked: isolationAddBlocked,
+    browser: { open: browserOpen, setOpen: setBrowserOpen },
+    history: { switchWhenReady: workspaceModeExit.switchWhenReady, readFeatureDraft: readFeatureTransitionDraft,
+      cutIntent: cutSourceIntent, select: setSelection, openEditor: setEditNode },
+    conditions: {
+      currentModel: fresh && !busy && !workerFailure && shownDoc === doc && marker === null,
+      editing: !!(active || sketch || editNode !== null || instanceEdit || renaming || parameterEdit || assembly.draft || cutDraft),
+      editingRevealOnly: !!(cageEd.session || skel.session),
+      limitedModelView: !!(inPlace || section || measure || previewMode !== 'none' || pmiEnabled || routePanelOpen || stepsDisp || ghost || workingComparison),
+      limitedRevealView: !!(rendering || drawing || printEnabled || camEnabled || isolatedInstances),
+      limitedIsolationView: !!displayScopeReason, showingVariant: !!variants.showing,
+      dragging: !!(bodyDrag || instDrag || poleEditor.dragging || sectionDragFrom || dragCmd.current),
+      dialogPending: () => !!(project.opening() || workspaceModeExit.pending || askDiscard || palette || cascade || flatPatternOpen || cutListView || stepAsk || stlAsk),
+    },
+    isolation: { ids: isolatedInstances, setIds: setIsolatedInstances,
       hasActiveMode: () => !!(activeStore.get() || shownVariant.current),
       onInputBlocked: () => setToast({ title: 'Isolation unchanged', hint: 'Press Tab or click outside the current field before adding a part. Its draft has been kept.', detail: '' }),
     },
@@ -2083,17 +1762,11 @@ export function App() {
   });
   const browserPanel = (
       <ModelBrowser ref={referenceBrowser} model={{ doc, evaluated, namesDoc, bodies, generation: docGeneration, fresh, busy }} actions={browserActions}
-        state={{ open: browserOpen, setOpen: setBrowserOpen, blocked: bodyRevealBlocked, onCollapse: clearReferencePreview }}
+        state={{ open: browserOpen, toggle: toggleBrowser, blocked: browserActions.revealBlocked, onCollapse: clearReferencePreview }}
         geometry={{
           bodies: { selection, rows: { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover },
             changes: { commit, commitVisibility: commitBodyVisibility, setSelection, setDirectSel, setInstanceSel,
-              rememberFocus: workspaceModeExit.rememberFocus, editRepair,
-              editFeature: (index, body, event) => workspaceModeExit.switchWhenReady(() => {
-                const picked: Selection = { faces: [], edges: [], bodies: [body] };
-                cutSourceIntent.current = doc.nodes[index]?.kind === 'difference' ? { doc, selection: picked, index } : null;
-                setEditNode(index);
-                setSelection(picked);
-              }, { event, readFeature: readFeatureTransitionDraft }),
+              rememberFocus: workspaceModeExit.rememberFocus, editRepair, editFeature: browserActions.editFeature,
             },
           },
           sketches: { indices: freeSketches, selected: selection.sketches, onPick: pickProfile },
@@ -2102,15 +1775,17 @@ export function App() {
           direct: { selected: directSel, actions: { retarget: retargetActiveSweep, commit: commitDirect, selectGeometry: setDirectSel, selectModel: setSelection } },
           locked: !!active || !!sketch || rendering || drawing,
         }}>
-        <SpecifyPanel doc={doc} onAnswer={answerQuestions} onAcceptAll={acceptAll} />
-        <DraftsPanel drafts={liveDrafts(doc)} underlays={doc.underlays ?? []} onUnderlay={(id, hidden) => commit({ ...doc, underlays: (doc.underlays ?? []).map(u => u.id === id ? { ...u, hidden } : u) }, false)} onAddDrawing={f => void addDrawingFile(f)} onConfirm={(key, value) => { try { commit(confirmDimension(doc, key, value, new Date().toISOString())); } catch (e) { setToast({ title: 'Dimension not changed', hint: e instanceof Error ? e.message.replace(/^\[[A-Z_]+\] /, '') : String(e), detail: '' }); } }} />
-        <ReferencesPanel set={readReferences(doc.references)} resetKey={doc} local={refLocal} errors={refErrors} pending={refPending} verdicts={keepoutVerdicts} onAddFile={f => void addReferenceFile(f)} onPlace={placeRef}
-          onDatum={(reference, face, kind) => void refTool('add_datum', { reference, face, kind })} onEnvelope={(reference, offset, clearance) => void refTool('add_keepout', { around: reference, offset, shape: 'box', clearance })} onRemove={removeRef} />
-        {(() => { const b = readBrief(doc.brief); return b ? <BriefPanel brief={b} onConfirm={confirmBrief} /> : null; })()}
-        <RequirementsBrowser doc={doc} bodies={bodies} spec={spec} specRunning={specRunning} specStale={specStale} failingOnly={failingOnly}
-          setFailingOnly={setFailingOnly} setSelection={setSelection} setRequirement={setRequirement} />
-        <DesignHistory doc={doc} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} saveShared={saveShared} />
-        {referenceDecisions}
+        <StudioBrowserPanels doc={doc} bodies={bodies}
+          specification={{ onAnswer: answerQuestions, onAcceptAll: acceptAll, confirmBrief }}
+          drafts={{ addDrawing: addDrawingFile, commit, notice: setToast }}
+          references={{ local: refLocal, errors: refErrors, pending: refPending, verdicts: keepoutVerdicts,
+            onAddFile: addReferenceFile, onPlace: placeRef, onRemove: removeRef,
+            onDatum: (reference, face, kind) => void refTool('add_datum', { reference, face, kind }),
+            onEnvelope: (reference, offset, clearance) => void refTool('add_keepout', { around: reference, offset, shape: 'box', clearance }) }}
+          requirements={{ spec, specRunning, specStale, failingOnly, setFailingOnly, setSelection, setRequirement }}
+          history={{ historyOpen, setHistoryOpen, saveShared }}
+          decisions={!sketch && !active && !rendering && (refMarks.length > 0 || refProblems.length > 0)
+            ? { referenceLabels, refMarks, refProblems, refChoices, previewReference, settleRef, showRefChoices } : null} />
       </ModelBrowser>
   );
   const insetSource = createInsetSourceReview({
@@ -2152,21 +1827,22 @@ export function App() {
           recoverCoordinate: sketchViewportActions.recoverPanelCoordinate,
           onOffset: offsetSketch, onLinkedInset: linkSketchInset, onToCurves: sketchToCurves, onUseOutline: useFaceOutline,
           band: { make: makeSketchBand, edit: editSketchBand, remove: removeSketchBand } }} />}
-      {bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <BomPanel doc={doc} name={fileName} evaluate={d => engine.part(d, revision.current++, 'read')} onCommit={next => commit(next, false)} onClose={() => setBomOpen(false)} onError={(title, hint) => setToast({ title, hint, detail: '', documentSource: { doc, name: fileName } })} />}
-      {rebuildOpen && !bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <RebuildPanel store={rebuildStore} evaluated={evaluated} busy={busy} problems={assembly.problems} mode={effectiveDisplayMode} viewport={viewport} onClose={() => setRebuildOpen(false)} />}
-      {versionsVisible && <VersionsPanel project={project} projectOpenFocus={{ remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus }} doc={doc} onMakeVersion={makeVersion} comparing={compareBase} onCompare={setCompareBase} evaluate={evaluateVersion} checkpointReview={checkpointReview}
-        onPrepareFaceRepair={versionActions.prepareFaceRepair}
-        onAttachApprovalEvidence={versionActions.attachApprovalEvidence}
-        onCollapse={() => { cancelLocalCandidateReview(); hideCandidatePreview(); }}
-        candidate={candidateReview ? { ...candidateReview, available: candidateAvailable, toggle: toggleCandidatePreview,
-          decide: candidateReview.review.localRun ? decision => decideTaskRunCandidate(candidateReview.review, decision) : undefined } : undefined}
-        onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
-        onOpen={versionActions.openVersion} />}
-      {stepsShown && <AssemblyStepsPanel {...stepsPanel} />}
-      {variantsOpen && !bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <VariantsPanel doc={doc} variants={variants} onCommit={next => commit(next, false)} onError={hint => setToast({ title: 'Variants: refused', hint, detail: '' })} onClose={() => setVariantsOpen(false)} />}
-      {libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active && <LibraryPanel doc={doc} documentSession={docGeneration} onCommit={next => commit(next)} onFitTableCommit={next => { void commitFitTables(next); }} onClose={() => setLibraryOpen(false)} onError={(title, hint) => setToast({ title, hint, detail: '' })} onQuote={() => { void exportQuote(); }} />}
-      {paramsOpen && !rendering && !drawing && !sketch && !active && <ParametersPanel doc={doc} onClose={() => setParamsOpen(false)}
-        onChange={parameterActions.submit} onError={parameterActions.invalidInput} />}
+      <StudioDocumentInspectorPanels model={{ doc, name: fileName, session: docGeneration, showPanels: !rendering && !drawing && !sketch && !active }}
+        open={{ bom: bomOpen, rebuild: rebuildOpen, variants: variantsOpen, library: libraryOpen, parameters: paramsOpen }}
+        setOpen={{ bom: setBomOpen, rebuild: setRebuildOpen, variants: setVariantsOpen, library: setLibraryOpen, parameters: setParamsOpen }}
+        evaluate={d => engine.part(d, revision.current++, 'read')} commit={commit} notice={setToast} variants={variants}
+        rebuild={{ store: rebuildStore, evaluated, busy, problems: assembly.problems, mode: effectiveDisplayMode, viewport }}
+        parameters={{ onChange: parameterActions.submit, onError: parameterActions.invalidInput }} library={{ applyFitTables: commitFitTables, exportQuote }}>
+        {versionsVisible && <VersionsPanel project={project} projectOpenFocus={{ remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus }} doc={doc} onMakeVersion={makeVersion} comparing={compareBase} onCompare={setCompareBase} evaluate={evaluateVersion} checkpointReview={checkpointReview}
+          onPrepareFaceRepair={versionActions.prepareFaceRepair}
+          onAttachApprovalEvidence={versionActions.attachApprovalEvidence}
+          onCollapse={() => { cancelLocalCandidateReview(); hideCandidatePreview(); }}
+          candidate={candidateReview ? { ...candidateReview, available: candidateAvailable, toggle: toggleCandidatePreview,
+            decide: candidateReview.review.localRun ? decision => decideTaskRunCandidate(candidateReview.review, decision) : undefined } : undefined}
+          onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
+          onOpen={versionActions.openVersion} />}
+        {stepsShown && <AssemblyStepsPanel {...stepsPanel} />}
+      </StudioDocumentInspectorPanels>
       {rendering && !sketch && <Suspense fallback={null}><RenderPanel render={render} lookDisabled={renderKeysOf(instanceSel).mode === 'disabled' && !selectedBodies(selection).length} note={renderKeysOf(instanceSel).nested ? 'A part inside a sub-assembly is styled through its sub-assembly: select the sub-assembly.' : undefined} onError={m => {
         if (docNow.current === doc) setToast({ title: 'Could not use that image', hint: m, detail: '', documentSource: { doc } });
       }} available={viewport.current?.backend === 'webgpu'} geometryReady={renderGeometryReady}
@@ -2179,17 +1855,7 @@ export function App() {
       {measurementReadouts.panel}
       {cutDraft && !rendering && !sketch && !measure && <AssemblyCutHud draft={cutDraft} instances={doc.instances ?? NO_INSTANCES} problem={cutEditor.problem()}
         onChange={cutEditor.change} onAddSelected={cutEditor.addSelected} onApply={cutEditor.apply} onCancel={cutEditor.cancel} />}
-      {!rendering && !sketch && !measure && !!nestedSelected && (() => {
-        const host = hostsOf(instanceSel)[0], entry = instanceBodies.get(host);
-        // The card describes the displayed variant/context, just like its evaluated bodies.
-        const inst = shownDoc.instances?.find(i => i.id === host), source = instanceSources.get(host);
-        const current = entry && inst && source?.ok ? entry.sourceKey === source.key && samePlacement(entry.inst, inst) : false;
-        const card = nestedCard(shownDoc, nestedSelected, entry, current);
-        return card ? <NestedPartPanel key={workerSession} card={card} doc={shownDoc} evaluate={cutDraft ? undefined : evaluateVersion}
-          onAttachFaceDiagnosis={canAttachFaceDiagnosis && !chatRunning ? selection => {
-            if (faceDiagnosis.attach(selection, doc)) setChat(true);
-          } : undefined} /> : null;
-      })()}
+      {nestedPartPanel}
       {!rendering && !drawing && !sketch && !measure && !active && !assembly.draft && !bomOpen && !libraryOpen && !paramsOpen && instanceSel.length > 1
         && instanceSel.every(id => !id.includes('/') && doc.instances?.some(i => i.id === id)) && <SelectedInstancesPanel
           doc={doc} moveBlocked={groupMoveBlocked} instances={doc.instances!.filter(i => instanceSel.includes(i.id))}
@@ -2207,6 +1873,8 @@ export function App() {
       {!rendering && !drawing && !sketch && !measure && !instanceSel.length && <GravityExperimentPanel doc={doc} joints={jointTree?.joints ?? []} />}
       {!rendering && !sketch && !measure && !!doc.instances?.length && (assembly.draft || !!singleTop(instanceSel)) && <MatePanel assembly={assembly} instances={doc.instances} instance={singleTop(instanceSel)}
         onRefused={why => setToast({ title: 'The mate was refused', hint: why, detail: '' })} />}
+      <BridgeCurvePanel bridge={bridge} />
+      <DirectFillPanel tool={directFill} />
       {!rendering && !active && !sketch && !measure && !instanceSel.length && directSel.length > 0 && doc.direct && <DirectInspector doc={doc} directSel={directSel} onSelect={setDirectSel} poleControls={poleEditor.controls}
         curveCurvature={directCurveVisible ? directCurvature : undefined}
         changes={{ commitDirect }} onThicken={(id, t, side) => {
@@ -2220,7 +1888,7 @@ export function App() {
       {cageInputActive && cageEd.session && doc.nodes[cageEd.session.node] && <CagePanel editor={cageEd} name={featureLabel(doc.nodes[cageEd.session.node], cageEd.session.node, doc.nodes)} />}
       {sketch3dInputActive && skel.session && <SkeletonPanel editor={skel} name={skel.session.node === null ? 'new skeleton' : featureLabel(doc.nodes[skel.session.node], skel.session.node, doc.nodes)} />}
       {!cageEd.session && !skel.session && !rendering && !sketch && !measure && !active && !directSel.length && !instanceSel.length && !assembly.draft && <SelectionInspector model={{ doc, evaluated, bodies, fresh, busy, massReady }} selection={selection} materialSettings={{ material, setMaterial }}
-        display={{ showBox, setShowBox, inertiaAt, setInertiaAt }} changes={{ commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate }}>
+        display={{ showBox, setShowBox, inertiaAt, setInertiaAt }} changes={{ commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate, vertexExtrude, matchBoxDimensions }}>
         {edgeInspection.panel}
         {edgeInspection.combControls}
         {editNode !== null && <HistoryFeatureEditor
@@ -2229,7 +1897,8 @@ export function App() {
             variant: () => shownVariant.current, worker: () => workerSessionNow.current, hasDraft: () => !!nodeEditorDraft.current,
             bodies: () => bodiesRef.current, open: () => openIntent.current, scope: () => bearingEditScope.current, ownsEvaluatedSource }}
           commands={{ ctx, discardFeatureDraft, closeForCommand: () => setEditNode(null), setActive, editSketch,
-            replaceAxis: replaceRevolveAxis ? () => void startRevolveAxisReplacement() : undefined }}
+            replaceAxis: replaceRevolveAxis ? () => void startRevolveAxisReplacement() : undefined,
+            editPivotFace: editPivotFace ? () => void editPivotFace() : undefined }}
           inset={{ roundedPending: !!parameterEdit?.roundedInset, detach: applyRoundedInsetEdit, problem: insetSource.problem,
             relink: insetSource.start ? { start: insetSource.start, cancel: insetRelink.cancel, reviewing: !!insetReview } : undefined }}
           worker={{ engine, nextRevision: () => revision.current++ }} onNotice={setToast}
@@ -2262,11 +1931,21 @@ export function App() {
     onRadiusMode={mode => { const a = activeStore.get(); if (a?.fillet) changeFillet(a.fillet.type, mode); }}
     onFramePreview={owner => { if (activeStore.get() === owner && owner.preview === 'ok') viewport.current?.fit(); }}
     onFile={uploadFont} onHoleOptions={applyHoleOptions} onApply={applyHud} onCancel={cancel} />;
+  const chatTurnActions = createStudioChatTurnActions({ doc, bodies, commit,
+    rememberSelection: selection => { chatSelection.current = selection; }, select: setSelection,
+    undo: () => undoNow.current(), notice: setToast });
   const documentEntry = createStudioDocumentEntryActions({
     sessionBlocked, switchWhenReady: workspaceModeExit.switchWhenReady, replace: replaceDoc,
     drafts: { cage: () => cageEdRef.current?.session ?? null, feature: () => commandDraft() ?? nodeEditorDraft.current },
     template: { setFileName, fit: () => viewport.current?.fit() },
     versions: { open: versionsOpen, toggle: () => setVersionsOpen(open => !open), cancelCandidateReview: cancelLocalCandidateReview },
+  });
+  const recoveryActions = createStudioRecoveryActions({
+    offer: recovery, pending: recoveryRequest,
+    owner: { onOpenIntent: beginOpenIntent, currentOpenScope, isOpenCurrent },
+    blocked: sessionBlocked, replace: next => replaceDoc(next, 'project') && docNow.current === next,
+    dirtyDocument: () => dirtyNow.current ? docNow.current : null, dismiss: dismissRecovery,
+    setFileName, fit: () => viewport.current?.fit(), notice: setToast,
   });
   const canExportIges = !!doc.direct?.objects.some(object => !object.hidden);
   const exportIges = async () => {
@@ -2276,6 +1955,15 @@ export function App() {
   const routeAvailable = !!doc.routeBundles?.length || (doc.direct?.objects.filter(object => {
     try { return !!D && D.geometryOf(doc.direct!, object).kind === 'curve'; } catch { return false; }
   }).length ?? 0) >= 2;
+  const browserSummaryOpen = openIntent.current;
+  const browserSummaryReady = fresh && !busy && !workerFailure && marker === null && shownDoc === doc
+    && !inPlace && !doc.instances?.length && !doc.direct && !sketch && !active && !section && !chatRunning
+    && !previewBodies && !workingComparison && !ghost && !project.opening();
+  const browserProposalIdle = () => openIntent.current === browserSummaryOpen && ownsEvaluatedSource() &&
+    !project.opening() && !inPlaceNow.current && !shownVariant.current && !nodeEditorDraft.current &&
+    !activeStore.get() && !sectionRef.current && !parameterEditNow.current && !cageEdRef.current?.session &&
+    !workEditRefusal(workOwnership.current, acceptanceScope, workCompletion.current);
+
   return (
     <div className={'studio' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')} style={{ '--history-left': historyLeft + 'px', '--strip-w': chatColumnShown ? '0px' : CHAT_STRIP + 'px', '--dock-strip-w': dockEdge + 'px', '--chat-col-w': (chatColumnShown ? layout.chatShown : CHAT_STRIP) + 'px', '--rail-w': sketch || rendering || drawing ? '44px' : '116px' } as CSSProperties}>
       <Profiler id="topbar" onRender={onBlockRender}>
@@ -2363,28 +2051,23 @@ export function App() {
         view={{ ortho, sketching: !!sketch, wheelZoom: modelWheelZoom, sketchReopenCamera, fitActiveSketch: sketchActions.fitActiveSketch, ao, setAo, theme, setTheme, rendering, printing: !!printing, viewBackend }}
         section={{ section, documentSession: docGeneration, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion: sectionExclusionControls, vertexMove: sectionVertex.controls }}
         analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
-        picking={{ pickFilter, setPickFilter, snapStep, setSnapStep, setSelection }} explodeStore={explodeStore} />
+        picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection }} explodeStore={explodeStore} />
 
       {palette && <Palette ctx={ctx} execution={{ showingVariant: variants.showing, fresh, busy }} onRun={start} onClose={() => setPalette(false)} extra={PALETTE_EXTRA} />}
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       <FeatureHistoryMenu doc={doc} ctx={ctx} marker={marker} historyMenu={historyMenu} close={() => setHistoryMenu(null)}
         beforeEdit={action => workspaceModeExit.switchWhenReady(action, { originFocus: historyMenu?.focus, readFeature: readFeatureTransitionDraft })}
         editors={{ setEditNode, setInstanceSel, setDirectSel, editSketch, exportSketchDxf, cancel, beginSkeleton: skel.begin, setSelection }} history={{ toggleSuppress, reorder, setMarker, deleteNode }} />
-      <ViewContextMenu model={{ doc, bodies, ctx, placed: placedMeasureContext ? liveMeasurement.placedSources : undefined, placedMeasureContextReady }} menu={modelUnavailable ? null : menu} setMenu={setMenu} viewport={viewport} changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }} />
+      <ViewContextMenu model={{ doc, bodies, ctx, placed: placedMeasureContext ? liveMeasurement.placedSources : undefined, placedMeasureContextReady,
+        canRotateAtEdge: () => nativeVertexReady && shownDoc === doc && previewMode === 'none' && !section && !measure &&
+          !rendering && !drawing && !sketch && !activeStore.get() && ownsEvaluatedSource() }}
+        menu={modelUnavailable ? null : menu} setMenu={setMenu} viewport={viewport} changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }} />
 
       {cutListView && (() => { const list = partCutList(doc, bodies, material); return list ? <CutListDialog list={list} nesting={nestCutList(doc, list)} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} /> : null; })()}
       {flatPattern && <FlatPatternDialog {...flatPattern} />}
       {!workerFailure && <MeshFileDialogs controller={meshImport}><ModelExportDialogs controller={modelExports} /></MeshFileDialogs>}
       <StudioNoticeStack recovery={recovery} notice={workerFailure || (!cascade && !meshAsk && !repairAsk && !stepAsk && !stlAsk) ? toast : null}
-        restoreRecovery={async () => {
-          if (!recovery || sessionBlocked('restoring unsaved work')) return;
-          const missing = await loadRecoveryBlobs(recovery.doc);
-          if (missing.length) { setToast({ title: 'Could not restore', hint: `The copy's mesh data is gone from this browser (${missing.length} array${missing.length > 1 ? 's' : ''}). Open the mesh file again.`, detail: '' }); clearRecovery(); setRecovery(null); return; }
-          // Restore the document through the same replacement path used by New and Open.
-          replaceDoc(recovery.doc, 'project'); if (docNow.current !== recovery.doc) return;
-          setFileName(recovery.fileName); settleRecovery(); setRecovery(null); setTimeout(() => viewport.current?.fit(), 300);
-        }}
-        discardRecovery={() => { settleRecovery(); setRecovery(null); void collectRecoveryBlobs(dirty ? doc : null); }}
+        restoreRecovery={recoveryActions.restore} discardRecovery={recoveryActions.discard}
         dismissNotice={workerFailure ? undefined : () => setToast(null)}>
         <DeleteDependentsDialog request={cascade} onCancel={() => setCascade(null)} onDelete={deleteCascade} />
       </StudioNoticeStack>
@@ -2412,31 +2095,15 @@ export function App() {
         decided={decidedProposals} decidedShown={decidedShown} onShowDecided={() => setDecidedShown(true)}
         proposals={<ProposalBrowser controller={proposals} reviewRecovery={proposalReviewRecovery} doc={doc} bodies={bodies} fresh={fresh} massReady={massReady} placedPreviewEnabled={placedPreviewEnabled} decidedShown={decidedShown} setDecidedShown={setDecidedShown} />}
         content={rendering || drawing ? null : <Suspense fallback={null}><ChatPanel versions={inPlace ? undefined : project.chat} scope={inPlace}
+        browserSummary={{ doc, bodies, scope: browserSummaryOpen, ready: browserSummaryReady,
+          isCurrent: () => ownsEvaluatedSource() && openIntent.current === browserSummaryOpen && !project.opening() }}
+        browserProposal={proposalBusy ? undefined : { isIdle: browserProposalIdle, evaluate: partEval,
+          stage: next => browserProposalIdle() && commit(next, false, false, true) }}
         approvalAttachment={approvalAttachments.selected} onClearApprovalAttachment={approvalAttachments.clear}
         faceDiagnosis={faceDiagnosis.selected} onClearFaceDiagnosis={faceDiagnosis.clear}
         taskRun={inPlace ? undefined : { reopened: reopenedTaskRun, decided: decidedTaskRun, sourceKey: project.taskSourceKey, export: exportTaskRun, start: startTaskRun, stop: stopTaskRun, refresh: refreshTaskRun, rebuild: rebuildTaskRun, observe: observeTaskRunStatus, openCheckpoint: openTaskRunCheckpoint, openBaseline: openTaskRunBaseline, readApproval: readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, workingVersion: saveAcceptanceScope, review: reviewTaskRun, modelViewBlocked: !reviewView }} onRunning={setChatRunning} onRowFiles={files => { if (files === chatRowFiles.current || (files && !isPersonRowFiles(files))) return; revokePersonRowFiles(chatRowFiles.current); chatRowFiles.current = files; }} base={() => prefixDoc(doc, marker ?? doc.nodes.length)} evaluate={d => engine.part(d, revision.current++, 'agent').then(r => r.ok ? r.bodies : null)} check={partEval}
         blocked={sketch ? 'Finish or leave the sketch to chat.' : active ? `Apply or cancel ${active.cmd.label} to chat.` : null}
-        onPreview={setPreviewBodies} onCommit={(next, sel, merged) => {
-          // (Merged onto the edits made while it ran, O133: what applied, and what waits as a proposal and why.)
-          if (merged) {
-            const why = merged.deferred[0]?.reason;
-            if (!merged.applied.length && !merged.proposal) {
-              if (why) setToast({ title: 'Chat turn left the document unchanged', hint: why, detail: '' });
-              return;
-            }
-            if (!commit(next, true, true)) return;
-            chatSelection.current = sel ?? null;
-            const n = merged.applied.length + merged.deferred.length;
-            setToast({ title: 'Chat turn merged with your edits', hint: `${merged.applied.length} of ${n} change${n > 1 ? 's' : ''} applied${merged.proposal ? `. Review ${merged.proposal}` : ''}.${why ? ` ${why}` : ''}`, detail: '', action: { label: 'Undo', run: () => { undoNow.current(); setToast(null); } } });
-            return;
-          }
-          // (Applied directly by the agent — at L2 only value edits — said so with an undo, D41.)
-          const direct = JSON.stringify(next.nodes) !== JSON.stringify(doc.nodes) || JSON.stringify(next.parameters) !== JSON.stringify(doc.parameters), what = direct ? describeChange(doc, next) : '';
-          if (!commit(next)) return;
-          chatSelection.current = sel ?? null;
-          if (direct) setToast({ title: 'Applied by the agent', hint: `${what[0]?.toUpperCase() ?? ''}${what.slice(1)}.`, detail: '', action: { label: 'Undo', run: () => { undoNow.current(); setToast(null); } } });
-        }}
-        onSelect={sel => setSelection(resolveNames(bodies, sel).selection)} onClose={() => setChat(false)} context={chatContext} outbox={chatOutbox} onOutboxSent={id => setChatOutbox(o => (o?.id === id ? null : o))}
+        onPreview={setPreviewBodies} {...chatTurnActions} onClose={() => setChat(false)} context={chatContext} outbox={chatOutbox} onOutboxSent={id => setChatOutbox(o => (o?.id === id ? null : o))}
         proposals={doc.proposals} proposalStale={isStale} proposalBusy={proposalBusy} onAcceptProposal={p => void acceptIt(p)} onRejectProposal={rejectIt} /></Suspense>} />
     </div>
   );

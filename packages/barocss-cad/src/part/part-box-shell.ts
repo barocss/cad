@@ -1,68 +1,17 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { cardinalBoxOf, type BoxSide, type CardinalBox } from '../brep/cardinal-box.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
+import { cross } from '../core/vec3.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { ExtrudedProfileLimits } from '../features/extruded-profile-solid.js';
 import { booleanPrismatic, brepFromPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Tools } from './part-model.js';
+import type { Point } from '../types.js';
 
-interface BoxSide { readonly axis: 0 | 1 | 2; readonly side: 0 | 1 }
-interface CardinalBox {
-  readonly ranges: readonly (readonly number[])[];
-  readonly sides: ReadonlyMap<string, BoxSide>;
-}
+export { cardinalBoxOf } from '../brep/cardinal-box.js';
 
-/** The six outward supports and exact corner ranges of a closed cardinal box. */
-export function cardinalBoxOf(brep: Brep): CardinalBox | undefined {
-  const { bodies, shells, faces, loops, coedges, edges, vertices } = brep;
-  if (bodies.length !== 1 || bodies[0].kind !== 'solid' || bodies[0].shells.length !== 1
-    || shells.length !== 1 || !shells[0].closed || faces.length !== 6 || loops.length !== 6
-    || coedges.length !== 24 || edges.length !== 12 || vertices.length !== 8) return undefined;
-
-  const axes = [0, 1, 2] as const;
-  const ranges = axes.map(axis => [...new Set(vertices.map(vertex => vertex.point[axis]))].sort((a, b) => a - b));
-  if (ranges.some(range => range.length !== 2) || new Set(vertices.map(vertex => vertex.point.join(','))).size !== 8)
-    return undefined;
-  const pointOf = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
-  const edgeOf = new Map(edges.map(edge => [edge.id, edge]));
-  const coedgeOf = new Map(coedges.map(coedge => [coedge.id, coedge]));
-  const loopOf = new Map(loops.map(loop => [loop.id, loop]));
-
-  const directions = new Set<string>();
-  const sides = new Map<string, BoxSide>();
-  for (const face of faces) {
-    if (face.surface.kind !== 'surface') return undefined;
-    let plane: ReturnType<typeof faceGeometry>;
-    try { plane = faceGeometry(face); } catch { return undefined; }
-    if (plane.kind !== 'plane') return undefined;
-    const axis = axes.find(axis => Math.abs(plane.n[axis]) === 1 && axes.every(i => i === axis || plane.n[i] === 0));
-    if (axis === undefined || face.loops.length !== 1) return undefined;
-    const side = plane.n[axis] > 0 ? 1 : 0;
-    const direction = `${axis}:${side}`;
-    if (directions.has(direction) || plane.o[axis] !== ranges[axis][side]
-      || !face.surface.controlPoints.every(row => row.every(point => point[axis] === plane.o[axis]))) return undefined;
-    directions.add(direction);
-
-    const loop = loopOf.get(face.loops[0]);
-    if (loop?.kind !== 'outer' || loop.coedges.length !== 4) return undefined;
-    const corners = new Set<string>();
-    for (const coedgeId of loop.coedges) {
-      const coedge = coedgeOf.get(coedgeId);
-      const edge = coedge && edgeOf.get(coedge.edge);
-      if (!edge || edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2) return undefined;
-      const [first, last] = edge.vertices.map(id => pointOf.get(id));
-      if (!first || !last || first[axis] !== ranges[axis][side] || last[axis] !== ranges[axis][side]
-        || axes.filter(i => first[i] !== last[i]).length !== 1
-        || !edge.curve.controlPoints[0].every((value, i) => value === first[i])
-        || !edge.curve.controlPoints[1].every((value, i) => value === last[i])) return undefined;
-      corners.add(edge.vertices[0]);
-      corners.add(edge.vertices[1]);
-    }
-    if (corners.size !== 4) return undefined;
-    sides.set(face.id, { axis, side });
-  }
-  return checkBrep(brep).valid ? { ranges, sides } : undefined;
-}
+type NamedBoxSide = BoxSide & { readonly name: string };
 
 /** The exclusive thickness limit for opening one face of a validated cardinal box. */
 export function boxShellWallLimit(brep: Brep, open: string): number | undefined {
@@ -135,16 +84,8 @@ function namedBoxPrism(ranges: readonly (readonly number[])[], names: readonly (
   return { ...inside, caps: [{ z: floor, regions, tag: names[2][0] }, { z: ceiling, regions, tag: names[2][1] }] };
 }
 
-/** A non-top cavity has the same world slab solid, with its opening reoriented to a cardinal cap. */
-function reorientedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, box: CardinalBox,
-  cavity: readonly (readonly number[])[], opening: string, walls: Readonly<Record<string, unknown>>,
-  open: BoxSide, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
-  const names = box.ranges.map(() => ['', '']);
-  for (const face of source.faces) {
-    const side = box.sides.get(face.id)!;
-    names[side.axis][side.side] = face.name!;
-  }
-  // The cached native box and the upright mass/Boolean operand must be the same named stock.
+/** The native stock and the Boolean operand must own the same six named cardinal supports. */
+function checkNamedBoxStock(stock: PrismaticSolid, box: CardinalBox, names: readonly (readonly string[])[], fail: Tools['fail']): void {
   const slab = stock.slabs[0], region = slab?.regions[0], expected = namedBoxRing(box.ranges, names);
   const pointEqual = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
   if (stock.slabs.length !== 1 || slab.z0 !== box.ranges[2][0] || slab.z1 !== box.ranges[2][1]
@@ -157,6 +98,272 @@ function reorientedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, box: C
     || !stock.caps.every(cap => cap.tag === names[2][0] && cap.z === slab.z0
       || cap.tag === names[2][1] && cap.z === slab.z1))
     return fail('CAPABILITY', 'Per-face Shell needs the same exact named upright box in its native and slab representations.');
+}
+
+/** Subtract an enclosed rectangular cavity with one independent thickness per original plane. */
+export function closedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, walls: Readonly<Record<string, unknown>>,
+  id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
+  const box = cardinalBoxOf(source);
+  if (!box || !checkBrep(source, { strict: true }).valid)
+    return fail('CAPABILITY', 'Closed per-face Shell needs one strict exact cardinal box.');
+  const names = source.faces.map(face => face.name);
+  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
+    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  if (Object.keys(walls).length !== 6 || names.some(name => !Object.hasOwn(walls, name)))
+    return fail('REFERENCE', 'Closed per-face Shell needs one thickness for each of the six original faces.');
+
+  const supports = box.ranges.map(() => ['', '']);
+  const cavity = box.ranges.map(pair => [...pair]);
+  const minimum = ExtrudedProfileLimits.minimumLengthMM;
+  for (const face of source.faces) {
+    const name = face.name!, { axis, side } = box.sides.get(face.id)!;
+    const thickness = walls[name];
+    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
+      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
+    supports[axis][side] = name;
+    cavity[axis][side] += side === 0 ? thickness : -thickness;
+  }
+  if (cavity.some(([low, high]) => !(high - low >= minimum)))
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+  checkNamedBoxStock(stock, box, supports, fail);
+
+  const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
+  const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
+  const brep = brepFromPrismatic(solid, { id });
+  const report = checkBrep(brep, { strict: true }), counts = report.counts;
+  if (!report.valid || counts.bodies !== 1 || counts.shells !== 2 || counts.faces !== 12 || counts.loops !== 12
+    || counts.coedges !== 48 || counts.edges !== 24 || counts.vertices !== 16
+    || report.topology.length !== 1 || report.topology[0].genus !== 0 || !brep.coedges.every(use => use.pcurve))
+    return fail('GEOMETRY', 'Closed per-face Shell could not retain two exact closed shells.');
+
+  const byName = new Map(brep.faces.map(face => [face.name, face]));
+  const outerShell = byName.get(names[0])?.shell;
+  const innerShell = byName.get(`${id}.in.${names[0]}`)?.shell;
+  if (!outerShell || !innerShell || outerShell === innerShell)
+    return fail('GEOMETRY', 'Closed per-face Shell could not identify the exterior and cavity.');
+  for (const original of source.faces) {
+    const { axis, side } = box.sides.get(original.id)!, outward = side === 0 ? -1 : 1;
+    const outer = byName.get(original.name), inner = byName.get(`${id}.in.${original.name}`);
+    if (!outer || !inner || outer.shell !== outerShell || inner.shell !== innerShell ||
+      !matchesBoxSupport(outer, axis, box.ranges[axis][side], outward) ||
+      !matchesBoxSupport(inner, axis, cavity[axis][side], -outward))
+      return fail('GEOMETRY', 'Closed per-face Shell moved an original wall or lost its exact cavity support.');
+  }
+  return { solid, brep };
+}
+
+function matchesBoxSupport(face: Brep['faces'][number], axis: number, boundary: number, normal: number): boolean {
+  const geometry = faceGeometry(face);
+  return geometry.kind === 'plane' && geometry.o[axis] === boundary
+    && geometry.n.every((value, i) => value === (i === axis ? normal : 0))
+    && face.surface.kind === 'surface'
+    && face.surface.controlPoints.every(row => row.every(point => point[axis] === boundary));
+}
+
+/** Subtract a rectangular cavity through three or four original cardinal faces. */
+export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep,
+  openings: readonly [string, string, string] | readonly [string, string, string, string],
+  walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
+  const four = openings.length === 4, label = four ? 'Four-opening' : 'Three-opening';
+  const box = cardinalBoxOf(source);
+  if (!box || !checkBrep(source, { strict: true }).valid)
+    return fail('CAPABILITY', `${label} per-face Shell needs one strict exact cardinal box.`);
+  const names = source.faces.map(face => face.name);
+  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
+    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  const opened = openings.map(name => source.faces.find(face => face.name === name));
+  if (new Set(openings).size !== openings.length || opened.some(face => !face))
+    return fail('SELECTION', `${label} per-face Shell needs ${four ? 'four' : 'three'} distinct original cardinal faces.`);
+  const axes = opened.map(face => box.sides.get(face!.id)!.axis);
+  const oppositeAxis = axes.find((axis, index) => axes.indexOf(axis) !== index);
+  const kept = source.faces.filter(face => !openings.includes(face.name!));
+  if (Object.keys(walls).length !== kept.length || kept.some(face => !Object.hasOwn(walls, face.name!)))
+    return fail('REFERENCE', `${label} per-face Shell needs one thickness for each of the ${four ? 'two' : 'three'} kept faces.`);
+  const keptAxes = kept.map(face => box.sides.get(face.id)!.axis);
+  if (four && keptAxes[0] === keptAxes[1])
+    return fail('CAPABILITY', '[SHELL_DISCONNECTED] Four-opening per-face Shell would leave two opposite retained walls disconnected.');
+  const throughAxis = four ? ([0, 1, 2] as const).find(axis => !keptAxes.includes(axis)) : undefined;
+
+  const supports = box.ranges.map(() => ['', '']), cavity = box.ranges.map(pair => [...pair]);
+  const minimum = ExtrudedProfileLimits.minimumLengthMM;
+  for (const face of source.faces) {
+    const name = face.name!, { axis, side } = box.sides.get(face.id)!;
+    supports[axis][side] = name;
+    if (openings.includes(name)) continue;
+    const thickness = walls[name];
+    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
+      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
+    cavity[axis][side] += side === 0 ? thickness : -thickness;
+  }
+  if (cavity.some(([low, high]) => !(high - low >= minimum)))
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+  checkNamedBoxStock(stock, box, supports, fail);
+
+  const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
+  const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
+  const brep = brepFromPrismatic(solid, { id });
+  const report = checkBrep(brep, { strict: true }), counts = report.counts;
+  // World-Z slabs split a channel across more coplanar patches when its through axis is horizontal.
+  const [faces, edges, vertices] = four ? (throughAxis === 2 ? [8, 18, 12] : [10, 22, 14])
+    : oppositeAxis === undefined ? [11, 25, 16] : oppositeAxis === 2 ? [10, 24, 16] : [14, 32, 20];
+  if (!report.valid || counts.bodies !== 1 || counts.shells !== 1 || counts.faces !== faces || counts.loops !== faces
+    || counts.coedges !== 2 * edges || counts.edges !== edges || counts.vertices !== vertices
+    || report.topology.length !== 1 || report.topology[0].genus !== 0 || !brep.coedges.every(use => use.pcurve)
+    || new Set(brep.faces.map(face => face.name)).size !== faces || !brep.shells[0].closed)
+    return fail('GEOMETRY', `${label} per-face Shell could not retain its exact rims and ${four ? 'two' : 'three'} walls.`);
+
+  for (const original of source.faces) {
+    const name = original.name!, { axis, side } = box.sides.get(original.id)!, normal = side === 0 ? -1 : 1;
+    const open = openings.includes(name);
+    const outer = brep.faces.filter(face => face.name === name || face.name?.replace(/#\d+$/, '') === name);
+    const inner = brep.faces.find(face => face.name === innerNames[axis][side]);
+    const patches = !open ? 1 : four ? (throughAxis !== 2 && axis === throughAxis ? 2 : 1)
+      : oppositeAxis === undefined || oppositeAxis === 2 ? (axis === 2 ? 1 : 2) : axis === oppositeAxis ? 3 : 2;
+    if (outer.length !== patches
+      || outer.some(face => !matchesBoxSupport(face, axis, box.ranges[axis][side], normal))
+      || (open ? inner !== undefined : !inner || !matchesBoxSupport(inner, axis, cavity[axis][side], -normal)))
+      return fail('GEOMETRY', `${label} per-face Shell moved an original wall or lost an exact interior support.`);
+  }
+  return { solid, brep };
+}
+
+/** Exact rims or rings of two original cardinal openings, using the existing top-pair converter. */
+export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep, openings: readonly [string, string],
+  walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
+  const box = cardinalBoxOf(source);
+  if (!box || !checkBrep(source, { strict: true }).valid)
+    return fail('CAPABILITY', 'Two-opening per-face Shell needs one strict exact cardinal box.');
+  const names = source.faces.map(face => face.name);
+  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
+    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  const selected = openings.map(name => source.faces.find(face => face.name === name));
+  if (openings[0] === openings[1] || selected.some(face => !face))
+    return fail('SELECTION', 'Two-opening per-face Shell needs two distinct original cardinal face names.');
+  const sides = selected.map(face => box.sides.get(face!.id)!);
+  const top = sides.findIndex(side => side.axis === 2 && side.side === 1), vertical = sides.findIndex(side => side.axis !== 2);
+  const tube = top >= 0 && sides.some(side => side.axis === 2 && side.side === 0);
+  if (Object.keys(walls).length !== 4 || openings.some(name => Object.hasOwn(walls, name))
+    || names.some(name => !openings.includes(name) && !Object.hasOwn(walls, name)))
+    return fail('REFERENCE', 'Two-opening per-face Shell needs one thickness for each of the four kept faces.');
+
+  const supports = box.ranges.map(() => ['', '']), cavity = box.ranges.map(pair => [...pair]);
+  const minimum = ExtrudedProfileLimits.minimumLengthMM;
+  for (const face of source.faces) {
+    const name = face.name!, side = box.sides.get(face.id)!;
+    supports[side.axis][side.side] = name;
+    if (openings.includes(name)) continue;
+    const thickness = walls[name];
+    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
+      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
+    cavity[side.axis][side.side] += side.side === 0 ? thickness : -thickness;
+  }
+  if (cavity.some(([low, high]) => !(high - low >= minimum)))
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+  checkNamedBoxStock(stock, box, supports, fail);
+  // Keep every previously admitted top pair on its original producer, including its native bytes.
+  if (top < 0)
+    return reorientedTwoOpeningBoxShell(stock, source, box, supports, cavity, openings,
+      openings.map((name, i) => ({ name, ...sides[i] })), walls, id, fail);
+  const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
+  const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
+  const brep = brepFromPrismatic(solid, { id });
+  checkTwoOpeningBoxShell(brep, source, box, cavity, openings, { primary: openings[top], secondary: openings[vertical], tube }, id, fail);
+  return { solid, brep };
+}
+
+/** Validate exact world supports and canonical rim roles after either direct construction or signed placement. */
+function checkTwoOpeningBoxShell(brep: Brep, source: Brep, box: CardinalBox, cavity: readonly (readonly number[])[],
+  openings: readonly [string, string], rim: { readonly primary: string; readonly secondary?: string; readonly tube: boolean },
+  id: string, fail: Tools['fail']): void {
+  const { tube } = rim, report = checkBrep(brep, { strict: true });
+  const counts = report.counts;
+  if (!report.valid || counts.bodies !== 1 || counts.shells !== 1 || counts.faces !== (tube ? 10 : 12) || counts.loops !== 12
+    || counts.coedges !== (tube ? 48 : 56) || counts.edges !== (tube ? 24 : 28) || counts.vertices !== (tube ? 16 : 18)
+    || report.topology.length !== 1 || report.topology[0].genus !== (tube ? 1 : 0) || !brep.coedges.every(use => use.pcurve)
+    || new Set(brep.faces.map(face => face.name)).size !== (tube ? 10 : 12))
+    return fail('GEOMETRY', 'Two-opening per-face Shell could not retain its exact rims and four interior walls.');
+
+  const byName = new Map(brep.faces.map(face => [face.name, face]));
+  const checkSupport = (face: Brep['faces'][number], axis: number, boundary: number, normal: number) => {
+    if (!matchesBoxSupport(face, axis, boundary, normal))
+      return fail('GEOMETRY', 'Two-opening per-face Shell moved an original wall or its exact interior support.');
+  };
+  for (const original of source.faces) {
+    const name = original.name!, { axis, side } = box.sides.get(original.id)!;
+    const outer = brep.faces.filter(face => face.name === name || face.name?.replace(/#\d+$/, '') === name);
+    const pieces = !tube && name === rim.secondary ? 3 : 1;
+    if (outer.length !== pieces || outer.some(face => face.loops.length !== (tube && openings.includes(name) ? 2 : 1)))
+      return fail('GEOMETRY', 'Two-opening per-face Shell lost an original face or its rim patches.');
+    for (const face of outer) checkSupport(face, axis, box.ranges[axis][side], side === 1 ? 1 : -1);
+    const inner = byName.get(`${id}.in.${name}`);
+    if (openings.includes(name)) {
+      const loops = outer.flatMap(face => face.loops.map(id => brep.loops.find(loop => loop.id === id)!));
+      if (tube) {
+        if (inner || loops.filter(loop => loop.kind === 'outer').length !== 1
+          || loops.filter(loop => loop.kind === 'inner').length !== 1 || loops.some(loop => loop.coedges.length !== 4))
+          return fail('GEOMETRY', 'Two-opening per-face Shell could not retain its exact original cap rings.');
+        continue;
+      }
+      const loopLengths = loops.map(loop => loop.coedges.length).sort((a, b) => a - b);
+      const expected = name === rim.primary ? [8] : [4, 5, 5];
+      if (inner || JSON.stringify(loopLengths) !== JSON.stringify(expected))
+        return fail('GEOMETRY', 'Two-opening per-face Shell could not retain the exact open rim trims.');
+    } else {
+      if (!inner) return fail('GEOMETRY', 'Two-opening per-face Shell lost a kept interior wall.');
+      if (tube && (outer[0].loops.some(id => brep.loops.find(loop => loop.id === id)!.coedges.length !== 4)
+        || inner.loops.length !== 1 || brep.loops.find(loop => loop.id === inner.loops[0])!.coedges.length !== 4))
+        return fail('GEOMETRY', 'Two-opening per-face Shell lost an exact rectangular side wall.');
+      checkSupport(inner, axis, cavity[axis][side], side === 1 ? -1 : 1);
+    }
+  }
+}
+
+/** A signed basis maps a new pair to an existing top pair without rounding world coordinates. */
+function reorientedTwoOpeningBoxShell(stock: PrismaticSolid, source: Brep, box: CardinalBox,
+  names: readonly (readonly string[])[], cavity: readonly (readonly number[])[], openings: readonly [string, string],
+  selections: readonly NamedBoxSide[], walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
+  const selected = [...selections].sort((a, b) => a.axis - b.axis || a.side - b.side);
+  const [first, second] = selected, tube = first.axis === second.axis;
+  const outward = ({ axis, side }: BoxSide): Point => [0, 1, 2].map(k => k === axis ? side === 1 ? 1 : -1 : 0) as Point;
+  const w = outward(first);
+  let u: Point, v: Point;
+  if (tube) {
+    u = [0, 1, 2].map(k => k === (first.axis === 0 ? 1 : 0) ? 1 : 0) as Point;
+    v = cross(w, u);
+  } else {
+    v = outward(second).map(value => -value) as Point;
+    u = cross(v, w);
+  }
+  const basis = [u, v, w], axes = basis.map(direction => {
+    const axis = direction.findIndex(value => value !== 0);
+    return { axis, sign: direction[axis] };
+  });
+  if (new Set(axes.map(({ axis }) => axis)).size !== 3 || axes.some(({ sign }) => Math.abs(sign) !== 1)
+    || !cross(u, v).every((value, k) => value === w[k]))
+    return fail('GEOMETRY', 'Two-opening per-face Shell could not establish an exact cardinal basis.');
+  const localRanges = axes.map(({ axis, sign }) => sign === 1 ? [...box.ranges[axis]] : [-box.ranges[axis][1], -box.ranges[axis][0]]);
+  const localNames = axes.map(({ axis, sign }) => sign === 1 ? [...names[axis]] : [names[axis][1], names[axis][0]]);
+  const localStock = namedBoxPrism(localRanges, localNames), localSource = brepFromPrismatic(localStock, { id: `${id}_box` });
+  const local = twoOpeningBoxShellWithWalls(localStock, localSource, openings, walls, id, fail);
+  const matrix: [number, number, number, number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  basis.forEach((direction, column) => direction.forEach((value, row) => { matrix[3 * row + column] = value; }));
+  const brep = transformBrep(local.brep, { matrix });
+  // The world operand, rather than the local slab direction, remains the downstream Boolean and mass authority.
+  const solid = booleanPrismatic(stock, namedBoxPrism(cavity, names.map(pair => pair.map(name => `${id}.in.${name}`))), 'difference');
+  checkTwoOpeningBoxShell(brep, source, box, cavity, openings, { primary: first.name, secondary: second.name, tube }, id, fail);
+  return { solid, brep };
+}
+
+/** A non-top cavity has the same world slab solid, with its opening reoriented to a cardinal cap. */
+function reorientedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, box: CardinalBox,
+  cavity: readonly (readonly number[])[], opening: string, walls: Readonly<Record<string, unknown>>,
+  open: BoxSide, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
+  const names = box.ranges.map(() => ['', '']);
+  for (const face of source.faces) {
+    const side = box.sides.get(face.id)!;
+    names[side.axis][side.side] = face.name!;
+  }
+  checkNamedBoxStock(stock, box, names, fail);
 
   // The maps have determinant +1 and entries 0/+1/-1. No rounded rotation or translation is used.
   // local W points out through the chosen opening; local U x local V = local W.

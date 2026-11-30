@@ -1,14 +1,16 @@
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { basis, curveDomain, curveEvaluator, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { same } from '../core/structural-equality.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
+import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
 import { circleOf, planar } from './brep-tessellate.js';
+import { isoCurve, parameterizeQuadraticTrim } from './native-quadratic-chart.js';
 import { fitOffsetRingTrim, offsetRingTrim, type OffsetRingFrame } from './offset-ring-trim.js';
+import type { QuarterSweepContactProof } from '../blend/rolling-ball.js';
 
 interface Plane { point: Point; normal: Point }
 interface Ring {
@@ -26,7 +28,6 @@ const QUARTER_WEIGHT = Math.SQRT1_2;
 const HALF_TURN_KNOTS = [0, 0, 0, .5, .5, 1, 1, 1];
 const HALF_TURN_WEIGHTS = [1, QUARTER_WEIGHT, 1, QUARTER_WEIGHT, 1];
 const ANGULAR_ROUNDOFF = 512 * Number.EPSILON;
-const ORIGIN: Point = [0, 0, 0];
 const dist = (a: Point, b: Point) => len(sub(a, b));
 
 function facePlane(face: BrepFace): Plane | undefined {
@@ -184,46 +185,15 @@ function chartCorners(surface: Surface, plane: Plane, roundoff: number): Corner[
   return fixed.flatMap(u => [bottom, top].map(v => ({ u, v, point: evaluateSurface(surface, u, v) })));
 }
 
-/** Contract the fixed-axis basis in homogeneous coordinates. The varying chart and knots are unchanged. */
-function isocurve(surface: Surface, fixU: boolean, at: number, id: string): Curve {
-  const fixed = basis(fixU ? surface.knotsU : surface.knotsV, 2, 5, at);
-  const controlPoints: Point[] = [], weights: number[] = [];
-  for (let j = 0; j < 5; j++) {
-    let weight = 0, point = ORIGIN;
-    for (const [i, value] of fixed.values.entries()) {
-      const k = fixed.start + i, u = fixU ? k : j, v = fixU ? j : k;
-      const factor = value * surface.weights[u][v];
-      weight += factor;
-      point = add(point, scale(surface.controlPoints[u][v], factor));
-    }
-    weights.push(weight);
-    controlPoints.push(scale(point, 1 / weight));
-  }
-  return { kind: 'curve', id, degree: 2, knots: fixU ? surface.knotsV : surface.knotsU, controlPoints, weights };
-}
-
-/** Normalize each quadratic's homogeneous end weights to one. Its inverse chart map is rational linear. */
+/** Return the canonical edge and rational-linear chart map for the same trim. */
 function chartTrim(surface: Surface, a: Corner, b: Corner, id: string): { edge: Curve; uv: Curve } | undefined {
   const fixU = a.u === b.u;
   if (fixU === (a.v === b.v)) return;
+  const varying = fixU ? 'v' : 'u';
   const at = fixU ? a.u : a.v, first = fixU ? a.v : a.u, last = fixU ? b.v : b.u;
-  const lo = Math.min(first, last), hi = Math.max(first, last), span = hi - lo;
-  if (!(span > ANGULAR_ROUNDOFF)) return;
-  const original = curvePiece(isocurve(surface, fixU, at, id), lo, hi, id);
-  const normalize = (t: number) => (t - lo) / span;
-  const uvPoint = (t: number): Point => fixU ? [at, t, 0] : [t, at, 0];
-  const edgeWeights = [1], uvWeights = [1], uvPoles = [uvPoint(lo)], uvKnots = [0, 0];
-  for (let i = 0; i + 2 < original.weights.length; i += 2) {
-    const w0 = original.weights[i], w1 = original.weights[i + 1], w2 = original.weights[i + 2];
-    const end = original.knots[i + 3];
-    edgeWeights.push(w1 / Math.sqrt(w0 * w2), 1);
-    uvWeights.push(uvWeights[uvWeights.length - 1] * Math.sqrt(w0 / w2));
-    uvKnots.push(normalize(end));
-    uvPoles.push(uvPoint(end));
-  }
-  uvKnots.push(1);
-  const edge = { ...original, knots: original.knots.map(normalize), weights: edgeWeights };
-  const uv: Curve = { kind: 'curve', id: 'pcurve', degree: 1, knots: uvKnots, controlPoints: uvPoles, weights: uvWeights };
+  const lo = Math.min(first, last), hi = Math.max(first, last);
+  if (!(hi - lo > ANGULAR_ROUNDOFF)) return;
+  const { edge, uv } = parameterizeQuadraticTrim(isoCurve(surface, varying, at, id), varying, at, lo, hi, id);
   return first < last ? { edge, uv } : { edge: curveReversed(edge), uv: curveReversed(uv) };
 }
 
@@ -630,6 +600,106 @@ export function planHalfRingFillet(body: Brep, names: readonly string[]): HalfRi
   if (2 * rims.length !== names.length) return;
   const opposite = proof.caps.find(cap => !rims.includes(cap));
   return { stock: body, rims, opposite, radius: proof.radius, roundoff: proof.roundoff };
+}
+
+/** Certify the full selected rim and the original planar and toroidal supports. */
+export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]): QuarterSweepContactProof | undefined {
+  if (names.length !== 2 || new Set(names).size !== 2 || body.source.family !== 'sweep-curve'
+    || body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed
+    || body.faces.length !== 4 || body.loops.length !== 4 || body.coedges.length !== 12
+    || body.edges.length !== 6 || body.vertices.length !== 4
+    || body.faces.some(face => face.loops.length !== 1)) return;
+  const caps = body.faces.flatMap(face => {
+    const cap = halfRingCap(body, face);
+    return cap ? [cap] : [];
+  });
+  if (caps.length !== 2) return;
+  const selected = caps.filter(cap => cap.edges.every(edge => edge.name !== undefined && names.includes(edge.name)));
+  if (selected.length !== 1 || selected[0].edges.some(edge => body.edges.filter(peer => peer.name === edge.name).length !== 1)) return;
+  const walls = body.faces.filter(face => !caps.some(cap => cap.face === face));
+  if (walls.length !== 2 || walls.some(face => face.surface.kind !== 'surface')) return;
+  const size = Math.max(1, geometryScaleMM(body.faces.flatMap(face =>
+    face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
+  const roundoff = ANGULAR_ROUNDOFF * size, [first, last] = caps;
+  const radius = first.radius, R = dist(first.center, last.center) / Math.SQRT2;
+  if (!(radius > roundoff && R > radius + roundoff) || Math.abs(last.radius - radius) > roundoff
+    || Math.abs(dot(first.plane.normal, last.plane.normal)) > ANGULAR_ROUNDOFF) return;
+  // For a quarter bend each outward end normal is the negative radial direction of the other end.
+  const center = add(first.center, scale(last.plane.normal, R));
+  if (dist(center, add(last.center, scale(first.plane.normal, R))) > roundoff) return;
+  const radial = scale(last.plane.normal, -1), tangent = scale(first.plane.normal, -1), axis = unit(cross(radial, tangent));
+  const knotU = [0, 0, 0, 1, 1, 1], halfProfiles: Point[] = [];
+  const loopOf = new Map(body.loops.map(loop => [loop.id, loop]));
+  const useOf = new Map(body.coedges.map(use => [use.id, use]));
+  const edgeOf = new Map(body.edges.map(edge => [edge.id, edge]));
+  const owners = new Map(body.loops.map(loop => [loop.id, loop.face]));
+  const boundaryCurve = (knots: number[], controlPoints: Point[], weights: number[]): Curve =>
+    ({ kind: 'curve', id: 'quarter-rim-proof', degree: 2, knots, controlPoints, weights });
+  for (const face of walls) {
+    const surface = face.surface as Surface, grid = surface.controlPoints, weights = surface.weights;
+    if (surface.degreeU !== 2 || surface.degreeV !== 2 || grid.length !== 3 || grid.some(row => row.length !== 5)
+      || surface.knotsU.length !== knotU.length || surface.knotsU.some((knot, i) => knot !== knotU[i])
+      || surface.knotsV.length !== HALF_TURN_KNOTS.length || surface.knotsV.some((knot, i) => knot !== HALF_TURN_KNOTS[i])
+      || weights.length !== 3 || weights.some(row => row.length !== 5)) return;
+    const gauge = weights[0][0];
+    if (!(gauge > 0 && Number.isFinite(gauge)) || weights.some((row, i) => row.some((weight, j) =>
+      !(weight > 0 && Number.isFinite(weight))
+      || Math.abs(weight / gauge - (i === 1 ? QUARTER_WEIGHT : 1) * HALF_TURN_WEIGHTS[j]) > 64 * Number.EPSILON))) return;
+    const meridian = boundaryCurve(surface.knotsV, grid[0], weights[0]);
+    const circle = circleOf(boundaryCurve(surface.knotsV, grid[0], weights[0].map(weight => weight / gauge)));
+    if (!circle || circle.spans.length !== 2
+      || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > ANGULAR_ROUNDOFF
+      || Math.abs(circle.r - radius) > roundoff) return;
+    const atFirst = dist(circle.c, first.center) <= roundoff, atLast = dist(circle.c, last.center) <= roundoff;
+    if (atFirst === atLast) return;
+    const start = atFirst ? radial : tangent, end = atFirst ? tangent : radial;
+    const rays = [start, add(start, end), end];
+    // Every homogeneous tensor coefficient must be the same native meridian rotated through this quarter.
+    // Checking only revolutionOf's row circles or a few surface points would not establish this map.
+    for (const [j, pole] of grid[0].entries()) {
+      const offset = sub(pole, center), radialCoefficient = dot(offset, start), axialCoefficient = dot(offset, axis);
+      if (!(radialCoefficient > roundoff)) return;
+      for (let i = 0; i < 3; i++) {
+        const expected = add(center, add(scale(rays[i], radialCoefficient), scale(axis, axialCoefficient)));
+        if (dist(grid[i][j], expected) > roundoff) return;
+      }
+    }
+    // Match all four complete chart boundaries to this wall's actual native uses and peer owners.
+    const loop = loopOf.get(face.loops[0]);
+    if (!loop || loop.kind !== 'outer' || loop.coedges.length !== 4) return;
+    const seen = new Set<string>();
+    for (const [boundary, cap] of [
+      [meridian, atFirst ? first : last],
+      [boundaryCurve(surface.knotsV, grid[2], weights[2]), atFirst ? last : first],
+      [boundaryCurve(surface.knotsU, grid.map(row => row[0]), weights.map(row => row[0])), undefined],
+      [boundaryCurve(surface.knotsU, grid.map(row => row[4]), weights.map(row => row[4])), undefined],
+    ] as const) {
+      const matches = loop.coedges.flatMap(id => {
+        const use = useOf.get(id), edge = use && edgeOf.get(use.edge);
+        return use && edge && originalDirection(edge.curve, boundary) ? [{ use, edge }] : [];
+      });
+      if (matches.length !== 1 || seen.has(matches[0].edge.id)) return;
+      const { use, edge } = matches[0], twin = use.twin ? useOf.get(use.twin) : undefined;
+      const peer = twin ? owners.get(twin.loop) : undefined;
+      if (!peer || (cap ? peer !== cap.face.id || !cap.edges.includes(edge) : !walls.some(wall => wall.id === peer && wall !== face))) return;
+      seen.add(edge.id);
+    }
+    // The coefficient proof establishes a regular connected torus patch; one nondegenerate normal fixes its side.
+    const sample = surfaceD1Evaluator(surface)(.25, .25), offset = sub(sample.point, center);
+    const planar = sub(offset, scale(axis, dot(offset, axis)));
+    const outward = unit(sub(offset, scale(unit(planar), R)));
+    const normal = scale(unit(cross(sample.du, sample.dv)), face.sense === 'forward' ? 1 : -1);
+    if (dist(normal, outward) > ANGULAR_ROUNDOFF) return;
+    const middle = sub(grid[0][2], circle.c);
+    halfProfiles.push(add(first.center, add(scale(radial, dot(middle, start)), scale(axis, dot(middle, axis)))));
+  }
+  // The two meridians must be opposite halves, rather than duplicate covers of one half of the tube.
+  if (dist(add(halfProfiles[0], halfProfiles[1]), scale(first.center, 2)) > 2 * roundoff) return;
+  const report = checkBrep(body, { strict: true });
+  if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0) return;
+  const [cap] = selected;
+  return { radius, roundoff, center, axis, majorRadius: R, capId: cap.face.id, wallIds: walls.map(face => face.id),
+    capNormal: cap.plane.normal, capPoint: cap.plane.point, capCenter: cap.center };
 }
 
 /** The positive-weight hulls of the two fitted tools must stay strictly apart across the two cap centers. */

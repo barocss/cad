@@ -1,18 +1,23 @@
 import { exportStep, faceGeometry, shaftSolid, stepGeometryRecipeKey, type Brep } from '@barocss/cad';
 import { boreWallOffsetFrame } from '@barocss/cad/internal/bored-cap-offset';
 import { bodyMesh, type CylinderDisplayTier, type DisplayMesh } from './mesh';
-import { cross, len, sub, unit } from './vec3';
+import { cross, dot, len, sub, unit } from './vec3';
 import { twoStepShaftDimensions } from './twoStepShaftGeometry';
 
 const byMesh = new WeakMap<DisplayMesh, DisplayMesh>();
 const shaftByMesh = new WeakMap<DisplayMesh, { source?: string; display: DisplayMesh }>();
 const MAX_PACKET_BYTES = 192 * 1024;
+// One fine packet spends the same budget on the visible rims of a trimmed cone.
+const DRAFT_SECTOR_QUALITY = 26;
 
-function chordError(mesh: DisplayMesh): number {
+function chordError(mesh: DisplayMesh, circularRimsOnly = false): number {
   let max = 0;
   for (let i = 0; i < mesh.edgeLines.length; i += 6) {
     const edge = mesh.edges[mesh.edgeOfSegment[i / 3]], r = edge?.nativeCircle?.radius;
-    if (!r) return Infinity;
+    if (!r) {
+      if (circularRimsOnly) continue;
+      return Infinity;
+    }
     const xyz = mesh.edgeLines, c2 = (xyz[i] - xyz[i + 3]) ** 2 + (xyz[i + 1] - xyz[i + 4]) ** 2 + (xyz[i + 2] - xyz[i + 5]) ** 2;
     if (!(c2 > 0 && c2 < 4 * r * r)) return Infinity;
     max = Math.max(max, c2 / (4 * (r + Math.sqrt(r * r - c2 / 4))));
@@ -97,6 +102,40 @@ export function cylinderDisplayMesh(base: DisplayMesh, brep: Brep, revision: num
   return detail;
 }
 
+/** Refine the circular rims and shared body packet of one exact radial Draft. */
+export function draftedSectorDisplayMesh(base: DisplayMesh, brep: Brep, revision: number): DisplayMesh {
+  const cached = byMesh.get(base);
+  if (cached) return cached;
+  byMesh.set(base, base);
+  if (brep.source.family !== 'drafted-extrusion' || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid'
+    || brep.shells.length !== 1 || !brep.shells[0].closed || brep.faces.length !== 6 || brep.edges.length !== 12
+    || !brep.faces.some(face => face.id.endsWith('/first-cone')) || !brep.faces.some(face => face.id.endsWith('/second-cone'))) return base;
+  const rimAt = (cap: 'bottom' | 'top') => {
+    const faces = base.faces.filter(face => face.nativePlaneName?.endsWith('.' + cap));
+    if (faces.length !== 1) return;
+    const [face] = faces;
+    if (face.exact?.kind !== 'plane') return;
+    const rims = base.edges.filter(edge => edge.nativeCircle && edge.faces.includes(face.index));
+    const circle = rims.length === 1 ? rims[0].nativeCircle : undefined;
+    if (circle) return { circle, plane: face.exact };
+  };
+  const bottom = rimAt('bottom'), top = rimAt('top');
+  if (!bottom || !top) return base;
+  const lower = bottom.circle, upper = top.circle;
+  const radius = Math.max(lower.radius, upper.radius), displacement = sub(upper.centre, lower.centre);
+  const tolerance = 64 * Number.EPSILON * Math.max(1, radius, ...lower.centre.map(Math.abs), ...upper.centre.map(Math.abs));
+  if (!(len(displacement) > tolerance) || ![bottom, top].every(({ circle, plane }) =>
+    len(cross(displacement, circle.normal)) <= tolerance && len(cross(displacement, plane.n)) <= tolerance
+    && Math.abs(dot(sub(circle.centre, plane.o), plane.n)) <= tolerance)) return base;
+  try {
+    const detail = withCylinderTiers(base, brep, revision, { centres: [lower.centre, upper.centre], radius: radius + tolerance }, true);
+    byMesh.set(base, detail);
+    return detail;
+  } catch {
+    return base;
+  }
+}
+
 /** Refine only the exact two-stage Shaft and its equivalent submitted STEP representation. */
 export function steppedShaftDisplayMesh(base: DisplayMesh, brep: Brep, revision: number, source?: string): DisplayMesh {
   const cached = shaftByMesh.get(base);
@@ -120,15 +159,15 @@ export function steppedShaftDisplayMesh(base: DisplayMesh, brep: Brep, revision:
   }
 }
 
-function withCylinderTiers(base: DisplayMesh, brep: Brep, revision: number, sweep?: NonNullable<DisplayMesh['cylinderDetail']>['sweep']): DisplayMesh {
-  const firstError = chordError(base);
+function withCylinderTiers(base: DisplayMesh, brep: Brep, revision: number, sweep?: NonNullable<DisplayMesh['cylinderDetail']>['sweep'], circularRimsOnly = false): DisplayMesh {
+  const firstError = chordError(base, circularRimsOnly);
   if (!Number.isFinite(firstError) || !(firstError > 0)) return base;
   const cylinderDetail: CylinderDisplayTier[] = [];
   let lastError = firstError, bytes = 0;
-  for (const quality of [16, 32]) {
+  for (const quality of circularRimsOnly ? [DRAFT_SECTOR_QUALITY] : [16, 32]) {
     const next = bodyMesh(brep, revision, quality);
     if (!sameOwners(base, next)) break;
-    const chordErrorMM = chordError(next);
+    const chordErrorMM = chordError(next, circularRimsOnly);
     if (!(chordErrorMM < lastError)) break;
     const { positions, normals, faceOfVertex, indices, edgeLines, edgeOfSegment } = next;
     bytes += positions.byteLength + normals.byteLength + faceOfVertex.byteLength + indices.byteLength + edgeLines.byteLength + edgeOfSegment.byteLength;

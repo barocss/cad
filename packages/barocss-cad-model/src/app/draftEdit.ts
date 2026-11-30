@@ -1,14 +1,91 @@
 import type { Command, Values } from './commands';
+import { followDraftCornerFillet } from './draftCornerFinish';
 import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, isDraftPull, type DraftPull } from './draftInputs';
 import { prefixDoc, type StudioDoc } from '../engine/doc';
+import type { BodyResult } from '../engine/evaluate';
 import { bodyKeyFor } from '../engine/ids';
+import { followsRotatedPivotStock, pivotStockMode } from '../engine/pivotStock';
+import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';
+import { signaturesOf } from '../engine/rematch';
+import { pivotAngle, pivotFaceCommand, pivotStockHinge } from './pivotFaceCommand';
+import { pivotFaceAngleHandle } from './pivotFaceHandle';
+
+export { followDraftCornerFillet } from './draftCornerFinish';
 
 export const DRAFT_EDIT = 'draft-history-edit';
 
-export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | null {
+function editableDraft(doc: StudioDoc, index: number) {
   const node = doc.nodes[index];
   if (node?.kind !== 'draft' || node.held || node.suppressed || node.rematched) return null;
+  return node;
+}
+
+export function savedPivotStock(doc: StudioDoc, index: number) {
+  const node = editableDraft(doc, index);
+  if (!node || node.hingeEdge === undefined || node.faces.length !== 1 || node.parent.side !== 'solid'
+    || node.parent.node >= index || !pivotStockMode(doc.nodes, node.parent.node)) return null;
+  return node.parent;
+}
+
+/** Bind each offered hinge to the exact original face and edge in the feature's input. */
+export function editSavedPivotFaceCommand(doc: StudioDoc, index: number, stock: BodyResult): Command | null {
+  const parent = savedPivotStock(doc, index), node = editableDraft(doc, index);
+  if (!parent || !node || stock.ref?.node !== parent.node || stock.ref.side !== parent.side
+    || stock.key !== bodyKeyFor(doc.nodes, parent.node, parent.side)) return null;
+  const original = node.hingeEdge!, face = node.faces[0];
+  const stockMode = pivotStockMode(doc.nodes, parent.node);
+  if (!stockMode) return null;
+  const mode = stockMode === 'rotated' && !followsRotatedPivotStock(doc.nodes, node) ? 'cardinal' : stockMode;
+  const faceIndex = stock.mesh.faces.findIndex(candidate => candidate.nativePlaneName === face);
+  const sigs = signaturesOf(stock, 'plane');
+  const faceSig = sigs.faces.get(face);
+  if (!faceSig) return null;
+  const choices = stock.mesh.edges.flatMap((_edge, edgeIndex) => {
+    const hinge = pivotStockHinge(stock, faceIndex, edgeIndex, mode);
+    const sig = hinge && sigs.edges.get(hinge.edge);
+    return hinge && sig ? [{ ...hinge, sig }] : [];
+  });
+  if (!choices.some(choice => choice.edge === original && choice.pull === node.pull)) return null;
+  return {
+    ...pivotFaceCommand, id: DRAFT_EDIT, label: 'Edit Pivot face',
+    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Pivot face in History again.' },
+    fields: ctx => [
+      { key: 'hingeEdge', label: 'Fixed edge', kind: 'choice', options: choices.map(({ edge, label }) => ({
+        value: edge, label,
+      })) },
+      ...pivotFaceCommand.fields!(ctx),
+    ],
+    defaults: () => ({ deg: node.angle, hingeEdge: original }),
+    handles: (ctx, values) => {
+      if (ctx.doc !== doc || !choices.some(choice => choice.edge === values.hingeEdge)) return [];
+      const handle = pivotFaceAngleHandle(stock, face, String(values.hingeEdge));
+      return handle ? [handle] : [];
+    },
+    steps: () => [{ label: 'Face', text: face, done: true }],
+    build: (ctx, values) => {
+      if (ctx.doc !== doc) throw refusal('BAD_REFERENCE', 'Open the current Pivot face in History again.');
+      const hinge = choices.find(choice => choice.edge === values.hingeEdge);
+      if (!hinge) throw refusal('BAD_REFERENCE', 'Choose a fixed edge on the original Pivot face.');
+      const angle = pivotAngle(values.deg);
+      const replacesEdge = hinge.edge !== original;
+      if (!replacesEdge && angle === node.angle) return doc;
+      const next = { ...node, angle };
+      if (replacesEdge) {
+        next.hingeEdge = hinge.edge;
+        if (hinge.pull === undefined) delete next.pull;
+        else next.pull = hinge.pull;
+        next.sigs = { ...node.sigs, [face]: node.sigs?.[face] ?? toSig(faceSig), [hinge.edge]: toSig(hinge.sig) };
+        delete next.sigs[original];
+      }
+      return { ...doc, nodes: doc.nodes.map((feature, i) => i === index ? next : feature) };
+    },
+  };
+}
+
+export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | null {
+  const node = editableDraft(doc, index);
+  if (!node || node.hingeEdge !== undefined) return null;
   const pull = node.pull ?? 'z', storedNeutral = node.neutral;
   const coordinate = typeof storedNeutral === 'number' ? storedNeutral : storedNeutral && doc.parameters[storedNeutral.parameter];
   if (!isDraftPull(pull) || storedNeutral !== undefined && !Number.isFinite(coordinate)) return null;
@@ -18,7 +95,7 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
     if (!ends.has(axis)) {
       const key = bodyKeyFor(doc.nodes, node.parent.node, node.parent.side);
       let end: number | undefined;
-      try { end = draftBodyEnd(prefix ??= prefixDoc(doc, index), key, axis); } catch { /* Historical prefix cannot be evaluated. */ }
+      try { end = draftBodyEnd(prefix ??= prefixDoc(doc, index), key, axis, node); } catch { /* Historical prefix cannot be evaluated. */ }
       ends.set(axis, end);
     }
     return ends.get(axis);
@@ -48,7 +125,8 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
       }
       if (neutral === undefined) delete next.neutral;
       else if (neutral !== coordinate) next.neutral = neutral;
-      return { ...doc, nodes: doc.nodes.map((feature, i) => i === index ? next : feature) };
+      const candidate = { ...doc, nodes: doc.nodes.map((feature, i) => i === index ? next : feature) };
+      return followDraftCornerFillet(doc, candidate, index);
     }
   };
 }

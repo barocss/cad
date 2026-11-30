@@ -1,0 +1,21 @@
+# D2341 — Restore native charts after the fitted helix terminal cut
+
+P5 [row 07](../../roadmap-rows/07.md) and [row 30](../../roadmap-rows/30.md) · [#787](https://github.com/barocss/cad/issues/787) · Base `9ac5e8b35`.
+
+- **FAIL, original binding result.** The finite oriented 8 × 8 × 12 mm tool cuts the terminal material from the full-turn square helix. The original Boolean gives a strict valid six-face body, but drops all 24 parameter curves. The actual Studio joint reports a missing binding.
+- **Decision.** Use the Boolean's complete stitched face receipts. Require the retained original four ruled quintic walls and original start cap, the actual cutter cap with reversed outward sense, and a finite closed six-plane box. Check the original section-track hulls before and after the candidate cut against the entire box. Match each retained seam's complete curve coefficients and its affine parameter map. Recover one shared terminal section from those seams. Bind the curved-approximation rim by projecting each original edge pole into the same fixed-section wall chart and the actual planar cutter chart. Keep the original weight and knot arrays. Check the residual across all poles. Assign the bindings only if the complete rebind passes strict validation. Keep all stitched geometry, topology and original existing bindings.
+- **PASS, native geometry and false cases.** A separate rational calculation integrates the original native four-track chart exactly on each span up to the represented section parameter at 0.95. It gives 25.63029923212726 mm³ removed and 486.96354239033985 mm³ retained. The baseline Boolean reports 486.96354224172586 mm³ retained. The rebind adds all 24 parameter curves with maximum reported gap about 1.792e−10 mm. Removing those curves leaves the original result byte for byte. An off-section tool shifted by 0.05 mm retains its valid original Boolean without falsely adding section charts. An incomplete source receipt, altered rim coefficient and a finite box that is too short all decline.
+- **PASS, actual desktop and local Agent.** Studio applies the actual oriented box Subtract. The pre-fix and repaired results have the same digest with the parameter curves removed. All 24 new bindings remain after the cutter distance changes from 12 mm to 10 mm, Undo/Redo and Save followed by a fresh Open. The reopened retained start joint gives an eight-sample face-normal range of about 90.008041° to 90.009774°. Local MCP with the current native revision returns the same samples. It reports `derivative-unavailable` for the new marched edge. The read keeps the file byte-identical. All 1,324 frozen source entries match after the product run.
+- **PASS, automated.** Kernel types, changed-file lint and 62 focused kernel regressions pass. Straight, original quarter-arc and fitted full-turn square Sweep B-rep fingerprints are unchanged. The full kernel suite passes 3,404 with zero failures and two existing skips. Model passes 40 and Studio passes 29. Model and Studio type checks and the Studio production build pass.
+- **FAIL, retained.** The first desktop driver waited for two feature nodes although the two-body document has four. The corrected driver opens the same authored geometry through the product UI. The first repaired driver expected a scalar angle where Studio showed a range. The next driver used Height where the extrude editor labels the field Distance. The final run checks the actual angle range and edits the original Distance field. The first focused checks found loop capture lint failures and a stored wall U endpoint beyond the chart by about 2.7e−15. The final binder checks the world residual after clamping the admitted roundoff. The final code-shape guard has the same 21 existing findings. The four new marched cubic edges still return `derivative-unavailable` in the current continuity sampler, which hits exact C0 knots. The eight retained edges now measure.
+- **NOT_RUN.** Mobile, hosted inference, external file exchange, release, new cut-edge derivative changes and the remaining Boolean/Fillet combinations.
+
+```sh
+node "$OUT/native-baseline.mjs"
+node "$OUT/trace-baseline.mjs"
+bash "$OUT/studio.sh" baseline
+bash "$OUT/check.sh" focused
+node "$OUT/verify-binding.mjs"
+bash "$OUT/studio.sh" verified
+bash "$OUT/check.sh" full
+```

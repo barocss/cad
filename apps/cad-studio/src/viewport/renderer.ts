@@ -7,6 +7,7 @@ import type { ViewportRecoveryNotice } from './viewportRecovery';
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
 import { EDGE_OPACITY, FADED, GHOST_OPACITY, HATCH_OPACITY, HIDDEN_DASH, HOVERED_EDGE_WIDTH, PALETTE, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, THREAD_OPACITY, XRAY_OPACITY, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { fmt } from '@barocss/cad-model/engine/doc';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import type { ProposalOverlay } from '../engine/client';
 import { dot, sub, type Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -94,7 +95,12 @@ export function proposalChips(view: ProposalOverlay): { side: 'added' | 'removed
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const side of shown) { const b = view[side]!.mesh.bounds; for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], b.min[k]); hi[k] = Math.max(hi[k], b.max[k]); } }
   const at: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]];
-  return shown.map((side, stack) => ({ side, at, stack, text: `${side === 'added' ? '+' : '−'}${Math.round(view[side]!.volume).toLocaleString('en-US')} mm³` }));
+  const scoped = view.stockRemovedMM3 !== undefined;
+  return shown.map((side, stack) => {
+    const volume = view[side]!.volume, sign = side === 'added' ? '+' : '−';
+    const text = scoped ? `Scene ${sign}${fmt(volume)} mm³` : `${sign}${Math.round(volume).toLocaleString('en-US')} mm³`;
+    return { side, at, stack, text };
+  });
 }
 /** World points for an overlay (G8): a colour each (sRGB 0–1, rgb) or one; size and border in CSS pixels. */
 export interface OverlayPoints {
@@ -722,6 +728,10 @@ export class Renderer implements ViewRenderer {
     for (const x of this.directExtras) this.free(x.line);
     this.direct = []; this.directExtras = [];
     for (const it of items) {
+      if (it.preview) {
+        this.directExtras.push({ line: this.plainLines(it.positions), color: [...this.theme.selection, 1], width: 1.5 });
+        continue;
+      }
       const on = selected.includes(it.id), surface = it.kind === 'surface' && !!it.indices?.length;
       this.direct.push({
         id: it.id, kind: it.kind, on,
@@ -1030,7 +1040,7 @@ export class Renderer implements ViewRenderer {
       }
       gl.uniform1f(this.u(this.line, 'uWidth'), 0.62 * dpr);
     }
-    if (this.direct.length || this.proposal.length) {
+    if (this.direct.length || this.directExtras.length || this.proposal.length) {
       this.unplaced(this.line, false);
       // (Widths as the GPU viewer's, in CSS pixels: curves 2, selected 3.4; their nets 1.2 and isocurves 1; a proposal's edges 1.6.)
       for (const d of this.direct) {

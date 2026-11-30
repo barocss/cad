@@ -2,9 +2,11 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { createCylindricalBoreCheck, readTiltedRectangularPlateBore } from '../brep/cylindrical-bore.js';
 import { transformBrep } from '../brep/brep-transform.js';
+import { circleOf } from '../brep/brep-tessellate.js';
+import { evaluateSurface } from '../core/math.js';
 import { add, dist, dot, len, scale, sub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { Curve, Point } from '../types.js';
+import type { Curve, Point, Surface } from '../types.js';
 import { boxCapOffsetFrame } from './drafted-cap-offset.js';
 import { capSurface } from './extruded-profile-solid.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
@@ -38,9 +40,12 @@ function line(curve: Curve): boolean {
   return curve.degree === 1 && curve.controlPoints.length === 2 && same(curve.knots, lineKnots) && same(curve.weights, [1, 1]);
 }
 
-function matchingPcurve(uv: Curve, edge: Curve, map: (point: Point) => Point): boolean {
+function matchingPcurve(uv: Curve, edge: Curve, map: (point: Point) => Point, roundoff = 0): boolean {
   return uv.degree === edge.degree && same(uv.knots, edge.knots)
-    && same(uv.weights, edge.weights) && samePoles(uv.controlPoints, edge.controlPoints.map(map));
+    && same(uv.weights, edge.weights) && (roundoff === 0 ? samePoles(uv.controlPoints, edge.controlPoints.map(map))
+      : uv.controlPoints.length === edge.controlPoints.length && uv.controlPoints.every((point, i) => {
+        const projected = map(edge.controlPoints[i]); return point.every((value, axis) => Math.abs(value - projected[axis]) <= roundoff);
+      }));
 }
 
 function capProjection(min: XY, max: XY, up: boolean): (point: Point) => Point {
@@ -101,7 +106,7 @@ function nativeLoopReader(brep: Brep) {
 }
 
 /** Prove the native cap and wall charts before continuing an axial stock. */
-function admittedAxialStock(brep: Brep, kind: StockKind): AxialStock | undefined {
+function admittedAxialStock(brep: Brep, kind: StockKind, retainedCardinalTrims = false): AxialStock | undefined {
   const { bodies, shells, faces, loops, coedges, edges, vertices } = brep;
   const [body] = bodies, [shell] = shells;
   const rectangular = isRectangular(kind), annular = kind === 'annular', twoBore = kind === 'two-bore', capLoops = capLoopCount(kind);
@@ -185,7 +190,8 @@ function admittedAxialStock(brep: Brep, kind: StockKind): AxialStock | undefined
       }
       if (twoBore) boreRims.set(z, innerRims.map(rim => rim.map(use => use.neighbor)));
       const uv = capProjection(min, max, up);
-      if ([...outer, ...innerRims.flat()].some(({ edge, pcurve }) => !level(edge, z) || !matchingPcurve(pcurve, edge.curve, uv))) return undefined;
+      if ([...outer, ...innerRims.flat()].some(({ edge, pcurve }) => !level(edge, z)
+        || !matchingPcurve(pcurve, edge.curve, uv, retainedCardinalTrims ? 64 * Number.EPSILON : 0))) return undefined;
       caps.set(z, face);
       continue;
     }
@@ -321,12 +327,12 @@ export function circularCapReplacementFrame(brep: Brep, faceName: string): { anc
   return cap && { anchor: cap.point, normal: [0, 0, cap.sign] };
 }
 
-function admittedCircularWall(brep: Brep, faceName: string) {
+function admittedCircularWall(brep: Brep, faceName: string, retainedCardinalTrims = false) {
   if (brep.source.family !== 'prismatic-solid') return;
   const matches = brep.faces.filter(face => face.name === faceName);
   if (matches.length !== 1) return;
   const annular = brep.faces.length === stockCounts.annular[0];
-  const stock = admittedAxialStock(brep, annular ? 'annular' : 'circular');
+  const stock = admittedAxialStock(brep, annular ? 'annular' : 'circular', retainedCardinalTrims);
   if (!stock) return;
   let bore: BoreDisk | undefined;
   if (annular) {
@@ -358,6 +364,169 @@ export function circularWallOffsetFrame(brep: Brep, faceName: string): { anchor:
   const point = surface.controlPoints[2][0];
   const anchor: Point = [point[0], point[1], stock.lo + (stock.hi - stock.lo) / 2];
   return { anchor, normal: [(point[0] - stock.center[0]) / stock.radius, (point[1] - stock.center[1]) / stock.radius, 0], faces };
+}
+
+/** Turn both original circular walls into one cone without changing any native trim parameter or owner. */
+export function draftCircularWallIfAdmitted(brep: Brep, faceNames: readonly string[], angle: number, pull: 'z' | '-z', neutral?: number,
+  retainedCardinalTrims = false): Brep | undefined {
+  if (faceNames.length !== 2 || new Set(faceNames).size !== 2 || brep.faces.length !== stockCounts.circular[0]) return undefined;
+  // Only the caller's proved authored cardinal placement may retain cap UV arithmetic from before its origin was added.
+  // Offset and the incumbent unplaced Draft readers keep exact coefficient comparisons.
+  const admitted = admittedCircularWall(brep, faceNames[0], retainedCardinalTrims);
+  if (!admitted || admitted.bore || !admitted.faces.every(name => faceNames.includes(name))) return undefined;
+  const { stock, walls } = admitted, sign = pull === 'z' ? 1 : -1, zN = neutral ?? (sign === 1 ? stock.lo : stock.hi);
+  if ((pull !== 'z' && pull !== '-z') || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= Math.PI / 4 || !Number.isFinite(zN) || zN < stock.lo || zN > stock.hi)
+    throw new BrepError('INPUT', 'circular wall draft: use a nonzero angle below 45 degrees and a neutral within the original caps');
+  const slope = sign * Math.tan(angle), radiusAt = (z: number) => stock.radius - slope * (z - zN);
+  const radii = [radiusAt(stock.lo), radiusAt(stock.hi)], extent = Math.max(geometryScaleMM(brep.vertices.map(v => v.point)), ...radii.map(Math.abs));
+  if (radii.some(radius => !Number.isFinite(radius) || !(radius > linearToleranceMM(extent))))
+    throw new BrepError('GEOMETRY', 'circular wall draft: the draft reaches or crosses the cylinder axis');
+  const [cx, cy] = stock.center;
+  const moved = (point: Point): Point => {
+    const radius = radiusAt(point[2]);
+    if (radius === stock.radius) return point; // Preserve a neutral cap, including all its original records, exactly.
+    const factor = radius / stock.radius;
+    return [cx + (point[0] - cx) * factor, cy + (point[1] - cy) * factor, point[2]];
+  };
+  // This non-affine map is exact only on the proved two-station recipe: constant-Z caps/rims,
+  // constant-radial straight seams, and degree-V-one sides with equal axial weights.
+  const candidate: Brep = {
+    ...brep, vertices: brep.vertices.map(vertex => { const point = moved(vertex.point); return point === vertex.point ? vertex : { ...vertex, point }; }),
+    edges: brep.edges.map(edge => {
+      const controlPoints = edge.curve.controlPoints.map(moved);
+      return controlPoints.every((p, i) => p === edge.curve.controlPoints[i]) ? edge : { ...edge, curve: { ...edge.curve, controlPoints } };
+    }),
+    faces: brep.faces.map(face => {
+      const surface = face.surface;
+      if (surface.kind !== 'surface') return face;
+      const controlPoints = surface.controlPoints.map(row => row.map(moved));
+      return controlPoints.every((row, i) => row.every((p, j) => p === surface.controlPoints[i][j])) ? face : { ...face, surface: { ...surface, controlPoints } };
+    }),
+  };
+  if (!candidate.edges.some((edge, i) => !samePoles(edge.curve.controlPoints, brep.edges[i].curve.controlPoints)))
+    throw new BrepError('GEOMETRY', 'circular wall draft: the angle is too small to move the native walls');
+  const poles = [...candidate.vertices.map(v => v.point), ...candidate.edges.flatMap(edge => edge.curve.controlPoints),
+    ...candidate.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+  const nextExtent = geometryScaleMM(poles), roundoff = 128 * Number.EPSILON * Math.max(1, nextExtent);
+  if (!poles.every(point => point.every(Number.isFinite)) || nextExtent > CadNumericPolicy.coordinateAbs)
+    throw new BrepError('GEOMETRY', 'circular wall draft: the drafted walls leave the modeling range');
+  // Read the actual mapped rim circles and plane supports; do not use the input radius as the receipt.
+  for (const [i, cap] of [stock.bottom, stock.top].entries()) {
+    const z = i === 0 ? stock.lo : stock.hi, face = candidate.faces.find(f => f.id === cap.id)!, plane = faceGeometry(face, nextExtent);
+    const rims = candidate.edges.filter(edge => edge.curve.degree === 2 && level(edge, z));
+    if (plane.kind !== 'plane' || plane.o[2] !== z || !same(plane.n, [0, 0, i === 0 ? -1 : 1]) || rims.length !== 2
+      || rims.some(edge => { const circle = circleOf(edge.curve); return !circle || Math.abs(circle.r - radii[i]) > roundoff || dist(circle.c, [cx, cy, z]) > roundoff; }))
+      throw new BrepError('GEOMETRY', 'circular wall draft: the native cap or circular boundary could not be preserved');
+  }
+  for (const wall of walls) {
+    const face = candidate.faces.find(f => f.id === wall.id)!;
+    if (face.surface.kind !== 'surface') throw new BrepError('GEOMETRY', 'circular wall draft: a native wall lost its surface');
+    for (const u of [0, .25, .5, .75, 1]) for (const v of [0, .5, 1]) {
+      const point = evaluateSurface(face.surface, u, v);
+      if (Math.abs(Math.hypot(point[0] - cx, point[1] - cy) - radiusAt(point[2])) > roundoff)
+        throw new BrepError('GEOMETRY', 'circular wall draft: the mapped native wall does not retain its conical support');
+    }
+  }
+  const report = checkBrep(candidate, { strict: true });
+  if (!report.valid) throw new BrepError('GEOMETRY', `circular wall draft: the drafted solid is invalid: ${report.issues[0]}`, report);
+  return candidate;
+}
+
+/** Draft only a coaxial tube's original exterior; its two cap charts follow their own native rim stations. */
+export function draftAnnularOuterWallIfAdmitted(brep: Brep, faceNames: readonly string[], angle: number, pull: 'z' | '-z', neutral?: number): Brep | undefined {
+  if (faceNames.length !== 2 || new Set(faceNames).size !== 2 || brep.faces.length !== stockCounts.annular[0]) return undefined;
+  const admitted = admittedCircularWall(brep, faceNames[0]);
+  if (!admitted?.bore || !admitted.faces.every(name => faceNames.includes(name))) return undefined;
+  const { stock, walls, bore } = admitted, sign = pull === 'z' ? 1 : -1, zN = neutral ?? (sign === 1 ? stock.lo : stock.hi);
+  if ((pull !== 'z' && pull !== '-z') || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= Math.PI / 4
+    || !Number.isFinite(zN) || zN < stock.lo || zN > stock.hi)
+    throw new BrepError('INPUT', 'annular outer draft: use a nonzero angle below 45 degrees and a neutral within the original caps');
+  const slope = sign * Math.tan(angle), radiusAt = (z: number) => stock.radius - slope * (z - zN);
+  const radii = [radiusAt(stock.lo), radiusAt(stock.hi)], extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)), ...radii.map(Math.abs));
+  const tolerance = linearToleranceMM(extent), separation = dist(bore.center, [stock.center[0], stock.center[1], stock.lo]);
+  if (radii.some(radius => !Number.isFinite(radius) || !(radius - bore.radius > separation + tolerance)))
+    throw new BrepError('GEOMETRY', 'annular outer draft: the draft reaches or crosses the retained bore');
+  const wallLoops = new Set(walls.flatMap(face => face.loops)), movedEdges = new Set(brep.coedges.filter(use => wallLoops.has(use.loop)).map(use => use.edge));
+  const movedVertices = new Set(brep.edges.filter(edge => movedEdges.has(edge.id)).flatMap(edge => edge.vertices));
+  if (movedEdges.size !== 6 || movedVertices.size !== 4) return undefined;
+  const [cx, cy] = stock.center;
+  const moved = (point: Point): Point => {
+    const radius = radiusAt(point[2]);
+    if (radius === stock.radius) return point;
+    const factor = radius / stock.radius;
+    return [cx + (point[0] - cx) * factor, cy + (point[1] - cy) * factor, point[2]];
+  };
+  const nextEdges = brep.edges.map(edge => {
+    if (!movedEdges.has(edge.id)) return edge;
+    const controlPoints = edge.curve.controlPoints.map(moved);
+    return controlPoints.every((point, i) => point === edge.curve.controlPoints[i]) ? edge : { ...edge, curve: { ...edge.curve, controlPoints } };
+  });
+  if (!nextEdges.some((edge, i) => !samePoles(edge.curve.controlPoints, brep.edges[i].curve.controlPoints)))
+    throw new BrepError('GEOMETRY', 'annular outer draft: the angle is too small to move the native walls');
+  const charts = new Map<string, Surface>(), capTrims = new Map<string, (point: Point) => Point>(), edgeById = byId(nextEdges);
+  for (const [i, cap] of [stock.bottom, stock.top].entries()) {
+    if (radii[i] === stock.radius) continue; // Retain the complete neutral cap and both of its trim loops byte for byte.
+    const z = i === 0 ? stock.lo : stock.hi;
+    const rim = nextEdges.filter(edge => movedEdges.has(edge.id) && edge.curve.degree === 2 && level(edge, z));
+    if (rim.length !== 2) throw new BrepError('GEOMETRY', 'annular outer draft: a native cap lost its complete outer rim');
+    const poles = rim.flatMap(edge => edge.curve.controlPoints), min: XY = [Math.min(...poles.map(point => point[0])), Math.min(...poles.map(point => point[1]))];
+    const max: XY = [Math.max(...poles.map(point => point[0])), Math.max(...poles.map(point => point[1]))];
+    charts.set(cap.id, capSurface({ min, max }, z, cap.surface.id, i === 1));
+    // The fixed bore's world curve has new UV coordinates in the changed outer chart too.
+    for (const loop of cap.loops) capTrims.set(loop, capProjection(min, max, i === 1));
+  }
+  const candidate: Brep = {
+    ...brep, edges: nextEdges,
+    vertices: brep.vertices.map(vertex => {
+      if (!movedVertices.has(vertex.id)) return vertex;
+      const point = moved(vertex.point); return point === vertex.point ? vertex : { ...vertex, point };
+    }),
+    faces: brep.faces.map(face => {
+      const surface = face.surface;
+      if (surface.kind !== 'surface') return face;
+      if (walls.includes(face)) {
+        const controlPoints = surface.controlPoints.map(row => row.map(moved));
+        return controlPoints.every((row, i) => row.every((point, j) => point === surface.controlPoints[i][j]))
+          ? face : { ...face, surface: { ...surface, controlPoints } };
+      }
+      const chart = charts.get(face.id);
+      return chart ? { ...face, surface: { ...surface, controlPoints: chart.controlPoints } } : face;
+    }),
+    coedges: brep.coedges.map(use => {
+      const project = capTrims.get(use.loop);
+      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
+    }),
+  };
+  const poles = [...candidate.vertices.map(vertex => vertex.point), ...nextEdges.flatMap(edge => edge.curve.controlPoints),
+    ...candidate.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+  const nextExtent = geometryScaleMM(poles), roundoff = 128 * Number.EPSILON * Math.max(1, nextExtent);
+  if (!poles.every(point => point.every(Number.isFinite)) || !(nextExtent <= CadNumericPolicy.coordinateAbs))
+    throw new BrepError('GEOMETRY', 'annular outer draft: the drafted walls leave the modeling range');
+  const retainedBore = cylinderPair(candidate.faces.filter(face => {
+    const support = faceGeometry(face, nextExtent); return support.kind === 'cylinder' && support.out === -1;
+  }), nextExtent, -1);
+  if (!retainedBore || Math.abs(retainedBore.radius - bore.radius) > roundoff || dist(retainedBore.center, bore.center) > roundoff)
+    throw new BrepError('GEOMETRY', 'annular outer draft: the retained cylindrical bore could not be preserved');
+  for (const [i, cap] of [stock.bottom, stock.top].entries()) {
+    const z = i === 0 ? stock.lo : stock.hi, nextCap = candidate.faces.find(face => face.id === cap.id)!, support = faceGeometry(nextCap, nextExtent);
+    const rim = nextEdges.filter(edge => movedEdges.has(edge.id) && edge.curve.degree === 2 && level(edge, z));
+    if (support.kind !== 'plane' || support.o[2] !== z || !same(support.n, [0, 0, i === 0 ? -1 : 1]) || rim.length !== 2
+      || rim.some(edge => { const circle = circleOf(edge.curve); return !circle || Math.abs(circle.r - radii[i]) > roundoff || dist(circle.c, [cx, cy, z]) > roundoff; }))
+      throw new BrepError('GEOMETRY', 'annular outer draft: the native caps or outer circular boundaries could not be preserved');
+  }
+  for (const wall of walls) {
+    const surface = candidate.faces.find(face => face.id === wall.id)!.surface;
+    if (surface.kind !== 'surface') throw new BrepError('GEOMETRY', 'annular outer draft: a native outer wall lost its surface');
+    for (const u of [0, .25, .5, .75, 1]) for (const v of [0, .5, 1]) {
+      const point = evaluateSurface(surface, u, v);
+      if (Math.abs(Math.hypot(point[0] - cx, point[1] - cy) - radiusAt(point[2])) > roundoff)
+        throw new BrepError('GEOMETRY', 'annular outer draft: the mapped native wall does not retain its conical support');
+    }
+  }
+  const report = checkBrep(candidate, { strict: true });
+  if (!report.valid || report.topology[0]?.genus !== 1)
+    throw new BrepError('GEOMETRY', `annular outer draft: the drafted solid is invalid: ${report.issues[0] ?? 'unexpected genus'}`, report);
+  return candidate;
 }
 
 function resizeAnnularOutside(brep: Brep, { stock, walls }: NonNullable<ReturnType<typeof admittedCircularWall>>, radius: number): Brep {
@@ -467,6 +636,162 @@ export function boreWallOffsetFrame(brep: Brep, faceName: string): { anchor: Poi
   const point = surface.controlPoints[2][0];
   const anchor: Point = [point[0], point[1], stock.lo + (stock.hi - stock.lo) / 2];
   return { anchor, normal: [(round.center[0] - point[0]) / round.radius, (round.center[1] - point[1]) / round.radius, 0], faces };
+}
+
+/** Draft only the complete inner native wall of a coaxial tube, preserving its exterior and cap surface charts. */
+export function draftAnnularBoreWallIfAdmitted(brep: Brep, faceNames: readonly string[], angle: number, pull: 'z' | '-z', neutral?: number): Brep | undefined {
+  if (faceNames.length !== 2 || new Set(faceNames).size !== 2 || brep.faces.length !== stockCounts.annular[0]) return undefined;
+  const admitted = admittedBoreWall(brep, faceNames[0]);
+  if (!admitted?.annular || !admitted.faces.every(name => faceNames.includes(name))) return undefined;
+  const { stock, walls, round, edges, vertices, capLoops } = admitted;
+  const sign = pull === 'z' ? 1 : -1, zN = neutral ?? (sign === 1 ? stock.lo : stock.hi);
+  if ((pull !== 'z' && pull !== '-z') || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= Math.PI / 4
+    || !Number.isFinite(zN) || zN < stock.lo || zN > stock.hi)
+    throw new BrepError('INPUT', 'annular bore draft: use a nonzero angle below 45 degrees and a neutral within the original caps');
+  // Positive Draft leans into the material: the inner radius grows along the signed pull.
+  const slope = sign * Math.tan(angle), radiusAt = (z: number) => round.radius + slope * (z - zN);
+  const radii = [radiusAt(stock.lo), radiusAt(stock.hi)], extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)), ...radii.map(Math.abs));
+  const tolerance = linearToleranceMM(extent), separation = dist(round.center, [stock.center[0], stock.center[1], stock.lo]);
+  if (radii.some(radius => !Number.isFinite(radius) || !(radius > tolerance)))
+    throw new BrepError('GEOMETRY', 'annular bore draft: the draft reaches or crosses the bore axis');
+  if (radii.some(radius => !(stock.radius - radius > separation + tolerance)))
+    throw new BrepError('GEOMETRY', 'annular bore draft: the draft reaches or crosses the outer tube wall');
+  const [cx, cy] = round.center;
+  const moved = (point: Point): Point => {
+    const radius = radiusAt(point[2]);
+    if (radius === round.radius) return point;
+    const factor = radius / round.radius;
+    return [cx + (point[0] - cx) * factor, cy + (point[1] - cy) * factor, point[2]];
+  };
+  // Exact on the admitted two-station recipe: ruled half-circle charts with equal axial weights,
+  // constant-Z rim curves and straight radial seams. No generic deformation is admitted.
+  const nextEdges = brep.edges.map(edge => {
+    if (!edges.has(edge.id)) return edge;
+    const controlPoints = edge.curve.controlPoints.map(moved);
+    return controlPoints.every((point, i) => point === edge.curve.controlPoints[i]) ? edge : { ...edge, curve: { ...edge.curve, controlPoints } };
+  });
+  if (!nextEdges.some((edge, i) => !samePoles(edge.curve.controlPoints, brep.edges[i].curve.controlPoints)))
+    throw new BrepError('GEOMETRY', 'annular bore draft: the angle is too small to move the native bore');
+  const edgeById = byId(nextEdges), originalEdges = byId(brep.edges), capTrims = new Map<string, (point: Point) => Point>();
+  for (const cap of [stock.bottom, stock.top]) for (const id of cap.loops)
+    if (capLoops.has(id)) capTrims.set(id, capProjection(stock.min, stock.max, cap === stock.top));
+  const candidate: Brep = {
+    ...brep, edges: nextEdges,
+    vertices: brep.vertices.map(vertex => {
+      if (!vertices.has(vertex.id)) return vertex;
+      const point = moved(vertex.point); return point === vertex.point ? vertex : { ...vertex, point };
+    }),
+    faces: brep.faces.map(face => {
+      const surface = face.surface;
+      if (!walls.includes(face) || surface.kind !== 'surface') return face;
+      const controlPoints = surface.controlPoints.map(row => row.map(moved));
+      return controlPoints.every((row, i) => row.every((point, j) => point === surface.controlPoints[i][j]))
+        ? face : { ...face, surface: { ...surface, controlPoints } };
+    }),
+    coedges: brep.coedges.map(use => {
+      const project = capTrims.get(use.loop), edge = edgeById.get(use.edge)!;
+      return project && use.pcurve && edge !== originalEdges.get(use.edge)
+        ? { ...use, pcurve: { ...use.pcurve, controlPoints: edge.curve.controlPoints.map(project) } } : use;
+    }),
+  };
+  const poles = [...candidate.vertices.map(vertex => vertex.point), ...nextEdges.flatMap(edge => edge.curve.controlPoints),
+    ...candidate.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+  const nextExtent = geometryScaleMM(poles), roundoff = 128 * Number.EPSILON * Math.max(1, nextExtent);
+  if (!poles.every(point => point.every(Number.isFinite)) || !(nextExtent <= CadNumericPolicy.coordinateAbs))
+    throw new BrepError('GEOMETRY', 'annular bore draft: the drafted bore leaves the modeling range');
+  for (const [i, cap] of [stock.bottom, stock.top].entries()) {
+    const z = i === 0 ? stock.lo : stock.hi, nextCap = candidate.faces.find(face => face.id === cap.id)!, plane = faceGeometry(nextCap, nextExtent);
+    const rims = nextEdges.filter(edge => edges.has(edge.id) && edge.curve.degree === 2 && level(edge, z));
+    if (nextCap !== cap || plane.kind !== 'plane' || plane.o[2] !== z || !same(plane.n, [0, 0, i === 0 ? -1 : 1]) || rims.length !== 2
+      || rims.some(edge => { const circle = circleOf(edge.curve); return !circle || Math.abs(circle.r - radii[i]) > roundoff || dist(circle.c, [cx, cy, z]) > roundoff; }))
+      throw new BrepError('GEOMETRY', 'annular bore draft: the native cap or circular bore boundary could not be preserved');
+  }
+  for (const wall of walls) {
+    const face = candidate.faces.find(item => item.id === wall.id)!, surface = face.surface;
+    if (surface.kind !== 'surface') throw new BrepError('GEOMETRY', 'annular bore draft: a native bore wall lost its surface');
+    for (const u of [0, .25, .5, .75, 1]) for (const v of [0, .5, 1]) {
+      const point = evaluateSurface(surface, u, v);
+      if (Math.abs(Math.hypot(point[0] - cx, point[1] - cy) - radiusAt(point[2])) > roundoff)
+        throw new BrepError('GEOMETRY', 'annular bore draft: the mapped native bore does not retain its conical support');
+    }
+  }
+  const report = checkBrep(candidate, { strict: true });
+  if (!report.valid || report.topology[0]?.genus !== 1)
+    throw new BrepError('GEOMETRY', `annular bore draft: the drafted solid is invalid: ${report.issues[0] ?? 'unexpected genus'}`, report);
+  return candidate;
+}
+
+/** Combine the two certified same-original edits, then bind both cap loops to the final outer charts. */
+export function draftAnnularWallsIfAdmitted(brep: Brep, faceNames: readonly string[], angle: number, pull: 'z' | '-z', neutral?: number): Brep | undefined {
+  if (faceNames.length !== 4 || new Set(faceNames).size !== 4 || brep.faces.length !== stockCounts.annular[0]) return undefined;
+  const outerNames: string[] = [], innerNames: string[] = [];
+  for (const name of faceNames) {
+    const matches = brep.faces.filter(face => face.name === name);
+    if (matches.length !== 1) return undefined;
+    const support = faceGeometry(matches[0]);
+    if (support.kind !== 'cylinder') return undefined;
+    (support.out === 1 ? outerNames : innerNames).push(name);
+  }
+  if (outerNames.length !== 2 || innerNames.length !== 2) return undefined;
+  const admitted = admittedCircularWall(brep, outerNames[0]);
+  if (!admitted?.bore || !admitted.faces.every(name => outerNames.includes(name))) return undefined;
+  const { stock, bore } = admitted, sign = pull === 'z' ? 1 : -1, zN = neutral ?? (sign === 1 ? stock.lo : stock.hi);
+  if ((pull !== 'z' && pull !== '-z') || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= Math.PI / 4
+    || !Number.isFinite(zN) || zN < stock.lo || zN > stock.hi)
+    throw new BrepError('INPUT', 'annular walls draft: use a nonzero angle below 45 degrees and a neutral within the original caps');
+  const slope = sign * Math.tan(angle), outerAt = (z: number) => stock.radius - slope * (z - zN), innerAt = (z: number) => bore.radius + slope * (z - zN);
+  const stations = [stock.lo, stock.hi], extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)), ...stations.flatMap(z => [Math.abs(outerAt(z)), Math.abs(innerAt(z))]));
+  const tolerance = linearToleranceMM(extent), separation = dist(bore.center, [stock.center[0], stock.center[1], stock.lo]);
+  if (stations.some(z => !Number.isFinite(innerAt(z)) || !(innerAt(z) > tolerance)))
+    throw new BrepError('GEOMETRY', 'annular walls draft: the draft reaches or crosses the bore axis');
+  if (stations.some(z => !Number.isFinite(outerAt(z)) || !(outerAt(z) - innerAt(z) > separation + tolerance)))
+    throw new BrepError('GEOMETRY', 'annular walls draft: the drafted inner and outer walls reach or cross each other');
+  // Neither candidate consumes the other's conical output. Their disjoint native edits share one original proof.
+  const outer = draftAnnularOuterWallIfAdmitted(brep, outerNames, angle, pull, zN), inner = draftAnnularBoreWallIfAdmitted(brep, innerNames, angle, pull, zN);
+  if (!outer || !inner) return undefined;
+  const merge = <T extends { readonly id: string }>(base: readonly T[], first: readonly T[], second: readonly T[]): T[] => {
+    if (first.length !== base.length || second.length !== base.length)
+      throw new BrepError('GEOMETRY', 'annular walls draft: the native correspondence changed');
+    const a = byId(first), b = byId(second);
+    return base.map(original => {
+      const left = a.get(original.id), right = b.get(original.id);
+      if (!left || !right || left !== original && right !== original)
+        throw new BrepError('GEOMETRY', 'annular walls draft: the native edits do not have disjoint owners');
+      return left === original ? right : left;
+    });
+  };
+  const edges = merge(brep.edges, outer.edges, inner.edges), faces = merge(brep.faces, outer.faces, inner.faces), vertices = merge(brep.vertices, outer.vertices, inner.vertices);
+  const edgeById = byId(edges), originalEdges = byId(brep.edges), capTrims = new Map<string, (point: Point) => Point>();
+  for (const cap of [stock.bottom, stock.top]) {
+    const finalCap = faces.find(face => face.id === cap.id)!, surface = finalCap.surface;
+    if (surface.kind !== 'surface') throw new BrepError('GEOMETRY', 'annular walls draft: a cap lost its native chart');
+    const changed = finalCap !== cap || brep.coedges.some(use => cap.loops.includes(use.loop) && edgeById.get(use.edge) !== originalEdges.get(use.edge));
+    if (!changed) continue; // Keep a shared neutral cap and all its original trims exact.
+    const poles = surface.controlPoints.flat(), min: XY = [Math.min(...poles.map(point => point[0])), Math.min(...poles.map(point => point[1]))];
+    const max: XY = [Math.max(...poles.map(point => point[0])), Math.max(...poles.map(point => point[1]))];
+    for (const loop of cap.loops) capTrims.set(loop, capProjection(min, max, cap === stock.top));
+  }
+  const candidate: Brep = { ...brep, edges, faces, vertices,
+    coedges: brep.coedges.map(use => {
+      const project = capTrims.get(use.loop);
+      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
+    }) };
+  // The component receipts prove the conical charts. Remeasure the final rim owners after correspondence and UV merging.
+  const loops = new Map(brep.loops.map(loop => [loop.id, loop])), uses = byId(brep.coedges);
+  const nextExtent = geometryScaleMM([...vertices.map(vertex => vertex.point), ...edges.flatMap(edge => edge.curve.controlPoints)]);
+  const roundoff = 128 * Number.EPSILON * Math.max(1, nextExtent);
+  for (const cap of [stock.bottom, stock.top]) for (const loopId of cap.loops) {
+    const loop = loops.get(loopId)!, z = cap === stock.bottom ? stock.lo : stock.hi, radius = loop.kind === 'outer' ? outerAt(z) : innerAt(z);
+    const center: Point = loop.kind === 'outer' ? [stock.center[0], stock.center[1], z] : [bore.center[0], bore.center[1], z];
+    if (loop.coedges.length !== 2 || loop.coedges.some(useId => {
+      const edge = edgeById.get(uses.get(useId)!.edge)!, circle = circleOf(edge.curve);
+      return !level(edge, z) || !circle || Math.abs(circle.r - radius) > roundoff || dist(circle.c, center) > roundoff;
+    })) throw new BrepError('GEOMETRY', 'annular walls draft: the final circular cap boundaries could not be preserved');
+  }
+  const report = checkBrep(candidate, { strict: true });
+  if (!report.valid || report.topology[0]?.genus !== 1)
+    throw new BrepError('GEOMETRY', `annular walls draft: the drafted solid is invalid: ${report.issues[0] ?? 'unexpected genus'}`, report);
+  return candidate;
 }
 
 /** Change one through-bore radius while keeping the stock supports and native boundary ownership. */

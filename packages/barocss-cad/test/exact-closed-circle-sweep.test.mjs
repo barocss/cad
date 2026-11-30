@@ -8,6 +8,7 @@ import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { circleOf } from '../dist/brep/brep-tessellate.js';
 import { locateInRegion } from '../dist/brep/curved-arrangement.js';
+import { circularBoundaryDirection, retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../dist/brep/sweep-circular-join-bindings.js';
 
 const add = (a, b) => a.map((x, i) => x + b[i]);
 const sub = (a, b) => a.map((x, i) => x - b[i]);
@@ -191,8 +192,8 @@ test('closed-circle sweep keeps the path accuracy cutoff and requires one disk c
   const refused = (path, code, detail, section) => assert.throws(() => evaluateCadPart(document(path, section)),
     error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
   for (const radius of [20, 21]) refused(circle, 'PARAMETER', /larger than the profile radius/, { ...disk, radius });
-  refused(circle, 'CAPABILITY', /one circular disk or one bend-aligned rectangular section/,
-    { id: 's', kind: 'sketch', profile: 'polygon', points: [[-1, -1], [1, -1], [0, 1]] });
+  refused(circle, 'CAPABILITY', /a disk, an aligned rectangle, a straight triangle, a radial trapezoid, or an aligned chamfered rectangle/,
+    { id: 's', kind: 'sketch', profile: 'polygon', points: [[-1, -1], [1, -0.8], [2, 1], [-1, 1.2]] });
   refused(makerCircle([0, 0, 0], [1, 0, 0], [0, 1, 0], 3000), 'CAPABILITY', /four rational quarter spans/);
   const a = [1 / 3, -2 / 3, -2 / 3], b = [-2 / 3, 1 / 3, -2 / 3];
   const wide = joinedCircle(10100, [0, 0, 0], scale(add(a, b), Math.SQRT1_2), scale(sub(a, b), Math.SQRT1_2));
@@ -748,4 +749,707 @@ test('paired closed rectangle admission enforces radial centering, cover, axial 
   assert.equal(openReport.topology[0].genus, 2);
   const oneOffset = { ...pairedCavities(), sideTags: undefined, holes: [pairedCavities().holes[0]] };
   refused(oneOffset, 'CAPABILITY', /one centered rectangular opening aligned with the outer rectangle/);
+});
+
+const triangle = { id: 's', kind: 'sketch', profile: 'polygon', points: [[-2, -3], [2, -3], [-2, 3]],
+  sideTags: { outer: ['radial-wall', 'sloping-wall', 'axial-wall'] } };
+
+test('a closed circular Sweep carries the bounds centre of a straight triangle', () => {
+  for (const travel of [1, -1]) {
+    const center = [7, -4, 9], rail = joinedCircle(20, center, [1, 0, 0], [0, travel, 0]);
+    const source = document(rail, triangle);
+    const snapshot = evaluateCadPart(source), [body] = snapshot.outputs;
+    const { brep } = body, report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(body.representation, 'curved');
+    assert.equal(report.topology[0].genus, 1);
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 6, loops: 6, edges: 12, vertices: 6, coedges: 24 });
+    // Area 12 and section centroid radius 20 - 2/3 give 464π by Pappus.
+    near(massPropertiesOf(body).volume, 464 * Math.PI);
+    near(brepMassProperties(brep, 1).volume, 464 * Math.PI);
+    pointNear(massPropertiesOf(body).centroid, [7, -4, 9 + travel * 30 / 29]);
+    const smooth = brep.edges.map(edge => measureBrepEdgeContinuity(brep, edge.id));
+    assert.ok(smooth.every(edge => edge.status === 'measured'));
+    assert.equal(smooth.filter(edge => edge.maximumAngleDegrees < 1e-5).length, 6);
+    for (const face of brep.faces) {
+      const tag = triangle.sideTags.outer.find(name => face.name.includes(`[${name}]`));
+      assert.ok(tag, face.name);
+      const loop = brep.loops.find(item => item.face === face.id);
+      const uses = brep.coedges.filter(use => use.loop === loop.id);
+      assert.equal(uses.length, 4);
+      for (const use of uses) {
+        const curve = brep.edges.find(edge => edge.id === use.edge).curve;
+        assert.ok(use.pcurve);
+        const [start, end] = curveDomain(curve);
+        for (const t of [0, 0.23, 0.67, 1]) {
+          const p = start + (end - start) * t, point = evaluateCurve(curve, p);
+          const [u, v] = evaluateCurve(use.pcurve, p);
+          pointNear(evaluateSurface(face.surface, u, v), point);
+          const [x, y, z] = sub(point, center), radius = Math.hypot(x, y), sectionV = -travel * z;
+          if (tag === 'radial-wall') near(sectionV, -3);
+          if (tag === 'sloping-wall') near(sectionV + 1.5 * (radius - 20), 0);
+          if (tag === 'axial-wall') near(radius, 18);
+        }
+      }
+    }
+    const translated = { ...triangle, points: triangle.points.map(([x, y]) => [x + 11, y - 8]) };
+    assert.deepEqual(evaluateCadPart(document(rail, translated)).outputs[0].brep, brep);
+    const reopened = loadCadPart(saveCadPart(snapshot));
+    assert.deepEqual(reopened.document, snapshot.document);
+    assert.deepEqual(reopened.outputs[0].brep, brep);
+  }
+});
+
+test('the triangle keeps the authored radial-Y frame and side IDs', () => {
+  const section = { ...triangle, points: triangle.points.map(([x, y]) => [y, x]),
+    plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+  const [body] = evaluateCadPart(document(joinedCircle(), section)).outputs;
+  const report = checkBrep(body.brep, { strict: true });
+  assert.ok(report.valid);
+  near(massPropertiesOf(body).volume, 464 * Math.PI);
+  pointNear(massPropertiesOf(body).centroid, [0, 0, -30 / 29]);
+  for (const tag of triangle.sideTags.outer) assert.equal(body.brep.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+});
+
+test('a closed triangular section refuses axis contact, unaligned roll and a circular hole', () => {
+  const circle = joinedCircle();
+  const refused = (code, detail, section) => assert.throws(() => evaluateCadPart(document(circle, section)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  refused('PARAMETER', /triangular sweep needs strictly positive radial clearance/,
+    { ...triangle, points: [[-20, -3], [20, -3], [-20, 3]] });
+  refused('CAPABILITY', /triangular sweep needs the sketch axes aligned/,
+    { ...triangle, plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [Math.SQRT1_2, 0, Math.SQRT1_2] } });
+  refused('CAPABILITY', /triangular sweep accepts one axis-aligned rectangular cavity/,
+    { ...triangle, sideTags: { ...triangle.sideTags, holes: [['bore']] },
+      holes: [[{ kind: 'arc', center: [-1, -2], start: [-0.5, -2], direction: 'cw' }]] });
+});
+
+const radialTrapezoid = (width = 4) => ({ id: 's', kind: 'sketch', profile: 'polygon',
+  points: [[0, 0], [width, 0], [2, 6], [0, 6]],
+  sideTags: { outer: ['lower-radial-wall', 'sloping-wall', 'upper-radial-wall', 'axial-wall'] } });
+
+test('closed radial trapezoid preserves the original unequal sides through native replay', () => {
+  for (const width of [4, 6]) {
+    const profile = radialTrapezoid(width), path = joinedCircle();
+    const shiftedOrder = { ...profile, points: [profile.points[1], profile.points[2], profile.points[3], profile.points[0]],
+      sideTags: { outer: [...profile.sideTags.outer.slice(1), profile.sideTags.outer[0]] } };
+    const clockwise = { ...profile, points: [profile.points[0], ...profile.points.slice(1).reverse()],
+      sideTags: { outer: [...profile.sideTags.outer].reverse() } };
+    for (const section of [profile, shiftedOrder, clockwise]) {
+      const snapshot = evaluateCadPart(document(path, section)), [output] = snapshot.outputs;
+      const { brep } = output, report = checkBrep(brep, { strict: true });
+      const expected = Math.PI * (118 * width + 248 - width * width);
+      assert.ok(report.valid, report.issues.join('\n'));
+      assert.equal(report.topology[0].genus, 1);
+      assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, edges: 16, vertices: 8, coedges: 32 });
+      near(massPropertiesOf(output).volume, expected);
+      near(brepMassProperties(brep, 1).volume, expected);
+      pointNear(massPropertiesOf(output).centroid, [0, 0, 126 * (width - 2) / (118 * width + 248 - width * width)]);
+      const joints = brep.edges.map(edge => measureBrepEdgeContinuity(brep, edge.id));
+      assert.ok(joints.every(joint => joint.status === 'measured'));
+      assert.equal(joints.filter(joint => joint.maximumAngleDegrees < 1e-5).length, 8);
+      for (const face of brep.faces) {
+        const tag = profile.sideTags.outer.find(name => face.name.includes(`[${name}]`));
+        assert.ok(tag);
+        for (const use of brep.coedges.filter(use => face.loops.includes(use.loop))) {
+          const { curve } = brep.edges.find(edge => edge.id === use.edge);
+          assert.ok(use.pcurve);
+          const [start, end] = curveDomain(curve);
+          for (const t of [start, (start + end) / 2, end]) {
+            const point = evaluateCurve(curve, t), [x, y, z] = point, radius = Math.hypot(x, y);
+            const [u, v] = evaluateCurve(use.pcurve, t);
+            pointNear(evaluateSurface(face.surface, u, v), point);
+            if (tag === 'lower-radial-wall') near(z, 3);
+            if (tag === 'upper-radial-wall') near(z, -3);
+            if (tag === 'axial-wall') near(radius, 20 - width / 2);
+            if (tag === 'sloping-wall') near(radius, 21 + (width - 2) * z / 6);
+          }
+        }
+      }
+      assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    }
+  }
+});
+
+test('closed trapezoid supports a radial-Y frame and refuses false trapezoids, curved holes and axis contact', () => {
+  const path = joinedCircle(), profile = radialTrapezoid();
+  const [turned] = evaluateCadPart(document(path, { ...profile, points: profile.points.map(([x,y]) => [y,x]),
+    plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } })).outputs;
+  assert.ok(checkBrep(turned.brep, { strict: true }).valid);
+  pointNear(massPropertiesOf(turned).centroid, [0, 0, -63 / 176]);
+  near(massPropertiesOf(turned).volume, 704 * Math.PI);
+
+  const refuse = (section, code, detail) => assert.throws(() => evaluateCadPart(document(path, section)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  refuse(radialTrapezoid(40), 'PARAMETER', /trapezoidal sweep needs strictly positive radial clearance/);
+  refuse({ ...profile, points: [[0, 0], [4, 0], [2, 6.00000001], [0, 6]] }, 'CAPABILITY', /a radial trapezoid/);
+  refuse({ ...profile, points: profile.points.map(([x,y]) => [-y,x]) }, 'CAPABILITY', /a radial trapezoid/);
+  refuse({ ...profile, sideTags: { ...profile.sideTags, holes: [['bore']] },
+    holes: [[{ kind: 'arc', center: [1, 2], start: [1.5, 2], direction: 'cw' }]] },
+    'CAPABILITY', /trapezoidal sweep accepts one or two axis-aligned rectangular cavities/);
+});
+
+const lines = points => points.map(start => ({ kind: 'line', start }));
+const chamferedSection = { id: 's', kind: 'sketch', profile: 'polygon',
+  points: [[-2, -2], [2, -2], [3, -1], [3, 1], [2, 2], [-2, 2], [-3, 1], [-3, -1]],
+  sideTags: { outer: ['lower', 'cut-lower-right', 'right', 'cut-upper-right', 'upper', 'cut-upper-left', 'left', 'cut-lower-left'] } };
+
+test('a filled chamfered rectangle makes an exact closed circular ring with all original sides', () => {
+  const { points, sideTags } = chamferedSection;
+  const offset = { ...chamferedSection, points: points.map(([x, y]) => [x + 11, y - 8]) };
+  const clockwise = { ...chamferedSection, points: [points[0], ...points.slice(1).reverse()], sideTags: { outer: [...sideTags.outer].reverse() } };
+  const shift = { ...chamferedSection, points: [...points.slice(3), ...points.slice(0, 3)],
+    sideTags: { outer: [...sideTags.outer.slice(3), ...sideTags.outer.slice(0, 3)] } };
+  const radialY = { ...chamferedSection, points: points.map(([x, y]) => [y, x]),
+    plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+  for (const [section, travel] of [[chamferedSection, 1], [offset, 1], [clockwise, -1], [shift, 1], [radialY, 1]]) {
+    const centre = [7, -4, 9], rail = joinedCircle(20, centre, [1, 0, 0], [0, travel, 0]);
+    const snapshot = evaluateCadPart(document(rail, section)), [body] = snapshot.outputs, { brep } = body;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 16, loops: 16, coedges: 64, edges: 32, vertices: 16 });
+    assert.equal(report.topology[0].genus, 1);
+    near(massPropertiesOf(body).volume, 880 * Math.PI);
+    near(brepMassProperties(brep, 1).volume, 880 * Math.PI);
+    pointNear(massPropertiesOf(body).centroid, centre);
+    for (const tag of sideTags.outer) assert.equal(brep.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+    const joints = brep.edges.map(edge => measureBrepEdgeContinuity(brep, edge.id));
+    assert.ok(joints.every(joint => joint.status === 'measured'));
+    assert.equal(joints.filter(joint => joint.maximumAngleDegrees < 1e-5).length, 16);
+    for (const face of brep.faces) for (const use of brep.coedges.filter(use => face.loops.includes(use.loop))) {
+      const { curve } = brep.edges.find(edge => edge.id === use.edge);
+      assert.ok(use.pcurve);
+      const [start, end] = curveDomain(curve);
+      for (const t of [start, (start + end) / 2, end]) {
+        const point = evaluateCurve(curve, t), [u, v] = evaluateCurve(use.pcurve, t);
+        pointNear(evaluateSurface(face.surface, u, v), point);
+        const [x, y, z] = sub(point, centre), radial = Math.abs(Math.hypot(x, y) - 20), axial = Math.abs(z);
+        assert.ok(radial <= 3 + 1e-7 && axial <= 2 + 1e-7);
+        near(Math.min(Math.abs(radial - 3), Math.abs(axial - 2), Math.abs(radial + axial - 4)), 0);
+      }
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('the chamfered circular ring refuses axis contact, unequal cuts and roll mismatch', () => {
+  const refuse = (rail, section, code, detail) => assert.throws(() => evaluateCadPart(document(rail, section)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  const path = joinedCircle();
+  refuse(joinedCircle(3), chamferedSection, 'PARAMETER', /chamfered rectangular sweep needs strictly positive radial clearance/);
+  refuse(path, { ...chamferedSection, points: [[-2.25, -2], ...chamferedSection.points.slice(1)] }, 'CAPABILITY', /aligned chamfered rectangle/);
+  refuse(path, { ...chamferedSection, plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [Math.SQRT1_2, 0, Math.SQRT1_2] } },
+    'CAPABILITY', /chamfered rectangular sweep needs the sketch axes aligned/);
+});
+
+const chamferedNotch = height => {
+  const stock = document(joinedCircle(), chamferedSection);
+  return { ...stock, features: [...stock.features,
+    { id: 'cutter-profile', kind: 'sketch', profile: 'rectangle', min: [20, -.75], max: [24, .75] },
+    { id: 'cutter', kind: 'extrude', sketch: 'cutter-profile', from: -.5, height },
+    { id: 'notch', kind: 'difference', target: 'w', tool: 'cutter' },
+  ] };
+};
+const chamferRims = (brep, radius, axial) => brep.edges.filter(({ curve }) => {
+  if (curve.degree !== 2) return false;
+  const [u, v] = curveDomain(curve), z = curve.controlPoints[0][2];
+  return Math.abs(Math.abs(z) - axial) < 1e-9 && [u, (u + v) / 2, v].every(t => {
+    const [x, y, height] = evaluateCurve(curve, t);
+    return Math.abs(height - z) < 1e-9 && Math.abs(Math.hypot(x, y) - radius) < 1e-9;
+  });
+});
+const outerChamferRims = brep => chamferRims(brep, 23, 1);
+const chamferCapRims = brep => [...chamferRims(brep, 18, 2), ...chamferRims(brep, 22, 2)];
+
+test('a full chamfered-ring Fillet binds the cylinder and cone contacts on both native halves', () => {
+  const stock = document(joinedCircle(), chamferedSection);
+  const [{ brep: source }] = evaluateCadPart(stock).outputs;
+  const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
+  assert.equal(rims.length, 2);
+  for (const radius of [.25, .35]) {
+    const plan = { ...stock, features: [...stock.features,
+      { id: 'blend', kind: 'fillet', target: 'w', edges: rims.map(edge => edge.name), radius }] };
+    const snapshot = evaluateCadPart(plan), [{ brep }] = snapshot.outputs;
+    const check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid, check.issues.join('\n'));
+    assert.equal(check.topology[0].genus, 1);
+    const cylinder = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[right]'));
+    const cone = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[cut-lower-right]'));
+    assert.equal(cylinder.length, 2);
+    assert.equal(cone.length, 2);
+    const setback = radius * Math.tan(Math.PI / 8);
+    for (const edge of [...cylinder, ...cone]) {
+      const onCylinder = cylinder.includes(edge);
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      for (const use of uses) {
+        assert.ok(use.pcurve, edge.name);
+        const face = brep.faces.find(owner => owner.loops.includes(use.loop)), [lo, hi] = curveDomain(edge.curve);
+        assert.deepEqual(curveDomain(use.pcurve), [lo, hi]);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          const point = evaluateCurve(edge.curve, t);
+          pointNear(evaluateSurface(face.surface, u, v), point);
+          near(Math.hypot(point[0], point[1]), onCylinder ? 23 : 23 - setback / Math.SQRT2);
+          near(point[2], onCylinder ? 1 - setback : 1 + setback / Math.SQRT2);
+        }
+      }
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      assert.ok(continuity.maximumAngleDegrees < 1e-5);
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('cone contact bindings are atomic if a rebuilt interior pole or endpoint fails its own allowance', () => {
+  const stock = document(joinedCircle(), chamferedSection);
+  const [{ brep: source }] = evaluateCadPart(stock).outputs;
+  const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
+  const plan = { ...stock, features: [...stock.features,
+    { id: 'blend', kind: 'fillet', target: 'w', edges: rims.map(edge => edge.name), radius: .25 }] };
+  const [{ brep }] = evaluateCadPart(plan).outputs;
+  const contacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('[cut-lower-right]'));
+  const stockFaces = source.faces.filter(face => source.coedges.some(use => rims.some(edge => edge.id === use.edge) && face.loops.includes(use.loop)));
+  const cylinders = stockFaces.filter(face => faceGeometry(face).kind === 'cylinder');
+  const cones = stockFaces.filter(face => faceGeometry(face).kind === 'other');
+  const blends = brep.faces.filter(face => face.name.startsWith('blend.face')).map(face => ({ ...face, id: `tool/${face.id}`,
+    sense: face.sense === 'forward' ? 'reversed' : 'forward' }));
+  const chart = ({ degreeU, degreeV, knotsU, knotsV, controlPoints, weights }) => JSON.stringify([degreeU, degreeV, knotsU, knotsV, controlPoints, weights]);
+  const faceSources = new Map(brep.faces.flatMap(face => {
+    const original = cones.find(cone => chart(cone.surface) === chart(face.surface));
+    const tool = blends.find(blend => blend.id === `tool/${face.id}`);
+    return original || tool ? [[face.id, { complete: true, sources: [{ operand: original ? 0 : 1, faceId: (original ?? tool).id }] }]] : [];
+  }));
+  const unbound = { ...brep, coedges: brep.coedges.map(use => contacts.some(edge => edge.id === use.edge) ? { ...use, pcurve: null } : use) };
+  const retain = candidate => retainCircularFilletContacts({ brep: candidate, faceSources, complete: true }, rims, { cylinders, cones }, blends);
+  assert.deepEqual(retain(unbound), brep);
+
+  const edge = contacts[0], interior = edge.curve.controlPoints.map(([x, y, z], i) => [x, y, z + (i === 2 ? 1e-9 : 0)]);
+  const shifted = { ...unbound, edges: brep.edges.map(candidate => candidate.id === edge.id
+    ? { ...edge, curve: { ...edge.curve, controlPoints: interior } } : candidate) };
+  const tightVertex = { ...unbound, vertices: brep.vertices.map(vertex => edge.vertices.includes(vertex.id) ? { ...vertex, tolerance: 1e-16 } : vertex) };
+  assert.equal(retain(shifted), shifted);
+  assert.equal(retain(tightVertex), tightVertex);
+});
+
+test('a box notch preserves the four untouched exterior cylinder and cone joins', () => {
+  for (const height of [1, 1.25]) {
+    const snapshot = evaluateCadPart(chamferedNotch(height)), [output] = snapshot.outputs;
+    const { brep } = output, report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 1);
+    assert.equal(output.representation, 'curved');
+    const strip = .75 * Math.sqrt(529 - .75 ** 2) + 529 * Math.asin(.75 / 23) - 30;
+    for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+      const expected = 880 * Math.PI - height * strip;
+      near(mass.volume, expected);
+      near(mass.centroid[2], -height * strip * (-.5 + height / 2) / expected);
+    }
+    const rims = outerChamferRims(brep);
+    assert.equal(rims.length, 4);
+    for (const edge of rims) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      for (const use of uses) {
+        assert.ok(use.pcurve, edge.name);
+        const owner = brep.faces.find(face => face.loops.includes(use.loop)), [lo, hi] = curveDomain(edge.curve);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          pointNear(evaluateSurface(owner.surface, u, v), evaluateCurve(edge.curve, t));
+        }
+      }
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      near(continuity.maximumAngleDegrees, 45);
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('a complete circular Fillet on a notched ring binds its new contacts and keeps the untouched joints', () => {
+  const stock = chamferedNotch(1.25), [{ brep: source }] = evaluateCadPart(stock).outputs;
+  const rims = outerChamferRims(source).filter(edge => edge.curve.controlPoints[0][2] > 0);
+  assert.equal(rims.length, 2);
+  const ownerOf = (body, use) => body.faces.find(face => face.loops.includes(use.loop));
+  for (const radius of [.25, .35]) {
+    const plan = { ...stock, features: [...stock.features,
+      { id: 'blend', kind: 'fillet', target: 'notch', edges: rims.map(edge => edge.name), radius }] };
+    const snapshot = evaluateCadPart(plan), [{ brep }] = snapshot.outputs;
+    const check = checkBrep(brep, { strict: true });
+    assert.ok(check.valid, check.issues.join('\n'));
+    assert.equal(check.topology[0].genus, 1);
+    const uses = brep.coedges.filter(use => use.pcurve);
+    const retained = brep.edges.filter(edge => !edge.name.includes('blend.face') && uses.some(use => use.edge === edge.id));
+    assert.equal(uses.length, 36);
+    assert.equal(retained.length, 14);
+    for (const edge of retained) {
+      assert.equal(measureBrepEdgeContinuity(brep, edge.id).status, 'measured');
+      const peers = uses.filter(use => use.edge === edge.id);
+      assert.equal(peers.length, 2);
+      const [lo, hi] = curveDomain(edge.curve);
+      for (const use of peers) {
+        const face = ownerOf(brep, use);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          near(norm(sub(evaluateSurface(face.surface, u, v), evaluateCurve(edge.curve, t))), 0, 1e-10);
+        }
+      }
+    }
+    const contacts = brep.edges.filter(edge => edge.name.includes('blend.face') && edge.name.includes('w.side['));
+    assert.equal(contacts.length, 4);
+    assert.equal(contacts.filter(edge => edge.name.includes('w.side[right]')).length, 2);
+    assert.equal(contacts.filter(edge => edge.name.includes('w.side[cut-lower-right]')).length, 2);
+    for (const edge of contacts) {
+      assert.equal(uses.filter(use => use.edge === edge.id).length, 2);
+      const measured = measureBrepEdgeContinuity(brep, edge.id, { curvature: true });
+      assert.equal(measured.status, 'measured');
+      near(measured.maximumAngleDegrees, 0, 1e-8);
+      assert.equal(measured.curvature.status, 'measured');
+      near(measured.curvature.maximumDifference, 1 / radius, 1e-7);
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    if (radius !== .25) continue;
+
+    // Replay only the lineage guard on one actual unchanged joint. Both geometry and charts stay fixed.
+    const edge = retained.find(candidate => candidate.name.includes('w.side[left]') && candidate.name.includes('w.side[cut-lower-left]'));
+    assert.ok(edge);
+    const faces = uses.filter(use => use.edge === edge.id).map(use => ownerOf(brep, use));
+    const originals = faces.map(face => source.faces.find(candidate => candidate.name === face.name));
+    assert.ok(originals.every(Boolean));
+    const cylinder = originals.find(face => faceGeometry(face).kind === 'cylinder');
+    assert.ok(cylinder);
+    const otherHalf = source.faces.find(face => face.id !== cylinder.id && face.name.startsWith('w.side[left]#'));
+    assert.ok(otherHalf);
+    const facesOf = (original, other) => ({ complete: true, sources: [original, ...(other ? [other] : [])].map(face => ({ operand: 0, faceId: face.id })) });
+    const lineage = new Map(faces.map((face, i) => [face.id, facesOf(originals[i])]));
+    const raw = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id ? { ...use, pcurve: null } : use) };
+    assert.deepEqual(retainTracedCircularJoinBindings(source, { brep: raw, complete: true, faceSources: lineage }), brep);
+    const cylinderId = faces[originals.indexOf(cylinder)].id;
+    for (const owners of [facesOf(otherHalf), facesOf(cylinder, otherHalf)]) {
+      const faceSources = new Map(lineage).set(cylinderId, owners);
+      assert.equal(retainTracedCircularJoinBindings(source, { brep: raw, complete: true, faceSources }), raw);
+    }
+    assert.equal(retainTracedCircularJoinBindings(source, { brep: raw, complete: false, faceSources: lineage }), raw);
+  }
+});
+
+test('a matching circular edge cannot borrow a changed cone chart or reversed cone owner', () => {
+  const [source] = evaluateCadPart(document(joinedCircle(), chamferedSection)).outputs;
+  const [{ brep }] = evaluateCadPart(chamferedNotch(1)).outputs;
+  const edge = outerChamferRims(brep)[0], z = edge.curve.controlPoints[0][2];
+  const owner = brep.faces.find(face => faceGeometry(face).kind === 'other'
+    && brep.coedges.some(use => use.edge === edge.id && face.loops.includes(use.loop)));
+  assert.ok(owner);
+  const unbound = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id ? { ...use, pcurve: null } : use) };
+  const shifted = { ...owner.surface, controlPoints: owner.surface.controlPoints.map(row =>
+    row.map(([x, y, axial]) => [x, y, Math.abs(axial - z) < 1e-9 ? axial : axial + .125])) };
+  for (const replacement of [{ ...owner, surface: shifted }, { ...owner, sense: owner.sense === 'forward' ? 'reversed' : 'forward' }]) {
+    const altered = { ...unbound, faces: brep.faces.map(face => face.id === owner.id ? replacement : face) };
+    const repaired = retainSweepCircularJoinBindings(source.brep, altered);
+    assert.ok(repaired.coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
+  }
+});
+
+test('a box notch binds all eight cap half-circles in the merged affine charts', () => {
+  for (const height of [1, 1.25]) {
+    const snapshot = evaluateCadPart(chamferedNotch(height)), [{ brep }] = snapshot.outputs;
+    const report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 1);
+    const rims = chamferCapRims(brep);
+    assert.equal(rims.length, 8);
+    const caps = new Set();
+    for (const edge of rims) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      for (const use of uses) {
+        assert.ok(use.pcurve, edge.name);
+        const owner = brep.faces.find(face => face.loops.includes(use.loop));
+        if (faceGeometry(owner).kind === 'plane') {
+          caps.add(owner.id);
+          assert.equal(use.pcurve.degree, edge.curve.degree);
+          assert.deepEqual(use.pcurve.knots, edge.curve.knots);
+          assert.deepEqual(use.pcurve.weights, edge.curve.weights);
+          assert.equal(use.pcurve.controlPoints.length, edge.curve.controlPoints.length);
+        } else {
+          assert.equal(use.pcurve.degree, 1);
+        }
+        const [lo, hi] = curveDomain(edge.curve);
+        for (const fraction of [0, .19, .5, .77, 1]) {
+          const t = lo + fraction * (hi - lo), [u, v] = evaluateCurve(use.pcurve, t);
+          pointNear(evaluateSurface(owner.surface, u, v), evaluateCurve(edge.curve, t));
+        }
+      }
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured');
+      near(continuity.maximumAngleDegrees, 45);
+    }
+    assert.equal(caps.size, 2);
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('a circular cap join requires the original UV binding and a directed affine plane chart', () => {
+  const [{ brep: source }] = evaluateCadPart(document(joinedCircle(), chamferedSection)).outputs;
+  const [{ brep }] = evaluateCadPart(chamferedNotch(1)).outputs;
+  const edge = chamferCapRims(brep)[0];
+  const originals = chamferCapRims(source).filter(candidate => circularBoundaryDirection(edge.curve, candidate.curve, 1e-10));
+  assert.equal(originals.length, 1);
+  const [starter] = originals;
+  const owner = (body, rim) => body.faces.find(face => faceGeometry(face).kind === 'plane'
+    && body.coedges.some(use => use.edge === rim.id && face.loops.includes(use.loop)));
+  const cap = owner(brep, edge), originalCap = owner(source, starter);
+  assert.ok(cap && originalCap);
+  const originalUse = source.coedges.find(use => use.edge === starter.id && originalCap.loops.includes(use.loop));
+  const unbound = { ...brep, coedges: brep.coedges.map(use => use.edge === edge.id ? { ...use, pcurve: null } : use) };
+  const shiftedPole = ({ controlPoints }) => controlPoints.map((row, i) => row.map(([x, y, z], j) => [x, y, z + (i && j ? .125 : 0)]));
+  const modified = [
+    { ...cap, sense: cap.sense === 'forward' ? 'reversed' : 'forward' },
+    { ...cap, surface: { ...cap.surface, controlPoints: shiftedPole(cap.surface) } },
+    { ...cap, surface: { ...cap.surface, weights: [[1, 1], [1, 2]] } },
+    { ...cap, surface: { ...cap.surface, controlPoints: cap.surface.controlPoints.map(row => row.map(([x, y, z]) => [x + 100, y, z])) } },
+  ];
+  for (const replacement of modified) {
+    const altered = { ...unbound, faces: brep.faces.map(face => face.id === cap.id ? replacement : face) };
+    assert.ok(retainSweepCircularJoinBindings(source, altered).coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
+  }
+  const wrongUV = { ...originalUse.pcurve, controlPoints: originalUse.pcurve.controlPoints.map(([u, v, z], i) => [u + (i === 2 ? .01 : 0), v, z]) };
+  const alteredSource = { ...source, coedges: source.coedges.map(use => use.id === originalUse.id ? { ...use, pcurve: wrongUV } : use) };
+  const repaired = retainSweepCircularJoinBindings(alteredSource, unbound);
+  assert.ok(repaired.coedges.filter(use => use.edge === edge.id).every(use => !use.pcurve));
+});
+
+const voidLoop = (left = .5, right = 1.5, top = 4) => lines([[left, 2], [right, 2], [right, top], [left, top]]);
+const voidTags = ['void-lower', 'void-outer', 'void-upper', 'void-inner'];
+const hollowChamfer = (left = -1.5) => ({ ...chamferedSection,
+  holes: [lines([[left, -1.5], [-.5, -1.5], [-.5, -.5], [left, -.5]])],
+  sideTags: { ...chamferedSection.sideTags, holes: [voidTags] } });
+
+test('a chamfered ring binds the original offset cavity as a separate inward native shell', () => {
+  for (const left of [-1.5, -2]) {
+    const section = hollowChamfer(left);
+    const translated = { ...section, points: section.points.map(([x, y]) => [x + 3, y + 2]),
+      holes: [lines(section.holes[0].map(({ start: [x, y] }) => [x + 3, y + 2]))] };
+    const radialY = { ...section, points: section.points.map(([x, y]) => [y, x]),
+      holes: [lines(section.holes[0].map(({ start: [x, y] }) => [y, x]))],
+      plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+    for (const [profile, travel] of [[section, 1], [translated, -1], [radialY, 1]]) {
+      const centre = [7, -4, 9], path = joinedCircle(20, centre, [1, 0, 0], [0, travel, 0]);
+      const snapshot = evaluateCadPart(document(path, profile)), [output] = snapshot.outputs;
+      const { brep } = output, report = checkBrep(brep, { strict: true });
+      assert.ok(report.valid, report.issues.join('\n'));
+      assert.equal(report.topology[0].genus, 2);
+      assert.deepEqual(report.counts, { bodies: 1, shells: 2, faces: 24, loops: 24, edges: 48, vertices: 24, coedges: 96 });
+      assert.ok(report.maximumPcurveGap < 1e-8);
+      const removed = Math.PI * (19.5 ** 2 - (20 + left) ** 2), volume = 880 * Math.PI - removed;
+      const axialSense = profile === radialY ? -1 : travel;
+      for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+        near(mass.volume, volume);
+        pointNear(mass.centroid, add(centre, [0, 0, -axialSense * removed / volume]));
+      }
+      for (const [index, shell] of brep.shells.entries()) {
+        const isolated = shellBrep(brep, shell), quadrature = brepQuadratureIntegrals(isolated, 8);
+        assert.equal(shell.closed, true);
+        assert.equal(quadrature.meshed, false);
+        near(quadrature.integrals[0], index ? -removed : 880 * Math.PI);
+        const tags = index ? voidTags : section.sideTags.outer;
+        assert.equal(isolated.faces.length, 2 * tags.length);
+        for (const tag of tags) assert.equal(isolated.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+        for (const face of isolated.faces) for (const use of isolated.coedges.filter(use => face.loops.includes(use.loop))) {
+          assert.ok(use.pcurve);
+          const { curve } = isolated.edges.find(edge => edge.id === use.edge);
+          const [start, end] = curveDomain(curve), t = (start + end) / 2;
+          const point = evaluateCurve(curve, t), [u, v] = evaluateCurve(use.pcurve, t);
+          pointNear(evaluateSurface(face.surface, u, v), point);
+          if (!index) continue;
+          const [x, y, z] = sub(point, centre), radius = Math.hypot(x, y);
+          if (face.name.includes('[void-lower]')) near(z, 1.5 * axialSense);
+          if (face.name.includes('[void-upper]')) near(z, .5 * axialSense);
+          if (face.name.includes('[void-inner]')) near(radius, 20 + left);
+          if (face.name.includes('[void-outer]')) near(radius, 19.5);
+        }
+      }
+      assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    }
+  }
+});
+
+test('a chamfered ring rejects cavity contact and crossing at a chamfer and unsupported openings', () => {
+  const path = joinedCircle(), section = hollowChamfer();
+  const refuse = (profile, code, detail) => assert.throws(() => evaluateCadPart(document(path, profile)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  for (const left of [-2.5, -2.75, -2.5 + 1e-10]) {
+    refuse(hollowChamfer(left), 'GEOMETRY', /chamfered rectangular sweep needs strictly positive wall clearance/);
+  }
+  const bore = [{ kind: 'arc', center: [1, 0], start: [1.25, 0], direction: 'cw' }];
+  const unsupported = /chamfered rectangular sweep accepts one axis-aligned rectangular cavity/;
+  refuse({ ...section, holes: [bore], sideTags: { ...section.sideTags, holes: [['bore']] } }, 'CAPABILITY', unsupported);
+  refuse({ ...section, holes: [...section.holes, lines([[.25, .25], [.75, .25], [.75, .75], [.25, .75]])],
+    sideTags: { ...section.sideTags, holes: [voidTags, voidTags.map(tag => `${tag}-second`)] } }, 'CAPABILITY', unsupported);
+});
+
+const hollowTrapezoid = width => {
+  const section = radialTrapezoid(width);
+  return { ...section, holes: [voidLoop()], sideTags: { ...section.sideTags, holes: [voidTags] } };
+};
+
+test('closed radial trapezoid binds an offset rectangular cavity with its original side names', () => {
+  const path = joinedCircle();
+  for (const width of [4, 6]) {
+    const section = hollowTrapezoid(width), [hole] = section.holes;
+    const clockwise = { ...section, holes: [[hole[0], ...hole.slice(1).reverse()]],
+      sideTags: { ...section.sideTags, holes: [[...voidTags].reverse()] } };
+    const radialY = { ...section, points: section.points.map(([x, y]) => [y, x]),
+      holes: [lines(hole.map(({ start: [x, y] }) => [y, x]))],
+      plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+    for (const profile of [section, clockwise, radialY]) {
+      const snapshot = evaluateCadPart(document(path, profile)), [output] = snapshot.outputs;
+      const { brep } = output, report = checkBrep(brep, { strict: true });
+      assert.ok(report.valid, report.issues.join('\n'));
+      assert.equal(report.topology[0].genus, 2);
+      assert.deepEqual(report.counts, { bodies: 1, shells: 2, faces: 16, loops: 16, edges: 32, vertices: 16, coedges: 64 });
+      assert.ok(report.maximumPcurveGap < 1e-8);
+      const outerFactor = 118 * width + 248 - width * width, voidFactor = 84 - 2 * width;
+      const expected = Math.PI * (outerFactor - voidFactor);
+      near(massPropertiesOf(output).volume, expected);
+      near(brepMassProperties(brep, 1).volume, expected);
+      const z = 126 * (width - 2) / (outerFactor - voidFactor);
+      pointNear(massPropertiesOf(output).centroid, [0, 0, profile === radialY ? -z : z]);
+      for (const [i, shell] of brep.shells.entries()) {
+        const isolated = shellBrep(brep, shell), quadrature = brepQuadratureIntegrals(isolated, 8);
+        assert.equal(quadrature.meshed, false);
+        near(quadrature.integrals[0], Math.PI * (i ? -voidFactor : outerFactor));
+        const tags = i ? voidTags : section.sideTags.outer;
+        for (const face of isolated.faces) {
+          const tag = tags.find(name => face.name.includes(`[${name}]`));
+          assert.ok(tag, face.name);
+          for (const use of isolated.coedges.filter(use => face.loops.includes(use.loop))) {
+            assert.ok(use.pcurve);
+            const { curve } = isolated.edges.find(edge => edge.id === use.edge);
+            const [start, end] = curveDomain(curve), t = (start + end) / 2;
+            const point = evaluateCurve(curve, t), [u, v] = evaluateCurve(use.pcurve, t);
+            pointNear(evaluateSurface(face.surface, u, v), point);
+            if (!i) continue;
+            const [x, y, axial] = point, radius = Math.hypot(x, y), z = profile === radialY ? -axial : axial;
+            if (tag === 'void-lower') near(z, 1);
+            if (tag === 'void-upper') near(z, -1);
+            if (tag === 'void-inner') near(radius, 20.5 - width / 2);
+            if (tag === 'void-outer') near(radius, 21.5 - width / 2);
+          }
+        }
+      }
+      assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    }
+  }
+});
+
+const upperVoid = (bottom = 4.5) => lines([[.75, bottom], [1.25, bottom], [1.25, 5.5], [.75, 5.5]]);
+
+test('closed radial trapezoid preserves two offset cavities across an axial wall', () => {
+  const path = joinedCircle(), upperTags = voidTags.map(tag => `${tag}-second`);
+  for (const width of [4, 6]) {
+    const section = hollowTrapezoid(width), [hole] = section.holes;
+    const outerFactor = 118 * width + 248 - width * width;
+    const firstFactor = 84 - 2 * width, secondFactor = 21 - width / 2;
+    const volumeFactor = outerFactor - firstFactor - secondFactor;
+    const pair = { ...section, holes: [hole, upperVoid()], sideTags: { ...section.sideTags, holes: [voidTags, upperTags] } };
+    const transpose = ([x, y]) => [y, x];
+    const reversedRadialY = { ...pair, points: pair.points.map(transpose),
+      holes: [...pair.holes].reverse().map(loop => lines(loop.map(({ start }) => transpose(start)))),
+      sideTags: { ...pair.sideTags, holes: [upperTags, voidTags] },
+      plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+    for (const profile of [pair, reversedRadialY]) {
+      const reversed = profile === reversedRadialY;
+      const snapshot = evaluateCadPart(document(path, profile)), [output] = snapshot.outputs;
+      const { brep } = output, report = checkBrep(brep, { strict: true });
+      assert.ok(report.valid, report.issues.join('\n'));
+      assert.equal(report.topology[0].genus, 3);
+      assert.deepEqual(report.counts, { bodies: 1, shells: 3, faces: 24, loops: 24, edges: 48, vertices: 24, coedges: 96 });
+      assert.ok(brep.coedges.every(use => use.pcurve));
+      assert.ok(report.maximumPcurveGap < 1e-8);
+      const z = (125 * width - 210) / volumeFactor * (reversed ? -1 : 1);
+      for (const mass of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+        near(mass.volume, Math.PI * volumeFactor);
+        pointNear(mass.centroid, [0, 0, z]);
+      }
+      const factors = reversed ? [outerFactor, -secondFactor, -firstFactor] : [outerFactor, -firstFactor, -secondFactor];
+      for (const [i, shell] of brep.shells.entries()) {
+        const isolated = shellBrep(brep, shell), quadrature = brepQuadratureIntegrals(isolated, 8);
+        assert.equal(quadrature.meshed, false);
+        near(quadrature.integrals[0], Math.PI * factors[i]);
+        for (const tag of (i ? profile.sideTags.holes[i - 1] : profile.sideTags.outer))
+          assert.equal(isolated.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+      }
+      assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+    }
+  }
+});
+
+test('closed trapezoid cavities require clearance from the sloped wall and a positive axial web', () => {
+  const path = joinedCircle(), section = hollowTrapezoid(4);
+  const refuse = (profile, code, detail) => assert.throws(() => evaluateCadPart(document(path, profile)),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  const withHoles = holes => ({ ...section, holes, sideTags: { outer: section.sideTags.outer,
+    holes: holes.map((loop, i) => loop.map((_, j) => `void-${i}-${j}`)) } });
+  for (const hole of [voidLoop(.5, 3), voidLoop(.5, 3, 3), voidLoop(1e-8)]) {
+    refuse(withHoles([hole]), 'GEOMETRY', /trapezoidal sweep needs strictly positive wall clearance/);
+  }
+  for (const hole of [voidLoop(1.65, 1.85), upperVoid(4), upperVoid(4 + 1e-8)]) {
+    refuse(withHoles([voidLoop(), hole]), 'GEOMETRY', /trapezoidal sweep needs strictly positive axial web clearance/);
+  }
+  for (const holes of [[voidLoop(), upperVoid(), upperVoid()], [lines([[.5, 2], [1.5, 2], [1, 4]])],
+    [lines([[.5, 2], [1.5, 4], [1.5, 2], [.5, 4]])], [lines([[.5, 3], [1, 2], [1.5, 3], [1, 4]])]]) {
+    refuse(withHoles(holes), 'CAPABILITY', /trapezoidal sweep accepts one or two axis-aligned rectangular cavities/);
+  }
+  refuse(hollowTrapezoid(40), 'PARAMETER', /trapezoidal sweep needs strictly positive radial clearance/);
+});
+
+const triangleVoid = (left, right) => lines([[left, -2], [right, -2], [right, -1], [left, -1]]);
+const hollowTriangle = holes => ({ ...triangle, holes, sideTags: { ...triangle.sideTags,
+  holes: holes.map((_, i) => i ? voidTags.map(tag => tag + i) : voidTags) } });
+
+test('closed triangular Sweep preserves the six outer and eight rectangular cavity faces', () => {
+  const path = joinedCircle(), hole = triangleVoid(-1.5, -.5), section = hollowTriangle([hole]);
+  const reversed = { ...section, points: [...section.points].reverse(), holes: [[...hole].reverse()],
+    sideTags: { outer: ['sloping-wall', 'radial-wall', 'axial-wall'], holes: [['void-upper', 'void-outer', 'void-lower', 'void-inner']] } };
+  const radialY = { ...section, points: section.points.map(([x, y]) => [y, x]),
+    holes: [lines(hole.map(({ start: [x, y] }) => [y, x]))],
+    plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
+  for (const profile of [section, reversed, radialY]) {
+    const snapshot = evaluateCadPart(document(path, profile)), [output] = snapshot.outputs;
+    const { brep } = output, report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(output.representation, 'curved');
+    assert.equal(report.topology[0].genus, 2);
+    assert.deepEqual(report.counts, { bodies: 1, shells: 2, faces: 14, loops: 14, edges: 28, vertices: 14, coedges: 56 });
+    assert.deepEqual(brep.shells.map(shell => shell.faces.length), [6, 8]);
+    assert.ok(report.maximumPcurveGap < 1e-8);
+    assert.ok(brep.coedges.every(use => use.pcurve));
+    // Independently revolve area 12 at radius 20 - 2/3, less area 1 at radius 19.
+    const z = (480 - 57) / 426 * (profile === radialY ? -1 : 1);
+    for (const properties of [massPropertiesOf(output), brepMassProperties(brep, 1)]) {
+      near(properties.volume, 426 * Math.PI);
+      pointNear(properties.centroid, [0, 0, z]);
+    }
+    for (const [i, shell] of brep.shells.entries()) {
+      const isolated = shellBrep(brep, shell), quadrature = brepQuadratureIntegrals(isolated, 8);
+      assert.equal(quadrature.meshed, false);
+      near(quadrature.integrals[0], (i ? -38 : 464) * Math.PI);
+      for (const tag of i ? voidTags : triangle.sideTags.outer)
+        assert.equal(isolated.faces.filter(face => face.name.includes(`[${tag}]`)).length, 2);
+    }
+    assert.deepEqual(loadCadPart(saveCadPart(snapshot)).outputs[0].brep, brep);
+  }
+});
+
+test('closed triangular cavity rejects contact, crossing and unsupported apertures', () => {
+  const path = joinedCircle();
+  const refuse = (holes, code, detail) => assert.throws(() => evaluateCadPart(document(path, hollowTriangle(holes))),
+    error => error instanceof CadPartError && error.feature === 'w' && error.code === code && detail.test(error.message));
+  for (const hole of [triangleVoid(-2, -.5), triangleVoid(-2 + 1e-8, -.5), triangleVoid(.5, 1.5)])
+    refuse([hole], 'GEOMETRY', /triangular sweep needs strictly positive wall clearance/);
+  const valid = triangleVoid(-1.5, -.5);
+  refuse([valid, triangleVoid(-1.9, -1.6)], 'CAPABILITY', /accepts one axis-aligned rectangular cavity/);
+  refuse([lines([[-1.5, -2], [-1, -2.5], [-.5, -2], [-1, -1.5]])], 'CAPABILITY', /accepts one axis-aligned rectangular cavity/);
 });

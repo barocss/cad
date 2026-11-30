@@ -47,6 +47,8 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /\[FACE_THREAD_RELIEF\]/,
     title: 'Thread needs a relief groove', hint: 'Use a positive Relief groove where an external thread stops inside the face or at a shoulder.' },
   { code: 'DRAFT_ANGLE', ...DRAFT_ANGLE_HELP },
+  { code: 'SHELL_DISCONNECTED', title: 'Shell would leave two disconnected walls',
+    hint: 'Choose the openings so the two retained walls meet.' },
   { text: /(?:^|: )Scale cannot preserve valid geometry for this body\./,
     title: 'Scale would lose usable geometry',
     hint: 'Increase Factor and try again. The usable factor depends on this body and pivot; there is no single minimum for every part.' },
@@ -199,6 +201,39 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /CONTACT_LEAVES_FACE/i,
     title: 'The fillet runs off its faces',
     hint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' },
+  { text: /\[APPROX_TOLERANCE_NOT_MET\] (?:The sampled fit error|The rotation-minimizing frame|Fitted open sweep|The closed Sweep)/i,
+    title: 'The Sweep fit exceeds its tolerance',
+    hint: 'Try a shorter or smoother rail.' },
+  { text: /OPEN_SWEEP_CLEARANCE/i,
+    title: 'The Sweep section needs more clearance',
+    hint: 'Use a smaller section, a gentler bend, or more separation between turns.' },
+  { text: /SWEEP_SECTION_LAW/i,
+    title: 'The Sweep section cannot use this twist or scale',
+    hint: 'Use a fitted closed cubic rail, a midpoint twist between −180° and 180°, and a positive midpoint scale.' },
+  { text: /SWEEP_FRENET/i,
+    title: 'Frenet cannot orient the section on this rail',
+    hint: 'Use a fitted closed cubic rail with nonzero curvature throughout, or choose Automatic.' },
+  { text: /SWEEP_GUIDE/i,
+    title: 'The Sweep guide cannot orient the section',
+    hint: 'Use a closed cubic guide with matching knots and a direction away from the rail tangent throughout.' },
+  { text: /SWEEP_SELF_INTERSECTS/i,
+    title: 'The Sweep crosses its own section',
+    hint: 'Use a smaller section or a gentler bend.' },
+  { text: /\[OPEN_SWEEP_RAIL\] Fitted closed sweep/i,
+    title: 'This rail cannot form a fitted closed Sweep',
+    hint: 'Use a common-weight cubic loop with matching velocity and acceleration at every span join and at the seam.' },
+  { text: /OPEN_SWEEP_RAIL/i,
+    title: 'This rail cannot form a fitted Sweep',
+    hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats.' },
+  { text: /\[OPEN_SWEEP_PROFILE\] Fitted closed sweep/i,
+    title: 'This section cannot form a fitted closed Sweep',
+    hint: 'Use one square with straight sides and no holes.' },
+  { text: /OPEN_SWEEP_PROFILE/i,
+    title: 'This section cannot form a fitted Sweep',
+    hint: 'Use a square or a convex outline with straight lines and arcs that split into quarter turns and an optional short span with an exact tangent intersection. Use one closed loop without holes.' },
+  { text: /OPEN_SWEEP_BREP/i,
+    title: 'The fitted Sweep could not close the solid',
+    hint: 'Try a shorter or smoother rail.' },
   { text: /APPROX_TOLERANCE_NOT_MET/i,
     title: 'This fillet can’t be made accurately enough',
     hint: 'Its surface could not be fitted to the faces within tolerance. Try a different radius, or simplify the faces it joins.' },
@@ -271,28 +306,28 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /Exact two-arc sweep needs one circular outer section or one bend-aligned rectangular section/,
     title: 'The two-arc Sweep needs a circle or an aligned rectangle',
     hint: 'Use a circle with an optional concentric bore, or align one rectangle axis with the bend radius and center any rectangular opening.' },
-  { text: /Exact (?:two-arc|line-arc-line|line-and-arc|arc-and-line|closed-circle|perpendicular line-arc-arc(?:-line)?) sweep needs the bore concentric with the outer circle/,
+  { text: /Exact (?:two-arc|line-arc-line|line-and-arc|arc-and-line|closed-circle|closed racetrack|perpendicular line-arc-arc(?:-line)?) sweep needs the bore concentric with the outer circle/,
     title: 'The bore must share the outer circle’s centre',
     hint: 'Move the circular hole to the centre of the outer section.' },
-  { text: /Exact (?:two-arc|line-arc-line|line-and-arc|arc-and-line|closed-circle|perpendicular arc-arc-line|perpendicular line-arc-arc(?:-line)?) sweep needs strictly positive wall clearance around the bore/,
+  { text: /Exact (?:two-arc|line-arc-line|line-and-arc|arc-and-line|closed-circle|closed racetrack|perpendicular arc-arc-line|perpendicular line-arc-arc(?:-line)?) sweep needs strictly positive wall clearance around the bore/,
     title: 'The bore reaches the outer circle',
     hint: 'Reduce the bore radius to leave wall material around it.' },
   { text: /Exact (?:line-and-arc|line-arc-line|arc-and-line) sweep needs one circular disk or one bend-aligned rectangular section/,
     title: 'This Sweep needs a circle or an aligned rectangle',
     hint: 'Use a circle with an optional concentric bore, or align the rectangle axes with the bend and center any rectangular opening.' },
-  { text: /Exact (?:line-arc-line|line-and-arc|arc-and-line|closed-circle) sweep accepts at most one circular hole/,
+  { text: /Exact (?:line-arc-line|line-and-arc|arc-and-line|closed-circle|closed racetrack) sweep accepts at most one circular hole/,
     title: 'This circular Sweep accepts one bore',
     hint: 'Use at most one circular hole centered on the outer circle.' },
-  { text: /Exact (?:closed-circle|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs two axis-aligned rectangular cavities/,
+  { text: /Exact (?:closed-circle|closed racetrack|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs two axis-aligned rectangular cavities/,
     title: 'Both openings must be rectangular',
     hint: 'Align the sides of both openings with the outer rectangle.' },
-  { text: /Exact (?:closed-circle|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs both cavities centered on the radial axis/,
+  { text: /Exact (?:closed-circle|closed racetrack|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs both cavities centered on the radial axis/,
     title: 'Center both openings across the radial width',
     hint: 'Keep both openings centered across the section width along the bend radius.' },
-  { text: /Exact (?:closed-circle|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs strictly positive cover around each cavity/,
+  { text: /Exact (?:closed-circle|closed racetrack|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs strictly positive cover around each cavity/,
     title: 'An opening leaves insufficient outer wall clearance',
     hint: 'Leave material between each opening and all sides of the outer rectangle.' },
-  { text: /Exact (?:closed-circle|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs strictly positive axial web clearance between the cavities/,
+  { text: /Exact (?:closed-circle trapezoidal|(?:closed-circle|closed racetrack|line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular) sweep needs strictly positive axial web clearance between the cavities/,
     title: 'The openings leave insufficient axial web clearance',
     hint: 'Separate the two openings along the bend axis and leave material between them.' },
   { text: /Exact (?:line-and-arc|line-arc-line|arc-line-arc|line-arc-line-arc(?:-line)?|two-arc|arc-and-line) rectangular sweep needs strictly positive cover and axial web clearance between its apertures/,
@@ -304,18 +339,60 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /Exact rectangular duct sweep needs strictly positive wall clearance/,
     title: 'The opening leaves insufficient wall clearance',
     hint: 'Reduce the opening to leave material on all four sides.' },
-  { text: /Exact rectangular (?:elbow|duct|two-arc|arc-line-arc|line-arc-line-arc(?:-line)?|arc-and-line) sweep needs the rectangle's original axes aligned/,
+  { text: /Exact rectangular (?:elbow|duct|two-arc|arc-line-arc|line-arc-line-arc(?:-line)?|arc-and-line|closed racetrack) sweep needs the rectangle's original axes aligned/,
     title: 'The rectangle axes must align with the bend',
     hint: 'Set one rectangle axis along the bend radius and the other perpendicular to the bend plane.' },
-  { text: /Exact rectangular (?:elbow|duct|two-arc|arc-line-arc|line-arc-line-arc(?:-line)?|arc-and-line) sweep needs radial half-width smaller than (?:the path radius|both path radii)/,
+  { text: /Exact rectangular (?:elbow|duct|two-arc|arc-line-arc|line-arc-line-arc(?:-line)?|arc-and-line|closed racetrack) sweep needs radial half-width smaller than (?:the path radius|both path radii)/,
     title: 'The rectangle reaches the bend axis',
     hint: 'Reduce the rectangle in the radial direction or increase the path radius.' },
   { text: /The exact closed-circle sweep path must close with a common forward tangent/,
     title: 'The Sweep path does not close smoothly',
     hint: 'Choose one circle made from four connected quarter arcs.' },
-  { text: /Exact closed-circle sweep needs one circular disk or one bend-aligned rectangular section/,
-    title: 'The closed-circle Sweep needs a disk or an aligned rectangle',
-    hint: 'Choose a circular disk with an optional concentric bore, or an aligned rectangle with an optional centered rectangular opening.' },
+  { text: /Exact closed racetrack sweep needs two equal parallel lines and two equal planar semicircles/,
+    title: 'The racetrack path does not close smoothly',
+    hint: 'Connect two equal parallel lines with two equal semicircles on the same plane.' },
+  { text: /Exact closed racetrack sweep needs a circular disk(?: or annulus|, concentric annulus, or (?:filled )?bend-aligned rectangle)/,
+    title: 'The racetrack Sweep needs a supported section',
+    hint: 'Choose a filled circle, a circle with one concentric bore, or a bend-aligned rectangle with an optional centered rectangular opening.' },
+  { text: /Exact closed racetrack sweep needs strictly positive radial clearance/,
+    title: 'The circular section reaches the bend axis',
+    hint: 'Make the section radius smaller than the bend radius.' },
+  { text: /Exact closed-circle sweep needs a disk, an aligned rectangle, a straight triangle, a radial trapezoid, or an aligned chamfered rectangle/,
+    title: 'The closed-circle Sweep needs a supported section',
+    hint: 'Choose a disk, aligned rectangle, straight triangle, radial trapezoid, or a rectangle with four equal chamfers. Align the sketch axes to the bend. A triangle, radial trapezoid, or chamfered rectangle can have a rectangular cavity.' },
+  { text: /Exact closed-circle chamfered rectangular sweep needs strictly positive radial clearance/,
+    title: 'The chamfered section reaches the bend axis',
+    hint: 'Reduce the section in the radial direction or increase the path radius.' },
+  { text: /Exact closed-circle chamfered rectangular sweep accepts one axis-aligned rectangular cavity/,
+    title: 'The chamfered Sweep supports one rectangular cavity',
+    hint: 'Use a filled section or one cavity aligned with the sketch axes.' },
+  { text: /Exact closed-circle chamfered rectangular sweep needs strictly positive wall clearance around the opening/,
+    title: 'The cavity reaches a chamfered section wall',
+    hint: 'Reduce or move the cavity to leave material at every wall.' },
+  { text: /Exact closed-circle triangular sweep accepts one axis-aligned rectangular cavity/,
+    title: 'The triangular Sweep supports one rectangular cavity',
+    hint: 'Use a filled section or one cavity aligned with the sketch axes.' },
+  { text: /Exact closed-circle triangular sweep needs strictly positive wall clearance around the opening/,
+    title: 'The cavity reaches a triangle wall',
+    hint: 'Reduce or move the cavity to leave material at every wall.' },
+  { text: /Exact closed-circle triangular sweep needs the sketch axes aligned/,
+    title: 'The triangle axes must align with the bend',
+    hint: 'Set one sketch axis along the bend radius and the other perpendicular to the bend plane.' },
+  { text: /Exact closed-circle triangular sweep needs strictly positive radial clearance/,
+    title: 'The triangle reaches the bend axis',
+    hint: 'Reduce the triangle in the radial direction or increase the path radius.' },
+  { text: /Exact closed-circle trapezoidal sweep accepts one or two axis-aligned rectangular cavities/,
+    title: 'The trapezoidal Sweep supports up to two rectangular cavities',
+    hint: 'Align the cavity sides with the sketch axes and separate the cavities along the bend axis.' },
+  { text: /Exact closed-circle trapezoidal sweep needs strictly positive wall clearance around the opening/,
+    title: 'The cavity reaches a trapezoid wall',
+    hint: 'Reduce or move the cavity to leave material at every wall.' },
+  { text: /Exact closed-circle trapezoidal sweep needs the sketch axes aligned/,
+    title: 'The trapezoid axes must align with the bend',
+    hint: 'Set the two parallel sides along the bend radius.' },
+  { text: /Exact closed-circle trapezoidal sweep needs strictly positive radial clearance/,
+    title: 'The trapezoid reaches the bend axis',
+    hint: 'Reduce the trapezoid in the radial direction or increase the path radius.' },
   { text: /Exact closed-circle rectangular sweep needs the rectangle's original axes aligned/,
     title: 'The rectangle axes must align with the bend',
     hint: 'Set one rectangle axis along the bend radius and the other perpendicular to the bend plane.' },
@@ -524,8 +601,35 @@ export function friendly(message: string, kind?: string): FriendlyError {
       detail, ...extra };
   if (code === 'INPUT' && detail === 'angle must be a number of degrees, not 0, below 45 in size')
     return { ...DRAFT_ANGLE_HELP, detail, ...extra };
+  if (code === 'INPUT' && detail === 'Annular Extrude Draft must be below 45 degrees in size.')
+    return { title: 'Tube Draft angle is out of range',
+      hint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.', detail, ...extra };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'circular wall draft: the draft reaches or crosses the cylinder axis')
+    return { title: 'Draft reaches the cylinder axis',
+      hint: 'Reduce Angle or move the neutral plane so both caps keep a positive radius.', detail, ...extra };
+  if (code === 'GEOMETRY' && /^(?:B-rep: )?annular (?:bore|walls) draft: the draft reaches or crosses the bore axis$/.test(detail))
+    return { title: 'Draft reaches the bore axis', hint: 'Reduce Angle or move the neutral plane to keep the bore open.', detail, ...extra };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular bore draft: the draft reaches or crosses the outer tube wall')
+    return { title: 'Draft reaches the outer tube wall', hint: 'Reduce Angle or move the neutral plane to keep material around the bore.', detail, ...extra };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular outer draft: the draft reaches or crosses the retained bore')
+    return { title: 'Draft reaches the retained bore', hint: 'Reduce Angle or move the neutral plane to keep material around the bore.', detail, ...extra };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular walls draft: the drafted inner and outer walls reach or cross each other')
+    return { title: 'Drafted tube walls meet', hint: 'Reduce Angle or move the neutral plane to keep material between the walls.', detail, ...extra };
   if (code === 'PARAMETER' && detail === 'The wall thicknesses leave no cavity in this box.')
     return { title: 'Wall thicknesses leave no cavity', hint: 'Reduce the thickness of one or more walls.', detail, ...extra };
+  if (code === 'PARAMETER' && detail === 'The Shell floor thickness leaves no cavity height.')
+    return { title: 'The Shell floor is too thick', hint: 'Reduce Floor thickness to leave room below the opening.', detail, ...extra };
+  if (code === 'PARAMETER' && detail === 'The Shell ceiling thickness leaves no cavity height.')
+    return { title: 'The Shell ceiling is too thick', hint: 'Reduce Ceiling thickness to leave room above the opening.', detail, ...extra };
+  if (code === 'PARAMETER' && detail === 'The Shell floor and ceiling thicknesses leave no supported cavity height.')
+    return { title: 'The Shell floor and ceiling leave no cavity', hint: 'Reduce Floor thickness or Ceiling thickness.', detail, ...extra };
+  if (code === 'PARAMETER' && detail === 'The Shell wall thickness leaves no supported cylindrical cavity.')
+    return { title: 'The Shell wall leaves no cylindrical cavity', hint: 'Reduce Wall to leave a supported cavity radius.', detail, ...extra };
+  if (code === 'PARAMETER' && detail === 'The Shell side thickness leaves no supported L cavity.')
+    return { title: 'The Shell walls leave no supported L cavity', hint: 'Choose a Wall thickness that leaves both arms open.', detail, ...extra };
+  const shellCornerLimit = code === 'PARAMETER' ? /^Shell join wall thickness must be less than (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm to keep both L arms and the closed height\.$/i.exec(detail) : null;
+  if (shellCornerLimit && Number.isFinite(Number(shellCornerLimit[1])) && Number(shellCornerLimit[1]) > 0)
+    return { title: 'The wall is too thick', hint: `Enter Wall less than ${shellCornerLimit[1]} mm to keep the cavity open inside the L shape.`, detail, ...extra };
   // Preserve the measured strict limit; rounded guidance can recommend a refused wall.
   const shellLimit = code === 'PARAMETER' ? /^a wall of (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm leaves no hollow at ([^\r\n;]+); use a wall less than (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm$/i.exec(detail) : null;
   if (shellLimit && [shellLimit[1], shellLimit[3]].every(value => Number.isFinite(Number(value)) && Number(value) > 0)

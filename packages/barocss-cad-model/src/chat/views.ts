@@ -15,7 +15,7 @@ import { viewsFor, VIEWS } from '../drawing/views';
 import { VIEW_IDS, type ViewId, type XY } from '../drawing/types';
 import type { DirectDisplay } from '../engine/direct';
 import { loadDirect } from '../engine/directModule';
-import type { DisplayMesh } from '../engine/mesh';
+import { bodyMesh, type DisplayMesh } from '../engine/mesh';
 import { curvePoints, rasterSegment, rasterDepthTriangle, encodePng as png } from '@barocss/cad-projection';
 
 const CELL = 500, MARGIN = 28, W = CELL * 2, H = CELL * 2;
@@ -169,7 +169,14 @@ export async function renderDirectViews(doc: StudioDoc): Promise<(ViewsResult & 
     notes: ['Orthographic review uses Studio display samples for shaded sheets and overlaid curve traces.'] };
 }
 
-export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: (doc: StudioDoc) => Promise<EvalResult | null>, options: { highlight?: readonly string[]; section?: { axis: 'x' | 'y' | 'z'; at: number }; orientation?: 'opposite' } = {}): Promise<ViewsResult | string> {
+interface SolidViewOptions {
+  highlight?: readonly string[];
+  section?: { axis: 'x' | 'y' | 'z'; at: number };
+  orientation?: 'opposite';
+}
+
+export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: (doc: StudioDoc) => Promise<EvalResult | null>,
+  options: SolidViewOptions = {}): Promise<ViewsResult | string> {
   // (The model by its nodes' kept texts — not the whole document written out, a STEP import's text and all; PERF3 C16.)
   if (!bodies.length) return 'there is no body to show';
   const key = `${contentKey(doc)}\u0003${JSON.stringify(options)}`;
@@ -191,12 +198,23 @@ export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[],
   }
   if (!shown.length) return 'there is no body to show';
   const keys = new Set(shown.map(b => b.key)), breps: Brep[] = partBreps(model).filter(b => keys.has(b.key)).map(b => b.brep);
+  const result = await paintSolidViews(shown.map(body => body.mesh), breps, options);
+  cache.set(key, { doc: new WeakRef(doc), bodies: new WeakRef(bodies), result }); if (cache.size > 8) cache.delete(cache.keys().next().value!);
+  return result;
+}
+
+/** Paint already verified world-space solids. Both the fill and the hidden lines use these same bodies. */
+export function renderPlacedViews(breps: readonly Brep[], orientation?: 'opposite'): Promise<ViewsResult> {
+  return paintSolidViews(breps.map(brep => bodyMesh(brep, 0)), breps, { orientation });
+}
+
+async function paintSolidViews(meshes: readonly DisplayMesh[], breps: readonly Brep[], options: SolidViewOptions): Promise<ViewsResult> {
   const hot = new Set(options.highlight ?? []);
-  const faceBase: number[] = []; let nFaces = 0; for (const b of shown) { faceBase.push(nFaces); nFaces += b.mesh.faces.length; }
+  const faceBase: number[] = []; let nFaces = 0; for (const mesh of meshes) { faceBase.push(nFaces); nFaces += mesh.faces.length; }
   // (Each face's name and whether it is highlighted, once — not split out of its full name at every pixel it covers.)
   const names: string[] = new Array(nFaces), hotFace = new Uint8Array(nFaces);
-  shown.forEach((b, bi) => {
-    for (const [f, face] of b.mesh.faces.entries()) {
+  meshes.forEach((mesh, bi) => {
+    for (const [f, face] of mesh.faces.entries()) {
       const display = face.name.split('+')[0], name = face.nativePlaneName ?? display;
       names[faceBase[bi] + f] = name;
       hotFace[faceBase[bi] + f] = hot.has(name) || hot.has(display) ? 1 : 0;
@@ -210,8 +228,8 @@ export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[],
     const { X, Y, mm_per_px } = fitCell(pr.min, pr.max);
     // Faces: the nearest at each pixel.
     ids.fill(-1); depth.fill(-Infinity);
-    shown.forEach((b, bi) => {
-      const m: DisplayMesh = b.mesh, P = m.positions, I = m.indices, R = pr.right, U = pr.up, T = pr.toward;
+    meshes.forEach((m, bi) => {
+      const P = m.positions, I = m.indices, R = pr.right, U = pr.up, T = pr.toward;
       for (let t = 0; t < I.length; t += 3) {
         const a = I[t] * 3, c = I[t + 1] * 3, d = I[t + 2] * 3;
         triangle(X(P[a] * R[0] + P[a + 1] * R[1] + P[a + 2] * R[2]), Y(P[a] * U[0] + P[a + 1] * U[1] + P[a + 2] * U[2]), P[a] * T[0] + P[a + 1] * T[1] + P[a + 2] * T[2],
@@ -257,12 +275,10 @@ export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[],
     out[view] = { visible_faces: visible, mm_per_px };
   });
   const bytes = await png(img, W, H);
-  const result: ViewsResult = {
+  return {
     image: base64(bytes), imageSha256: sha256Hex(bytes), legend: Object.fromEntries([...numbers].map(([name, n]) => [String(n), name])), views: out,
     layout: opposite ? OPPOSITE_LAYOUT : LAYOUT,
     ...(opposite ? { orientation: 'opposite' as const } : {}),
     notes: ['edges by the kernel\'s exact hidden-line projection: solid visible, thin dashed hidden', 'face fill and labels from the display mesh (to its chord error); a face showing under 60 px is listed but not labelled', ...(options.section ? [`cut at ${options.section.axis} = ${options.section.at}, the side ${options.section.axis === 'y' ? 'beyond (y > at)' : `below (${options.section.axis} < at)`} kept: its cut faces look at the ${options.section.axis === 'y' ? 'front' : options.section.axis === 'x' ? 'right' : 'top'} view`] : []), ...(hot.size ? ['highlighted faces filled red, their labels ringed red'] : [])],
   };
-  cache.set(key, { doc: new WeakRef(doc), bodies: new WeakRef(bodies), result }); if (cache.size > 8) cache.delete(cache.keys().next().value!);
-  return result;
 }

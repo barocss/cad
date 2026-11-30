@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { evaluateCadPart, exportStep, importStep } from '@barocss/cad';
 import { brepsFor } from '../src/engine/evaluate';
 import { rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
 import { projectViews } from '../src/drawing/project';
@@ -27,6 +28,34 @@ const inputsOf = (doc: StudioDoc, settings: DrawingSettings): SheetInputs => ({ 
 const codes = (i: SheetInputs) => drawingIssues(issueContext(i)).map(x => x.code).sort();
 const ref = (v: DrawingViews, view: 'front' | 'top', u: number, w: number) => snapPoints(v[view]).find(p => Math.abs(p.at[0] - u) < 1e-6 && Math.abs(p.at[1] - w) < 1e-6)!.ref;
 const auto = (doc: StudioDoc, s: DrawingSettings = defaultDrawing()) => { const i = inputsOf(doc, s); return autoDimensions(i.views, issueContext(i).layout, s, i.callout, [], [], i.locationOwner).dimensions; };
+
+test('the external capsule end circle stays available for dimensions without a hole issue', () => {
+  const { outputs: [capsule] } = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
+    { id: 'sketch', kind: 'sketch', profile: 'loop', segments: [
+      { kind: 'arc', start: [0, -10], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [10, 0] },
+      { kind: 'arc', start: [10, 40], center: [0, 40], direction: 'ccw' },
+      { kind: 'line', start: [0, 50] },
+    ] },
+    { id: 'revolve', kind: 'revolve', sketch: 'sketch', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+    { id: 'shell', kind: 'shell', target: 'revolve', thickness: 2, open: [] },
+  ] });
+  const result = projectViews([importStep(exportStep(capsule.brep))]);
+  assert.ok(result.ok);
+  const views = result.views, settings = defaultDrawing(), callout = () => null;
+  const inputs = { views, settings, callout, meta: { title: 'capsule', date: 'd' } };
+  const ctx = issueContext(inputs), rim = views.front.edges[0];
+  assert.equal(views.front.edges.length, 2);
+  assert.ok(views.front.edges.every(edge => edge.circle?.exteriorSilhouette));
+  assert.ok(!codes(inputs).some(code => code === 'HOLE_SIZE_MISSING' || code === 'HOLE_NOT_LOCATED'));
+  assert.ok(codes(inputsOf(plate(), settings)).includes('HOLE_SIZE_MISSING'));
+  assert.ok(!autoDimensions(views, ctx.layout, settings, callout).dimensions.some(dim => dim.kind === 'diameter' && dim.view === 'front'));
+  assert.ok(rim.circle);
+  const dim: DrawingDimension = { id: 'capsule-diameter', kind: 'diameter', view: 'front', edge: rim.name, near: [...rim.circle.center], place: [25, 25] };
+  const [diameter] = issueContext({ ...inputs, settings: { ...settings, dimensions: [dim] } }).sheet.dimensions;
+  assert.ok(diameter.ok && diameter.kind === 'diameter');
+  assert.ok(Math.abs(diameter.radius - 10) < 1e-9);
+});
 
 /** The drawings of the cases: each a part and the settings it is checked with. */
 const CASES: Record<string, { about: string; doc: () => StudioDoc; settings: (v: DrawingViews, doc: StudioDoc) => DrawingSettings }> = {

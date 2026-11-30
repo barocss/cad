@@ -9,14 +9,22 @@ import { deleteFeatures, featureDependents, renumber } from '../features';
 import { factsOf } from '../observe';
 import { treeDiff } from '../transactions';
 import { approvalOf, diffLine, DIRECT_GEOMETRY_APPROVAL, nextProposalId, PLAN_CHARS, PROMPT_CHARS, proposalIsStale, proposalRevisionOf, riskOf, riskRank, withHistory } from '../proposals';
-import { isDirectRuledOperation } from '../directRuledProposal';
-import { directReviewRevision } from '../directProposalReview';
+import { directReviewRevision, isDirectSheetOperation } from '../directProposalReview';
+import { attachedRibProposal } from '../attachedRibProposalReview';
 import { lockedPlateProposal } from '../lockedPlateProposalReview';
 import { cornerBatchProposal, rebindReviewedFilletBatch, reviewedCornerBatchEvidence, savedChamferResizeProposal } from '../cornerProposalReview';
+import { REBASED_SHELL_APPROVAL, rebindReviewedCornerShell } from '../cornerShellProposalRebase';
 import { boredWallProposal } from '../modelProposalReview';
 import { pairedElbowInletProposal, pairedElbowOutletProposal } from '../pairedElbowOutletProposalReview';
 import { pairedElbowInletPlaneProposal, pairedElbowOutletPlaneProposal } from '../pairedElbowOutletPlaneProposalReview';
 import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTiltedOutletProposal } from '../pairedTiltedOutletProposalReview';
+import { trapezoidalCavityProposal } from '../trapezoidalCavityProposalReview';
+import { racetrackBoreProposal } from '../racetrackBoreProposalReview';
+import { racetrackAccessProposal } from '../racetrackAccessProposalReview';
+import { placedHeightProposal } from '../placedHeightProposalReview';
+import { racetrackPathProposal } from '../racetrackPathProposalReview';
+import { racetrackCavityWidthProposal } from '../racetrackCavityWidthProposalReview';
+import { racetrackCavityDepthProposal } from '../racetrackCavityDepthProposalReview';
 import { rectangularDuctProposal } from '../rectangularDuctProposalReview';
 import { perpendicularAnnularOutletProposal } from '../perpendicularAnnularOutletProposalReview';
 import { rectangularDuctIntersectionProposal } from '../rectangularDuctIntersectionProposalReview';
@@ -31,6 +39,19 @@ import { isObj } from '../../util/guards';
 import { digestOf, requirementEvidenceRevision } from '../../util/digest';
 import { nestedParameterChecks, nestedParameterOps } from '../nestedParameterProposal';
 import { hasNestedFaceRepair, nestedFaceRepairOp, replayNestedFaceRepair, type NestedFaceRepair } from '../nestedFaceRepair';
+import { BROWSER_PROPOSAL_AUTHOR } from '../browserProposalTargets';
+import { boxVertexFootprintDimension } from './agentBoxVertexFootprint';
+import { isSavedSweepPathOperation, SWEEP_PATH_APPROVAL, sweepPathNeedsApproval } from './sweepPathEdit';
+import { isSweepCavityDepthOperation, isSweepCavityWidthOperation, SWEEP_CAVITY_DEPTH_APPROVAL, SWEEP_CAVITY_WIDTH_APPROVAL, sweepCavityDepthNeedsApproval, sweepCavityWidthNeedsApproval } from './sweepCavityWidthEdit';
+
+const browserApproval = 'A browser proposal needs approval by the user in Studio.';
+function savedFeatureApproval(p: Proposal) {
+  if (p.ops.some(isSavedSweepPathOperation)) return sweepPathNeedsApproval;
+  if (p.ops.some(isSweepCavityDepthOperation)) return sweepCavityDepthNeedsApproval;
+  if (p.ops.some(isSweepCavityWidthOperation)) return sweepCavityWidthNeedsApproval;
+  const dimension = p.ops.map(boxVertexFootprintDimension).find(Boolean);
+  return dimension ? `A Box vertex ${dimension} proposal needs approval by the user in Studio.` : undefined;
+}
 
 /**
  * How far an agent may go on its own (D41), set per turn by the studio (`CAD_AUTONOMY`):
@@ -104,6 +125,9 @@ export async function proposalNeededAtL2(base: StudioDoc, cur: ChatState, evalua
 }
 /** Why an agent may not accept this proposal at this autonomy, or null (D41). */
 export function agentMayNotAccept(p: Proposal, level: number): string | null {
+  if (p.by.agent === BROWSER_PROPOSAL_AUTHOR) return browserApproval;
+  const savedEdit = savedFeatureApproval(p);
+  if (savedEdit) return savedEdit;
   if (level < 3) return `At autonomy L${level} the user accepts proposals in the studio: tell them ${p.id} is ready.`;
   if (p.risk.approval.length) return `${p.id} always needs the user's approval (${p.risk.approval.join(', ')}).`;
   const hard = new Set(p.risk.hard_requirements_changed), breaks = (p.checks?.newly_failing ?? []).filter(x => hard.has(x));
@@ -141,12 +165,18 @@ export async function proposalOfWith(dispatch: PartRun, state: ChatState, ops: u
   const local = nested === undefined ? undefined : await nestedParameterChecks(state.doc, cur.doc, nested, evaluate);
   const risk = riskOf(state.doc, cur.doc, diff, broken.length, [...hardChanged, ...(local?.hardChanged ?? [])]);
   if (run.ops.some(isDirectThickenOperation)) risk.approval.push(DIRECT_SNAPSHOT_APPROVAL);
+  if (run.ops.some(isSavedSweepPathOperation)) risk.approval.push(SWEEP_PATH_APPROVAL);
+  if (run.ops.some(isSweepCavityDepthOperation)) risk.approval.push(SWEEP_CAVITY_DEPTH_APPROVAL);
+  if (run.ops.some(isSweepCavityWidthOperation)) risk.approval.push(SWEEP_CAVITY_WIDTH_APPROVAL);
+  for (const dimension of new Set(run.ops.map(boxVertexFootprintDimension))) {
+    if (dimension) risk.approval.push(`Box vertex ${dimension} edit`);
+  }
   if (local?.needsReview || faceRepair) risk.level = 'high';
   const changes = nested !== undefined || faceRepair ? String(run.results[0]?.did ?? nested) : diffLine(diff);
   // run.results also contains skipped opIds; run.ops retains only executed operations.
   const executedResults = run.results.filter(result => result.skipped === undefined);
   const stepChanges = run.ops.flatMap((op, index) => op.tool === 'add_assembly_step' && typeof executedResults[index]?.did === 'string' ? [executedResults[index].did as string] : []);
-  const sheets = run.ops.flatMap((op, index) => (isDirectRuledOperation(op) || isRuledThickenOperation(op))
+  const sheets = run.ops.flatMap((op, index) => (isDirectSheetOperation(op) || isRuledThickenOperation(op))
     && typeof executedResults[index]?.did === 'string' ? [executedResults[index].did as string] : []);
   const appended = run.ops.length === 1 && cur.doc.nodes.length === state.doc.nodes.length + 1 ? cur.doc.nodes.at(-1) : undefined;
   const boundOutlet = appended?.kind === 'offset-face' && appended.target && cur.doc.nodes[appended.parent.node]?.kind === 'sweep-curve'
@@ -170,12 +200,17 @@ export interface Decider { agent: string; model?: string }
 export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id: string, evaluate: Evaluate, o: { by?: Decider; leaveOut?: readonly string[] } = {}): Promise<{ state: ChatState; leftOut: string[] } | { error: string; stale?: true }> {
   const p = state.doc.proposals?.find(q => q.id === id), by = o.by ?? { agent: 'user' };
   if (!p || p.status !== 'open') return { error: p ? `${id} is ${p.status} already.` : `No proposal ${id}.` };
+  if (p.by.agent === BROWSER_PROPOSAL_AUTHOR && by.agent !== 'user') return { error: browserApproval };
+  const savedEdit = by.agent !== 'user' && savedFeatureApproval(p);
+  if (savedEdit) return { error: savedEdit };
   const nested = nestedParameterOps(p.ops);
   const faceRepair = hasNestedFaceRepair(p.ops);
   if (faceRepair && (by.agent !== 'user' || p.by.agent !== 'user' || p.ops.length !== 1 || state.partOf))
     return { error: 'A nested face repair needs selection and approval by the user in Studio.' };
   if (nested !== undefined && by.agent !== 'user') return { error: 'A nested parameter proposal always needs the user’s approval in Studio.' };
   if (nested !== undefined && (p.ops.length !== 1 || state.partOf)) return { error: 'Use a root proposal with one nested parameter operation.' };
+  if (by.agent !== 'user' && p.risk.approval.includes(REBASED_SHELL_APPROVAL))
+    return { error: 'Rebased Shell openings need approval by the user in Studio.' };
   const before = requirementEvidenceRevision(state.doc);
   if (proposalIsStale(p, before)) return { error: nested !== undefined || faceRepair ? staleNested(p) : `${id} has no current proposal revision: rebase it and look at the result before accepting.`, stale: true };
   const run = await runOps(faceRepair ? replayNestedFaceRepair : dispatch, { ...state, policy: undefined }, p.ops, evaluate);
@@ -230,10 +265,14 @@ export async function rebaseProposalWith(dispatch: PartRun, state: ChatState, id
   if (!proposalIsStale(p, revision)) return { error: `${id} was made on the part as it is: nothing to rebase.` };
   if (nestedParameterOps(p.ops) !== undefined || hasNestedFaceRepair(p.ops)) return { error: staleNested(p) };
   const now = modelHash(state.doc);
-  const refreshed = by.agent === 'user' && !state.partOf ? rebindReviewedFilletBatch(state.doc, p, reviewHistory) : undefined;
+  const canRefresh = by.agent === 'user' && !state.partOf;
+  const refreshed = canRefresh ? rebindReviewedFilletBatch(state.doc, p, reviewHistory) : undefined;
   if (refreshed && 'error' in refreshed) return { error: refreshed.error };
+  const shell = canRefresh ? rebindReviewedCornerShell(state.doc, p, reviewHistory) : undefined;
+  if (shell && 'error' in shell) return { error: shell.error };
   // (O133: its ops' feature indices and the ids it made itself moved to the part as it is, when it says what they named.)
-  let ops = refreshed ? [refreshed.op] : p.ops;
+  const rebound = refreshed ?? shell;
+  let ops = rebound ? [rebound.op] : p.ops;
   if (p.orders?.length === p.ops.length) {
     const moved = await moveOpsWith(dispatch, state, ops, p.orders, evaluate);
     if ('error' in moved) return { error: `${id} no longer applies: ${moved.error}` };
@@ -245,9 +284,12 @@ export async function rebaseProposalWith(dispatch: PartRun, state: ChatState, id
   if ('fail' in made) return { error: `${id} no longer applies: ${errorOf(made.fail)}` };
   if (refreshed && !reviewedCornerBatchEvidence(state.doc, made.cur.doc, refreshed.edit))
     return { error: 'The rebased Fillets could not be verified on both original corner targets. Make a new proposal on the current model.' };
-  const approval = 'rebased sketch corner targets';
-  const risk = refreshed || p.risk.approval.includes(approval)
-    ? { ...made.risk, approval: [...new Set([...made.risk.approval, approval])] } : made.risk;
+  const sketchApproval = 'rebased sketch corner targets';
+  const approval = [
+    ...(refreshed || p.risk.approval.includes(sketchApproval) ? [sketchApproval] : []),
+    ...(shell || p.risk.approval.includes(REBASED_SHELL_APPROVAL) ? [REBASED_SHELL_APPROVAL] : []),
+  ];
+  const risk = approval.length ? { ...made.risk, approval: [...new Set([...made.risk.approval, ...approval])] } : made.risk;
   const rebased = { original: p.rebased?.original ?? p.base, from: p.base, at: new Date().toISOString(), risk_was: p.rebased?.risk_was ?? p.risk };
   const q: Proposal = { ...p, base: now, base_evidence_revision: revision, ops: made.ops, orders: made.orders, risk, summary: made.summary, rebased, ...(made.checks ? { checks: made.checks } : {}) };
   if (!made.checks) delete q.checks;
@@ -313,7 +355,9 @@ export function partialDoc(base: StudioDoc, after: StudioDoc, parts: readonly Pr
     return { error: 'The Ruled surface and its Thicken must be accepted together.' };
   const out = new Set(leaveOut), nodes = [...after.nodes], boxSketches = new Set<string>();
   if (out.size && proposal) for (const [i, op] of proposal.ops.entries()) {
-    if (op.tool !== 'edit_feature' || op.args?.retainBoxCommand !== true || (op.args.part !== undefined && op.args.part !== 'base')) continue;
+    const dimension = boxVertexFootprintDimension(op);
+    if (op.tool !== 'edit_feature' || (op.args?.part !== undefined && op.args.part !== 'base')
+      || (op.args?.retainBoxCommand !== true && dimension !== 'width' && dimension !== 'depth')) continue;
     const sketch = proposal.orders?.[i]?.[0];
     if (!sketch) return { error: 'The proposal has no saved sketch order for its Box edit.' };
     boxSketches.add(sketch);
@@ -389,12 +433,13 @@ async function acceptProposalTool(state: ChatState, args: Record<string, unknown
   if (state.partOf) return fail(state, 'A placed part always needs the user\'s approval. Propose the edit from the assembly and name the part in the operation.');
   const id = String(args.id ?? ''), p = state.doc.proposals?.find(q => q.id === id);
   if (!p || p.status !== 'open') return fail(state, p ? `${id} is ${p.status} already.` : `No proposal "${id}"; open: ${(state.doc.proposals ?? []).filter(q => q.status === 'open').map(q => q.id).join(', ') || 'none'}.`);
+  if (p.by.agent === BROWSER_PROPOSAL_AUTHOR) return fail(state, browserApproval);
   if (nestedParameterOps(p.ops) !== undefined) return fail(state, 'A nested parameter proposal always needs the user’s approval in Studio.');
   if (hasNestedFaceRepair(p.ops)) return fail(state, 'A nested face repair needs selection and approval by the user in Studio.');
   const env = typeof process !== 'undefined' ? process.env : undefined, by = { agent: 'chat', ...(env?.CAD_MODEL ? { model: env.CAD_MODEL } : {}) };
   const level = autonomy(state);
   const stale = proposalIsStale(p, requirementEvidenceRevision(state.doc));
-  const early = level < 3 || p.risk.approval.length ? agentMayNotAccept(p, level) : null;
+  const early = level < 3 || p.risk.approval.length || savedFeatureApproval(p) ? agentMayNotAccept(p, level) : null;
   if (early) {
     if (level < 3 && stale) return fail(state,
       `${id} is stale. Its source or requirements changed. Review the current document before making a new proposal. At autonomy L${level} the user accepts proposals in Studio.`,
@@ -421,13 +466,20 @@ async function listProposalsTool(state: ChatState, args: Record<string, unknown>
     const { ops, ...details } = p;
     const direct = directReviewRevision(p);
     const model = state.partOf ? undefined
-      : boredWallProposal(state.doc, p)?.revision ?? cornerBatchProposal(state.doc, p)?.revision
+      : placedHeightProposal(state.doc, p)?.revision
+        ?? racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
+        ?? racetrackCavityWidthProposal(state.doc, p)?.revision
+        ?? racetrackCavityDepthProposal(state.doc, p)?.revision
+        ?? racetrackAccessProposal(state.doc, p)?.revision
+        ?? trapezoidalCavityProposal(state.doc, p)?.revision
+        ?? boredWallProposal(state.doc, p)?.revision ?? cornerBatchProposal(state.doc, p)?.revision
         ?? savedChamferResizeProposal(state.doc, p)?.revision ?? rectangularDuctProposal(state.doc, p)?.revision
         ?? rectangularDuctIntersectionProposal(state.doc, p)?.revision ?? pairedElbowOutletProposal(state.doc, p)?.revision
         ?? pairedElbowInletProposal(state.doc, p)?.revision ?? pairedElbowOutletPlaneProposal(state.doc, p)?.revision
         ?? pairedElbowInletPlaneProposal(state.doc, p)?.revision ?? pairedTiltedOutletProposal(state.doc, p)?.revision
         ?? pairedTiltedInletProposal(state.doc, p)?.revision ?? pairedTiltedOppositeCapProposal(state.doc, p)?.revision
-        ?? perpendicularAnnularOutletProposal(state.doc, p)?.revision ?? lockedPlateProposal(state.doc, p)?.revision;
+        ?? perpendicularAnnularOutletProposal(state.doc, p)?.revision ?? lockedPlateProposal(state.doc, p)?.revision
+        ?? attachedRibProposal(state.doc, p)?.revision;
     return { ...details, ops: ops.length, stale: proposalIsStale(p, revision),
       ...(p.status === 'open' ? { proposalRevision: proposalRevisionOf(p) } : {}),
       ...(direct ? { directReviewRevision: direct } : {}),

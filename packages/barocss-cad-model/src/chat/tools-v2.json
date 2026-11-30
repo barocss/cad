@@ -201,6 +201,8 @@
      "action": {
       "enum": [
        "layers",
+       "measure_pair",
+       "propose_pair",
        "extrude",
        "inflate"
       ],

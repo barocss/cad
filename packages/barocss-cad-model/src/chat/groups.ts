@@ -23,7 +23,7 @@ export const GROUPS: Record<string, Group> = {
     actions: {
       command: ['run_command', 'command, values?, faces?, edges?, bodies?, point?, expectedRevision?'],
       add: ['add_features', 'features: [node] — raw feature nodes (sketches, extrudes, revolves, sweeps, lofts, …)'],
-      edit: ['edit_feature', 'index, values? | feature?, expectedRevision? — values.detachToDistance: true uses the current native length of a base-part Extrude to face; pass expectedRevision and omit other edits'],
+      edit: ['edit_feature', 'index, values? | feature?, expectedRevision? — detachToDistance:true fixes Extrude length; Box corner proposal: absolute X or match to a second vertex (see describe)'],
       parameters: ['set_parameters', 'add?, set?, rename?, bind?, remove? — named parameters; bind a feature\'s value to one'],
       load_rows: ['load_rows', 'kind, file, part?, feature? — rows from the person’s conversation file'],
       delete: ['delete_feature', 'index, expectedRevision?'],
@@ -41,9 +41,9 @@ export const GROUPS: Record<string, Group> = {
     about: 'Reads the part without changing it.',
     actions: {
       summary: ['get_part_summary', 'body?, page? — features and persistent geometry names'],
-      inspect: ['inspect', 'faces?, edges?, curve?, surface? — native detail and review pins'],
+      inspect: ['inspect', 'faces?, edges?, curve?, surface?, guidedFill? — native detail and review pins'],
       measure: ['measure', 'a, b? — a face or edge, or the distance and angle between two'],
-      mass: ['mass_properties', 'bodies?'],
+      mass: ['mass_properties', 'bodies? — describe for full area'],
       interference: ['interference', 'bodies? — overlap and clearance'],
       section: ['section', 'axis, at'],
       native_joints: ['list_native_joints', 'body'],
@@ -82,7 +82,7 @@ export const GROUPS: Record<string, Group> = {
     title: 'Assembly',
     about: 'Parts placed and mated with the base part; changes to it are proposed. A part tool with "part" builds that part.',
     actions: {
-      add_step: ['add_assembly_step', 'name, parts: exact occurrence IDs — propose for user approval'], bundle: ['output_bundle', 'baseline?, expectedRevision? — approved current evidence files'], get: ['get_assembly', 'faces_of?, include_steps?, step_index? — saved instructions only; index requires include_steps true'], add_part: ['add_part', 'name, copy_of?, position?, rotation?, grounded?'], place: ['place_part', 'part, position?, rotation?, name?, grounded?, hidden?, joints?, looks?'],
+      add_step: ['add_assembly_step', 'name, parts: exact occurrence IDs — propose for user approval'], bundle: ['output_bundle', 'baseline?, expectedRevision? — approved current evidence files'], get: ['get_assembly', 'faces_of?, include_steps?, step_index?, step_presentation? — saved assembly steps'], add_part: ['add_part', 'name, copy_of?, position?, rotation?, grounded?'], place: ['place_part', 'part, position?, rotation?, name?, grounded?, hidden?, joints?, looks?'],
       delete_part: ['delete_part', 'part'], add_mate: ['add_mate', 'kind, a, b, distance?, angle?, flip? — a/b {part,face,at?}'], edit_mate: ['edit_mate', 'id, distance?, angle?, flip?, connectors?'], lock: ['lock_part', 'part, to — fixed to it where they stand'], pattern: ['pattern_part', 'seed, kind: linear | circular, count, spacing?, direction? | angle?, axis?, origin?, orientation?, skip? — the part repeated; copies driven by it'], edit_pattern: ['edit_pattern', 'id, count?, skip?, spacing?, direction? | angle?, axis?, origin?, orientation?'], delete_pattern: ['delete_pattern', 'id'], cut: ['cut_parts', 'id?, profile, at, dir, depth, parts'],
       delete_mate: ['delete_mate', 'id'], inputs: ['set_inputs', 'inputs: {name: {type, default, bindings, unit?, min?, max?, choices?} | null}'], variants: ['set_variants', 'variants?: {name: {input: value} | null}, active?'], insert: ['insert_part', 'library, part, variant?, params?, name?, position?, rotation?'], snap: ['snap_part', 'a, b, offset?'],
       joints: ['get_joints', '— links and joints from the base'], frames: ['set_frames', 'frames: {name: {link, position?, rotation?, kind?} | null} — tool and sensor frames'], pose: ['forward_kinematics', 'values: {joint key: degrees | mm} — where each part is'], set_pose: ['set_pose', 'values: {joint key: degrees | mm} — shown there, nothing stored'], waypoint: ['set_waypoint', 'motion, values?, at?, remove?, limits? — a stored motion\'s waypoints (degrees, mm)'], check_path: ['check_path', 'motion — a stored motion checked for contact along its timing'], play: ['play_motion', 'motion, samples? — a stored motion\'s poses over time'], inertia: ['link_inertia', '— each link\'s mass, centre of mass and inertia (MMGS, link frame)'], urdf: ['export_urdf', 'name? — the robot as URDF, checked'], mjcf: ['export_mjcf', 'name? — the robot as a MuJoCo MJCF model, checked'], sweep: ['sweep_path', 'to, from? — a joint move checked for collisions, certified'], gravity: ['gravity_torques', 'values?, g? — the static torque each joint holds'], move: ['motion_torques', 'to, profile, limits, from?, joint_limits? — a move\'s peak and RMS torques'], size: ['size_actuators', 'to, profile, limits, from?, joint_limits?, dwell?, serviceLife?, stopDeceleration?, coupled?, motors?, reducers? — a motor and reducer per joint, every value sourced'], set_joints: ['set_joints', 'base?, joints?: {key: {lower?, upper?, effort?, velocity?} | null}'],
@@ -99,7 +99,7 @@ export const GROUPS: Record<string, Group> = {
     about: 'The part\'s 2D drawing; a drawing change is always the user\'s, so make it as ops of proposals.propose.',
     actions: {
       issues: ['drawing_issues', 'include_targets? — opaque dimension IDs and view for this snapshot only'], tolerances: ['tolerance_suggestions', 'mode?'],
-      dimensions: ['get_drawing_dimensions', 'sheet?, include_diameters?, include_radii?, include_callouts?, review?'], stack: ['calculate_drawing_tolerance_stack', 'sheet?, expectedRevision from dimensions, terms: [{id, sign: 1 or -1}]'], auto: ['auto_dimension', 'layout?'], fix: ['fix_drawing', 'codes?'],
+      dimensions: ['get_drawing_dimensions', 'sheet?, include_diameters?, include_radii?, include_callouts?, include_svg?, review?'], stack: ['calculate_drawing_tolerance_stack', 'sheet?, expectedRevision from dimensions, terms: [{id, sign: 1 or -1}]'], auto: ['auto_dimension', 'layout?'], fix: ['fix_drawing', 'codes?'],
       accept: ['accept_tolerances', 'ids?, mode?'], set: ['set_drawing', 'drawing scope, sheet, views, units, annotations and tables; describe gives the fields; propose changes'],
     },
   },
@@ -117,7 +117,9 @@ export const GROUPS: Record<string, Group> = {
   image: {
     title: 'Image',
     about: 'A traced picture (a character, logo, icon) as solids.',
-    actions: { layers: ['get_image_layers', 'image?'], extrude: ['extrude_image_layer', 'width, height, image?, layer?, base?, orientation?, at?, y?'], inflate: ['inflate_image_layer', 'width, depth, image?, layer?, mode?, body_depth?, orientation?, at?, y?'] },
+    actions: { layers: ['get_image_layers', 'image?'], measure_pair: ['measure_photo_pair', 'frontImage, sideImage, reference, parts'],
+      propose_pair: ['propose_photo_pair', 'frontImage, sideImage, reference, parts, traceRevision'],
+      extrude: ['extrude_image_layer', 'width, height, image?, layer?, base?, orientation?, at?, y?'], inflate: ['inflate_image_layer', 'width, depth, image?, layer?, mode?, body_depth?, orientation?, at?, y?'] },
   },
   describe: { title: 'Describe', about: '', actions: {} },
 };
@@ -209,7 +211,7 @@ export function v2Result(text: string, handler?: string): string {
   // These records carry literal IDs, names and refusal codes.
   if (handler === 'list_feature_edit_fields' && isRecord(parsed) && Array.isArray(parsed.fields)) return text;
   if (handler === 'get_drawing_dimensions' || handler === 'calculate_drawing_tolerance_stack'
-    || (handler === 'inspect' && isRecord(parsed) && ('curveJoin' in parsed || 'surfacePoint' in parsed
+    || (handler === 'inspect' && isRecord(parsed) && ('curveJoin' in parsed || 'surfacePoint' in parsed || 'guidedFill' in parsed
       || (parsed.unit === 'mm' && typeof parsed.revision === 'string' && Array.isArray(parsed.faces))))
     || (handler === 'check_spec' && isRecord(parsed) && ('candidate' in parsed || String(parsed.code).startsWith('DIRECT_CHECK_')))
     || (handler === 'render_views' && isRecord(parsed) && typeof parsed.imageSha256 === 'string')

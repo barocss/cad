@@ -2,7 +2,7 @@
 
 This ledger records what was actually exercised. Native kernel availability does not establish a Projection pass. See `operations-coverage.json` for every authored kind and every runtime public export, with source owner, route, representative, status, evidence and next action.
 
-The AST inventory contains **78 authored feature kinds** and **748 runtime exports** from `packages/barocss-cad/src/index.ts`, including recursively expanded `export *` declarations. Type-only exports are excluded. Reports, math, errors, I/O and intermediate profiles/cages are explicitly classified; they are not all claimed as geometry builders.
+The AST inventory contains **78 authored feature kinds** and **751 runtime exports** from `packages/barocss-cad/src/index.ts`, including recursively expanded `export *` declarations. Type-only exports are excluded. Reports, math, errors, I/O and intermediate profiles/cages are explicitly classified; they are not all claimed as geometry builders.
 
 Current primary counts are **78 current-pass, zero not-run, zero historical-only, zero recorded-pass and zero recorded-failure** (78 total). All 78 authored CAD feature kinds now have bounded end-to-end 2D Projection tests on commit `70fc5c44c` (62/62 Projection test files passing). The original Band group 18 ([#861](https://github.com/barocss/cad/issues/861)) and FaceThread group 12 ([#864](https://github.com/barocss/cad/issues/864)) failures remain preserved as historical evidence, and counts within earlier checkpoints retain their historical scope.
 

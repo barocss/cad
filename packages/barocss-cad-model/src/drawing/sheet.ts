@@ -25,7 +25,7 @@ import { VIEWS, scaleLabel, sectionDepth, sectionFrame, toSheet, type Orientatio
 import type { DrawingDatum, DrawingFrame, DrawingNote, DrawingSection, DrawingSettings, DrawingTable, DrawingViews, SectionViewId, Tolerance, ViewId, XY } from './types';
 import { tableLayout, tableSize, type TableContent, type TableLayout } from './table';
 import type { TableCell } from './types';
-import { VIEW_IDS, detailLetter, isDetailRef, isSectionRef, isViewId, sameSection, sectionHatchVisibilitySupported, sectionLetter, sectionsOf, type DetailRef, type DimView, type SectionRef } from './types';
+import { VIEW_IDS, detailLetter, dimensionDecimalsAvailable, isDetailRef, isSectionRef, isViewId, precisionOk, sameSection, sectionHatchVisibilitySupported, sectionLetter, sectionsOf, type DetailRef, type DimView, type SectionRef } from './types';
 import { clipProjectionToDisk, clipRingsToDisk, detailScale, type DetailParent, type DrawingDetail } from './detail';
 import { clipProjectionOutside, clipRingsOutside } from './breaks';
 import { applyLinearCrossingBreaks, type CrossingBreakEvaluation } from './crossingBreak';
@@ -347,7 +347,7 @@ export function buildSheet(views: DrawingViews, layout: SheetLayout, settings: D
       if (current !== undefined && current !== (d.count ?? 1))
         return patternProblem('The hole pattern quantity changed or cannot be verified.');
     }
-    return withShownText(resolved, meta.callout, p);
+    return withShownText(resolved, meta.callout, p, settings);
   });
   for (const r of inViews) if (r.ok) {
     const marks = dimensionMarks(layout.views[r.dim.view as ViewId], r, p, settings.scope?.kind !== 'assembly');
@@ -1136,11 +1136,17 @@ function tableInUnits(c: TableContent, p: StandardPreset): TableContent {
  */
 export function dimensionText(r: Extract<Resolved, { ok: true }>, callout?: (edge: string, diameter?: number, f?: LengthFormat) => string | null, f: LengthFormat = fmtMM): string {
   // (D155: the diameter measured goes with it — a face's fit class reads its limits at that size, drawing/fits.ts.)
-  const base = (r.kind === 'diameter' && callout ? callout(r.dim.edge, 2 * r.radius, f) : null) ?? valueText(r, f);
+  const base = (r.kind === 'diameter' && callout ? callout(r.dim.edge, r.value, f) : null) ?? valueText(r, f);
   return r.dim.count ? `${r.dim.count}× ${base.replace(/^\d+× /, '')}` : base;
 }
 /** A resolved dimension with the text the sheet prints: its value in the drawing's unit, and on a dual drawing `alt`, the same in the other (11 ③b; an angle never converts). */
-export function withShownText(r: Extract<Resolved, { ok: true }>, callout: ((edge: string, diameter?: number, f?: LengthFormat) => string | null) | undefined, p: StandardPreset): Resolved {
+export function withShownText(r: Extract<Resolved, { ok: true }>, callout: ((edge: string, diameter?: number, f?: LengthFormat) => string | null) | undefined, p: StandardPreset, settings?: DrawingSettings): Resolved {
+  const decimals = r.dim.displayDecimals;
+  if (precisionOk(decimals) && dimensionDecimalsAvailable(r.dim, settings ?? p)) {
+    const text = r.kind === 'angle' ? `${r.value.toFixed(decimals)}°`
+      : formatLength(r.value, { ...p, precision: { ...p.precision, [p.units]: decimals } });
+    return { ...r, text, alt: undefined, shownPrecision: undefined, fractionFallback: undefined };
+  }
   // (A dimension with a tolerance prints at the tolerance's decimals: the dimension gains zeros, ASME Y14.5 §1.6.2.)
   const tol = r.kind !== 'angle' && r.dim.tol && r.dim.tol.kind !== 'fit' ? r.dim.tol : null;
   const shownPrecision: UnitPrecision = {};
@@ -1154,7 +1160,7 @@ export function withShownText(r: Extract<Resolved, { ok: true }>, callout: ((edg
       const format = u === p.units ? f.primary : f.secondary!;
       // Fractional inch applies only to plain untoleranced, non-basic, non-callout length dimensions; model mm is never altered.
       const canFraction = u === 'inch' && p.inchFraction !== undefined && r.kind !== 'angle' && r.kind !== 'chamfer' && !r.dim.tol && !r.dim.basic;
-      const calloutText = canFraction && r.kind === 'diameter' && callout ? callout(r.dim.edge, 2 * r.radius, format) : null;
+      const calloutText = canFraction && r.kind === 'diameter' && callout ? callout(r.dim.edge, r.value, format) : null;
       const activeFormat: LengthFormat = canFraction && calloutText === null
         ? Object.assign((mm: number, places?: 2 | 3 | 4) => {
             const res = formatFractionalInch(mm, p.inchFraction!);

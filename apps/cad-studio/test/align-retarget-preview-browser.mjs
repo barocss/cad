@@ -25,6 +25,7 @@ const pins = ['apps/cad-studio/src/App.tsx', 'apps/cad-studio/src/viewport/useVi
 const f = await createFlow({
   name: 'align-retarget-preview', output: process.argv[2], envFrozen: process.argv.includes('--retarget') ? 'D1203_SOURCE_FROZEN' : process.argv.includes('--history') ? 'D1202_SOURCE_FROZEN' : 'D1199_SOURCE_FROZEN',
   initialFiles: pins, requiredFrozen: pins,
+  studioOriginOnly: historyPreview, headless: process.env.CAD_FLOW_HEADED !== '1',
   qualification: retainedTarget ? 'Align History shows hidden and long target names without admitting hidden candidates.'
     : floorGap ? 'Align Floor enforces the stated Gap bounds during creation.'
     : placementBounds ? 'Distinguish the Gap field range from the native placement limit.'

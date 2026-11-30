@@ -1,22 +1,31 @@
 // Native-face finishing cases moved unchanged from part-model.ts. Runtime helpers stay with their original owner.
-import { isFacetFace, type Brep } from '../brep/brep-core.js';
+import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { threadSolid } from '../machine/thread-solid.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { BrepAffine } from '../brep/brep-transform.js';
+import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Point } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { CadPartDim, CadPartFeature, Part, Result, Solid } from './part-types.js';
 import type { Tools } from './part-model.js';
-import { draftBoxCorner } from './part-box-draft.js';
+import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
+import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
+import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
+import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
+import { pivotPrismWall } from '../features/prism-wall-offset.js';
+import { draftAnnularBoreWallIfAdmitted, draftAnnularOuterWallIfAdmitted, draftAnnularWallsIfAdmitted, draftCircularWallIfAdmitted } from '../features/bored-cap-offset.js';
 
 // Private structural contract. Original functions retain their caches, profiling and closure state.
 interface FaceFinishHelpers {
   readonly CadPartLimits: { readonly edges: number };
   readonly brepOf: (part: Part, id: string) => Brep;
+  readonly namedFaceTargetBrep: (t: Tools, target: unknown, part: Part) => Brep;
+  readonly originalRectangularPrism: (target: unknown, part: Part, t: Tools, label: string) => boolean;
+  readonly originalPolygonPrism: (target: unknown, part: Part, t: Tools, label: string) => boolean;
+  readonly rotatedOriginalPrism: (target: unknown, part: Part, t: Tools, label: string) => RotatedPivotStock | undefined;
   readonly bounds: (solid: Solid) => { min: Point; max: Point };
   readonly boxSolid: (min: Point, max: Point, tag: string) => Solid;
   readonly boolean: (a: Solid, b: Solid, op: 'union' | 'difference' | 'intersection', at: string, edgeFitTolerance?: number) => Solid;
@@ -28,6 +37,131 @@ interface FaceFinishHelpers {
     angle: number, frame: BrepAffine['matrix'], origin: Point, tag: string) => Solid;
 }
 const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
+
+function originalCircularDraftStock(reference: unknown, part: Part, t: Tools): boolean {
+  const owner = t.ref(reference, 'Circular Draft stock'), author = owner.author;
+  if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
+    || (author.draft !== undefined && author.draft !== 0) || part.solid.kind !== 'upright') return false;
+  const sketch = t.ref(author.sketch, 'Circular Draft sketch'), source = sketch.author;
+  if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.plane !== undefined || source.holes?.length || source.regions?.length
+    || sketch.result.kind !== 'sketch' || sketch.result.frame || sketch.result.holes?.length || sketch.result.regions?.length) return false;
+  const slabs = part.solid.solid.slabs;
+  return slabs.length === 1 && slabs[0].regions.length === 1 && slabs[0].regions[0].holes.length === 0;
+}
+
+/** The literal original recipe shared by unplaced and explicitly proved XY annular Draft. */
+function originalAnnularDraftSource(reference: unknown, part: Part, t: Tools) {
+  const owner = t.ref(reference, 'Inner circular Draft stock'), author = owner.author;
+  if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
+    || (author.draft !== undefined && author.draft !== 0)
+    || typeof author.height !== 'number' || !Number.isFinite(author.height) || author.height <= 0
+    || (author.from !== undefined && (typeof author.from !== 'number' || !Number.isFinite(author.from)))) return undefined;
+  const sketch = t.ref(author.sketch, 'Inner circular Draft sketch'), source = sketch.author;
+  if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.regions?.length
+    || typeof source.radius !== 'number' || !Number.isFinite(source.radius) || !(source.radius > 0)
+    || !Array.isArray(source.center) || source.center.length !== 2 || source.center.some(value => typeof value !== 'number' || !Number.isFinite(value))
+    || source.holes?.length !== 1 || source.holes[0].length !== 1 || sketch.result.kind !== 'sketch'
+    || sketch.result.regions?.length || sketch.result.holes?.length !== 1) return undefined;
+  const hole = source.holes[0][0];
+  if (hole.kind !== 'arc' || !hole.center.every((value, axis) => typeof value === 'number' && Number.isFinite(value) && value === source.center[axis])
+    || !hole.start.every(value => typeof value === 'number' && Number.isFinite(value))) return undefined;
+  return { height: author.height, from: author.from ?? 0, source, sketch: sketch.result };
+}
+
+/** One literal unplaced circle with one intrinsic coaxial full-circle hole; native charts are proved separately. */
+function originalAnnularDraftStock(reference: unknown, part: Part, t: Tools): boolean {
+  if (part.solid.kind !== 'upright') return false;
+  const original = originalAnnularDraftSource(reference, part, t);
+  if (!original || original.source.plane !== undefined || original.sketch.frame) return false;
+  const { height, from } = original, slabs = part.solid.solid.slabs, slab = slabs[0];
+  return slabs.length === 1 && slab.z0 === from && slab.z1 === from + height
+    && slab.regions.length === 1 && slab.regions[0].holes.length === 1;
+}
+
+/** Both walls only: fresh world-upright charts under one exact authored unit XY frame, never a moved derivative. */
+function originalPlacedXYAnnularDraftStock(reference: unknown, part: Part, t: Tools): boolean {
+  const original = originalAnnularDraftSource(reference, part, t);
+  const plane = original?.source.plane;
+  if (!original || !plane) return false;
+  const { height, from, sketch } = original, frame = sketch.frame, placement = part.moved;
+  const reject = (): never => t.fail('CAPABILITY', 'Both circular wall Draft needs an original exact unit cardinal XY sketch frame.');
+  const n = cardinalDirection(plane.normal), x = cardinalDirection(plane.xAxis);
+  if (!n || !x || Math.abs(n[2]) !== 1 || x[2] !== 0 || !plane.normal.every((value, axis) => value === n[axis])
+    || !plane.xAxis.every((value, axis) => value === x[axis])
+    || !plane.origin.every(value => typeof value === 'number' && Number.isFinite(value))) return reject();
+  const y = cross(n, x), expected = [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]];
+  if (part.solid.kind !== 'upright' || !frame || !placement || placement.from.solid.kind !== 'upright' || placement.from.history || placement.from.moved
+    || !frame.m.every((value, axis) => value === expected[axis] && value === placement.m[axis])
+    || !frame.o.every((value, axis) => value === plane.origin[axis] && value === placement.o[axis])) return reject();
+  const local = placement.from.solid.solid.slabs, world = part.solid.solid.slabs;
+  const a = frame.o[2] + n[2] * from, b = frame.o[2] + n[2] * (from + height);
+  if (local.length !== 1 || local[0].z0 !== from || local[0].z1 !== from + height
+    || local[0].regions.length !== 1 || local[0].regions[0].holes.length !== 1
+    || world.length !== 1 || world[0].z0 !== Math.min(a, b) || world[0].z1 !== Math.max(a, b)
+    || world[0].regions.length !== 1 || world[0].regions[0].holes.length !== 1) return reject();
+  return true;
+}
+
+interface CardinalCircularStock { readonly matrix: BrepAffine['matrix']; readonly axis: 0 | 1 | 2; readonly sign: 1 | -1; readonly retainedCardinalTrims: boolean }
+
+/** Read raw authored directions before frameOf's normalization and near-axis snapping. */
+function cardinalDirection(vector: readonly number[]): Point | undefined {
+  if (vector.length !== 3 || vector.some(value => !Number.isFinite(value)) || vector.filter(value => value !== 0).length !== 1) return undefined;
+  const axis = vector.findIndex(value => value !== 0);
+  if (!(Math.abs(vector[axis]) > 1e-12)) return undefined;
+  return vector.map(value => value === 0 ? 0 : Math.sign(value)) as Point;
+}
+
+/** Prove the authored cardinal placement, including its raw axes before frameOf's near-axis snapping. */
+function cardinalCircularDraftStock(reference: unknown, part: Part, t: Tools): CardinalCircularStock | undefined {
+  const owner = t.ref(reference, 'Cardinal circular Draft stock'), author = owner.author;
+  if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
+    || (author.draft !== undefined && author.draft !== 0)) return undefined;
+  const sketch = t.ref(author.sketch, 'Cardinal circular Draft sketch'), source = sketch.author;
+  if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.plane === undefined || source.holes?.length || source.regions?.length
+    || sketch.result.kind !== 'sketch' || !sketch.result.frame || sketch.result.holes?.length || sketch.result.regions?.length) return undefined;
+  const frame = sketch.result.frame;
+  const xy = frame.m[8] === 1 || frame.m[8] === -1;
+  const reject = (): never => t.fail('CAPABILITY', `Circular wall Draft needs an original exact cardinal ${xy ? 'XY' : 'non-XY'} sketch frame.`);
+  const n = cardinalDirection(source.plane.normal), x = cardinalDirection(source.plane.xAxis);
+  if (!n || !x || dot(n, x) !== 0) return reject();
+  const y = cross(n, x), expected = [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]];
+  const placement = part.moved;
+  if (part.solid.kind !== (xy ? 'upright' : 'brep') || !placement || placement.from.solid.kind !== 'upright' || placement.from.history || placement.from.moved
+    || !frame.m.every((v, i) => v === expected[i] && v === placement.m[i]) || !frame.o.every((v, i) => v === placement.o[i])) return reject();
+  const slabs = placement.from.solid.solid.slabs;
+  if (slabs.length !== 1 || slabs[0].regions.length !== 1 || slabs[0].regions[0].holes.length) return reject();
+  // XY placements remain upright and materialize native charts in world Z, independently of the
+  // authored in-plane basis or normal sign. Their fresh trims keep the incumbent exact comparison.
+  if (xy) return { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], axis: 2, sign: 1, retainedCardinalTrims: false };
+  const axis = n[0] !== 0 ? 0 : 1;
+  return { matrix: frame.m, axis, sign: n[axis] as 1 | -1, retainedCardinalTrims: true };
+}
+
+/** Permute the actual world stock without subtracting origin; transfer changed geometry by the original IDs. */
+function draftCardinalCircularWalls(world: Brep, stock: CardinalCircularStock, names: readonly string[], angle: number,
+  positivePull: boolean, neutral: number, fail: Tools['fail']): Brep {
+  const m = stock.matrix, transpose: BrepAffine['matrix'] = [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+  const local = transformBrep(world, { matrix: transpose });
+  const pull = (positivePull ? 1 : -1) * stock.sign === 1 ? 'z' : '-z';
+  const made = draftCircularWallIfAdmitted(local, names, angle, pull, stock.sign * neutral, stock.retainedCardinalTrims);
+  if (!made) return fail('CAPABILITY', 'Circular wall Draft needs both distinct original native halves with their complete cardinal-plane trims.');
+  const placed = transformBrep(made, { matrix: m });
+  // The producer preserves order and IDs. Return unchanged world records directly, including signed zeros.
+  const result: Brep = { ...world,
+    vertices: world.vertices.map((vertex, i) => made.vertices[i] === local.vertices[i] ? vertex : { ...vertex, point: placed.vertices[i].point }),
+    edges: world.edges.map((edge, i) => made.edges[i] === local.edges[i] ? edge : { ...edge, curve: { ...edge.curve, controlPoints: placed.edges[i].curve.controlPoints } }),
+    faces: world.faces.map((face, i) => {
+      if (made.faces[i] === local.faces[i]) return face;
+      const surface = placed.faces[i].surface;
+      if (face.surface.kind !== 'surface' || surface.kind !== 'surface') return fail('GEOMETRY', 'Circular wall Draft lost an original native surface.');
+      return { ...face, surface: { ...face.surface, controlPoints: surface.controlPoints } };
+    }),
+  };
+  const report = checkBrep(result, { strict: true });
+  if (!report.valid) return fail('GEOMETRY', `The cardinal circular Draft is invalid: ${report.issues[0]}`);
+  return result;
+}
 
 /** Resolve the original inputs and return the original deferred finish closure. */
 export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: FaceFinishHelpers): () => Result {
@@ -175,22 +309,103 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       };
     }
     case 'draft': {
-      const target = solids(f.target, 'target'), requested = f.faces as unknown, angle = f.angle as unknown;
+      const target = solids(f.target, 'target'), requested = f.faces as unknown, angle = f.angle as unknown, hinge = f.hingeEdge;
       if (!Array.isArray(requested) || !requested.length || requested.length > CadPartLimits.edges || !requested.every(x => typeof x === 'string')) fail('INPUT', 'faces must list 1 to 64 face names');
       const names = requested as string[];
       if (typeof angle !== 'number' || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= 45) fail('INPUT', 'angle must be a number of degrees, not 0, below 45 in size');
       if (target.length !== 1) fail('REFERENCE', 'draft one part at a time (name it as id/k)');
+      let rotatedStock: RotatedPivotStock | undefined;
+      let polygonStock = false;
+      if (hinge !== undefined) {
+        if (typeof hinge !== 'string' || hinge.length === 0 || names.length !== 1 || f.neutral !== undefined)
+          fail('INPUT', 'Draft about an edge needs one edge name, one face name and an explicit pull from the edge.');
+        if (f.pull === undefined) {
+          rotatedStock = k.rotatedOriginalPrism(f.target, target[0], t, 'Draft edge target');
+          if (!rotatedStock) fail('INPUT', 'Draft about an edge needs one edge name, one face name and an explicit pull from the edge.');
+        } else if (!k.originalRectangularPrism(f.target, target[0], t, 'Draft edge target')) {
+          polygonStock = k.originalPolygonPrism(f.target, target[0], t, 'Draft edge target');
+          if (!polygonStock) fail('CAPABILITY', 'Draft about an edge needs an original rectangular extrusion. An original upright convex polygon extrusion also supports one side about its cap edge with signed Z pull.');
+        }
+      }
       const neutral = f.neutral === undefined ? undefined : dim(f.neutral as CadPartDim, 'neutral');
       const pull = f.pull === undefined ? 'z' : f.pull as unknown;
       if (pull !== 'x' && pull !== 'y' && pull !== 'z' && pull !== '-x' && pull !== '-y' && pull !== '-z') fail('INPUT', 'pull must be x, y or z (a positive coordinate axis), or -x, -y or -z');
+      const circularStock = hinge === undefined && originalCircularDraftStock(f.target, target[0], t);
+      const annularStock = hinge === undefined && !circularStock && originalAnnularDraftStock(f.target, target[0], t);
+      const placedAnnularStock = hinge === undefined && !circularStock && !annularStock && names.length === 4 && originalPlacedXYAnnularDraftStock(f.target, target[0], t);
+      const cardinalCircle = hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
       return () => {
         if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)');
+        if (annularStock || placedAnnularStock) {
+          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const both = names.length === 4, outer = !both && names.every(name => original.faces.some(face => {
+            if (face.name !== name) return false;
+            const support = faceGeometry(face); return support.kind === 'cylinder' && support.out === 1;
+          }));
+          const role = both ? 'Both' : outer ? 'Outer' : 'Inner';
+          if (pull !== 'z' && pull !== '-z') return fail('SELECTION', `${role} circular wall Draft needs a signed world Z pull.`);
+          const box = bounds(target[0].solid), zN = neutral ?? (pull === 'z' ? box.min[2] : box.max[2]);
+          if (zN < box.min[2] || zN > box.max[2]) fail('SELECTION', `${role} circular wall Draft neutral must lie within the original caps.`);
+          const producer = both ? draftAnnularWallsIfAdmitted : outer ? draftAnnularOuterWallIfAdmitted : draftAnnularBoreWallIfAdmitted;
+          const brep = producer(original, names, (angle as number) * Math.PI / 180, pull, zN);
+          if (!brep) return fail('CAPABILITY', both
+            ? 'Both circular wall Draft needs all four distinct original native halves of one original coaxial annular extrusion.'
+            : `${role} circular wall Draft needs both distinct original native halves of one original coaxial annular extrusion.`);
+          return one({ kind: 'brep', brep });
+        }
+        if (circularStock) {
+          if (pull !== 'z' && pull !== '-z') return fail('SELECTION', 'Circular wall Draft needs a signed world Z pull.');
+          const box = bounds(target[0].solid), zN = neutral ?? (pull === 'z' ? box.min[2] : box.max[2]);
+          if (zN < box.min[2] || zN > box.max[2]) fail('SELECTION', 'Circular wall Draft neutral must lie within the original caps.');
+          const brep = draftCircularWallIfAdmitted(k.namedFaceTargetBrep(t, f.target, target[0]), names, (angle as number) * Math.PI / 180, pull, zN);
+          if (!brep) return fail('CAPABILITY', 'Circular wall Draft needs both distinct original native halves of one circular extrusion.');
+          return one({ kind: 'brep', brep });
+        }
+        if (cardinalCircle) {
+          const axisName = cardinalCircle.axis === 0 ? 'x' : cardinalCircle.axis === 1 ? 'y' : 'z';
+          if (pull !== axisName && pull !== `-${axisName}`) return fail('SELECTION', `Circular wall Draft needs a signed world ${axisName.toUpperCase()} pull along the original cylinder.`);
+          const box = bounds(target[0].solid), positive = pull === axisName;
+          const station = neutral ?? (positive ? box.min[cardinalCircle.axis] : box.max[cardinalCircle.axis]);
+          if (station < box.min[cardinalCircle.axis] || station > box.max[cardinalCircle.axis]) return fail('SELECTION', 'Circular wall Draft neutral must lie within the original caps.');
+          return one({ kind: 'brep', brep: draftCardinalCircularWalls(k.namedFaceTargetBrep(t, f.target, target[0]), cardinalCircle,
+            names, (angle as number) * Math.PI / 180, positive, station, fail) });
+        }
+        if (typeof hinge === 'string' && rotatedStock) {
+          const original = k.namedFaceTargetBrep(t, f.target, target[0]), a = (angle as number) * Math.PI / 180;
+          return one({ kind: 'brep', brep: rotatedStock.kind === 'box'
+            ? draftRotatedBoxHinge(original, rotatedStock, names[0], hinge, a, at, fail)
+            : draftRotatedPolygonHinge(original, rotatedStock, names[0], hinge, a, fail) });
+        }
+        if (typeof hinge === 'string' && polygonStock) {
+          if (pull !== 'z' && pull !== '-z') return fail('SELECTION', 'Pivot face on a polygon extrusion needs a signed world Z pull.');
+          return one({ kind: 'brep', brep: pivotPrismWall(k.namedFaceTargetBrep(t, f.target, target[0]), names[0], hinge,
+            (angle as number) * Math.PI / 180, pull, fail) });
+        }
+        if (hinge === undefined && neutral !== undefined && names.length >= 2 && names.length <= 6 && (pull === 'z' || pull === '-z')) {
+          const stock = k.originalPolygonPrism(f.target, target[0], t, 'Draft hexagon stock');
+          const placed = !stock && names.length === 6 ? k.rotatedOriginalPrism(f.target, target[0], t, 'Draft hexagon stock') : undefined;
+          const remainsUpright = placed?.kind === 'polygon' && placed.placements.every(({ matrix: m }) =>
+            m[2] === 0 && m[5] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1);
+          if (stock || remainsUpright) {
+            const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+            const drafted = draftOriginalHexagonWalls(original, names, neutral, (angle as number) * Math.PI / 180, pull, at, fail);
+            if (drafted) return one({ kind: 'brep', brep: drafted });
+          }
+        }
         // Signed permutations put the pull on local Z with determinant +1 and no trigonometric rotation.
         const negativePull = pull === '-x' || pull === '-y' || pull === '-z';
         const toZ: BrepAffine['matrix'] | null = pull === 'x' ? [0, 1, 0, 0, 0, 1, 1, 0, 0] : pull === 'y' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : pull === '-x' ? [0, 1, 0, 0, 0, -1, -1, 0, 0] : pull === '-y' ? [0, 0, 1, -1, 0, 0, 0, -1, 0] : pull === '-z' ? [1, 0, 0, 0, -1, 0, 0, 0, -1] : null;
         const fromZ: BrepAffine['matrix'] | null = pull === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : pull === 'y' ? [0, 1, 0, 0, 0, 1, 1, 0, 0] : pull === '-x' ? [0, 0, -1, 1, 0, 0, 0, -1, 0] : pull === '-y' ? [0, -1, 0, 0, 0, -1, 1, 0, 0] : pull === '-z' ? [1, 0, 0, 0, -1, 0, 0, 0, -1] : null;
+        const a = (angle as number) * Math.PI / 180;
+        if (typeof hinge === 'string') {
+          // Convert the original output first. Converting a local prismatic solid would assign new IDs.
+          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const local = toZ ? transformBrep(original, { matrix: toZ }) : original;
+          const result = draftBoxHinge(local, names[0], hinge, a, at, fail);
+          return one({ kind: 'brep', brep: fromZ ? transformBrep(result, { matrix: fromZ }) : result });
+        }
         const localSolid = toZ ? affine(target[0].solid, toZ, [0, 0, 0]) : target[0].solid;
-        const box = bounds(localSolid), zN = negativePull && neutral !== undefined ? -neutral : neutral ?? box.min[2], a = (angle as number) * Math.PI / 180;
+        const box = bounds(localSolid), zN = negativePull && neutral !== undefined ? -neutral : neutral ?? box.min[2];
         if (names.length === 2 || names.length === 3 || names.length === 4) {
           // Materialize upright input under this feature's id regardless of the source Part's cached B-rep.
           const corner = draftBoxCorner(brepOf({ solid: localSolid }, at), names, zN, a, at, fail);

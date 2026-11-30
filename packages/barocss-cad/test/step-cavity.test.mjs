@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BrepError, brepMassProperties, checkBrep, evaluateCadPart, exportStep, faceGeometry, importStep, tessellateBrep } from '../dist/index.js';
+import { BrepError, brepMassProperties, checkBrep, evaluateCadPart, exportStep, faceGeometry, importStep, tessellateBrep, transformBrep } from '../dist/index.js';
 import { stepCavityFixture } from './step-cavity-fixture.mjs';
 import { inspectPlanarCavity } from './step-cavity-oracle.mjs';
 
@@ -177,4 +177,57 @@ test('STEP spatial checks preserve face holes and do not treat nested boxes as n
 
   const separated = stepCavityFixture([[[2,2,2],[4,4,4]], [[4 + 2 ** -48,2,2],[6,4,4]]]).text;
   near(brepMassProperties(importStep(separated), 1).volume, 984);
+});
+
+function pairedAnnularVoids() {
+  const lines = points => points.map(start => ({ kind: 'line', start }));
+  const { outputs: [ring] } = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
+    { id: 'section', kind: 'sketch', profile: 'polygon', points: [[0, 0], [4, 0], [2, 6], [0, 6]],
+      holes: [lines([[.5, 2], [1.5, 2], [1.5, 4], [.5, 4]]), lines([[.75, 4.5], [1.25, 4.5], [1.25, 5.5], [.75, 5.5]])] },
+    { id: 'ring', kind: 'sweep-curve', sketch: 'section', mode: 'exact', path: {
+      kind: 'curve', id: 'rail', degree: 2, knots: [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4],
+      controlPoints: [[20, 0, 0], [20, 20, 0], [0, 20, 0], [-20, 20, 0], [-20, 0, 0], [-20, -20, 0], [0, -20, 0], [20, -20, 0], [20, 0, 0]],
+      weights: [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1, Math.SQRT1_2, 1, Math.SQRT1_2, 1],
+    } },
+  ] });
+  return ring.brep;
+}
+
+function moveSecondVoid(brep, offset, radialScale = 1) {
+  const shell = brep.shells[2], faces = brep.faces.filter(face => shell.faces.includes(face.id));
+  const loops = brep.loops.filter(loop => faces.some(face => face.id === loop.face));
+  const coedges = brep.coedges.filter(use => loops.some(loop => loop.id === use.loop));
+  const edges = brep.edges.filter(edge => coedges.some(use => use.edge === edge.id));
+  const vertices = brep.vertices.filter(vertex => edges.some(edge => edge.vertices.includes(vertex.id)));
+  const moved = transformBrep({ ...brep, faces, loops, coedges, edges, vertices },
+    { matrix: [radialScale, 0, 0, 0, radialScale, 0, 0, 0, 1], offset });
+  function replace(items, updated) {
+    const byId = new Map(updated.map(entry => [entry.id, entry]));
+    return items.map(item => byId.get(item.id) ?? item);
+  }
+  return { ...brep, faces: replace(brep.faces, moved.faces), edges: replace(brep.edges, moved.edges), vertices: replace(brep.vertices, moved.vertices) };
+}
+
+test('STEP rejects touching and overlapping coaxial annular voids despite valid individual directions', () => {
+  const base = pairedAnnularVoids();
+  for (const shift of [.5, 1.25, 2]) {
+    const changed = moveSecondVoid(base, [0, 0, shift]);
+    assert.ok(checkBrep(changed, { strict: true }).valid);
+    for (const order of [changed.bodies[0].shells, [changed.shells[0].id, changed.shells[2].id, changed.shells[1].id]]) {
+      reject(exportStep({ ...changed, bodies: [{ ...changed.bodies[0], shells: order }] }), /BREP_WITH_VOIDS void shells.*touch or intersect/);
+    }
+  }
+});
+
+test('STEP keeps separate annular voids even when only the radius intervals separate them', () => {
+  const base = pairedAnnularVoids();
+  const cases = [[base, 609], [moveSecondVoid(base, [.015, 0, 0]), 609]];
+  // At the same axial stations, the second void lies either wholly outside or wholly inside the first bore.
+  for (const factor of [20 / 19, 73 / 76]) cases.push([moveSecondVoid(base, [0, 0, 1.25], factor), 628 - 19 * factor ** 2]);
+  for (const [input, expected] of cases) {
+    const opened = importStep(exportStep(input));
+    assert.ok(checkBrep(opened, { strict: true }).valid);
+    assert.equal(opened.bodies[0].shells.length, 3);
+    near(brepMassProperties(opened, 1).volume, expected * Math.PI);
+  }
 });

@@ -7,7 +7,7 @@ import type { BodyResult, VolumeEvaluation } from '../engine/evaluate';
 // (a picked profile pulled along its normal), Revolve (turned about a sketch axis), Pipe (carried along
 // runs and bends) and Loft (through two or more picked sections). A profile drawn on a body's face joins
 // that body by default; Operation can make a new body or cut it instead.
-import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, featureLabel, isExactCylinderFaceEditChain, offsetFaceEndLabel, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, prefixDoc, withNode, type BodyRef, type ModelNode, type SketchNode, type StudioDoc } from '../engine/doc';
+import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, featureLabel, isExactCylinderFaceEditChain, offsetFaceEndLabel, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource, prefixDoc, withNode, type BodyRef, type ModelNode, type SketchNode, type StudioDoc, type SweepCurvePath } from '../engine/doc';
 import type { Vec3 } from '../engine/mesh';
 import { toLocal, toWorld } from '../sketch/plane';
 import { boundParameters, framedLoftSections, loftSections, pickedSketches, planeOf, profileMiddle, twoGuideLoftSections } from './profiles';
@@ -350,7 +350,8 @@ function offsetPlaneAvailable(ctx: Ctx): boolean {
     return face.exact.kind === 'plane' && !!sweepOffsetPlaneSource(ctx.doc.nodes, ref.node, face.name);
   return node.kind === 'draft' || (node.kind === 'offset-face' && !isBoredPlateOffsetSource(ctx.doc.nodes, ref.node) &&
     !isBoxCapOffsetSource(ctx.doc.nodes, ref.node)) || (node.kind === 'extrude' &&
-    (!!node.draft || (face.nativeAxisPlane?.axis !== 'z' && isStraightHexagonalExtrusion(ctx.doc.nodes, node))));
+    (!!node.draft || (face.nativeAxisPlane?.axis !== 'z' &&
+      (isStraightHexagonalExtrusion(ctx.doc.nodes, node) || isStraightPolygonOffsetSource(ctx.doc.nodes, node)))));
 }
 
 /** Display the selected original face and its outward world normal, not the signed movement. */
@@ -653,7 +654,7 @@ export const loftCommand: Command = {
 };
 
 /** The one direct curve picked, as a path (its NURBS data), or why there is none. */
-export function sweepPath(doc: StudioDoc, ids: readonly string[]): { name: string; path: { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] } } | string {
+export function sweepPath(doc: Pick<StudioDoc, 'direct'>, ids: readonly string[]): { name: string; path: SweepCurvePath } | string {
   const d = doc.direct;
   if (ids.length !== 1 || !d) return 'Pick one curve as the path (in the Browser, under Curves and surfaces): draw it in a sketch and Make curves, or take a model edge as a curve.';
   const objects = d.objects.filter(object => object.id === ids[0]);
@@ -672,6 +673,11 @@ const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? []);
 
 export const SWEEP_CURVE = 'sweep-curve';
 
+export const sweepFrameOptions = [{ value: 'automatic', label: 'Automatic' }, { value: 'frenet', label: 'Frenet' }];
+
+export const sweepMidpointTwist = { key: 'sweepTwist', label: 'Midpoint twist', kind: 'deg', min: -180, max: 180 } as const;
+export const sweepMidpointScale = { key: 'sweepScale', label: 'Midpoint scale', kind: 'ratio', min: 0 } as const;
+
 const sweepRepresentations = [
   { value: 'faceted', label: 'Faceted' },
   { value: 'exact', label: 'Exact circular arc' },
@@ -680,10 +686,41 @@ const sweepRepresentations = [
 
 type SweepRail = { degree: number; controlPoints: readonly unknown[]; knots: readonly number[]; weights: readonly number[] };
 
+export function closedCubic(path: SweepRail): boolean {
+  const first = path.controlPoints[0], last = path.controlPoints.at(-1);
+  return path.degree === 3 && Array.isArray(first) && Array.isArray(last) && first.length === 3 && last.length === 3
+    && first.every((x, i) => Number.isFinite(x) && x === last[i]);
+}
+
+export function sweepGuideChoices(doc: Pick<StudioDoc, 'direct'>, rail: SweepRail, exclude?: string) {
+  if (!closedCubic(rail)) return [];
+  return doc.direct?.objects.flatMap(({ id, hidden }) => {
+    if (hidden || id === exclude) return [];
+    const copy = sweepPath(doc, [id]);
+    return typeof copy !== 'string' && closedCubic(copy.path) && copy.path.knots.length === rail.knots.length
+      && copy.path.knots.every((t, i) => t === rail.knots[i])
+      ? [{ value: id, label: copy.name, guide: copy }] : [];
+  }) ?? [];
+}
+
+/** Identify the authored span layout. The kernel checks closure, tangents and clearance. */
+export function racetrackPathPattern({ degree, controlPoints, knots, weights }: SweepRail): boolean {
+  const first = weights[0];
+  if (degree !== 2 || controlPoints.length !== 13 || weights.length !== 13 || knots.length !== 16 || !(first > 0)
+    || ![3, 5, 7, 9, 11].every(i => knots[i] === knots[i + 1])
+    || !weights.every((weight, i) => weight > 0 && (i % 2 === 0 ? weight === first : weight <= first))) return false;
+  const straight = [0, 1, 2, 3, 4, 5].filter(i => weights[2 * i + 1] === first);
+  return straight.length === 2 && straight[1] - straight[0] === 3;
+}
+
 export function sweepRepresentationLabel(mode: unknown, path?: SweepRail): string {
   // Label the authored span patterns. The kernel checks the geometry.
+  if (mode === 'exact' && path?.degree === 3) {
+    return closedCubic(path) ? 'Fitted closed path' : 'Fitted open path';
+  }
   if (mode === 'exact' && path?.degree === 2) {
     const { controlPoints, knots, weights } = path, first = weights[0];
+    if (racetrackPathPattern(path)) return 'Exact closed racetrack';
     if (controlPoints.length === 11 && weights.length === 11 && knots.length === 14 && first > 0
       && knots[3] === knots[4] && knots[5] === knots[6] && knots[7] === knots[8] && knots[9] === knots[10]
       && weights.every((weight, i) => i === 3 || i === 7 ? weight > 0 && weight < first : weight === first))
@@ -746,7 +783,7 @@ export function retargetSweep(ctx: Ctx, input: { profile: number } | { path: str
 
 export const sweepCurveCommand: Command = {
   id: SWEEP_CURVE, label: 'Sweep', icon: 'cad-sweep', group: 'create', keywords: 'sweep path rail curve along tube wire spring pipe route',
-  hint: 'Carry a finished sketch along a curve: its middle starts at the curve’s start, square to it, and follows it without twisting',
+  hint: 'Carry a finished sketch along a selected curve',
   available: ctx => {
     const profile = oneProfile(ctx);
     if (!profile) return needProfile(ctx);
@@ -758,14 +795,24 @@ export const sweepCurveCommand: Command = {
     const p = oneProfile(ctx), rail = pickedPath(ctx);
     const options = typeof rail === 'string' ? sweepRepresentations :
       sweepRepresentations.map(item => ({ ...item, label: sweepRepresentationLabel(item.value, rail.path) }));
-    return [{ key: 'representation', label: 'Representation', kind: 'choice', options },
+    const closed = values?.representation === 'exact' && typeof rail !== 'string' && closedCubic(rail.path);
+    const guides = closed ? sweepGuideChoices(ctx.doc, rail.path, ctx.direct?.[0]) : [];
+    const guideField: Field[] = guides.length ? [{ key: 'guide', label: 'Section guide', kind: 'choice',
+      options: [{ value: '', label: 'Automatic' }, ...guides.map(({ value, label }) => ({ value, label }))],
+      when: v => v.sweepFrame !== 'frenet' }] : [];
+    const frameFields: Field[] = closed ? [{ key: 'sweepFrame', label: 'Section frame', kind: 'choice', options: sweepFrameOptions }] : [];
+    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...frameFields, ...guideField,
+      ...(closed ? [sweepMidpointTwist, sweepMidpointScale] : []),
       ...opFields(!!(p && baseOf(ctx, p.node) && !exactSweepMode(values?.representation)))];
   },
   defaults: (ctx): Values => {
     const p = oneProfile(ctx);
-    return { representation: 'faceted', ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
+    return { representation: 'faceted', guide: '', sweepFrame: 'automatic', sweepTwist: 0, sweepScale: 1, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
   },
-  derive: (_ctx, values, changed) => changed.includes('representation') ? { ...values, op: 'new' } : values,
+  derive: (_ctx, values, changed) => {
+    if (changed.includes('sweepFrame') && values.sweepFrame === 'frenet') return { ...values, guide: '' };
+    return changed.includes('representation') ? { ...values, op: 'new' } : values;
+  },
   steps: (ctx, values) => {
     const profile = oneProfile(ctx), path = pickedPath(ctx);
     return [
@@ -781,7 +828,16 @@ export const sweepCurveCommand: Command = {
     const mode = exactSweepMode(v.representation);
     if (mode) {
       if (v.op === 'join' || v.op === 'cut') throw refusal('VALUE', 'Exact Sweep creates a new body.');
-      return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path, mode });
+      const closed = mode === 'exact' && closedCubic(path.path);
+      const frameLaw = closed && v.sweepFrame === 'frenet' ? 'frenet' : undefined;
+      if (frameLaw && v.guide) throw refusal('VALUE', 'Choose Frenet or a section guide.');
+      const guide = closed && v.guide
+        ? sweepGuideChoices(ctx.doc, path.path, ctx.direct?.[0]).find(item => item.value === v.guide)?.guide : undefined;
+      if (closed && v.guide && !guide)
+        throw refusal('VALUE', 'Choose a visible closed cubic guide with the same knots as the rail.');
+      const sectionLaw = closed ? { twist: Number(v.sweepTwist ?? 0), scale: Number(v.sweepScale ?? 1) } : undefined;
+      return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path, mode,
+        ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}), ...(frameLaw ? { frameLaw } : {}) });
     }
     return combine(withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path }), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },

@@ -1,7 +1,7 @@
 import { ownedHistoryFilletHandle, historyFilletCanPatch, type HistoryFilletReceipt } from '../state/historyFilletRadiusReceipt';
 import { commandFieldLabel } from '../app/commandFieldLabel';
 import { draggedScaleFactor } from './draggedScaleFactor';
-import { captureFilletScalarDraft } from './filletScalarDraft';
+import { captureScalarDraft as captureCommandScalarDraft } from './filletScalarDraft';
 import { useMemo, useRef, type Dispatch, type SetStateAction, type RefObject } from 'react';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -9,6 +9,8 @@ import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { patchValues, refOf, selectedBodies, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { editCommand, featureOfPick } from '@barocss/cad-model/app/editCommand';
 import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
+import { moveBodyIndex, moveVertexPair } from '@barocss/cad-model/app/moveCommand';
+import { rotateBodyIndex } from '@barocss/cad-model/app/rotateCommand';
 import type { Active } from '../app/commandState';
 import type { FeatureHandle, ScalarHandleDraft, TransformGizmo } from './gizmo';
 import { alignMove, previewMatrix } from '@barocss/cad-model/assembly/drag';
@@ -31,7 +33,9 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
   // Move and Rotate gizmos on the selected body: while dragged it follows at once (a renderer transform
   // of the evaluated body); let go, the kernel preview of the values runs.
   const dragFrom = useRef<Values | null>(null);
-  const cmdBody = active && (active.cmd.id === 'move' || active.cmd.id === 'rotate' || active.cmd.id === 'scale') && selectedBodies(active.ctx.selection).length === 1 ? selectedBodies(active.ctx.selection)[0] : undefined;
+  const scaleBodies = active?.cmd.id === 'scale' ? selectedBodies(active.ctx.selection) : [];
+  const cmdBody = active?.cmd.id === 'move' ? moveBodyIndex(active.ctx) : active?.cmd.id === 'rotate' ? rotateBodyIndex(active.ctx)
+    : scaleBodies.length === 1 ? scaleBodies[0] : undefined;
   const gizmo: TransformGizmo | null = active && cmdBody !== undefined && bodies[cmdBody] ? (() => {
     const { min, max } = bodies[cmdBody].mesh.bounds, values = active.values;
     const begin = () => dragFrom.current ?? (dragFrom.current = values);
@@ -42,7 +46,8 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     };
     if (active.cmd.id === 'move') {
       const v: Vec3 = [Number(values.x), Number(values.y), Number(values.z)];
-      return { origin: [(min[0] + max[0]) / 2 + v[0], (min[1] + max[1]) / 2 + v[1], max[2] + v[2]], move: [0, 1, 2],
+      const point = moveVertexPair(active.ctx)?.[0].at ?? [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
+      return { origin: [point[0] + v[0], point[1] + v[1], point[2] + v[2]], move: [0, 1, 2],
         onMove: (delta, done) => {
           const from = begin(), raw: Vec3 = [Number(from.x) + delta[0], Number(from.y) + delta[1], Number(from.z) + delta[2]];
           // Lined up with the other bodies' sides and middles when it comes close (2 % of its size, at least 1 mm).
@@ -96,19 +101,21 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     const history = readActive ? ownedHistoryFilletHandle(historyFillet?.receipt, handleCmd, handleCtx, h, active) : undefined;
     if (active?.historyFilletRadius && !history) return [];
     const newFilletRadius = active && handleCmd.id === 'fillet' && h.key === 'radius' && !h.arc && !pair;
+    const worldAngle = !!h.arc?.worldPlane && !!active && !!readActive;
     const waitForHistoryProof = !active && historyFillet?.eligible && !history && handleCmd.id==='edit' && h.key==='r' && !h.arc && !h.pair;
     const canPatch = (now: Active | null) => {
       if (history) return historyFilletCanPatch(history, handleCmd, handleCtx, now, active);
       if (savedOffset) return now?.cmd === handleCmd && now.ctx === handleCtx && now.historyOffsetDistance === true &&
         now.ownsSource === active?.ownsSource && now.ownsSource?.() === true && now.values.offsetMode !== 'to-plane';
+      if (worldAngle) return now?.cmd === handleCmd && now.ctx === handleCtx && now.ownsSource?.() !== false;
       return true;
     };
-    const canWrite = () => canUseHandle() && (!(history || savedOffset) || (!!readActive && canPatch(readActive())));
+    const canWrite = () => canUseHandle() && (!(history || savedOffset || worldAngle) || (!!readActive && canPatch(readActive())));
     if (pair && !Number.isFinite(value2)) return [];
     const frame = history?.frame ?? h;
-    const captureScalarDraft = (history || newFilletRadius) && readActive ? () => {
+    const captureScalarDraft = (history || newFilletRadius || worldAngle) && readActive ? () => {
       if (!canWrite()) return;
-      return captureFilletScalarDraft({
+      return captureCommandScalarDraft({
         before: readActive(), read: readActive, readWall: () => handleDrag.current, retire: retireScalarDraft,
         owns: current => canPatch(current) && current.cmd === handleCmd && current.ctx === handleCtx,
         restore: (current, next) => setActive(running => running === current ? next : running),
@@ -117,7 +124,7 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     return [{ id: pair ? `${h.key}+${pair.key}` : h.key, at: frame.at, dir: frame.dir, label: pair ? label.replace(/ \w$/, '') : label, value, screenOffset: h.screenOffset, ...(h.arc ? { arc: h.arc } : {}),
       ...(pair ? { plane: { dir2: pair.dir, value2, toValue2: snap } } : {}),
       ...(history ? { scalarDragSession: history } :
-        active && (savedOffset || newFilletRadius) ? { scalarDragSession: active.ctx } : {}),
+        active && (savedOffset || newFilletRadius || worldAngle) ? { scalarDragSession: active.ctx } : {}),
       ...(captureScalarDraft ? { captureScalarDraft } : {}),
       ...(waitForHistoryProof ? { historyFilletProofPending: historyFillet?.pending ?? true as const } : {}),
       toValue: snap,
@@ -130,6 +137,16 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       },
       onDrag: (v: number, done: boolean, v2?: number, draft?: ScalarHandleDraft) => {
         if (!canWrite()) return;
+        if (worldAngle) {
+          handleDrag.current = null;
+          setActive(a => {
+            if (!a || !canPatch(a) || a.values[h.key] === v) return a;
+            const values = patchValues(a.cmd, a.ctx, a.values, { [h.key]: v });
+            if (!done) draft?.remember(values);
+            return { ...a, values, preview: 'busy' };
+          });
+          return;
+        }
         if (pair) {
           // (Both coordinates at once; a refused spot shows as the preview's error, no wall.)
           handleDrag.current = null;

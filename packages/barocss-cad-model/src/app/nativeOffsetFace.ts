@@ -1,13 +1,13 @@
 // Offset face owns a native cap snapshot. Display data identifies the pick only; it never authors a profile.
 import { CadNumericPolicy, CadPartLimits, brepFromPrismatic, checkBrep, prismaticFromProfile, prismaticMassProperties, reevaluate, transformBrep, type Brep, type BrepFace, type Curve, type Surface } from '@barocss/cad';
-import { boxCapOffsetFrame, draftedFaceOffsetFrame } from '@barocss/cad/internal/drafted-cap-offset';
+import { boxCapOffsetFrame, boxWallOffsetFrame, draftedFaceOffsetFrame } from '@barocss/cad/internal/drafted-cap-offset';
 import { annularCapReplacementFrame, boredCapOffsetFrame, boredPlateWallOffsetFrame, boreWallOffsetFrame, circularWallOffsetFrame } from '@barocss/cad/internal/bored-cap-offset';
 import { exactSemicylinderBoredOuterWallOffsetFrame, exactSemicylinderCapOffsetFrame, exactSemicylinderMixedOffsetFrame, exactSemicylinderSecondWallOffsetFrame, exactSemicylinderWallOffsetAfterReplacementFrame, exactSemicylinderWallOffsetFrame } from '@barocss/cad/internal/exact-cylinder-cap-offset';
 import { exactPairedElbowOutletOffsetFrame, exactPerpendicularAnnularInletOffsetFrame, exactPerpendicularAnnularOutletOffsetFrame } from '@barocss/cad/internal/exact-paired-elbow-offset';
 import { prismWallOffsetFrame } from '@barocss/cad/internal/prism-wall-offset';
 import { fillFeaturePatternSpec } from '@barocss/cad/api';
 import { finiteBinary64Integer } from '../engine/binary64';
-import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, leafBodies, perpendicularAnnularOffsetEnd, type SketchNode, type StudioDoc } from '../engine/doc';
+import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource, leafBodies, perpendicularAnnularOffsetEnd, type SketchNode, type StudioDoc } from '../engine/doc';
 import { evaluateDoc, massOfRef, partBreps, snapshotOf, type BodyResult } from '../engine/evaluate';
 import { bodyKeyFor, featureId, withIds } from '../engine/ids';
 import { refusal } from '../engine/refusal';
@@ -466,16 +466,22 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
   }
   const boredPlate = isBoredPlateOffsetSource(ctx.doc.nodes, ref.node);
   const box = isBoxCapOffsetSource(ctx.doc.nodes, ref.node);
-  const boxCap = box && display.nativeAxisPlane?.axis === 'z';
-  if (box && !boxCap) return undefined;
+  const axis = display.nativeAxisPlane?.axis;
+  const boxCap = box && axis === 'z';
+  const sameOriginalWall = node.kind === 'offset-face' && node.target === undefined
+    && node.faces.length === 1 && node.faces[0] === display.name && ctx.doc.nodes[node.parent.node]?.kind === 'extrude';
+  const boxWall = box && (node.kind === 'extrude' || sameOriginalWall) && (axis === 'x' || axis === 'y');
+  if (box && !boxCap && !boxWall) return undefined;
   if (!boredPlate && node.kind !== 'draft' && node.kind !== 'offset-face' && node.kind !== 'extrude') return undefined;
-  if (!boxCap && node.kind === 'extrude' && !node.draft &&
-      (!isStraightHexagonalExtrusion(ctx.doc.nodes, node) || display.nativeAxisPlane?.axis === 'z')) return undefined;
+  const hex = isStraightHexagonalExtrusion(ctx.doc.nodes, node);
+  const polygonWall = !hex && isStraightPolygonOffsetSource(ctx.doc.nodes, node);
+  if (!box && node.kind === 'extrude' && !node.draft && ((!hex && !polygonWall) || axis === 'z')) return undefined;
   currentOffsetBody(ctx.doc, body);
   const { brep } = nativeOffsetBody(ctx, body, display);
   const frame = boredPlate ? boredCapOffsetFrame(brep, display.name) ?? boredPlateWallOffsetFrame(brep, display.name)
-    : boxCap ? boxCapOffsetFrame(brep, display.name) : draftedFaceOffsetFrame(brep, display.name) ?? prismWallOffsetFrame(brep, display.name);
-  return frame ? { parent: ref, face: display.name, ...frame, allowsPlane: !boredPlate && !boxCap } : undefined;
+    : box ? (boxCap ? boxCapOffsetFrame : boxWallOffsetFrame)(brep, display.name)
+      : draftedFaceOffsetFrame(brep, display.name) ?? prismWallOffsetFrame(brep, display.name, polygonWall);
+  return frame ? { parent: ref, face: display.name, ...frame, allowsPlane: !boredPlate && !box } : undefined;
 }
 
 /** Current native semantic identity is resolved before qualification; every returned snapshot is owned. */

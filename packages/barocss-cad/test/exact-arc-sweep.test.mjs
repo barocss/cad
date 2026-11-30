@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  brepMassProperties, CadPartError, checkOutput, coedgeVertices, curveDomain, evaluateCadPart, evaluateCurve, evaluateSurface,
-  loadCadPart, massPropertiesOf, reevaluate, saveCadPart, surfaceDomain,
+  brepMassProperties, CadPartError, checkBrep, checkOutput, coedgeVertices, curveDomain, evaluateCadPart, evaluateCurve, evaluateSurface,
+  loadCadPart, massPropertiesOf, measureBrepEdgeContinuity, reevaluate, saveCadPart, surfaceDomain,
 } from '../dist/index.js';
 import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
@@ -26,6 +26,67 @@ const document = (rail = path, section = sketch, mode = 'exact') => ({
   features: [section, { id: 'w', kind: 'sweep-curve', sketch: 's', path: rail, ...(mode === null ? {} : { mode }) }],
 });
 const parameters = [0, 0.17, 0.5, 0.81, 1];
+
+const endRim = ['w.end|w.side0', 'w.end|w.side1'];
+const rimFillet = (radius, edges = endRim) => {
+  const source = document();
+  return { ...source, features: [...source.features, { id: 'f', kind: 'fillet', target: 'w', edges, radius }] };
+};
+
+test('a complete circular Sweep end rim refuses a ball as large as the tube', () => {
+  const startRim = ['w.side0|w.start', 'w.side1|w.start'];
+  for (const [radius, edges] of [[2, endRim], [3, endRim.slice(0, 1)], [3, startRim]]) {
+    const source = rimFillet(radius, edges), before = structuredClone(source);
+    assert.throws(() => evaluateCadPart(source), error => error instanceof CadPartError && error.feature === 'f'
+      && error.code === 'CONTACT_LEAVES_FACE' && /smaller than the 2 mm tube radius/.test(error.message));
+    assert.deepEqual(source, before);
+  }
+});
+
+test('both circular Sweep end fillet contacts measure through a radius edit and reopen', () => {
+  const source = evaluateCadPart(rimFillet(.2, endRim.slice(0, 1)));
+  const edited = reevaluate(source, { document: rimFillet(.3, endRim.slice(0, 1)) });
+  const axis = cross(u, v);
+  const verify = (snapshot, radius, removed) => {
+    const [output] = snapshot.outputs, { brep } = output, report = checkBrep(brep, { strict: true });
+    assert.ok(report.valid, report.issues.join('\n'));
+    assert.equal(report.topology[0].genus, 0);
+    assert.deepEqual([...output.filletTargets].sort(), endRim);
+    near(brepMassProperties(brep, 1).volume, 40 * Math.PI ** 2 - removed, 1e-6);
+    const cap = brep.edges.filter(edge => edge.name.startsWith('f.face') && edge.name.endsWith('|w.end'));
+    const wall = brep.edges.filter(edge => edge.name.startsWith('f.face') && edge.name.includes('|w.side'));
+    assert.ok(cap.length > 2 && wall.length === cap.length);
+    for (const edge of cap.concat(wall)) {
+      const uses = brep.coedges.filter(use => use.edge === edge.id);
+      assert.equal(uses.length, 2);
+      assert.ok(uses.every(use => use.pcurve), `missing contact pcurve on ${edge.name}`);
+      const continuity = measureBrepEdgeContinuity(brep, edge.id);
+      assert.equal(continuity.status, 'measured', `${edge.name}: ${JSON.stringify(continuity)}`);
+      assert.equal(continuity.sampleCount, 8);
+      assert.ok(continuity.maximumAngleDegrees < .001, edge.name);
+      const [lo, hi] = curveDomain(edge.curve);
+      for (const t of parameters) {
+        const point = sub(evaluateCurve(edge.curve, lo + (hi - lo) * t), c);
+        const x = dot(point, u), y = dot(point, v), z = dot(point, axis);
+        if (cap.includes(edge)) {
+          near(x, 0);
+          near(Math.hypot(Math.hypot(y, radius) - R, z), r - radius, 1e-6);
+        } else {
+          const offset = Math.hypot(x, y) - R, cosine = offset / r;
+          near(Math.hypot(offset, z), r, 1e-6);
+          near(x, radius * (1 + radius * cosine / (R + (r - radius) * cosine)), 1e-6);
+        }
+      }
+    }
+  };
+  // Independent integral of the offset torus and blend envelope along the capped end.
+  verify(source, .2, .10539200604069641);
+  verify(edited, .3, .2343684829971707);
+  assert.throws(() => reevaluate(edited, { document: rimFillet(3) }), /smaller than the 2 mm tube radius/);
+  const reopened = loadCadPart(saveCadPart(edited));
+  assert.deepEqual(reopened.outputs[0].brep, edited.outputs[0].brep);
+  verify(reopened, .3, .2343684829971707);
+});
 
 function surfacePoint(face, u, v) {
   const { point, du, dv } = evaluateSurfaceD1(face.surface, u, v);
@@ -166,7 +227,8 @@ test('exact sweep refuses unsupported paths and section topology and keeps omitt
   const closed = { ...path, controlPoints: [path.controlPoints[0], path.controlPoints[1], path.controlPoints[0]] };
   const general = { degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 10], [20, 2, 20], [20, 0, 30]], weights: [1, 1, 1, 1] };
   const refused = (doc, code, matches) => assert.throws(() => evaluateCadPart(doc), err => err instanceof CadPartError && err.code === code && err.feature === 'w' && matches.test(err.message));
-  for (const rail of [line, unequal, wrongHeight, misplaced, wrongWeight, closed, general]) refused(document(rail), 'CAPABILITY', /one open circular arc/);
+  for (const rail of [line, unequal, wrongHeight, misplaced, wrongWeight, closed]) refused(document(rail), 'CAPABILITY', /one open circular arc/);
+  refused(document(general), 'OPEN_SWEEP_PROFILE', /one square with straight sides/);
   refused(document(path, { ...sketch, radius: R }), 'PARAMETER', /path radius larger/);
   refused(document(path, { ...sketch, radius: R + 1 }), 'PARAMETER', /path radius larger/);
   const holed = { ...sketch, center: [0, 0], holes: [[{ kind: 'arc', start: [1, 0], center: [0, 0], direction: 'ccw' }]] };

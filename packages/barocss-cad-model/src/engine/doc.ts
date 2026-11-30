@@ -346,6 +346,11 @@ export function isStraightPolygonReplacementSource(nodes: readonly unknown[], pa
   return count !== undefined && count >= 3 && count <= CadPartLimits.points;
 }
 
+/** Original uncut polygon stock for a native signed wall offset. */
+export function isStraightPolygonOffsetSource(nodes: readonly unknown[], parent: unknown): boolean {
+  return textRecord(parent) && parent.cutDepth === undefined && isStraightPolygonReplacementSource(nodes, parent);
+}
+
 function precedingSolidIndex(parent: unknown, index: number): number | undefined {
   if (textRecord(parent) && parent.side === 'solid' && typeof parent.node === 'number' &&
       Number.isSafeInteger(parent.node) && parent.node >= 0 && parent.node < index) return parent.node;
@@ -961,9 +966,9 @@ export function directFaceDocumentProblem(input: unknown): string | null {
       if (parent.kind === 'draft' || parent.kind === 'offset-face') continue;
       if (parent.kind === 'extrude') {
         if (typeof parent.draft === 'number' && Number.isFinite(parent.draft) && parent.draft !== 0) continue;
-        if (isStraightHexagonalExtrusion(value.nodes, parent)) continue;
+        if (isStraightHexagonalExtrusion(value.nodes, parent) || isStraightPolygonOffsetSource(value.nodes, parent)) continue;
       }
-      return 'Offset face: the parent must be Draft, a drafted extrusion, a box, a straight hexagonal extrusion, a supported through-hole plate, or a previous face offset.';
+      return 'Offset face: the parent must be Draft, a drafted extrusion, a box, a supported straight polygon extrusion, a supported through-hole plate, or a previous face offset.';
     }
     if (Array.isArray(value.instances)) for (const instance of value.instances) if (textRecord(instance)) stack.push(instance.doc);
     if (textRecord(value.pendingParts)) for (const pending of Object.values(value.pendingParts)) if (textRecord(pending)) stack.push(pending.doc);
@@ -1206,6 +1211,7 @@ export interface AlignNode {
 }
 
 export type ModelNode = ModelNodeBase & NodeExtras;
+export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
 /** What the studio keeps on any node besides the feature itself (see the fields above). */
 export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<string, string>; sigs?: Record<string, Sig>; held?: string; /** Bought or made, the person's override (O142: the BOM's default by kind when unset). */ bought?: boolean };
 /**
@@ -1249,7 +1255,7 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   /** The sketch swept along straight runs and bends (from the sketch plane up +Z). */
   | { kind: 'sweep'; sketch: number; path: ({ kind: 'straight'; length: Dim } | { kind: 'bend'; radius: Dim; angle: number; toward: 'x' | '-x' | 'y' | '-y' })[] }
   /** The sketch's profile swept along a curve (a NURBS path in mm, copied from a direct curve `name`): faceted. */
-  | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }; routeBundleMember?: { bundleId: string; memberId: string } }
+  | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: 'frenet'; routeBundleMember?: { bundleId: string; memberId: string } }
   /** A ruled loft through sketches at increasing heights (each section's edges to the next one's). */
   /** `from`: the sketches the sections were carried over from, when they lay on offset planes (used by the loft). */
   | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; /** World-mm seam controls, copied on authoring and passed to the kernel unchanged. */ guide?: LoftInput['guide']; /** Ordered pair of world-mm guide snapshots. */ guides?: LoftInput['guides'] }
@@ -1269,8 +1275,8 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
    */
   | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; made?: Made }
   /** Hollowed to walls `thickness` thick, the named faces removed (none: a closed hollow). */
-  | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[] }
-  | { kind: 'shell-walls'; parent: BodyRef; opening: string; walls: Record<string, number>; sigs: Record<string, Sig> }
+  | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
+  | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }
   /** Edges by their persistent B-rep names (they follow the features, so edits keep the selection). */
   | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim }
   /**
@@ -1477,7 +1483,9 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   /** Direct surfaces (copied, by their names) sewn along their edges into one closed solid; edges `tolerance` mm apart still meet. */
   | { kind: 'sew'; names: string[]; surfaces: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }[]; tolerance?: number }
   /** Draft on named side faces: angle in degrees, signed principal pull (default +Z), neutral world coordinate in mm (default the body's minimum for positive pull, maximum for negative pull). */
-  | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; pull?: Axis | '-x' | '-y' | '-z'; neutral?: Dim }
+  | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; pull?: Axis | '-x' | '-y' | '-z'; neutral?: Dim;
+    /** An original straight edge shared by the moving face and its start support. On rotated rectangular stock an omitted pull follows that support. */
+    hingeEdge?: string }
   /** Full round (a face fillet) of named flat +Z rectangular tops: each a half cylinder across its width, along `along` (default its longer side). */
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   /** A face fillet of `radius` between two faces that need not touch — two planes, a plane and a cylinder across or along its axis, two parallel cylinders, cones, spheres and tori with planes and cylinders about one axis, faces at any angle by the rolling ball: the round tangent to both, filled at an inside corner, cut at an outside one. */
@@ -2061,7 +2069,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'blind-drill-hole': return `Blind drill Ø${typeof node.radius === 'number' ? fmt(node.radius * 2) : node.radius.parameter}`;
     case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${typeof node.radius === 'number' ? fmt(node.radius * 2) : node.radius.parameter}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;
-    case 'draft': return `Draft ${fmt(node.angle)}° × ${node.faces.length}`;
+    case 'draft': return node.hingeEdge === undefined ? `Draft ${fmt(node.angle)}° × ${node.faces.length}` : `Pivot face ${fmt(node.angle)}°`;
     case 'full-round': return `Full round × ${node.faces.length}`;
     case 'face-fillet': return `Face fillet ${n(node.radius)}`;
     case 'face-thread': return (node.diameter !== undefined ? `Thread M${n(node.diameter)}×${n(node.pitch)}` : `Thread ×${n(node.pitch)}`) + (node.hand === 'left' ? ' LH' : '');
@@ -2082,7 +2090,17 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'union': return node.bossPattern ? 'Joined boss pattern' : 'Union';
     case 'intersect': return 'Intersect';
     case 'difference': return 'Subtract';
-    case 'rib': return 'Rib';
+    case 'rib': {
+      const faces = Object.entries(node.sigs ?? {});
+      if (faces.length !== 1) return 'Rib';
+      const [name, sig] = faces[0], sign = sig?.d?.[2];
+      const [x0, y0, z0] = node.min, [x1, y1, z1] = node.max;
+      if (sig?.k !== 'plane' || !Number.isFinite(sig.p?.[2]) || (sign !== 1 && sign !== -1)
+        || typeof x0 !== 'number' || typeof y0 !== 'number' || typeof z0 !== 'number'
+        || typeof x1 !== 'number' || typeof y1 !== 'number' || typeof z1 !== 'number') return 'Rib';
+      const height = sign === 1 ? z1 - sig.p[2] : sig.p[2] - z0;
+      return `Rib · ${sign === 1 ? 'Top' : 'Bottom'} ${name} · ${fmt(x1 - x0)} × ${fmt(y1 - y0)} × ${fmt(height)} mm`;
+    }
     case 'rectangular-relief': return node.mode === 'emboss' ? 'Rectangular emboss' : 'Rectangular engrave';
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;

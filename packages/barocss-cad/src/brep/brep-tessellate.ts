@@ -37,7 +37,7 @@ type XY = [number, number];
 const isLine = (c: Curve) => c.degree === 1 && c.controlPoints.length === 2;
 
 /**
- * A rational quadratic circular arc (spans P2s, P2s+1, P2s+2 with a common positive endpoint weight):
+ * A rational quadratic circular arc (spans of control points P2s, P2s+1, P2s+2 with one common positive endpoint weight):
  * centre, radius, and a frame fixed by the plane alone (canonical normal; first axis from world X),
  * so every circle in one plane shares it.
  */
@@ -46,7 +46,7 @@ export function circleOf(curve: Curve): { c: Point; r: number; e1: Point; e2: Po
 }
 
 /** Original unit-weight recognition, including its arithmetic and admission order. */
-function unitCircleOf(curve: Curve): { c: Point; r: number; e1: Point; e2: Point; spans: { k0: number; k1: number; phi: number }[]; a0: number; sign: number } | null {
+function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
   const p = curve.controlPoints, w = curve.weights, n = (p.length - 1) / 2;
   if (curve.degree !== 2 || !Number.isInteger(n) || n < 1 || curve.knots.length !== 2 * n + 4) return null;
   const spans: { k0: number; k1: number; phi: number }[] = [];
@@ -183,14 +183,16 @@ function grownBox(a: XY, b: XY, c: XY, eps: number): [number, number, number, nu
 }
 /** The largest x among a ring's points (Math.max of them). */
 function maxRight(pts: readonly (readonly number[])[], ring: readonly number[]): number { let r = -Infinity; for (const i of ring) { const x = pts[i][0]; if (x !== x) return NaN; if (x > r || (x === 0 && r === 0 && Object.is(r, -0))) r = x; } return r; }
-export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: (a: XY, b: XY, c: XY) => number, capacity?: NativeMeshPreparationGuard, owner = ''): [number, number, number][] {
-  const tris = triangulatePolygon(outer, holes, earCost, capacity, owner);
-  if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
-  return tris;
+type EarCost = (a: XY, b: XY, c: XY) => number;
+
+export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] {
+  const triangles = triangulatePolygon(outer, holes, earCost, false, capacity, owner);
+  if (!triangles) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+  return triangles;
 }
 
-/** Nullable form for the bounded one-ring planar retry; all original capacity and hole logic stays below. */
-function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: (a: XY, b: XY, c: XY) => number, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] | null {
+/** Nullable form for bounded planar retries; all original capacity and hole logic stays below. */
+function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost, rightwardBridge = false, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] | null {
   if (capacity) { let n = outer.length; for (const h of holes) n += h.length; capacity.check('boundary', owner, n); capacity.check('face-points', owner, n); capacity.check('face-triangles', owner, n + 2 * holes.length); }
   const pts: XY[] = [...outer, ...holes.flat()];
   let ring = outer.map((_, i) => i), offset = outer.length;
@@ -239,6 +241,7 @@ function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[]
     for (const k of order) {
       if (dist[k] === 0) continue;
       const V = pts[ring[k]], A = pts[ring[(k - 1 + ring.length) % ring.length]], B = pts[ring[(k + 1) % ring.length]];
+      if (rightwardBridge && V[0] < M[0]) continue;
       // The bridge must leave M into the material (left of the clockwise hole) and enter V's interior wedge.
       if (!inWedge(A, V, B, M) || !inWedge(MA, M, MB, V)) continue;
       let blocked = false;
@@ -247,7 +250,10 @@ function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[]
       for (const other of pending) for (let e = 0; e < other.length && !blocked; e++) blocked = crosses(M, V, pts[other[e]], pts[other[(e + 1) % other.length]]);
       if (!blocked) { chosen = k; break; }
     }
-    if (chosen < 0) throw new BrepError('GEOMETRY', 'A hole is not inside its face boundary');
+    if (chosen < 0) {
+      if (rightwardBridge) return null;
+      throw new BrepError('GEOMETRY', 'A hole is not inside its face boundary');
+    }
     const rotated = rotate(at);
     ring = [...ring.slice(0, chosen + 1), ...rotated, mi, ...ring.slice(chosen)];
     for (const v of hole) onRing.add(`${pts[v][0]},${pts[v][1]}`);
@@ -288,6 +294,26 @@ function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[]
   return tris;
 }
 
+/** The retry is limited to simple, separate boundaries. The visible bridge also checks the interior wedges. */
+function hasDisjointSimpleRings(outer: readonly XY[], hole: readonly XY[]): boolean {
+  const segments = (ring: readonly XY[]) => ring.map((p, i) => [p, ring[(i + 1) % ring.length]] as const);
+  const overlaps = (a: XY, b: XY, c: XY, d: XY) =>
+    samePoint(a, c) || samePoint(a, d) || samePoint(b, c) || samePoint(b, d) ||
+    crosses(a, b, c, d) || crosses(c, d, a, b);
+  const rims = [segments(outer), segments(hole)];
+  for (const rim of rims) {
+    for (let i = 0; i < rim.length; i++) {
+      const [a, b] = rim[i], [, c] = rim[(i + 1) % rim.length];
+      if (samePoint(a, b) || onSegment(a, b, c) || onSegment(b, c, a)) return false;
+      for (let j = i + 2; j < rim.length; j++) {
+        if (i === 0 && j === rim.length - 1) continue;
+        if (overlaps(a, b, ...rim[j])) return false;
+      }
+    }
+  }
+  return rims[0].every(([a, b]) => rims[1].every(([c, d]) => !overlaps(a, b, c, d)));
+}
+
 /** A flat bilinear patch's frame (its normal along ∂S/∂u × ∂S/∂v), or null when the surface is not one. */
 export function planar(surface: Surface): { origin: Point; normal: Point; e1: Point; e2: Point } | null {
   if (surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2 || surface.controlPoints[0].length !== 2) return null;
@@ -299,7 +325,7 @@ export function planar(surface: Surface): { origin: Point; normal: Point; e1: Po
 
 export function tessellateBrep(brep: Brep, options: BrepTessellationOptions = {}): BrepMesh { return tessellate(brep, options, null); }
 
-/** Internal station-reference diagnostic; no public root/package export is added. */
+/** Retain the final native stations of the same mesh, including any shared-edge refinement. */
 export function tessellateBrepWithEdgeParameters(brep: Brep, options: BrepTessellationOptions = {}) {
   const edgeParameters = new Map<BrepEdge, readonly number[]>();
   return { mesh: tessellate(brep, options, null, null, null, undefined, edgeParameters), edgeParameters };
@@ -458,7 +484,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const to2 = (p: Point): XY => { const d = sub(p, plane.origin); return [dot(d, plane.e1), dot(d, e2)]; };
         const outline = boundary(outerId), outer = outline.flatMap(c => along(c).slice(0, -1)), holes = innerIds.map(ring);
         const flatOuter = outer.map(to2);
-        const tris = triangulatePolygon(flatOuter, holes.map(h => h.map(to2)), undefined, capacity, face.id);
+        const tris = triangulatePolygon(flatOuter, holes.map(h => h.map(to2)), undefined, false, capacity, face.id);
         if (!holes.length && (!tris || repairedPlanar.has(face.id))) {
           // Independently sampled curves can cross as chords on a narrow planar trim. Only retry
           // single-ring failures and propagate added stations through the existing shared-edge pass.
@@ -1123,7 +1149,15 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const flip = area < 0, mirror = (q: XY): XY => flip ? [-q[0], q[1]] : q;
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(q => mirror(flat(q))); off += r.length; return out; });
   const size = (a: XY, b: XY, c: XY) => Math.max(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(b[0] - c[0], b[1] - c[1]), Math.hypot(c[0] - a[0], c[1] - a[1]));
-  const tris = triangulatePolygonWithHoles(ringsUV[0], ringsUV.slice(1), size, capacity, face.id).map(t => [...t] as [number, number, number]);
+  const outer = ringsUV[0], holes = ringsUV.slice(1);
+  let tris = triangulatePolygon(outer, holes, size, false, capacity, face.id);
+  // A nearest bridge can turn back along a genuine hole boundary and leave no ear.
+  // Retry from the rightmost hole vertex toward a visible vertex to its right.
+  if (!tris && holes.length === 1 && hasDisjointSimpleRings(outer, holes[0])) {
+    const retry = triangulatePolygon(outer, holes, size, true, capacity, face.id);
+    if (retry && matchesPolygonBoundary(outer, holes[0], retry)) tris = retry;
+  }
+  if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
   // One-sided differences stepping inward, signed so the normal is always along Su × Sv.
   // (The point between its two neighbours: each shares a parameter with the call before, whose basis the evaluator keeps.
   // K13, D244.)

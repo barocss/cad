@@ -6,18 +6,19 @@ import type { directDisplay } from '@barocss/cad-model/engine/direct';
 import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import type { ProposalPart } from '@barocss/cad-model/chat/tools';
 import type { PersonRowFiles } from '@barocss/cad-model/engine/rowFiles';
-import { proposalIsStale, rejectProposal } from '@barocss/cad-model/chat/proposals';
-import { modelHash } from '@barocss/cad-model/chat/spec';
+import { proposalIsStale, proposalRevisionOf, rejectProposal } from '@barocss/cad-model/chat/proposals';
+import { racetrackAccessProposal } from '@barocss/cad-model/chat/racetrackAccessProposalReview';
 import { requirementEvidenceRevision } from '@barocss/cad-model/util/digest';
 import type { StudioNotice } from '../app/studioNotice';
 import type { EngineClient, ProposalOverlay } from '../engine/client';
 import type { Lanes } from '../engine/lanes';
 import { useProposalDrawingCallouts } from './useProposalDrawingCallouts';
+import type { WorkHistory } from './workOwnership';
 import { placedProposalPreview, type PlacedProposalPreview } from '../viewport/instanceEvaluation';
 interface ProposalPreviewOptions {
   model: { doc: StudioDoc; bodies: BodyResult[]; instances: Parameters<typeof placedProposalPreview>[2]; marker: number | null; active: boolean; sketch: boolean };
   worker: { engine: EngineClient; lanes: Lanes; session: number; currentSession(): number; nextRevision(): number };
-  changes: { commit(next: StudioDoc): boolean; currentDoc(): StudioDoc; undo: readonly { doc: StudioDoc }[];
+  changes: { commit(next: StudioDoc): boolean; currentDoc(): StudioDoc; undo: readonly Pick<WorkHistory<StudioDoc>, 'doc' | 'documentBoundary'>[];
     setPreviewBodies: Dispatch<SetStateAction<BodyResult[] | null>> };
   chatRowFiles: RefObject<PersonRowFiles | undefined>;
   displayDirect?: typeof directDisplay;
@@ -36,7 +37,7 @@ export function useProposalPreview({ model, worker, changes, chatRowFiles, displ
   const [preview, setGhost] = useState<{ id: string; session: number; base: StudioDoc; proposal: Proposal; bodies: BodyResult[]; placed: PlacedProposalPreview | null; after: boolean; changesShown?: boolean; full: StudioDoc; shown: StudioDoc; parts: ProposalPart[]; leaveOut: string[]; atomic?: boolean } | null>(null);
   const ghost = preview?.session === session ? preview : null;
   /** G12: what the shown proposal adds and takes away (worked out in the engine worker), for the viewport's overlay. */
-  const [proposalOverlay, setProposalOverlay] = useState<ProposalOverlay | null>(null);
+  const [proposalDiff, setProposalDiff] = useState<{ base: StudioDoc; candidate: StudioDoc; proposal: Proposal; overlay: ProposalOverlay } | null>(null);
   const [proposalBusy, setProposalBusy] = useState(false);
   const detail = ghost?.bodies.length === 1 ? ghost.bodies[0].mesh.loftDetail : undefined;
   const screwShape = !!detail && 'kind' in detail && !!detail.screwGrid;
@@ -57,6 +58,11 @@ export function useProposalPreview({ model, worker, changes, chatRowFiles, displ
   const currentProposal = doc.proposals?.find(p => p.id === ghost?.id && p.status === 'open');
   const drawingGhost = !reviewBlocked && currentProposal && !isStale(currentProposal)
     && ghost?.proposal === currentProposal ? ghost : undefined;
+  const diffBase = drawingGhost?.base === doc ? doc : undefined;
+  const diffCandidate = diffBase && drawingGhost?.shown;
+  const diffProposal = diffBase && drawingGhost?.proposal;
+  const proposalOverlay = proposalDiff && proposalDiff.base === diffBase && proposalDiff.candidate === diffCandidate
+    && proposalDiff.proposal === diffProposal ? proposalDiff.overlay : null;
   const drawingCallouts = useProposalDrawingCallouts(engine, session, drawingGhost?.base, drawingGhost?.shown);
   const shownDirect = ghost?.after && !reviewBlocked && currentProposal && !isStale(currentProposal) ? ghost.shown.direct : undefined;
   const directSheets = useMemo(() => {
@@ -83,8 +89,12 @@ export function useProposalPreview({ model, worker, changes, chatRowFiles, displ
   const rebaseIt = async (p: Proposal) => {
     if (active || sketch || marker !== null) return;
     setProposalBusy(true);
+    // The boundary entry belongs to the previous file, even when its contents match a proposal pin.
+    let first = changes.undo.length;
+    while (first > 0 && !changes.undo[first - 1].documentBoundary) first--;
+    const history = changes.undo.slice(first).map(entry => entry.doc);
     const r = await (await import('@barocss/cad-model/chat/tools')).rebaseProposal(
-      { doc, bodies, rowFiles: chatRowFiles.current }, p.id, partEval, { agent: 'user' }, changes.undo.map(entry => entry.doc),
+      { doc, bodies, rowFiles: chatRowFiles.current }, p.id, partEval, { agent: 'user' }, history,
     );
     setProposalBusy(false);
     if (doc !== currentDoc() || session !== currentSession()) return;
@@ -111,12 +121,18 @@ export function useProposalPreview({ model, worker, changes, chatRowFiles, displ
   };
   // (G12: the diff of the part as it is and the proposal as shown, again when what is shown changes; none without one.)
   useEffect(() => {
-    if (!ghost) { setProposalOverlay(null); return; }
-    // (R4b: on the O9 'proposal-diff' lane — a reply for a proposal no longer shown comes back stale.)
-    const at = nextRevision(), key = `${ghost.id}|${ghost.leaveOut.join(',')}`;
-    void lanes.run('proposal-diff', { revision: at, source: key }, () => engine.proposalDiff(doc, ghost.shown, at, { revision: modelHash(doc), proposal: key })).then(reply => { if (!reply.stale) setProposalOverlay('error' in reply.result ? null : reply.result); });
+    if (!diffBase || !diffCandidate || !diffProposal) { setProposalDiff(null); return; }
+    const at = nextRevision();
+    const key = `${proposalRevisionOf(diffProposal)}|${requirementEvidenceRevision(diffCandidate)}`;
+    const review = racetrackAccessProposal(diffBase, diffProposal) ? diffProposal : undefined;
+    void lanes.run('proposal-diff', { revision: at, source: key },
+      () => engine.proposalDiff(diffBase, diffCandidate, at, { revision: evidenceRevision, proposal: key }, review),
+    ).then(reply => {
+      if (!reply.stale) setProposalDiff('error' in reply.result ? null
+        : { base: diffBase, candidate: diffCandidate, proposal: diffProposal, overlay: reply.result });
+    });
     return () => lanes.cancel('proposal-diff');
-  }, [ghost?.id, ghost?.shown]);
+  }, [diffBase, diffCandidate, diffProposal, evidenceRevision, engine, lanes]);
   const flipGhost = () => setGhost(g => { if (!g) return g; setPreviewBodies(g.after ? null : g.bodies); return { ...g, after: !g.after }; });
   const acceptIt = async (p: Proposal) => {
     if (active || sketch) return;
@@ -125,7 +141,7 @@ export function useProposalPreview({ model, worker, changes, chatRowFiles, displ
     const leaveOut = ghost?.id === p.id ? ghost.leaveOut : [];
     const r = await (await import('@barocss/cad-model/chat/tools')).acceptProposal({ doc, bodies, rowFiles: chatRowFiles.current }, p.id, partEval, { leaveOut });
     setProposalBusy(false);
-    if (doc !== currentDoc()) return;
+    if (doc !== currentDoc() || session !== currentSession()) return;
     if ('error' in r) { setToast({ title: `${p.id} could not be applied`, hint: r.error, detail: 'Nothing changed; the proposal stays open.' }); return; }
     if (!commit(r.state.doc)) return;
     setGhost(null); setPreviewBodies(null);

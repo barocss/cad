@@ -41,6 +41,9 @@ import { VERSION_HANDLERS } from '../versions/tools';
 import { ASSEMBLY_CHANGES, PROPOSAL_HANDLERS, acceptProposalWith, autonomy, changesPart, previewProposalWith, proposalNeededAtL2, proposalOfWith, proposeWith, rebaseProposalWith, type Decider } from './part/proposals';
 import { BATCHABLE, MUTATORS, PART_SCOPED, describe, unknownArguments } from './toolDefinitions';
 import { isObj, isVec3 } from '../util/guards';
+import { revisionOf } from '../util/revision';
+import { BROWSER_PROPOSAL_AUTHOR, browserExtrudeTarget, browserHoleTarget, canProposeBrowserPrimitive,
+  browserBoxDepthValues, browserBoxHeightValues, browserBoxWidthValues, type BrowserBoxDepthReferenceSide, type BrowserBoxHeightReferenceSide, type BrowserBoxReferenceSide, browserCylinderTarget, validBoxDimension, validClosedShellDimensions, validCylinderRadius, validExtrudeDistance, validHoleDiameter } from './browserProposalTargets';
 import { firstProblem, isRefusal } from '../engine/refusal';
 import { REFERENCE_CODES } from '../engine/schema/references';
 // ./outputs is loaded on first use: it reaches team/bundle → baseline → assembly → parts, which import this
@@ -66,6 +69,113 @@ export function proposalOf(state: ChatState, ops: unknown, evaluate: Evaluate) {
 export function proposeFollowUpRepair(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, repair: NonNullable<Parameters<typeof proposeWith>[4]>) {
   return proposeWith(runProposalTool, state, args, evaluate, repair);
 }
+
+export function proposeBrowserExtrude(state: ChatState, args: { body: string; height: number; expectedRevision: string }, evaluate: Evaluate) {
+  const target = browserExtrudeTarget(state.doc, state.bodies);
+  if (state.partOf || !target || target.body !== args.body || !validExtrudeDistance(args.height) ||
+    (target.node.made && !validBoxDimension(args.height)) ||
+    target.height === args.height || revisionOf(state.doc) !== args.expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser Extrude proposal does not match the current part or its supported distance.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Set Extrude distance to ${args.height} mm`,
+    ops: [{ tool: 'features', args: { action: 'edit', index: target.index, values: { h: args.height }, expectedRevision: args.expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserBox(state: ChatState, args: { width: number; depth: number; height: number; expectedRevision: string }, evaluate: Evaluate) {
+  const { width, depth, height, expectedRevision } = args;
+  if (state.partOf || !canProposeBrowserPrimitive(state.doc, state.bodies) || ![width, depth, height].every(validBoxDimension) ||
+    revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser Box proposal needs the current empty part and three supported dimensions.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Create Box ${width} × ${depth} × ${height} mm`,
+    ops: [{ tool: 'features', args: { action: 'command', command: 'box',
+      values: { w: width, d: depth, h: height, x: 0, y: 0, z: 0 }, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserCylinder(state: ChatState, args: { radius: number; height: number; expectedRevision: string }, evaluate: Evaluate) {
+  const { radius, height, expectedRevision } = args;
+  if (state.partOf || !canProposeBrowserPrimitive(state.doc, state.bodies) || !validCylinderRadius(radius) ||
+    !validBoxDimension(height) || revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser Cylinder proposal needs the current empty part and supported radius and height.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Create Cylinder R${radius} × ${height} mm`,
+    ops: [{ tool: 'features', args: { action: 'command', command: 'cylinder',
+      values: { r: radius, h: height, x: 0, y: 0, z: 0 }, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserHole(state: ChatState, args: { body: string; diameter: number; expectedRevision: string }, evaluate: Evaluate) {
+  const { body, diameter, expectedRevision } = args;
+  const target = browserHoleTarget(state.doc, state.bodies);
+  if (state.partOf || !target || target.body !== body || !validHoleDiameter(diameter) ||
+    diameter / 2 >= target.radius || revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser Hole proposal needs the current Cylinder and a supported diameter smaller than its outside diameter.'));
+  }
+  const [x, y] = target.center;
+  return proposeWith(runProposalTool, state, {
+    title: `Make a centred Ø${diameter} mm through Hole`,
+    ops: [{ tool: 'features', args: { action: 'command', command: 'hole', faces: [target.face],
+      values: { type: 'through', pat: 'one', d: diameter, x, y }, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+export function proposeBrowserClosedShell(state: ChatState, args: { body: string; wall: number; floor: number; ceiling: number; expectedRevision: string }, evaluate: Evaluate) {
+  const { body, wall, floor, ceiling, expectedRevision } = args;
+  const target = browserCylinderTarget(state.doc, state.bodies);
+  if (state.partOf || !target || target.body !== body || !validClosedShellDimensions(args, target) ||
+    revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser Shell proposal needs the current Cylinder and thicknesses that leave a cavity.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Make a closed Shell with ${wall} mm wall, ${floor} mm floor and ${ceiling} mm ceiling`,
+    ops: [{ tool: 'features', args: { action: 'command', command: 'shell', bodies: [body],
+      values: { wallMode: 'separate-caps', t: wall, floorThickness: floor, ceilingThickness: ceiling }, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserBoxWidth(state: ChatState, args: { body: string; referenceBody: string;
+  referenceSide: BrowserBoxReferenceSide; expectedRevision: string }, evaluate: Evaluate) {
+  const { body, referenceBody, referenceSide, expectedRevision } = args;
+  const match = browserBoxWidthValues(state.doc, state.bodies, body, referenceBody, referenceSide);
+  if (state.partOf || !match || revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser width proposal needs two current original Boxes and a different supported width.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Match Box width to X=${match.targetX} mm`,
+    ops: [{ tool: 'features', args: { action: 'edit', index: 0, values: match.values, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserBoxDepth(state: ChatState, args: { body: string; referenceBody: string;
+  referenceSide: BrowserBoxDepthReferenceSide; expectedRevision: string }, evaluate: Evaluate) {
+  const { body, referenceBody, referenceSide, expectedRevision } = args;
+  const match = browserBoxDepthValues(state.doc, state.bodies, body, referenceBody, referenceSide);
+  if (state.partOf || !match || revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser depth proposal needs two current original Boxes and a different supported depth.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Match Box depth to Y=${match.targetY} mm`,
+    ops: [{ tool: 'features', args: { action: 'edit', index: 0, values: match.values, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
+export function proposeBrowserBoxHeight(state: ChatState, args: { body: string; referenceBody: string;
+  referenceSide: BrowserBoxHeightReferenceSide; expectedRevision: string }, evaluate: Evaluate) {
+  const { body, referenceBody, referenceSide, expectedRevision } = args;
+  const match = browserBoxHeightValues(state.doc, state.bodies, body, referenceBody, referenceSide);
+  if (state.partOf || !match || revisionOf(state.doc) !== expectedRevision) {
+    return Promise.resolve(fail(state, 'The browser height proposal needs two current original Boxes and a different supported height.'));
+  }
+  return proposeWith(runProposalTool, state, {
+    title: `Match Box height to Z=${match.targetZ} mm`,
+    ops: [{ tool: 'features', args: { action: 'edit', index: 0, values: match.values, expectedRevision } }],
+  }, evaluate, undefined, { agent: BROWSER_PROPOSAL_AUTHOR });
+}
+
 /** A proposal accepted (A4.2, A4.3): see acceptProposalWith. */
 export function acceptProposal(state: ChatState, id: string, evaluate: Evaluate, o: { by?: Decider; leaveOut?: readonly string[] } = {}) { return acceptProposalWith(runProposalTool, state, id, evaluate, o); }
 /** A stale proposal made again on the part as it is now (D41): see rebaseProposalWith. */

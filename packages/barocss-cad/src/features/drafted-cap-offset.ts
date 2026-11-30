@@ -470,6 +470,80 @@ export function boxCapOffsetFrame(brep: Brep, faceName: string): { anchor: Point
   return admitted?.axis === 2 ? boxReplacementFrame(admitted) : undefined;
 }
 
+/** The new wall path requires exact cardinal supports and the complete original native trims. */
+function certifiedBoxWallOffset(brep: Brep, faceName: string): CertifiedBoxFace | undefined {
+  const admitted = certifiedBoxFace(brep, faceName);
+  if (!admitted || admitted.axis === 2 || !brep.coedges.every(use => use.pcurve)) return undefined;
+  const names = brep.faces.map(face => face.name);
+  if (names.some(name => typeof name !== 'string' || !name) || new Set(names).size !== 6) return undefined;
+  const bounds = boxBounds(admitted.box);
+  for (const face of brep.faces) {
+    const wall = admitted.box.walls.get(face.id), axis = wall?.axis ?? 2;
+    const end = wall?.end ?? (face === admitted.box.caps[0] ? 0 : 1), plane = planeOf(face);
+    if (!plane || !plane.n.every((value, k) => value === (k === axis ? end === 0 ? -1 : 1 : 0))
+      || face.surface.kind !== 'surface' || !face.surface.controlPoints.every(row => row.every(point => point[axis] === bounds[axis][end])))
+      return undefined;
+  }
+  return admitted;
+}
+
+/** Locate one exact original cardinal wall for a signed Distance Offset. The caller proves its authored source. */
+export function boxWallOffsetFrame(brep: Brep, faceName: string): { anchor: Point; normal: Point } | undefined {
+  const admitted = certifiedBoxWallOffset(brep, faceName);
+  return admitted && boxReplacementFrame(admitted);
+}
+
+function boxWallOffsetFailure(code: BrepError['code'], detail: string): never {
+  throw new BrepError(code, `box wall offset: ${detail}`);
+}
+
+/** Move four original corners while re-extending the five fixed planar supports and retaining all native owners. */
+export function offsetBoxWallIfAdmitted(brep: Brep, faceName: string, distance: number): Brep | undefined {
+  const admitted = certifiedBoxWallOffset(brep, faceName);
+  if (!admitted) return undefined;
+  if (!Number.isFinite(distance) || distance === 0 || Math.abs(distance) > CadNumericPolicy.coordinateAbs)
+    return boxWallOffsetFailure('INPUT', 'distance must be nonzero and within the modeling range');
+  const { axis } = admitted, { anchor, normal } = boxReplacementFrame(admitted);
+  return rebuildBoxWallAt(brep, admitted, anchor[axis] + normal[axis] * distance);
+}
+
+function checkBoxWallMotion(brep: Brep, admitted: CertifiedBoxFace, next: number, previous: number): void {
+  const { box, axis, end, normal } = admitted, opposite = boxBounds(box)[axis][1 - end];
+  const extent = Math.max(Math.abs(next), geometryScaleMM(brep.vertices.map(vertex => vertex.point)));
+  if (!(extent <= CadNumericPolicy.coordinateAbs)) return boxWallOffsetFailure('GEOMETRY', 'the wall leaves the modeling range');
+  if (next === previous) return boxWallOffsetFailure('GEOMETRY', 'distance is too small to move the wall');
+  if (!((next - opposite) * normal[axis] > linearToleranceMM(extent)))
+    return boxWallOffsetFailure('GEOMETRY', 'the offset would reach or cross the opposite wall');
+}
+
+function rebuildBoxWallAt(brep: Brep, admitted: CertifiedBoxFace, next: number, previous?: number): Brep {
+  const { box, face, axis } = admitted, { anchor, normal } = boxReplacementFrame(admitted);
+  checkBoxWallMotion(brep, admitted, next, previous ?? anchor[axis]);
+  const origin = [...anchor] as Point; origin[axis] = next;
+  const wanted: Plane = { kind: 'plane', o: origin, n: normal };
+  const lifted = brep.vertices.filter(vertex => vertex.point[axis] === anchor[axis]).map(vertex => {
+    const point = [...vertex.point] as Point; point[axis] = next; return { vertex, point };
+  });
+  return rebuildReplacementTrim(brep, box, face, axis, wanted, lifted, boxWallOffsetFailure);
+}
+
+/** One owned same-wall second Offset. Replay the authored sum from the original to avoid inverse drift. */
+export function offsetBoxWallAfterOffsetIfAdmitted(brep: Brep, original: Brep, faceName: string,
+  firstDistance: number, distance: number): Brep | undefined {
+  const source = certifiedBoxWallOffset(original, faceName), current = certifiedBoxWallOffset(brep, faceName);
+  if (!source || !current) return undefined;
+  if (![firstDistance, distance].every(value => Number.isFinite(value) && value !== 0 && Math.abs(value) <= CadNumericPolicy.coordinateAbs))
+    return boxWallOffsetFailure('INPUT', 'both distances must be nonzero and within the modeling range');
+  const expected = offsetBoxWallIfAdmitted(original, faceName, firstDistance)!;
+  if (JSON.stringify(brep) !== JSON.stringify(expected))
+    return boxWallOffsetFailure('GEOMETRY', 'the current native solid does not match the first original wall Offset');
+  const { axis } = current, frame = boxReplacementFrame(current), sourceFrame = boxReplacementFrame(source);
+  checkBoxWallMotion(brep, current, frame.anchor[axis] + frame.normal[axis] * distance, frame.anchor[axis]);
+  const total = firstDistance + distance, next = sourceFrame.anchor[axis] + sourceFrame.normal[axis] * total;
+  checkBoxWallMotion(original, source, next, frame.anchor[axis]);
+  return total === 0 ? original : rebuildBoxWallAt(original, source, next, frame.anchor[axis]);
+}
+
 function boxCapOffsetFailure(code: BrepError['code'], detail: string): never {
   throw new BrepError(code, `box cap offset: ${detail}`);
 }

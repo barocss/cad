@@ -77,6 +77,19 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   const unknown = [...new Set((o.nodes as Record<string, unknown>[]).map(n => String(n?.kind)).filter(k => !KINDS.has(k)))];
   if (unknown.length) return { error: `This model has features this cad-studio does not know: ${unknown.join(', ')}.` };
   for (const node of o.nodes) {
+    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'join') && node.join !== 'sharp' && node.join !== 'arc') {
+      return { error: 'A Shell inner corner must be Sharp or Round.' };
+    }
+    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'floorThickness') &&
+      (typeof node.floorThickness !== 'number' || !Number.isFinite(node.floorThickness) || node.floorThickness <= 0)) {
+      return { error: 'A separate Shell floor needs a positive finite thickness.' };
+    }
+    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'ceilingThickness')) {
+      if (Object.hasOwn(node, 'floorThickness') && (!Array.isArray(node.open) || node.open.length))
+        return { error: 'A Shell with separate floor and ceiling thickness needs no open faces.' };
+      if (typeof node.ceilingThickness !== 'number' || !Number.isFinite(node.ceilingThickness) || node.ceilingThickness <= 0)
+        return { error: 'A separate Shell ceiling needs a positive finite thickness.' };
+    }
     if (record(node) && node.kind === 'shell-walls') {
       const problem = shellWallFieldsProblem(node);
       if (problem) return { error: problem };

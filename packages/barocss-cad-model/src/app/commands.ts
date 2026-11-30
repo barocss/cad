@@ -1,6 +1,6 @@
 import { splitNormalProblem } from './splitPlaneInput';
 import { eligibleFillPatternRegions, fillFeaturePatternProblem, fillRegionSnapshot } from '../engine/fillFeaturePattern';
-import { appendMirrorRecipe } from './mirrorRecipe';
+import { appendMirrorRecipe, mirrorRecipeValues } from './mirrorRecipe';
 import { bodyPatternCommands } from './bodyPatternCommands';
 import { splitOutputSide } from '../engine/splitOutput';
 import { blindDrillPointHeight } from '@barocss/cad';
@@ -11,6 +11,9 @@ import { curveFeaturePatternProblem, eligibleCurvePatternPaths, type CurveFeatur
 import { profileCommands, type ExtrudeJoinEvidence } from './profileCommands';
 import { deleteFaceCommand } from './deleteFaceCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
+import { pivotFaceCommand } from './pivotFaceCommand';
+import { rotateCommand } from './rotateCommand';
+import { moveCommand } from './moveCommand';
 import { sheetCommands } from './sheetCommands';
 import { frameCommands } from './frameCommands';
 import { primitives, puck } from './primitives';
@@ -37,7 +40,8 @@ import { HOLE_PLANE, leafBodies, planeText, rectangularFeaturePatternSourceProbl
 import type { BodyResult } from '../engine/evaluate';
 import { circularFilletPair, closedCircularFilletPair } from './circularFilletPair';
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
-import { boxShellSelection, buildBoxWallShell } from './boxShellSelection';
+import { shellCommand } from './shellCommand';
+import { ATTACHED_RIB } from './attachedRibCommand';
 import type { BearingAssemblyInput } from '../engine/bearingContext';
 import type { DisplayEdge } from '../engine/mesh';
 import { centreOf, oneBody, refOf, selectedBodies } from './bodyRef';
@@ -50,18 +54,19 @@ import { printerProfile, processProfile } from '../library/materials';
 import { featureId } from '../engine/ids';
 import { coded, refusal } from '../engine/refusal';
 import { mirrorReplacementPlane } from '../engine/mirrorReplacement';
-import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, draftPulls, readDraftPull, type DraftPull } from './draftInputs';
+import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, draftPulls, originalCylinderDraftSelection, readDraftPull, type DraftPull } from './draftInputs';
 import { splitPlaneHandle } from './splitPlaneHandle';
 import { holeCircleCentreProblem, holeRowSpacingProblem } from './holePatternInput';
 
 export interface FaceSel { body: number; face: number }
 export interface EdgeSel { body: number; edge: number }
+export interface VertexSel { body: number; at: [number, number, number] }
 /** `sketches`: finished sketches picked as profiles (node indices; see app/profiles.ts). */
 /** `vertices`: corners picked (ends of edges), by body and position. */
-export interface Selection { faces: FaceSel[]; edges: EdgeSel[]; bodies: number[]; sketches?: number[]; profileRegions?: { sketch: number; indices: number[] }; vertices?: { body: number; at: [number, number, number] }[] }
+export interface Selection { faces: FaceSel[]; edges: EdgeSel[]; bodies: number[]; sketches?: number[]; profileRegions?: { sketch: number; indices: number[] }; vertices?: VertexSel[] }
 /** `direct`: the direct curves and surfaces picked (their ids). */
 /** placedPartCount overrides the evaluated document for assembly-only availability after metadata-only edits. */
-export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; doc: StudioDoc; bodies: BodyResult[]; selection: Selection; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput }
+export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; doc: StudioDoc; bodies: BodyResult[]; selection: Selection; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput }
 
 export type Values = Record<string, number | string>;
 /** `when`: shown (and required) only for these values. */
@@ -125,7 +130,9 @@ export interface HandleSpec {
   /** Offset a straight arrow across its projected axis so nearby arrows remain distinct. */
   screenOffset?: number;
   /** An angle handle: an arc about `axis` through `centre` from `from` (then `at` and `dir` are unused). */
-  arc?: { centre: [number, number, number]; axis: [number, number, number]; from: [number, number, number] };
+  arc?: { centre: [number, number, number]; axis: [number, number, number]; from: [number, number, number];
+    /** Measure this opt-in angle in its actual world plane, rather than its screen image. */
+    worldPlane?: true };
   /** What its readout counts in (default mm; an arc's degrees). */
   unit?: string;
   /** A puck that drags `key` along `dir` and `pair.key` along `pair.dir` at once (a centre on a face). */
@@ -133,6 +140,7 @@ export interface HandleSpec {
 }
 
 export { centreOf, refOf, selectedBodies };
+export { cornerOf } from './moveCommand';
 
 /**
  * A selection carried onto newly evaluated bodies: each face, edge and body to the one of the same body
@@ -193,10 +201,6 @@ function priorRectangularCutProblem(ctx: Ctx, label: string) {
   return why ? coded('BAD_REFERENCE', why) : null;
 }
 
-/** The current display bounds corner; Move arithmetic must not quantize authored coordinates. */
-export function cornerOf(b: BodyResult | null | undefined): [number, number, number] {
-  return b ? [...b.mesh.bounds.min] as [number, number, number] : [0, 0, 0];
-}
 /** The hole axis and entry side of a face normal along ±X, ±Y or ±Z. */
 function holeAxis(n: readonly number[]): { axis: Axis; side: 'min' | 'max' } | null {
   const k = [0, 1, 2].find(i => Math.abs(Math.abs(n[i]) - 1) < 1e-6);
@@ -327,7 +331,7 @@ function oriented(cmd: Command): Command {
       return hs.map(h => h.pair
         // The puck slides the base across the face (the values of the two axes in it).
         ? { ...h, at: pivot, key: 'xyz'[a], dir: unitOf(a), pair: { key: 'xyz'[b], dir: unitOf(b) } }
-        : { ...h, at: turn(h.at), dir: turnDir(h.dir), ...(h.arc ? { arc: { centre: turn(h.arc.centre), axis: turnDir(h.arc.axis), from: turn(h.arc.from) } } : {}) });
+        : { ...h, at: turn(h.at), dir: turnDir(h.dir), ...(h.arc ? { arc: { ...h.arc, centre: turn(h.arc.centre), axis: turnDir(h.arc.axis), from: turn(h.arc.from) } } : {}) });
     }),
   };
 }
@@ -360,6 +364,8 @@ function draftOf(ctx: Ctx, pull: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' = 'z', leg
   const picks = ctx.selection.faces; if (!picks.length) return 'Pick side faces of one body to draft (Shift-click for more).';
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
   const body = ctx.bodies[picks[0].body]; if (!body) return 'Pick side faces of one body to draft (Shift-click for more).';
+  const cylinder = originalCylinderDraftSelection(ctx, pull);
+  if (cylinder) return { body, faces: cylinder.faces, extrude: null };
   const faces = picks.map(f => body.mesh.faces[f.face]), axis = 'xyz'.indexOf(pull.slice(-1));
   if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[axis]) > 1e-6)) return `A draft takes flat side faces, square to ${pull.toUpperCase()} (the pull).`;
   const names = faces.flatMap(f => f.name.split('+'));
@@ -371,6 +377,8 @@ function draftOf(ctx: Ctx, pull: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' = 'z', leg
 
 const draftEnds = new WeakMap<StudioDoc, Map<string, number | undefined>>();
 function selectedDraftEnd(ctx: Ctx, pull: DraftPull): number | undefined {
+  const cylinder = originalCylinderDraftSelection(ctx, pull);
+  if (cylinder) return cylinder.end;
   const body = ctx.bodies[ctx.selection.faces[0]?.body];
   if (!body) return undefined;
   const key = body.key + '/' + pull, entries = draftEnds.get(ctx.doc) ?? new Map<string, number | undefined>();
@@ -479,6 +487,7 @@ const allCommands: Command[] = [
   ...profileCommands,
   deleteFaceCommand,
   replaceFaceCommand,
+  pivotFaceCommand,
   ...sheetCommands,
   ...frameCommands,
   ...fitCommands,
@@ -795,67 +804,12 @@ const allCommands: Command[] = [
       return withNode(ctx.doc, { kind: 'decimate', parent: refOf(body), ratio: keep / 100, ...(maxError > 0 ? { maxError } : {}), ...(crease > 0 ? { featureAngle: crease } : {}) });
     },
   },
-  {
-    id: 'shell', label: 'Shell', icon: 'cad-shell', hint: 'Hollow a body, leaving the picked faces open', group: 'modify', keywords: 'hollow wall thickness case enclosure',
-    available: ctx => selectedBodies(ctx.selection).length === 1 ? ok : no('Select the faces to open (Shift-click for more), or a body to hollow closed.'),
-    fields: (ctx, values) => {
-      const wall: Field = { key: 't', label: 'Wall', kind: 'mm', min: 0.1 };
-      const target = boxShellSelection(ctx);
-      if (!target) return [wall];
-      const mode: Field = { key: 'wallMode', label: 'Wall thickness', kind: 'choice',
-        options: [{ value: 'uniform', label: 'Uniform' }, { value: 'per-face', label: 'Per face' }] };
-      return [mode, ...(values?.wallMode === 'per-face' ? target.walls.map(side =>
-        ({ key: side.key, label: side.label, kind: 'mm' as const, min: 0.1 })) : [wall])];
-    },
-    defaults: ctx => {
-      const target = boxShellSelection(ctx);
-      return target ? { t: 2, wallMode: 'uniform', ...Object.fromEntries(target.walls.map(side => [side.key, 2])) } : { t: 2 };
-    },
-    // The wall: an arrow into the body from the (first) open face; deeper is thicker.
-    handles: (ctx, v) => {
-      if (v.wallMode === 'per-face') return [];
-      const f = ctx.selection.faces[0], face = f && ctx.bodies[f.body]?.mesh.faces[f.face]; if (!face || face.kind !== 'plane') return [];
-      const n = face.normal, t = Number(v.t);
-      return [{ key: 't', at: [face.centroid[0] - n[0] * t, face.centroid[1] - n[1] * t, face.centroid[2] - n[2] * t], dir: [-n[0], -n[1], -n[2]], min: 0.1, step: 0.5 }];
-    },
-    build: (ctx, v) => {
-      if (v.wallMode === 'per-face') return buildBoxWallShell(ctx, v);
-      const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
-      const open = [...new Set(ctx.selection.faces.filter(f => f.body === ctx.bodies.indexOf(body)).flatMap(f => body.mesh.faces[f.face].name.split('+')))];
-      return withNode(ctx.doc, { kind: 'shell', parent: refOf(body), thickness: Number(v.t), open });
-    },
-  },
+  shellCommand,
   // Sketch a profile beside the axis; finishing it offers the revolve (about the sketch's Y axis by default).
   // Sketch the bottom section; finishing it lofts it to a top section above.
   // Sketch a section; finishing it sweeps it along a run, a bend and a run.
-  {
-    id: 'move', label: 'Move', icon: 'cad-move', hint: 'Move a body: drag the arrows, or type Δ or a position', shortcut: 'G', group: 'modify', keywords: 'translate position',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to move.'),
-    // By Δ, or to a position: where the body's box corner (its least X, Y, Z) lands; each pair follows the other.
-    fields: () => [{ key: 'x', label: 'ΔX', kind: 'mm' }, { key: 'y', label: 'ΔY', kind: 'mm' }, { key: 'z', label: 'ΔZ', kind: 'mm' },
-      { key: 'ax', label: 'To X', kind: 'mm' }, { key: 'ay', label: 'To Y', kind: 'mm' }, { key: 'az', label: 'To Z', kind: 'mm' }],
-    // Nothing moved until a value is typed or the gizmo dragged.
-    defaults: ctx => { const m = cornerOf(oneBody(ctx)); return { x: 0, y: 0, z: 0, ax: m[0], ay: m[1], az: m[2] }; },
-    derive: (ctx, v, changed) => {
-      const m = cornerOf(oneBody(ctx)), out = { ...v };
-      ['x', 'y', 'z'].forEach((k, i) => {
-        if (changed.includes('a' + k)) out[k] = Number(v['a' + k]) - m[i];
-        else out['a' + k] = m[i] + Number(v[k]);
-      });
-      return out;
-    },
-    build: (ctx, v) => withNode(ctx.doc, { kind: 'translate', parent: refOf(oneBody(ctx)!), offset: [Number(v.x), Number(v.y), Number(v.z)] }),
-  },
-  {
-    id: 'rotate', label: 'Rotate', icon: 'cad-rotate', hint: 'Turn a body about an axis through its centre', shortcut: 'R', group: 'modify', keywords: 'turn spin',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to rotate.'),
-    fields: () => [{ key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'z', label: 'Z' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] },
-      { key: 'angle', label: 'Angle', kind: 'deg', min: -360, max: 360, step: 15 },
-      { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' }],
-    // About the axis through the body's centre (where the gizmo sits); nothing turned until typed or dragged.
-    defaults: ctx => { const c = centreOf(oneBody(ctx)); return { axis: 'z', angle: 0, px: c[0], py: c[1], pz: c[2] }; },
-    build: (ctx, v) => withNode(ctx.doc, { kind: 'rotate', parent: refOf(oneBody(ctx)!), axis: v.axis as Axis, angle: Number(v.angle), pivot: [Number(v.px), Number(v.py), Number(v.pz)] }),
-  },
+  moveCommand,
+  rotateCommand,
   {
     id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body about its centre: drag the gizmo’s cube or type the factor', group: 'modify', keywords: 'resize enlarge shrink factor',
     available: ctx => oneBody(ctx) ? ok : no('Select one body to scale.'),
@@ -892,7 +846,7 @@ const allCommands: Command[] = [
       : v.planeFace ? [{ label: 'Plane face', text: String(v.planeFace), done: true },
         { label: 'Fixed plane', text: 'Uses this face’s current plane position. Later face changes do not move the mirror plane.', done: true }] : []),
       ...(oneBody(ctx)?.sheet ? [{ label: 'Flat pattern', text: v.result === 'reflected'
-        ? 'Reflected body only supports the YZ plane at X = 0. Flat-pattern availability depends on the evaluated result.'
+        ? `${mirrorReplacementPlane} Flat-pattern availability depends on the evaluated result.`
         : 'Original and reflection creates a solid result without a sheet-metal flat pattern.', done: false }] : []),
     ],
     onPick: (ctx, v, hit) => {
@@ -913,8 +867,9 @@ const allCommands: Command[] = [
       const body = refOf(selected);
       if (v.result === 'reflected') {
         if (!selected.sheet) throw refusal('SHEET_PICK', 'Select a sheet-metal body for Reflected body only.');
-        if (v.plane !== 'yz' || Number(v.at) !== 0) throw refusal('SHEET_VALUE', mirrorReplacementPlane);
-        return withNode(ctx.doc, { kind: 'mirror', parent: body, plane: 'yz', keep: false });
+        const { plane, at } = mirrorRecipeValues(v);
+        if (at !== 0) throw refusal('SHEET_VALUE', mirrorReplacementPlane);
+        return withNode(ctx.doc, { kind: 'mirror', parent: body, plane, keep: false });
       }
       return appendMirrorRecipe(ctx.doc, body, v, !selected.sheet);
     },
@@ -1115,6 +1070,7 @@ const allCommands: Command[] = [
   { id: 'subd-edit', label: 'Edit cage', icon: 'cad-subd', hint: 'Edit a SubD body\u2019s cage: pick vertices, edges or faces; move, extrude, insert loops, bridge, fill, weld, crease, mirror', group: 'modify', keywords: 'subd subdivision cage edit vertex edge face loop extrude crease mirror',
     available: ctx => subdNodeOf(ctx) !== null ? ok : no('Pick a SubD body (its cage is edited).'), action: 'cage' },
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
+  ATTACHED_RIB,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

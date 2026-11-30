@@ -9,6 +9,8 @@ import { keptAt, projectLoop, trimmedMesh, type TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
 import { refusal } from './refusal';
 import { measureCurveCurvature } from './edgeCurvature';
+import { buildPlanarTangentFill } from './planarTangentFill';
+import { buildGuidedJunction, measureGuidedJunction } from './guidedJunction';
 
 export interface DirectObject {
   id: string; name: string; source: string; geometry: string; hidden?: boolean;
@@ -182,6 +184,42 @@ function wholeSurfaceOf(d: DirectGeometry, id: string, operation: string): Surfa
   const picked = selectedSurface(d, id);
   requireWholeSurface(picked.object, operation, 'DIRECT_VALUE');
   return picked.surface;
+}
+
+function fillDonor(d: DirectGeometry, ids: readonly string[], donorId: string, operation: string): Surface {
+  for (const id of [...ids, donorId]) {
+    const matches = d.objects.filter(item => item.id === id);
+    if (matches.length !== 1 || matches[0].hidden)
+      throw refusal('DIRECT_PICK', 'Select visible original curves and one visible adjacent surface.');
+  }
+  return wholeSurfaceOf(d, donorId, operation);
+}
+
+interface GuidedFillSources { seam: string; first: string; second: string; guide: string; donor: string }
+const guidedFillTrim = (): TrimLoop[] => [{ keep: 'inside', uv: [[0, 0], [1, 0], [0, 1]] }];
+
+function guidedFillInput(d: DirectGeometry, picks: GuidedFillSources, surfaceId: string) {
+  const { seam, first, second, guide, donor } = picks, ids = [seam, first, second, guide];
+  if (new Set([...ids, donor]).size !== 5)
+    throw refusal('DIRECT_PICK', 'Select three different boundary curves, one interior guide and one adjacent surface.');
+  const adjacent = fillDonor(d, ids, donor, 'Guided Fill');
+  return { seam: curveOf(d, seam), left: curveOf(d, first), right: curveOf(d, second), guide: curveOf(d, guide), donor: adjacent, surfaceId };
+}
+
+/** Read evidence only if these exact current inputs reproduce the stored support and UV trim. */
+export function measureDirectGuidedFill(d: DirectGeometry, picks: GuidedFillSources, id: string) {
+  const matches = d.objects.filter(item => item.id === id);
+  const result = matches.length === 1 && !matches[0].hidden ? matches[0] : null;
+  if (!result || Object.values(picks).includes(id))
+    throw refusal('DIRECT_PICK', 'Use the exact visible Guided Fill result ID from the rendered Direct objects.');
+  const trim = result.trims;
+  if (!trim || trim.length !== 1 || trim[0].keep !== 'inside' || trim[0].uv.length !== 3
+    || !trim[0].uv.every(([u, v], i) => Object.is(u, i === 1 ? 1 : 0) && Object.is(v, i === 2 ? 1 : 0)))
+    throw refusal('DIRECT_VALUE', 'The stored Guided Fill must retain its original triangular trim.');
+  const measured = measureGuidedJunction(guidedFillInput(d, picks, result.geometry));
+  if (measured.source !== d.sources[result.source] || measured.surface.id !== result.geometry)
+    throw refusal('DIRECT_VALUE', 'The stored Guided Fill no longer matches these exact selected inputs.');
+  return measured.evidence;
 }
 
 /** Copy accepted trim metadata before the new direct object is published. */
@@ -493,21 +531,10 @@ export const directOps = {
    */
   fill(d: DirectGeometry, ids: string[]) {
     if (ids.length !== 4) throw refusal('DIRECT_LOOP', 'Pick four curves that meet end to end in a loop.');
-    const cs = ids.map(id => curveOf(d, id)), at = (c: Curve, s: number) => { const [a, b] = curveDomain(c); return evaluateCurve(c, a + (b - a) * s); };
-    const end = (c: Curve, k: 0 | 1) => at(c, k), gap = (p: readonly number[], q: readonly number[]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-    const size = Math.max(...cs.flatMap(c => [0, 0.5, 1].map(s => gap(at(c, s), end(cs[0], 0))))), tol = 1e-4 * Math.max(1, size);
-    // Chain them: each next curve starts (or, reversed, ends) where the last one ended.
-    const loop: { c: Curve; flip: boolean }[] = [{ c: cs[0], flip: false }], left = cs.slice(1);
-    while (left.length) {
-      const last = loop[loop.length - 1], tip = end(last.c, last.flip ? 0 : 1);
-      const k = left.findIndex(c => gap(end(c, 0), tip) < tol || gap(end(c, 1), tip) < tol);
-      if (k < 0) throw refusal('DIRECT_LOOP', 'The four curves do not meet end to end: each must start where another ends.');
-      const c = left.splice(k, 1)[0]; loop.push({ c, flip: gap(end(c, 0), tip) >= tol });
-    }
-    if (gap(end(loop[3].c, loop[3].flip ? 0 : 1), end(loop[0].c, 0)) >= tol) throw refusal('DIRECT_LOOP', 'The curves do not close into a loop.');
+    const loop = chainFillLoop(ids.map(id => curveOf(d, id)));
     const exact = exactFill(d, loop);
     if (exact) return exact;
-    const side = (k: number) => (s: number) => at(loop[k].c, loop[k].flip ? 1 - s : s);
+    const side = (k: number) => (s: number) => atFillFraction(loop[k].c, loop[k].flip ? 1 - s : s);
     // Bottom C0(u) = side 0, right D1(v) = side 1, top C2(u) = side 2 backwards, left D0(v) = side 3 backwards.
     const C0 = side(0), D1 = side(1), C2 = (u: number) => side(2)(1 - u), D0 = (v: number) => side(3)(1 - v);
     // (16 × 16 samples: the most poles a surface of the source language takes each way.)
@@ -518,6 +545,26 @@ export const directOps = {
     }));
     const fit = interpolateSurfacePlain(grid);
     return add(d, [], surfacesSource('fill', [fit]), [{ geometry: 's1', name: 'Filled surface' }]);
+  },
+  /** Keep all inputs and add an exact patch with G1 at the selected planar seam. */
+  fillTangent(d: DirectGeometry, ids: readonly string[], seamId: string, donorId: string): DirectGeometry {
+    if (ids.length !== 4 || !ids.includes(seamId) || new Set([...ids, donorId]).size !== 5)
+      throw refusal('DIRECT_PICK', 'Select four different boundary curves, one seam and one adjacent surface.');
+    const donor = fillDonor(d, ids, donorId, 'Tangent Fill');
+    const ordered = [seamId, ...ids.filter(id => id !== seamId)];
+    const boundaries = exactFillBoundaries(chainFillLoop(ordered.map(id => curveOf(d, id)), true));
+    const made = buildPlanarTangentFill(boundaries, donor, fresh(usedIds(d), 'tangent_fill'));
+    return add(d, [], made.source, [{ geometry: made.surface.id, name: 'Tangent Fill' }]);
+  },
+  /** Create an independent open patch with three boundaries and one interior guide. */
+  fillGuidedJunction(d: DirectGeometry, ids: readonly string[], seamId: string, guideId: string, donorId: string): DirectGeometry {
+    if (ids.length !== 4 || !ids.includes(seamId) || !ids.includes(guideId) || seamId === guideId
+      || new Set([...ids, donorId]).size !== 5)
+      throw refusal('DIRECT_PICK', 'Select three different boundary curves, one interior guide and one adjacent surface.');
+    const [first, second] = ids.filter(id => id !== seamId && id !== guideId);
+    const picks = { seam: seamId, first, second, guide: guideId, donor: donorId };
+    const made = buildGuidedJunction(guidedFillInput(d, picks, fresh(usedIds(d), 'guided_fill')));
+    return add(d, [], made.source, [{ geometry: made.surface.id, name: 'Guided Fill', trims: guidedFillTrim() }]);
   },
   /**
    * The surface run on past one of its edges along its tangent there by `distance` mm (re-fitted as a bicubic B-spline).
@@ -724,20 +771,51 @@ export function surfaceIntersection(d: DirectGeometry, a: string, b: string): { 
   return { direct, count: curves.length };
 }
 
+type FillSide = { c: Curve; flip: boolean };
+
+function atFillFraction(curve: Curve, fraction: number) {
+  const [a, b] = curveDomain(curve);
+  return evaluateCurve(curve, a + (b - a) * fraction);
+}
+
+/** Chain each next curve from the previous end. Exact consumers certify corners after the shared ordering step. */
+function chainFillLoop(curves: Curve[], exact = false): FillSide[] {
+  const gap = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const start = atFillFraction(curves[0], 0);
+  const size = Math.max(...curves.flatMap(curve => [0, 0.5, 1].map(t => gap(atFillFraction(curve, t), start))));
+  const tolerance = 1e-4 * Math.max(1, size);
+  const connects = (a: readonly number[], b: readonly number[]) => exact ? gap(a, b) === 0 : gap(a, b) < tolerance;
+  const loop: FillSide[] = [{ c: curves[0], flip: false }], left = curves.slice(1);
+  while (left.length) {
+    const last = loop[loop.length - 1], tip = atFillFraction(last.c, last.flip ? 0 : 1);
+    const k = left.findIndex(curve => connects(atFillFraction(curve, 0), tip) || connects(atFillFraction(curve, 1), tip));
+    if (k < 0) throw refusal('DIRECT_LOOP', 'The four curves do not meet end to end: each must start where another ends.');
+    const curve = left.splice(k, 1)[0];
+    loop.push({ c: curve, flip: !connects(atFillFraction(curve, 0), tip) });
+  }
+  const last = loop[3];
+  if (!connects(atFillFraction(last.c, last.flip ? 0 : 1), start))
+    throw refusal('DIRECT_LOOP', 'The curves do not close into a loop.');
+  return loop;
+}
+
 /** A Bezier side as the loop runs it: reversed, its poles (and weights) in the other order; its [0,1] knots are symmetric. */
 function runAs(c: Curve, flip: boolean): Curve {
   return flip ? { ...c, controlPoints: [...c.controlPoints].reverse(), weights: [...c.weights].reverse() } : c;
+}
+function exactFillBoundaries(loop: readonly FillSide[]) {
+  return { bottom: runAs(loop[0].c, loop[0].flip), right: runAs(loop[1].c, loop[1].flip),
+    top: runAs(loop[2].c, !loop[2].flip), left: runAs(loop[3].c, !loop[3].flip) };
 }
 /**
  * The exact Coons patch of a chained loop when all four sides are polynomial Bezier spans the kernel admits, or null
  * (then the caller samples). Bottom = side 0, right = side 1, top = side 2 and left = side 3, the last two run backwards.
  */
-function exactFill(d: DirectGeometry, loop: readonly { c: Curve; flip: boolean }[]): DirectGeometry | null {
+function exactFill(d: DirectGeometry, loop: readonly FillSide[]): DirectGeometry | null {
   const used = usedIds(d), surfaceId = fresh(used, 'fill');
   let made: ReturnType<typeof buildBezierCoonsSurface>;
   try {
-    made = buildBezierCoonsSurface({ bottom: runAs(loop[0].c, loop[0].flip), right: runAs(loop[1].c, loop[1].flip),
-      top: runAs(loop[2].c, !loop[2].flip), left: runAs(loop[3].c, !loop[3].flip) }, { surfaceId });
+    made = buildBezierCoonsSurface(exactFillBoundaries(loop), { surfaceId });
   } catch { return null; }
   return add(d, [], made.source, [{ geometry: made.surface.id, name: 'Filled surface' }]);
 }
@@ -753,6 +831,8 @@ function freshPrefix(used: Set<string>, stem: string, max = 20): string {
 
 export interface DirectDisplay {
   id: string; name: string; kind: 'curve' | 'surface';
+  /** Transient line overlay without a pick target or a document object. */
+  preview?: true;
   /** Surfaces: a triangle mesh (mm); curves: line segments (pairs of points). */
   positions: Float32Array; normals?: Float32Array; indices?: Uint32Array;
   /** Curves: the control polygon; surfaces: the control net rows and columns (segments). */

@@ -25,6 +25,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises';
 import { join, resolve, relative, sep } from 'node:path';
 import { createServer } from 'vite';
+import { installStudioOriginRoutes } from './flow-network.mjs';
 
 /** sha256 hex digest of a string or buffer. */
 export const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -87,6 +88,7 @@ export async function runOracleFile({
  * Create a flow: asserts the env, makes the output folder, writes the oracle script and returns the flow object (page helpers, report, receipt). Options:
  * name (file prefix), envFrozen (env var that must be '1'), output (artifact dir), qualification, limits, initialFiles (frozen subset), requiredFrozen (must be in the capsule), extraFrozen (more frozen files),
  * viteAliases (optional explicit source aliases for isolated workspace dependencies; caller freezes changed sources), oracleSource (python text), inspectorSource (TS text for the bundled product inspector), snapshotExtra (page function adding fields to every snapshot).
+ * studioOriginOnly blocks service workers and installs the local-origin routes before the first page navigation.
  */
 export async function createFlow(options) {
   const { name, envFrozen, qualification, limits = [], initialFiles = [], requiredFrozen = [], extraFrozen = [], oracleSource, inspectorSource, snapshotExtra } = options;
@@ -153,12 +155,18 @@ export async function createFlow(options) {
   /** Open a fresh 1440 x 1000 desktop context and wait for the WebGPU viewport. */
   f.newPage = async ({ deviceScaleFactor = 1, backend = 'webgpu' } = {}) => {
     if (f.context) { await f.context.close(); report.cleanup.push('CONTEXT_CLOSED'); }
-    const contextOptions = { viewport: { width: 1440, height: 1000 }, deviceScaleFactor };
+    const url = f.server.resolvedUrls.local[0];
+    const contextOptions = { viewport: { width: 1440, height: 1000 }, deviceScaleFactor,
+      ...(options.studioOriginOnly ? { serviceWorkers: 'block' } : {}) };
     f.context = options.createContext ? await options.createContext(contextOptions) : await f.browser.newContext(contextOptions);
+    if (options.studioOriginOnly) {
+      report.network ??= [];
+      report.network.push(await installStudioOriginRoutes(f.context, url));
+    }
     const page = f.page = await f.context.newPage();
     page.on('pageerror', e => report.errors.push(e.stack ?? String(e))); page.on('console', m => { if (m.type() === 'error') report.consoleErrors.push(m.text()); });
     page.on('download', d => report.downloads.push({ phase: f.phase, suggestedFilename: d.suggestedFilename() })); page.on('dialog', d => d.accept());
-    await page.goto(f.server.resolvedUrls.local[0], { timeout: options.navigationTimeoutMs ?? 30000 }); await page.waitForSelector(`.viewport[data-renderer="${backend}"]`, { timeout: 30000 }); await f.ready();
+    await page.goto(url, { timeout: options.navigationTimeoutMs ?? 30000 }); await page.waitForSelector(`.viewport[data-renderer="${backend}"]`, { timeout: 30000 }); await f.ready();
   };
   /** Open a model file through the file input and wait for `nodeCount` nodes. */
   f.openFile = async (file, nodeCount) => { await f.page.setInputFiles('input[aria-label="Model file"]', file); await f.page.waitForFunction(n => window.__studioDoc?.nodes?.length === n, nodeCount, { timeout: 60000 }); await f.ready(); };
@@ -282,7 +290,7 @@ export async function createFlow(options) {
 
   /** Source capsule, inspector build, frozen capsule (compared with the initial subset), Vite server on a free port (watch changes into report.changes) and one headless Chrome (WebGPU). */
   f.start = async () => {
-    const initial = [...initialFiles, ownFile];
+    const initial = [...initialFiles, ownFile, ...(options.studioOriginOnly ? ['apps/cad-studio/test/flow-network.mjs'] : [])];
     report.sourceBefore = await f.capsule('initial-subset', initial); report.sourceBeforeCount = Object.keys(report.sourceBefore).length;
     const buildInputs = inspectorSource ? await f.buildInspector(inspectorSource) : [];
     const studioFiles = (await readdir(join(app, 'src'), { recursive: true })).filter(file => /\.(ts|tsx|css)$/.test(file)).map(file => join(app, 'src', file));

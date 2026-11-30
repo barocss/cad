@@ -35,14 +35,19 @@ export function ProposalBrowser({ controller, reviewRecovery = 'Finish or cancel
           const distanceMate = placed?.kind === 'ready' ? placed.distanceMate : undefined;
           const delta = placed?.kind === 'ready' ? placed.volumeChange : 0;
           const dv = shown && delta !== null ? volumeOf(ghost.bodies) - base + delta : null;
+          const stockRemoved = shown && !stale && !reviewBlocked ? controller.proposalOverlay?.stockRemovedMM3 : undefined;
+          const volumeLabel = stockRemoved === undefined ? 'Volume change' : 'Output volume change';
           return <div key={p.id} className={'proposal ' + p.status + ' risk-' + p.risk.level} role="listitem" aria-label={`Proposal ${p.id}`}>
             <div className="proposal-title"><b>{p.id}</b> {p.title} <span className={'risk-badge ' + p.risk.level} title={`${p.risk.features_touched} features touched · ${p.risk.references_broken} references broken${p.risk.hard_requirements_changed.length ? ` · hard requirements ${p.risk.hard_requirements_changed.join(', ')}` : ''}${p.risk.approval.length ? ` · always needs approval: ${p.risk.approval.join(', ')}` : ''}`}>{p.risk.level} risk</span></div>
             <div className="muted">{stale ? <b className="stale">stale · </b> : p.rebased ? 'rebased · ' : ''}{partial ? 'Original proposal: ' : ''}{p.summary}{p.risk.references_broken ? ` · ${p.risk.references_broken} reference${p.risk.references_broken > 1 ? 's' : ''} broken` : ''}{p.risk.hard_requirements_changed.length ? ` · hard ${p.risk.hard_requirements_changed.join(', ')}` : ''}{p.risk.approval.length ? ` · needs you (${p.risk.approval.join(', ')})` : ''} · {p.by.agent}{p.by.model ? ` (${p.by.model})` : ''}</div>
             {p.plan && <div className="proposal-plan">{p.plan}</div>}
             {shown && fresh && !sheetOnly && (problem ? <div className="muted proposal-dv">{problem}</div>
               : distanceMate ? <div className="mono proposal-dv">{ghost.after ? 'after' : 'before'} · Distance <span aria-label="Mate distance preview">{fmt(ghost.after ? distanceMate.after : distanceMate.before)} mm</span></div>
-              : <div className="mono proposal-dv">{ghost.after ? 'after' : 'before'} · Volume change <span aria-label="Volume change">{!massReady ? '…' : dv === null ? 'unavailable'
-                : `${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv))} mm³${!placed && base ? ` (${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv) / base * 100)}%)` : ''}`}</span></div>)}
+              : <>
+                {stockRemoved !== undefined && <div className="mono proposal-dv">Stock removed <span aria-label="Stock removed">{fmt(stockRemoved)} mm³</span></div>}
+                <div className="mono proposal-dv">{ghost.after ? 'after' : 'before'} · {volumeLabel} <span aria-label={volumeLabel}>{!massReady ? '…' : dv === null ? 'unavailable'
+                  : `${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv))} mm³${!placed && base ? ` (${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv) / base * 100)}%)` : ''}`}</span></div>
+              </>)}
             {shown && drawingCallouts && <ProposalDrawingCallouts result={drawingCallouts} />}
             {shown && !ghost.atomic && ghost.parts.length > 1 && <div className="proposal-parts" role="group" aria-label={`${p.id} features`}>{ghost.parts.map(q => <label key={q.id} className={'proposal-part ' + q.kind}>
               <input type="checkbox" aria-label={`Keep ${q.id}`} disabled={q.kind === 'deleted' || proposalBusy} checked={!ghost.leaveOut.includes(q.id)} onChange={e => void tickPart(q.id, e.currentTarget.checked)} />

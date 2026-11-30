@@ -94,7 +94,9 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       return { ...node, parent: ref(node.parent), ...(node.source ? { source: ref(node.source) } : {}) };
     case 'chamfer': case 'fillet': return { ...node, parent: ref(node.parent), edges: node.edges.map(name) };
     case 'sheet-flange': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
-    case 'draft': case 'full-round': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
+    case 'draft': return { ...node, parent: ref(node.parent), faces: node.faces.map(name),
+      ...(node.hingeEdge !== undefined ? { hingeEdge: name(node.hingeEdge) } : {}) };
+    case 'full-round': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
     case 'replace-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])],
       target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } };
     case 'offset-face':
@@ -105,7 +107,10 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
     case 'face-thread': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
     case 'shell': return { ...node, parent: ref(node.parent), open: node.open.map(name) };
-    case 'shell-walls': return { ...node, parent: ref(node.parent), opening: name(node.opening),
+    case 'shell-walls': return { ...node, parent: ref(node.parent), opening: node.opening === null ? null : name(node.opening),
+      ...(node.secondOpening === undefined ? {} : { secondOpening: name(node.secondOpening) }),
+      ...(node.thirdOpening === undefined ? {} : { thirdOpening: name(node.thirdOpening) }),
+      ...(node.fourthOpening === undefined ? {} : { fourthOpening: name(node.fourthOpening) }),
       walls: Object.fromEntries(Object.entries(node.walls).map(([face, thickness]) => [name(face), thickness])) };
     default: return { ...node, parent: ref(node.parent) };
   }

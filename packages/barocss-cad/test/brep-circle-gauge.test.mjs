@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBrep, lineCurve, validateCurve, evaluateCurve, checkBrep, tessellateBrep, projectBrepHiddenLines, evaluateCadPart } from '../dist/index.js';
+import { booleanAnalytic, brepMassProperties, buildBrep, lineCurve, validateCurve, evaluateCurve, checkBrep, tessellateBrep, projectBrepHiddenLines, evaluateCadPart } from '../dist/index.js';
 import { circleOf } from '../dist/brep/brep-tessellate.js';
 
 const TOP = { toward: [0, 0, 1], up: [0, 1, 0] };
@@ -104,7 +104,6 @@ test('free global-gauge circles keep analytic output at original clipped paramet
     assert.equal(wire(curve), before);
   }
 });
-
 test('the same native half-sheet edge gains analytic output with unchanged unit mesh and no source rewrite', () => {
   const unit = sheet(circle()), scaledCurve = circle(2), scaled = sheet(scaledCurve), before = wire(scaled);
   valid(unit); valid(scaled); assert.equal(scaled.edges.find(e => e.id === 'arc').curve, scaledCurve);
@@ -121,11 +120,38 @@ test('analytic global-gauge recognition retains genuine foreground occlusion', (
     { id: 's', kind: 'sketch', profile: 'rectangle', min: [-2, 3], max: [2, 7] }, { id: 'e', kind: 'extrude', sketch: 's', height: 2 },
   ] }).outputs[0].brep;
   assert.equal(checkBrep(box, { strict: true }).valid, true);
-  const curve = circle(2), before = wire({ box, curve });
-  const projection = projectBrepHiddenLines([box], TOP, { ...OPTIONS, curves: [{ name: 'source', curve }] });
-  const edge = projection.edges.find(e => e.name === 'source'); assert.ok(edge);
-  for (const [t, visible] of [[2.5, true], [3, false], [4, true]]) {
-    assert.ok(edge.pieces.some(piece => piece.visible === visible && piece.ink !== false && piece.curve.kind === 'arc' && onArc(sourcePoint(t), piece.curve)), `native t=${t}, visible=${visible}`);
+  const curve = circle(2), cap = sheet(curve), before = wire({ box, curve, cap });
+  for (const [projection, edgeName] of [
+    [projectBrepHiddenLines([box], TOP, { ...OPTIONS, curves: [{ name: 'source', curve }] }), 'source'],
+    [projectBrepHiddenLines([box, cap], TOP, OPTIONS), 'arc'],
+  ]) {
+    const edge = projection.edges.find(e => e.name === edgeName); assert.ok(edge);
+    for (const [t, visible] of [[2.5, true], [3, false], [4, true]]) {
+      assert.ok(edge.pieces.some(piece => piece.visible === visible && piece.ink !== false && piece.curve.kind === 'arc' && onArc(sourcePoint(t), piece.curve)), `native t=${t}, visible=${visible}`);
+    }
   }
-  assert.equal(wire({ box, curve }), before);
+  assert.equal(wire({ box, curve, cap }), before);
+});
+
+function cylinder(id, radius, from, height) {
+  return evaluateCadPart({format:'barocss-cad-part',version:1,units:'mm',parameters:{},features:[
+    {id:id+'s',kind:'sketch',profile:'circle',center:[0,0],radius},
+    {id,kind:'extrude',sketch:id+'s',from,height},
+  ]}).outputs[0].brep;
+}
+
+test('one common gauge preserves cylindrical and native through-bore Boolean results', () => {
+  const source = cylinder('stock', 6, 0, 8), scaled = structuredClone(source);
+  for (const edge of scaled.edges) if (edge.curve.degree === 2) edge.curve.weights = edge.curve.weights.map(w => 2*w);
+  for (const face of scaled.faces) if (face.surface.kind === 'surface' && face.surface.degreeU === 2)
+    face.surface.weights = face.surface.weights.map(row => row.map(w => 2*w));
+  const before = wire(scaled), tool = cylinder('cutter',2,-1,10);
+  for (const input of [source,scaled]) {
+    assert.ok(checkBrep(input,{strict:true}).valid);
+    const cut = booleanAnalytic(input,tool,'difference');
+    const strict = checkBrep(cut,{strict:true});
+    assert.ok(strict.valid,strict.issues.join('\n'));
+    assert.ok(Math.abs(brepMassProperties(cut,1).volume - 256*Math.PI) < 1e-7);
+  }
+  assert.equal(wire(scaled),before);
 });

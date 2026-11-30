@@ -5,7 +5,7 @@
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
-    "runtimeExports": 748,
+    "runtimeExports": 751,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
     "sourceChangeNotes": "Committed kernel milestone575f37eac contains the bounded cam extrusion and convex outer cylinder rim corrections. Its fresh scoped compatibility receipt is separate from unfinished generator qualification. Later core changes require fresh affected checks or exact owning-source reuse proof. Spring exact-field/C0 experiments remain outside production."
   },
@@ -175,7 +175,7 @@
         "prep-thicken-flat-both",
         "prep-draft-one-wall"
       ],
-      "scope": "Only four exact authored body-operation representatives passed13 owner tests,reviewed camera/four/small outputs,180 whole-package tests,106 independent physical vector/SVG/PNG checks,24CLI/API image equality and packed actualCAD\u2192Projection/noDOM. Same-source runtime/type/build results from the first attempt are retained after an external JSON-wire comparison correction; no all-variant or pending-generator image qualification."
+      "scope": "Only four exact authored body-operation representatives passed13 owner tests,reviewed camera/four/small outputs,180 whole-package tests,106 independent physical vector/SVG/PNG checks,24CLI/API image equality and packed actualCAD→Projection/noDOM. Same-source runtime/type/build results from the first attempt are retained after an external JSON-wire comparison correction; no all-variant or pending-generator image qualification."
     },
     {
       "id": "hardware-internal-gear-scoped-20261128",
@@ -467,7 +467,7 @@
       "kind": "extrude",
       "owner": "packages/barocss-cad/src/part/part-profile-solid.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:704",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:760",
       "helper": "profileSolidOperation",
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -524,14 +524,14 @@
       "kind": "revolve",
       "owner": "packages/barocss-cad/src/part/part-profile-solid.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:704",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:760",
       "helper": "profileSolidOperation",
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-tagged-revolve",
-        "note": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending."
+        "note": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000π; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending."
       },
       "status": "current-pass",
       "evidence": [
@@ -551,7 +551,7 @@
           "case": "prep-tagged-revolve"
         }
       ],
-      "scopeNotes": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending.",
+      "scopeNotes": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000π; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending.",
       "historicalOrSelectedRepresentativeBeforeBodyStage": {
         "state": "recorded",
         "source": "packages/barocss-cad/conformance/r10/coaxial-cone-rim.json",
@@ -561,14 +561,14 @@
         "case": "prep-tagged-revolve",
         "status": "current-pass",
         "evidence": "body-operations-four-scoped-20261128",
-        "scope": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending."
+        "scope": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000π; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending."
       }
     },
     {
       "kind": "union",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 705,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:705",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:761",
       "helper": null,
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -648,7 +648,7 @@
       "kind": "difference",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 705,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:705",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:761",
       "helper": null,
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -723,7 +723,7 @@
       "kind": "intersect",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 705,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:705",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:761",
       "helper": null,
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -789,7 +789,7 @@
       "kind": "rib",
       "owner": "packages/barocss-cad/src/part/part-prismatic-detail.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:735",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:791",
       "helper": "prismaticDetailOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -817,7 +817,7 @@
       "kind": "rectangular-relief",
       "owner": "packages/barocss-cad/src/part/part-prismatic-detail.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:735",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:791",
       "helper": "prismaticDetailOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -853,7 +853,7 @@
       "kind": "profile-relief",
       "owner": "packages/barocss-cad/src/part/part-prismatic-detail.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:735",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:791",
       "helper": "prismaticDetailOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -881,7 +881,7 @@
       "kind": "cylindrical-wrap",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 736,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:736",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:792",
       "helper": null,
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -908,7 +908,7 @@
       "kind": "full-round",
       "owner": "packages/barocss-cad/src/part/part-face-finish.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:750",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:806",
       "helper": "faceFinishOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -935,7 +935,7 @@
       "kind": "face-thread",
       "owner": "packages/barocss-cad/src/part/part-face-finish.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:750",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:806",
       "helper": "faceFinishOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1013,7 +1013,7 @@
       "kind": "face-fillet",
       "owner": "packages/barocss-cad/src/part/part-face-fillet.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:896",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:973",
       "helper": "faceFilletOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1040,7 +1040,7 @@
       "kind": "hole",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 898,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:898",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:975",
       "helper": null,
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1084,7 +1084,7 @@
       "kind": "blind-drill-hole",
       "owner": "packages/barocss-cad/src/part/part-blind-drill-hole.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:897",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:974",
       "helper": "blindDrillHoleOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1111,7 +1111,7 @@
           "case": "blind-drill-hole-top-regular-halfcone-seam"
         }
       ],
-      "scopeNotes": "Owning D2241 correction restores the actual regular half-cone join classification. Four modes each retain exact six native TOP boundary owners, full entrance/stock intervals, 24 rim plus 4 stock ink witnesses, and six fixed \u00b1radial blue/no-black/no-gray witnesses. Default custom camera main/small is bounded to existing frame/size/ink checks. Fresh full Projection 237 passed after qualified focus16 reuse; no all-cone or complete continuous contour theorem. Prior recorded failure remains an explicit historical variant.",
+      "scopeNotes": "Owning D2241 correction restores the actual regular half-cone join classification. Four modes each retain exact six native TOP boundary owners, full entrance/stock intervals, 24 rim plus 4 stock ink witnesses, and six fixed ±radial blue/no-black/no-gray witnesses. Default custom camera main/small is bounded to existing frame/size/ink checks. Fresh full Projection 237 passed after qualified focus16 reuse; no all-cone or complete continuous contour theorem. Prior recorded failure remains an explicit historical variant.",
       "variants": [
         {
           "id": "original-blind-halfcone-top-before-owning-fix",
@@ -1134,7 +1134,7 @@
       "kind": "translate",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1161,7 +1161,7 @@
       "kind": "rotate",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1213,7 +1213,7 @@
       "kind": "mirror",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1252,7 +1252,7 @@
       "kind": "scale",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1291,7 +1291,7 @@
       "kind": "linear-pattern",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1344,7 +1344,7 @@
       "kind": "linear-feature-pattern",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1383,7 +1383,7 @@
       "kind": "rectangular-feature-pattern",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1422,7 +1422,7 @@
       "kind": "fill-feature-pattern",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1449,7 +1449,7 @@
       "kind": "curve-feature-pattern",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1476,7 +1476,7 @@
       "kind": "circular-pattern",
       "owner": "packages/barocss-cad/src/part/part-transform.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:950",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1031",
       "helper": "transformOperation",
       "group": "placement-patterns",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1503,7 +1503,7 @@
       "kind": "split",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 1014,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1014",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1110",
       "helper": null,
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1535,7 +1535,7 @@
       "kind": "sweep",
       "owner": "packages/barocss-cad/src/part/part-profile-solid.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:704",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:760",
       "helper": "profileSolidOperation",
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1574,7 +1574,7 @@
       "kind": "loft",
       "owner": "packages/barocss-cad/src/part/part-profile-solid.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:704",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:760",
       "helper": "profileSolidOperation",
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1667,7 +1667,7 @@
       "kind": "import",
       "owner": "packages/barocss-cad/src/part/part-mesh.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:953",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1034",
       "helper": "meshOperation",
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1694,7 +1694,7 @@
       "kind": "mesh",
       "owner": "packages/barocss-cad/src/part/part-mesh.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:953",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1034",
       "helper": "meshOperation",
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1726,7 +1726,7 @@
       "kind": "sweep-curve",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 983,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:983",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1064",
       "helper": null,
       "group": "primary-solids",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1753,14 +1753,14 @@
       "kind": "draft",
       "owner": "packages/barocss-cad/src/part/part-face-finish.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:750",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:806",
       "helper": "faceFinishOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-draft-one-wall",
-        "note": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending."
+        "note": "One positive10° native Boolean-cut wall,V4000−1000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending."
       },
       "status": "current-pass",
       "evidence": [
@@ -1780,19 +1780,19 @@
         "source": null,
         "note": "Select a small admitted native case from this owner before implementation."
       },
-      "scopeNotes": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending.",
+      "scopeNotes": "One positive10° native Boolean-cut wall,V4000−1000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending.",
       "bodyRepresentative": {
         "case": "prep-draft-one-wall",
         "status": "current-pass",
         "evidence": "body-operations-four-scoped-20261128",
-        "scope": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending."
+        "scope": "One positive10° native Boolean-cut wall,V4000−1000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending."
       }
     },
     {
       "kind": "offset-face",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 751,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:751",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:807",
       "helper": null,
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1831,7 +1831,7 @@
       "kind": "replace-face",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 838,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:838",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:915",
       "helper": null,
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1870,7 +1870,7 @@
       "kind": "delete-face",
       "owner": "packages/barocss-cad/src/part/part-delete-face.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:894",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:971",
       "helper": "deleteFaceOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1909,7 +1909,7 @@
       "kind": "split-face",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
       "ownerLine": 955,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:955",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1036",
       "helper": null,
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -1964,14 +1964,14 @@
       "kind": "thicken",
       "owner": "packages/barocss-cad/src/part/part-shell.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:981",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1062",
       "helper": "shellOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-thicken-flat-both",
-        "note": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending."
+        "note": "One actual mesh-backed20×10 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending."
       },
       "status": "current-pass",
       "evidence": [
@@ -1991,19 +1991,19 @@
         "source": null,
         "note": "Select a small admitted native case from this owner before implementation."
       },
-      "scopeNotes": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending.",
+      "scopeNotes": "One actual mesh-backed20×10 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending.",
       "bodyRepresentative": {
         "case": "prep-thicken-flat-both",
         "status": "current-pass",
         "evidence": "body-operations-four-scoped-20261128",
-        "scope": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending."
+        "scope": "One actual mesh-backed20×10 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending."
       }
     },
     {
       "kind": "band-surface",
       "owner": "packages/barocss-cad/src/part/part-band.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:982",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1063",
       "helper": "bandOperation",
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2084,7 +2084,7 @@
       "kind": "subd",
       "owner": "packages/barocss-cad/src/part/part-mesh.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:953",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1034",
       "helper": "meshOperation",
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2120,7 +2120,7 @@
       "kind": "sew",
       "owner": "packages/barocss-cad/src/part/part-mesh.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:953",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1034",
       "helper": "meshOperation",
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2152,7 +2152,7 @@
       "kind": "spur-gear",
       "owner": "packages/barocss-cad/src/part/part-gears.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1012",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1108",
       "helper": "gearOperation",
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2184,7 +2184,7 @@
       "kind": "spur-rack",
       "owner": "packages/barocss-cad/src/part/part-gears.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1012",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1108",
       "helper": "gearOperation",
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2220,7 +2220,7 @@
       "kind": "internal-gear",
       "owner": "packages/barocss-cad/src/part/part-gears.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1012",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1108",
       "helper": "gearOperation",
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2254,7 +2254,7 @@
       "kind": "bevel-gear",
       "owner": "packages/barocss-cad/src/part/part-gears.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1012",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1108",
       "helper": "gearOperation",
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2290,7 +2290,7 @@
       "kind": "worm",
       "owner": "packages/barocss-cad/src/part/part-gears.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1012",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1108",
       "helper": "gearOperation",
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2317,7 +2317,7 @@
       "kind": "worm-wheel",
       "owner": "packages/barocss-cad/src/part/part-gears.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1012",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1108",
       "helper": "gearOperation",
       "group": "gears",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2344,7 +2344,7 @@
       "kind": "spring",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2380,7 +2380,7 @@
       "kind": "cam",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2416,7 +2416,7 @@
       "kind": "sprocket",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2452,7 +2452,7 @@
       "kind": "pulley",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2488,7 +2488,7 @@
       "kind": "belt",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2524,7 +2524,7 @@
       "kind": "coupling",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "mechanisms",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2562,7 +2562,7 @@
       "kind": "connector-opening",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2589,7 +2589,7 @@
       "kind": "connector-body",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2623,7 +2623,7 @@
       "kind": "gusset",
       "owner": "packages/barocss-cad/src/part/part-frame.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:951",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1032",
       "helper": "frameOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2650,7 +2650,7 @@
       "kind": "end-cap",
       "owner": "packages/barocss-cad/src/part/part-frame.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:951",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1032",
       "helper": "frameOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2677,7 +2677,7 @@
       "kind": "weld-bead",
       "owner": "packages/barocss-cad/src/part/part-frame.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:951",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1032",
       "helper": "frameOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2704,7 +2704,7 @@
       "kind": "shaft",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2748,7 +2748,7 @@
       "kind": "key",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2775,7 +2775,7 @@
       "kind": "keyway",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2802,7 +2802,7 @@
       "kind": "retaining-ring",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2829,7 +2829,7 @@
       "kind": "oring-gland",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2856,7 +2856,7 @@
       "kind": "oring",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2883,7 +2883,7 @@
       "kind": "bearing",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2922,7 +2922,7 @@
       "kind": "pin",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2949,7 +2949,7 @@
       "kind": "thread",
       "owner": "packages/barocss-cad/src/part/part-machine.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1013",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1109",
       "helper": "machineOperation",
       "group": "hardware",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -2985,7 +2985,7 @@
       "kind": "separate",
       "owner": "packages/barocss-cad/src/part/part-mesh.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:953",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1034",
       "helper": "meshOperation",
       "group": "booleans-partition",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3012,7 +3012,7 @@
       "kind": "decimate",
       "owner": "packages/barocss-cad/src/part/part-mesh.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:953",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1034",
       "helper": "meshOperation",
       "group": "representations",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3039,7 +3039,7 @@
       "kind": "sheet-base",
       "owner": "packages/barocss-cad/src/part/part-sheet.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:952",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1033",
       "helper": "sheetOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3089,7 +3089,7 @@
       "kind": "sheet-contour",
       "owner": "packages/barocss-cad/src/part/part-sheet.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:952",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1033",
       "helper": "sheetOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3139,7 +3139,7 @@
       "kind": "frame",
       "owner": "packages/barocss-cad/src/part/part-frame.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:951",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1032",
       "helper": "frameOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3171,7 +3171,7 @@
       "kind": "frame-member",
       "owner": "packages/barocss-cad/src/part/part-frame.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:951",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1032",
       "helper": "frameOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3221,7 +3221,7 @@
       "kind": "sheet-corner-relief",
       "owner": "packages/barocss-cad/src/part/part-sheet.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:952",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1033",
       "helper": "sheetOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3254,7 +3254,7 @@
       "kind": "sheet-flange",
       "owner": "packages/barocss-cad/src/part/part-sheet.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:952",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1033",
       "helper": "sheetOperation",
       "group": "sheet-frame",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3287,14 +3287,14 @@
       "kind": "shell",
       "owner": "packages/barocss-cad/src/part/part-shell.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:981",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1062",
       "helper": "shellOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
       "representative": {
         "state": "current",
         "source": "packages/barocss-cad-projection/examples/body-operation-inputs.ts#prep-shell-open-box",
-        "note": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified."
+        "note": "One40×30×20 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified."
       },
       "status": "current-pass",
       "evidence": [
@@ -3319,19 +3319,19 @@
         "source": "packages/barocss-cad/conformance/r11/shell-conic-box-closed.json",
         "note": "Existing native conformance input selected for a Projection attempt; its kernel oracle is not a Projection pass."
       },
-      "scopeNotes": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified.",
+      "scopeNotes": "One40×30×20 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified.",
       "bodyRepresentative": {
         "case": "prep-shell-open-box",
         "status": "current-pass",
         "evidence": "body-operations-four-scoped-20261128",
-        "scope": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified."
+        "scope": "One40×30×20 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified."
       }
     },
     {
       "kind": "shell-walls",
       "owner": "packages/barocss-cad/src/part/part-shell.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:981",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1062",
       "helper": "shellOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3358,7 +3358,7 @@
       "kind": "chamfer",
       "owner": "packages/barocss-cad/src/part/part-finish.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1045",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1141",
       "helper": "finishOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3411,7 +3411,7 @@
       "kind": "fillet",
       "owner": "packages/barocss-cad/src/part/part-finish.ts",
       "ownerLine": 1,
-      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1045",
+      "dispatch": "packages/barocss-cad/src/part/part-model.ts:1141",
       "helper": "finishOperation",
       "group": "features-finishes",
       "outputRoute": "native-brep-or-explicit-empty/refusal",
@@ -3773,6 +3773,7 @@
         "serializeXYCirclePrismDocument",
         "stepGeometryRecipeKey",
         "stepMeshes",
+        "stepProductNameHasLoss",
         "stepTessellatedChars",
         "writeDxf"
       ],
@@ -3977,6 +3978,7 @@
         "prismaticContains",
         "rayHit",
         "regionInteriorPoint",
+        "resolveSplitTopologySource",
         "revolutionOf",
         "rowKFactor",
         "sectionTableProblem",
@@ -3985,6 +3987,7 @@
         "solveXYCircularNumericalSketch",
         "solveXYNumericalSketch",
         "solveXYNumericalSketchPoints",
+        "splitTopologyEvolutionOf",
         "spurGearPairNominal",
         "stepSizeProblem",
         "subdSummary",
@@ -4472,7 +4475,7 @@
     {
       "name": "assertValidBrep",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 349,
+      "line": 356,
       "declaration": "FunctionDeclaration",
       "signature": "BrepCheckReport",
       "family": "queries-reports-sampling",
@@ -4789,7 +4792,7 @@
     {
       "name": "booleanAnalytic",
       "owner": "packages/barocss-cad/src/brep/analytic-boolean.ts",
-      "line": 1541,
+      "line": 1697,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -4950,7 +4953,7 @@
     {
       "name": "booleanPrismatic",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 123,
+      "line": 124,
       "declaration": "FunctionDeclaration",
       "signature": "PrismaticSolid",
       "family": "profiles-cages-intermediate",
@@ -4992,7 +4995,7 @@
     {
       "name": "BrepError",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 63,
+      "line": 68,
       "declaration": "ClassDeclaration",
       "signature": null,
       "family": "errors-constants-types",
@@ -5020,7 +5023,7 @@
     {
       "name": "brepFromPrismatic",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 171,
+      "line": 172,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -5062,7 +5065,7 @@
     {
       "name": "brepMassProperties",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 142,
+      "line": 152,
       "declaration": "FunctionDeclaration",
       "signature": "MassProperties",
       "family": "queries-reports-sampling",
@@ -5076,7 +5079,7 @@
     {
       "name": "brepSurfaceArea",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 119,
+      "line": 122,
       "declaration": "FunctionDeclaration",
       "signature": "number",
       "family": "queries-reports-sampling",
@@ -5180,7 +5183,7 @@
     {
       "name": "buildBrep",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 372,
+      "line": 379,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -6111,7 +6114,7 @@
     {
       "name": "CadPartError",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 89,
+      "line": 91,
       "declaration": "ClassDeclaration",
       "signature": null,
       "family": "errors-constants-types",
@@ -6125,7 +6128,7 @@
     {
       "name": "CadPartLimits",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 103,
+      "line": 105,
       "declaration": "variable",
       "signature": "Object.freeze({ features: 512, parameters: 256, points: 1024, edges: 64, copies: 64, fileBytes: 4 << 20, stepBytes: 32 << 20, stepTessellatedBytes: 128 << 20, length: 10000, meshTr",
       "family": "queries-reports-sampling",
@@ -6335,7 +6338,7 @@
     {
       "name": "checkBrep",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 180,
+      "line": 185,
       "declaration": "FunctionDeclaration",
       "signature": "BrepCheckReport",
       "family": "queries-reports-sampling",
@@ -6391,7 +6394,7 @@
     {
       "name": "checkOutput",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 1330,
+      "line": 1427,
       "declaration": "FunctionDeclaration",
       "signature": "BrepCheckReport",
       "family": "queries-reports-sampling",
@@ -6789,7 +6792,7 @@
     {
       "name": "coedgeVertices",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 170,
+      "line": 175,
       "declaration": "FunctionDeclaration",
       "signature": "[string, string]",
       "family": "other-helpers-and-boundaries",
@@ -6803,7 +6806,7 @@
     {
       "name": "combineMassProperties",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 197,
+      "line": 207,
       "declaration": "FunctionDeclaration",
       "signature": "MassProperties",
       "family": "queries-reports-sampling",
@@ -6831,7 +6834,7 @@
     {
       "name": "compareValidationProperties",
       "owner": "packages/barocss-cad/src/io/step-import.ts",
-      "line": 1271,
+      "line": 1284,
       "declaration": "FunctionDeclaration",
       "signature": "{ readonly volume?: ValidationCheck; readonly area?: ValidationCheck; readonly centroid?: ValidationCheck; readonly ok: boolean }",
       "family": "queries-reports-sampling",
@@ -7585,7 +7588,7 @@
     {
       "name": "draftedExtrusion",
       "owner": "packages/barocss-cad/src/features/drafted-extrusion.ts",
-      "line": 60,
+      "line": 63,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -7935,7 +7938,7 @@
     {
       "name": "emptyCadPart",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 521,
+      "line": 533,
       "declaration": "variable",
       "signature": "(): CadPartDocument => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [] })",
       "family": "other-helpers-and-boundaries",
@@ -7991,7 +7994,7 @@
     {
       "name": "evaluateCadPart",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 303,
+      "line": 305,
       "declaration": "FunctionDeclaration",
       "signature": "CadPartSnapshot",
       "family": "authored-native-evaluation",
@@ -8278,7 +8281,7 @@
     {
       "name": "exportStep",
       "owner": "packages/barocss-cad/src/io/step.ts",
-      "line": 71,
+      "line": 86,
       "declaration": "FunctionDeclaration",
       "signature": "string",
       "family": "io-persistence",
@@ -8292,7 +8295,7 @@
     {
       "name": "exportStl",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 1332,
+      "line": 1429,
       "declaration": "FunctionDeclaration",
       "signature": "Uint8Array",
       "family": "io-persistence",
@@ -8608,7 +8611,7 @@
     {
       "name": "faceGeometry",
       "owner": "packages/barocss-cad/src/brep/analytic-boolean.ts",
-      "line": 1520,
+      "line": 1676,
       "declaration": "FunctionDeclaration",
       "signature": "FaceGeometry",
       "family": "other-helpers-and-boundaries",
@@ -8622,7 +8625,7 @@
     {
       "name": "FACET_EXPLODE_TRIANGLES",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 143,
+      "line": 145,
       "declaration": "variable",
       "signature": "16000",
       "family": "errors-constants-types",
@@ -8636,7 +8639,7 @@
     {
       "name": "FACET_PREVIEW_TRIANGLES",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 145,
+      "line": 147,
       "declaration": "variable",
       "signature": "5000",
       "family": "errors-constants-types",
@@ -8849,7 +8852,7 @@
     {
       "name": "finishBrepEdges",
       "owner": "packages/barocss-cad/src/blend/edge-finish.ts",
-      "line": 55,
+      "line": 59,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -8954,7 +8957,7 @@
     {
       "name": "flatPatternOf",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 1334,
+      "line": 1431,
       "declaration": "FunctionDeclaration",
       "signature": "FlatPattern",
       "family": "other-helpers-and-boundaries",
@@ -9189,7 +9192,7 @@
     {
       "name": "importStep",
       "owner": "packages/barocss-cad/src/io/step-import.ts",
-      "line": 608,
+      "line": 621,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -9224,7 +9227,7 @@
     {
       "name": "insertCurveKnot",
       "owner": "packages/barocss-cad/src/nurbs/curves/curve-knot-insertion.ts",
-      "line": 128,
+      "line": 129,
       "declaration": "FunctionDeclaration",
       "signature": "CurveKnotInsertionResult",
       "family": "owned-geometry-builders",
@@ -9690,7 +9693,7 @@
     {
       "name": "isFacetFace",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 75,
+      "line": 80,
       "declaration": "variable",
       "signature": "(face: { readonly surface: Surface | FacetPatch }) => face.surface.kind === 'facets'",
       "family": "errors-constants-types",
@@ -9816,7 +9819,7 @@
     {
       "name": "isPrismaticSolidError",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 41,
+      "line": 42,
       "declaration": "variable",
       "signature": "(e: unknown): e is KernelError & { readonly code: 'PRISMATIC_SOLID' } => isFrom<'PRISMATIC_SOLID'>(e, 'prismatic-solid')",
       "family": "errors-constants-types",
@@ -9886,7 +9889,7 @@
     {
       "name": "isSolidMassError",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 36,
+      "line": 38,
       "declaration": "variable",
       "signature": "(e: unknown): e is KernelError & { readonly code: 'SOLID_MASS' } => isFrom<'SOLID_MASS'>(e, 'solid-mass')",
       "family": "errors-constants-types",
@@ -10016,7 +10019,7 @@
     {
       "name": "lineCurve",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 412,
+      "line": 419,
       "declaration": "variable",
       "signature": "(id: string, a: Point, b: Point): Curve => ({ kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [[...a] as Point, [...b] as Point], weights: [1, 1] })",
       "family": "other-helpers-and-boundaries",
@@ -10044,7 +10047,7 @@
     {
       "name": "loadCadPart",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 515,
+      "line": 527,
       "declaration": "FunctionDeclaration",
       "signature": "CadPartSnapshot",
       "family": "authored-native-evaluation",
@@ -10215,7 +10218,7 @@
     {
       "name": "massPropertiesOf",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 1318,
+      "line": 1415,
       "declaration": "FunctionDeclaration",
       "signature": "MassProperties",
       "family": "other-helpers-and-boundaries",
@@ -10313,7 +10316,7 @@
     {
       "name": "mergeBreps",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 415,
+      "line": 422,
       "declaration": "FunctionDeclaration",
       "signature": "Brep",
       "family": "native-brep-builders",
@@ -10334,7 +10337,7 @@
     {
       "name": "MESH_PLANAR_LIMIT",
       "owner": "packages/barocss-cad/src/io/step.ts",
-      "line": 61,
+      "line": 76,
       "declaration": "variable",
       "signature": "250_000",
       "family": "errors-constants-types",
@@ -10348,7 +10351,7 @@
     {
       "name": "MESH_PLANAR_TRIANGLES",
       "owner": "packages/barocss-cad/src/io/step.ts",
-      "line": 59,
+      "line": 74,
       "declaration": "variable",
       "signature": "5000",
       "family": "errors-constants-types",
@@ -10558,7 +10561,7 @@
     {
       "name": "nurbsOf",
       "owner": "packages/barocss-cad/src/brep/brep-core.ts",
-      "line": 71,
+      "line": 76,
       "declaration": "FunctionDeclaration",
       "signature": "Surface",
       "family": "surface-builders-and-operations",
@@ -10648,7 +10651,7 @@
     {
       "name": "outputOf",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 497,
+      "line": 509,
       "declaration": "FunctionDeclaration",
       "signature": "CadPartOutput",
       "family": "native-brep-builders",
@@ -11150,7 +11153,7 @@
     {
       "name": "prismaticContains",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 139,
+      "line": 140,
       "declaration": "FunctionDeclaration",
       "signature": "boolean",
       "family": "other-helpers-and-boundaries",
@@ -11164,7 +11167,7 @@
     {
       "name": "prismaticExtrude",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 60,
+      "line": 61,
       "declaration": "FunctionDeclaration",
       "signature": "PrismaticSolid",
       "family": "profiles-cages-intermediate",
@@ -11178,7 +11181,7 @@
     {
       "name": "prismaticFromProfile",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 76,
+      "line": 77,
       "declaration": "FunctionDeclaration",
       "signature": "PrismaticSolid",
       "family": "profiles-cages-intermediate",
@@ -11192,7 +11195,7 @@
     {
       "name": "prismaticMassProperties",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 53,
+      "line": 55,
       "declaration": "FunctionDeclaration",
       "signature": "MassProperties",
       "family": "queries-reports-sampling",
@@ -11206,7 +11209,7 @@
     {
       "name": "prismaticSolidError",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 39,
+      "line": 40,
       "declaration": "variable",
       "signature": "(detail: string) => kernelRefusal('prismatic-solid', 'PRISMATIC_SOLID', 'Prismatic solid: ' + detail) as KernelError & { readonly code: 'PRISMATIC_SOLID' }",
       "family": "errors-constants-types",
@@ -11220,7 +11223,7 @@
     {
       "name": "prismaticVolume",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 135,
+      "line": 136,
       "declaration": "variable",
       "signature": "(s: PrismaticSolid) => s.slabs.reduce((v, x) => v + x.regions.reduce((a, r) => a + regionArea(r), 0) * (x.z1 - x.z0), 0)",
       "family": "queries-reports-sampling",
@@ -11234,7 +11237,7 @@
     {
       "name": "projectBrepHiddenLines",
       "owner": "packages/barocss-cad/src/brep/brep-hidden-line.ts",
-      "line": 132,
+      "line": 174,
       "declaration": "FunctionDeclaration",
       "signature": "BrepProjection",
       "family": "projection-engine",
@@ -11481,7 +11484,7 @@
     {
       "name": "reevaluate",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 504,
+      "line": 516,
       "declaration": "FunctionDeclaration",
       "signature": "CadPartSnapshot",
       "family": "authored-native-evaluation",
@@ -11655,6 +11658,20 @@
       "signature": "CadGeometryReferenceResult",
       "family": "queries-reports-sampling",
       "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "resolveSplitTopologySource",
+      "owner": "packages/barocss-cad/src/part/split-topology-evolution.ts",
+      "line": 168,
+      "declaration": "FunctionDeclaration",
+      "signature": "SplitTopologyResolution",
+      "family": "other-helpers-and-boundaries",
+      "outputRoute": "none-report/query/math/manufacturing/intermediate",
       "status": "not-projectable",
       "evidence": [],
       "representative": null,
@@ -11856,7 +11873,7 @@
     {
       "name": "sampleCurveWideAdaptive",
       "owner": "packages/barocss-cad/src/nurbs/source-wide/curve-wide-adaptive-sampling.ts",
-      "line": 324,
+      "line": 247,
       "declaration": "FunctionDeclaration",
       "signature": "WideAdaptiveCurveSamplingResult",
       "family": "curve-builders-and-operations",
@@ -11910,7 +11927,7 @@
     {
       "name": "saveCadPart",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 512,
+      "line": 524,
       "declaration": "variable",
       "signature": "(snapshot: CadPartSnapshot): string => JSON.stringify(snapshot.document, (_, v) => isMeshArray(v) ? Array.from(v) : v) + '\\n'",
       "family": "io-persistence",
@@ -12277,7 +12294,7 @@
     {
       "name": "solidMassError",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 34,
+      "line": 36,
       "declaration": "variable",
       "signature": "(detail: string) => kernelRefusal('solid-mass', 'SOLID_MASS', 'Mass properties: ' + detail) as KernelError & { readonly code: 'SOLID_MASS' }",
       "family": "errors-constants-types",
@@ -12291,7 +12308,7 @@
     {
       "name": "solidMassFromIntegrals",
       "owner": "packages/barocss-cad/src/brep/solid-mass.ts",
-      "line": 39,
+      "line": 41,
       "declaration": "FunctionDeclaration",
       "signature": "MassProperties",
       "family": "other-helpers-and-boundaries",
@@ -12515,7 +12532,7 @@
     {
       "name": "splitFaceAlongCurve",
       "owner": "packages/barocss-cad/src/brep/analytic-boolean.ts",
-      "line": 1694,
+      "line": 1931,
       "declaration": "FunctionDeclaration",
       "signature": "FaceSplit",
       "family": "native-brep-builders",
@@ -12535,7 +12552,7 @@
     {
       "name": "splitFaceAlongIsocline",
       "owner": "packages/barocss-cad/src/brep/analytic-boolean.ts",
-      "line": 1705,
+      "line": 1942,
       "declaration": "FunctionDeclaration",
       "signature": "FaceSplit",
       "family": "native-brep-builders",
@@ -12595,6 +12612,20 @@
       "evidence": [],
       "representative": null,
       "nextAction": "Qualify the geometry-bearing result route and select a bounded representative after its owning feature stage.",
+      "evidenceCases": []
+    },
+    {
+      "name": "splitTopologyEvolutionOf",
+      "owner": "packages/barocss-cad/src/part/split-topology-evolution.ts",
+      "line": 153,
+      "declaration": "FunctionDeclaration",
+      "signature": "SplitTopologyEvolutionReceipt",
+      "family": "other-helpers-and-boundaries",
+      "outputRoute": "none-report/query/math/manufacturing/intermediate",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
       "evidenceCases": []
     },
     {
@@ -12849,7 +12880,7 @@
     {
       "name": "stepGeometryRecipeKey",
       "owner": "packages/barocss-cad/src/io/step-import.ts",
-      "line": 241,
+      "line": 254,
       "declaration": "FunctionDeclaration",
       "signature": "string",
       "family": "io-persistence",
@@ -12863,7 +12894,7 @@
     {
       "name": "stepMeshes",
       "owner": "packages/barocss-cad/src/io/step-import.ts",
-      "line": 1205,
+      "line": 1218,
       "declaration": "FunctionDeclaration",
       "signature": "{ name: string; positions: Float64Array; indices: Uint32Array }[] | null",
       "family": "io-persistence",
@@ -12875,9 +12906,23 @@
       "evidenceCases": []
     },
     {
+      "name": "stepProductNameHasLoss",
+      "owner": "packages/barocss-cad/src/io/step.ts",
+      "line": 31,
+      "declaration": "variable",
+      "signature": "(s: string): boolean => replaceNameControls(s) !== s",
+      "family": "io-persistence",
+      "outputRoute": "none-or-decoded-geometry-needs-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
       "name": "stepSizeProblem",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 110,
+      "line": 112,
       "declaration": "FunctionDeclaration",
       "signature": "string | null",
       "family": "other-helpers-and-boundaries",
@@ -12891,7 +12936,7 @@
     {
       "name": "stepTessellatedChars",
       "owner": "packages/barocss-cad/src/io/step-import.ts",
-      "line": 1218,
+      "line": 1231,
       "declaration": "FunctionDeclaration",
       "signature": "number",
       "family": "io-persistence",
@@ -12905,7 +12950,7 @@
     {
       "name": "stepValidationProperties",
       "owner": "packages/barocss-cad/src/io/step-import.ts",
-      "line": 1246,
+      "line": 1259,
       "declaration": "FunctionDeclaration",
       "signature": "StepValidationProperties",
       "family": "queries-reports-sampling",
@@ -13010,7 +13055,7 @@
     {
       "name": "surfaceAreaOf",
       "owner": "packages/barocss-cad/src/part/part-model.ts",
-      "line": 1325,
+      "line": 1422,
       "declaration": "FunctionDeclaration",
       "signature": "number",
       "family": "other-helpers-and-boundaries",
@@ -13219,7 +13264,7 @@
     {
       "name": "tessellateBrep",
       "owner": "packages/barocss-cad/src/brep/brep-tessellate.ts",
-      "line": 279,
+      "line": 326,
       "declaration": "FunctionDeclaration",
       "signature": "BrepMesh",
       "family": "mesh-array-adapters",
@@ -13575,7 +13620,7 @@
     {
       "name": "transformPrismatic",
       "owner": "packages/barocss-cad/src/features/prismatic-solid.ts",
-      "line": 103,
+      "line": 104,
       "declaration": "FunctionDeclaration",
       "signature": "PrismaticSolid",
       "family": "owned-geometry-builders",
@@ -13715,9 +13760,9 @@
     {
       "name": "triangulatePolygonWithHoles",
       "owner": "packages/barocss-cad/src/brep/brep-tessellate.ts",
-      "line": 173,
+      "line": 188,
       "declaration": "FunctionDeclaration",
-      "signature": "[number, number, number][]",
+      "signature": "Triangle[]",
       "family": "profiles-cages-intermediate",
       "outputRoute": "profile/topology/intermediate-needs-construction",
       "status": "not-projectable",
@@ -15283,7 +15328,7 @@
     {
       "name": "validateWideAdaptiveCurveSamples",
       "owner": "packages/barocss-cad/src/nurbs/source-wide/curve-wide-adaptive-sampling.ts",
-      "line": 488,
+      "line": 411,
       "declaration": "FunctionDeclaration",
       "signature": "WideAdaptiveCurveSamplingReport",
       "family": "queries-reports-sampling",
@@ -15633,7 +15678,7 @@
     {
       "name": "WideAdaptiveCurveSamplingError",
       "owner": "packages/barocss-cad/src/nurbs/source-wide/curve-wide-adaptive-sampling.ts",
-      "line": 21,
+      "line": 22,
       "declaration": "ClassDeclaration",
       "signature": null,
       "family": "errors-constants-types",
@@ -15995,7 +16040,7 @@
         "prep-draft-one-wall"
       ],
       "scope": "Four exact independent body representatives qualified; other modes and pending generator image quality remain open.",
-      "acceptance": "Exact source/selection/protocol/features and three checksum meanings; independent native support/material/trim proof and wrong-geometry controls; current fixed camera,three image sizes,actual SVG/PNG physical witnesses; source freeze,all package/types/lint/build/inventory,packed actual CAD\u2192Projection imports and prior output preservation. Reuse575 compatibility only by full owning-source membership/bytes.",
+      "acceptance": "Exact source/selection/protocol/features and three checksum meanings; independent native support/material/trim proof and wrong-geometry controls; current fixed camera,three image sizes,actual SVG/PNG physical witnesses; source freeze,all package/types/lint/build/inventory,packed actual CAD→Projection imports and prior output preservation. Reuse575 compatibility only by full owning-source membership/bytes.",
       "evidence": [
         "body-operations-four-scoped-20261128"
       ]
@@ -17371,7 +17416,7 @@
             "source": "packages/barocss-cad/conformance/r12c/coupling-stepped-sleeve.json",
             "sha256": "9d3f6ae4da59bc6f430a47dc7e6c7be179151ab3cbfde205d6f03ba5a7ae5c51"
           },
-          "oracleQualification": "Two annuli: \u03c0(15\u00b2 \u2212 6\u00b2)\u00b718 + \u03c0(15\u00b2 \u2212 7\u00b2)\u00b722; the centroid their volumes' weighted mid-heights.",
+          "oracleQualification": "Two annuli: π(15² − 6²)·18 + π(15² − 7²)·22; the centroid their volumes' weighted mid-heights.",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17417,7 +17462,7 @@
             "source": "packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json",
             "sha256": "5dae778f21aefbfd2377df6fa6ff014f09df087296c2a8612c296faa50462365"
           },
-          "oracleQualification": "Pappus: the \u00d8104 \u00d7 28 rim less the bore, less two trapezoids (wb at r 41, wt at r 52) turned about the axis at their centroids.",
+          "oracleQualification": "Pappus: the Ø104 × 28 rim less the bore, less two trapezoids (wb at r 41, wt at r 52) turned about the axis at their centroids.",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17460,7 +17505,7 @@
             "source": "packages/barocss-cad/conformance/r12c/belt-flat-open.json",
             "sha256": "c480686a43022446d34327c7b9824636c0de20a0cc185b09239589b6ba579524"
           },
-          "oracleQualification": "L = 2\u221a(C\u00b2 \u2212 (R1 \u2212 R2)\u00b2) + 2R1(\u03c0 \u2212 acos((R1 \u2212 R2)/C)) + 2R2 acos((R1 \u2212 R2)/C); the band between the path's offsets at \u00b1t/2 has area L\u00b7t (Steiner), \u00d7 w. The centroid: the straight runs' rectangles at their midpoints, the arcs' annular sectors (2/3)(r_o\u00b3 \u2212 r_i\u00b3)/(r_o\u00b2 \u2212 r_i\u00b2)\u00b7sin(\u03b1/2)/(\u03b1/2) along their bisectors.",
+          "oracleQualification": "L = 2√(C² − (R1 − R2)²) + 2R1(π − acos((R1 − R2)/C)) + 2R2 acos((R1 − R2)/C); the band between the path's offsets at ±t/2 has area L·t (Steiner), × w. The centroid: the straight runs' rectangles at their midpoints, the arcs' annular sectors (2/3)(r_o³ − r_i³)/(r_o² − r_i²)·sin(α/2)/(α/2) along their bisectors.",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17541,7 +17586,7 @@
             "source": "packages/barocss-cad/conformance/r12c/sprocket-z17.json",
             "sha256": "43eadb4fcc5296681c0fe864c2d2d52e3aeed0c79e09db48126bd4640c51a2ad"
           },
-          "oracleQualification": "The region's membership (the tip disc less each seat's circle and the gap above its tangent line outside both flank circles) integrated ray by ray, 6000 rays a tooth, transitions bisected; \u00d7 7.",
+          "oracleQualification": "The region's membership (the tip disc less each seat's circle and the gap above its tangent line outside both flank circles) integrated ray by ray, 6000 rays a tooth, transitions bisected; × 7.",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17593,7 +17638,7 @@
             "source": "packages/barocss-cad/conformance/r12c/cam-flat-345.json",
             "sha256": "01224d9ebf75f4e74d7a8d5517d734ad66c876425a208ed10bed53fcc7f83873"
           },
-          "oracleQualification": "The envelope Rot(\u2212\u03b8)(s', r_b + s) (Norton: the contact at s' along the face) by Green's theorem; the modified trapezoid's f from its acceleration shape integrated twice (A = 8\u03c0/(\u03c0 + 2)).",
+          "oracleQualification": "The envelope Rot(−θ)(s', r_b + s) (Norton: the contact at s' along the face) by Green's theorem; the modified trapezoid's f from its acceleration shape integrated twice (A = 8π/(π + 2)).",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17630,7 +17675,7 @@
             "source": "packages/barocss-cad/conformance/r12c/spring-open.json",
             "sha256": "49cb222d301efd9925a3033a90ae1a33bba308491726349cc78881a9b2e80b48"
           },
-          "oracleQualification": "V = \u03c0a\u00b2\u00b7S, S = 2\u03c0n\u221a(R\u00b2 + (p/2\u03c0)\u00b2) (a tube square to its path, Pappus\u2013Guldin; relTol 4e-4 is the 1e-4\u00b7d fit's bound 2\u03c0a\u00b7S\u00b7tol / \u03c0a\u00b2S); the centroid at (0, 0, L0/2), L0 = n p + 2aR/\u221a(R\u00b2 + h\u00b2), the turns whole (the curvature term \u222be1 ds vanishes).",
+          "oracleQualification": "V = πa²·S, S = 2πn√(R² + (p/2π)²) (a tube square to its path, Pappus–Guldin; relTol 4e-4 is the 1e-4·d fit's bound 2πa·S·tol / πa²S); the centroid at (0, 0, L0/2), L0 = n p + 2aR/√(R² + h²), the turns whole (the curvature term ∫e1 ds vanishes).",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17665,7 +17710,7 @@
             "source": "packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json",
             "sha256": "7d3547dd05b0322c9be312c1fda4c502d691bc4e163ab24a7cf16ee753ac8314"
           },
-          "oracleQualification": "test/gear-bevel.test.mjs sectionArea (\u222e(1 \u2212 cos \u03b8) d\u03c6 over the spherical involute outline, 20000 points a flank) \u00d7 (Re\u00b3 \u2212 Ri\u00b3)/3; the centroid by \u222e sin\u00b2\u03b8/2 d\u03c6 \u00d7 (Re\u2074 \u2212 Ri\u2074)/4",
+          "oracleQualification": "test/gear-bevel.test.mjs sectionArea (∮(1 − cos θ) dφ over the spherical involute outline, 20000 points a flank) × (Re³ − Ri³)/3; the centroid by ∮ sin²θ/2 dφ × (Re⁴ − Ri⁴)/4",
           "evidence": [],
           "evidenceCases": [],
           "scope": "Only this standalone source variant; source preparation is not a native/projection pass."
@@ -17727,7 +17772,7 @@
         "case": "r12c-spring-open",
         "nativeProof": "Passed separately.",
         "visualState": "failed actual hidden-interval gaps",
-        "actualMeshContourPoint": "Inside the native surface by0.00074\u20130.02013mm; actual forward hits from p are0.075\u20130.256mm.",
+        "actualMeshContourPoint": "Inside the native surface by0.00074–0.02013mm; actual forward hits from p are0.075–0.256mm.",
         "outsidePrototype": "Native-UV q refinement is approved for outside experiments only. No production fix or final pass. Newton null does not prove no hit.",
         "constraints": "No epsilon/rho/quality/cap growth; preserve all failures and p/q evidence.",
         "outsideExactFieldC0": "Outside predicate/partition counts only; no approved production repair or image qualification. Preserve all failure and null-Newton provenance."
@@ -17847,7 +17892,7 @@
               "case": "prep-tagged-revolve"
             }
           ],
-          "scope": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000\u03c0; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending.",
+          "scope": "Tagged Y-axis annulus,radii5/15,height10,genus1,V2000π; exact rational circular/tagged boundaries and recovered real oblique outer rim. Other axes,angles and profiles remain pending.",
           "cachedAppendControlPlanned": false
         },
         {
@@ -17904,7 +17949,7 @@
             "owner": "packages/barocss-cad/src/part/part-shell.ts:63",
             "preparedInputSha256": "e2d4113ea047584caa73d84973f4d03d1dbcdadfcb25ed19bade2b79c0cd518c",
             "portableInputSha256": "fcaa70cb58de3baa63dbcff6baa413ebd915e8a03759154eb62fffa46cb53b69",
-            "sourceLines": "113\u2013137"
+            "sourceLines": "113–137"
           },
           "oracleQualification": "Independent outer box minus rectangular hollow:40*30*20-36*26*18.",
           "evidence": [
@@ -17916,7 +17961,7 @@
               "case": "prep-shell-open-box"
             }
           ],
-          "scope": "One40\u00d730\u00d720 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified.",
+          "scope": "One40×30×20 open-box shell with2mm wall/floor,V7152; actual trimmed mouth,inner walls and floor. Closed,conic,SubD and other shell modes are not newly qualified.",
           "cachedAppendControlPlanned": true
         },
         {
@@ -18003,7 +18048,7 @@
             "owner": "packages/barocss-cad/src/part/part-shell.ts:40",
             "preparedInputSha256": "6e6396f5c12ecca6a192af9a0368f74155dc38fd3a9dc60f9edadaa69ca3745f",
             "portableInputSha256": "c7348c674dff682aeef4661394f026b2cdea1d29331257d3a1e63692db91863e",
-            "sourceLines": "8\u201317"
+            "sourceLines": "8–17"
           },
           "oracleQualification": "Independent flat patch area20*10 times total thickness2=400; source both-side test explicitly checks z[-1,1].",
           "evidence": [
@@ -18015,7 +18060,7 @@
               "case": "prep-thicken-flat-both"
             }
           ],
-          "scope": "One actual mesh-backed20\u00d710 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending.",
+          "scope": "One actual mesh-backed20×10 flat patch,2mm symmetric thickness,z[-1,1],V400. Other curved/open-sheet/offset modes remain pending.",
           "cachedAppendControlPlanned": false
         },
         {
@@ -18072,7 +18117,7 @@
             "owner": "packages/barocss-cad/src/part/part-face-finish.ts:177",
             "preparedInputSha256": "b57a091daf1552311d01e80d703a71d4961f7b2a464b781ef2bf922824108e74",
             "portableInputSha256": "5a19f3d05ae78a1c40f19a6c87aac565420ce30e6d003a2262db9b505b1a3f76",
-            "sourceLines": "682\u2013696"
+            "sourceLines": "682–696"
           },
           "oracleQualification": "Independent removed wedge:4000-0.5*10*(10*tan(10deg))*20.",
           "evidence": [
@@ -18084,7 +18129,7 @@
               "case": "prep-draft-one-wall"
             }
           ],
-          "scope": "One positive10\u00b0 native Boolean-cut wall,V4000\u22121000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending.",
+          "scope": "One positive10° native Boolean-cut wall,V4000−1000tan10; actual tilted plane/corners and complete RIGHT slope. Other walls,signs and draft modes remain pending.",
           "cachedAppendControlPlanned": true
         }
       ],
@@ -18164,7 +18209,7 @@
                 {
                   "volume": {
                     "value": 28083.5838,
-                    "relTol": 2e-05
+                    "relTol": 0.00002
                   },
                   "centroid": {
                     "value": [
@@ -18172,7 +18217,7 @@
                       0,
                       5
                     ],
-                    "absTol": 1e-06
+                    "absTol": 0.000001
                   },
                   "bodies": 1,
                   "topology": [
@@ -18185,7 +18230,7 @@
                 }
               ],
               "stepRoundTrip": {
-                "relTol": 1e-06
+                "relTol": 0.000001
               }
             }
           },
@@ -18278,7 +18323,7 @@
             "kind": "connector-body",
             "source": "packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json",
             "sourceSha256": "027d8082d141611ef3903b3a06f8d66ef0561844f0f229a6fecee197992f9a0e",
-            "oracle": "The stadium (w \u2212 h)h + \u03c0h\u00b2/4: the panel 8000 less A_o\u00b76.2, its centroid by moments; the body A_b\u00b76.51 from z 3.8 to 10.31 (0.31 out of the face).",
+            "oracle": "The stadium (w − h)h + πh²/4: the panel 8000 less A_o·6.2, its centroid by moments; the body A_b·6.51 from z 3.8 to 10.31 (0.31 out of the face).",
             "expect": {
               "outputs": [
                 {
@@ -18292,7 +18337,7 @@
                       10,
                       4.970171433611321
                     ],
-                    "absTol": 1e-07
+                    "absTol": 1e-7
                   },
                   "bodies": 1,
                   "topology": [
@@ -18313,7 +18358,7 @@
                       10,
                       7.055
                     ],
-                    "absTol": 1e-07
+                    "absTol": 1e-7
                   },
                   "bodies": 1,
                   "topology": [
@@ -18325,7 +18370,7 @@
                 }
               ],
               "stepRoundTrip": {
-                "relTol": 1e-06
+                "relTol": 0.000001
               }
             },
             "selection": "conformance-part-document",
@@ -18391,13 +18436,13 @@
             "kind": "shaft",
             "source": "packages/barocss-cad/conformance/r12c/shaft-steps-fillets.json",
             "sourceSha256": "c1eb7f005c6fa7d0790e17275e5956a7788f297b05e1380dc11b8c787946d5b3",
-            "oracle": "Pappus: \u03c0\u222br(z)\u00b2dz and \u03c0\u222bz\u00b7r(z)\u00b2dz over the half-section (the fillets r_s + \u03c1 \u2212 \u221a(\u03c1\u00b2 \u2212 (z \u2212 z_c)\u00b2), the chamfers linear), by Simpson on 200 000 intervals a piece.",
+            "oracle": "Pappus: π∫r(z)²dz and π∫z·r(z)²dz over the half-section (the fillets r_s + ρ − √(ρ² − (z − z_c)²), the chamfers linear), by Simpson on 200 000 intervals a piece.",
             "expect": {
               "outputs": [
                 {
                   "volume": {
                     "value": 34356.43700341109,
-                    "relTol": 1e-08
+                    "relTol": 1e-8
                   },
                   "centroid": {
                     "value": [
@@ -18405,7 +18450,7 @@
                       0,
                       40.196651745497945
                     ],
-                    "absTol": 1e-06
+                    "absTol": 0.000001
                   },
                   "bodies": 1,
                   "topology": [
@@ -18430,7 +18475,7 @@
                 }
               ],
               "stepRoundTrip": {
-                "relTol": 1e-06
+                "relTol": 0.000001
               }
             },
             "selection": "conformance-part-document",
@@ -18589,13 +18634,13 @@
             "selectionBasis": "Exact positive FINAL-feature literal input.partDocument, all seven features and three outputs",
             "preparedInputSha256": "0dc8bb30e2e49b3183e4256969de1e40a94c010ad510f910546a175dc27d6f34",
             "portableInputSha256": "6f2a9029a731ab5d46132ecae5b2cb17c8a4b4d0a0e76a6774f7ab87d5bdd631",
-            "oracle": "The envelope by Pappus on its rounded section (D139 S0's construction: 19800.6522 mm\u00b3), its centroid at the seat's 30 + B/2; the shaft \u03c0(12.5\u00b2\u00b730 + 10\u00b2\u00b750) less the groove \u03c0(10\u00b2 \u2212 9.5\u00b2)\u00b71.3; the housing \u03c0(35\u00b2 \u2212 23.5\u00b2)\u00b720; their centroids by their moments.",
+            "oracle": "The envelope by Pappus on its rounded section (D139 S0's construction: 19800.6522 mm³), its centroid at the seat's 30 + B/2; the shaft π(12.5²·30 + 10²·50) less the groove π(10² − 9.5²)·1.3; the housing π(35² − 23.5²)·20; their centroids by their moments.",
             "expect": {
               "outputs": [
                 {
                   "volume": {
                     "value": 30394.35914476687,
-                    "relTol": 1e-09
+                    "relTol": 1e-9
                   },
                   "centroid": {
                     "value": [
@@ -18603,7 +18648,7 @@
                       0,
                       35.633102019933176
                     ],
-                    "absTol": 1e-07
+                    "absTol": 1e-7
                   },
                   "bodies": 1,
                   "topology": [
@@ -18616,7 +18661,7 @@
                 {
                   "volume": {
                     "value": 42270.129154050665,
-                    "relTol": 1e-09
+                    "relTol": 1e-9
                   },
                   "centroid": {
                     "value": [
@@ -18624,7 +18669,7 @@
                       0,
                       38
                     ],
-                    "absTol": 1e-07
+                    "absTol": 1e-7
                   },
                   "bodies": 1,
                   "topology": [
@@ -18637,7 +18682,7 @@
                 {
                   "volume": {
                     "value": 19800.652218059236,
-                    "relTol": 1e-09
+                    "relTol": 1e-9
                   },
                   "centroid": {
                     "value": [
@@ -18645,7 +18690,7 @@
                       0,
                       37
                     ],
-                    "absTol": 1e-07
+                    "absTol": 1e-7
                   },
                   "bodies": 1,
                   "topology": [
@@ -18667,7 +18712,7 @@
                 }
               ],
               "stepRoundTrip": {
-                "relTol": 1e-06
+                "relTol": 0.000001
               }
             }
           },
@@ -18742,7 +18787,7 @@
         "completeVisibleInkEntries": 26,
         "maximumMeasuredEnvelopeMm": 0.021204595090682572,
         "maximumMainGeometricEnvelopePx": 0.16433561195278992,
-        "nativeCriterionMm": 1e-08,
+        "nativeCriterionMm": 1e-8,
         "boundedApproximation": true,
         "exactRightContinuityQualified": false,
         "smallUpperChamferCpu": "aggregate-only",
@@ -18788,9 +18833,9 @@
           6,
           16
         ],
-        "sourceMassVolumeRelTol": 1e-09,
-        "sourceCentroidAbsTolMm": 1e-07,
-        "nativeCriterionMm": 1e-08,
+        "sourceMassVolumeRelTol": 1e-9,
+        "sourceCentroidAbsTolMm": 1e-7,
+        "nativeCriterionMm": 1e-8,
         "topStationCircleProbesPerSize": 24,
         "independentSvgAndPngSizes": [
           "900x700",
@@ -18979,7 +19024,7 @@
   "mixedChainScene": {
     "status": "current-pass",
     "nativeSource": "packages/barocss-cad-projection/examples/repeated-loft-fixture.ts",
-    "nativeVariant": "loft\u2192rotate\u2192linear-pattern count2 spacing30 targetr",
+    "nativeVariant": "loft→rotate→linear-pattern count2 spacing30 targetr",
     "sceneRoute": "projectGeometry/projectGeometryFourViews existing public adapters",
     "camera": {
       "position": [
@@ -19061,7 +19106,7 @@
     ],
     "renderFinding": {
       "state": "corrected-exact-spur-triangle-retained",
-      "issue": "Actual generated normalized5-point ring A,B,C,D,B already repeated B. Nonzero BCD triangle plus an exactly reversible B\u2192A\u2192B spur; not merely world-mapping roundoff.",
+      "issue": "Actual generated normalized5-point ring A,B,C,D,B already repeated B. Nonzero BCD triangle plus an exactly reversible B→A→B spur; not merely world-mapping roundoff.",
       "lineObservation": "Derived physical endpoint bound3.614e-8mm; final test bound1e-7mm. Earlier provisional1e-6mm is discarded, not retained as a pass threshold.",
       "debugArtifact": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/mixed-chain/failures/debug-documents.json",
       "compatibility": "CAD835 source hashes remain equal to the previous validated owner manifest. Final affected projection/Agent/Model checks run fresh and are recorded in the external receipt.",
@@ -19535,9 +19580,9 @@
     "original776Variant": {
       "status": "current-pass-bounded",
       "weights": [
-        2e-06,
+        0.000002,
         1,
-        1000000.0
+        1000000
       ],
       "strictValid": true,
       "fixedPeakRawDistanceMM": 0,
@@ -19587,7 +19632,7 @@
       "topQueryLayoutObservations": 30,
       "rightMeshPoints": 5,
       "actualTrianglesPerPoint": 2,
-      "maximumObservedQueryDistanceMM": 6.565726486761041e-06,
+      "maximumObservedQueryDistanceMM": 0.000006565726486761041,
       "rightMaterialInkClearancePixels": "approximately35",
       "mainSmallFrame": "Explicit TOP diagnostic, not assembly custom camera",
       "images": 12,
@@ -19632,8 +19677,8 @@
       "combined-candidate/HELPER_ADAPTATIONS.json",
       "combined-candidate/MASS_COMPAT_ADAPTATIONS.json"
     ],
-    "original777MaximumRawSvgQueryDistanceMM": 6.944559339934877e-05,
-    "original777InsertedPeakSvgDistanceMM": 8.751355027615207e-09,
+    "original777MaximumRawSvgQueryDistanceMM": 0.00006944559339934877,
+    "original777InsertedPeakSvgDistanceMM": 8.751355027615207e-9,
     "additionalCadCounting": "19 executed logical Node tests across five additional files; mass-translation14 includes five loop cases plus nine direct tests"
   },
   "stepImportConformanceCheckpoint": {
@@ -20050,8 +20095,8 @@
     "nativeAndEmittedPointsDistinct": true,
     "eachOwnRayHasCertifiedFrontHit": true,
     "strictViewDepthLowerBoundMM": "99/200",
-    "emittedPointXYEnclosureMM": 1e-08,
-    "originalEdgeToleranceMM": 1e-07,
+    "emittedPointXYEnclosureMM": 1e-8,
+    "originalEdgeToleranceMM": 1e-7,
     "originalInputsTolerancesCapsCameraQ12Unchanged": true,
     "actualSavedMathControls": 17,
     "proofMethod": "Exact Fraction/Bernstein bounds on complete stored native NURBS/selected-face boundaries; no ideal fit.",

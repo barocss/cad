@@ -79,7 +79,7 @@ function unique(values: readonly number[], roundoff: number): number[] {
   return result.sort((a, b) => a - b);
 }
 
-function readSection(brep: Brep, shell: Brep['shells'][number], roundoff: number): Section | undefined {
+export function readRectangularAnnulusSection(brep: Brep, shell: Brep['shells'][number], roundoff: number): Section | undefined {
   const faces = brep.faces.filter(face => shell.faces.includes(face.id));
   if (!shell.closed || faces.length !== 8 || faces.some(face => face.loops.length !== 1
     || brep.loops.find(loop => loop.id === face.loops[0])?.coedges.length !== 4)) return;
@@ -101,7 +101,7 @@ function readSection(brep: Brep, shell: Brep['shells'][number], roundoff: number
   return { radius: (radii[0] + radii[1]) / 2, width: (radii[1] - radii[0]) / 2, height: heights[1] - center, center, walls };
 }
 
-function oriented(section: Section, inward: boolean, roundoff: number): boolean {
+export function rectangularAnnulusOriented(section: Section, inward: boolean, roundoff: number): boolean {
   const sign = inward ? -1 : 1;
   return section.walls.every(wall => wall.kind === 'plane'
     ? Math.abs(dot(wall.normal, Z) - sign * Math.sign(wall.height - section.center)) <= ANGULAR
@@ -119,15 +119,15 @@ function readDuct(brep: Brep, tolerance: number): Duct | undefined {
     geometryScaleMM(brep.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
   const sections: Section[] = [];
   for (const shell of brep.shells) {
-    const section = readSection(brep, shell, roundoff);
+    const section = readRectangularAnnulusSection(brep, shell, roundoff);
     if (!section) return;
     sections.push(section);
   }
   const outer = sections.reduce((a, b) => a.width > b.width ? a : b), inner = sections.filter(section => section !== outer).sort((a, b) => a.center - b.center);
-  if (2 * Math.abs(outer.center) > roundoff || !(outer.radius - outer.width > tolerance) || !oriented(outer, false, roundoff)
+  if (2 * Math.abs(outer.center) > roundoff || !(outer.radius - outer.width > tolerance) || !rectangularAnnulusOriented(outer, false, roundoff)
     || inner.some(section => Math.abs(outer.radius - section.radius) > roundoff || !(outer.width - section.width > 10 * tolerance)
       || !(outer.height - Math.abs(section.center) - section.height > 10 * tolerance && section.width > tolerance && section.height > tolerance)
-      || !oriented(section, true, roundoff))) return;
+      || !rectangularAnnulusOriented(section, true, roundoff))) return;
   if (inner.length === 1 ? 2 * Math.abs(inner[0].center) > roundoff
     : !(inner[1].center - inner[1].height - inner[0].center - inner[0].height > 10 * tolerance)) return;
   const report = checkBrep(brep, { strict: true });
@@ -175,7 +175,7 @@ function directionOf(edge: Curve, points: Point[], weights: number[], knots: rea
   if (forward !== reversed) return forward ? 1 : -1;
 }
 
-function cylinderBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
+export function cylinderBoundaryBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
   const { u, v } = surfaceDomain(surface), [start, end] = curveDomain(edge), matches: Curve[] = [];
   const addBinding = (first: Point, last: Point) => matches.push({ kind: 'curve', id: 'pcurve', degree: 1,
     knots: [start, start, end, end], controlPoints: [first, last], weights: [1, 1] });
@@ -194,7 +194,7 @@ function cylinderBinding(edge: Curve, surface: Surface, roundoff: number): Curve
 }
 
 /** Affine projection preserves every rational pole, knot and weight of a whole circular corner. */
-function planeBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
+export function planeBoundaryBinding(edge: Curve, surface: Surface, roundoff: number): Curve | undefined {
   if (edge.degree === 1) return affinePlaneBinding(edge, surface, roundoff);
   if (edge.degree !== 2 || (edge.controlPoints.length !== 3 && edge.controlPoints.length !== 5) || !circleOf(edge)) return;
   const [[o, pv], [pu]] = surface.controlPoints, a = sub(pu, o), b = sub(pv, o);
@@ -272,7 +272,8 @@ function repair(result: Brep, duct: Duct, offset: number): Brep | undefined {
   for (const use of result.coedges) {
     const wall = faces.get(use.loop), edge = edges.get(use.edge);
     if (!wall || !edge) return;
-    const binding = wall.kind === 'plane' ? planeBinding(edge.curve, wall.surface, duct.roundoff) : cylinderBinding(edge.curve, wall.surface, duct.roundoff);
+    const binding = wall.kind === 'plane' ? planeBoundaryBinding(edge.curve, wall.surface, duct.roundoff)
+      : cylinderBoundaryBinding(edge.curve, wall.surface, duct.roundoff);
     if (!binding) return;
     bindings.set(use.id, binding);
   }

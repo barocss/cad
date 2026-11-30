@@ -6,6 +6,8 @@ import { resolveDrivenSketch } from '../sketch/driven';
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { circularPatternSpanProblem } from './circularPatternSpan';
 import { alignFeatures } from './alignPlacement';
+import { resolveAttachedRib } from './attachedRib';
+import { followsRotatedPivotStock } from './pivotStock';
 import { alignDocumentProblem } from './alignRecipe';
 import { faceEndExtrudeHeight, faceEndExtrudeProblem } from './faceEndExtrude';
 import { throughCutHeight, throughCutProblem } from './throughCut';
@@ -202,6 +204,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'decimate': return { ...at, kind: 'decimate', target: ref(node.parent), ...(node.ratio !== undefined ? { ratio: node.ratio } : {}), ...(node.triangles !== undefined ? { triangles: node.triangles } : {}), ...(node.maxError !== undefined ? { maxError: node.maxError } : {}), ...(node.featureAngle !== undefined ? { featureAngle: node.featureAngle } : {}) };
     case 'sweep': return { ...at, kind: 'sweep', sketch: id(node.sketch), path: node.path };
     case 'sweep-curve': return { ...at, kind: 'sweep-curve', sketch: id(node.sketch), path: node.path,
+      ...(node.guide !== undefined ? { guide: node.guide?.path ?? node.guide } : {}),
+      ...(node.sectionLaw !== undefined ? { sectionLaw: node.sectionLaw } : {}),
+      ...(node.frameLaw !== undefined ? { frameLaw: node.frameLaw } : {}),
       ...(node.mode !== undefined ? { mode: node.mode } : {}) };
     case 'loft': {
       const guidedOrFramed = Object.hasOwn(node, 'guide') || Object.hasOwn(node, 'guides') || node.sections.some(s => Object.hasOwn(s, 'frame'));
@@ -216,12 +221,19 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'import': return { ...at, kind: 'import', step: node.step, ...((node.solids ?? 1) > 1 ? { each: true } : {}) };
     case 'mesh': return { ...at, kind: 'mesh', ...meshArrays(node.repair ? { blob: node.repair.result } : node), ...(node.repair ? repaired(node.repair) : {}), ...(node.representation ? { representation: node.representation } : {}), ...((node.pieces ?? 1) > 1 ? { each: true } : {}) };
     case 'thread': return { ...at, kind: 'thread', diameter: node.diameter, pitch: node.pitch, center: node.center, seat: node.seat, ...(node.length !== undefined ? { length: node.length } : {}), ...(node.hex ? { hex: node.hex } : {}), ...(node.form ? { form: node.form } : {}) };
-    case 'shell': return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open, ...expectOf(node, node.open) };
+    case 'shell': return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open,
+      ...(node.join === undefined ? {} : { join: node.join }),
+      ...(node.floorThickness === undefined ? {} : { floorThickness: node.floorThickness }),
+      ...(node.ceilingThickness === undefined ? {} : { ceilingThickness: node.ceilingThickness }), ...expectOf(node, node.open) };
     case 'shell-walls': {
       const problem = shellWallFieldsProblem(node);
       if (problem) throw refusal('VALUE', problem);
       return { ...at, kind: 'shell-walls', target: ref(node.parent), opening: node.opening, walls: node.walls,
-        ...expectOf(node, [node.opening, ...Object.keys(node.walls)]) };
+        ...(node.secondOpening === undefined ? {} : { secondOpening: node.secondOpening }),
+        ...(node.thirdOpening === undefined ? {} : { thirdOpening: node.thirdOpening }),
+        ...(node.fourthOpening === undefined ? {} : { fourthOpening: node.fourthOpening }),
+        ...expectOf(node, [...[node.opening, node.secondOpening, node.thirdOpening, node.fourthOpening].filter((name): name is string => typeof name === 'string'),
+          ...Object.keys(node.walls)]) };
     }
     case 'chamfer': return { ...at, kind: 'chamfer', target: ref(node.parent), edges: node.edges, distance: node.distance, ...expectOf(node, node.edges) };
     case 'sheet-base': return { ...at, kind: 'sheet-base', sketch: id(node.sketch), thickness: node.thickness, bendRadius: node.bendRadius, ...sheetK(node), ...(node.reverse ? { reverse: true } : {}) };
@@ -357,7 +369,10 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'sew': return { ...at, kind: 'sew', surfaces: node.surfaces, ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) };
     case 'draft': return { ...at, kind: 'draft', target: ref(node.parent), faces: node.faces, angle: node.angle,
       ...(Object.hasOwn(node, 'pull') ? { pull: structuredClone(node.pull) } : {}),
-      ...(Object.hasOwn(node, 'neutral') ? { neutral: structuredClone(node.neutral) } : {}), ...expectOf(node, node.faces) };
+      ...(Object.hasOwn(node, 'hingeEdge') ? { hingeEdge: node.hingeEdge } : {}),
+      ...(Object.hasOwn(node, 'neutral') ? { neutral: structuredClone(node.neutral) } : {}),
+      // A rigid stock move can change world normals. The support-relative route proves the exact original binding.
+      ...(followsRotatedPivotStock(nodes ?? current, node) ? {} : expectOf(node, node.faces)) };
     case 'face-thread': return { ...at, kind: 'face-thread', target: ref(node.parent), face: node.face, pitch: node.pitch, ...(node.diameter !== undefined ? { diameter: node.diameter } : {}),
       ...(node.length !== undefined ? { length: node.length } : {}), ...(node.end ? { end: node.end } : {}), ...(node.relief !== undefined ? { relief: node.relief } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.hand ? { hand: node.hand } : {}) };
     case 'face-fillet': return { ...at, kind: 'face-fillet', target: ref(node.parent), faces: [node.faces[0], node.faces[1]], radius: node.radius, ...expectOf(node, node.faces) };
@@ -757,6 +772,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       if (node.kind === 'band-surface' && (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node))) { gone.add(i); return; }
       if (node.suppressed || ('from' in node && Array.isArray(node.from) && node.from.some(p => gone.has(p))) || ((node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh && gone.has(node.mesh.gear))) { gone.add(i); return; }
       features.push(...convert(node, i)); return;
+    }
+    if (node.kind === 'rib' && !node.suppressed && Object.hasOwn(node, 'sigs')) {
+      const corners = resolveAttachedRib(doc, node, i, features);
+      features.push(featureOf({ ...node, ...corners }, i));
+      return;
     }
     // Active cut patterns, ribs and reliefs must reach kernel source admission even when their parent is gone.
     // Suppressing the pattern itself keeps the ordinary parent pass-through below.

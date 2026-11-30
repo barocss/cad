@@ -17,9 +17,11 @@ import { REFERENCE_TOOLS } from './references';
 import { ASSEMBLY_TOOLS } from './assembly';
 import { CHAT_COMMANDS, COMMAND_DOCS } from './part/features';
 import { DIRECT_RULED_COMMAND } from './directRuledProposal';
+import { DIRECT_GUIDED_FILL_COMMAND } from './directGuidedFillProposal';
 import { DIRECT_THICKEN_COMMAND } from './directThickenProposal';
+import { photoPairTool, proposePhotoPairTool } from './photoPairTool';
 
-const directCommands = [DIRECT_RULED_COMMAND, DIRECT_THICKEN_COMMAND];
+const directCommands = [DIRECT_RULED_COMMAND, DIRECT_THICKEN_COMMAND, DIRECT_GUIDED_FILL_COMMAND];
 export const FEATURE_COMMANDS = [...CHAT_COMMANDS, ...directCommands.map(command => command.command)];
 
 /** The tools a batch may hold (those changing the base part, one at a time). */
@@ -41,9 +43,10 @@ const sketchCornerInput = (field: 'distance' | 'radius', operation: string) => {
   const results = chamfer ? 'sketchChamfers' : 'sketchFillets';
   const groupDescription = chamfer ? 'Distinct saved Chamfer side IDs. Different starting setbacks can share one new setback.'
     : 'Distinct saved Fillet side IDs. Different starting radii can share one new radius.';
+  const twoDistanceDescription = chamfer ? ' For one bevel from sketchTwoDistanceChamfers, send both distances. To add Chamfers at two original perpendicular corners, send those side pairs as corners. In both cases distance is incoming and outgoingDistance is outgoing.' : '';
   return {
     type: 'object',
-    description: `${operation} in sketch mm. Send it alone with index and expectedRevision. Use the sketch ID and side pairs from query.edit_fields with includeSketchCorners. To resize a saved ${name}, use its side ID from ${results} as the ${selector} selector. To resize two or more saved ${name}s together, send their side IDs as ${group}. ${groupDescription}`,
+    description: `${operation} in sketch mm. Send it alone with index and expectedRevision. Use the sketch ID and side pairs from query.edit_fields with includeSketchCorners. To resize a saved ${name}, use its side ID from ${results} as the ${selector} selector. To resize two or more saved ${name}s together, send their side IDs as ${group}. ${groupDescription}${twoDistanceDescription}`,
     additionalProperties: false,
     required: ['sketch', field],
     oneOf: [{ required: ['sides'] }, { required: ['corners'] }, { required: [selector] }, { required: [group] }],
@@ -55,6 +58,8 @@ const sketchCornerInput = (field: 'distance' | 'radius', operation: string) => {
       [group]: { type: 'array', minItems: 2, uniqueItems: true, items: { type: 'string', minLength: 1 },
         description: groupDescription },
       [field]: { type: 'number', exclusiveMinimum: 0 },
+      ...(chamfer ? { outgoingDistance: { type: 'number', exclusiveMinimum: 0,
+        description: 'Outgoing setback in sketch mm for one saved bevel or two original perpendicular corners. Omit for other selections.' } } : {}),
     },
   };
 };
@@ -110,7 +115,7 @@ const PART_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'list_feature_edit_fields',
-    description: 'Read the current fields of one feature by index from get_part_summary. Returns field keys, values, units or options, and the current part revision. Use the key in edit_feature values and pass the revision as expectedRevision. A null numeric value is unavailable. A named parameter is the current binding. With includeSketchCorners, sketchCorners lists straight incident side pairs and points in sketch mm. When present, sketchChamfers lists saved bevel IDs and setbacks, and sketchFillets lists saved Fillet IDs and radii. The sizes are in mm. Edits and proposals still validate the value and geometry.',
+    description: 'Read the current fields of one feature by index from get_part_summary. Returns field keys, values, units or options, and the current part revision. Use the key in edit_feature values and pass the revision as expectedRevision. A null numeric value is unavailable. A named parameter is the current binding. With includeSketchCorners, sketchCorners lists straight incident side pairs and points in sketch mm. When present, sketchChamfers lists saved bevel IDs and equal setbacks, sketchTwoDistanceChamfers lists saved bevel IDs and both setbacks, and sketchFillets lists saved Fillet IDs and radii. The sizes are in mm. Edits and proposals still validate the value and geometry.',
     input_schema: { type: 'object', properties: { index: { type: 'integer', minimum: 0 }, includeSketchCorners: { type: 'boolean' } }, required: ['index'], additionalProperties: false },
   },
   {
@@ -125,7 +130,7 @@ const PART_TOOLS: ToolDefinition[] = [
         edges: selectorList('Edges to select'),
         bodies: { ...nameList, description: 'Body keys to select (e.g. "b1").' },
         point: { type: 'array', items: { type: 'number' }, description: 'Optional picked point [x, y, z] on the face (hole default centre).' },
-        expectedRevision: { type: 'string', description: 'Revision from query.render or query.rebuild in the same part scope. For direct-ruled and direct-thicken, use direct_revision from query.summary. Refuses before selecting any geometry if the part has changed.' },
+        expectedRevision: { type: 'string', description: 'Revision from query.render or query.rebuild in the same part scope. For direct-ruled, direct-thicken and direct-guided-fill, use direct_revision from query.summary. Refuses before selecting any geometry if the part has changed.' },
       },
       required: ['command'], additionalProperties: false,
     },
@@ -148,7 +153,7 @@ const PART_TOOLS: ToolDefinition[] = [
 - Frame (FR2): {"kind":"frame","points":[[x,y,z],…],"segments":[[from,to],…],"section":S,"anchor"?,"offset"?,"roll"?,"mirror"?:bool,"up"?,"overrides"?:[{"member":k,"section"?:S,"anchor"?,"offset"?,"roll"?,"mirror"?}]} — a member along each segment (point indices), each its own body (sides part0, part1, …); a member as frame-member's below; mirror turns the section over across its own y axis; faces .m<k>.<role>, .m<k>.start/.end. No two segments on the same points or overlapping on one line. "corners"?:{"default"?:"mitre"|"butt"|"none","at"?:[{"point":i,"kind","through"?:member}]} finishes points where exactly two members end (mitre: both on the halfway plane, the same section turned alike; butt: through runs on, the other ends on its face; none: square, overlapping); left out, no corner is finished; "multi":"order"|"none" (three or more ends: an ordered trim — the first, by "order" or the larger section, runs through, each next trimmed to the envelopes before it); "tee":"butt"|"cope"|"none" (a member ending on another's length); "at" kinds also "cope" (to the through member's envelope), "order" with "order":[members], and "trim":"face"|"envelope" on a butt (a butt on an open side — an angle's leg end, a round tube, a round corner — is refused BUTT_ON_OPEN_SIDE: trim to the envelope); faces .m<k>.start.mitre, .m<k>.end.butt, .m<k>.end.cope, .m<k>.end.trim. "trims"?:[{"member":k,"end":"start"|"end","plane":{"origin","normal"}} | {…,"body":Ref}] trims an end no joint finishes to a plane (run on to meet it) or to an earlier body (not consumed); crossing members are refused MEMBERS_CLASH
 - Structural member (FR1): {"kind":"frame-member","section":S,"start":[x,y,z],"end":[x,y,z],"anchor"?:"centroid"|"origin"|"bottom-left"|…|"top-right","offset"?:[dx,dy],"roll"?:deg,"up"?:[x,y,z]} — the section square to the line start→end, extruded its length; the anchor point on the line (default the centroid), the section moved by offset, its y along up (default +Z) made square to the line (a vertical line takes +X), turned roll°. S, every dimension given (no default sizes or radii; ask for the stock's or say they are estimates): {"kind":"rect-tube","width","height","wall","outerRadius","innerRadius"?} | {"kind":"round-tube","diameter","wall"} | {"kind":"angle","legX","legY","thickness","rootRadius","toeRadius"} | {"kind":"channel","height","width","web","flange","rootRadius","toeRadius"?,"flangeSlope"?} | {"kind":"i-beam","height","width","web","flange","rootRadius","toeRadius","flangeSlope"} (I/H: all fields required, including explicit zero; channel new fields omitted = 0; slope rise/run; flange thickness at overhang midpoint) | {"kind":"tslot","size","cells":1|2,"openSlots"?:0–4 (one cell),"opening","lip","undercut","depth","bore"} | {"kind":"sketch","sketch":i} (a closed sketch, holes allowed). Faces by role: .top/.bottom/.left/.right/.round.*, .bore.*, .back.x/.face.y/.root/.toe.x, .web/.tip.top, .<slot>.floor …, and the ends .start/.end
 - {"kind":"hole","parent":Ref,"center":[a,b],"radius":r,"axis"?:"x"|"y"|"z","side"?:"min"|"max","depth"?:d} (omit depth for through)
-- {"kind":"fillet","parent":Ref,"edges":[names],"radius":r,"section"?:{"kind":"conic","rho":0..1} | {"kind":"g2","tension"?:0..1}} (or "radii":[{"at":[x,y,z],"radius":r,"atEnd"?:true,"fraction"?:0..1}, …] — 2 to 16 points on the edges, the radius varying between them; atEnd: a chain end, followed when earlier features move it; fraction: strictly interior on one native straight edge, with two end radii; then radius is the first point's; any section) | {"kind":"chamfer","parent":Ref,"edges":[names],"distance":d} | {"kind":"shell","parent":Ref,"thickness":t,"open":[face names]}
+- {"kind":"fillet","parent":Ref,"edges":[names],"radius":r,"section"?:{"kind":"conic","rho":0..1} | {"kind":"g2","tension"?:0..1}} (or "radii":[{"at":[x,y,z],"radius":r,"atEnd"?:true,"fraction"?:0..1}, …] — 2 to 16 points on the edges, the radius varying between them; atEnd: a chain end, followed when earlier features move it; fraction: strictly interior on one native straight edge, with two end radii; then radius is the first point's; any section) | {"kind":"chamfer","parent":Ref,"edges":[names],"distance":d} | {"kind":"shell","parent":Ref,"thickness":t,"open":[face names],"join"?:"sharp"|"arc"}
 - {"kind":"union"|"intersect","left":Ref,"right":Ref} | {"kind":"difference","parent":Ref,"tool":Ref} | {"kind":"split","parent":Ref,"axis":"x"|"y"|"z","at":v}
 - {"kind":"translate","parent":Ref,"offset":[dx,dy,dz]} | {"kind":"rotate","parent":Ref,"axis":"x"|"y"|"z","angleDegrees":deg} | {"kind":"mirror","parent":Ref,"plane":"xy"|"xz"|"yz"} | {"kind":"scale","parent":Ref,"factor":k} | {"kind":"linear-pattern","parent":Ref,"axis":a,"spacing":s,"count":n} | {"kind":"circular-pattern","parent":Ref,"axis":a,"angleDegrees":deg,"count":n}
 Ref = {"node": index of the feature that made a visible body, "side": "solid"} (split halves: "negative"/"positive"). Body key "b5" is {"node":5,"side":"solid"}.`,
@@ -156,7 +161,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'edit_feature',
-    description: 'Changes an existing feature, as the feature editor does: "values" sets its editable dimensions by key (an extrude also edits its sketch: w, d, c0, c1 for a rectangle; dia, cc0, cc1 for a circle; h height; from; draft — a hole: dia, c0, c1, depth; fillet r; chamfer d; shell t; …). Read list_feature_edit_fields with the index for current keys and values. Or pass a whole replacement "feature" node (same rules as add_features). Use "retainBoxCommand": true to replace one or both extents of a standard Box sketch and retain the editable Box command. Later features follow the edit. Pass expectedRevision from list_feature_edit_fields, query.render or query.rebuild in the same part scope to refuse a stale edit. For a Smooth Turn edit, send only values.smoothTurnAngle in degrees or only values.smoothTurnWidth in mm, with the required expectedRevision. To detach a base-part Extrude to face, send only values.detachToDistance set to true and the current expectedRevision. The current native distance becomes the fixed height. For a terminal Screw, send only values.smoothScrewPitch (mm per revolution) or only values.smoothScrewAngle (degrees), with required expectedRevision. For a supported terminal right drafted wall Offset, coaxial tube wall Offset, or Exact semicylinder wall Offset after a linked inclined upper-cap replacement (including one certified radial through bore), send only values.offsetDistance in signed mm with the required expectedRevision.',
+    description: 'Changes an existing feature, as the feature editor does: "values" sets its editable dimensions by key (an extrude also edits its sketch: w, d, c0, c1 for a rectangle; dia, cc0, cc1 for a circle; h height; from; draft — a hole: dia, c0, c1, depth; fillet r; chamfer d; shell t; …). Read list_feature_edit_fields with the index for current keys and values. Or pass a whole replacement "feature" node (same rules as add_features). Use "retainBoxCommand": true to replace one or both extents of a standard Box sketch and retain the editable Box command. Later features follow the edit. Pass expectedRevision from list_feature_edit_fields, query.render or query.rebuild in the same part scope to refuse a stale edit. For a Smooth Turn edit, send only values.smoothTurnAngle in degrees or only values.smoothTurnWidth in mm, with the required expectedRevision. To detach a base-part Extrude to face, send only values.detachToDistance set to true and the current expectedRevision. The current native distance becomes the fixed height. For a terminal Screw, send only values.smoothScrewPitch (mm per revolution) or only values.smoothScrewAngle (degrees), with required expectedRevision. For a supported terminal right drafted wall Offset, coaxial tube wall Offset, or Exact semicylinder wall Offset after a linked inclined upper-cap replacement (including one certified radial through bore), send only values.offsetDistance in signed mm with the required expectedRevision. In a proposal, edit the width of one original standalone Box by passing index 0, expectedRevision and only values.boxVertexEdge (exact native edge name from query.summary), boxVertexEndpoint (from or to on the original +X face), and boxMaxX (absolute target X in mm). For two independent original Boxes, supply boxTargetVertexEdge and boxTargetVertexEndpoint (from or to) on the second Box instead of boxMaxX. This uses its current X coordinate once and leaves that Box unchanged. With two original Boxes, set boxVertexAxis to y to match depth from the +Y source corner to target Y, or to z to match height from the original +Z corner to target Z. In both cases pass index 0. The source opposite face stays fixed. Studio approval is required. To replace the fixed edge of a saved Pivot face, send only values.hingeEdge with its index and the required expectedRevision. Use an exact original-stock edge name from query.edit_fields. For a saved closed annular racetrack Sweep, use the path choice from query.edit_fields. Propose the edit with its index, expectedRevision, and only values.path (a Direct curve ID) and values.pathRevision (that curve’s revision from query.summary). The user approves the copied path in Studio. For an eligible Exact racetrack Sweep, read query.edit_fields. Propose index, expectedRevision, and only values.cavityWidth or values.cavity2AxialDepth (mm), as offered. Studio user approval is required.',
     input_schema: { type: 'object', properties: { index: { type: 'integer' }, values: { type: 'object', additionalProperties: { type: ['number', 'string', 'boolean'] } }, feature: { type: 'object' }, retainBoxCommand: { type: 'boolean', const: true }, expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$' },
       sketchChamfer: sketchCornerInput('distance', 'An equal-distance setback at each selected corner'),
       sketchRound: sketchCornerInput('radius', 'A tangent arc at each selected straight corner'),
@@ -172,6 +177,8 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
     description: 'The traced outlines of an attached image (a character, logo, icon or silhouette): its silhouette and its flat colour regions, each with colour, share of the figure, region and hole counts and its box within the silhouette, plus the silhouette\'s aspect ratio. Use it before extrude_image_layer.',
     input_schema: { type: 'object', properties: { image: { type: 'integer', description: 'Image number in this conversation (1 = first; default the latest).' } }, additionalProperties: false },
   },
+  photoPairTool,
+  proposePhotoPairTool,
   {
     name: 'extrude_image_layer',
     description: 'Builds a solid from a traced image layer: its outline (with holes and separate islands) scaled so the whole silhouette is width mm wide, extruded `height` mm, starting `base` mm off the sketch plane. Every layer of an image uses the same scale and placement, so stacking them makes a relief (a keychain, badge, cookie cutter or figure plaque): the silhouette as the base, then colour layers on top of it (base = the base\'s thickness) to raise details like eyes, mouth and outlines. orientation "flat" lies on XY (thickness up +Z); "standing" stands it on XZ (figure upright, thickness towards −Y, `y` sets the plane). Later run_command union can join the layers into one body.',
@@ -256,8 +263,13 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'mass_properties',
-    description: 'Each body\'s volume, surface area, mass by its material (none set: aluminium, said as assumed), centroid, inertia about it (kg·m²) and box.',
-    input_schema: { type: 'object', properties: { bodies: { ...nameList, description: 'Body keys (default: all).' } }, additionalProperties: false },
+    description: 'Each body\'s volume, surface area, mass by its material (none set: aluminium, said as assumed), centroid, inertia about it (kg·m²) and box. Surface area is in mm². areaPrecision full reports the current area before output rounding and identifies its source. Use the Model revision from query.rebuild and, with Direct geometry, the Direct revision from query.summary in the same part.',
+    input_schema: { type: 'object', properties: {
+      bodies: { ...nameList, description: 'Body keys (default: all).' },
+      areaPrecision: { type: 'string', enum: ['full'] },
+      expectedRevision: { type: 'string', description: 'Model revision from query.rebuild.' },
+      expectedDirectRevision: { type: 'string', description: 'Direct revision from query.summary.' },
+    }, additionalProperties: false },
   },
   {
     name: 'interference',
@@ -332,7 +344,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'list_proposals',
-    description: 'The open proposals (all: true for accepted and rejected ones too, with who decided, when and why): id, title, summary, risk, and stale when the part changed since. Open Direct Ruled and Exact Thicken proposals include directReviewRevision for query.render. Open proposals that support pinned model review include modelReviewRevision for query.render. Open proposals include proposalRevision for drawing review.',
+    description: 'The open proposals (all: true for accepted and rejected ones too, with who decided, when and why): id, title, summary, risk, and stale when the part changed since. Open Direct Ruled, Guided Fill and Exact Thicken proposals include directReviewRevision for query.render. Open proposals that support pinned model review include modelReviewRevision for query.render. Open proposals include proposalRevision for drawing review.',
     input_schema: { type: 'object', properties: { all: { type: 'boolean' } }, additionalProperties: false },
   },
   {
@@ -342,7 +354,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'render_views',
-    description: 'Front, top, right and isometric views. For solid views without a section, opposite orientation shows back and left. Solids use exact hidden lines and numbered faces. The legend lists face names. Use highlight to fill faces red or section to cut along an axis. For Direct-only views, pass expectedDirectRevision. To render an open Direct Ruled or Exact Thicken candidate on a copy, also pass proposal and expectedProposalRevision. The result gives the proposal pin, baseDirectRevision and candidate geometry revision. Direct sheet views list exact IDs in directObjects. For a model proposal with modelReviewRevision, pass the base expectedRevision, proposal and its modelReviewRevision as expectedProposalRevision, without highlight or section. A verified locked-reference plate returns throughBorePlates with both openings and the exact wall names for inspection. The returned candidate.reviewRevision pins its image for inspection. imageSha256 identifies the returned PNG. A supplied pin refuses changed input.',
+    description: 'Front, top, right and isometric views. For solid views without a section, opposite orientation shows back and left. Solids use exact hidden lines and numbered faces. The legend lists face names. Use highlight to fill faces red or section to cut along an axis. For Direct-only views, pass expectedDirectRevision. To render an open Direct Ruled, Guided Fill or Exact Thicken candidate on a copy, also pass proposal and expectedProposalRevision. The result gives the proposal pin, baseDirectRevision and candidate geometry revision. Direct sheet views list exact IDs in directObjects. For a model proposal with modelReviewRevision, pass the base expectedRevision, proposal and its modelReviewRevision as expectedProposalRevision, without highlight or section. A verified locked-reference plate returns throughBorePlates with both openings and the exact wall names for inspection. For a saved closed racetrack path proposal, racetrackPathEdit reports the before and after rail, analytic exterior bounds, and the straight bore faces for inspection. For a saved rectangular racetrack cavity width proposal, racetrackCavityWidthEdit reports native width, depth, wall clearance and signed volumes. For a paired racetrack cavity depth proposal, racetrackCavityDepthEdit reports axial intervals, the separating web, preserved shell hashes, and movedWallFaces for inspection. A paired rectangular racetrack access Subtract reports the removed stock volume and native port wall names in racetrackAccess. A placed rectangular extrusion height proposal returns placedHeightEdit with the changed and control occurrences in world coordinates. Use the occurrence-qualified face names from its views for native inspection. The returned candidate.reviewRevision pins its image for inspection. imageSha256 identifies the returned PNG. A supplied pin refuses changed input.',
     input_schema: { type: 'object', properties: { expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'The revision from query.rebuild for this same part scope; omit for an unpinned solid read.' },
       expectedDirectRevision: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'The direct_revision from query.summary for Direct or candidate review.' },
       proposal: { type: 'string', description: 'An open proposal ID with directReviewRevision or modelReviewRevision from proposals.list.' },
@@ -352,7 +364,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'inspect',
-    description: 'Face and edge details, or exact native planes and cylinders by face name. For a pending Exact Thicken, pass faces with proposal, expectedProposalRevision and expectedDirectRevision from query.render. For a pending model image, pass faces with proposal, expectedRevision for the unchanged base, expectedProposalRevision from proposals.list and expectedReviewRevision from candidate.reviewRevision in query.render. For current native faces, pass faces and expectedRevision from query.rebuild or query.render. For a Direct join pass curve, parameter and expectedDirectRevision. For an untrimmed Direct surface point pass surface, u, v and expectedDirectRevision.',
+    description: 'Face and edge details, or exact native planes and cylinders by face name. For a pending Exact Thicken, pass faces with proposal, expectedProposalRevision and expectedDirectRevision from query.render. For a pending model image, pass faces with proposal, expectedRevision for the unchanged base, expectedProposalRevision from proposals.list and expectedReviewRevision from candidate.reviewRevision in query.render. For current native faces, pass faces and expectedRevision from query.rebuild or query.render. For a Direct join pass curve, parameter and expectedDirectRevision. For an untrimmed Direct surface point pass surface, u, v and expectedDirectRevision. For native Guided Fill evidence, pass guidedFill and expectedDirectRevision. A pending Guided Fill also takes its proposal and expectedProposalRevision. A saved result takes its exact surface ID in guidedFill.',
     input_schema: { type: 'object', properties: {
       faces: selectorList('Faces'), edges: selectorList('Edges'),
       curve: { type: 'string', description: 'A visible Direct curve ID from query.summary.' },
@@ -360,6 +372,10 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
       surface: { type: 'string', description: 'A visible untrimmed Direct surface ID from query.summary.' },
       u: { type: 'number', description: 'The native u parameter of the surface point.' },
       v: { type: 'number', description: 'The native v parameter of the surface point.' },
+      guidedFill: { type: 'object', properties: {
+        seam: { type: 'string' }, first: { type: 'string' }, second: { type: 'string' }, guide: { type: 'string' }, donor: { type: 'string' },
+        surface: { type: 'string', description: 'Exact current output ID from query.render. Omit for a pending proposal.' },
+      }, required: ['seam', 'first', 'second', 'guide', 'donor'], additionalProperties: false },
       expectedDirectRevision: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'The direct_revision from query.summary.' },
       expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'The current part revision, or the base revision for pending model inspection.' },
       proposal: { type: 'string', description: 'The open proposal ID from the pinned candidate image.' },

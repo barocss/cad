@@ -1,9 +1,12 @@
 // Type contracts shared by the B-rep part evaluator and its feature families. No runtime imports or state.
+import type { AuthoredCircle } from '../brep/authored-circle-nominal.js';
 import type { Brep } from '../brep/brep-core.js';
+import type { OpenSweepFitReport } from '../brep/open-rmf-sweep.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { CylindricalWrapReport } from '../features/cylindrical-wrap-feature.js';
 import type { FillFeaturePatternRegion } from '../features/fill-cut-pattern.js';
+import type { ClosedSweepSectionLaw } from '../brep/closed-sweep-section-law.js';
 import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
 import type { SubdSummary } from '../features/subd.js';
 import type { CadBandReport } from '../features/band-surface.js';
@@ -195,7 +198,7 @@ export type CadPartFeature = Base & (
    * The `exact-straight` mode sweeps one closed line-and-arc profile along a single straight segment.
    * The outer profile's area centroid starts at the first path point. One interior circular hole is allowed.
    */
-  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path: RawNurbsPath; readonly mode?: 'exact' | 'exact-straight' }
+  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path: RawNurbsPath; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: 'frenet'; readonly mode?: 'exact' | 'exact-straight' }
   /**
    * Draft (taper) on chosen side faces along the signed `pull` axis (default: positive Z). Each planar side
    * face turns about its line on the neutral plane by `angle` degrees: positive leans into the material,
@@ -203,7 +206,13 @@ export type CadPartFeature = Base & (
    * for a positive pull, maximum for a negative pull).
    * The faces are selected by name.
    */
-  | { readonly kind: 'draft'; readonly target: string; readonly faces: readonly string[]; readonly angle: number; readonly pull?: CadPartAxis | '-x' | '-y' | '-z'; readonly neutral?: CadPartDim; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'draft'; readonly target: string; readonly faces: readonly string[]; readonly angle: number;
+    readonly pull?: CadPartAxis | '-x' | '-y' | '-z'; readonly neutral?: CadPartDim;
+    /** Original edge shared by the moving face and pull-start face. Explicit pull stays a world axis.
+     * An original upright convex polygon extrusion admits one side and an original cap edge with z/-z pull.
+     * With pull omitted, an original stock's authored Move/Rotate chain (at least one Rotate) derives the
+     * pull from that edge's other original support; polygon stock requires an original cap edge. */
+    readonly hingeEdge?: string; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Move a named end cap of a rectangular taper in its outward direction and continue its original side planes. */
   | { readonly kind: 'offset-face'; readonly target: string; readonly face: string; readonly distance: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Replace a supported planar face with a tilted plane and keep the remaining supports. */
@@ -524,9 +533,10 @@ export type CadPartFeature = Base & (
    */
   | { readonly kind: 'sheet-corner-relief'; readonly target: string; readonly corner: string; readonly shape: 'square' | 'round'; readonly size: CadPartDim }
   | { readonly kind: 'sheet-flange'; readonly target: string; readonly edge: string; readonly length: CadPartDim; readonly angle?: number; readonly bendRadius?: CadPartDim; readonly measure?: 'outer' | 'inner' | 'tangent'; readonly position?: 'material-inside' | 'material-outside' | 'bend-outside'; readonly offsets?: readonly [CadPartDim, CadPartDim]; readonly relief?: { readonly kind: 'rectangular' | 'obround'; readonly width: CadPartDim; readonly depth: CadPartDim } | { readonly kind: 'none' } }
-  /** Hollowed to walls `thickness` thick; `open` names the faces removed (the top of a box, a side). */
-  | { readonly kind: 'shell'; readonly target: string; readonly thickness: CadPartDim; readonly open?: readonly string[]; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
-  | { readonly kind: 'shell-walls'; readonly target: string; readonly opening: string; readonly walls: Readonly<Record<string, number>>; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Hollowed to walls `thickness` thick; `open` names removed faces. On an original upright orthogonal L, literal `floorThickness` alone needs a top opening and `ceilingThickness` alone needs a bottom opening. Both fields together need no openings and set the two caps of one internal cavity. All support default Round or explicit `sharp`/`arc` join. Explicit `join` without an independent cap is for an original upright orthogonal L, closed or with only its original top or bottom opened; absent keeps the incumbent route. */
+  | { readonly kind: 'shell'; readonly target: string; readonly thickness: CadPartDim; readonly floorThickness?: number; readonly ceilingThickness?: number; readonly open?: readonly string[]; readonly join?: 'sharp' | 'arc'; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Independent walls of an original cardinal box. Three openings require one original face on each axis. */
+  | { readonly kind: 'shell-walls'; readonly target: string; readonly opening: string | null; readonly secondOpening?: string; readonly thirdOpening?: string; readonly fourthOpening?: string; readonly walls: Readonly<Record<string, number>>; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'chamfer'; readonly target: string; readonly edges: readonly string[]; readonly distance: CadPartDim; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Vertical edges of upright bodies. */
   /**
@@ -613,6 +623,8 @@ export interface CadPartOutput {
   readonly representation: 'upright' | 'planar' | 'curved' | 'faceted';
   readonly brep: Brep;
   readonly bodyCount: number;
+  /** Sampled fit of a native Sweep, recomputed from its authored rail. */
+  readonly sweepFit?: OpenSweepFitReport;
   /** Closed-reference qualification; mass requires this evaluation's owned live provider. */
   readonly cylindricalWrap?: CylindricalWrapReport;
   // (R7.3b: its results are functions over it — massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, exportStep, flatPatternOf.)
@@ -691,6 +703,7 @@ export interface Finish { readonly kind: 'chamfer' | 'fillet'; readonly edges: r
 /** `moved`: the part this one is a moved (turned, mirrored, uniformly scaled) copy of, for shell. */
 export interface Part {
   readonly solid: Solid; brep?: Brep; readonly mass?: (density: number) => MassProperties;
+  readonly sweepFit?: OpenSweepFitReport;
   readonly cylindricalWrap?: CylindricalWrapReport;
   readonly history?: { readonly base: PrismaticSolid; readonly finishes: readonly Finish[] };
   readonly moved?: { readonly from: Part; readonly m: BrepAffine['matrix']; readonly o: Point };
@@ -755,7 +768,7 @@ export interface BevelGearPlacement extends PlacedBevelGear { readonly meshesWit
 export type SweepStep = { kind: 'straight'; length: number } | { kind: 'bend'; radius: number; angle: number; toward: 'x' | '-x' | 'y' | '-y' };
 /** x ↦ m·x + o from a sketch's own XY (Z along its normal) into the part. */
 export type Frame = { readonly m: BrepAffine['matrix']; readonly o: Point };
-export type Result = { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags } | { readonly kind: 'solid'; readonly parts: readonly Part[] };
+export type Result = { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly authoredCircle?: AuthoredCircle; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags } | { readonly kind: 'solid'; readonly parts: readonly Part[] };
 
 /**
  * `facetExplodeTriangles`: the F0 planar-path limit for this evaluation (FACET_PREVIEW_TRIANGLES for a preview; default
