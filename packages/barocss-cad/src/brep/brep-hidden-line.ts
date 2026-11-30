@@ -26,6 +26,7 @@ import { facetOutline } from './brep-hidden-facet-outline.js';
 import { createLoftRimBinder } from './brep-hidden-loft-rim.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
 import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
+import { concaveBoreRimFront } from './brep-hidden-rim-support.js';
 import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
 import { circleOf, segmentKey, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
@@ -187,7 +188,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const D = (p: Point) => dot(p, toward);
 
   // Occluders: every face's triangles in view coordinates.
-  const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
+  const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], triCos: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
   const perQuarter = options.segmentsPerQuarter ?? 12;
   const meshSources = breps.map(b => meshOf(b, perQuarter)), meshes = meshSources.map(source => source.mesh);
   const nativeSeam = createNativeSeamSupport({ breps, meshes, frame: { right, up, toward }, quality: perQuarter });
@@ -226,11 +227,13 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         if (Math.abs(area) <= 1e-12 * size * size) continue; // seen edge-on: covers nothing
         tris.push(q[0][0], q[0][1], D(v[0]), q[1][0], q[1][1], D(v[1]), q[2][0], q[2][1], D(v[2]));
         triFace.push(fi); triAt.push((v[0][0] + v[1][0] + v[2][0]) / 3, (v[0][1] + v[1][1] + v[2][1]) / 3, (v[0][2] + v[1][2] + v[2][2]) / 3);
+        const area3 = len(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+        triCos.push(area3 > 0 ? Math.min(1, Math.abs(area) / area3) : 1);
       }
       faceSag.push(sag); faceSpan.push(span);
     }
   }
-  const occluder = triangleGrid(tris, triFace, triAt);
+  const occluder = triangleGrid(tris, triFace, triAt, triCos);
   const hidden = (p: Point, c: Candidate, adjacent?: Own) => (c.selfHidden?.(p) ?? false) || occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null, adjacent);
 
   const candidates: Candidate[] = [], silhouettes: Candidate[] = [], faceGuideCandidates: Candidate[] = [];
@@ -427,6 +430,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           }
         }
         const cut = loftCut;
+        const boreFront = !rim && !axialRim && !sphereRim && !exactCircleProbe && !cut && fs.length === 2
+          ? concaveBoreRimFront(circle, faceById.get(fs[0])!, faceById.get(fs[1])!, geomOf(fs[0]), geomOf(fs[1]), toward, eps) : null;
         const sampleSteps = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
         // N original stations, an optional N-state rescan, and at most 30 tests per adjacent interval.
         // The existing sample count is unchanged; 32*N covers both local circular transaction paths.
@@ -442,7 +447,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         if (nominalRadius !== undefined) projectedCircle.nominalRadius = nominalRadius;
         const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
           ...(cut ? { nativeHiddenAt: (s: number) => cut.frontBefore ? s > cut.s : s < cut.s } : rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}),
-          probe: axialRim?.outer || sphereRim || exactCircleProbe || cut ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
+          probe: axialRim?.outer || sphereRim || exactCircleProbe || cut ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : boreFront ? s => { const p = at(s); return boreFront(p) ? p : probe(s); } : probe,
           foreignBandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, sampleSteps) };
@@ -1040,7 +1045,7 @@ function nearSeam(x: number, y: number, z: number, seam: Float64Array, radius: n
 }
 
 /** Projected triangles (x, y, depth per corner) in a uniform grid: `covers(p, …, depth)` — any triangle over p nearer than depth. */
-function triangleGrid(t: number[], face: number[], at: number[]) {
+function triangleGrid(t: number[], face: number[], at: number[], cos: number[]) {
   const n = t.length / 9;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < t.length; i += 3) { x0 = Math.min(x0, t[i]); x1 = Math.max(x1, t[i]); y0 = Math.min(y0, t[i + 1]); y1 = Math.max(y1, t[i + 1]); }
@@ -1074,11 +1079,14 @@ function triangleGrid(t: number[], face: number[], at: number[]) {
         if (z <= depth) continue;
         if (own && face[k] === own.face && (z <= depth + own.eps || Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) < own.rho)) continue;
         // A smooth silhouette can cross into its adjacent native patch's local facet
-        // envelope. Keep only that bounded seam support; real distant/deeper surface
-        // folds, nonadjacent faces and all other bodies remain occluders.
+        // envelope. Compare true perpendicular distance to the neighboring facet plane
+        // (`(z - depth) * |n_k · toward|`) against the perpendicular chord-sag bound
+        // `neighbor.eps`, while keeping tangential depth and 3D seam locality within `rho`.
         let supported = false;
         for (const neighbor of own?.smooth ?? []) {
-          if (face[k] !== neighbor.face || z > depth + neighbor.eps) continue;
+          if (face[k] !== neighbor.face) continue;
+          const dz = z - depth;
+          if (dz > neighbor.rho || dz * cos[k] > neighbor.eps) continue;
           const x = at[k * 3], y = at[k * 3 + 1], z3 = at[k * 3 + 2];
           if (Math.hypot(x - p3[0], y - p3[1], z3 - p3[2]) > neighbor.rho) continue;
           if (nearSeam(p3[0], p3[1], p3[2], neighbor.seam, neighbor.rho) && nearSeam(x, y, z3, neighbor.seam, neighbor.rho)) { supported = true; break; }

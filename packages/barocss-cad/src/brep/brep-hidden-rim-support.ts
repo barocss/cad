@@ -116,6 +116,53 @@ export function nativeRimFront(point: Point, center: Point, toward: Point): bool
     + (integers[2] - integers[5]) * integers[8] > 0n;
 }
 
+/**
+ * Certified front-arc probe permission for a concave circular bore rim where an
+ * inward cylinder (`out === -1`) meets a front-facing planar cap (`dot(n, toward) > 0`)
+ * and the entire cylinder control net lies strictly behind the plane (`dot(p - o, n) <= eps`).
+ *
+ * Neither the coplanar cap nor the rear bore wall can stand in front of `at(s)` along
+ * `toward`, so testing exact `at(s)` on the front arc prevents a zero-clearance shaft
+ * tessellation chord inside the bore from fragmenting the visible bore rim while keeping
+ * every genuine foreground occluder active.
+ */
+export function concaveBoreRimFront(
+  circle: Circle,
+  faceA: BrepFace,
+  faceB: BrepFace,
+  geomA: FaceGeometry,
+  geomB: FaceGeometry,
+  toward: Point,
+  eps: number,
+): ((point: Point) => boolean) | null {
+  const cylinderFace = geomA.kind === 'cylinder' && geomA.out === -1 && geomB.kind === 'plane' ? faceA
+    : geomB.kind === 'cylinder' && geomB.out === -1 && geomA.kind === 'plane' ? faceB : null;
+  if (!cylinderFace || cylinderFace.surface.kind !== 'surface') return null;
+  const cylinder = cylinderFace === faceA ? geomA : geomB;
+  const plane = cylinderFace === faceA ? geomB : geomA;
+  if (cylinder.kind !== 'cylinder' || plane.kind !== 'plane') return null;
+  if (!(dot(plane.n, toward) > 1e-6)) return null;
+  if (Math.abs(dot(plane.n, cylinder.a)) < 1 - 1e-9) return null;
+  const circleNormal = normalize(cross(circle.e1, circle.e2));
+  if (Math.abs(dot(circleNormal, cylinder.a)) < 1 - 1e-9) return null;
+  const scaleTol = Math.max(eps, 1e-5 * Math.max(1, circle.r));
+  if (Math.abs(circle.r - cylinder.r) > scaleTol) return null;
+  if (Math.abs(dot(sub(circle.c, plane.o), plane.n)) > scaleTol) return null;
+  const axisDelta = sub(circle.c, cylinder.c);
+  if (len(sub(axisDelta, scale(cylinder.a, dot(axisDelta, cylinder.a)))) > scaleTol) return null;
+  const surface = cylinderFace.surface;
+  if (surface.controlPoints.length > 128) return null;
+  for (let i = 0; i < surface.controlPoints.length; i++) {
+    const row = surface.controlPoints[i], wRow = surface.weights[i];
+    if (!wRow || row.length !== wRow.length || row.length > 128) return null;
+    for (let j = 0; j < row.length; j++) {
+      if (!(wRow[j] > 0) || !Number.isFinite(wRow[j])) return null;
+      if (dot(sub(row[j], plane.o), plane.n) > scaleTol) return null;
+    }
+  }
+  return (point: Point) => nativeRimFront(point, circle.c, toward);
+}
+
 /** Bind every native rational coefficient through the complete planar affine chart. */
 function planePcurveMatches(edge: BrepEdge, plane: BrepFace, use: Use, charge: ConvexRimContext['charge']): boolean {
   const pc = use.coedge.pcurve, S = plane.surface, c = edge.curve;

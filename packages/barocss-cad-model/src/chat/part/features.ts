@@ -7,6 +7,7 @@ import { boxVertexChange, boxVertexDimension, hasBoxVertexFootprintValues } from
 import { canSetAgentClosedShellCaps, canSetAgentShellCap, canSetAgentShellCorner } from '../../app/shellCorner';
 import { PIVOT_FACE } from '../../app/pivotFaceCommand';
 import { isEditableBox, isEditableCylinder, updateBoxFootprint } from '../../app/editCommand';
+import { sweepFixedAxes } from '../../app/profileCommands';
 import { editFields, type BindableField } from '../../app/editFields';
 import { followDraftCornerFillet } from '../../app/draftCornerFinish';
 import { editSavedOffsetFaceCommand } from '../../app/offsetFaceEdit';
@@ -98,10 +99,13 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     pathRevision: 'revision of that curve from query.summary; changed geometry requires a new proposal',
     guide: 'optional visible Direct closed cubic curve ID for a fitted closed path. Its knots must match the rail. The projected rail-to-guide vector orients the section X axis.',
     guideRevision: 'required with guide. Use its current revision from query.summary.',
-    sweepFrame: 'fitted closed cubic only. automatic (default) or frenet. Frenet uses the principal normal and needs nonzero curvature throughout. Omit a section guide in Frenet mode.',
+    sweepFrame: 'fitted closed cubic only. automatic (default), frenet, fixed, or binormal. Frenet uses the principal normal for section X. Binormal uses the rail binormal for section X. Both need nonzero curvature. Fixed projects a world direction into the section plane. Omit a section guide for nonautomatic frames.',
+    sweepFixedX: 'world X component of the fixed direction (default 0). Applies only to fixed.',
+    sweepFixedY: 'world Y component of the fixed direction (default 0). Applies only to fixed.',
+    sweepFixedZ: 'world Z component of the fixed direction (default 1). Applies only to fixed.',
     sweepTwist: 'fitted closed cubic only. Signed midpoint twist in degrees (−180 to 180). Returns to zero at the seam.',
     sweepScale: 'fitted closed cubic only. Positive midpoint scale factor. Returns to 1 at the seam.',
-    representation: 'required: exact-straight for one straight segment, or exact for a 30°–120° circular arc with an optional tangent lead or tail, or with both. Exact also accepts two coplanar tangent circular arcs of opposite curvature or two coplanar tangent unequal-radius arcs that turn in the same direction (30°–120° per arc). Exact accepts two tangent quarter arcs in perpendicular planes with a circular disk or a concentric annulus and optional straight tangent inlet and outlet spans. One straight tangent span can separate two coplanar bends that turn in the same or opposite directions. A closed circle uses four rational quadratic quarter spans. A closed racetrack uses two equal straight spans and two equal semicircles made from tangent quarter spans. Join mixed line-and-arc paths as rational quadratic spans. For a fitted native open path, use a regular nonplanar cubic rail with continuous velocity. Use uniform weights for several spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats. At a triple knot, the two velocities must match. A fitted closed cubic path has matching endpoints, common positive weights and two to eight well-spaced spans. Velocity and acceleration must match at each join, including the seam. The solver distributes the closure correction by rail length. Read sweep_fit from query.summary for the sampled deviation and closed-path correction. The path starts at the outer profile’s area centroid. Creates a new body.',
+    representation: 'required: exact-straight for one straight segment, or exact for a 30°–120° circular arc with an optional tangent lead or tail, or with both. Exact also accepts two coplanar tangent circular arcs of opposite curvature or two coplanar tangent unequal-radius arcs that turn in the same direction (30°–120° per arc). Exact accepts two tangent quarter arcs in perpendicular planes with a circular disk or a concentric annulus and optional straight tangent inlet and outlet spans. One straight tangent span can separate two coplanar bends that turn in the same or opposite directions. A closed circle uses four rational quadratic quarter spans. A closed racetrack uses two equal straight spans and two equal semicircles made from tangent quarter spans. Join mixed line-and-arc paths as rational quadratic spans. For a fitted native open path, use a regular nonplanar cubic rail with continuous velocity. Use uniform weights for several spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most five entries counting repeats and at most three entries at each knot. At a triple knot, the two velocities must match. A fitted closed cubic path has matching endpoints, common positive weights and two to eight well-spaced spans. Velocity and acceleration must match at each join, including the seam. The solver distributes the closure correction by rail length. Read sweep_fit from query.summary for the sampled deviation and closed-path correction. The path starts at the outer profile’s area centroid. Creates a new body.',
   } },
   'offset-face': { selection: 'Distance: faces [source]. An original upright rectangular or convex polygon extrusion accepts a signed distance on an exact wall. A paired line–arc–line Exact Sweep accepts a signed distance at its original straight inlet or outlet. A paired arc–line accepts its original straight outlet. An opposite-turn paired line–arc–line–arc–line Exact Sweep accepts its original straight inlet or outlet. A perpendicular quarter-arc Exact Sweep with a concentric bore and both straight spans accepts a signed distance at either original straight end. To plane: faces [source, reference] in that order, on distinct current solids. On a paired Exact Sweep, only the original five-span inlet and outlet accept To plane. The original perpendicular annular inlet and outlet also accept To plane.', values: { offsetMode: 'distance (default) | to-plane (direct native source face and a parallel reference face)', d: 'distance along the face normal: + out (material added), − in (taken off)' } },
   'replace-face': { selection: 'Give faces [source, reference] on distinct current solids. The source can be a supported extrusion face, a straight cylinder or tube cap, a rectangular through-bore plate cap, the original Exact semicylinder upper cap, or either original straight cap of a five-span paired Exact Sweep. The reference must be tilted. For a paired sweep cap it must stay inside its original straight span. Either original cap can follow one inward tilted replacement of the opposite cap.', values: {} },
@@ -360,8 +364,10 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     const source = await sweepSourceRevision(state.doc, path);
     if ('error' in source) return fail(state, source.error);
     if (source.revision !== pathRevision) return fail(state, 'The Sweep path geometry changed. Read the current curve and make a new proposal.');
-    if (other.sweepFrame === 'frenet' && (guide !== undefined || guideRevision !== undefined))
-      return fail(state, 'Choose Frenet or a section guide.');
+    if ((other.sweepFrame === 'frenet' || other.sweepFrame === 'fixed' || other.sweepFrame === 'binormal') && (guide !== undefined || guideRevision !== undefined))
+      return fail(state, 'Choose a section frame or a section guide.');
+    if (other.sweepFrame !== 'fixed' && sweepFixedAxes.some(({ key }) => Object.hasOwn(other, key)))
+      return fail(state, 'The fixed direction components need sweepFrame set to fixed.');
     if (guide !== undefined || guideRevision !== undefined) {
       if (representation !== 'exact' || typeof guide !== 'string' || guide === path
         || typeof guideRevision !== 'string' || !/^[0-9a-f]{64}$/.test(guideRevision))
@@ -611,8 +617,10 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
   const refusal = checkFeatureRevision(state, args.expectedRevision, 'EDIT');
   if (refusal) return refusal;
   let given = isObj(args.values) ? args.values : {}, index = Number(args.index);
-  if (Object.hasOwn(given, 'sweepFrame') && (args.expectedRevision === undefined || args.feature !== undefined || Object.keys(given).length !== 1))
-    return fail(state, 'A Sweep frame edit needs the current part revision and only sweepFrame.');
+  const sweepFrameKeys = ['sweepFrame', ...sweepFixedAxes.map(axis => axis.key)], keys = Object.keys(given);
+  const editsSweepFrame = keys.some(key => sweepFrameKeys.includes(key));
+  if (editsSweepFrame && (args.expectedRevision === undefined || args.feature !== undefined || keys.some(key => !sweepFrameKeys.includes(key))))
+    return fail(state, 'A Sweep frame edit needs the current part revision and only sweepFrame or fixed direction components.');
   if ((Object.hasOwn(given, 'sweepTwist') || Object.hasOwn(given, 'sweepScale'))
     && (args.expectedRevision === undefined || args.feature !== undefined
       || Object.keys(given).some(key => key !== 'sweepTwist' && key !== 'sweepScale')))
@@ -711,14 +719,16 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
       next = updated;
     }
   } else {
-    const fields = featureEditFields(state, index);
+    let fields = featureEditFields(state, index);
     if (!Object.keys(given).length) {
       const wall = reviewedWallDistance(state, index);
       if (wall) return fail(state, `Pass only values.offsetDistance (signed mm, current value ${wall.distance}) and the current expectedRevision.`);
       return fail(state, `Pass "values" or a whole "feature". Feature ${index}'s values: ${fields.map(f => `${f.key} (${f.label} = ${String(f.get(nodes))})`).join(', ') || 'none — replace it with "feature"'}.`);
     }
     next = [...nodes];
-    for (const [key, v] of Object.entries(given)) {
+    const edits = Object.entries(given);
+    if (editsSweepFrame) edits.sort(([a], [b]) => Number(b === 'sweepFrame') - Number(a === 'sweepFrame'));
+    for (const [key, v] of edits) {
       const f = fields.find(x => x.key === key);
       if (!f) return fail(state, `Feature ${index} has no value "${key}"; its values are ${fields.map(x => `${x.key} (${x.label})`).join(', ') || 'none'}.`);
       if (f.kind === 'number') {
@@ -753,7 +763,11 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
           next[index] = { ...node, height: v, made: { ...made, values: { ...made.values, h: v } } };
         } else next = f.set(next, v);
       }
-      else if (f.kind === 'choice') { if (!f.options.some(o => o.value === v)) return fail(state, `"${key}" is one of ${f.options.map(o => o.value).join(', ')}.`); next = f.set(next, String(v)); }
+      else if (f.kind === 'choice') {
+        if (!f.options.some(o => o.value === v)) return fail(state, `"${key}" is one of ${f.options.map(o => o.value).join(', ')}.`);
+        next = f.set(next, String(v));
+        if (key === 'sweepFrame') fields = featureEditFields({ ...state, doc: { ...state.doc, nodes: next } }, index);
+      }
       else next = f.set(next, Boolean(v));
     }
   }

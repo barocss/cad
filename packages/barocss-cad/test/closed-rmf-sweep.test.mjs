@@ -305,10 +305,133 @@ test('Frenet tracks the principal normal and keeps the one-sided torsion at nati
 });
 
 test('Frenet refuses curvature zero between stations and does not override a selected guide', async () => {
-  const { prepareClosedSweepFrenet } = await import('../dist/brep/closed-rmf-frenet.js');
+  const { prepareClosedSweepCurvatureFrame } = await import('../dist/brep/closed-rmf-frenet.js');
   const poles = [[0,-.07044499699999998,0],[1/3,.10012400299999999,0],[2/3,-.142306997,0],[1,.20226200299999997,0]];
-  assert.throws(() => prepareClosedSweepFrenet([{ start:0,end:1,poles }], (_,message) => { throw new Error(message); }), /nonzero curvature/);
+  assert.throws(() => prepareClosedSweepCurvatureFrame([{ start:0,end:1,poles }], 'frenet', (_,message) => { throw new Error(message); }), /nonzero curvature/);
   const doc=closedFrame();
   doc.features[1].guide=guideCurve(8,20);
   assert.throws(() => evaluateCadPart(doc), err => err.code==='SWEEP_FRENET');
+});
+
+function fixedFrame(direction, path = rail) {
+  const doc = authored(path);
+  return { ...doc, features: [doc.features[0], { ...doc.features[1], frameLaw: { kind:'fixed', direction } }] };
+}
+
+test('fixed Sweep uses the projected world direction across the rail and keeps native section names', () => {
+  const unit = p => p.map(x => x/Math.hypot(...p));
+  let edgeNames;
+  for (const direction of [[0,0,1],[-1,2,4]]) {
+    const snapshot=evaluateCadPart(fixedFrame(direction)), [out]=snapshot.outputs;
+    const {brep,sweepFit}=out, report=checkBrep(brep,{strict:true});
+    assert.ok(report.valid,report.issues.join(', '));
+    assert.deepEqual(report.topology.map(x=>[x.genus,x.shells]),[[1,1]]);
+    assert.ok(sweepFit.closure.fixedMinimumTransverse>0);
+    assert.equal(sweepFit.closure.correctionRadians,0);
+    const walls=brep.faces.filter(f=>f.name.startsWith('w.side0#')).map(f=>f.surface);
+    const expected=(i,t,u)=>{
+      const [a,b,c,d]=controlPoints.slice(3*i,3*i+4),q=1-t;
+      const tangent=unit(a.map((p,k)=>q*q*(b[k]-p)+2*q*t*(c[k]-b[k])+t*t*(d[k]-c[k])));
+      const along=tangent.reduce((s,x,k)=>s+x*direction[k],0);
+      const xAxis=unit(direction.map((x,k)=>x-along*tangent[k]));
+      const yAxis=xAxis.map((_,k)=>tangent[(k+1)%3]*xAxis[(k+2)%3]-tangent[(k+2)%3]*xAxis[(k+1)%3]);
+      return a.map((p,k)=>q**3*p+3*q*q*t*b[k]+3*q*t*t*c[k]+t**3*d[k]+(2*u-1)*xAxis[k]-yAxis[k]);
+    };
+    for(const [i,surface] of walls.entries()){
+      const [lo,hi]=surfaceDomain(surface).v,k=Math.floor(i/4);
+      for(const t of [lo,(lo+hi)/2,hi]){
+        assert.ok(distance(evaluateSurface(surface,0.75,t),expected(k,t-k,0.75))<(t===(lo+hi)/2?0.01:1e-11));
+      }
+      const next=walls[(i+1)%walls.length],from=surfaceDomain(next).v[0];
+      const left=evaluateSurfaceD1(surface,0.75,hi),right=evaluateSurfaceD1(next,0.75,from);
+      assert.deepEqual(left.point,right.point);
+      assert.ok(distance(left.dv,right.dv)<4e-11);
+    }
+    const h=1e-5,t=0.25,u=0.75,after=expected(0,t+h,u);
+    const derivative=expected(0,t-h,u).map((x,k)=>(after[k]-x)/(2*h));
+    assert.ok(distance(evaluateSurfaceD1(walls[0],u,t).dv,derivative)<4e-7);
+    const names=brep.edges.map(e=>e.name);
+    if(edgeNames)assert.deepEqual(names,edgeNames);
+    edgeNames=names;
+    const reopened=loadCadPart(saveCadPart(snapshot));
+    assert.deepEqual(reopened.document.features[1].frameLaw,{kind:'fixed',direction});
+    assert.deepEqual(reopened.outputs[0].brep,brep);
+  }
+});
+
+test('fixed Sweep refuses a between-station tangent of either sign and rejects invalid directions', () => {
+  const t=0.413;
+  const tangent=[-480*t+330*t*t,105+30*t-135*t*t,15+210*t-240*t*t];
+  assert.notEqual(t*64,Math.round(t*64));
+  for(const direction of [tangent,tangent.map(v=>-2*v),[0,105,15],[0,0,0],['1',0,1]]){
+    assert.throws(()=>evaluateCadPart(fixedFrame(direction)),error=>error.code==='SWEEP_FIXED_FRAME');
+  }
+  const guidedFixed=fixedFrame([0,0,1]);
+  guidedFixed.features[1].guide=guideCurve(8,20);
+  assert.throws(()=>evaluateCadPart(guidedFixed),error=>error.code==='SWEEP_FIXED_FRAME');
+});
+
+test('binormal owns the original tagged sides with X along B and Y along negative N', () => {
+  for (const [planar, factor, origin] of [[false,1,0],[true,2,7]]) {
+    const points = planar ? controlPoints.map(([x,y])=>[x,y,0]) : controlPoints;
+    const doc = closedFrame({ ...rail, knots:rail.knots.map(t=>origin+factor*t), controlPoints:points });
+    doc.features[0].sideTags = { outer:['S','E','N','W'] };
+    const [frenet] = evaluateCadPart(doc).outputs;
+    doc.features[1].frameLaw = 'binormal';
+    const snapshot = evaluateCadPart(doc), [binormal] = snapshot.outputs, { brep, sweepFit } = binormal;
+    const report = checkBrep(brep,{strict:true});
+    assert.ok(report.valid,report.issues.join(', '));
+    assert.deepEqual(report.topology.map(x=>[x.genus,x.shells]),[[1,1]]);
+    assert.equal(sweepFit.closure.binormalMinimumCurvaturePerMM,frenet.sweepFit.closure.frenetMinimumCurvaturePerMM);
+    assert.equal(sweepFit.closure.correctionRadians,0);
+    assert.deepEqual(brep.edges.map(e=>e.name),frenet.brep.edges.map(e=>e.name));
+    const tags = out => out.brep.faces.map(f=>[f.name,surfaceDomain(f.surface)]);
+    assert.deepEqual(tags(binormal),tags(frenet));
+    const unit = p => p.map(v=>v/Math.hypot(...p));
+    const cross = (a,b) => a.map((_,i)=>a[(i+1)%3]*b[(i+2)%3]-a[(i+2)%3]*b[(i+1)%3]);
+    const expected = (span,t,x,y) => {
+      const [a,b,c,d]=points.slice(span*3,span*3+4), q=1-t;
+      const v=a.map((p,i)=>q*q*(b[i]-p)+2*q*t*(c[i]-b[i])+t*t*(d[i]-c[i]));
+      const a2=a.map((p,i)=>q*(c[i]-2*b[i]+p)+t*(d[i]-2*c[i]+b[i]));
+      const bAxis=unit(cross(v,a2)), nAxis=cross(bAxis,unit(v));
+      return a.map((p,i)=>q**3*p+3*q*q*t*b[i]+3*q*t*t*c[i]+t**3*d[i]+x*bAxis[i]-y*nAxis[i]);
+    };
+    const south=brep.faces.filter(f=>f.name.startsWith('w.side[S]#')).map(f=>f.surface);
+    const east=brep.faces.filter(f=>f.name.startsWith('w.side[E]#')).map(f=>f.surface);
+    for(const [i,surface] of south.entries()){
+      const span=Math.floor(i/4), [lo,hi]=surfaceDomain(surface).v;
+      for(const t of [lo,(lo+hi)/2,hi]){
+        const u=(t-origin)/factor-span,tolerance=t===(lo+hi)/2?0.01:1e-11;
+        assert.ok(distance(evaluateSurface(surface,0.75,t),expected(span,u,0.5,-1))<tolerance);
+        assert.ok(distance(evaluateSurface(east[i],0.75,t),expected(span,u,1,0.5))<tolerance);
+      }
+      const next=south[(i+1)%south.length], from=surfaceDomain(next).v[0];
+      const left=evaluateSurfaceD1(surface,0.75,hi),right=evaluateSurfaceD1(next,0.75,from);
+      assert.deepEqual(left.point,right.point);
+      if((i+1)%4===0){
+        const h=1e-5,peer=(span+1)%4;
+        const a=expected(span,1,0.5,-1),a1=expected(span,1-h,0.5,-1),a2=expected(span,1-2*h,0.5,-1);
+        const b=expected(peer,0,0.5,-1),b1=expected(peer,h,0.5,-1),b2=expected(peer,2*h,0.5,-1);
+        const dl=a.map((v,k)=>(3*v-4*a1[k]+a2[k])/(2*h*factor)),dr=b.map((v,k)=>(-3*v+4*b1[k]-b2[k])/(2*h*factor));
+        assert.ok(distance(left.dv,dl)<4e-6 && distance(right.dv,dr)<4e-6);
+        assert.ok(planar ? distance(left.dv,right.dv)<1e-10 : distance(left.dv,right.dv)>0.01);
+      }
+    }
+    const originalWall=frenet.brep.faces.find(f=>f.name==='w.side[S]#1').surface;
+    assert.ok(distance(evaluateSurface(south[0],0.75,origin),evaluateSurface(originalWall,0.75,origin))>1);
+    const reopened=loadCadPart(saveCadPart(snapshot));
+    assert.equal(reopened.document.features[1].frameLaw,'binormal');
+    assert.deepEqual(reopened.outputs[0].brep,brep);
+  }
+});
+
+test('binormal refuses a curvature zero between stations and a simultaneous guide', async () => {
+  const { prepareClosedSweepCurvatureFrame } = await import('../dist/brep/closed-rmf-frenet.js');
+  const poles = [[0,-.07044499699999998,0],[1/3,.10012400299999999,0],[2/3,-.142306997,0],[1,.20226200299999997,0]];
+  assert.throws(() => prepareClosedSweepCurvatureFrame([{ start:0,end:1,poles }], 'binormal',
+    (_, message) => { throw new Error(message); }), /SWEEP_BINORMAL.*nonzero curvature/);
+  const doc = closedFrame();
+  doc.features[1].frameLaw='binormal';
+  doc.features[1].guide=guideCurve(8,20);
+  assert.throws(() => evaluateCadPart(doc), err => err.code==='SWEEP_BINORMAL');
 });

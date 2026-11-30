@@ -673,7 +673,14 @@ const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? []);
 
 export const SWEEP_CURVE = 'sweep-curve';
 
-export const sweepFrameOptions = [{ value: 'automatic', label: 'Automatic' }, { value: 'frenet', label: 'Frenet' }];
+export const sweepFrameOptions = [{ value: 'automatic', label: 'Automatic' },
+  { value: 'frenet', label: 'Frenet' }, { value: 'fixed', label: 'Fixed direction' }, { value: 'binormal', label: 'Binormal' }];
+export const sweepFixedAxes = [
+  { key: 'sweepFixedX', label: 'Direction X' },
+  { key: 'sweepFixedY', label: 'Direction Y' },
+  { key: 'sweepFixedZ', label: 'Direction Z' },
+] as const;
+export const defaultSweepDirection: Vec3 = [0, 0, 1];
 
 export const sweepMidpointTwist = { key: 'sweepTwist', label: 'Midpoint twist', kind: 'deg', min: -180, max: 180 } as const;
 export const sweepMidpointScale = { key: 'sweepScale', label: 'Midpoint scale', kind: 'ratio', min: 0 } as const;
@@ -799,18 +806,21 @@ export const sweepCurveCommand: Command = {
     const guides = closed ? sweepGuideChoices(ctx.doc, rail.path, ctx.direct?.[0]) : [];
     const guideField: Field[] = guides.length ? [{ key: 'guide', label: 'Section guide', kind: 'choice',
       options: [{ value: '', label: 'Automatic' }, ...guides.map(({ value, label }) => ({ value, label }))],
-      when: v => v.sweepFrame !== 'frenet' }] : [];
+      when: v => v.sweepFrame === 'automatic' }] : [];
+    const directionFields: Field[] = closed ? sweepFixedAxes.map(axis => ({ ...axis, kind: 'number',
+      when: v => v.sweepFrame === 'fixed' })) : [];
     const frameFields: Field[] = closed ? [{ key: 'sweepFrame', label: 'Section frame', kind: 'choice', options: sweepFrameOptions }] : [];
-    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...frameFields, ...guideField,
+    return [{ key: 'representation', label: 'Representation', kind: 'choice', options }, ...frameFields, ...guideField, ...directionFields,
       ...(closed ? [sweepMidpointTwist, sweepMidpointScale] : []),
       ...opFields(!!(p && baseOf(ctx, p.node) && !exactSweepMode(values?.representation)))];
   },
   defaults: (ctx): Values => {
     const p = oneProfile(ctx);
-    return { representation: 'faceted', guide: '', sweepFrame: 'automatic', sweepTwist: 0, sweepScale: 1, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
+    return { representation: 'faceted', guide: '', sweepFrame: 'automatic', sweepFixedX: defaultSweepDirection[0], sweepFixedY: defaultSweepDirection[1],
+      sweepFixedZ: defaultSweepDirection[2], sweepTwist: 0, sweepScale: 1, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) };
   },
   derive: (_ctx, values, changed) => {
-    if (changed.includes('sweepFrame') && values.sweepFrame === 'frenet') return { ...values, guide: '' };
+    if (changed.includes('sweepFrame') && values.sweepFrame !== 'automatic') return { ...values, guide: '' };
     return changed.includes('representation') ? { ...values, op: 'new' } : values;
   },
   steps: (ctx, values) => {
@@ -829,8 +839,10 @@ export const sweepCurveCommand: Command = {
     if (mode) {
       if (v.op === 'join' || v.op === 'cut') throw refusal('VALUE', 'Exact Sweep creates a new body.');
       const closed = mode === 'exact' && closedCubic(path.path);
-      const frameLaw = closed && v.sweepFrame === 'frenet' ? 'frenet' : undefined;
-      if (frameLaw && v.guide) throw refusal('VALUE', 'Choose Frenet or a section guide.');
+      const frameLaw: Extract<ModelNode, { kind: 'sweep-curve' }>['frameLaw'] = closed && (v.sweepFrame === 'frenet' || v.sweepFrame === 'binormal') ? v.sweepFrame
+        : closed && v.sweepFrame === 'fixed' ? { kind: 'fixed', direction: [Number(v.sweepFixedX), Number(v.sweepFixedY), Number(v.sweepFixedZ)] }
+        : undefined;
+      if (frameLaw && v.guide) throw refusal('VALUE', 'Choose a section frame or a section guide.');
       const guide = closed && v.guide
         ? sweepGuideChoices(ctx.doc, path.path, ctx.direct?.[0]).find(item => item.value === v.guide)?.guide : undefined;
       if (closed && v.guide && !guide)

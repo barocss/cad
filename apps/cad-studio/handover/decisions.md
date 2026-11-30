@@ -1,5 +1,15 @@
 # CAD decisions — current navigation
 
+- D2383: [Sweep across a triple knot on a four-span rational rail](notes/rational-sweep-four-span-triple-2026-11-30/README.md), #785. Verify exact source velocity, the shared section and native derivative continuity at the two simple knots.
+
+- D2382: [Sweep across two double knots on a four-span rational rail](notes/rational-sweep-four-span-two-double-2026-11-30/README.md), #785. Verify two exact shared sections and native derivative continuity at the simple knot.
+
+- D2381: [Sweep across an adjacent double and triple knot](notes/rational-sweep-adjacent-repeated-knots-2026-11-30/README.md), #785. Verify matching source velocities, two exact native section joins and Studio Save and reopen.
+
+- D2380: [Add the binormal frame to fitted closed cubic Sweep](notes/closed-cubic-sweep-binormal-2026-11-30/README.md), #786. Verify tagged side orientation, singular-rail refusal, one-sided native derivatives and the approved History edit.
+
+- D2379: [Add a fixed world direction to fitted closed cubic Sweep](notes/closed-cubic-sweep-fixed-2026-11-30/README.md), #786. Verify arbitrary directions, whole-span pass or refusal, native continuity and the approved History edit.
+
 - D2378: [Add a Frenet frame to fitted closed cubic Sweep](notes/closed-cubic-sweep-frenet-2026-11-30/README.md), #786. Verify curvature, the one-sided seam and the Studio History and Agent flows.
 
 - D2377: [Carry a centered square opening along a closed cubic Sweep](notes/closed-cubic-sweep-opening-2026-11-30/README.md), #786. Verify the independent inner shell, native ownership and Studio Section and reopen.

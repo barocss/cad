@@ -17,6 +17,8 @@ export interface FillTriangle {
   points: readonly [FillDepthPoint, FillDepthPoint, FillDepthPoint]; color?: string;
   /** Internal native-solid qualification can disable a target, never its opacity. */
   target?: false;
+  /** Internal verified closed uniform-color solid back faces are strictly behind same-color front faces. */
+  occluder?: false;
 }
 export interface FillWorkLimits { triangles: number; gridReferences: number; indexVisits: number; candidateVisits: number; trianglePairs: number; fragments: number; vertices: number }
 // Dense native gear-cap clipping was measured at 14.66m vertex operations and
@@ -25,7 +27,7 @@ export interface FillWorkLimits { triangles: number; gridReferences: number; ind
 // Measured Wheel input:404464 triangles and202380 output polygons. Other work caps remain unchanged.
 export const FILL_VISIBILITY_LIMITS: Readonly<FillWorkLimits> = Object.freeze({ triangles: 500000, gridReferences: 2000000, indexVisits: 2000000, candidateVisits: 16000000, trianglePairs: 2000000, fragments: 250000, vertices: 16000000 });
 interface Triangle {
-  points: [XY, XY, XY]; z: [number, number, number]; color?: string; target?: false; index: number;
+  points: [XY, XY, XY]; z: [number, number, number]; color?: string; target?: false; occluder?: false; index: number;
   x0: number; y0: number; x1: number; y1: number; z0: number; z1: number;
   du: number; dv: number;
 }
@@ -227,7 +229,7 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     const dx1 = points[1][0] - points[0][0], dy1 = points[1][1] - points[0][1], dx2 = points[2][0] - points[0][0], dy2 = points[2][1] - points[0][1];
     const du = ((z[1] - z[0]) * dy2 - (z[2] - z[0]) * dy1) / determinant, dv = (dx1 * (z[2] - z[0]) - dx2 * (z[1] - z[0])) / determinant;
     if (!Number.isFinite(du) || !Number.isFinite(dv)) fail('NUMERIC', 'a projected triangle depth plane is not representable.');
-    return { points, z, color: entry.color === undefined ? undefined : colorOf(entry.color), target: entry.target, index, du, dv,
+    return { points, z, color: entry.color === undefined ? undefined : colorOf(entry.color), target: entry.target, occluder: entry.occluder, index, du, dv,
       x0: Math.min(points[0][0], points[1][0], points[2][0]), y0: Math.min(points[0][1], points[1][1], points[2][1]),
       x1: Math.max(points[0][0], points[1][0], points[2][0]), y1: Math.max(points[0][1], points[1][1], points[2][1]), z0: Math.min(z[0], z[1], z[2]), z1: Math.max(z[0], z[1], z[2]) };
   };
@@ -242,26 +244,94 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     if (!singleSelectedColor) triangles.push(triangle);
   }
   if (!normalizedCount) return { fills: [], triangleCount: 0, polygonCount: 0 };
-  const gridSize = Math.max(4, Math.min(64, Math.ceil(Math.sqrt(normalizedCount / 4))));
-  const xmin = (lo[0] - origin[0]) / scale, ymin = (lo[1] - origin[1]) / scale, width = (hi[0] - lo[0]) / scale, height = (hi[1] - lo[1]) / scale;
-  const gx = (x: number) => Math.max(0, Math.min(gridSize - 1, Math.floor((x - xmin) / (width || 1) * gridSize))), gy = (y: number) => Math.max(0, Math.min(gridSize - 1, Math.floor((y - ymin) / (height || 1) * gridSize)));
-  const grids = new Map<string, { cells: number[][]; count: number }>();
-  let references = 0, livePieceReferences = 0, indexVisits = 0, candidateVisits = 0;
-  const visitColorIndex = () => { if (++indexVisits > limits.indexVisits) fail('BUDGET', 'color-grid index visit budget exceeded.'); };
-  const gridFor = (color: string) => {
-    const existing = grids.get(color); if (existing) return existing;
-    const cells = Array.from({ length: gridSize * gridSize }, () => [] as number[]);
-    let count = 0;
-    for (let index = 0; index < triangles.length; index++) {
-      visitColorIndex();
-      const triangle = triangles[index]; if (triangle.color === color) continue;
-      count++;
-      for (let y = gy(triangle.y0); y <= gy(triangle.y1); y++) for (let x = gx(triangle.x0); x <= gx(triangle.x1); x++) {
-        if (++references + livePieceReferences > limits.gridReferences) fail('BUDGET', 'spatial-grid reference budget exceeded.');
-        cells[y * gridSize + x].push(index);
+  const targetBounds = new Map<string, Bounds>();
+  if (!singleSelectedColor) {
+    for (const triangle of triangles) {
+      if (!triangle.color || triangle.target === false) continue;
+      const box = targetBounds.get(triangle.color);
+      if (box) {
+        if (triangle.x0 < box.x0) box.x0 = triangle.x0;
+        if (triangle.y0 < box.y0) box.y0 = triangle.y0;
+        if (triangle.x1 > box.x1) box.x1 = triangle.x1;
+        if (triangle.y1 > box.y1) box.y1 = triangle.y1;
+      } else {
+        targetBounds.set(triangle.color, { x0: triangle.x0, y0: triangle.y0, x1: triangle.x1, y1: triangle.y1 });
       }
     }
-    const grid = { cells, count }; grids.set(color, grid); return grid;
+  }
+  interface ColorGrid {
+    cells: number[][];
+    coarseCells: number[][] | null;
+    coarseSize: number;
+    count: number;
+    size: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    w: number;
+    h: number;
+  }
+  const grids = new Map<string, ColorGrid>();
+  let references = 0, livePieceReferences = 0, indexVisits = 0, candidateVisits = 0;
+  const visitColorIndex = () => { if (++indexVisits > limits.indexVisits) fail('BUDGET', 'color-grid index visit budget exceeded.'); };
+  const cellIndex = (value: number, min: number, span: number, size: number) =>
+    Math.max(0, Math.min(size - 1, Math.floor((value - min) / (span || 1) * size)));
+  const gridFor = (color: string): ColorGrid => {
+    const existing = grids.get(color); if (existing) return existing;
+    const tb = targetBounds.get(color);
+    const relevant: number[] = [];
+    let ox0 = Infinity, oy0 = Infinity, ox1 = -Infinity, oy1 = -Infinity;
+    for (let index = 0; index < triangles.length; index++) {
+      visitColorIndex();
+      const triangle = triangles[index];
+      if (triangle.color === color || triangle.occluder === false) continue;
+      if (tb && (triangle.x1 <= tb.x0 || triangle.x0 >= tb.x1 || triangle.y1 <= tb.y0 || triangle.y0 >= tb.y1)) continue;
+      relevant.push(index);
+      if (triangle.x0 < ox0) ox0 = triangle.x0;
+      if (triangle.y0 < oy0) oy0 = triangle.y0;
+      if (triangle.x1 > ox1) ox1 = triangle.x1;
+      if (triangle.y1 > oy1) oy1 = triangle.y1;
+    }
+    if (!relevant.length) {
+      const empty: ColorGrid = { cells: [], coarseCells: null, coarseSize: 1, count: 0, size: 1, x0: 0, y0: 0, x1: 0, y1: 0, w: 1, h: 1 };
+      grids.set(color, empty);
+      return empty;
+    }
+    const x0 = tb ? Math.max(tb.x0, ox0) : ox0;
+    const y0 = tb ? Math.max(tb.y0, oy0) : oy0;
+    const x1 = tb ? Math.min(tb.x1, ox1) : ox1;
+    const y1 = tb ? Math.min(tb.y1, oy1) : oy1;
+    const w = x1 - x0 || 1, h = y1 - y0 || 1;
+    const maxGrid = relevant.length > 16384 ? 256 : 64;
+    const size = Math.max(4, Math.min(maxGrid, Math.ceil(Math.sqrt(relevant.length / 4))));
+    const coarseSize = size > 16 ? 16 : 0;
+    const cells = Array.from({ length: size * size }, () => [] as number[]);
+    let coarseCells: number[][] | null = null;
+    for (let i = 0; i < relevant.length; i++) {
+      const index = relevant[i], triangle = triangles[index];
+      const gx0 = cellIndex(Math.max(triangle.x0, x0), x0, w, size), gx1 = cellIndex(Math.min(triangle.x1, x1), x0, w, size);
+      const gy0 = cellIndex(Math.max(triangle.y0, y0), y0, h, size), gy1 = cellIndex(Math.min(triangle.y1, y1), y0, h, size);
+      // Route wide spanning occluders (e.g. large planar caps) to a coarse 16x16 tier so tiny
+      // curved-surface triangles keep fine 256x256 spatial locality without inflating references.
+      if (coarseSize > 0 && (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 16) {
+        if (!coarseCells) coarseCells = Array.from({ length: coarseSize * coarseSize }, () => [] as number[]);
+        const cx0 = cellIndex(Math.max(triangle.x0, x0), x0, w, coarseSize), cx1 = cellIndex(Math.min(triangle.x1, x1), x0, w, coarseSize);
+        const cy0 = cellIndex(Math.max(triangle.y0, y0), y0, h, coarseSize), cy1 = cellIndex(Math.min(triangle.y1, y1), y0, h, coarseSize);
+        for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) {
+          if (++references + livePieceReferences > limits.gridReferences) fail('BUDGET', 'spatial-grid reference budget exceeded.');
+          coarseCells[y * coarseSize + x].push(index);
+        }
+        continue;
+      }
+      for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
+        if (++references + livePieceReferences > limits.gridReferences) fail('BUDGET', 'spatial-grid reference budget exceeded.');
+        cells[y * size + x].push(index);
+      }
+    }
+    const grid: ColorGrid = { cells, coarseCells, coarseSize, count: relevant.length, size, x0, y0, x1, y1, w, h };
+    grids.set(color, grid);
+    return grid;
   };
   const depth = (triangle: Triangle, point: XY) => triangle.z[0] + triangle.du * (point[0] - triangle.points[0][0]) + triangle.dv * (point[1] - triangle.points[0][1]);
   let pairs = 0, verticesSpent = 0, fragmentsSpent = 0, polygonCount = 0;
@@ -294,8 +364,11 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
       try { polygon = roundedZeroAreaHull(piece, polygon, spend); }
       catch (cause) {
         if (cause instanceof RangeError) {
-          if (convexWithinClipRoundoff(piece, spend)) polygon = monotoneHull(polygon, spend);
-          else fail('NUMERIC', cause.message);
+          if (convexWithinClipRoundoff(piece, spend)) {
+            polygon = monotoneHull(polygon, spend);
+          } else {
+            fail('NUMERIC', cause.message);
+          }
         } else {
           throw cause;
         }
@@ -309,6 +382,9 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     polygon = removeExactPolygonSpurs(polygon, spend);
     if (polygon.length < 3) fail('NUMERIC', 'nonzero fill collapsed during exact spur cancellation.');
     if (sign < 0) polygon.reverse();
+    // Clipping or world-map rounding near zero can leave a sub-ULP concave kink (e.g. 1e-20 mm
+    // next to an axis-aligned corner) on a convex clipped polygon. Repair only if an adjacent
+    // turn is strictly negative; strictly convex polygons stay byte-identical.
     if (polygon.length > 3) {
       let hasReflex = false;
       for (let i = 0; i < polygon.length; i++) {
@@ -347,11 +423,30 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     const candidates = new Set<number>(), grid = gridFor(target.color);
     // Charge empty cell scans and duplicate references before filtering/deduplication.
     // Otherwise coincident same-color triangles can evade a later pair counter.
-    if (grid.count) for (let y = gy(target.y0); y <= gy(target.y1); y++) for (let x = gx(target.x0); x <= gx(target.x1); x++) {
-      if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
-      for (const index of grid.cells[y * gridSize + x]) {
+    if (grid.count && target.x1 > grid.x0 && target.x0 < grid.x1 && target.y1 > grid.y0 && target.y0 < grid.y1) {
+      const gx0 = cellIndex(Math.max(target.x0, grid.x0), grid.x0, grid.w, grid.size);
+      const gx1 = cellIndex(Math.min(target.x1, grid.x1), grid.x0, grid.w, grid.size);
+      const gy0 = cellIndex(Math.max(target.y0, grid.y0), grid.y0, grid.h, grid.size);
+      const gy1 = cellIndex(Math.min(target.y1, grid.y1), grid.y0, grid.h, grid.size);
+      for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
         if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
-        candidates.add(index);
+        for (const index of grid.cells[y * grid.size + x]) {
+          if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
+          candidates.add(index);
+        }
+      }
+      if (grid.coarseCells) {
+        const cx0 = cellIndex(Math.max(target.x0, grid.x0), grid.x0, grid.w, grid.coarseSize);
+        const cx1 = cellIndex(Math.min(target.x1, grid.x1), grid.x0, grid.w, grid.coarseSize);
+        const cy0 = cellIndex(Math.max(target.y0, grid.y0), grid.y0, grid.h, grid.coarseSize);
+        const cy1 = cellIndex(Math.min(target.y1, grid.y1), grid.y0, grid.h, grid.coarseSize);
+        for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) {
+          if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
+          for (const index of grid.coarseCells[y * grid.coarseSize + x]) {
+            if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
+            candidates.add(index);
+          }
+        }
       }
     }
     for (const index of [...candidates].sort((a, b) => triangles[a].index - triangles[b].index)) {
@@ -408,6 +503,23 @@ function strictlyBackFacing(a: FillDepthPoint, b: FillDepthPoint, c: FillDepthPo
   return first - second < -uncertainty;
 }
 
+interface PreparedBrepMesh {
+  readonly mesh: ReturnType<typeof tessellateBrep>;
+  readonly outward: boolean;
+}
+const preparedBrepMeshes = new WeakMap<Brep, Map<number, PreparedBrepMesh>>();
+function preparedMeshFor(brep: Brep, segmentsPerQuarter: number): PreparedBrepMesh {
+  let byQuality = preparedBrepMeshes.get(brep);
+  if (!byQuality) preparedBrepMeshes.set(brep, byQuality = new Map());
+  let entry = byQuality.get(segmentsPerQuarter);
+  if (!entry) {
+    const mesh = tessellateBrep(brep, { segmentsPerQuarter });
+    entry = { mesh, outward: closedOutwardNative(brep, mesh) };
+    byQuality.set(segmentsPerQuarter, entry);
+  }
+  return entry;
+}
+
 /** Every prepared native face is opaque, whether or not selected for a color. */
 export function projectFillVisibility(breps: readonly Brep[], basis: Pick<BrepProjection, 'right' | 'up' | 'toward'>, faceColors: readonly ReadonlyMap<string, string>[], options: FillVisibilityOptions = {}): FillVisibilityResult {
   if (faceColors.length !== breps.length) fail('INPUT', 'face-color maps must be parallel to the input B-reps.');
@@ -416,21 +528,38 @@ export function projectFillVisibility(breps: readonly Brep[], basis: Pick<BrepPr
   const determinantTerms = [r[0] * u[1] * t[2], -r[0] * u[2] * t[1], r[1] * u[2] * t[0], -r[1] * u[0] * t[2], r[2] * u[0] * t[1], -r[2] * u[1] * t[0]];
   const determinant = determinantTerms.reduce((sum, value) => sum + value, 0), determinantUncertainty = 64 * Number.EPSILON * determinantTerms.reduce((sum, value) => sum + Math.abs(value), 0);
   const rightHanded = determinant > determinantUncertainty;
+  const segmentsPerQuarter = options.segmentsPerQuarter ?? 12;
   const triangles: FillTriangle[] = [];
   for (let bodyIndex = 0; bodyIndex < breps.length; bodyIndex++) {
     const brep = breps[bodyIndex], colors = faceColors[bodyIndex], ids = new Set(brep.faces.map(face => face.id));
     for (const [face, color] of colors) { if (!ids.has(face)) fail('INPUT', `body ${bodyIndex} has no native face ${face}.`); colorOf(color); }
-    const mesh = tessellateBrep(brep, { segmentsPerQuarter: options.segmentsPerQuarter ?? 12 });
+    const { mesh, outward } = preparedMeshFor(brep, segmentsPerQuarter);
     const projected = Array.from({ length: mesh.positions.length / 3 }, (_, index): [number, number, number] => {
       const x = mesh.positions[index * 3], y = mesh.positions[index * 3 + 1], z = mesh.positions[index * 3 + 2];
       const dot = (vector: readonly number[]) => x * vector[0] + y * vector[1] + z * vector[2];
       return [dot(basis.right), dot(basis.up), dot(basis.toward)];
     });
-    const nativeFrontOnly = rightHanded && colors.size > 0 && closedOutwardNative(brep, mesh);
+    const nativeFrontOnly = rightHanded && colors.size > 0 && outward;
+    // On a verified closed outward solid whose faces all share one uniform color (or are
+    // uniformly unselected), every strictly back-facing triangle is strictly behind a same-color
+    // front-facing triangle of the same solid and can be skipped as an occluder.
+    let uniformBodyColor = rightHanded && outward && brep.faces.length > 0;
+    if (uniformBodyColor) {
+      const first = colors.get(brep.faces[0].id);
+      for (let fi = 1; fi < brep.faces.length; fi++) {
+        if (colors.get(brep.faces[fi].id) !== first) { uniformBodyColor = false; break; }
+      }
+    }
     for (const face of mesh.faces) for (let index = face.indexOffset; index < face.indexOffset + face.indexCount; index += 3) {
       if (triangles.length >= FILL_VISIBILITY_LIMITS.triangles) fail('BUDGET', 'triangle budget exceeded.');
       const points: FillTriangle['points'] = [projected[mesh.indices[index]], projected[mesh.indices[index + 1]], projected[mesh.indices[index + 2]]];
-      triangles.push({ points, color: colors.get(face.faceId), target: nativeFrontOnly && strictlyBackFacing(...points) ? false : undefined });
+      const back = (nativeFrontOnly || uniformBodyColor) && strictlyBackFacing(...points);
+      triangles.push({
+        points,
+        color: colors.get(face.faceId),
+        target: nativeFrontOnly && back ? false : undefined,
+        occluder: uniformBodyColor && back ? false : undefined,
+      });
     }
   }
   return visibleTriangleFills(triangles);

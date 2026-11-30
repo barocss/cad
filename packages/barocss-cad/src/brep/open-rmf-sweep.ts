@@ -7,9 +7,10 @@ import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-i
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
-import { checkClosedSweepJoins, fitClosedSweep, type SweepRailSpan } from './closed-rmf-fit.js';
+import { checkClosedSweepJoins, fitClosedSweep, type ClosedSweepFrameLaw, type SweepRailSpan } from './closed-rmf-fit.js';
 import { closedSweepSectionLawValid, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
-import { prepareClosedSweepFrenet } from './closed-rmf-frenet.js';
+import { prepareClosedSweepFixed } from './closed-rmf-fixed.js';
+import { prepareClosedSweepCurvatureFrame } from './closed-rmf-frenet.js';
 import { prepareClosedSweepGuide } from './closed-rmf-guide.js';
 import { closedSquareOpening, fittedOpeningTracks, squareSection } from './fitted-sweep-square-section.js';
 import { cubicClearsRadius } from './open-rmf-curvature.js';
@@ -32,7 +33,7 @@ export interface OpenSweepFitReport {
   /** Number of distinct parameters checked on all four fitted tracks. */
   readonly sampleCount: number;
   /** Closed-frame data, with the certified transverse bound when a guide fixes the roll. */
-  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number; readonly guideMinimumTransverseMM?: number; readonly frenetMinimumCurvaturePerMM?: number };
+  readonly closure?: { readonly correctionRadians: number; readonly railLengthMM: number; readonly guideMinimumTransverseMM?: number; readonly frenetMinimumCurvaturePerMM?: number; readonly binormalMinimumCurvaturePerMM?: number; readonly fixedMinimumTransverse?: number };
 }
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
@@ -74,7 +75,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most four entries counting repeats.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or two or three interior knots with at most five entries counting repeats and at most three entries at each knot.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -334,7 +335,8 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   }
   if (!Number.isFinite(sampledDeviationMM))
     return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] Fitted open sweep exceeded the wall coefficient limits.');
-  const limit = join?.splits?.length === 2 ? 8 : fitPoleCounts[fitPoleCounts.length - 1];
+  const threeCarrierLimit = join?.parameters.length === 3 ? 11 : 8;
+  const limit = join?.splits?.length === 2 ? threeCarrierLimit : fitPoleCounts[fitPoleCounts.length - 1];
   return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most ${limit} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
 }
 
@@ -426,12 +428,14 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined, c
 }
 
 export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentInput[], holes: readonly (readonly ProfileSegmentInput[])[],
-  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve, law?: ClosedSweepSectionLaw, frameLaw?: 'frenet'): {
+  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve, law?: ClosedSweepSectionLaw, frameLaw?: ClosedSweepFrameLaw): {
     brep: ReturnType<typeof buildBrep>; mass: (density: number) => MassProperties; sweepFit: OpenSweepFitReport;
   } {
   if (dist(path.controlPoints[0], path.controlPoints[path.controlPoints.length - 1]) === 0)
     return closedRmfSweep(id, path, outer, holes, tags, frame, refuse, guide, law, frameLaw);
-  if (frameLaw) return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail.');
+  if (frameLaw === 'frenet') return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail.');
+  if (frameLaw === 'binormal') return refuse('CAPABILITY', '[SWEEP_BINORMAL] Binormal needs a fitted closed cubic rail.');
+  if (frameLaw) return refuse('CAPABILITY', '[SWEEP_FIXED_FRAME] Fixed direction needs a fitted closed cubic rail.');
   if (law) return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
   if (guide) return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
   if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one section without holes.');
@@ -446,14 +450,14 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
   const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse);
   const knots = [...new Set(path.knots)];
-  // Keep the polynomial fallback. Split a three-span rational rail at either kind of curvature join.
+  // Keep the polynomial fallback and split the supported rational layouts at curvature jumps.
   const splitLayout = knots.length === 3 && path.controlPoints.length === 6
     || knots.length === 4 && hasSupportedRationalKnots(path, knots)
     || knots.length === 5 && rail.kind === 'rational';
   const interior = path.knots.slice(4, -4);
   const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
     const count = path.knots.filter(knot => knot === at).length;
-    return count === 2 || (count === 3 && knots.length === 4 && rail.kind === 'rational');
+    return count === 2 || (count === 3 && rail.kind === 'rational');
   }) : [];
   let initial: Axes, stations: Station[];
   if (rail.kind === 'rational') {
@@ -501,7 +505,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
 }
 
 function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentInput[], holes: readonly (readonly ProfileSegmentInput[])[],
-  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve, law?: ClosedSweepSectionLaw, frameLaw?: 'frenet') {
+  tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve, law?: ClosedSweepSectionLaw, frameLaw?: ClosedSweepFrameLaw) {
   const knots = [...new Set(path.knots)], count = knots.length - 1, [a, b] = curveDomain(path);
   if (count < 2 || count > 8 || path.weights.some(w => w !== path.weights[0])
     || !(geometryScaleMM(path.controlPoints) <= CadNumericPolicy.coordinateAbs)
@@ -521,7 +525,8 @@ function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentI
     || guide.weights.some(w => w !== guide.weights[0]) || dist(guide.controlPoints[0], guide.controlPoints.at(-1)!) !== 0
     || !(geometryScaleMM(guide.controlPoints) <= CadNumericPolicy.coordinateAbs)))
     return refuse('CAPABILITY', '[SWEEP_GUIDE] Use a closed common-weight cubic guide with the same knots as the rail.');
-  const aligned = frameLaw === 'frenet' ? prepareClosedSweepFrenet(spans, refuse)
+  const aligned = typeof frameLaw === 'string' ? prepareClosedSweepCurvatureFrame(spans, frameLaw, refuse)
+    : frameLaw ? prepareClosedSweepFixed(spans, frameLaw.direction, refuse)
     : guide && prepareClosedSweepGuide(spans, bezierSpans({ ...guide, weights: guide.weights.map(() => 1) }), tolerance, refuse);
   const stations = sampleRail(path, spans, tolerance, refuse);
   const initial = frame(stations[0].tangent);
