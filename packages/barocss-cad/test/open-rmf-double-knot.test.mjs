@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { brepMassProperties, CadPartError, checkBrep, evaluateCadPart, loadCadPart, saveCadPart, surfaceDomain } from '../dist/index.js';
-import { evaluateSurfaceD1 } from '../dist/core/derivatives.js';
-import { add, cross, dot, len, scale, sub, unit } from '../dist/core/vec3.js';
-import { boundary, dCenter, document, measureDSection, reference, sides } from './helpers/open-rmf-spline-oracle.mjs';
+import { len, sub } from '../dist/core/vec3.js';
+import { document, measureDSection, measureDSectionSplit, reference, sides } from './helpers/open-rmf-spline-oracle.mjs';
 
 const rail = {
   degree: 3, knots: [2, 2, 2, 2, 5, 5, 11, 11, 11, 11],
@@ -45,18 +44,8 @@ test('the mixed section becomes one solid with two native wall charts at the ori
   assert.ok(len(sub(left.acceleration, [5 / 9, 1 / 9, 10 / 9])) < 1e-12);
   assert.ok(len(sub(right.acceleration, [35 / 24, 1 / 2, 1 / 2])) < 1e-12);
   assert.ok(len(sub(joinX, [-0.1950146375394945, 0.9807837076071872, -0.00571051990971555])) < 1e-9);
-  let maxSlopeError = 0, maxNormalAngle = 0, maxSlopeJump = 0;
-  for (const [side, wall] of spans[0].entries()) for (const u of [0, 0.25, 0.5, 0.75, 1]) {
-    const a = evaluateSurfaceD1(wall, u, 5), b = evaluateSurfaceD1(spans[1][side], u, 5);
-    assert.deepEqual(a.point, b.point);
-    const [px, py] = boundary(side, u);
-    const offset = add(scale(joinX, px - dCenter), scale(cross(right.tangent, joinX), py));
-    const expectedSlope = source => scale(source.tangent, source.speed - dot(source.turn, offset));
-    maxSlopeError = Math.max(maxSlopeError, len(sub(a.dv, expectedSlope(left))), len(sub(b.dv, expectedSlope(right))));
-    maxSlopeJump = Math.max(maxSlopeJump, len(sub(a.dv, b.dv)));
-    const cosine = dot(unit(cross(a.du, a.dv)), unit(cross(b.du, b.dv)));
-    maxNormalAngle = Math.max(maxNormalAngle, Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI);
-  }
+  const { samePoints, maxSlopeError, maxSlopeJump, maxNormalAngle } = measureDSectionSplit(rail, spans, 5, joinX);
+  assert.ok(samePoints);
   assert.ok(maxSlopeError < 0.05 && maxSlopeJump > 0.05 && maxNormalAngle < 0.1,
     JSON.stringify({ maxSlopeError, maxSlopeJump, maxNormalAngle }));
   const volume = brepMassProperties(brep, 1).volume, idealVolume = lengthMM * Math.PI / 2;

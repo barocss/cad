@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2360: [Sweep along a rational rail with a simple and a double knot](notes/rational-spline-mixed-knot-sweep-2026-11-30/README.md), #785. Keep both authored joins and use one exact shared section at the actual curvature jump.
+
 - D2359: [Sweep along a three-span rational cubic](notes/rational-spline-three-span-sweep-2026-11-30/README.md), #785. Certify the whole rail after exact knot insertion and keep both authored knots in the fitted result.
 
 - D2358: [Sweep across a double interior knot with separate wall charts](notes/rational-spline-double-knot-sweep-2026-11-30/README.md), #785. Keep both one-sided derivatives on one native shell with an exact shared section.

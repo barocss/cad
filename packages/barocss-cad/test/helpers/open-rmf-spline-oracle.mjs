@@ -1,4 +1,5 @@
 import { surfaceEvaluator } from '../../dist/index.js';
+import { evaluateSurfaceD1 } from '../../dist/core/derivatives.js';
 import { add, cross, dot, len, scale, sub, unit } from '../../dist/core/vec3.js';
 
 export const sides = ['diameter', 'lower', 'upper'];
@@ -87,4 +88,21 @@ export function measureDSection(path, spans, joins) {
     }
   }
   return { lengthMM, maxDeviation, joins: measuredJoins };
+}
+
+export function measureDSectionSplit(path, [leftWalls, rightWalls], knot, x) {
+  const { at } = reference(path), left = at(knot, true), right = at(knot);
+  let samePoints = true, maxSlopeError = 0, maxNormalAngle = 0, maxSlopeJump = 0;
+  for (const [side, wall] of leftWalls.entries()) for (const u of [0, 0.25, 0.5, 0.75, 1]) {
+    const a = evaluateSurfaceD1(wall, u, knot), b = evaluateSurfaceD1(rightWalls[side], u, knot);
+    samePoints = samePoints && a.point.every((value, axis) => Object.is(value, b.point[axis]));
+    const [px, py] = boundary(side, u);
+    const offset = add(scale(x, px - dCenter), scale(cross(right.tangent, x), py));
+    const expectedSlope = source => scale(source.tangent, source.speed - dot(source.turn, offset));
+    maxSlopeError = Math.max(maxSlopeError, len(sub(a.dv, expectedSlope(left))), len(sub(b.dv, expectedSlope(right))));
+    maxSlopeJump = Math.max(maxSlopeJump, len(sub(a.dv, b.dv)));
+    const cosine = dot(unit(cross(a.du, a.dv)), unit(cross(b.du, b.dv)));
+    maxNormalAngle = Math.max(maxNormalAngle, Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI);
+  }
+  return { samePoints, maxSlopeError, maxSlopeJump, maxNormalAngle };
 }

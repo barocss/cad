@@ -10,9 +10,13 @@ export function hasSupportedRationalKnots(path: Curve, knots: readonly number[])
   if (knots.length < 2 || knots.length > 4 || path.knots.length !== poleCount + 4
     || path.weights.length !== poleCount || path.weights.some(weight => !Number.isFinite(weight) || weight <= 0)) return false;
   const start = knots[0], end = knots[knots.length - 1];
-  const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7 : poleCount === 6;
+  const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7 : poleCount === 6 || poleCount === 7;
   if (!validCount) return false;
-  const internal = knots.length === 4 ? knots.slice(1, -1) : Array<number>(poleCount - 4).fill(knots[1]);
+  // With three spans the sorted interior values must include both joins. With seven poles
+  // this leaves exactly one repeated value, in its original position.
+  const internal = knots.length === 4 ? path.knots.slice(4, -4) : Array<number>(poleCount - 4).fill(knots[1]);
+  if (knots.length === 4 && (internal[0] !== knots[1] || internal[internal.length - 1] !== knots[2]
+    || internal.some(knot => knot !== knots[1] && knot !== knots[2]))) return false;
   const expected = [start, start, start, start, ...internal, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
 }
@@ -38,7 +42,8 @@ export function sampleRationalRail(path: Curve, knots: readonly number[], interv
     const start = knots[span], end = knots[span + 1];
     for (let i = span ? 1 : 0; i <= intervals; i++) {
       const parameter = i === intervals ? end : start + (end - start) * (i / intervals);
-      const center = evaluate(parameter), atJoin = i === intervals && span === 0 && path.controlPoints.length === 7;
+      const center = evaluate(parameter);
+      const atJoin = i === intervals && span === 0 && knots.length === 3 && path.controlPoints.length === 7;
       // The general derivative evaluator refuses a knot of multiplicity three. Here the source
       // proof has matched the two one-sided velocities exactly, so use the original left endpoint.
       const d1 = atJoin ? { point: path.controlPoints[3],
