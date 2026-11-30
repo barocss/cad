@@ -74,10 +74,10 @@ test('the same common-weight rail can use the two-double-knot fit after its orig
   assert.ok(Math.abs(brepMassProperties(brep, 1).volume - 103.1999216644902) < 0.005);
 });
 
-test('three spans still refuse a rational triple knot and a folded section', () => {
+test('three spans still refuse unequal speeds at a rational triple knot and a folded section', () => {
   const triple = { ...rail, knots: [2, 2, 2, 2, 5, 5, 5, 9, 14, 14, 14, 14] };
   assert.throws(() => evaluateCadPart(document(triple)),
-    error => error instanceof CadPartError && /OPEN_SWEEP_RAIL/.test(error.message));
+    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL' && /same velocity/.test(error.message));
   assert.throws(() => evaluateCadPart(document(rail, 200)),
     error => error instanceof CadPartError && error.code === 'SWEEP_SELF_INTERSECTS');
 });

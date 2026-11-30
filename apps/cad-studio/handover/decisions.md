@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2362: [Sweep along a rational rail with a simple and a triple knot](notes/rational-spline-three-span-triple-sweep-2026-11-30/README.md), #785. Require exact velocity agreement and sew the walls at the authored triple knot.
+
 - D2361: [Sweep along a rational rail with two double knots](notes/rational-spline-two-double-knots-sweep-2026-11-30/README.md), #785. Keep both authored curvature jumps and sew three wall charts by exact shared sections.
 
 - D2360: [Sweep along a rational rail with a simple and a double knot](notes/rational-spline-mixed-knot-sweep-2026-11-30/README.md), #785. Keep both authored joins and use one exact shared section at the actual curvature jump.

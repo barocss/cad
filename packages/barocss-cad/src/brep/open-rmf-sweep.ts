@@ -76,7 +76,7 @@ function bezierSpans(curve: Curve): RailSpan[] {
 }
 
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot or two interior knots of multiplicity one or two.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot or two interior knots with at most four entries counting repeats.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
@@ -413,10 +413,14 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
   const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse);
   const knots = [...new Set(path.knots)];
-  // Keep the existing polynomial fallback and use the authored double knot on a mixed rail.
+  // Keep the polynomial fallback. Split a three-span rational rail at either kind of curvature join.
   const splitLayout = knots.length === 3 && path.controlPoints.length === 6
     || knots.length === 4 && hasSupportedRationalKnots(path, knots);
-  const doubleKnots = splitLayout ? knots.slice(1, -1).filter(at => path.knots.filter(knot => knot === at).length === 2) : [];
+  const interior = path.knots.slice(4, -4);
+  const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
+    const count = path.knots.filter(knot => knot === at).length;
+    return count === 2 || (count === 3 && knots.length === 4 && rail.kind === 'rational');
+  }) : [];
   let initial: Axes, stations: Station[];
   if (rail.kind === 'rational') {
     const { velocity, accelerationForFold } = rationalRailStart(path, rail.knots);
@@ -425,7 +429,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail needs a nonzero forward tangent at the start.');
     initial = frame(unit(velocity));
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
-    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, doubleKnots);
+    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, interior);
     if (clearance === 'discontinuous')
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
     if (clearance !== 'clear')
@@ -441,7 +445,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     stations = sampleRail(path, spans, tolerance, refuse);
   }
   // At a curvature jump the section has two one-sided longitudinal derivatives.
-  const fitJoin = doubleKnots.length ? { parameters: knots.slice(1, -1), splits: doubleKnots, fallback: rail.kind === 'polynomial' }
+  const fitJoin = splitKnots.length ? { parameters: knots.slice(1, -1), splits: splitKnots, fallback: rail.kind === 'polynomial' }
     : rail.kind === 'rational' && (path.controlPoints.length === 5 || knots.length === 4)
       ? { parameters: knots.slice(1, -1) } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
@@ -450,7 +454,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   try {
     const build = (name: string, fitted: Fit) => mixed ? buildOpenRmfMixedBrep(name, mixed, fitted.tracks, refuse)
       : nativeBrep(name, fitted, section.tags);
-    const splits = doubleKnots.filter(knot => fit.knots.filter(value => value === knot).length === degree);
+    const splits = splitKnots.filter(knot => fit.knots.filter(value => value === knot).length === degree);
     const brep = splits.length ? joinFittedSweepSections(id, buildSweepSections(id, fit, splits, build), refuse) : build(id, fit);
     const report = checkBrep(brep, { strict: true });
     if (!report.valid || report.topology[0]?.genus !== 0)

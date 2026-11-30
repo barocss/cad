@@ -12,10 +12,9 @@ export function hasSupportedRationalKnots(path: Curve, knots: readonly number[])
   const start = knots[0], end = knots[knots.length - 1];
   const validCount = knots.length === 2 ? poleCount === 4 : knots.length === 3 ? poleCount >= 5 && poleCount <= 7 : poleCount >= 6 && poleCount <= 8;
   if (!validCount) return false;
-  // With three spans both interior values must appear, at most twice each.
+  // At most four interior entries across the two joins allow a triple only beside a simple knot.
   const internal = knots.length === 4 ? path.knots.slice(4, -4) : Array<number>(poleCount - 4).fill(knots[1]);
   if (knots.length === 4 && (internal[0] !== knots[1] || internal[internal.length - 1] !== knots[2]
-    || knots.slice(1, -1).some(join => internal.filter(knot => knot === join).length > 2)
     || internal.some(knot => knot !== knots[1] && knot !== knots[2]))) return false;
   const expected = [start, start, start, start, ...internal, end, end, end, end];
   return path.knots.length === expected.length && path.knots.every((knot, i) => knot === expected[i]);
@@ -40,14 +39,17 @@ export function sampleRationalRail(path: Curve, knots: readonly number[], interv
   const samples: OpenRmfStation[] = [];
   for (let span = 0; span + 1 < knots.length; span++) {
     const start = knots[span], end = knots[span + 1];
+    const lastKnot = path.knots.lastIndexOf(end);
+    const triplePole = span + 2 < knots.length && path.knots[lastKnot - 2] === end ? lastKnot - 3 : undefined;
     for (let i = span ? 1 : 0; i <= intervals; i++) {
       const parameter = i === intervals ? end : start + (end - start) * (i / intervals);
       const center = evaluate(parameter);
-      const atJoin = i === intervals && span === 0 && knots.length === 3 && path.controlPoints.length === 7;
+      const atJoin = i === intervals && triplePole !== undefined;
       // The general derivative evaluator refuses a knot of multiplicity three. Here the source
       // proof has matched the two one-sided velocities exactly, so use the original left endpoint.
-      const d1 = atJoin ? { point: path.controlPoints[3],
-        derivative: scale(sub(path.controlPoints[3], path.controlPoints[2]), 3 * (path.weights[2] / path.weights[3]) / (end - start)) }
+      const d1 = atJoin ? { point: path.controlPoints[triplePole],
+        derivative: scale(sub(path.controlPoints[triplePole], path.controlPoints[triplePole - 1]),
+          3 * (path.weights[triplePole - 1] / path.weights[triplePole]) / (end - start)) }
         : evaluateD1(parameter);
       const speed = len(d1.derivative), previous = samples.at(-1);
       if (!(speed > 0 && Number.isFinite(speed) && dist(center, d1.point) <= tolerance / 32) ||

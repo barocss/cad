@@ -138,12 +138,15 @@ function exactWidths(knots: readonly number[], budget: ProofBudget): SpanWidths 
   return [budget.add(join, -start), budget.add(end, -join)];
 }
 
-function continuousJoin(values: Vector, weights: Vector, [left, right]: SpanWidths, budget: ProofBudget): boolean {
+function continuousJoin(values: Vector, weights: Vector, pole: number, [left, right]: SpanWidths, budget: ProofBudget): boolean {
   // Compare authored D1 on each side. The shared endpoint weight and the cubic degree cancel.
-  const leftFactor = budget.multiply(weights[2], right);
-  const rightFactor = budget.multiply(weights[4], left);
-  return axes.every(i => budget.multiply(leftFactor, budget.add(values[9 + i], -values[6 + i]))
-    === budget.multiply(rightFactor, budget.add(values[12 + i], -values[9 + i])));
+  const leftFactor = budget.multiply(weights[pole - 1], right);
+  const rightFactor = budget.multiply(weights[pole + 1], left);
+  return axes.every(axis => {
+    const i = 3 * pole + axis;
+    return budget.multiply(leftFactor, budget.add(values[i], -values[i - 3]))
+      === budget.multiply(rightFactor, budget.add(values[i + 3], -values[i]));
+  });
 }
 
 /** Insert the simple knot twice in homogeneous coordinates. Both Bézier spans share one positive scale. */
@@ -169,9 +172,9 @@ function extractDoubleKnotSpans(points: readonly Vector[], [left, right]: SpanWi
 }
 
 /** Insert the original interior knots to cubic Bézier multiplicity. */
-function extractThreeSpans(points: Vector[], knots: readonly number[], doubleKnots: readonly number[], budget: ProofBudget): Vector[][] {
-  const [start, a, b, end] = exactKnotValues(knots, budget);
-  const internal = [a, b].flatMap((knot, i) => doubleKnots.includes(knots[i + 1]) ? [knot, knot] : [knot]);
+function extractThreeSpans(points: Vector[], knots: readonly bigint[], secondInteriorKnot: number, interior: readonly number[], budget: ProofBudget): Vector[][] {
+  const [start, a, b, end] = knots;
+  const internal = interior.map(knot => knot === secondInteriorKnot ? b : a);
   let chain = { points: [points], knots: [start, start, start, start, ...internal, end, end, end, end] };
   for (const knot of [a, b]) while (chain.knots.filter(value => value === knot).length < 3)
     chain = insertExactSweepKnot(chain.points, chain.knots, knot, 3, budget);
@@ -183,11 +186,12 @@ function extractThreeSpans(points: Vector[], knots: readonly number[], doubleKno
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
-  paddedRadius: number, doubleKnots: readonly number[] = []): 'clear' | 'uncertified' | 'discontinuous' {
+  paddedRadius: number, authoredInterior: readonly number[] = []): 'clear' | 'uncertified' | 'discontinuous' {
   const oneSpan = knots.length === 2 && poles.length === 4;
   const twoSpans = knots.length === 3 && poles.length >= 5 && poles.length <= 7;
-  const threeSpans = knots.length === 4 && poles.length === 6 + doubleKnots.length
-    && new Set(doubleKnots).size === doubleKnots.length && doubleKnots.every(knot => knot === knots[1] || knot === knots[2]);
+  const threeSpans = knots.length === 4 && poles.length >= 6 && poles.length <= 8
+    && authoredInterior.length === poles.length - 4 && authoredInterior[0] === knots[1] && authoredInterior.at(-1) === knots[2]
+    && authoredInterior.every((knot, i) => (knot === knots[1] || knot === knots[2]) && (i === 0 || knot >= authoredInterior[i - 1]));
   if ((!oneSpan && !twoSpans && !threeSpans) || knots.some((knot, i) => !Number.isFinite(knot) || (i > 0 && knot <= knots[i - 1]))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
@@ -201,12 +205,19 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const exactWeights = values.slice(3 * poles.length, -1);
     const widths = twoSpans ? exactWidths(knots, budget) : undefined;
     if (widths && (widths[0] <= 0n || widths[1] <= 0n)) return 'uncertified';
-    if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, widths, budget)) return 'discontinuous';
+    if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, 3, widths, budget)) return 'discontinuous';
+    const exactKnots = threeSpans ? exactKnotValues(knots, budget) : undefined;
+    if (exactKnots) for (let i = 1; i <= 2; i++) {
+      const join = knots[i], last = authoredInterior.lastIndexOf(join);
+      if (authoredInterior[last - 2] !== join) continue;
+      const left = budget.add(exactKnots[i], -exactKnots[i - 1]), right = budget.add(exactKnots[i + 1], -exactKnots[i]);
+      if (!continuousJoin(values, exactWeights, last + 1, [left, right], budget)) return 'discontinuous';
+    }
     // Translate by the original first pole exactly. X and W share the same homogeneous scale.
     const points = poles.map((_, i) => axes.map(axis =>
       budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
       .concat(budget.multiply(exactWeights[i], scale)));
-    const spans = threeSpans ? extractThreeSpans(points, knots, doubleKnots, budget) : !widths ? [points]
+    const spans = exactKnots ? extractThreeSpans(points, exactKnots, knots[2], authoredInterior, budget) : !widths ? [points]
       : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
         : poles.length === 6 ? extractDoubleKnotSpans(points, widths, budget) : [points.slice(0, 4), points.slice(3)];
     const velocities = spans.flatMap(span => {
