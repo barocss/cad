@@ -1910,13 +1910,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12b/rack-filleted-m2-n10.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected spur-rack case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve spur-rack status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -1924,7 +1924,7 @@
           "projectionCase": "r12b-rack-filleted-m2-n10",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -1973,13 +1973,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12b/bevel-m2-z20-z40.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected bevel-gear case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve bevel-gear status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -1987,7 +1987,7 @@
           "projectionCase": "r12b-bevel-m2-z20-z40",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -2042,13 +2042,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/spring-open.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected spring case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve spring status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -2056,7 +2056,7 @@
           "projectionCase": "r12c-spring-open",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -2071,13 +2071,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/cam-flat-345.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected cam case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve cam status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -2085,7 +2085,7 @@
           "projectionCase": "r12c-cam-flat-345",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -2100,13 +2100,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/sprocket-z17.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected sprocket case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve sprocket status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -2114,7 +2114,7 @@
           "projectionCase": "r12c-sprocket-z17",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -2129,13 +2129,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/pulley-v-two-grooves.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected pulley case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve pulley status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -2143,7 +2143,7 @@
           "projectionCase": "r12c-pulley-v-two-grooves",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -2158,13 +2158,13 @@
       "representative": {
         "state": "selected-not-run",
         "source": "packages/barocss-cad/conformance/r12c/belt-flat-open.json",
-        "note": "Reviewed standalone source document selected; native/CPU projection still unrun."
+        "note": "Complete selected literal native-geometry and CPU single/four/small tests have executed in the current code and Root broad387. Primary qualification remains not-run; this is not a complete native-owner or whole-image claim."
       },
       "status": "not-run",
       "evidence": [],
       "verificationOwner": "geometry-high + implementation-medium",
       "executionStage": 5,
-      "nextAction": "Run the selected belt case through native validation and one/four-view Projection; record success or explicit refusal.",
+      "nextAction": "Review the existing complete selected literal native/CPU evidence against remaining primary criteria; preserve belt status until qualification review and keep distinct whole-owner modes separate.",
       "evidenceCases": [],
       "variants": [
         {
@@ -2172,7 +2172,7 @@
           "projectionCase": "r12c-belt-flat-open",
           "status": "not-run",
           "evidence": [],
-          "nextAction": "Qualify this exact one-shot document, actual native report and independent bounded oracle before reviewed CPU one/four/small images."
+          "nextAction": "Review the existing exact one-shot native/oracle and CPU one/four/small execution evidence for primary qualification; whole-image quality and distinct native-owner modes remain open."
         }
       ]
     },
@@ -20726,5 +20726,179 @@
     "publicDiagnosticArchiveCorrectionFetchedExact": true,
     "publicCorrectionReceiptSHA256": "09e05159bf644e43d4f57519a3910638860695e6b502f92eec080c29237aced7",
     "validArchiveReferencesOnlyCorrectedV2": true
+  },
+  "remainingPrimarySourceAuditCheckpoint": {
+    "status": "READ_ONLY_REMAINING38_SOURCE_AUDIT_AND_EXISTING_GENERATOR_EXECUTION_RECONCILED_NO_PRIMARY_PROMOTION",
+    "auditSourceFreezeSHA256": "69bb002d3a250e3f1edd8879b9ce08ecf6e78bc96bdf8b888c2c572663321dff",
+    "durableAudit": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/bbb45b621-remaining-primary-source-audit",
+    "durableInventorySHA256": "0224dac5c778127b4e64252d44ff77951c0461aaf73c526444b411b4c2807763",
+    "durableFiles": 111,
+    "durableBytes": 3353973,
+    "remainingNonCurrentRows": 38,
+    "primaryStatusCountsUnchanged": {
+      "current-pass": 40,
+      "not-run": 28,
+      "historical-only": 6,
+      "recorded-pass": 3,
+      "recorded-failure": 1
+    },
+    "all78RowStatusesAndVariantStatusesUnchanged": true,
+    "runtimeExports": 748,
+    "families": 16,
+    "existingGeneratorEvidence": {
+      "scope": "Prior Root broad387 source guard/log, not a new execution by this docs task.",
+      "explicitRelevantPassedLogRows": 20,
+      "allEightLiteralNativeGeometryChecksPassed": true,
+      "allEightLiteralSingleFourSmallCPUChecksPassed": true,
+      "sevenSourceFilesMatchRootSourceGuard": true,
+      "sourceEvidenceFile": "EXISTING_GENERATOR_TEST_EVIDENCE.json",
+      "sourceEvidenceSHA256": "1517f2c2d6cfa21b2e73da915adfbbe82edc6f21ddcfef972cc62c87ea4deacf",
+      "sevenPrimaryRowsStillNotRun": [
+        "spur-rack",
+        "bevel-gear",
+        "spring",
+        "cam",
+        "sprocket",
+        "pulley",
+        "belt"
+      ],
+      "couplingSeparatelyBoundedCurrentPassUnchanged": true,
+      "testExecutionIsWholeImageOrGenericPhysicalQualification": false,
+      "distinctCompleteNativeOwnersStillSeparate": true
+    },
+    "nextWholeOwnerPriorities": [
+      {
+        "source": "packages/barocss-cad/test/full-round.test.mjs",
+        "directSourceRegistrationSites": 5
+      },
+      {
+        "source": "packages/barocss-cad/test/face-thread.test.mjs",
+        "directSourceRegistrationSites": 8
+      },
+      {
+        "source": "packages/barocss-cad/test/r12c-drive.test.mjs",
+        "directSourceRegistrationSites": 8
+      }
+    ],
+    "sourceCountsAreForcedRuntimeCounts": false,
+    "cacheOwner3InFlightNotDuplicated": true,
+    "allUnresolvedBand861Loft820Facet862SubD52ScopesUnchanged": true,
+    "historicalFailuresPreserved": true,
+    "newNativeQueryOrRenderOrProofExecution": false,
+    "primaryPromotion": false,
+    "wholeImageQualified": false,
+    "generalPhysicalQualified": false
+  },
+  "cacheOwnerWholeOwnerConformanceCheckpoint": {
+    "status": "COMPLETE_ORIGINAL_OWNER_LIVE_FULL_AND_FRESH_PACKED_PIPELINE_PASS_NOT_PRIMARY_QUALIFICATION",
+    "originalOwner": "packages/barocss-cad/test/part-cache-owner.test.mjs",
+    "originalSHA256": "1fd8d8bdcf4c6f741c14b7ac24e15c9992877829492c250b85915a853686b753",
+    "sourceCandidateFiles": 10,
+    "originalRegistrations": {
+      "directStatements": 1,
+      "authoredTestCallSites": 2,
+      "runtimeCallbacks": 3
+    },
+    "rootControls": {
+      "passed": 26,
+      "strictAllConformanceTypes": "PASS",
+      "receiptSHA256": "35e6492183036d7d12b33325fdcf4d72b37531e624884155e867dfe358bf68a2"
+    },
+    "priorNativeOnlyReceiptSHA256": "5e9c7a839c8eaba944a7ce38e6669b75b8f109e049a6d223b9f4367491a7ff74",
+    "live": {
+      "receiptSHA256": "2fc264dd20bd34ca39cadc72771de1a4b4fec1acdd2596a5cd2416f65f478038",
+      "nativePassed": true,
+      "fullCapturePassed": true,
+      "originalImportedInvocations": 29,
+      "retainedCalls": 29,
+      "reports": 13,
+      "measuredGroups": 16,
+      "modelGroups": 10,
+      "outwardMeshGroups": 6,
+      "outputOccurrences": 18,
+      "brepOccurrences": 18,
+      "documents": 32,
+      "svgPngAssets": 96,
+      "nativeOwnDescriptorParity": true,
+      "nativeLogicalSHA256": "0bd7c1498af442726a1a2b62d7a0427b1cd4561e1bd03cde9598ba34118bba4d",
+      "nativeLogicalBytes": 1472384
+    },
+    "savedIntegrity": {
+      "receiptSHA256": "6be94fa3fdf83d8398d908c5d78904a735e1e789a9d4134cd70d10064ebdb9ec",
+      "png": 48,
+      "svg": 48,
+      "wireRecordsChecked": 70,
+      "everyWireJSONParsed": false,
+      "newNativeQueries": 0,
+      "newRenders": 0
+    },
+    "broad": {
+      "status": "PASS",
+      "tests": 414,
+      "passed": 414,
+      "failed": 0,
+      "skipped": 0,
+      "libraryTypes": "PASS",
+      "libraryBuild": "PASS",
+      "coverage": "PASS",
+      "sourceAfterExact": true,
+      "production443AndDist886Unchanged": true,
+      "receiptSHA256": "0dbdb6e035a4452afdd2c2876fc61048b7b5848bd3a4298021de7b60ac25d6b3"
+    },
+    "freshPacked": {
+      "status": "PASS",
+      "sourceRemoved": true,
+      "strictES2022NoDOM": true,
+      "sourceAfterExact": true,
+      "receiptSHA256": "39df0de52caac9a62ca5b2a92345fc3f00be3fcdf1deeaaafe128e9fc91f8770",
+      "cacheReceiptSHA256": "080bab33b2d74856e0981ac579fa2c5111f111e54024edd408894a83fe87db68",
+      "groups": 16,
+      "documents": 32,
+      "svgPngAssets": 96
+    },
+    "limits": {
+      "privateCacheEquivalence": false,
+      "perStepWholeOldBrepImmutability": false,
+      "independentGeometryQualified": false,
+      "wholeImageQualified": false,
+      "generalPhysicalQualified": false,
+      "sparseCIImplemented": false,
+      "primaryPromotion": false
+    },
+    "scope": "Repeated actual outputs retained; source tess mesh binds all prior same-reference output occurrence candidates. Original q8 and volume tolerance1e-10 unchanged; projectionq12 fixedcamera/blue/hiddenOFF. Other remaining38 metadata and all old root values unchanged.",
+    "packedSavedComparison": {
+      "status": "PASS",
+      "receiptSHA256": "69efa0456f6544ef0347d65eb90544f065f2d78c19f5bee5b5eaa7739a0ff005",
+      "newSVGPNGByteExact": 96,
+      "newRawJSONComplete": 32,
+      "priorFilesCompared": 4003,
+      "priorFilesByteExact": 3994,
+      "priorSVGPNGByteExact": 3084,
+      "metadataExceptions": {
+        "files": 9,
+        "stepTimestamps": 6,
+        "stepFileCallerReceipt": 1,
+        "subdReceipts": 2,
+        "subdModulePathLeavesPerReceipt": 6,
+        "everyOtherSubdReceiptByteExact": true,
+        "consistentOldNewTempRoots": true,
+        "stepFullPrefixesSuffixesExact": true
+      },
+      "history": "Initial comparison failed at prior SubD metadata outside its allowlist; original failure preserved. Intermediate source revision unexecuted. Separately reviewed final comparator passed without new native queries/renders.",
+      "originalFilesUnmodified": true,
+      "newNativeQueriesOrRenders": 0
+    },
+    "archives": {
+      "live": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/bbb45b621-cache-owner3-live-capture",
+        "inventorySHA256": "ce7f431aaa5b871caea09ca01626788d7441a884f6598070a014a93e83db01d4"
+      },
+      "validation": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/bbb45b621-cache-owner3-validation",
+        "inventorySHA256": "2a9b0ca901c2e757c31f91e798b194deac7bc909df799ab0ceaf0caa45fa69a0",
+        "copiedFiles": 204,
+        "priorByteExactDurableReferences": 3994
+      }
+    }
   }
 }
