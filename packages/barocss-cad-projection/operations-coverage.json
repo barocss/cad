@@ -21287,5 +21287,238 @@
       "primaryPassPromotion": false,
       "sourceQualityCriteriaInputsQCapsTolerancesHeapChanged": false
     }
+  },
+  "driveWholeOwnerConformanceCheckpoint": {
+    "status": "ORIGINAL_DRIVE8_NATIVE_AND_ALL_MEASURED_PUBLIC_TRANSPORT_AND_SAVED_V2_ACCEPTED_PACKED_PENDING_NOT_PRIMARY_QUALIFICATION",
+    "originalOwner": "packages/barocss-cad/test/r12c-drive.test.mjs",
+    "originalSHA256": "05c3022742758ee5f899053529a6b3005c516f02ae306b1feda805c53056cbb6",
+    "sourceFiles": 10,
+    "historicalScope": {
+      "earlierDriveSourceOnlyLabels": "Preserved at their earlier checkpoint; this separate later execution does not rewrite old values.",
+      "priorFullRound441AndPacked": "Historical FullRound-only scope; no new full suite or packed Drive run inherited.",
+      "FaceThread864": "Recorded failure unchanged, consumer7bc remains unapplied and not covered by Drive."
+    },
+    "rootPureAndTypes": {
+      "controls": 35,
+      "strictAllConformanceES2022NoDOM": "PASS",
+      "skipLibCheck": false,
+      "receiptSHA256": "0b3d7e436a100b019a1b4224c5d6d54583971d5639fe115ad6a6aa26afed4fb4"
+    },
+    "focusedPublic": {
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "skipped": 0,
+      "seconds": 4.991198749979958,
+      "allOriginalCallbacks": 8,
+      "sourceAndRuntimeAfterExact": true,
+      "memoryAcceptanceNotDurableCapture": true,
+      "FaceThreadRerun": false,
+      "fullSuiteOrPackedRun": false,
+      "receiptSHA256": "6ce4898defc0153253015b2d5bd0bb4aed15f3d9e2026c14cc05de804af2be9b"
+    },
+    "nativeAndLive": {
+      "rootSession": 98714,
+      "exitCode": 0,
+      "accepted": true,
+      "receiptSHA256": "213e7b7e169f77e916eb92c81471fa99273068bc0a2297814289b6484bc347b4",
+      "originalCallbacks": 8,
+      "producerAttempts": 19,
+      "retainedCalls": 6727,
+      "reports": 6701,
+      "surfacePointReports": 6596,
+      "surfaceDomains": 68,
+      "predicateRows": 7,
+      "originalImportedInvocations": 6732,
+      "G": 9,
+      "modelGroups": 1,
+      "directWrapperGroups": 8,
+      "emptyModelGroups": 0,
+      "partialGroups": 0,
+      "outputOccurrences": 4,
+      "brepOccurrences": 12,
+      "selectorInvocations": 5,
+      "selectorThrows": 0,
+      "originalSelectorImports": 1,
+      "originalPrivateImports": 0,
+      "originalClassImports": 0,
+      "exchangeAPIsInOriginal": 0,
+      "documents": 18,
+      "svgPngAssets": 54,
+      "localAndExternalMirrorSaved": true,
+      "nativeMemoryAcceptance": true,
+      "nativeRecordPersisted": true,
+      "nativeOwnDescriptorBeforeAfterParity": true,
+      "sourceGuardsPassed": true,
+      "nativeLogicalBytes": 22229188,
+      "nativeLogicalSHA256": "9b11db87a7823cd654a80dd9e9c7625c3ae5ddab56a9db71a08ea819d94ec8a7",
+      "normalProjectorInternalsSeparateFromOriginalImportedCounters": true,
+      "extraOriginalNativeValidationQueries": 0
+    },
+    "sourceExpectations": {
+      "groups": 9,
+      "brepOccurrences": 12,
+      "originalInvocations": "68+98F",
+      "domainReports": "F",
+      "PointReports": "97F",
+      "countsAreConditionalNotForcedNativePassGates": true
+    },
+    "publicBindings": {
+      "functions": 16,
+      "actualPredicate": "isDriveError",
+      "predicateIsImportedClass": false,
+      "privateImports": 0,
+      "classImports": 0,
+      "exchangeAPIs": 0,
+      "sameCanonicalPublicCADProjectionGraph": true,
+      "directWrapperBrepReportActualRefs": true,
+      "modelAllOrderedOutputRefs": true,
+      "noDirectShapeOrMetadataTransferredToModels": true
+    },
+    "savedAuditHistory": {
+      "V1": {
+        "sourceFreezeSHA256": "6adcb1079ecbbc59bae7e8a27b7d546628760bbc3a220c17c0a380e1338bbe11",
+        "status": "AUDITOR_SCHEMA_ERROR_NOT_CAD_OR_RENDER_FAILURE",
+        "rootSession": 38026,
+        "exitCode": 1,
+        "receiptSHA256": "2f7f4de1654f3035cd6c74102f5c5c003e454214a9e2a8b3bc4761754303d60c",
+        "error": "KeyError('nativeBefore')",
+        "localPNG": 27,
+        "localSVG": 27,
+        "mirrorPNG": 27,
+        "mirrorSVG": 27,
+        "wirePairsChecked": 60,
+        "gzipStreamsChecked": 120,
+        "helperRequestsChecked": 18,
+        "sourceAndInputAfterExact": true,
+        "sourcePeerAndFailurePreserved": true
+      },
+      "V2": {
+        "sourceFreezeSHA256": "995d348e95ae4cb8f7ff25be3978a91f77287749cb5af80ae084479cd2c0240e",
+        "status": "PASS_ARTIFACT_INTEGRITY_NOT_GEOMETRY_QUALIFICATION",
+        "freshOutput": "saved-integrity-actual-2",
+        "correctionScope": "Actual encoding sidecars/physical+logical pair/final encoding metadata and compact persisted/parity/final booleans; no synthesized missing receipt fields",
+        "everyWireJSONParsed": false,
+        "qualifiedCheckerSHA256": "16dde813fb06be6fb748205aa47780168afbc25e07d72d4032ed63e8d45d4b10",
+        "newNativeQueriesOrRenders": 0,
+        "rootSession": 11878,
+        "exitCode": 0,
+        "receiptSHA256": "4c0f017d0b5ed5d48dcbe62249d797f551119b0377930901e9ce28fa3efd019a",
+        "auditCompleted": true,
+        "artifactIntegrityVerified": true,
+        "allExpectedImagesPresent": true,
+        "localPNG": 27,
+        "localSVG": 27,
+        "mirrorPNG": 27,
+        "mirrorSVG": 27,
+        "wirePairsChecked": 60,
+        "gzipStreamsChecked": 120,
+        "helperRequestsChecked": 18,
+        "nativeOwnDescriptorBeforeAfterParityVerified": true,
+        "sourceAndInputBeforeAfterExact": true,
+        "errors": [],
+        "nativeOrRenderRerun": false
+      }
+    },
+    "unexecuted": {
+      "newWholePackageSuite": "NOT_RUN_FOR_DRIVE_PHASE",
+      "newDrivePackedConsumer": "NOT_RUN",
+      "FaceThreadConsumer7bcApplied": false
+    },
+    "resourceObservation": {
+      "lastRootReportedFreeKiB": 1043664,
+      "source": "Parent Root observation; not measured by docs author",
+      "sufficientSpaceAdmission": false,
+      "resourceCeiling": false,
+      "newWholePackedRunStarted": false,
+      "artifactsDeleted": false
+    },
+    "preimagePlan": {
+      "sourceFreezeSHA256": "88d681472ec70b547fcb4b2dc8f14c9b3bb35d637da7c479cbb387cc50ded40d",
+      "newWorldOrPixelWitnesses": false,
+      "supportPointReportsAreTrimMaterialOrRGBProof": false,
+      "nativeCoefficientTrimFullRayVectorContourRGBBridge": "HELD"
+    },
+    "archives": {
+      "live": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/15e828326-drive8-live-capture",
+        "inventorySHA256": "fca23d01655b79606c85ada32cc9c93c66d80e39eca5cbd35ebf304d8db48fc4",
+        "files": 1291,
+        "links": 2,
+        "bytesCopied": 33211094,
+        "pipelineAccepted": true,
+        "wholeImageQualified": false
+      },
+      "sourceControls": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/15e828326-drive8-source-controls",
+        "inventorySHA256": "9654122940fd6a3da31387be4692497be755c6162a5ec4ee3932e49efe1cb6a0",
+        "files": 108,
+        "bytesCopied": 3869803,
+        "controlsReceiptSHA256": "0b3d7e436a100b019a1b4224c5d6d54583971d5639fe115ad6a6aa26afed4fb4",
+        "captureReady": false
+      },
+      "preimagePlan": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/15e828326-drive8-preimage-quality-plan",
+        "inventorySHA256": "2fff30bf5d99dca93e833f575fdb0a3d29b3b8418e82809c7bd9f1971066f291",
+        "files": 9,
+        "bytesCopied": 122793
+      },
+      "failedAuditorV1": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/15e828326-drive8-saved-audit-v1-schema-failure",
+        "inventorySHA256": "c2bf7a49526eb562b6cac01fc5799b2abe756e85c83a298cf8cbde4e50430d4e",
+        "files": 21,
+        "auditAccepted": false
+      },
+      "savedV2AndFocusedPublic": {
+        "archive": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/15e828326-drive8-saved-integrity-and-public-test",
+        "inventorySHA256": "0ebabc6e8627d07d7ba1ebd4fa5b575f6be1e27be5df2d53e8c70dc1c58c6d70",
+        "files": 32,
+        "bytesCopied": 1905847
+      }
+    },
+    "limits": {
+      "privateCacheOrProviderEquivalence": false,
+      "independentGeometryQualified": false,
+      "visibilityQualified": false,
+      "contourQualified": false,
+      "RGBQualified": false,
+      "manufacturingQualified": false,
+      "wholeImageQualified": false,
+      "generalPhysicalQualified": false,
+      "sparseCIImplemented": false,
+      "primaryPromotion": false,
+      "all78PrimaryStatusesUnchanged": true,
+      "allVariantsOldCheckpointsAndAudit21Unchanged": true,
+      "currentPrimaryCounts": {
+        "current-pass": 40,
+        "not-run": 27,
+        "historical-only": 6,
+        "recorded-pass": 3,
+        "recorded-failure": 2
+      },
+      "runtimeExports": 748,
+      "families": 16
+    },
+    "chronology": [
+      "Pure35/strict accepted on current15e+20WIP",
+      "Whole original8 live accepted withall9measured groups/18docs/54assets",
+      "SavedV1 artifact checks completed then auditor compact-schema lookup failed, not CAD",
+      "Separate focused bundled public1/1 passed alloriginal8",
+      "Corrected savedV2 audit accepted; original capture unchanged/no native or render rerun",
+      "Driveconsumer exactapplied+syntaxchecked; no fullpacked or newwholesuite run"
+    ],
+    "consumerPreparation": {
+      "consumerSourceFreezeSHA256": "38025f5e0c3107c84382b98612777b06dca3e30774316ce854027c65454f781b",
+      "consumerApplied": true,
+      "consumerSyntaxCheck": "PASS_INSTALLED_NODE22_CHECK_ONLY",
+      "consumerAppliedScriptSHA256": "3732b415cfab417b1495f4f60c0f4adb3a0c34dc5d6f03a2bf1c332dc0a41b27",
+      "consumerApplyRootSession": 80542,
+      "consumerAppliedReceipt": "/tmp/cad-projection-drive8-public-root-work-15e82832/CONSUMER_APPLIED.json",
+      "newWholeConsumerPass": false,
+      "consumerCommittedAtCheckpoint": false,
+      "conformanceAdditionsCommittedAtCheckpoint": false,
+      "sourceBaselineConsumerSHA256": "0032fd8bba73bf754080ead4dfa7f9ef1912acce62f139ae0a0e87cce43fa58b",
+      "twoLiteralInsertionsWholeInverseExact": true
+    }
   }
 }
