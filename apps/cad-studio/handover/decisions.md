@@ -1,5 +1,7 @@
 # CAD decisions — current navigation
 
+- D2373: [Join a Loft outline to its native circular rim](notes/native-loft-rim-join-2026-11-30/README.md), #820. Recover both original lower joins while preserving rear and foreign visibility.
+
 - D2372: [Project the original facet silhouette](notes/native-facet-outline-2026-11-30/README.md), #862. Use the actual triangle edges and verify both original spheres in desktop Drawing and fresh Open.
 
 - D2371: [Hide the cylinder rim behind the native Band](notes/native-band-rim-cover-2026-11-30/README.md), #861. Verify strict forward hits on the original bounded ruled surface and preserve the desktop Drawing on fresh Open.

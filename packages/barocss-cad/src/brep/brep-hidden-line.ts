@@ -16,12 +16,13 @@ import type { Brep } from './brep-core.js';
 import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { facetOutline } from './brep-hidden-facet-outline.js';
+import { createLoftRimBinder } from './brep-hidden-loft-rim.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
 import { createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
 import { circularChainInterval } from './brep-hidden-circular-chain.js';
 import { convexCylinderRimSupport } from './brep-hidden-rim-support.js';
 import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
-import { circleOf, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
+import { circleOf, segmentKey, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import type { Point } from '../types.js';
 import { cross, dot, len, lerp as lerp3, sub, unit } from '../core/vec3.js';
@@ -150,6 +151,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const perQuarter = options.segmentsPerQuarter ?? 12;
   const meshSources = breps.map(b => meshOf(b, perQuarter)), meshes = meshSources.map(source => source.mesh);
   const nativeLoftProbe = createNativeLoftProbe(breps, P, toward);
+  const proveLoftRim = createLoftRimBinder(toward);
   const proveAxialRim = createAxialTorusRimProof(toward);
   const reserveBandCover = createNativeBandCover(breps, right, up, toward);
   const rimBudget = new Error('Native rim binding budget exhausted');
@@ -225,6 +227,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const vertex = new Map(brep.vertices.map(v => [v.id, v.point]));
     const authoredRadii = authoredBrepEdgeRadii.get(brep);
     const axialRims = new Map<string, { owner: Candidate; circle: NonNullable<ReturnType<typeof circleOf>> }[]>();
+    const loftRimCrossings = new Map<string, Map<string, Point>>();
     const sphereSeams = createSphericalSeamBinder(brep, toward);
     const sphericalMeridians = new Map<string, NonNullable<ReturnType<typeof sphereSeams.meridian>>[]>();
 
@@ -338,6 +341,27 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         }
         const nativeHidden = rim?.nativeHidden;
         const front = rim;
+        let loftCut: { s: number; frontBefore: boolean } | undefined;
+        const stations = meshSources[bi].edgeParameters?.get(edge);
+        if (stations && circle.spans.length === 1 && fs.length === 2 && !rim && !axialRim && !sphereRim) {
+          const [a, b] = fs.map(geomOf);
+          const capIndex = a.kind === 'plane' && b.kind === 'other' ? 0 : b.kind === 'plane' && a.kind === 'other' ? 1 : -1;
+          const plane = capIndex === 0 ? a : b;
+          if (capIndex >= 0 && plane.kind === 'plane') {
+            const side = faceById.get(fs[1 - capIndex])!, cap = faceById.get(fs[capIndex])!;
+            const cut = proveLoftRim(brep, edge, side, cap, plane, stations, pts, mesh);
+            if (cut) {
+              const s = sOf(cut.point);
+              if (s > 0 && s < total && len(sub(at(s), cut.point)) <= 1024 * Number.EPSILON * Math.max(1, len(cut.point))) {
+                loftCut = { s, frontBefore: cut.frontBefore };
+                let crossings = loftRimCrossings.get(side.id);
+                if (!crossings) { crossings = new Map(); loftRimCrossings.set(side.id, crossings); }
+                crossings.set(cut.key, cut.point);
+              }
+            }
+          }
+        }
+        const cut = loftCut;
         const bandCover = reserveBandCover?.(bi, work);
         const bandHidden = bandCover ? (s: number): boolean => {
           const t = theta(s), co = Math.cos(t), si = Math.sin(t);
@@ -349,8 +373,8 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         if (nominalRadius !== undefined) projectedCircle.nominalRadius = nominalRadius;
         const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b],
           circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
-          probe: axialRim?.outer || sphereRim ? at : front ? s => { const p = at(s); return front(p) ? p : probe(s); } : probe,
-          rimHidden: nativeHidden ? s => nativeHidden(at(s), eps) : undefined,
+          probe: axialRim?.outer || sphereRim || cut ? at : front ? s => { const p = at(s); return front(p) ? p : probe(s); } : probe,
+          rimHidden: cut ? s => cut.frontBefore ? s > cut.s : s < cut.s : nativeHidden ? s => nativeHidden(at(s), eps) : undefined,
           foreignBandHidden: bandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
           samples: () => steps(0, total, stepsCount) };
@@ -412,9 +436,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const x = dot(n, toward) / (len(n) || 1); return Math.abs(x) < 1e-9 ? 0 : x;
       };
       const pos = (v: number): Point => [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]];
+      const rimCrossings = loftRimCrossings.get(f.faceId);
       const crossing = (i: number, j: number): Point => {
         // Canonical order (by position), so both triangles of an edge compute the same point.
         const pi = pos(i), pj = pos(j);
+        const native = rimCrossings?.get(segmentKey(pi, pj));
+        if (native) return native;
         if (pi[0] > pj[0] || (pi[0] === pj[0] && (pi[1] > pj[1] || (pi[1] === pj[1] && pi[2] > pj[2])))) return crossing(j, i);
         const si = s(i), sj = s(j); return lerp3(pi, pj, si / (si - sj));
       };
