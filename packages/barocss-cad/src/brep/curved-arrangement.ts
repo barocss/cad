@@ -152,11 +152,34 @@ function liesAlong(a: CurveSegment2, b: CurveSegment2, eps: number): boolean {
   for (const p of ps) if (surelyOff(b, p, eps) || segDistance(b, p) > eps) return false;
   return true;
 }
-/** Squared distance from p to the segment's point at u. */
-function segD2(s: CurveSegment2, p: XY, u: number): number { const q = segAt(s, u); return (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2; }
-/** Golden-section search (60 steps) for the u in [lo, hi] nearest p: the middle of the last bracket. */
+/** Squared distance from p to the segment's point at u (scalar fast paths avoid allocating [x, y]). */
+function segD2(s: CurveSegment2, p: XY, u: number): number {
+  if (s.kind === 'line') {
+    const dx = s.a[0] + (s.b[0] - s.a[0]) * u - p[0], dy = s.a[1] + (s.b[1] - s.a[1]) * u - p[1];
+    return dx * dx + dy * dy;
+  }
+  if (s.kind === 'arc') {
+    const t = s.t0 + s.sweep * u;
+    const dx = s.c[0] + s.r * Math.cos(t) - p[0], dy = s.c[1] + s.r * Math.sin(t) - p[1];
+    return dx * dx + dy * dy;
+  }
+  const q = s.f(s.t0 + (s.t1 - s.t0) * u);
+  return (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
+}
+const INV_PHI = (Math.sqrt(5) - 1) / 2;
+/** Golden-section search (60 steps, 1 eval/step) for the u in [lo, hi] nearest p: the middle of the last bracket. */
 function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number {
-  for (let i = 0; i < 60; i++) { const m1 = hi - (hi - lo) * 0.6180339887, m2 = lo + (hi - lo) * 0.6180339887; if (segD2(s, p, m1) < segD2(s, p, m2)) hi = m2; else lo = m1; }
+  let m1 = hi - (hi - lo) * INV_PHI, m2 = lo + (hi - lo) * INV_PHI;
+  let d1 = segD2(s, p, m1), d2 = segD2(s, p, m2);
+  for (let i = 0; i < 60; i++) {
+    if (d1 < d2) {
+      hi = m2; m2 = m1; d2 = d1;
+      m1 = hi - (hi - lo) * INV_PHI; d1 = segD2(s, p, m1);
+    } else {
+      lo = m1; m1 = m2; d1 = d2;
+      m2 = lo + (hi - lo) * INV_PHI; d2 = segD2(s, p, m2);
+    }
+  }
   return (lo + hi) / 2;
 }
 /** Parameter u ∈ [0, 1] of a point known to lie on the segment's carrier (line or circle). */
@@ -735,17 +758,30 @@ function crossingsAt(rings: readonly (readonly CurveSegment2[])[], y: number): n
       const aAbove = a[1] > yAbove;
       if (aAbove === b[1] > yAbove) continue;
       if (g.kind === 'line') { xs.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])); continue; }
+      if (g.kind === 'arc') {
+        const cy = g.c[1], r = g.r, t0 = g.t0, sweep = g.sweep;
+        for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((cy + r * Math.sin(t0 + sweep * m) > yAbove) === aAbove) lo = m; else hi = m; }
+        xs.push(g.c[0] + r * Math.cos(t0 + sweep * ((lo + hi) / 2)));
+        continue;
+      }
       for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((segAt(g, m)[1] > yAbove) === aAbove) lo = m; else hi = m; }
       xs.push(segAt(g, (lo + hi) / 2)[0]);
     }
   }
   return xs;
 }
-/** An arc's parameters at its ends and where it turns in y (its top and bottom): y-monotone pieces. */
-function arcCuts(g: Extract<CurveSegment2, { kind: 'arc' }>): number[] {
-  const cuts = [0, 1];
-  for (const t of [Math.PI / 2, -Math.PI / 2]) { const u = paramOf(g, [g.c[0] + g.r * Math.cos(t), g.c[1] + g.r * Math.sin(t)]); if (u > 0 && u < 1) cuts.push(u); }
-  return cuts.sort((a, b) => a - b);
+/** An arc's parameters at its ends and where it turns in y (its top and bottom): y-monotone pieces (cached per arc). */
+const arcCutCache = new WeakMap<Extract<CurveSegment2, { kind: 'arc' }>, readonly number[]>();
+function arcCuts(g: Extract<CurveSegment2, { kind: 'arc' }>): readonly number[] {
+  let cuts = arcCutCache.get(g);
+  if (!cuts) {
+    const list = [0, 1];
+    for (const t of [Math.PI / 2, -Math.PI / 2]) { const u = paramOf(g, [g.c[0] + g.r * Math.cos(t), g.c[1] + g.r * Math.sin(t)]); if (u > 0 && u < 1) list.push(u); }
+    list.sort((a, b) => a - b);
+    cuts = list;
+    arcCutCache.set(g, cuts);
+  }
+  return cuts;
 }
 /** Whether p is inside the region (boundary points: `boundary`, decided by tolerance). */
 export function locateInRegion(p: XY, region: CurveRegion2, tolerance: number): 'in' | 'out' | 'boundary' {
