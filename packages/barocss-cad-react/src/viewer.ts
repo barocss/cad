@@ -1,5 +1,5 @@
 /** Display-only sink over the existing Viewer facade. No GPU/backend/camera implementation. */
-import { createViewer, type Viewer } from '@barocss/viewer';
+import { createViewer, type Viewer, type ViewerState } from '@barocss/viewer';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Owner } from './ports.js';
 import type { ExistingViewerSink } from './ports.js';
@@ -38,7 +38,19 @@ export class ExistingViewerHost implements ExistingViewerSink {
     this.pixels = { bytes: pixels.length, nonBackgroundPixels, sha256 };
     this.frameOwner = owner;
   }
-  snapshot() {
+  snapshot(): {
+    facade: string;
+    status: ViewerState['status'];
+    camera: ViewerState['camera'];
+    displayMeshes: {
+      revision: number;
+      authority: NonNullable<ViewerState['displayMeshes']>['authority'];
+      bodies: { bodyId: string; vertices: number; triangles: number }[];
+    } | null;
+    mountedOwner: Owner | null;
+    frameOwner: Owner | null;
+    pixels: { bytes: number; nonBackgroundPixels: number; sha256: string } | null;
+  } {
     const state = this.viewer.getState();
     return { facade: '@barocss/viewer', status: state.status, camera: state.camera,
       displayMeshes: state.displayMeshes ? { revision: state.displayMeshes.revision,

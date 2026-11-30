@@ -254,9 +254,15 @@ importers:
 
   packages/barocss-cad-react:
     dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../barocss-cad-model
+      '@barocss/cad-projection':
+        specifier: workspace:*
+        version: link:../barocss-cad-projection
       '@barocss/viewer':
         specifier: workspace:*
         version: link:../barocss-viewer

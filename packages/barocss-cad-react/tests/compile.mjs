@@ -30,6 +30,9 @@ export async function loadSource(t,entry,{stubViewer=false}={}) {
         if(overlay.trace)appendFileSync(overlay.trace,JSON.stringify({source:overlay.source,file:overlay.file})+'\n');
         return{contents:overlay.contents,loader:'ts',resolveDir:resolve(overlay.source,'..')};
       });
+      build.onResolve({filter:/^@barocss\/cad$/},()=>({path:resolve(root,'../barocss-cad/src/index.ts')}));
+      build.onResolve({filter:/^@barocss\/cad\/api$/},()=>({path:resolve(root,'../barocss-cad/src/api/index.ts')}));
+      build.onResolve({filter:/^@barocss\/cad-projection$/},()=>({path:resolve(root,'../barocss-cad-projection/src/index.ts')}));
       build.onResolve({filter:/^@barocss\/cad-model\/(.+)$/},args=>({path:resolve(root,'../barocss-cad-model/src',args.path.slice('@barocss/cad-model/'.length)+'.ts')}));
       build.onResolve({filter:/^react(?:\/.*)?$/},args=>({path:require.resolve(args.path),external:true}));
       if(stubViewer)build.onResolve({filter:/^@barocss\/viewer$/},()=>({path:'viewer-factory',namespace:'test'}));

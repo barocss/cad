@@ -19,7 +19,8 @@
     "polygon-api.tsx",
     "profiles-api.tsx",
     "observation-api.tsx",
-    "hole-api.tsx"
+    "hole-api.tsx",
+    "dsl-sdk-api.tsx"
   ],
   "extends": "../../tsconfig.json"
 }

@@ -3,15 +3,31 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Declarative CAD modeling with React, a host-supplied engine, and the BaroCSS Viewer",
+  "description": "Headless declarative JSX CAD compiler and embeddable React CAD SDK for BaroCSS",
   "license": "MIT",
-  "repository": {"type": "git", "url": "git+https://github.com/barocss/cad.git", "directory": "packages/barocss-cad-react"},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-react"
+  },
   "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-react#readme",
-  "bugs": {"url": "https://github.com/barocss/cad/issues"},
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
   "exports": {
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./dsl": {
+      "types": "./src/dsl.ts",
+      "import": "./src/dsl.ts"
+    },
+    "./sdk": {
+      "types": "./src/sdk.ts",
+      "import": "./src/sdk.ts"
     },
     "./engine": {
       "types": "./src/engine.ts",
@@ -22,15 +38,51 @@
       "import": "./src/viewer.ts"
     }
   },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./dsl": {
+        "types": "./dist/dsl.d.ts",
+        "import": "./dist/dsl.js"
+      },
+      "./sdk": {
+        "types": "./dist/sdk.d.ts",
+        "import": "./dist/sdk.js"
+      },
+      "./engine": {
+        "types": "./dist/engine.d.ts",
+        "import": "./dist/engine.js"
+      },
+      "./viewer": {
+        "types": "./dist/viewer.d.ts",
+        "import": "./dist/viewer.js"
+      }
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "peerDependencies": {
-    "react": "19.2.3",
-    "react-dom": "19.2.3"
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "dependencies": {
+    "@barocss/cad": "workspace:*",
     "@barocss/cad-model": "workspace:*",
+    "@barocss/cad-projection": "workspace:*",
     "@barocss/viewer": "workspace:*"
   },
   "scripts": {
+    "build:library": "node scripts/build.mjs",
     "type-check": "tsc --noEmit -p tsconfig.json",
     "test": "node --test tests/*.test.mjs",
     "test:types": "tsc --noEmit -p tests/types/tsconfig.json",
