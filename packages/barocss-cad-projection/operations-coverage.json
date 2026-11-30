@@ -21520,5 +21520,265 @@
       "sourceBaselineConsumerSHA256": "0032fd8bba73bf754080ead4dfa7f9ef1912acce62f139ae0a0e87cce43fa58b",
       "twoLiteralInsertionsWholeInverseExact": true
     }
+  },
+  "thread864LocalPortAndCombinedValidationCheckpoint": {
+    "status": "LOCAL_TRANSPORT_AND_SAVED_PASS_ORIGINAL_FULL_NATIVE_AND_WHOLE_POLICY_FAILURES_PRESERVED",
+    "scope": "Later local #864 core port and whole-original transport checkpoint; all prior checkpoints/statuses remain historical and unchanged.",
+    "localBaseHEAD": "cf157f9f26439f36e5a89155ce974eaa415a1e53",
+    "originalFaceThreadOwner": {
+      "path": "packages/barocss-cad/test/face-thread.test.mjs",
+      "bytes": 11706,
+      "sha256": "4d6fe33a4e336d9dd6a928a6e8d3c786c1615bee82dd82e3120ec1c054520c1f",
+      "whole8Unchanged": true
+    },
+    "upstreamOwnerClosure": {
+      "issue": "https://github.com/barocss/cad/issues/864",
+      "ownerRevision": "1b8efced8724e7ab2742bd84c846b4fb0200c2d2",
+      "localScope": "Minimal planar-boundary/tessellation source port and separate complete-body regression; not a wholesale main merge."
+    },
+    "runtime": {
+      "historicalBaseline": 1329,
+      "currentPostPort": 1332,
+      "modifiedOldFiles": 3,
+      "addedFiles": 3,
+      "other1326OldRuntimeFilesByteExact": true,
+      "publicRootExportsChanged": false
+    },
+    "localChecks": {
+      "nativeFullTypeScriptBuild": "PASS",
+      "targetedNativeOriginal8PlusRegression6": 14,
+      "otherAffectedNative": 151,
+      "cadAndProjectionTypesProjectionBuildStrictAllConformance": "PASS",
+      "allProjectionOriginalFilesSeparatelyExecuted": 59,
+      "allProjectionTestsPassed": 507,
+      "originalAllAtOnceProjectionLauncherExecuted": false,
+      "affectedModelFiles": 11,
+      "affectedModelTestsPassed": 75,
+      "agentActualPNGsAndAllMetadataExact": 6,
+      "allModelSuite": "NOT_RUN",
+      "wholeLocalKernel": {
+        "status": "TERMINAL_EXIT1_ONE_EXISTING_CATALOGUE_TEST_ORACLE_FAILURE",
+        "allOriginalFileMembership": 391,
+        "expectedOriginalDefaultSurveySkips": 2,
+        "actualTestCounts": {
+          "tests": 3148,
+          "pass": 3145,
+          "fail": 1,
+          "skipped": 2,
+          "cancelled": 0,
+          "todo": 0
+        },
+        "oldUpstream3468NotLocalProof": true,
+        "optionalGEARandFRSurveys": "NOT_EXECUTED",
+        "failureSourceAssessment": "Existing lowercase structured-reason scanner false positive; owner1b8 uppercase-only test correction applied after full run reached terminal. Four original tests plus four source controls passed in separate focused8. Initial full391-file result remains EXIT1 and no whole rerun occurred.",
+        "sourceOnlyOracleCorrectionFreezeSHA256": "44b9078366ca371d318ee5eb533594fed86bad6fb38bb943455c53a12cdfee0b",
+        "seconds": 1242.552325963974,
+        "receiptSHA256": "01c2ac8d9d8098bb32fb7b931738918b34f398a7758e6e887dcceb106aa2651d",
+        "sourceAndRuntimeAfterExact": true,
+        "soleFailure": "TAP1154 error-codes.test.mjs catalogue scanner includes structured lowercase report reasons",
+        "fullSuiteGreen": false,
+        "targetedAuditCorrectionActual": {
+          "status": "PASS_SEPARATE_FOCUSED8_NOT_WHOLE_RERUN",
+          "receiptSHA256": "1132d310ae5569cd5d9ed45281354b93e14a6c4585a2a3fce96b2bcacfa91342",
+          "tests": 8,
+          "pass": 8,
+          "fail": 0,
+          "skip": 0,
+          "cancelled": 0,
+          "todo": 0,
+          "testOnlyFileApplied": true,
+          "runtime1332AndOriginalFace11706Exact": true
+        },
+        "wholeNativeSuiteRerun": "NOT_RUN"
+      },
+      "policyChecks": {
+        "status": "WHOLE_POLICY_FAIL_EXISTING_CODE_SHAPE_BASELINE",
+        "receiptSHA256": "94f6f81b8ddf894184bd5bd9af97d37138da4017c8119e93d57a563150264e54",
+        "aggregateLintExitCode": 1,
+        "wholeESLintCompletedSuccessfully": true,
+        "codeShapeExitCode": 1,
+        "flaggedExistingFilesByteExactPrePort": {
+          "cylindrical-bore.ts": {
+            "pattern": "spread-minmax",
+            "baseline": 0,
+            "actual": 3
+          },
+          "exact-sweep.ts": {
+            "pattern": "spread-minmax",
+            "baseline": 0,
+            "actual": 7
+          },
+          "thicken-cylinder.ts": {
+            "pattern": "spread-minmax",
+            "baseline": 0,
+            "actual": 3
+          },
+          "thicken-planar.ts": {
+            "pattern": "spread-minmax",
+            "baseline": 0,
+            "actual": 2
+          },
+          "exact-sweep-end-trim.ts": {
+            "pattern": "loop-spread",
+            "baseline": 0,
+            "actual": 5
+          }
+        },
+        "changedTwoProductionESLintErrorsAndWarnings": 0,
+        "oldAndNewTessESLintReportsByteExact": true,
+        "baselineChanged": false,
+        "wholePolicyPass": false
+      }
+    },
+    "fixedFaceThreadWholeCapture": {
+      "status": "ACCEPTED_WHOLE_ORIGINAL_TRANSPORT_NOT_GEOMETRY_QUALIFICATION",
+      "receiptSHA256": "8a32ba46a3b3723211891ac1d4d9e236795d8489c37980a4a52143cf391f5e99",
+      "originalCallbacks": 8,
+      "actualGroups": 27,
+      "requestsAndCompleteDocuments": 54,
+      "svgPngAssets": 162,
+      "nativeOwnDescriptorParityAndSourceGuards": true,
+      "originalSaveBytes": 318,
+      "originalSaveSHA256": "0bb4132a84aff923c8c76a843230d064b98afcbd3eb552c2a508c6dbaacaf5dd",
+      "savedIntegrityReceiptSHA256": "c7735ecce459f90e7b6c749e48401606c87c1a63d1f80ef8a8f290877c9b4bbd",
+      "previousAvailableImagesByteExact": 156,
+      "onlyPreviouslyMissingG12AssetsAdded": 6,
+      "oldFailedCapture12100Preserved": true,
+      "originalNativeResultsCaptured": true
+    },
+    "selectedG12NativeOwnGraph": {
+      "pureControls": 24,
+      "completeOwnDescriptorNodesEach": 4580,
+      "comparisons": 6,
+      "status": "PASS_BOUNDED_OWN_VALUE_PARITY_NOT_OPAQUE_PRIVATE_OR_GEOMETRY_PROOF"
+    },
+    "wholeCombinedPacked": {
+      "status": "PASS_ENTIRE_EXISTING_CONSUMER_SOURCE_REMOVED_ES2022_NO_DOM",
+      "receiptSHA256": "d0b58d0b8577f194b40067279b597540d589f6826f939271b3d499db16536c3b",
+      "seconds": 336.8922748565674,
+      "sourceAfterExact": true,
+      "DriveAndFaceThreadAndAllPriorWorkflowsIncluded": true,
+      "savedMeasurement": {
+        "status": "MEASUREMENT_COMPLETE_FOLLOWED_BY_SEPARATE_FINAL_COMPARE_PASS",
+        "receiptSHA256": "340688e4bf76133557eeeecbe90dfaa756a12fa3e914c2756c7a60a2c8479e0e",
+        "measurementSHA256": "20d70f459a9c07dbb045a7cfc790bdf96cb24b3517135d8c035477a71f13f717",
+        "allFiles": 4629,
+        "priorFiles": 4264,
+        "legacyPriorToFullRound": 4133,
+        "FullRoundPriorFiles": 131,
+        "newDriveAndFaceFiles": 365,
+        "newImageFilesByteExactToLive": 216,
+        "original318ByteUTF8Exact": true,
+        "oldDifferences": 13,
+        "eligibleDifferenceScope": "Only original STEP timestamp spans and exact canonical packed module-root/caller path literals; independent admission required.",
+        "finalSavedComparison": {
+          "status": "PASS_BOUNDED_METADATA_ONLY",
+          "receiptSHA256": "533640047e023ac0a977bde5aaed77279e71b3ee2c3b69a7828e44845aafaf7e",
+          "sourceAndInputsAfterExact": true,
+          "allMembership": 4629,
+          "priorFiles": 4264,
+          "priorByteExact": 4251,
+          "boundedMetadataDifferences": 13,
+          "newFiles": 365,
+          "newSVGPNGByteExactToLive": 216,
+          "original318ByteUTF8Exact": true,
+          "nativeQueriesOrNewRenders": 0,
+          "everyWireJSONParsed": false
+        }
+      }
+    },
+    "preservedToolFailures": {
+      "packedMeasureV1": "KeyError projectorInvoked was comparator compact-schema error, not CAD failure; source/binding/output preserved.",
+      "wholeKernelV1": "Expected membership order assertion stopped before output creation or Node test subject; not native failure.",
+      "noNativeOrPackedRenderRetryForSavedSchemaCorrection": true
+    },
+    "primaryStatusPolicy": {
+      "all78StatusesUnchanged": true,
+      "currentPass": 40,
+      "notRun": 27,
+      "historicalOnly": 6,
+      "recordedPass": 3,
+      "recordedFailure": 2,
+      "faceThreadRecordedFailureRetainedAsHistoricalAcceptanceRecord": true,
+      "allVariantsAndRemainingAudit21Unchanged": true,
+      "runtimeExports": 748,
+      "families": 16
+    },
+    "archives": {
+      "coreBuildAndNative14": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/cf157f9f2-thread864-core-port-build-native14",
+        "inventorySHA256": "78c61a7dddc6325da42599993dfd23fc8ea0bf63e1221a7774fe323a61aa1d94",
+        "runtimeDurableReferences": 1332
+      },
+      "fixedLiveAndIntegrity": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/cf157f9f2-face-thread8-fixed-live-and-integrity",
+        "inventorySHA256": "5bf92c0d09678fcd715c50506db592fbd3dd65ccba4653263a78bac6ba02cc24"
+      },
+      "generalValidation": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/cf157f9f2-thread864-types-projection-model-agent-validation",
+        "inventorySHA256": "6b9c9f2ec2a6099902bb47c957b2ce2ab8c2ca3246e8f4f59b2d634e1f264dce"
+      },
+      "G12OwnGraph": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/cf157f9f2-thread864-native-own-graph-exactness",
+        "inventorySHA256": "d77de712c187b15ccfa3e3b2689223e6cc7adb7ab823835fbbdeea5bd9090e31"
+      },
+      "combinedPackedAndFinalValidation": {
+        "path": "/Users/user/Documents/ChatGPT/cad-projection-evidence-20261128/operations/cf157f9f2-thread864-combined-packed-and-final-validation",
+        "inventorySHA256": "6b6a1df3abefa17535453fd832348fdacefd87a5c5b302334f72b6b5ab81192f",
+        "physicalFiles": 542,
+        "physicalBytes": 292649172,
+        "durableReferences": 5799,
+        "oldPackedExactReferences": 4251,
+        "oldChangedPackedPhysicalCopies": 13,
+        "newPackedPhysicalCopies": 365,
+        "existingLiveImageBindings": 216,
+        "runtimeReferences": 1332,
+        "noOriginalDeleted": true
+      }
+    },
+    "limits": {
+      "geometryQualified": false,
+      "wholeImageQualified": false,
+      "visibilityQualified": false,
+      "manufacturingQualified": false,
+      "allParameterRangesQualified": false,
+      "privateCacheOrProviderEquivalence": false,
+      "primaryPromotion": false,
+      "localBandFacetLoftSubdFullRoundQualityQualification": "UNQUALIFIED",
+      "laterUpstreamFixesAdoptedLocally": false
+    },
+    "currentUpstreamAndLocalQualityBoundary": {
+      "RootFetchedIssueMetadata": true,
+      "authorPerformedNoNetworkFetch": true,
+      "issues": [
+        {
+          "issue": "https://github.com/barocss/cad/issues/861",
+          "currentUpstreamState": "closed",
+          "stateReason": "completed",
+          "RootReportedMainCommit": "07cb674d789c23a92f22a794db212cfd912a26d3",
+          "localAdoption": "NOT_INCLUDED_IN_CURRENT_RUNTIME1332",
+          "readbackMetadataSHA256": "cfba5cbc0b9ddbd2c26334adb1867106fc32f3bc8439a0ead3cc27c0eee9d107"
+        },
+        {
+          "issue": "https://github.com/barocss/cad/issues/862",
+          "currentUpstreamState": "closed",
+          "stateReason": "completed",
+          "RootReportedMainCommit": "035efd1b03464e4194aec919c06638548bdfc562",
+          "localAdoption": "NOT_INCLUDED_IN_CURRENT_RUNTIME1332",
+          "readbackMetadataSHA256": "1a9c86bcfb3eefd4c12c7b4cc7b63dc5880cd08e01b04a6d86dbb84754b4b622"
+        },
+        {
+          "issue": "https://github.com/barocss/cad/issues/820",
+          "currentUpstreamState": "open",
+          "stateReason": null,
+          "RootReportedMainCommit": "aded1aaafca6452cc4073a3dac3acd51f8a038f3",
+          "localAdoption": "NOT_INCLUDED_IN_CURRENT_RUNTIME1332",
+          "readbackMetadataSHA256": "d9933fbdbd2018484950d511ccf720cc98a2f9aae1b9c2a6549ca528b35cbdfe"
+        }
+      ],
+      "issue820Scope": "Partial lower two Loft joins fixed upstream; STEP vase, upper seams and broader work remain open.",
+      "localQualityQualification": "UNQUALIFIED; no global-open claim for completed #861/#862.",
+      "commitIdentifiersProvidedByRoot": true
+    }
   }
 }

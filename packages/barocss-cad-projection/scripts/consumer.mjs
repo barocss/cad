@@ -851,6 +851,183 @@ console.log('Packed whole original full-round5 and all measured groups passed; p
   writeFileSync(join(temp,'full-round5-smoke.mjs'),fullRound5Smoke);
   execFileSync(process.execPath,[join(temp,'full-round5-smoke.mjs')],{cwd:temp,stdio:'inherit'});
 
+
+  // Whole original Drive8 only. The known failed FaceThread workflow remains unapplied.
+  const drive8Smoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync,readFileSync,realpathSync,existsSync} from 'node:fs';
+import {join,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {types} from 'node:util';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalDrive8,DRIVE8_OWNER} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/drive8-source.mjs')).href)};
+import {assertDrive8PublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/drive8-images.mjs')).href)};
+assert.equal(process.version,'v22.19.0');assert.equal(process.env.NODE_OPTIONS??'','');assert.equal(process.env.NODE_PATH??'','');
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw Error('No navigator or GPU is allowed');}});
+const repositoryRoot=${JSON.stringify(root)},conformance=join(repositoryRoot,'packages/barocss-cad-projection/conformance');
+const cadEntry=realpathSync(fileURLToPath(import.meta.resolve('@barocss/cad'))),projectionEntry=realpathSync(fileURLToPath(import.meta.resolve('@barocss/cad-projection')));
+assert.equal(existsSync(join(dirname(dirname(projectionEntry)),'node_modules')),false,'No nested native dependency may split the packed graph.');
+const names=['sprocket','sprocketPitchDiameter','timingPitchDiameter','pulley','openBeltLength','chainLinks','beltBand','couplingEnvelope','driveRowProblem','isDriveError','checkBrep','brepMassProperties','evaluateSurface','surfaceDomain','evaluateCadPart','outputOf'];
+const nativeBindings=Object.freeze(Object.fromEntries(names.map(name=>[name,nativeAPI[name]])));
+for(const [name,fn]of Object.entries(nativeBindings)){assert.equal(typeof fn,'function');assert.equal(fn,nativeAPI[name]);const descriptor=Object.getOwnPropertyDescriptor(nativeBindings,name);assert.ok(descriptor&&Object.hasOwn(descriptor,'value')&&!Object.hasOwn(descriptor,'get'));}
+const output='drive8-conformance';mkdirSync(output);
+const mirror=${JSON.stringify(process.env.PROJECTION_OUT ? resolve(process.env.PROJECTION_OUT,'drive8-conformance') : null)};
+if(mirror)mkdirSync(mirror,{recursive:true});
+const prefix=ordinal=>String(ordinal).padStart(3,'0'),assets=[],rawDocuments=[],savedRequests=[],requestRecords=[],rawRecords=[],renderRecords=[];
+const typed=Object.getPrototypeOf(Uint8Array.prototype),getBuffer=Object.getOwnPropertyDescriptor(typed,'buffer').get,getOffset=Object.getOwnPropertyDescriptor(typed,'byteOffset').get,getLength=Object.getOwnPropertyDescriptor(typed,'byteLength').get;
+function selectedBytes(value){assert.ok(types.isUint8Array(value));const byteOffset=Reflect.apply(getOffset,value,[]),byteLength=Reflect.apply(getLength,value,[]);return{byteOffset,byteLength,bytes:Buffer.from(Reflect.apply(getBuffer,value,[]),byteOffset,byteLength)};}
+function persistFile(name,value,record){writeFileSync(join(output,name),value,{flag:'wx'});if(record)record.localWritten=true;if(mirror){writeFileSync(join(mirror,name),value,{flag:'wx'});if(record)record.mirrorWritten=true;}}
+function saveActual(name,value,record,list){try{persistFile(name,value,record);record.written=true;list.push(name);}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}}
+const ids=new WeakMap();let nextId=1;
+function ref(value){if(value===null||(typeof value!=='object'&&typeof value!=='function'))return{primitive:true,type:typeof value};if(!ids.has(value))ids.set(value,nextId++);return{primitive:false,id:ids.get(value)};}
+const sourcePaths=[join(repositoryRoot,'packages/barocss-cad/test',DRIVE8_OWNER.name),...['drive8-owner.mjs','drive8-source.mjs','drive8-images.mjs','exact-owner.mjs','exact-source.mjs','exact-rewrite.mjs','step-cleanup.mjs','part-model-owner.mjs','part-model-source.mjs','part-model-images.mjs'].map(name=>join(conformance,name))];
+const sourceSnapshot=()=>sourcePaths.map(path=>({path,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')}));
+const sourceBefore=sourceSnapshot(),errors=[],checks=[];let sourceAfter,sourceAfterExact=false,capture,result,nativeSummary,failurePresent=false,failureReason;
+const recordMetadata=rows=>rows.map(({group,id,layout,format,name,byteOffset,byteLength,written,localWritten,mirrorWritten,reasonPresent})=>({group,id,layout,format,name,byteOffset,byteLength,written,localWritten:localWritten===true,mirrorWritten:mirrorWritten===true,reasonPresent:reasonPresent===true}));
+function check(stage,run){try{run();}catch(reason){checks.push({stage,reasonPresent:true,reason});}}
+function imageSummary(){if(!result)return undefined;const {cases,errors:imageErrors,...counts}=result;return{...counts,errors:imageErrors.map(row=>({stage:row.stage,group:row.group,id:row.id,layout:row.layout,format:row.format,projectorInvoked:row.projectorInvoked,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),cases:cases.map(row=>({group:row.group,kind:row.kind,resultRef:ref(row.result),documents:row.documents.map(document=>({id:document.id,outcome:document.outcome,projectorInvoked:document.projectorInvoked,reasonPresent:document.reasonPresent,reasonType:typeof document.reason,documentRef:ref(document.document),requestItemsRef:ref(document.request?.items),requestOptionsRef:ref(document.request?.options)})),renders:row.renders.map(render=>({layout:render.layout,format:render.format,outcome:render.outcome,validated:render.validated,sinkReturned:render.sinkReturned,reasonPresent:render.reasonPresent,reasonType:typeof render.reason,sinkReasonPresent:render.sinkReasonPresent,sinkReasonType:typeof render.sinkReason}))}))};}
+try{
+ capture=await runOriginalDrive8({repositoryRoot,nativeAPI:nativeBindings});
+ const groups=capture.producerGroups,models=groups.filter(group=>group.kind==='model'),direct=groups.filter(group=>group.kind==='direct-wrapper');
+ nativeSummary={unit:'drive8',node:process.version,browser:false,gpu:false,nativePassed:capture.nativePassed,acceptanceMode:capture.acceptanceMode,sourceProof:{...capture.sourceProof,actualIsDriveError:undefined},sourceAfter:capture.sourceAfter,sourceAfterExact:capture.sourceAfterExact,
+ callbacks:capture.callbacks.length,callbackResults:capture.callbacks.map(row=>({ordinal:row.ordinal,name:row.name,invoked:row.invoked,settled:row.settled,rejected:row.rejected,originalFailed:row.originalFailed,reasonPresent:row.reasonPresent,reasonType:row.reasonPresent?typeof row.reason:undefined})),producerAttempts:capture.producerAttempts.length,groupsObserved:groups.length,models:models.length,directWrappers:direct.length,modelOutputOccurrences:capture.outputs.length,brepOccurrences:groups.reduce((n,group)=>n+(group.breps?.length??0),0),
+ groups:groups.map(group=>({ordinal:group.ordinal,call:group.call,invocation:group.invocation,callback:group.callback,api:group.api,kind:group.kind,complete:group.complete,resultRef:ref(group.result),brepRef:ref(group.brep),reportRef:ref(group.report),outputsRef:ref(group.outputs),outputOccurrences:group.occurrences?.length,brepRefs:(group.breps??[]).map(ref)})),retainedOriginalRows:capture.calls.length,reports:capture.reportRows.length,predicateRows:capture.predicateRows.length,surfaceDomainReports:capture.reportRows.filter(row=>row.name==='surfaceDomain').length,surfacePointReports:capture.reportRows.filter(row=>row.name==='evaluateSurface').length,
+ reportInventory:[...capture.reportRows,...capture.predicateRows].map(row=>({call:row.ordinal,invocation:row.invocation,callback:row.callback,api:row.name,outcome:row.outcome,argsRef:ref(row.args),resultRef:ref(row.value),reasonPresent:row.reasonPresent,reasonRef:ref(row.reason)})),selectorValuesRetained:capture.selectorValuesRetained,counters:capture.counters,originalImportedInvocations:capture.counters.reduce((n,row)=>n+row.invoked,0),observationScope:capture.observationScope,originalSelectorImports:capture.originalSelectorImports,originalPrivateImports:capture.originalPrivateImports,originalClassImports:capture.originalClassImports,importedExchangeAPIs:0,
+ nativeModuleGraph:{cadEntry,projectionEntry,sameSixteenActualPublicFunctionBindings:true,actualPredicateSameNamespace:nativeBindings.isDriveError===nativeAPI.isDriveError,predicateInvokedByObserver:false,noPrivateOrClassImports:true},evidenceScope:{memoryAcceptance:true,losslessNativeGraph:false,privateWeakMapCacheProof:false,ordinaryJSONRetainsEveryArgumentAndResult:false,diagnosticJSONIsNativeInput:false,nativeFailureGraphDurable:false},wholeImageQualified:false,generalPhysicalQualified:false,sparseCIImplemented:false};
+ persistFile('native-receipt.json',JSON.stringify({...nativeSummary,overallAccepted:false,phase:'native-before-2D'},null,2)+String.fromCharCode(10));
+ assert.equal(capture.nativePassed,true,'All original8 criteria/refusals, observation, source and cleanup must pass before2D.');assert.equal(capture.callbacks.length,8);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);assert.equal(capture.acceptanceMode,'in-memory-original-assertions');
+ assert.equal(capture.sourceProof.unit,'drive8');assert.equal(capture.sourceProof.owner,DRIVE8_OWNER.name);assert.equal(capture.sourceProof.sha256,DRIVE8_OWNER.sha256);assert.equal(capture.sourceProof.wholeNonImportBodyUnchanged,true);assert.equal(capture.sourceProof.directRegistrations,8);assert.equal(capture.sourceProof.queuedRegistrations,8);assert.equal(capture.sourceProof.imports.length,3);assert.equal(capture.sourceProof.actualIsDriveError,nativeAPI.isDriveError);
+ // All actual source groups/outputs are reconciled before any public projection, without a guessed G/F.
+ assert.ok(groups.length>0);assert.equal(groups.length,capture.producerAttempts.filter(row=>row.callRow.outcome==='returned').length);assert.ok(groups.every(group=>group.complete));assert.equal(models.length,capture.snapshots.length);assert.equal(models.reduce((n,group)=>n+group.occurrences.length,0),capture.outputs.length);
+ for(const group of groups){const attempt=capture.producerAttempts[group.attempt];assert.equal(attempt.group,group);assert.equal(attempt.callRow.value,group.result);if(group.kind==='model'){assert.equal(group.result,group.snapshot.snapshot);assert.equal(group.outputs,group.snapshot.outputs);}else{assert.equal(group.kind,'direct-wrapper');assert.equal(group.result,group.binding.wrapper);assert.equal(group.brep,group.binding.brep);assert.equal(group.report,group.binding.report);assert.equal(group.breps.length,1);assert.equal(group.breps[0],group.brep);assert.equal(Object.hasOwn(group,'outputs'),false);}}
+ assert.equal(capture.selectorValuesRetained,false);assert.equal(capture.originalSelectorImports,1);assert.equal(capture.originalPrivateImports,0);assert.equal(capture.originalClassImports,0);assert.equal(Object.hasOwn(capture,'exchangeRows'),false);assert.ok(capture.counters.every(row=>names.includes(row.api)));
+ for(const row of [...capture.reportRows,...capture.predicateRows]){assert.equal(capture.calls[row.ordinal],row);assert.equal(groups.some(group=>group.call===row.ordinal),false);}
+ result=await assertDrive8PublicImages(capture,projection,{
+  request(group,id,items,options){const name=prefix(group)+'-'+id+'-request.json',record={group,id,name,items,options,written:false};requestRecords.push(record);const diagnostic={group,id,itemsRef:ref(items),optionsRef:ref(options),items:items.map(item=>({id:item.id,kind:item.kind,brepRef:ref(item.brep),reason:item.reason})),options,nativeInput:false,losslessNativeGraph:false};saveActual(name,JSON.stringify(diagnostic,null,2)+String.fromCharCode(10),record,savedRequests);},
+  document(group,id,value){const name=prefix(group)+'-'+id+'-raw.json',record={group,id,name,value,written:false};rawRecords.push(record);saveActual(name,JSON.stringify(value,null,2)+String.fromCharCode(10),record,rawDocuments);},
+  asset(group,name,value){const filename=prefix(group)+'-'+name,[layout,format]=name.split('.'),record={group,layout,format,name:filename,value,written:false};renderRecords.push(record);if(typeof value==='string')saveActual(filename,value,record,assets);else{const view=selectedBytes(value);record.byteOffset=view.byteOffset;record.byteLength=view.byteLength;saveActual(filename,view.bytes,record,assets);}},
+ });
+ const G=groups.length;
+ check('every-required-scene-and-render',()=>{assert.deepEqual(result.errors,[]);assert.equal(result.cases.length,G);assert.equal(result.groupsObserved,G);for(const key of ['projectionAttempts','projectionReturns','projectionValidated'])assert.equal(result[key],2*G);for(const key of ['renderAttempts','renderReturns','renderValidated','assetAttempts','assetReturns'])assert.equal(result[key],6*G);assert.ok(result.cases.every(row=>row.documents.every(document=>document.projectorInvoked===true&&document.outcome==='returned')));assert.equal(result.meshGroups,0);assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.sparseCIImplemented,false);});
+ check('every-request-raw-document-and-selected-asset-mirrored-before-checks',()=>{const expectedAssets=[],expectedRaw=[],expectedRequests=[];for(const group of groups){for(const id of ['single','four']){expectedRaw.push(prefix(group.ordinal)+'-'+id+'-raw.json');expectedRequests.push(prefix(group.ordinal)+'-'+id+'-request.json');}for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(prefix(group.ordinal)+'-'+layout+'.'+format);}assert.deepEqual([...assets].sort(),expectedAssets.sort());assert.deepEqual([...rawDocuments].sort(),expectedRaw.sort());assert.deepEqual([...savedRequests].sort(),expectedRequests.sort());assert.equal(requestRecords.length,2*G);assert.equal(rawRecords.length,2*G);assert.equal(renderRecords.length,6*G);assert.ok([...requestRecords,...rawRecords,...renderRecords].every(row=>row.written&&row.localWritten&&(!mirror||row.mirrorWritten)));});
+}catch(reason){failurePresent=true;failureReason=reason;errors.push({stage:'native-or-public-pipeline',reasonPresent:true,reason});}
+finally{
+ try{sourceAfter=sourceSnapshot();assert.deepEqual(sourceAfter,sourceBefore);sourceAfterExact=true;}catch(reason){errors.push({stage:'source-after',reasonPresent:true,reason});}
+ const overallAccepted=!!capture?.nativePassed&&!!result&&!failurePresent&&errors.length===0&&checks.length===0&&sourceAfterExact;
+ const summary=imageSummary(),receipt={...nativeSummary,unit:'drive8',nativePassed:capture?.nativePassed===true,overallAccepted,sourceBefore,sourceAfter,sourceAfterExact,images:summary,projectorActuallyInvoked:result?.cases.reduce((count,row)=>count+row.documents.filter(document=>document.projectorInvoked===true).length,0)??0,requestRecords:recordMetadata(requestRecords),rawRecords:recordMetadata(rawRecords),renderRecords:recordMetadata(renderRecords),assets,rawDocuments,savedRequests,unexpectedFailurePresent:failurePresent,unexpectedReasonType:typeof failureReason,errors:errors.map(row=>({stage:row.stage,reasonPresent:true,reasonType:typeof row.reason})),acceptanceErrors:checks.map(row=>({stage:row.stage,reasonPresent:true,reasonType:typeof row.reason})),sourceExpectationsNotForced:'9G/12BRepocc and68+98F are source expectations only; report Point/domain observations remain reports',originalNativeQueryCounterScope:'Original16 imported callback functions only; normal public projector internals are separate',extraOriginalNativeValidationQueries:0,diagnosticJSON:{losslessOwnValue:false,nativeInput:false,fullSavedVerifierParity:false,nativeFailureGraphDurable:false},knownFaceThread864:'Separate failed workflow remains unapplied; this Drive run does not cover or qualify it',wholeImageQualified:false,generalPhysicalQualified:false,sparseCIImplemented:false};
+ // No complete native state or PNG value arrays enter this compact diagnostic JSON.
+ try{persistFile('receipt.json',JSON.stringify(receipt,null,2)+String.fromCharCode(10));}catch(reason){if(failurePresent){console.error('Drive8 diagnostic receipt IO also failed:',reason);throw failureReason;}throw reason;}
+ if(failurePresent)throw failureReason;assert.equal(overallAccepted,true,'Every native, actual group/image, source and sink check must pass.');
+}
+console.log('Packed whole original Drive8 and all measured groups passed; drawing quality and physical/whole-image scope remain unqualified.');
+`;
+  writeFileSync(join(temp,'drive8-smoke.mjs'),drive8Smoke);
+  execFileSync(process.execPath,[join(temp,'drive8-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+
+
+  // Complete original face-thread8, including all eight original callbacks, uses one genuine packed public graph.
+  const faceThread8Smoke = `
+import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync,readFileSync,realpathSync,existsSync} from 'node:fs';
+import {join,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {types} from 'node:util';
+import {createHash} from 'node:crypto';
+import * as nativeAPI from '@barocss/cad';
+import * as projection from '@barocss/cad-projection';
+import {runOriginalFaceThread8,FACE_THREAD8_OWNER} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/face-thread8-source.mjs')).href)};
+import {assertFaceThread8PublicImages} from ${JSON.stringify(pathToFileURL(join(root,'packages/barocss-cad-projection/conformance/face-thread8-images.mjs')).href)};
+assert.equal(process.version,'v22.19.0');assert.equal(process.env.NODE_OPTIONS??'','');assert.equal(process.env.NODE_PATH??'','');
+assert.equal(typeof document,'undefined');assert.equal(typeof window,'undefined');assert.equal(typeof OffscreenCanvas,'undefined');
+Object.defineProperty(globalThis,'navigator',{configurable:true,get(){throw Error('No navigator or GPU is allowed');}});
+const repositoryRoot=${JSON.stringify(root)},conformance=join(repositoryRoot,'packages/barocss-cad-projection/conformance');
+const cadEntry=realpathSync(fileURLToPath(import.meta.resolve('@barocss/cad'))),projectionEntry=realpathSync(fileURLToPath(import.meta.resolve('@barocss/cad-projection')));
+assert.equal(existsSync(join(dirname(dirname(projectionEntry)),'node_modules')),false,'No nested native dependency may split the packed graph.');
+const names=['evaluateCadPart','outputOf','massPropertiesOf','checkOutput','reevaluate','saveCadPart','loadCadPart','evaluateSurface'];
+const nativeBindings=Object.freeze(Object.fromEntries([...names,'CadPartError'].map(name=>[name,nativeAPI[name]])));
+for(const [name,fn]of Object.entries(nativeBindings)){assert.equal(typeof fn,'function');assert.equal(fn,nativeAPI[name]);const descriptor=Object.getOwnPropertyDescriptor(nativeBindings,name);assert.ok(descriptor&&Object.hasOwn(descriptor,'value')&&!Object.hasOwn(descriptor,'get'));}
+const output='face-thread8-conformance';mkdirSync(output);
+const mirror=${JSON.stringify(process.env.PROJECTION_OUT ? resolve(process.env.PROJECTION_OUT,'face-thread8-conformance') : null)};
+if(mirror)mkdirSync(mirror,{recursive:true});
+const prefix=ordinal=>String(ordinal).padStart(3,'0'),assets=[],rawDocuments=[],savedRequests=[],requestRecords=[],rawRecords=[],renderRecords=[],exchanges=[];
+const typed=Object.getPrototypeOf(Uint8Array.prototype),getBuffer=Object.getOwnPropertyDescriptor(typed,'buffer').get,getOffset=Object.getOwnPropertyDescriptor(typed,'byteOffset').get,getLength=Object.getOwnPropertyDescriptor(typed,'byteLength').get;
+function selectedBytes(value){assert.ok(types.isUint8Array(value));const byteOffset=Reflect.apply(getOffset,value,[]),byteLength=Reflect.apply(getLength,value,[]);return{byteOffset,byteLength,bytes:Buffer.from(Reflect.apply(getBuffer,value,[]),byteOffset,byteLength)};}
+function persistFile(name,value,record){writeFileSync(join(output,name),value,{flag:'wx'});if(record)record.localWritten=true;if(mirror){writeFileSync(join(mirror,name),value,{flag:'wx'});if(record)record.mirrorWritten=true;}}
+function saveActual(name,value,record,names){try{persistFile(name,value,record);record.written=true;names.push(name);}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}}
+const recordMetadata=rows=>rows.map(({group,id,layout,format,name,byteOffset,byteLength,call,invocation,callback,bytes,written,localWritten,mirrorWritten,reasonPresent})=>({group,id,layout,format,name,byteOffset,byteLength,call,invocation,callback,bytes,written,localWritten:localWritten===true,mirrorWritten:mirrorWritten===true,reasonPresent:reasonPresent===true}));
+const ids=new WeakMap();let nextId=1;
+function ref(value){if(value===null||(typeof value!=='object'&&typeof value!=='function'))return{primitive:true,type:typeof value};if(!ids.has(value))ids.set(value,nextId++);return{primitive:false,id:ids.get(value)};}
+const sourcePaths=[join(repositoryRoot,'packages/barocss-cad/test',FACE_THREAD8_OWNER.name),...['face-thread8-owner.mjs','face-thread8-source.mjs','face-thread8-images.mjs','exact-owner.mjs','exact-source.mjs','exact-rewrite.mjs','step-cleanup.mjs','part-model-owner.mjs','part-model-source.mjs','part-model-images.mjs'].map(name=>join(conformance,name))];
+const sourceSnapshot=()=>sourcePaths.map(path=>({path,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')}));
+const sourceBefore=sourceSnapshot(),errors=[],checks=[];let capture,result,nativeSummary,sourceAfter,sourceAfterExact=false,failurePresent=false,failureReason;
+function check(stage,run){try{run();}catch(reason){checks.push({stage,reasonPresent:true,reason});}}
+function imageSummary(){if(!result)return undefined;const{cases,errors:imageErrors,...counts}=result;return{...counts,errors:imageErrors.map(row=>({stage:row.stage,group:row.group,id:row.id,layout:row.layout,format:row.format,reasonPresent:row.reasonPresent,reasonType:typeof row.reason})),cases:cases.map(row=>({group:row.group,kind:row.kind,resultRef:ref(row.result),documents:row.documents.map(doc=>({id:doc.id,outcome:doc.outcome,reasonPresent:doc.reasonPresent,reasonType:typeof doc.reason,documentRef:ref(doc.document)})),renders:row.renders.map(render=>({layout:render.layout,format:render.format,outcome:render.outcome,validated:render.validated,sinkReturned:render.sinkReturned,reasonPresent:render.reasonPresent,reasonType:typeof render.reason,sinkReasonPresent:render.sinkReasonPresent,sinkReasonType:typeof render.sinkReason}))}))};}
+try{
+capture=await runOriginalFaceThread8({repositoryRoot,nativeAPI:nativeBindings,onEvent(phase,row){
+ if(phase==='native-returned'&&row.name==='saveCadPart'){
+  assert.equal(typeof row.value,'string');const name='original-exchange-'+prefix(exchanges.length)+'.cad.json',record={call:row.ordinal,invocation:row.invocation,callback:row.callback,name,bytes:Buffer.byteLength(row.value,'utf8'),written:false};exchanges.push(record);
+  // Actual original UTF8 return, before original caller load/checks. No parse/reimport/replay here.
+  try{persistFile(name,row.value,record);record.written=true;}catch(reason){record.reasonPresent=true;record.reason=reason;throw reason;}
+ }
+}});
+const models=capture.producerGroups,pointReports=capture.reportRows.filter(row=>row.name==='evaluateSurface');
+nativeSummary={unit:'face-thread8',node:process.version,browser:false,gpu:false,nativePassed:capture.nativePassed,acceptanceMode:capture.acceptanceMode,sourceProof:{...capture.sourceProof,actualCadPartError:undefined},sourceAfter:capture.sourceAfter,sourceAfterExact:capture.sourceAfterExact,
+ callbacks:capture.callbacks.length,callbackResults:capture.callbacks.map(row=>({ordinal:row.ordinal,name:row.name,invoked:row.invoked,settled:row.settled,rejected:row.rejected,originalFailed:row.originalFailed,reasonPresent:row.reasonPresent,reasonType:row.reasonPresent?typeof row.reason:undefined})),
+ producerAttempts:capture.producerAttempts.length,groupsObserved:capture.producerGroups.length,models:models.length,modelOutputOccurrences:capture.outputs.length,brepOccurrences:models.reduce((n,g)=>n+(g.breps?.length??0),0),
+ groups:capture.producerGroups.map(group=>({ordinal:group.ordinal,call:group.call,callback:group.callback,api:group.api,kind:group.kind,complete:group.complete,outputOccurrences:group.occurrences?.length})),
+ retainedOriginalRows:capture.calls.length,reports:capture.reportRows.length,originalSurfacePointReports:pointReports.map(row=>({call:row.ordinal,invocation:row.invocation,callback:row.callback,outcome:row.outcome,u:row.args[1],v:row.args[2],pointValue:row.value,actualSurfaceArgumentRetainedInMemory:true,surfaceAndPointJSONIsNotLosslessNativeProof:true})),exchangeRows:capture.exchangeRows.length,exchanges:recordMetadata(exchanges),selectorValuesRetained:capture.selectorValuesRetained,counters:capture.counters,originalImportedInvocations:capture.counters.reduce((n,row)=>n+row.invoked,0),observationScope:capture.observationScope,originalSelectorImports:capture.originalSelectorImports,originalPrivateImports:capture.originalPrivateImports,
+ nativeModuleGraph:{cadEntry,projectionEntry,sameEightActualPublicFunctionBindings:true,actualCadPartErrorSameNamespace:nativeBindings.CadPartError===nativeAPI.CadPartError,noPrivateImports:true},evidenceScope:{memoryAcceptance:true,losslessNativeGraph:false,privateWeakMapCacheProof:false,perStepWholeOldBrepImmutability:false,ordinaryJSONRetainsEveryArgumentAndResult:false,diagnosticJSONIsNativeInput:false,nativeFailureGraphDurable:false},wholeImageQualified:false,generalPhysicalQualified:false,sparseCIImplemented:false};
+// Keep available compact native facts on failure. No complete native/private/failure graph proof is claimed.
+persistFile('native-receipt.json',JSON.stringify({...nativeSummary,overallAccepted:false,phase:'native-before-2D'},null,2)+String.fromCharCode(10));
+assert.equal(capture.nativePassed,true,'All original8 assertions/refusals, observers, source and cleanup must pass before2D.');
+assert.equal(capture.callbacks.length,8);assert.ok(capture.callbacks.every(row=>row.invoked&&row.settled&&!row.rejected));assert.equal(capture.sourceAfterExact,true);assert.equal(capture.acceptanceMode,'in-memory-original-assertions');
+assert.equal(capture.sourceProof.unit,'face-thread8');assert.equal(capture.sourceProof.owner,FACE_THREAD8_OWNER.name);assert.equal(capture.sourceProof.sha256,FACE_THREAD8_OWNER.sha256);assert.equal(capture.sourceProof.wholeNonImportBodyUnchanged,true);assert.equal(capture.sourceProof.directRegistrations,8);assert.equal(capture.sourceProof.queuedRegistrations,8);assert.equal(capture.sourceProof.imports.length,3);assert.equal(capture.sourceProof.actualCadPartError,nativeAPI.CadPartError);assert.equal(capture.selectorValuesRetained,false);
+const G=capture.producerGroups.length;
+{
+ assert.ok(G>0);assert.equal(G,capture.producerAttempts.filter(row=>row.callRow.outcome==='returned').length);assert.ok(capture.producerGroups.every(row=>row.complete));assert.equal(models.length,capture.snapshots.length);assert.equal(models.reduce((n,g)=>n+g.occurrences.length,0),capture.outputs.length);
+ for(const group of models){const attempt=capture.producerAttempts[group.attempt];assert.equal(group.kind,'model');assert.equal(attempt.group,group);assert.equal(attempt.callRow.value,group.result);assert.equal(group.result,group.snapshot.snapshot);assert.equal(group.outputs,group.snapshot.outputs);}
+ assert.ok(capture.exchangeRows.length>0);assert.equal(exchanges.length,capture.exchangeRows.length);
+ for(const[index,row]of capture.exchangeRows.entries()){assert.equal(row.name,'saveCadPart');assert.equal(row.outcome,'returned');assert.equal(typeof row.value,'string');assert.equal(exchanges[index].call,row.ordinal);assert.equal(exchanges[index].written,true);assert.ok(capture.calls.some(call=>call.name==='loadCadPart'&&call.args[0]===row.value));}
+ assert.equal(pointReports.length,8,'Reconcile all original signed-rise reports after native acceptance.');for(const row of pointReports){assert.equal(row.outcome,'returned');assert.equal(capture.calls[row.ordinal],row);assert.equal(capture.producerGroups.some(group=>group.call===row.ordinal),false);assert.ok(row.args[1]===0.4||row.args[1]===0.45);assert.equal(row.args[2],0.5);}
+ assert.equal(capture.originalSelectorImports,1);assert.equal(capture.originalPrivateImports,0);assert.ok(capture.counters.every(row=>names.includes(row.api)));
+}
+// Request observation wraps only these two existing public calls, with exact original arguments and return references.
+const requested={single:new Set(),four:new Set()};
+function projectObserved(id,fn,args){
+ const group=capture.producerGroups.find(candidate=>args[0][0]?.id.startsWith('original-'+candidate.ordinal+'-'));assert.ok(group,'Bind request to its actual source group, including later groups after failure.');assert.equal(requested[id].has(group.ordinal),false);requested[id].add(group.ordinal);assert.equal(args[0].length,Math.max(1,group.breps.length));for(const[index,item]of args[0].entries()){assert.equal(item.id,'original-'+group.ordinal+(group.breps.length?'-output-'+index:'-empty'));if(group.breps.length)assert.equal(item.brep,group.breps[index]);else assert.equal(item.kind,'empty');}const name=prefix(group.ordinal)+'-'+id+'-request.json',record={group:group.ordinal,id,name,items:args[0],options:args[1],written:false,projectorInvoked:false,outcome:'pending',stage:'request-sink'};requestRecords.push(record);
+ try{const diagnostic={group:group.ordinal,id,itemsRef:ref(args[0]),optionsRef:ref(args[1]),items:args[0].map(item=>({id:item.id,kind:item.kind,brepRef:ref(item.brep),reason:item.reason})),options:args[1],nativeInput:false,losslessNativeGraph:false};saveActual(name,JSON.stringify(diagnostic,null,2)+String.fromCharCode(10),record,savedRequests);}catch(reason){record.outcome='request-sink-failed';record.reasonPresent=true;record.reason=reason;throw reason;}
+ record.stage='projector';record.projectorInvoked=true;
+ try{record.value=Reflect.apply(fn,projection,args);record.outcome='returned';return record.value;}catch(reason){record.outcome='threw';record.reasonPresent=true;record.reason=reason;throw reason;}
+}
+const projectionFacade=Object.freeze({...projection,projectGeometry(...args){return projectObserved('single',projection.projectGeometry,args);},projectGeometryFourViews(...args){return projectObserved('four',projection.projectGeometryFourViews,args);}});
+ result=await assertFaceThread8PublicImages(capture,projectionFacade,{
+  document(group,id,value){const name=prefix(group)+'-'+id+'-raw.json',record={group,id,name,value,written:false};rawRecords.push(record);saveActual(name,JSON.stringify(value,null,2)+String.fromCharCode(10),record,rawDocuments);},
+  asset(group,name,value){const filename=prefix(group)+'-'+name,[layout,format]=name.split('.'),record={group,layout,format,name:filename,value,written:false};renderRecords.push(record);if(typeof value==='string')saveActual(filename,value,record,assets);else{const view=selectedBytes(value);record.byteOffset=view.byteOffset;record.byteLength=view.byteLength;saveActual(filename,view.bytes,record,assets);}},
+ });
+check('all-required-scenes-and-renders',()=>{
+ assert.deepEqual(result.errors,[]);assert.equal(result.cases.length,G);assert.equal(result.groupsObserved,G);for(const key of ['projectionAttempts','projectionReturns','projectionValidated'])assert.equal(result[key],2*G);for(const key of ['renderAttempts','renderReturns','renderValidated','assetAttempts','assetReturns'])assert.equal(result[key],6*G);assert.equal(result.meshGroups,0);assert.equal(result.wholeImageQualified,false);assert.equal(result.generalPhysicalQualified,false);assert.equal(result.sparseCIImplemented,false);
+});
+check('every-returned-raw-document-and-exact-asset-sink',()=>{
+ const expectedAssets=[],expectedRaw=[],expectedRequests=[];for(const group of capture.producerGroups){for(const id of ['single','four']){expectedRaw.push(prefix(group.ordinal)+'-'+id+'-raw.json');expectedRequests.push(prefix(group.ordinal)+'-'+id+'-request.json');}for(const layout of ['single','small','four'])for(const format of ['svg','png'])expectedAssets.push(prefix(group.ordinal)+'-'+layout+'.'+format);}
+ assert.deepEqual([...assets].sort(),expectedAssets.sort());assert.deepEqual([...rawDocuments].sort(),expectedRaw.sort());assert.deepEqual([...savedRequests].sort(),expectedRequests.sort());assert.equal(requestRecords.length,2*G);assert.ok(requestRecords.every(row=>row.written&&row.projectorInvoked&&row.outcome==='returned'));assert.equal(rawRecords.length,2*G);assert.ok(rawRecords.every(row=>row.written));assert.equal(renderRecords.length,6*G);assert.ok(renderRecords.every(row=>row.written));assert.ok([...requestRecords,...rawRecords,...renderRecords,...exchanges].every(row=>row.localWritten&&(!mirror||row.mirrorWritten)));
+});
+}catch(reason){failurePresent=true;failureReason=reason;errors.push({stage:'native-or-public-pipeline',reasonPresent:true,reason});}
+finally{
+ try{sourceAfter=sourceSnapshot();assert.deepEqual(sourceAfter,sourceBefore);sourceAfterExact=true;}catch(reason){errors.push({stage:'source-after',reasonPresent:true,reason});}
+ const overallAccepted=!!capture?.nativePassed&&!!result&&!failurePresent&&errors.length===0&&checks.length===0&&sourceAfterExact;
+ const receipt={...nativeSummary,unit:'face-thread8',nativePassed:capture?.nativePassed===true,overallAccepted,sourceBefore,sourceAfter,sourceAfterExact,images:imageSummary(),requestRecords:requestRecords.map(row=>({...recordMetadata([row])[0],itemsRef:ref(row.items),optionsRef:ref(row.options),projectorInvoked:row.projectorInvoked,outcome:row.outcome,stage:row.stage,documentRef:ref(row.value),reasonType:typeof row.reason})),rawRecords:recordMetadata(rawRecords),renderRecords:recordMetadata(renderRecords),exchanges:recordMetadata(exchanges),assets,rawDocuments,savedRequests,unexpectedFailurePresent:failurePresent,unexpectedReasonType:typeof failureReason,errors:errors.map(row=>({stage:row.stage,reasonPresent:true,reasonType:typeof row.reason})),acceptanceErrors:checks.map(row=>({stage:row.stage,reasonPresent:true,reasonType:typeof row.reason})),sourceGroupExpectationNotForced:27,originalNativeQueryCounterScope:'Original eight imported callback APIs only; normal public projector internals are separate',extraOriginalNativeValidationQueries:0,diagnosticJSON:{losslessOwnValue:false,nativeInput:false,fullSavedVerifierParity:false,nativeFailureGraphDurable:false},previousFailedCapturePreserved:true,wholeImageQualified:false,generalPhysicalQualified:false,sparseCIImplemented:false};
+ // Full native graphs and PNG value arrays are excluded from compact ordinary diagnostics.
+ try{persistFile('receipt.json',JSON.stringify(receipt,null,2)+String.fromCharCode(10));}catch(reason){if(failurePresent){console.error('FaceThread8 final diagnostic IO also failed:',reason);throw failureReason;}throw reason;}
+ if(failurePresent)throw failureReason;assert.equal(overallAccepted,true,'All original native, measured image, inventory, source and sink checks must pass.');
+}
+console.log('Packed whole original FaceThread8 and all measured groups passed; drawing quality/whole-image/physical remain unqualified.');
+`;
+  writeFileSync(join(temp,'face-thread8-smoke.mjs'),faceThread8Smoke);
+  execFileSync(process.execPath,[join(temp,'face-thread8-smoke.mjs')],{cwd:temp,stdio:'inherit'});
+
   if (process.env.PROJECTION_OUT) {
     const destination = resolve(process.env.PROJECTION_OUT);
     mkdirSync(destination, { recursive: true });
@@ -866,6 +1043,8 @@ console.log('Packed whole original full-round5 and all measured groups passed; p
     cpSync(join(temp,'subd14-conformance'),join(destination,'subd14-conformance'),{recursive:true});
     cpSync(join(temp,'cache-owner3-conformance'),join(destination,'cache-owner3-conformance'),{recursive:true});
     cpSync(join(temp,'full-round5-conformance'),join(destination,'full-round5-conformance'),{recursive:true});
+    cpSync(join(temp,'drive8-conformance'),join(destination,'drive8-conformance'),{recursive:true});
+    cpSync(join(temp,'face-thread8-conformance'),join(destination,'face-thread8-conformance'),{recursive:true});
     for (const name of ['selected-fill.svg', 'selected-fill.png', 'face-guides-continuous.svg', 'face-guides.svg', 'face-guides.png', 'mixed.svg', 'mixed.png', 'mixed-coverage.json', 'plate-camera.svg', 'plate-camera.png', 'plate-four.svg', 'plate-four.png', 'plate-four-hidden.svg', 'plate-four-hidden.png', 'plate-front.svg', 'plate-front.png', 'plate-top.svg', 'plate-top.png', 'plate-right.svg', 'plate-right.png', 'plate-iso.svg', 'plate-iso.png', 'plate-small.png', 'receipt.json']) cpSync(join(temp, name), join(destination, basename(name)));
   }
   process.stdout.write('Packed external TypeScript consumer passed (ES2022, no DOM types).\n');
