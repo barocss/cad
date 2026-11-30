@@ -4,7 +4,7 @@
 // labels — a number on each face that shows enough, with the legend saying which face it is. Drawn and
 // encoded as PNG in our own code (CompressionStream for the deflate: no dependency, in Node and the browser).
 // Rendered only when asked, and cached by the model and the options.
-import { projectBrepHiddenLines, type Brep, type BrepProjection, type ProjectedCurve } from '@barocss/cad';
+import { projectBrepHiddenLines, type Brep, type BrepProjection } from '@barocss/cad';
 import { withNode, type StudioDoc } from '../engine/doc';
 import { partBreps, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { bodyKeyFor } from '../engine/ids';
@@ -16,7 +16,7 @@ import { VIEW_IDS, type ViewId, type XY } from '../drawing/types';
 import type { DirectDisplay } from '../engine/direct';
 import { loadDirect } from '../engine/directModule';
 import { bodyMesh, type DisplayMesh } from '../engine/mesh';
-import { crc32, deflateZlib } from '../io/zip';
+import { curvePoints, rasterSegment, rasterDepthTriangle, encodePng as png } from '@barocss/cad-projection';
 
 const CELL = 500, MARGIN = 28, W = CELL * 2, H = CELL * 2;
 const LAYOUT = 'one 1000 × 1000 PNG, four views: front (top left), top (top right), right (bottom left), isometric (bottom right); third-angle';
@@ -34,15 +34,7 @@ function blend(x: number, y: number, r: number, g: number, b: number, a: number)
 }
 /** An antialiased segment `width` px wide; `dash`: on/off lengths in px (0: solid), `phase` the length drawn before it. */
 function segment(x0: number, y0: number, x1: number, y1: number, width: number, r: number, g: number, b: number, dash: number, phase: number): number {
-  const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, l = Math.sqrt(l2), h = width / 2 + 1;
-  const xa = Math.floor(Math.min(x0, x1) - h), xb = Math.ceil(Math.max(x0, x1) + h), ya = Math.floor(Math.min(y0, y1) - h), yb = Math.ceil(Math.max(y0, y1) + h);
-  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
-    const px = x + 0.5 - x0, py = y + 0.5 - y0, t = l2 > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / l2)) : 0;
-    if (dash > 0 && ((phase + t * l) % (2 * dash)) > dash) continue;
-    const ex = px - t * dx, ey = py - t * dy, d = Math.sqrt(ex * ex + ey * ey);
-    blend(x, y, r, g, b, width / 2 + 0.5 - d);
-  }
-  return phase + l;
+  return rasterSegment(img, W, H, x0, y0, x1, y1, width, r, g, b, dash, phase);
 }
 /** 3 × 5 digits, a row of bits per line (high bit left). */
 const DIGITS = [[7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1], [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7]];
@@ -62,18 +54,8 @@ function label(x: number, y: number, n: number, hot: boolean): void {
 // The id buffer of one cell: the nearest face at each pixel (−1: none), and its depth.
 const ids = new Int32Array(CELL * CELL), depth = new Float32Array(CELL * CELL);
 function triangle(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number): void {
-  const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx))), xb = Math.min(CELL - 1, Math.ceil(Math.max(ax, bx, cx)));
-  const ya = Math.max(0, Math.floor(Math.min(ay, by, cy))), yb = Math.min(CELL - 1, Math.ceil(Math.max(ay, by, cy)));
-  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(area) < 1e-12) return;
-  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
-    const px = x + 0.5, py = y + 0.5;
-    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area, w2 = 1 - w0 - w1;
-    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-    const z = w0 * az + w1 * bz + w2 * cz, k = y * CELL + x;
-    if (z > depth[k]) { depth[k] = z; ids[k] = id; }
-  }
+  rasterDepthTriangle(ids, depth, CELL, CELL, ax, ay, az, bx, by, bz, cx, cy, cz, id);
 }
-
 /**
  * Each pixel's distance (chamfer 1, √2) to the nearest pixel of another face or of none: a label goes where its
  * face's is largest, the point deepest inside what shows (not the centre of a face with a hole in it).
@@ -94,34 +76,9 @@ function distanceTransform(): void {
   }
 }
 
-// ---- PNG -----------------------------------------------------------------------------------------------------
-function chunk(type: string, data: Uint8Array): Uint8Array {
-  const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
-  dv.setUint32(0, data.length); for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
-  out.set(data, 8); dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-  return out;
-}
-/** The RGBA image as a PNG (RGB, filter 0 rows). */
-async function png(rgba: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array> {
-  const raw = new Uint8Array(h * (1 + w * 3));
-  for (let y = 0; y < h; y++) { raw[y * (1 + w * 3)] = 0; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, o = y * (1 + w * 3) + 1 + x * 3; raw[o] = rgba[i]; raw[o + 1] = rgba[i + 1]; raw[o + 2] = rgba[i + 2]; } }
-  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer); dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 8; ihdr[9] = 2;
-  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', await deflateZlib(raw)), chunk('IEND', new Uint8Array(0))];
-  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
-}
 const base64 = (bytes: Uint8Array) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 
 // ---- the sheet -----------------------------------------------------------------------------------------------
-/** Points along a projected curve (an arc by 64 steps a turn). */
-function curvePoints(c: ProjectedCurve): [number, number][] {
-  if (c.kind === 'line') return [[c.a[0], c.a[1]], [c.b[0], c.b[1]]];
-  if (c.kind === 'polyline') return c.points.map(p => [p[0], p[1]]);
-  const n = Math.max(4, Math.ceil(Math.abs(c.t1 - c.t0) / (Math.PI / 32))), out: [number, number][] = [];
-  for (let k = 0; k <= n; k++) { const t = c.t0 + (c.t1 - c.t0) * k / n; out.push([c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t), c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t)]); }
-  return out;
-}
-
 export interface ViewsResult { image: string; imageSha256: string; legend: Record<string, string>; views: Record<string, { visible_faces: string[]; mm_per_px: number }>; layout: string; notes: string[]; orientation?: 'opposite' }
 const cache = new Map<string, { doc: WeakRef<StudioDoc>; bodies: WeakRef<readonly BodyResult[]>; result: ViewsResult }>();
 

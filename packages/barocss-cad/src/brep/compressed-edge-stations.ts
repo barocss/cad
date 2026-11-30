@@ -12,13 +12,16 @@ type ChordSource = Pick<Curve, 'degree' | 'knots' | 'weights' | 'controlPoints'>
 interface ChordSpan { a: number; b: number; weights: number[]; fractions: number[] }
 export interface SpanRule { x: readonly number[]; w: readonly number[] }
 
-function compressedChordSpans(curve: ChordSource): ChordSpan[] | undefined {
+function compressedChordSpans(curve: ChordSource, beforeSpanAllocation?: (count: number) => void): ChordSpan[] | undefined {
   const { degree, knots, weights, controlPoints } = curve;
   if ((degree !== 2 && degree !== 3)
     || weights.length !== controlPoints.length || weights.length > MAX_SPANS * degree + 1
     || knots.length !== weights.length + degree + 1) return;
-  if (weights.some(weight => !(weight >= 1e-6 && weight <= 1e6))
-    || Math.max(...weights) / Math.min(...weights) < MIN_WEIGHT_SPREAD) return;
+  if (weights.some(weight => !(weight >= 1e-6 && weight <= 1e6))) return;
+  let maximumWeight = -Infinity, minimumWeight = Infinity;
+  for (let i = 0; i < weights.length; i++) maximumWeight = Math.max(maximumWeight, weights[i]);
+  for (let i = 0; i < weights.length; i++) minimumWeight = Math.min(minimumWeight, weights[i]);
+  if (maximumWeight / minimumWeight < MIN_WEIGHT_SPREAD) return;
 
   const spans = (weights.length - 1) / degree;
   if (!Number.isInteger(spans) || spans < 1 || (degree === 2 && spans === 1)) return;
@@ -33,6 +36,8 @@ function compressedChordSpans(curve: ChordSource): ChordSpan[] | undefined {
     domain.push(knot);
     start += size;
   }
+  // Coarse shape/weight/knot admission is complete; reserve before span or station arrays grow.
+  beforeSpanAllocation?.(spans);
   const result: ChordSpan[] = [];
   for (let span = 0; span < spans; span++) {
     const first = span * degree, a = domain[span], b = domain[span + 1];
@@ -49,13 +54,14 @@ function compressedChordSpans(curve: ChordSource): ChordSpan[] | undefined {
 }
 
 /** Sample in the original domain. Chord fractions locate stations on positive, monotone Bézier spans. */
-export function rationalEdgeStations(curve: Curve, count: number): number[] | undefined {
+export function rationalEdgeStations(curve: Curve, count: number, beforeAllocation?: (count: number) => void): number[] | undefined {
   const balanced = balancedQuadraticStations(curve, count);
   if (balanced) return balanced;
   if (count > MAX_INTERVALS_PER_SPAN + 1) return;
-  const spans = compressedChordSpans(curve);
+  const intervals = Math.max(8, count - 1);
+  const spans = compressedChordSpans(curve, beforeAllocation ? next => beforeAllocation(next * intervals + 1) : undefined);
   if (!spans) return;
-  const stations = [spans[0].a], intervals = Math.max(8, count - 1);
+  const stations = [spans[0].a];
   for (const { a, b, weights, fractions } of spans) {
     for (let i = 1; i < intervals; i++) {
       const target = i / intervals;

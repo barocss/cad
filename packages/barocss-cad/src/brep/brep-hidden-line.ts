@@ -1,3 +1,4 @@
+import { sampleHiddenLineCurve } from './brep-hidden-curve-sampling.js';
 // Hidden-line projection of B-rep solids for 2D drawings: an orthographic view of one or more B-reps
 // as exact 2D curves, each split into visible and hidden pieces.
 //
@@ -12,19 +13,26 @@
 //                are dropped (visible lines take precedence), as are silhouettes along a visible edge.
 import { faceGeometry } from './analytic-boolean.js';
 import { authoredBrepEdgeRadii } from './authored-circle-nominal.js';
+import { circleSilhouetteSupport } from './brep-hidden-circle-support.js';
+import { CircularQueryInvariantError } from './brep-hidden-circle-query-budget.js';
+import { cubicExtrusionSilhouette } from './brep-hidden-extrusion-support.js';
+import { createNativeSeamSupport, type NativePolylineSampling, type NativeSeamDescriptor } from './brep-hidden-native-seam-support.js';
+import { runNativeProbeCleanup } from './brep-hidden-native-probe-budget.js';
+import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
 import type { Brep } from './brep-core.js';
 import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { facetOutline } from './brep-hidden-facet-outline.js';
 import { createLoftRimBinder } from './brep-hidden-loft-rim.js';
 import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, type NativeLoftProbe } from './brep-hidden-native-loft.js';
-import { createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
-import { circularChainInterval } from './brep-hidden-circular-chain.js';
-import { convexCylinderRimSupport } from './brep-hidden-rim-support.js';
+import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
 import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
 import { circleOf, segmentKey, tessellateBrep, tessellateBrepWithEdgeParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
-import type { Point } from '../types.js';
+import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guides.js';
+import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
+import type { Curve, Point, Surface } from '../types.js';
+import { curveDomain, curveEvaluator } from '../core/math.js';
 import { cross, dot, len, lerp as lerp3, sub, unit } from '../core/vec3.js';
 
 export type ProjectedXY = readonly [number, number];
@@ -68,6 +76,11 @@ export interface ProjectedEdge {
   readonly kind: 'line' | 'circle' | 'curve' | 'silhouette';
   /** A tangent edge: a smooth joint between two different surfaces (only with `tangentEdges`). */
   readonly tangent?: true;
+  /** An opt-in native tangent join or sampled illustrative native SubD face guide. */
+  readonly faceGuide?: true;
+  readonly guideSource?:
+    | { readonly kind: 'native-tangent-join'; readonly bodyIndex: number }
+    | { readonly kind: 'normal-region-guide'; readonly bodyIndex: number; readonly face: string; readonly directions: readonly [Point, Point]; readonly sampling: 'tessellation' };
   readonly ends: readonly [Point, Point] | null;
   readonly circle: Readonly<ProjectedCircle> | null;
   /** Analytic cylinder provenance for exact cylinder side silhouettes (absent on non-cylindrical edges). */
@@ -86,16 +99,35 @@ export interface BrepProjection {
 const FACET = /\.facet\d+$/;
 /** A face of a mesh solid: a planar mesh's by name, a facet face by kind (F0). */
 const meshy = (f: Brep['faces'][number]) => f.surface.kind === 'facets' || FACET.test(f.name ?? '');
-export interface HiddenLineOptions { readonly segmentsPerQuarter?: number; readonly prefixes?: readonly string[]; readonly tangentEdges?: boolean }
+/** Independent native curves share the B-rep occluders without inventing wire/solid topology. */
+export interface HiddenLineCurve {
+  readonly name: string;
+  readonly curve: Curve;
+  readonly interval?: readonly [number, number];
+  /** Adaptive display sampling estimate for non-circular curves, not a certified tolerance. */
+  readonly chordTolerance?: number;
+}
+export interface HiddenLineOptions {
+  readonly segmentsPerQuarter?: number; readonly prefixes?: readonly string[]; readonly tangentEdges?: boolean; readonly curves?: readonly HiddenLineCurve[];
+  /** Native tangent joins plus illustrative normal-region guides in native SubD outputs.
+   * Not a patch grid or semantic segmentation of arbitrary freeform faces. Default false. */
+  readonly faceGuides?: boolean;
+}
 
 type XY = [number, number];
 interface Candidate {
-  name: string; kind: ProjectedEdge['kind']; tangent?: true; ends: [Point, Point] | null; circle: ProjectedEdge['circle'];
-  s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number): ProjectedCurve;
+  name: string; kind: ProjectedEdge['kind']; tangent?: true; faceGuide?: true; guideSource?: ProjectedEdge['guideSource']; ends: [Point, Point] | null; circle: ProjectedEdge['circle'];
+  s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number, nativeVisibleOutput?: boolean): ProjectedCurve;
   /** Where visibility is tested at s (default `at`): a circle's chord on the tessellation, so its own faces' facets do not stand in front of it. */
   probe?(s: number): Point;
-  rimHidden?(s: number): boolean;
+  /** A certified same-face self-hit can only reject a sampled torus contour run. */
+  selfHidden?(point: Point): boolean;
+  /** Own-rim certificate receives original nativeAt(s), never a displaced/chord probe. */
+  nativeHiddenAt?(s: number): boolean;
+  /** Strict foreign Band evidence at the emitted ellipse point; never an own-rim permission. */
   foreignBandHidden?(s: number): boolean;
+  /** Original D0 at output cuts, only after a fully reserved native boundary pass. */
+  nativeOutputAt?(s: number, side: 'start' | 'end'): Point;
   axialRim?: true;
   axialRimDuplicate?: { owner: Candidate; interval: [number, number] };
   /** Sample parameters (increasing, from s0 to s1). */
@@ -112,12 +144,18 @@ interface Candidate {
   generator?: HiddenGenerator;
   /** Analytic cylinder provenance when this candidate is a straight cylinder silhouette. */
   cylinder?: ProjectedCylinderSource;
+  /** Independent scene curves and illustrative guides preserve short real occlusion intervals. */
+  independent?: true;
+  parameterArc?: { center: XY; u: XY; v: XY };
+  /** Internal owning-factory record. Generic marched chains only; no visibility permission. */
+  nativePolylineSampling?: NativePolylineSampling;
   /** Visibility probes on a complete source seam behind the sampled outline. */
   nativeProbe?: { at: NativeLoftProbe['at']; adjacent: Own };
 }
 
 const dist2 = (a: XY, b: XY) => Math.hypot(b[0] - a[0], b[1] - a[1]);
-type Own = { face: number; eps: number; rho: number };
+interface SmoothSupport { face: number; eps: number; rho: number; seam: Float64Array }
+type Own = { face: number; eps: number; rho: number; smooth?: readonly SmoothSupport[] };
 
 // Each face's plane or cylinder (or neither), read once per face object: every view asks for it.
 const faceGeometries = new WeakMap<object, ReturnType<typeof faceGeometry>>();
@@ -140,9 +178,11 @@ function meshOf(b: Brep, perQuarter: number): NativeLoftMesh {
   return source;
 }
 export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineView, options: HiddenLineOptions = {}): BrepProjection {
+  if (options.faceGuides !== undefined && typeof options.faceGuides !== 'boolean') throw new Error('faceGuides must be a boolean.');
   const toward = unit(view.toward), right = unit(cross(view.up, toward));
   if (len(right) < 0.5) throw new Error('The view up direction is parallel to the view direction.');
   const up = cross(toward, right);
+  const circularSilhouette = circleSilhouetteSupport(toward), torusVisibility = torusSilhouetteVisibility(toward, circularSilhouette), extrusionSilhouette = cubicExtrusionSilhouette(toward);
   const P = (p: Point): XY => [dot(p, right), dot(p, up)];
   const D = (p: Point) => dot(p, toward);
 
@@ -150,27 +190,23 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
   const perQuarter = options.segmentsPerQuarter ?? 12;
   const meshSources = breps.map(b => meshOf(b, perQuarter)), meshes = meshSources.map(source => source.mesh);
+  const nativeSeam = createNativeSeamSupport({ breps, meshes, frame: { right, up, toward }, quality: perQuarter });
+  const nativeSeamSources = new WeakMap<Candidate, NativeSeamDescriptor>();
+  const circularQueries = new WeakMap<Candidate, { owner: { body: object; edge: object }; count: number; s0: number; s1: number;
+    samples: Candidate['samples']; at: Candidate['at']; probe: Candidate['probe']; hidden: Candidate['nativeHiddenAt']; foreignBandHidden: Candidate['foreignBandHidden']; ordinary: (s: number) => Point }>();
+  return runNativeProbeCleanup(() => {
   const nativeLoftProbe = createNativeLoftProbe(breps, P, toward);
   const proveLoftRim = createLoftRimBinder(toward);
   const proveAxialRim = createAxialTorusRimProof(toward);
   const reserveBandCover = createNativeBandCover(breps, right, up, toward);
-  const rimBudget = new Error('Native rim binding budget exhausted');
-  let rimBindingWork = 0, rimQueryWork = 0;
-  const proveRim = convexCylinderRimSupport(toward, {
-    circle: circleOf,
-    primitive: face => { const g = geometryOfFace(face); return g.kind === 'other' ? null : g; },
-    inPlane: (circle, plane) => {
-      const bound = 256 * Number.EPSILON * Math.max(1, circle.r, len(circle.c), len(plane.o));
-      return Math.abs(dot(sub(circle.c, plane.o), plane.n)) <= bound
-        && Math.abs(dot(circle.e1, plane.n)) <= 256 * Number.EPSILON
-        && Math.abs(dot(circle.e2, plane.n)) <= 256 * Number.EPSILON;
-    },
-    charge: count => { rimBindingWork += count; if (rimBindingWork > 2_000_000) throw rimBudget; },
-  });
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const m of meshes) {
     const X = m.positions;
     for (let k = 0; k < X.length; k += 3) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], X[k + c]); hi[c] = Math.max(hi[c], X[k + c]); }
+  }
+  for (const trace of options.curves ?? []) {
+    curveDomain(trace.curve); // Validate before any visibility work or public result.
+    for (const p of trace.curve.controlPoints) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], p[c]); hi[c] = Math.max(hi[c], p[c]); }
   }
   const size = Number.isFinite(lo[0]) ? Math.max(1e-6, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) : 1;
   // Faces are numbered across all B-reps (mesh face order); `faceSag`: how far a face's facets stand off
@@ -195,9 +231,18 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     }
   }
   const occluder = triangleGrid(tris, triFace, triAt);
-  const hidden = (p: Point, c: Candidate, adjacent?: Own) => occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null, adjacent);
+  const hidden = (p: Point, c: Candidate, adjacent?: Own) => (c.selfHidden?.(p) ?? false) || occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null, adjacent);
 
-  const candidates: Candidate[] = [], silhouettes: Candidate[] = [];
+  const candidates: Candidate[] = [], silhouettes: Candidate[] = [], faceGuideCandidates: Candidate[] = [];
+  const boundaryProbeGrids = new Map<Surface, SurfaceSeedGrid>();
+  let boundaryProbeWork = 0;
+  const boundaryProbeCharge = (amount: number) => {
+    boundaryProbeWork += amount;
+    // Six ordinary translated mixed sphere quarters require 8.9m bounded work
+    // units in the aligned right view (~0.35s); 2m refused even two copies.
+    if (boundaryProbeWork > 16000000) throw new Error('Approximate boundary visibility probe work budget exceeded.');
+  };
+  const smoothNeighbors = new Map<number, SmoothSupport[]>();
   const h = size / 300; // sampling step along a curve (view units)
   breps.forEach((brep, bi) => {
     const mesh = meshes[bi];
@@ -206,6 +251,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const facesOf = new Map<string, string[]>();
     for (const c of brep.coedges) facesOf.set(c.edge, [...(facesOf.get(c.edge) ?? []), loopFace.get(c.loop)!]);
     const meshFace = new Map(mesh.faces.map(f => [f.faceId, f]));
+    const faceIndexOf = new Map(mesh.faces.map((f, k) => [f.faceId, faceBase[bi] + k]));
     const X = mesh.positions, N = mesh.normals;
     // A face's tessellation normal at one of its vertices (by position).
     const normalAt = (faceId: string, p: Point): Point | null => {
@@ -236,7 +282,32 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       if (fs.length === 2 && fs[0] === fs[1]) continue; // a seam
       const pts = polylineOf.get(edge.id);
       if (!pts || pts.length < 6) continue;
-      let kind: 'edge' | 'silhouette' | 'tangent' = 'edge';
+      // Native G1 adjacency, not spatial coincidence or a whole-body exclusion. Store
+      // the specific shared seam; the occluder query also checks both local 3D distances.
+      if (fs.length === 2 && !meshy(faceById.get(fs[0])!) && !meshy(faceById.get(fs[1])!)) {
+        let smooth = true, regularSamples = 0;
+        for (let probe = 0; probe <= 4; probe++) {
+          const k = Math.floor((pts.length / 3 - 1) * probe / 4) * 3, point: Point = [pts[k], pts[k + 1], pts[k + 2]];
+          const na = normalAt(fs[0], point), nb = normalAt(fs[1], point);
+          if (!na || !nb) { smooth = false; break; }
+          // A pole has no native normal; it cannot qualify or disqualify a regular
+          // seam by itself. Require agreement at every available regular sample.
+          if (len(na) < .5 || len(nb) < .5) continue;
+          regularSamples++;
+          if (dot(unit(na), unit(nb)) <= 1 - 1e-8) { smooth = false; break; }
+        }
+        if (smooth && regularSamples) {
+          const a = faceIndexOf.get(fs[0])!, b = faceIndexOf.get(fs[1])!;
+          // Same local tessellation sag factor as cylinder support. The span is a
+          // triangle-edge length, never the size of a packed multi-span face.
+          const eps = 4 * (faceSag[a] + faceSag[b]) + 1e-5 * size, rho = 2.5 * Math.max(faceSpan[a], faceSpan[b]);
+          let neighbors = smoothNeighbors.get(a); if (!neighbors) smoothNeighbors.set(a, neighbors = []);
+          neighbors.push({ face: b, eps, rho, seam: pts });
+          neighbors = smoothNeighbors.get(b); if (!neighbors) smoothNeighbors.set(b, neighbors = []);
+          neighbors.push({ face: a, eps, rho, seam: pts });
+        }
+      }
+      let kind: 'edge' | 'silhouette' | 'tangent' | 'boundary' = 'edge', exactCircleProbe = false;
       let axialRim: ReturnType<typeof proveAxialRim>;
       let sphereRim: ReturnType<typeof sphereSeams.axialRim>;
       if (fs.length === 2) {
@@ -285,13 +356,16 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
             }
             // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
             if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
+            else if (circularSilhouette(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!)) { kind = 'silhouette'; exactCircleProbe = circularSilhouette.exactProbe(edge.curve); }
+            else if (ga.kind === 'other' && gb.kind === 'other' && extrusionSilhouette(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!)) kind = 'silhouette';
             else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
+            else if (options.faceGuides && !facets && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'boundary';
             else continue;
           }
         }
       }
-      const name = (options.prefixes?.[bi] ?? '') + (edge.name ?? edge.id) + (kind === 'silhouette' ? '~sil' : ''), c = edge.curve, into = kind === 'silhouette' ? silhouettes : candidates;
-      const tangent = kind === 'tangent' ? { tangent: true as const } : {};
+      const name = (options.prefixes?.[bi] ?? '') + (edge.name ?? edge.id) + (kind === 'silhouette' ? '~sil' : ''), c = edge.curve, into = kind === 'silhouette' ? silhouettes : kind === 'boundary' ? faceGuideCandidates : candidates;
+      const tangent = kind === 'tangent' ? { tangent: true as const } : kind === 'boundary' ? { faceGuide: true as const, guideSource: { kind: 'native-tangent-join' as const, bodyIndex: bi } } : {};
       const a = vertex.get(edge.vertices[0])!, b = vertex.get(edge.vertices[1])!;
       if (c.degree === 1 && c.controlPoints.length === 2) {
         const A = c.controlPoints[0] as Point, B = c.controlPoints[1] as Point;
@@ -319,6 +393,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const extent = Math.max(Math.hypot(...U), Math.hypot(...V));
         if (extent <= 1e-9 * size) continue;
         const normal = cross(circle.e1, circle.e2);
+        const rim = !exactCircleProbe && fs.length === 2 ? circularSilhouette.convexRim(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!) : null;
         // The tessellation's samples of the arc, by their parameter s along it.
         let poly: Point[] = []; for (let k = 0; k < pts.length; k += 3) poly.push([pts[k], pts[k + 1], pts[k + 2]]);
         const sOf = (p: Point) => { const q = sub(p, circle.c), t = Math.atan2(dot(q, circle.e2), dot(q, circle.e1)); let x = (circle.sign * (t - circle.a0)) % (2 * Math.PI); if (x < -1e-9) x += 2 * Math.PI; return Math.max(0, x); };
@@ -331,22 +406,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           const d = ps[k + 1] - ps[k]; return lerp3(poly[k], poly[k + 1], d > 0 ? Math.min(1, Math.max(0, (s - ps[k]) / d)) : 0);
         };
         const eps = 1e-5 * size;
-        const stepsCount = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
-        const work = 32 * (Math.min(4000, stepsCount) + 1);
-        let rim: ReturnType<typeof proveRim> = null;
-        if (fs.length === 2 && rimQueryWork + work <= 500_000 && rimBindingWork <= 2_000_000) {
-          const A = faceById.get(fs[0]), B = faceById.get(fs[1]);
-          if (A && B) try { rim = proveRim(brep, edge, A, B); } catch (cause) { if (cause !== rimBudget) throw cause; }
-          if (rim) rimQueryWork += work;
-        }
-        const nativeHidden = rim?.nativeHidden;
-        const front = rim;
         let loftCut: { s: number; frontBefore: boolean } | undefined;
         const stations = meshSources[bi].edgeParameters?.get(edge);
-        if (stations && circle.spans.length === 1 && fs.length === 2 && !rim && !axialRim && !sphereRim) {
-          const [a, b] = fs.map(geomOf);
-          const capIndex = a.kind === 'plane' && b.kind === 'other' ? 0 : b.kind === 'plane' && a.kind === 'other' ? 1 : -1;
-          const plane = capIndex === 0 ? a : b;
+        if (stations && circle.spans.length === 1 && fs.length === 2 && !rim && !axialRim && !sphereRim && !exactCircleProbe) {
+          const [aGeom, bGeom] = fs.map(geomOf);
+          const capIndex = aGeom.kind === 'plane' && bGeom.kind === 'other' ? 0 : bGeom.kind === 'plane' && aGeom.kind === 'other' ? 1 : -1;
+          const plane = capIndex === 0 ? aGeom : bGeom;
           if (capIndex >= 0 && plane.kind === 'plane') {
             const side = faceById.get(fs[1 - capIndex])!, cap = faceById.get(fs[capIndex])!;
             const cut = proveLoftRim(brep, edge, side, cap, plane, stations, pts, mesh);
@@ -362,8 +427,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           }
         }
         const cut = loftCut;
-        const bandCover = reserveBandCover?.(bi, work);
-        const bandHidden = bandCover ? (s: number): boolean => {
+        const sampleSteps = Math.max(Math.ceil(extent * total / h), Math.ceil(total / (Math.PI / 32)));
+        // N original stations, an optional N-state rescan, and at most 30 tests per adjacent interval.
+        // The existing sample count is unchanged; 32*N covers both local circular transaction paths.
+        const bandQueries = 32 * (Math.max(1, Math.min(4000, sampleSteps)) + 1);
+        const bandCover = Number.isSafeInteger(bandQueries) ? reserveBandCover?.(bi, bandQueries) : undefined;
+        const foreignBandHidden = bandCover ? (s: number): boolean => {
           const t = theta(s), co = Math.cos(t), si = Math.sin(t);
           return bandCover([C[0] + U[0] * co + V[0] * si, C[1] + U[1] * co + V[1] * si], D(at(s)) + eps);
         } : undefined;
@@ -371,14 +440,15 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const projectedCircle: ProjectedCircle = { center: circle.c, radius: circle.r, normal, full, sweep: total };
         if (sphereRim) projectedCircle.exteriorSilhouette = true;
         if (nominalRadius !== undefined) projectedCircle.nominalRadius = nominalRadius;
-        const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b],
-          circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
-          probe: axialRim?.outer || sphereRim || cut ? at : front ? s => { const p = at(s); return front(p) ? p : probe(s); } : probe,
-          rimHidden: cut ? s => cut.frontBefore ? s > cut.s : s < cut.s : nativeHidden ? s => nativeHidden(at(s), eps) : undefined,
-          foreignBandHidden: bandHidden,
+        const arc: Candidate = { name, ...tangent, kind: kind === 'silhouette' ? 'silhouette' : 'circle', ends: full ? null : [a, b], circle: projectedCircle, s0: 0, s1: total, eps, at, axialRim: axialRim ? true : undefined,
+          ...(cut ? { nativeHiddenAt: (s: number) => cut.frontBefore ? s > cut.s : s < cut.s } : rim?.nativeHidden ? { nativeHiddenAt: (s: number) => rim.nativeHidden!(at(s), eps) } : {}),
+          probe: axialRim?.outer || sphereRim || exactCircleProbe || cut ? at : rim ? s => { const p = at(s); return rim(p) ? p : probe(s); } : probe,
+          foreignBandHidden,
           out: (s0, s1) => arcOut(C, U, V, theta(s0), theta(s1)),
-          samples: () => steps(0, total, stepsCount) };
+          samples: () => steps(0, total, sampleSteps) };
         into.push(arc);
+        if (rim) circularQueries.set(arc, { owner: { body: brep, edge }, count: Math.max(1, Math.min(4000, sampleSteps)) + 1,
+          s0: arc.s0, s1: arc.s1, samples: arc.samples, at: arc.at, probe: arc.probe, hidden: arc.nativeHiddenAt, foreignBandHidden: arc.foreignBandHidden, ordinary: probe });
         if (axialRim) for (const faceId of fs) {
           let owners = axialRims.get(faceId);
           if (!owners) { owners = []; axialRims.set(faceId, owners); }
@@ -387,17 +457,63 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         continue;
       }
       const poly: Point[] = []; for (let k = 0; k < pts.length; k += 3) poly.push([pts[k], pts[k + 1], pts[k + 2]]);
-      const cand = polylineCandidate(name, kind === 'silhouette' ? 'silhouette' : 'curve', poly, P, h, 1e-5 * size);
-      if (cand) into.push({ ...cand, ...tangent });
+      const cand = polylineCandidate(name, kind === 'silhouette' ? 'silhouette' : 'curve', poly, P, h, 1e-5 * size, false, c.degree === 3);
+      // A declared approximate polyline on a plane/curved-face intersection can
+      // lie just inside its exact surface. At tangency that chord error becomes
+      // a much larger apparent depth, so its own surface can hide the outline.
+      // Probe the actual supporting surface within the native edge binding;
+      // retain the original polyline output and every real occluder triangle.
+      if (cand && c.degree === 1 && c.controlPoints.length > 2 && Number.isFinite(edge.tolerance) && edge.tolerance > 0 && fs.length === 2) {
+        const ga = geomOf(fs[0]), gb = geomOf(fs[1]), a = faceById.get(fs[0])!, b = faceById.get(fs[1])!;
+        const plane = ga.kind === 'plane' ? ga : gb.kind === 'plane' ? gb : null;
+        // Analytic cylinder handling stays on its existing dedicated path.
+        const curved = ga.kind === 'plane' && gb.kind === 'other' && b.surface.kind === 'surface' ? b.surface
+          : gb.kind === 'plane' && ga.kind === 'other' && a.surface.kind === 'surface' ? a.surface : null;
+        if (plane && curved) {
+          const cache = new Map<number, Point>(), nativeAt = cand.at, eps = 1e-5 * size;
+          cand.probe = s => {
+            const previous = cache.get(s); if (previous) return previous;
+            const point = nativeAt(s); let probe = point;
+            if (Math.abs(dot(sub(point, plane.o), plane.n)) <= eps) {
+              let grid = boundaryProbeGrids.get(curved);
+              if (!grid) { boundaryProbeCharge(625); grid = surfaceSeedGrid(curved); boundaryProbeGrids.set(curved, grid); }
+              // Charge 625 seed-grid nodes and one query before the solve, then
+              // a conservative 40 line-search units per observed iteration plus
+              // its initial/break step. This bounds work, not CPU instructions.
+              // Repeated parameters are cached; a budget error never falls back.
+              boundaryProbeCharge(625 + 1);
+              const closest = closestPointOnSurface(curved, point, { grid });
+              boundaryProbeCharge(40 * (closest.iterations + 1));
+              if (closest.distance <= edge.tolerance && Math.abs(dot(sub(closest.point, plane.o), plane.n)) <= eps) probe = closest.point;
+            }
+            cache.set(s, probe); return probe;
+          };
+        }
+      }
+      if (cand) {
+        Object.assign(cand, tangent);
+        if (c.degree === 3 && kind === 'edge' && fs.length === 2) {
+          const planeId = fs.find(id => circularSilhouette.cubicPlane(faceById.get(id)!)), plane = planeId && faceById.get(planeId);
+          if (plane) {
+            const binding = nativeSeam.bind({ candidate: cand, sampling: cand.nativePolylineSampling, brep, face: plane, chain: poly, ordinaryMesh: mesh,
+              nativeBoundary: { edge, prepare: (bound, other) => circularSilhouette.cubicRim(brep, edge, bound, other) } });
+            if (binding.kind === 'ready') {
+              nativeSeamSources.set(cand, binding.descriptor);
+              cand.nativeOutputAt = (s, side) => nativeSeam.outputPoint(binding.descriptor, cand, s, side) ?? cand.at(s);
+            }
+          }
+        }
+        into.push(cand);
+      }
     }
 
     // Silhouettes: where the tessellation's vertex normals turn edge-on, face by face. Off cylinders
     // the normals are averaged with smooth neighbours' at shared points, so a silhouette crossing from
     // one face to the next meets itself there.
-    const I = mesh.indices, facetSegments = facetOutline(brep, mesh, toward);
+    const I = mesh.indices, facetSegments = facetOutline(brep, mesh, toward), guideDirections = options.faceGuides ? nativeSubdFaceDirections(brep) : [];
     // (Each vertex's group of vertices at the same point, keyed once; the groups in vertex order.)
     const together = new Map<string, number[]>(), groupOf: number[][] = [];
-    if (facetSegments.size < mesh.faces.length) for (let v = 0; v < X.length / 3; v++) {
+    if (facetSegments.size < mesh.faces.length || guideDirections.length) for (let v = 0; v < X.length / 3; v++) {
       const k = `${X[v * 3]},${X[v * 3 + 1]},${X[v * 3 + 2]}`; let g = together.get(k);
       if (!g) { g = []; together.set(k, g); }
       g.push(v); groupOf.push(g);
@@ -429,6 +545,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         const aw = cross(g.a, toward); if (len(aw) < 1e-6) return; // seen along its axis: no silhouette
         w = unit(aw);
       }
+      // Use only the existing facet envelope as the correction bound. This is not
+      // a larger visibility tolerance, and foreign triangle queries retain p.
+      const selfHidden = g.kind === 'other' ? torusVisibility(brep, face, Math.min(faceSpan[faceIndex], 4 * faceSag[faceIndex] + 1e-5 * size)) : undefined;
       const normals = new Map<number, Point>();
       const s = (v: number) => {
         let n = normals.get(v);
@@ -463,46 +582,116 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       chains.forEach((ch, k) => {
         const name = `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}~sil${k}`;
         // A silhouette lies on facets turning edge-on, which their neighbours fold over.
-        const eps = 1e-5 * size, own: Own = cyl ? { face: faceIndex, eps: 4 * faceSag[faceIndex] + eps, rho: 0 } : { face: faceIndex, eps: 0, rho: 2.5 * faceSpan[faceIndex] };
+        const eps = 1e-5 * size, own: Own = cyl ? { face: faceIndex, eps: 4 * faceSag[faceIndex] + eps, rho: 0 } : { face: faceIndex, eps: 0, rho: 2.5 * faceSpan[faceIndex], smooth: smoothNeighbors.get(faceIndex) };
         if (ch.length === 2) {
           const [A, B] = ch, L = dist2(P(A), P(B));
           if (L <= 1e-6 * size) return;
           const cylinder: ProjectedCylinderSource | undefined = cyl
             ? { face: `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}`, axis: cyl.a, origin: cyl.c, radius: cyl.r }
             : undefined;
-          silhouettes.push({ name, kind: 'silhouette', ends: [A, B], circle: null, s0: 0, s1: 1, eps, own,
+          silhouettes.push({ name, kind: 'silhouette', ends: [A, B], circle: null, s0: 0, s1: 1, eps, own, selfHidden,
             generator: cyl ? { body: bi, faces: [face.id], native: false } : undefined,
             ...(cylinder ? { cylinder } : {}),
             at: s => lerp3(A, B, s), out: (s0, s1) => ({ kind: 'line', a: P(lerp3(A, B, s0)), b: P(lerp3(A, B, s1)) }),
             samples: () => steps(0, 1, Math.ceil(L / h)) });
         } else {
-          const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps);
-          if (!cand) return;
-          const meridians = sphericalMeridians.get(face.id);
-          const probeMeridian = meridians && sphericalMeridianProbe(ch, meridians, cand.at);
-          const probe = nativeLoftProbe(brep, face, ch, meshSources[bi]);
-          const neighbor = probe ? mesh.faces.findIndex(f => f.faceId === probe.neighbor.id) : -1;
-          const adjacent = faceBase[bi] + neighbor;
-          const nativeProbe = probe && neighbor >= 0 ? { at: probe.at, adjacent: {
-            face: adjacent, eps: 4 * (faceSag[faceIndex] + faceSag[adjacent]) + eps,
-            rho: 2.5 * Math.max(faceSpan[faceIndex], faceSpan[adjacent]),
-          } } : undefined;
-          const matches = (axialRims.get(face.id) ?? []).flatMap(({ owner, circle }) => {
-            const interval = circularChainInterval(ch, circle);
-            return interval ? [{ owner, interval }] : [];
-          });
-          silhouettes.push({ ...cand, own, nativeProbe, probe: probeMeridian, axialRimDuplicate: matches.length === 1 ? matches[0] : undefined });
+          const cand = polylineCandidate(name, 'silhouette', ch, P, h, eps, false, true);
+          if (cand) {
+            cand.selfHidden = selfHidden;
+            const meridians = sphericalMeridians.get(face.id);
+            const probeMeridian = meridians && sphericalMeridianProbe(ch, meridians, cand.at);
+            const probe = nativeLoftProbe(brep, face, ch, meshSources[bi]);
+            const neighbor = probe ? mesh.faces.findIndex(f => f.faceId === probe.neighbor.id) : -1;
+            const adjacent = faceBase[bi] + neighbor;
+            const nativeProbe = probe && neighbor >= 0 ? { at: probe.at, adjacent: {
+              face: adjacent, eps: 4 * (faceSag[faceIndex] + faceSag[adjacent]) + eps,
+              rho: 2.5 * Math.max(faceSpan[faceIndex], faceSpan[adjacent]),
+            } } : undefined;
+            const matches = (axialRims.get(face.id) ?? []).flatMap(({ owner, circle }) => {
+              const interval = axialRimInterval(ch, circle);
+              return interval ? [{ owner, interval }] : [];
+            });
+            const candidate: Candidate = { ...cand, own, ...(nativeProbe ? { nativeProbe } : {}), ...(probeMeridian ? { probe: probeMeridian } : {}), axialRimDuplicate: matches.length === 1 ? matches[0] : undefined };
+            const binding = nativeSeam.bind({ candidate, sampling: cand.nativePolylineSampling, brep, face, chain: ch, ordinaryMesh: mesh });
+            if (binding.kind === 'ready') nativeSeamSources.set(candidate, binding.descriptor);
+            silhouettes.push(candidate);
+          }
         }
       });
     });
+    const guideVertices = guideDirections.length ? Array.from({ length: X.length / 3 }, (_, v) => ({ point: [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]] as Point, normal: unit(smoothNormal(v)) })) : [];
+    let guideWork = 0;
+    const front = brep.bodies.every(body => body.kind === 'solid') && brep.shells.every(shell => shell.closed) ? toward : null;
+    if (guideDirections.length) for (const f of mesh.faces) {
+      const face = faceById.get(f.faceId)!, faceIndex = faceIndexOf.get(f.faceId)!;
+      for (let a = 0; a < guideDirections.length; a++) for (let b = a + 1; b < guideDirections.length; b++) {
+        const segments: [Point, Point][] = [];
+        for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
+          if (++guideWork > 2000000) throw new Error(`Face guides ${face.id}: triangle-pair work budget exceeded.`);
+          const vertices = [guideVertices[I[t]], guideVertices[I[t + 1]], guideVertices[I[t + 2]]];
+          const segment = normalRegionSegment(vertices, guideDirections, a, b, front);
+          if (segment) segments.push(segment);
+        }
+        const chains = chainSegments(segments, 1e-7 * size).map(chain => simplify(chain, 1e-9 * size));
+        for (let k = 0; k < chains.length; k++) {
+          const source = { kind: 'normal-region-guide' as const, bodyIndex: bi, face: `${options.prefixes?.[bi] ?? ''}${face.name ?? face.id}`, directions: [guideDirections[a], guideDirections[b]] as [Point, Point], sampling: 'tessellation' as const };
+          const candidate = polylineCandidate(`${source.face}~guide${a}-${b}-${k}`, 'curve', chains[k], P, h, 1e-5 * size);
+          if (!candidate) continue;
+          candidate.faceGuide = true; candidate.guideSource = source; candidate.independent = true;
+          // These marks already lie on actual triangles: do not borrow the
+          // silhouette sag/radius exclusion and reveal locally occluded back marks.
+          candidate.own = { face: faceIndex, eps: 0, rho: 0 };
+          faceGuideCandidates.push(candidate);
+        }
+      }
+    }
   });
+  // Native creases and real silhouettes own their existing ink. Illustrative face
+  // guides use the same visibility path, with coincident native ink suppressed.
+  for (const boundary of faceGuideCandidates) silhouettes.push(boundary);
 
+  // Independent curves use these same candidates, occluders and visibility intervals.
+  for (const trace of options.curves ?? []) {
+    const candidate = freeCurveCandidate(trace, P, h, size), samples = independentVisibilitySamples(candidate, P, D, tris, occluder.inBox);
+    candidate.independent = true;
+    candidate.samples = () => samples;
+    candidates.push(candidate);
+  }
+
+  // All shared circular coefficient preparation is complete before optional point queries.
+  circularSilhouette.queryBudget.seal();
   // Visible runs first (edges, then silhouettes not lying on visible edges), then hidden runs off visible ink.
   const edges = new Map<Candidate, ProjectedPiece[]>();
   const visibleInk: XY[][] = [];
   const minRun = 2e-3 * size;
   let nativeQueries = 65_536;
   const runsOf = (c: Candidate) => {
+    const circular = circularQueries.get(c);
+    if (circular) {
+      if (nativeSeamSources.has(c) || c.selfHidden !== undefined || c.circle === null || c.samples !== circular.samples || c.at !== circular.at
+        || c.probe !== circular.probe || c.nativeHiddenAt !== circular.hidden || c.foreignBandHidden !== circular.foreignBandHidden || c.s0 !== circular.s0 || c.s1 !== circular.s1)
+        throw new CircularQueryInvariantError('Circular transaction lost its original factory/source callbacks.');
+      const ordinary = (s: number) => !hidden(circular.ordinary(s), c) && !(circular.foreignBandHidden?.(s) ?? false);
+      const reservation = circularSilhouette.queryBudget.begin(circular.owner, circular.count, { front: true, hidden: circular.hidden !== undefined });
+      if (reservation.kind === 'declined') return intervals(c, ordinary, P, c.independent ? 0 : minRun);
+      const lease = reservation.lease;
+      const native = (s: number) => lease.evaluate(() => !(circular.hidden?.(s) ?? false) && !hidden(circular.probe!(s), c) && !(circular.foreignBandHidden?.(s) ?? false));
+      return runNativeProbeCleanup(() => intervals(c, native, P, c.independent ? 0 : minRun, states => {
+        if (states.length !== circular.count) throw new CircularQueryInvariantError('Owning circle samples changed after reservation.');
+        let transitions = 0;
+        for (let k = 1; k < states.length; k++) if (states[k] !== states[k - 1]) transitions++;
+        return lease.refine(transitions) === 'native' ? undefined : ordinary;
+      }), () => lease.finish(), 'Circular visibility failed and its query cleanup also failed.');
+    }
+    const descriptor = nativeSeamSources.get(c), activation = descriptor ? nativeSeam.activate(descriptor, c) : undefined;
+    if (activation?.kind === 'active') {
+      const probe = activation.probe;
+      return runNativeProbeCleanup(
+        () => intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c) && !(c.foreignBandHidden?.(s) ?? false), P, c.independent ? 0 : minRun, undefined, activation.recordCut),
+        () => activation.finish(),
+        'Native seam visibility failed and its lease cleanup also failed.',
+      );
+    }
     if (c.nativeProbe) {
       const samples = c.samples();
       // One query per station and at most 30 bisection queries between neighbors.
@@ -513,15 +702,16 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         return intervals({ ...c, samples: () => samples }, s => {
           const native = probe.at(s);
           return native ? !hidden(native, c, probe.adjacent) : !hidden(c.at(s), c);
-        }, P, minRun);
+        }, P, c.independent ? 0 : minRun);
       }
     }
-    return intervals(c, s => !c.rimHidden?.(s) && !hidden((c.probe ?? c.at)(s), c) && !c.foreignBandHidden?.(s), P, minRun);
+    const probe = c.probe ?? c.at;
+    return intervals(c, s => !(c.nativeHiddenAt?.(s) ?? false) && !hidden(probe(s), c) && !(c.foreignBandHidden?.(s) ?? false), P, c.independent ? 0 : minRun);
   };
   const visibleRuns = new Map<Candidate, [number, number, boolean][]>();
   for (const c of candidates) {
     const runs = runsOf(c); visibleRuns.set(c, runs);
-    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1), 2e-6 * size));
+    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1, true), 2e-6 * size));
   }
   // On visible ink: within `cover` of a visible curve running the same way (a curve merely touching
   // or crossing one keeps its ink there).
@@ -540,7 +730,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       continue;
     }
     const runs = runsOf(c).flatMap(([s0, s1, vis]): [number, number, boolean][] => vis
-      ? intervals({ ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) }, s => !onInk(c, s), P, minRun).filter(r => r[2]).map(r => [r[0], r[1], true])
+      ? intervals({ ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) }, s => !onInk(c, s), P, c.independent ? 0 : minRun).filter(r => r[2]).map(r => [r[0], r[1], true])
       : [[s0, s1, false]]);
     // A clipped axial rim keeps the existing sampled visibility and hidden-line output.
     if (c.axialRim && !runs.some(([a, b, visible]) => visible && a === c.s0 && b === c.s1)) {
@@ -548,7 +738,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       continue;
     }
     visibleRuns.set(c, runs);
-    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1), 2e-6 * size));
+    for (const [s0, s1, vis] of runs) if (vis) visibleInk.push(flatten(c.out(s0, s1, true), 2e-6 * size));
   }
   edgeInk = segmentGrid(visibleInk);
   const nativeHidden: HiddenGeneratorRun[] = [];
@@ -558,9 +748,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     if (omittedAxial.has(c)) continue;
     const pieces: ProjectedPiece[] = [];
     for (const [s0, s1, vis] of visibleRuns.get(c)!) {
-      if (vis) { pieces.push({ curve: c.out(s0, s1), visible: true }); continue; }
+      if (vis) { pieces.push({ curve: c.out(s0, s1, true), visible: true }); continue; }
       const sub_ = { ...c, s0, s1, samples: () => c.samples().filter(s => s > s0 && s < s1).concat([s0, s1]).sort((x, y) => x - y) };
-      for (const [a, b, off] of intervals(sub_, s => !onInk(c, s), P, minRun)) if (off) {
+      for (const [a, b, off] of intervals(sub_, s => !onInk(c, s), P, c.independent ? 0 : minRun)) if (off) {
         const ends: [Point, Point] = [c.at(a), c.at(b)], g = c.generator;
         const alias = g && !g.native && nativeHidden.some(n => hiddenGeneratorAlias({ generator: g, ends }, n));
         const curve = c.out(a, b);
@@ -574,11 +764,12 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const out: ProjectedEdge[] = [];
   const min: XY = [Infinity, Infinity], max: XY = [-Infinity, -Infinity];
   for (const [c, pieces] of edges) {
-    out.push({ name: c.name, kind: c.kind, ...(c.tangent ? { tangent: true as const } : {}), ends: c.ends, circle: c.circle, ...(c.cylinder ? { cylinder: c.cylinder } : {}), pieces });
+    out.push({ name: c.name, kind: c.kind, ...(c.tangent ? { tangent: true as const } : {}), ...(c.faceGuide ? { faceGuide: true as const, guideSource: c.guideSource } : {}), ends: c.ends, circle: c.circle, ...(c.cylinder ? { cylinder: c.cylinder } : {}), pieces });
     for (const p of pieces) for (const q of flatten(p.curve, 1e-6 * size)) for (const k of [0, 1]) { min[k] = Math.min(min[k], q[k]); max[k] = Math.max(max[k], q[k]); }
   }
   if (!out.length) { min[0] = min[1] = max[0] = max[1] = 0; }
   return { right, up, toward, edges: out, min, max };
+  }, () => runNativeProbeCleanup(() => nativeSeam.close(), () => circularSilhouette.queryBudget.close(), 'Native seam and circular request cleanup both failed.'), 'Native seam request failed and its cleanup also failed.');
 }
 
 /**
@@ -599,14 +790,147 @@ function sameSurface(ga: ReturnType<typeof faceGeometry>, gb: ReturnType<typeof 
 
 const steps = (s0: number, s1: number, n: number) => { const m = Math.max(1, Math.min(4000, n)); return Array.from({ length: m + 1 }, (_, k) => k === m ? s1 : s0 + (s1 - s0) * k / m); };
 
-function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[], P: (p: Point) => XY, h: number, eps: number): Candidate | null {
-  const q = poly.map(P); let L = 0; for (let k = 1; k < q.length; k++) L += Math.hypot(q[k][0] - q[k - 1][0], q[k][1] - q[k - 1][1]);
-  if (L <= 1e-9 * h * 300) return null;
+function freeCurveCandidate(trace: HiddenLineCurve, P: (p: Point) => XY, h: number, size: number): Candidate {
+  const c = trace.curve, domain = curveDomain(c), evaluate = curveEvaluator(c);
+  const requested = trace.interval ?? domain;
+  if (requested.length !== 2 || !requested.every(Number.isFinite)) throw new Error(`Curve ${trace.name}: a finite interval is required.`);
+  const t0 = Math.min(requested[0], requested[1]), t1 = Math.max(requested[0], requested[1]);
+  if (t0 < domain[0] || t1 > domain[1] || !(t1 > t0)) throw new Error(`Curve ${trace.name}: interval is outside its native domain or has no length.`);
+  const eps = 1e-5 * size, A = evaluate(t0), B = evaluate(t1);
+  if (c.degree === 1 && c.controlPoints.length === 2) {
+    const L = dist2(P(A), P(B));
+    return { name: trace.name, kind: 'line', ends: [A, B], circle: null, s0: 0, s1: 1, eps,
+      at: s => lerp3(A, B, s), out: (a, b) => ({ kind: 'line', a: P(lerp3(A, B, a)), b: P(lerp3(A, B, b)) }),
+      samples: () => steps(0, 1, Math.ceil(L / h)) };
+  }
+  let circle = circleOf(c);
+  // The legacy classifier is tuned to kernel-authored arcs. Raw NURBS also need
+  // their interior geometry checked before receiving analytic-circle output.
+  if (circle) {
+    const recognized = circle, tolerance = 1e-9 * Math.max(1, recognized.r), fractions = [0, .25, .5, .75, 1];
+    let angle = recognized.a0;
+    for (const span of recognized.spans) {
+      for (const fraction of fractions) {
+        const t = span.k0 + (span.k1 - span.k0) * fraction;
+        const beta = 2 * Math.atan((2 * fraction - 1) * Math.tan(span.phi / 4)) + span.phi / 2;
+        const theta = angle + recognized.sign * beta;
+        const expected = recognized.c.map((x, k) => x + recognized.r * (recognized.e1[k] * Math.cos(theta) + recognized.e2[k] * Math.sin(theta))) as Point;
+        if (!(len(sub(evaluate(t), expected)) <= tolerance)) circle = null;
+      }
+      angle += recognized.sign * span.phi;
+    }
+  }
+  if (circle) {
+    const frame = circle;
+    // Rational Bezier parameter to geometric angle, including the original span offset.
+    const angle = (t: number) => {
+      let accumulated = 0;
+      for (let i = 0; i < frame.spans.length; i++) {
+        const span = frame.spans[i];
+        if (t <= span.k1 || i === frame.spans.length - 1) {
+          const fraction = Math.max(0, Math.min(1, (t - span.k0) / (span.k1 - span.k0)));
+          const beta = 2 * Math.atan((2 * fraction - 1) * Math.tan(span.phi / 4)) + span.phi / 2;
+          return frame.a0 + frame.sign * (accumulated + beta);
+        }
+        accumulated += span.phi;
+      }
+      return frame.a0;
+    };
+    const a = angle(t0), b = angle(t1), lo = Math.min(a, b), hi = Math.max(a, b), C = P(frame.c);
+    const U = P(frame.e1).map(x => x * frame.r) as XY, V = P(frame.e2).map(x => x * frame.r) as XY;
+    const at = (t: number): Point => frame.c.map((x, k) => x + frame.r * (frame.e1[k] * Math.cos(t) + frame.e2[k] * Math.sin(t))) as Point;
+    const sweep = hi - lo, extent = Math.max(Math.hypot(...U), Math.hypot(...V));
+    return { name: trace.name, kind: 'circle', ends: sweep >= 2 * Math.PI - 1e-9 ? null : [A, B],
+      circle: { center: frame.c, radius: frame.r, normal: cross(frame.e1, frame.e2), full: sweep >= 2 * Math.PI - 1e-9, sweep },
+      s0: lo, s1: hi, eps, at, parameterArc: { center: C, u: U, v: V }, out: (a, b) => arcOut(C, U, V, a, b),
+      samples: () => steps(lo, hi, Math.max(Math.ceil(extent * sweep / h), Math.ceil(sweep / (Math.PI / 32)))) };
+  }
+  const tolerance = trace.chordTolerance ?? Math.max(1e-7, size / 10000);
+  if (!Number.isFinite(tolerance) || !(tolerance > 0)) throw new Error(`Curve ${trace.name}: a positive finite chord tolerance is required.`);
+  const points = sampleHiddenLineCurve(c, [t0, t1], tolerance, evaluate, A, B, trace.name);
+  return polylineCandidate(trace.name, 'curve', points, P, h, eps, true)!;
+}
+
+/** Add triangle boundary/depth events before the existing sampled visibility classifier.
+ * This is exact against straight sampled traces and analytic circle equations, within binary64
+ * and the existing triangle coverage/depth policy. It is not analytic surface occlusion.
+ */
+function independentVisibilitySamples(c: Candidate, P: (p: Point) => XY, D: (p: Point) => number, triangles: number[], inBox: (x0: number, y0: number, x1: number, y1: number) => number[]): number[] {
+  const values = c.samples(), cross2 = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
+  let work = 0;
+  const add = (s: number) => { if (s > c.s0 && s < c.s1) values.push(s); if (values.length > 131072) throw new Error(`Curve ${c.name}: visibility event budget exhausted.`); };
+  const plane = (k: number) => {
+    const o = 9 * k, ax = triangles[o], ay = triangles[o + 1], az = triangles[o + 2], bx = triangles[o + 3], by = triangles[o + 4], bz = triangles[o + 5], cx = triangles[o + 6], cy = triangles[o + 7], cz = triangles[o + 8];
+    const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    const u = ((bz - az) * (cy - ay) - (cz - az) * (by - ay)) / det, v = ((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) / det;
+    return { o, depth: (p: XY) => az + u * (p[0] - ax) + v * (p[1] - ay) };
+  };
+  const checkWork = () => { if (++work > 2000000) throw new Error(`Curve ${c.name}: visibility intersection work budget exhausted.`); };
+  if (c.parameterArc) {
+    const arc = c.parameterArc, rx = Math.hypot(arc.u[0], arc.v[0]), ry = Math.hypot(arc.u[1], arc.v[1]);
+    const roots = (a: number, b: number, d: number, accept: (s: number) => boolean) => {
+      const r = Math.hypot(a, b); if (!(r > 0) || Math.abs(d) > r) return;
+      const phase = Math.atan2(b, a), offset = Math.acos(Math.max(-1, Math.min(1, -d / r)));
+      for (const base of [phase - offset, phase + offset]) for (let k = Math.ceil((c.s0 - base) / (2 * Math.PI)); base + k * 2 * Math.PI < c.s1; k++) {
+        const s = base + k * 2 * Math.PI; if (s > c.s0 && accept(s)) add(s);
+      }
+    };
+    for (const k of inBox(arc.center[0] - rx, arc.center[1] - ry, arc.center[0] + rx, arc.center[1] + ry)) {
+      checkWork(); const { o, depth } = plane(k);
+      for (let edge = 0; edge < 3; edge++) {
+        const a = o + edge * 3, b = o + (edge + 1) % 3 * 3, q: XY = [triangles[a], triangles[a + 1]], v: XY = [triangles[b] - q[0], triangles[b + 1] - q[1]], l2 = v[0] ** 2 + v[1] ** 2;
+        roots(cross2(arc.u, v), cross2(arc.v, v), cross2([arc.center[0] - q[0], arc.center[1] - q[1]], v), s => {
+          const p = P(c.at(s)), t = l2 ? ((p[0] - q[0]) * v[0] + (p[1] - q[1]) * v[1]) / l2 : -1;
+          return t >= 0 && t <= 1;
+        });
+      }
+      const f = (s: number) => { const p = c.at(s); return D(p) + c.eps - depth(P(p)); };
+      const f0 = f(0), fp = f(Math.PI), constant = (f0 + fp) / 2;
+      roots(f0 - constant, f(Math.PI / 2) - constant, constant, () => true);
+    }
+  } else {
+    const out = c.out(c.s0, c.s1), points = out.kind === 'polyline' ? out.points : out.kind === 'line' ? [out.a, out.b] : [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1] as XY, b = points[i] as XY, r: XY = [b[0] - a[0], b[1] - a[1]], l2 = r[0] ** 2 + r[1] ** 2;
+      const start = points.length === 2 ? c.s0 : i - 1, span = points.length === 2 ? c.s1 - c.s0 : 1;
+      for (const k of inBox(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]))) {
+        checkWork(); const { o, depth } = plane(k);
+        for (let edge = 0; edge < 3; edge++) {
+          const j = o + edge * 3, next = o + (edge + 1) % 3 * 3, q: XY = [triangles[j], triangles[j + 1]], v: XY = [triangles[next] - q[0], triangles[next + 1] - q[1]], relative: XY = [q[0] - a[0], q[1] - a[1]], det = cross2(r, v);
+          if (det !== 0) {
+            const t = cross2(relative, v) / det, u = cross2(relative, r) / det;
+            if (t >= 0 && t <= 1 && u >= 0 && u <= 1) add(start + span * t);
+          } else if (l2 && cross2(relative, r) === 0) for (const point of [q, [triangles[next], triangles[next + 1]] as XY]) {
+            const t = ((point[0] - a[0]) * r[0] + (point[1] - a[1]) * r[1]) / l2; if (t >= 0 && t <= 1) add(start + span * t);
+          }
+        }
+        const da = D(c.at(start)) + c.eps - depth(a), db = D(c.at(start + span)) + c.eps - depth(b);
+        if (da !== db) { const t = da / (da - db); if (t > 0 && t < 1) add(start + span * t); }
+      }
+    }
+  }
+  const sorted = [...new Set(values)].sort((a, b) => a - b), result: number[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i) { const mid = sorted[i - 1] + (sorted[i] - sorted[i - 1]) / 2; if (mid > sorted[i - 1] && mid < sorted[i]) result.push(mid); }
+    result.push(sorted[i]);
+  }
+  return result;
+}
+
+function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[], P: (p: Point) => XY, h: number, eps: number, keepPoint = false, captureNativeSampling = false): Candidate | null {
+  const q = poly.map(P); let L = 0, nativeSampleCount = 1;
+  for (let k = 1; k < q.length; k++) {
+    const length = Math.hypot(q[k][0] - q[k - 1][0], q[k][1] - q[k - 1][1]); L += length;
+    if (captureNativeSampling) nativeSampleCount += Math.max(1, Math.ceil(length / h));
+  }
+  if (L <= 1e-9 * h * 300 && !keepPoint) return null;
   const n = poly.length - 1;
   const at = (s: number): Point => { const i = Math.min(n - 1, Math.max(0, Math.floor(s))); return lerp3(poly[i], poly[i + 1], s - i); };
-  return { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
-    out: (s0, s1) => { const pts: XY[] = [P(at(s0))]; for (let k = Math.floor(s0) + 1; k < s1; k++) pts.push(q[k]); pts.push(P(at(s1))); return { kind: 'polyline', points: pts }; },
+  const candidate: Candidate = { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
+    out: (s0, s1, nativeVisibleOutput = false) => { const endpoint = (s: number, side: 'start' | 'end') => nativeVisibleOutput && candidate.nativeOutputAt ? candidate.nativeOutputAt(s, side) : at(s), pts: XY[] = [P(endpoint(s0, 'start'))]; for (let k = Math.floor(s0) + 1; k < s1; k++) pts.push(q[k]); pts.push(P(endpoint(s1, 'end'))); return { kind: 'polyline', points: pts }; },
     samples: () => { const out: number[] = []; for (let k = 0; k < n; k++) { const m = Math.max(1, Math.ceil(Math.hypot(q[k + 1][0] - q[k][0], q[k + 1][1] - q[k][1]) / h)); for (let j = 0; j < m; j++) out.push(k + j / m); } out.push(n); return out; } };
+  if (captureNativeSampling) candidate.nativePolylineSampling = Object.freeze({ kind: 'owning-polyline-samples', count: nativeSampleCount, samples: candidate.samples, s0: candidate.s0, s1: candidate.s1 });
+  return candidate;
 }
 
 /** An arc of the projected circle; seen edge-on (a degenerate ellipse) it is the line it covers. */
@@ -623,18 +947,21 @@ function arcOut(C: XY, U: XY, V: XY, ta: number, tb: number): ProjectedCurve {
 }
 
 /** Runs of [s0, s1] where `test` holds or not, its changes found by bisection; runs shorter than `minRun` (in view units) join their neighbours. */
-function intervals(c: Candidate, test: (s: number) => boolean, P: (p: Point) => XY, minRun: number): [number, number, boolean][] {
+function intervals(c: Candidate, test: (s: number) => boolean, P: (p: Point) => XY, minRun: number, initialPlan?: (states: readonly boolean[]) => ((s: number) => boolean) | undefined, recordCut?: (cut: number, a: number, b: number, visibleAtA: boolean) => void): [number, number, boolean][] {
   const ss = c.samples().filter(s => s >= c.s0 && s <= c.s1);
   if (!ss.length || ss[0] !== c.s0) ss.unshift(c.s0);
   if (ss[ss.length - 1] !== c.s1) ss.push(c.s1);
-  const states = ss.map(test);
+  let predicate = test;
+  const states = ss.map(predicate), replacement = initialPlan?.(states);
+  // No cuts/output exist yet. A capacity decline discards EVERY native state.
+  if (replacement) { predicate = replacement; for (let k = 0; k < ss.length; k++) states[k] = predicate(ss[k]); }
   const runs: [number, number, boolean][] = [];
   let start = ss[0], state = states[0];
   for (let k = 1; k < ss.length; k++) {
     if (states[k] === state) continue;
     let a = ss[k - 1], b = ss[k];
-    for (let it = 0; it < 30 && b - a > 1e-12 * Math.max(1, Math.abs(b)); it++) { const m = (a + b) / 2; if (test(m) === state) a = m; else b = m; }
-    const cut = (a + b) / 2; runs.push([start, cut, state]); start = cut; state = states[k];
+    for (let it = 0; it < 30 && b - a > 1e-12 * Math.max(1, Math.abs(b)); it++) { const m = (a + b) / 2; if (predicate(m) === state) a = m; else b = m; }
+    const cut = (a + b) / 2; recordCut?.(cut, a, b, state); runs.push([start, cut, state]); start = cut; state = states[k];
   }
   runs.push([start, ss[ss.length - 1], state]);
   // Absorb slivers (numerical noise at tangencies) into their neighbours.
@@ -701,6 +1028,17 @@ function simplify(chain: Point[], tol: number): Point[] {
   return out;
 }
 
+/** Local 3D distance to the actual shared native seam, sampled by the common tessellator. */
+function nearSeam(x: number, y: number, z: number, seam: Float64Array, radius: number): boolean {
+  for (let k = 3; k < seam.length; k += 3) {
+    const ax = seam[k - 3], ay = seam[k - 2], az = seam[k - 1], dx = seam[k] - ax, dy = seam[k + 1] - ay, dz = seam[k + 2] - az;
+    const squared = dx * dx + dy * dy + dz * dz;
+    const t = squared ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / squared)) : 0;
+    if (Math.hypot(x - ax - t * dx, y - ay - t * dy, z - az - t * dz) <= radius) return true;
+  }
+  return false;
+}
+
 /** Projected triangles (x, y, depth per corner) in a uniform grid: `covers(p, …, depth)` — any triangle over p nearer than depth. */
 function triangleGrid(t: number[], face: number[], at: number[]) {
   const n = t.length / 9;
@@ -714,6 +1052,16 @@ function triangleGrid(t: number[], face: number[], at: number[]) {
     for (let i = cx(ax); i <= cx(bx); i++) for (let j = cy(ay); j <= cy(by); j++) cells[j * G + i].push(k);
   }
   return {
+    inBox(ax: number, ay: number, bx: number, by: number): number[] {
+      if (!n || bx < x0 || ax > x1 || by < y0 || ay > y1) return [];
+      const found = new Set<number>();
+      for (let i = cx(ax); i <= cx(bx); i++) for (let j = cy(ay); j <= cy(by); j++) for (const k of cells[j * G + i]) {
+        const o = k * 9;
+        if (Math.max(t[o], t[o + 3], t[o + 6]) < ax || Math.min(t[o], t[o + 3], t[o + 6]) > bx || Math.max(t[o + 1], t[o + 4], t[o + 7]) < ay || Math.min(t[o + 1], t[o + 4], t[o + 7]) > by) continue;
+        found.add(k);
+      }
+      return [...found];
+    },
     covers(p: XY, p3: Point, depth: number, own: Own | null, adjacent?: Own) {
       if (!n || p[0] < x0 - w || p[0] > x1 + w || p[1] < y0 - hgt || p[1] > y1 + hgt) return false;
       for (const k of cells[cy(p[1]) * G + cx(p[0])]) {
@@ -725,6 +1073,17 @@ function triangleGrid(t: number[], face: number[], at: number[]) {
         const z = l0 * t[o + 2] + l1 * t[o + 5] + l2 * t[o + 8];
         if (z <= depth) continue;
         if (own && face[k] === own.face && (z <= depth + own.eps || Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) < own.rho)) continue;
+        // A smooth silhouette can cross into its adjacent native patch's local facet
+        // envelope. Keep only that bounded seam support; real distant/deeper surface
+        // folds, nonadjacent faces and all other bodies remain occluders.
+        let supported = false;
+        for (const neighbor of own?.smooth ?? []) {
+          if (face[k] !== neighbor.face || z > depth + neighbor.eps) continue;
+          const x = at[k * 3], y = at[k * 3 + 1], z3 = at[k * 3 + 2];
+          if (Math.hypot(x - p3[0], y - p3[1], z3 - p3[2]) > neighbor.rho) continue;
+          if (nearSeam(p3[0], p3[1], p3[2], neighbor.seam, neighbor.rho) && nearSeam(x, y, z3, neighbor.seam, neighbor.rho)) { supported = true; break; }
+        }
+        if (supported) continue;
         // Only a probe on the native tangent seam can borrow this local facet envelope.
         if (adjacent && face[k] === adjacent.face && z <= depth + adjacent.eps
           && Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) <= adjacent.rho) continue;

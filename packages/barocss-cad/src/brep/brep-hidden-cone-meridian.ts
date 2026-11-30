@@ -41,7 +41,9 @@ function coneBoundary(face: BrepFace, a: Point, b: Point, size: number, roundoff
 export function sharedConeMeridianNormal(edge: Curve, a: BrepFace, b: BrepFace, size: number): Point | undefined {
   if (edge.degree !== 1 || edge.controlPoints.length !== 2 || !(edge.weights[0] > 0) || edge.weights[0] !== edge.weights[1]) return;
   const [from, to] = edge.controlPoints;
-  const roundoff = Math.min(64 * Number.EPSILON * Math.max(1, ...from.map(Math.abs), ...to.map(Math.abs)), 1e-9 * dist(from, to));
+  let magnitude = 1;
+  for (const point of [from, to]) for (const value of point) magnitude = Math.max(magnitude, Math.abs(value));
+  const roundoff = Math.min(64 * Number.EPSILON * magnitude, 1e-9 * dist(from, to));
   const first = coneBoundary(a, from, to, size, roundoff);
   if (!first) return;
   const second = coneBoundary(b, from, to, size, roundoff);

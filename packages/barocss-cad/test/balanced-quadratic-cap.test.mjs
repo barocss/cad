@@ -5,6 +5,7 @@ import { balancedQuadraticStations } from '../dist/brep/balanced-quadratic-stati
 import { rationalEdgeStations } from '../dist/brep/compressed-edge-stations.js';
 import { insertCurveKnotCoefficientsTrusted } from '../dist/nurbs/curves/curve-knot-insertion.js';
 import { planarScaleSliver } from '../dist/brep/brep-check-geometry.js';
+import { NativeMeshPreparationCapacity } from '../dist/brep/brep-hidden-native-mesh-capacity.js';
 
 function cap(weights, height = 0.01, domain = [0, 1], transform = curve => curve) {
   const a = [0, 0, 0], b = [1, 0, 0];
@@ -169,4 +170,22 @@ test('the compressed edge sampler declines unsupported representations and unres
   poles[1][0] = -0.1;
   assert.equal(rationalEdgeStations({...cubic, controlPoints:poles}, 9), undefined);
   assert.equal(rationalEdgeStations({...cubic, knots:cubic.knots.map(k => k + 2**40)}, 9), undefined);
+});
+
+
+test('compressed C0 stations reserve the exact complete array before a typed capacity refusal', () => {
+  const failure = new NativeMeshPreparationCapacity('fixed private preparation capacity control');
+  for (const [name, transform] of represented) {
+    const {curve} = cap([1e-6, 1, 1e6], 0.01, [0,1], transform);
+    const wire = JSON.stringify(curve), visits = [];
+    const expected = name === 'elevated cubic' ? 9 : 17;
+    assert.throws(() => rationalEdgeStations(curve, 9, count => { visits.push(count); throw failure; }), error => error === failure);
+    assert.deepEqual(visits, [expected]);
+    assert.equal(JSON.stringify(curve), wire);
+    const accepted = [];
+    const stations = rationalEdgeStations(curve, 9, count => accepted.push(count));
+    assert.deepEqual(accepted, [stations.length]);
+    assert.equal(stations.length, expected);
+    assert.equal(JSON.stringify(curve), wire);
+  }
 });

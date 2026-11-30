@@ -28,6 +28,10 @@ export interface BrepMeshFace { readonly faceId: string; readonly kind: 'planar'
 export interface BrepMeshEdge { readonly edgeId: string; readonly points: Float64Array }
 export interface BrepMesh { readonly positions: Float64Array; readonly normals: Float64Array; readonly indices: Uint32Array; readonly faces: readonly BrepMeshFace[]; readonly edges: readonly BrepMeshEdge[] }
 export interface BrepTessellationOptions { readonly segmentsPerQuarter?: number }
+/** Internal optional preparation only. It must not mutate source or choose geometry. */
+export type NativeMeshPreparationKind = 'source-records' | 'edge-stations' | 'boundary' | 'face-points' | 'face-triangles' | 'adjacency' | 'unfold-entries' | 'diagonals' | 'segment-entries' | 'seed-records' | 'local-seeds' | 'turning-axis' | 'turning-pairs' | 'legalize-depth' | 'joined-vertices' | 'joined-triangles';
+export interface NativeMeshPreparationGuard { check(kind: NativeMeshPreparationKind, owner: string, nextCount: number): void }
+
 
 type XY = [number, number];
 const isLine = (c: Curve) => c.degree === 1 && c.controlPoints.length === 2;
@@ -41,7 +45,7 @@ export function circleOf(curve: Curve): { c: Point; r: number; e1: Point; e2: Po
   return unitCircleOf(curve) ?? circleFromCommonWeightGauge(curve, unitCircleOf);
 }
 
-/** Original unit-weight recognition and arithmetic. */
+/** Original unit-weight recognition, including its arithmetic and admission order. */
 function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
   const p = curve.controlPoints, w = curve.weights, n = (p.length - 1) / 2;
   if (curve.degree !== 2 || !Number.isInteger(n) || n < 1 || curve.knots.length !== 2 * n + 4) return null;
@@ -71,12 +75,12 @@ function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
  * other about the tangent point, so their polylines never cross; otherwise by the control polygon's
  * turning angle.
  */
-function edgeParameters(curve: Curve, perQuarter: number): number[] {
+function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshPreparationGuard, owner = ''): number[] {
   const [t0, t1] = curveDomain(curve);
-  if (isLine(curve)) return [t0, t1];
+  if (isLine(curve)) { capacity?.check('edge-stations', owner, 2); return [t0, t1]; }
   // A polyline (a facet face's edge): exactly its corners, the mesh vertices both faces share — any other
   // sample would leave a crack or a T-junction against the facets.
-  if (curve.degree === 1) { const out: number[] = []; for (const k of curve.knots) if (out[out.length - 1] !== k) out.push(k); return out; }
+  if (curve.degree === 1) { const out: number[] = []; for (const k of curve.knots) if (out[out.length - 1] !== k) { capacity?.check('edge-stations', owner, out.length + 1); out.push(k); } return out; }
   const circle = circleOf(curve);
   if (circle) {
     const step = Math.PI / 2 / perQuarter, total = circle.spans.reduce((a, s) => a + s.phi, 0), out = [t0];
@@ -88,9 +92,10 @@ function edgeParameters(curve: Curve, perQuarter: number): number[] {
       if (beta <= step / 4) continue;
       let acc = 0, s = 0; while (s < circle.spans.length - 1 && acc + circle.spans[s].phi < beta) acc += circle.spans[s++].phi;
       const sp = circle.spans[s], tau = (Math.tan((beta - acc - sp.phi / 2) / 2) / Math.tan(sp.phi / 4) + 1) / 2;
+      capacity?.check('edge-stations', owner, out.length + 1);
       out.push(sp.k0 + (sp.k1 - sp.k0) * Math.min(1, Math.max(0, tau)));
     }
-    out.push(t1); return out;
+    capacity?.check('edge-stations', owner, out.length + 1); out.push(t1); return out;
   }
   let turning = 0; const p = curve.controlPoints;
   for (let i = 1; i + 1 < p.length; i++) {
@@ -98,7 +103,8 @@ function edgeParameters(curve: Curve, perQuarter: number): number[] {
     turning += Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
   }
   const n = Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter));
-  return rationalEdgeStations(curve, n + 1) ?? Array.from({ length: n + 1 }, (_, k) => k === n ? t1 : t0 + (t1 - t0) * k / n);
+  capacity?.check('edge-stations', owner, n + 1);
+  return rationalEdgeStations(curve, n + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined) ?? Array.from({ length: n + 1 }, (_, k) => k === n ? t1 : t0 + (t1 - t0) * k / n);
 }
 
 /**
@@ -179,13 +185,15 @@ function grownBox(a: XY, b: XY, c: XY, eps: number): [number, number, number, nu
 function maxRight(pts: readonly (readonly number[])[], ring: readonly number[]): number { let r = -Infinity; for (const i of ring) { const x = pts[i][0]; if (x !== x) return NaN; if (x > r || (x === 0 && r === 0 && Object.is(r, -0))) r = x; } return r; }
 type EarCost = (a: XY, b: XY, c: XY) => number;
 
-export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost): Triangle[] {
-  const triangles = triangulatePolygon(outer, holes, earCost);
+export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] {
+  const triangles = triangulatePolygon(outer, holes, earCost, false, capacity, owner);
   if (!triangles) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
   return triangles;
 }
 
-function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost, rightwardBridge = false): Triangle[] | null {
+/** Nullable form for bounded planar retries; all original capacity and hole logic stays below. */
+function triangulatePolygon(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost, rightwardBridge = false, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] | null {
+  if (capacity) { let n = outer.length; for (const h of holes) n += h.length; capacity.check('boundary', owner, n); capacity.check('face-points', owner, n); capacity.check('face-triangles', owner, n + 2 * holes.length); }
   const pts: XY[] = [...outer, ...holes.flat()];
   let ring = outer.map((_, i) => i), offset = outer.length;
   const holeRings = holes.map(h => { const r = h.map((_, i) => offset + i); offset += h.length; return r; });
@@ -320,7 +328,7 @@ export function tessellateBrep(brep: Brep, options: BrepTessellationOptions = {}
 /** Retain the final native stations of the same mesh, including any shared-edge refinement. */
 export function tessellateBrepWithEdgeParameters(brep: Brep, options: BrepTessellationOptions = {}) {
   const edgeParameters = new Map<BrepEdge, readonly number[]>();
-  return { mesh: tessellate(brep, options, null, null, null, edgeParameters), edgeParameters };
+  return { mesh: tessellate(brep, options, null, null, null, undefined, edgeParameters), edgeParameters };
 }
 
 /** A face's vertices in a parameter domain of its surface, and the exact surface there (mass quadrature). */
@@ -340,9 +348,9 @@ export interface FaceParameters {
 /** The mesh with, for the faces triangulated in a parameter domain, each vertex's (u, v) there; `only`: just those faces (their edges sampled as for the whole B-rep). */
 /** An edge's stretch between two of its samples: its curve, and the parameters at `from` (a sample point) and at the other end. */
 export interface EdgeSegment { readonly curve: Curve; readonly from: Point; readonly tFrom: number; readonly tTo: number }
-export function tessellateBrepWithParameters(brep: Brep, options: BrepTessellationOptions = {}, only: ReadonlySet<string> | null = null): { mesh: BrepMesh; parameters: Map<string, FaceParameters>; segments: Map<string, EdgeSegment> } {
+export function tessellateBrepWithParameters(brep: Brep, options: BrepTessellationOptions = {}, only: ReadonlySet<string> | null = null, capacity?: NativeMeshPreparationGuard): { mesh: BrepMesh; parameters: Map<string, FaceParameters>; segments: Map<string, EdgeSegment> } {
   const parameters = new Map<string, FaceParameters>(), segments = new Map<string, EdgeSegment>();
-  return { mesh: tessellate(brep, options, parameters, only, segments), parameters, segments };
+  return { mesh: tessellate(brep, options, parameters, only, segments, capacity), parameters, segments };
 }
 /** The key of a mesh segment between two sample points, the same either way round (for `segments`). */
 export function segmentKey(a: ArrayLike<number>, b: ArrayLike<number>): string {
@@ -350,13 +358,14 @@ export function segmentKey(a: ArrayLike<number>, b: ArrayLike<number>): string {
   return p < q ? `${p}|${q}` : `${q}|${p}`;
 }
 
-function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Map<string, FaceParameters> | null, only: ReadonlySet<string> | null = null, segments: Map<string, EdgeSegment> | null = null, retainedEdgeParameters?: Map<BrepEdge, readonly number[]>): BrepMesh {
+function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Map<string, FaceParameters> | null, only: ReadonlySet<string> | null = null, segments: Map<string, EdgeSegment> | null = null, capacity?: NativeMeshPreparationGuard, retainedEdgeParameters?: Map<BrepEdge, readonly number[]>): BrepMesh {
+  capacity?.check('source-records', '', brep.bodies.length + brep.shells.length + brep.faces.length + brep.loops.length + brep.coedges.length + brep.edges.length + brep.vertices.length);
   assertBoundaryBindings(brep);
   const perQuarter = Math.max(1, Math.min(64, Math.floor(options.segmentsPerQuarter ?? 8)));
   const edges = new Map(brep.edges.map(e => [e.id, e])), loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
   // Faces on a cylinder that are not two rails with straight sides: triangulated in their (r·θ, height) domain.
   const trimmed = new Map<string, CylinderFrame>(), ruledCylinders = new Map<string, CylinderFrame>();
-  const params = new Map(brep.edges.map(e => [e.id, edgeParameters(e.curve, perQuarter)]));
+  const params = new Map(brep.edges.map(e => [e.id, edgeParameters(e.curve, perQuarter, capacity, e.id)]));
   for (const face of brep.faces) {
     if (face.surface.kind === 'facets' || planar(face.surface)) continue;
     const frame = cylinderFrame(face.surface); if (!frame) continue;
@@ -377,7 +386,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     const sideIds = outer.filter((_, i) => i !== rails[0] && i !== rails[1]), twist = outer.length === 4 ? frame.twist() : 0;
     const across = Math.max(2, Math.min(rows, Math.ceil(twist / (Math.PI / 2 / perQuarter))));
     if (twist > 0 && sideIds.every(id => isLine(edges.get(id)!.curve) && (!refined.has(id) || params.get(id)!.length === across + 1))) {
-      for (const id of sideIds) { const [t0, t1] = curveDomain(edges.get(id)!.curve); params.set(id, Array.from({ length: across + 1 }, (_, j) => j === across ? t1 : t0 + (t1 - t0) * j / across)); refined.add(id); }
+      for (const id of sideIds) { const [t0, t1] = curveDomain(edges.get(id)!.curve); capacity?.check('edge-stations', id, across + 1); params.set(id, Array.from({ length: across + 1 }, (_, j) => j === across ? t1 : t0 + (t1 - t0) * j / across)); refined.add(id); }
       gridded.set(face.id, across);
     }
     ids.forEach((id, k) => {
@@ -386,6 +395,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       refined.add(id);
       if (!isLine(o.curve)) {
         // At the other rail's samples' parameters across, so that both rails pair point for point.
+        capacity?.check('edge-stations', id, params.get(o.id)!.length);
         const there = params.get(o.id)!.map(t => evaluateCurve(o.curve, t)), io = frame.isoOf(there), ie = frame.isoOf([a, add3(a, d)]);
         if (io >= 0 && ie >= 0 && (io >> 1) === (ie >> 1) && io !== ie) {
           const ts = there.map(p => frame.project(io, p)[0]).map(u => frame.point(ie, u)).map(p => t0 + (t1 - t0) * dot(sub(p, a), d) / dd).sort((x, y) => x - y);
@@ -393,7 +403,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         }
       }
       const n = Math.max(params.get(id)!.length - 1, isLine(o.curve) ? 2 * perQuarter : params.get(o.id)!.length - 1);
-      params.set(id, Array.from({ length: n + 1 }, (_, j) => j === n ? t1 : t0 + (t1 - t0) * j / n));
+      capacity?.check('edge-stations', id, n + 1); params.set(id, Array.from({ length: n + 1 }, (_, j) => j === n ? t1 : t0 + (t1 - t0) * j / n));
     });
   }
   // An edge's end samples are its vertices' points: every face meeting at a corner then has the very same
@@ -408,13 +418,14 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   const facetEdges = new Set(brep.faces.filter(f => f.surface.kind === 'facets').flatMap(f => f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge))));
   const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
   const sampled = (e: BrepEdge): Point[] => {
+    capacity?.check('edge-stations', e.id, params.get(e.id)!.length);
     const s = params.get(e.id)!.map(t => evaluateCurve(e.curve, t)), a = vertexPoint.get(e.vertices[0]), b = vertexPoint.get(e.vertices[1]);
     if (a && s.length) s[0] = [a[0], a[1], a[2]];
     if (b && s.length > 1) s[s.length - 1] = [b[0], b[1], b[2]];
     return s;
   };
   const samples = new Map(brep.edges.map(e => [e.id, sampled(e)])), segIndex = new Map<string, [string, number]>();
-  const index = (id: string, add: boolean) => { const sm = samples.get(id)!; for (let j = 0; j + 1 < sm.length; j++) { const k = segmentKey(sm[j], sm[j + 1]); if (add) segIndex.set(k, [id, j]); else if (segIndex.get(k)?.[0] === id) segIndex.delete(k); } };
+  const index = (id: string, add: boolean) => { const sm = samples.get(id)!; for (let j = 0; j + 1 < sm.length; j++) { capacity?.check('segment-entries', '', segIndex.size + (add ? 1 : 0)); const k = segmentKey(sm[j], sm[j + 1]); if (add) segIndex.set(k, [id, j]); else if (segIndex.get(k)?.[0] === id) segIndex.delete(k); } };
   for (const e of brep.edges) if (!facetEdges.has(e.id)) index(e.id, true);
   // Each face's mesh, kept from round to round (local indices), joined in the faces' order at the end.
   interface FaceMesh { positions: number[]; normals: number[]; indices: number[]; faces: BrepMeshFace[] }
@@ -429,7 +440,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     const splits = new Map<string, Set<number>>();
     let curvedSplit = false, planarSplit = false;
     const along = (c: BrepCoedge) => { const s = samples.get(c.edge)!; return c.sense === 'forward' ? s : [...s].reverse(); };
-    const boundary = (loopId: string) => withoutSpurs(loops.get(loopId)!.coedges, coedges).map(id => coedges.get(id)!);
+    const boundary = (loopId: string) => { const loop = loops.get(loopId)!; if (capacity) { let count = 0; for (const id of loop.coedges) count += samples.get(coedges.get(id)!.edge)!.length - 1; capacity.check('boundary', loop.face, count); } return withoutSpurs(loop.coedges, coedges).map(id => coedges.get(id)!); };
     /** A loop as one ring of points (each coedge without its last point). */
     const ring = (loopId: string) => boundary(loopId).flatMap(c => along(c).slice(0, -1));
 
@@ -437,6 +448,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     // (`exact`: the surface's own normal at each point (along Su × Sv), where known: the shading then matches across
     // a smooth edge between faces — an average of each face's own triangles differs on either side of it, D79.)
     const emit = (faceId: string, kind: BrepMeshFace['kind'], pts: Point[], tris: [number, number, number][], flat: Point | null, exact: (Point | null)[] | null = null, sense = 1) => {
+      capacity?.check('face-points', faceId, pts.length); capacity?.check('face-triangles', faceId, tris.length);
       const base = positions.length / 3, indexOffset = indices.length;
       for (const p of pts) positions.push(p[0], p[1], p[2]);
       const acc = pts.map(() => [0, 0, 0] as Point);
@@ -464,7 +476,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       meshes.set(face.id, mine); ({ positions, normals, indices, faces } = mine);
       // A facet face: its own triangles (the mesh's exact points, which its polyline edges pass through), smooth
       // within the face, turned over when its sense is reversed.
-      if (face.surface.kind === 'facets') { emitFacets(face.id, face.surface, face.sense === 'forward', positions, normals, indices, faces); continue; }
+      if (face.surface.kind === 'facets') { emitFacets(face.id, face.surface, face.sense === 'forward', positions, normals, indices, faces, capacity); continue; }
       const surface: Surface = face.surface, sign = face.sense === 'forward' ? 1 : -1, plane = planar(surface);
       const outerId = face.loops.find(l => loops.get(l)!.kind === 'outer')!, innerIds = face.loops.filter(l => l !== outerId);
       if (plane) {
@@ -472,7 +484,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const to2 = (p: Point): XY => { const d = sub(p, plane.origin); return [dot(d, plane.e1), dot(d, e2)]; };
         const outline = boundary(outerId), outer = outline.flatMap(c => along(c).slice(0, -1)), holes = innerIds.map(ring);
         const flatOuter = outer.map(to2);
-        const tris = triangulatePolygon(flatOuter, holes.map(h => h.map(to2)));
+        const tris = triangulatePolygon(flatOuter, holes.map(h => h.map(to2)), undefined, false, capacity, face.id);
         if (!holes.length && (!tris || repairedPlanar.has(face.id))) {
           // Independently sampled curves can cross as chords on a narrow planar trim. Only retry
           // single-ring failures and propagate added stations through the existing shared-edge pass.
@@ -498,8 +510,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const ids = [outerId, ...innerIds], kept = ids.map(l => withoutSpurs(loops.get(l)!.coedges, coedges)), used = kept.flatMap(cs => cs.map(c => coedges.get(c)!.edge));
         const seam = new Set(used.filter((e, i) => used.indexOf(e) !== i));
         const parts = kept.map(cs => cs.map(c => { const co = coedges.get(c)!; return { points: along(co).slice(0, -1), seam: seam.has(co.edge) }; }));
-        const { pts, tris, uv } = cylinderTriangles(face, frame, parts, Math.PI / 2 / perQuarter);
-        splitTakenDiagonals(face.id, pts, uv, tris, null, parts.reduce((n, r) => n + r.reduce((m, c) => m + c.points.length, 0), 0), frame.at, segIndex, diagonals);
+        const { pts, tris, uv } = cylinderTriangles(face, frame, parts, Math.PI / 2 / perQuarter, capacity);
+        splitTakenDiagonals(face.id, pts, uv, tris, null, parts.reduce((n, r) => n + r.reduce((m, c) => m + c.points.length, 0), 0), frame.at, segIndex, diagonals, capacity);
         emit(face.id, 'trimmed', pts, tris, null);
         parameters?.set(face.id, { uv, at: frame.at, analytic: cylinderDifferential(frame) }); continue;
       }
@@ -510,12 +522,12 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         if (ring(outerId).length < 3 || !isSmoothPatch(face.surface)) throw new BrepError('GEOMETRY', `face ${face.id}: a singular surface or a degenerate loop cannot be tessellated`);
         // (Its edges' own tolerance: a fitted offset's edges lie within theirs of its cells, D112.)
         const near = Math.max(0, ...[outerId, ...innerIds].flatMap(l => loops.get(l)!.coedges.map(c => edges.get(coedges.get(c)!.edge)!.tolerance)));
-        const rings = [ring(outerId), ...innerIds.map(ring)], { pts, tris, uv, domain, normals: exact } = surfaceTriangles(face, rings, Math.PI / 2 / perQuarter, near);
+        const rings = [ring(outerId), ...innerIds.map(ring)], { pts, tris, uv, domain, normals: exact } = surfaceTriangles(face, rings, Math.PI / 2 / perQuarter, near, capacity);
         // (A boundary point at a pole stands twice, its normal null at both: the boundary's points come before the interior's.)
         const poleTwice = exact.reduce((n, x) => x ? n : n + 1, 0) / 2, boundary = rings.reduce((n, r) => n + r.length, 0) + poleTwice;
         // (A point added there takes the surface's own normal, along Su × Sv, as the others have.)
         let D1: ReturnType<typeof surfaceD1Evaluator> | undefined;
-        for (let i = exact.length, n = splitTakenDiagonals(face.id, pts, uv, tris, domain, boundary, surfaceEvaluator(face.surface), segIndex, diagonals); n && i < pts.length; i++) {
+        for (let i = exact.length, n = splitTakenDiagonals(face.id, pts, uv, tris, domain, boundary, surfaceEvaluator(face.surface), segIndex, diagonals, capacity); n && i < pts.length; i++) {
           const d = (D1 ??= surfaceD1Evaluator(face.surface))(uv[i][0], uv[i][1]), c = cross(d.du, d.dv);
           exact.push(Math.hypot(c[0], c[1], c[2]) > 0 ? unit(c) : null);
         }
@@ -561,11 +573,13 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const r0 = b0 + B.length, l0 = r0 + right.length, base = l0 + left.length;
         const index = (k: number, r: number) => r === 0 ? k : r === gridRows ? b0 + k : k === n ? r0 + r - 1 : k === 0 ? l0 + gridRows - 1 - r : base + (r - 1) * (n - 1) + k - 1;
         const inner: Point[] = [];
+        capacity?.check('face-points', face.id, pts.length + (gridRows - 1) * (n - 1)); capacity?.check('face-triangles', face.id, 2 * gridRows * n);
         for (let r = 1; r < gridRows; r++) for (let k = 1; k < n; k++) inner.push(ruled.between(across, k, r / gridRows));
         const all = [...A, ...B, ...right, ...left, ...inner], cells: [number, number, number][] = [];
         for (let r = 0; r < gridRows; r++) for (let k = 0; k < n; k++) cells.push([index(k, r), index(k + 1, r), index(k, r + 1)], [index(k + 1, r), index(k + 1, r + 1), index(k, r + 1)]);
         emit(face.id, 'ruled', all, cells, null, ruledNormals(all), sign); continue;
       }
+      capacity?.check('face-points', face.id, pts.length); capacity?.check('face-triangles', face.id, n + m + right.length + left.length);
       while (i < n || j < m) {
         const advanceA = j >= m || (i < n && fa(i + 1) <= fb(j + 1));
         if (advanceA) { tris.push([i, i + 1, b0 + j]); i++; } else { tris.push([i, b0 + j + 1, b0 + j]); j++; }
@@ -585,16 +599,22 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       // strip between the chord and the edge can be integrated too.)
       if (segments) for (const e of brep.edges) {
         const ts = params.get(e.id)!, s = samples.get(e.id)!;
-        for (let j = 0; j + 1 < s.length; j++) segments.set(segmentKey(s[j], s[j + 1]), { curve: e.curve, from: s[j], tFrom: ts[j], tTo: ts[j + 1] });
+        for (let j = 0; j + 1 < s.length; j++) { capacity?.check('segment-entries', '', segments.size + 1); segments.set(segmentKey(s[j], s[j + 1]), { curve: e.curve, from: s[j], tFrom: ts[j], tTo: ts[j + 1] }); }
       }
       if (retainedEdgeParameters) for (const edge of brep.edges) retainedEdgeParameters.set(edge, params.get(edge.id)!);
-      return { ...joined(brep.faces.flatMap(f => meshes.get(f.id) ?? [])), edges: brep.edges.map(e => ({ edgeId: e.id, points: new Float64Array(samples.get(e.id)!.flat()) })) };
+      return { ...joined(brep.faces.flatMap(f => meshes.get(f.id) ?? []), capacity), edges: brep.edges.map(e => ({ edgeId: e.id, points: new Float64Array(samples.get(e.id)!.flat()) })) };
     }
     if (curvedSplit) curvedRounds++;
     if (planarSplit) planarRounds++;
     dirty = new Set();
     for (const [id, js] of splits) {
-      const ts = params.get(id)!, out: number[] = []; ts.forEach((t, j) => { out.push(t); if (js.has(j) && j + 1 < ts.length) out.push((t + ts[j + 1]) / 2); }); params.set(id, out);
+      const ts = params.get(id)!;
+      if (capacity) {
+        let additionalStations = 0;
+        for (const j of js) if (j + 1 < ts.length) additionalStations++;
+        capacity.check('edge-stations', id, ts.length + additionalStations);
+      }
+      const out: number[] = []; ts.forEach((t, j) => { out.push(t); if (js.has(j) && j + 1 < ts.length) out.push((t + ts[j + 1]) / 2); }); params.set(id, out);
       index(id, false); samples.set(id, sampled(edges.get(id)!)); index(id, true);
     }
     for (const [face, ids] of edgesOf) for (const id of splits.keys()) if (ids.has(id)) { dirty.add(face); break; }
@@ -602,9 +622,10 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   }
 }
 /** The faces' meshes as one (each face's local indices offset by the vertices before it). */
-function joined(parts: readonly { positions: number[]; normals: number[]; indices: number[]; faces: BrepMeshFace[] }[]): Pick<BrepMesh, 'positions' | 'normals' | 'indices' | 'faces'> {
+function joined(parts: readonly { positions: number[]; normals: number[]; indices: number[]; faces: BrepMeshFace[] }[], capacity?: NativeMeshPreparationGuard): Pick<BrepMesh, 'positions' | 'normals' | 'indices' | 'faces'> {
   let nv = 0, ni = 0;
   for (const p of parts) { nv += p.positions.length; ni += p.indices.length; }
+  capacity?.check('joined-vertices', '', nv / 3); capacity?.check('joined-triangles', '', ni / 3);
   const positions = new Float64Array(nv), normals = new Float64Array(nv), indices = new Uint32Array(ni), faces: BrepMeshFace[] = [];
   let v = 0, i = 0;
   for (const p of parts) {
@@ -769,9 +790,9 @@ function onOneRun(runs: readonly (readonly number[])[], a: number, b: number, c:
  * Triangles of a curved face whose corners all lie on one smooth run of its boundary, turned over with their neighbours
  * while that leaves fewer of them (each flip a convex quadrilateral in `uv`, the triangles' counter-clockwise domain).
  */
-function unfoldRunTriangles(tris: [number, number, number][], uv: readonly XY[], runs: readonly (readonly number[])[]): void {
+function unfoldRunTriangles(tris: [number, number, number][], uv: readonly XY[], runs: readonly (readonly number[])[], capacity?: NativeMeshPreparationGuard, faceId = ''): void {
   const owner = new Map<number, number>();
-  for (let t = 0; t < tris.length; t++) for (let e = 0; e < 3; e++) owner.set(tris[t][e] * 1e7 + tris[t][(e + 1) % 3], t);
+  for (let t = 0; t < tris.length; t++) for (let e = 0; e < 3; e++) { capacity?.check('unfold-entries', faceId, owner.size + 1); owner.set(tris[t][e] * 1e7 + tris[t][(e + 1) % 3], t); }
   for (let pass = 0, flipped = true; flipped && pass < 50; pass++) {
     flipped = false;
     for (let t = 0; t < tris.length; t++) {
@@ -785,13 +806,14 @@ function unfoldRunTriangles(tris: [number, number, number][], uv: readonly XY[],
         if (after >= before) continue;
         for (const q of [tri, o]) for (let f = 0; f < 3; f++) owner.delete(q[f] * 1e7 + q[(f + 1) % 3]);
         tris[t] = [a, w, c]; tris[s] = [w, b, c];
-        for (let f = 0; f < 3; f++) { owner.set(tris[t][f] * 1e7 + tris[t][(f + 1) % 3], t); owner.set(tris[s][f] * 1e7 + tris[s][(f + 1) % 3], s); }
+        for (let f = 0; f < 3; f++) { capacity?.check('unfold-entries', faceId, owner.size + 2); owner.set(tris[t][f] * 1e7 + tris[t][(f + 1) % 3], t); owner.set(tris[s][f] * 1e7 + tris[s][(f + 1) % 3], s); }
         flipped = true; break;
       }
     }
   }
 }
-function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, parts: { points: Point[]; seam: boolean }[][], step: number): { pts: Point[]; tris: [number, number, number][]; uv: XY[] } {
+function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, parts: { points: Point[]; seam: boolean }[][], step: number, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[] } {
+  if (capacity) { let count = 0; for (const r of parts) for (const c of r) count += c.points.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const rings = parts.map(r => r.flatMap(c => c.points)), pts: Point[] = rings.flat(), outward = frame0.outwardRadial === (face.sense === 'forward');
   // A full-turn wall: its domain is centred opposite the seam; the seam going up lies on the right
   // when loops run counter-clockwise in (U, V) (outward radial), and points on the domain's edges take
@@ -824,7 +846,7 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
   // samples along a straight run are never convex ears, so no zero-area triangles).
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(flat); off += r.length; return out; });
   const uWidth = (a: XY, b: XY, c: XY) => Math.max(a[0], b[0], c[0]) - Math.min(a[0], b[0], c[0]);
-  const tris = triangulatePolygonWithHoles(ringsUV[0], ringsUV.slice(1), uWidth).map(t => [...t] as [number, number, number]);
+  const tris = triangulatePolygonWithHoles(ringsUV[0], ringsUV.slice(1), uWidth, capacity, face.id).map(t => [...t] as [number, number, number]);
   // (A triangle whose corners all lie on one smooth run of the boundary (turning under 45° at each point, in space) has
   // no point off it: where the run is planar — a plane's cut, in one edge or several — the triangle lies in that plane,
   // and the planar neighbour, whose own triangles they are, takes the same ones: the mesh has them twice, their chords
@@ -838,11 +860,11 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
     run++;
     for (let i = 0; i < n; i++) { const a = seg[(i + n - 1) % n], b = seg[i]; runs.push(a === b ? [a] : [a, b]); }
   }
-  unfoldRunTriangles(tris, ringsUV.flat(), runs);
+  unfoldRunTriangles(tris, ringsUV.flat(), runs, capacity, face.id);
   const key = (a: number, b: number) => a < b ? a * 1e7 + b : b * 1e7 + a;
   const around = new Map<number, Set<number>>();
   // (Edges in the order a–b, b–c, c–a, as before: the sets' order decides which neighbour `across` and `bisect` meet first.)
-  const linkEdge = (k: number, t: number) => { let set = around.get(k); if (!set) { set = new Set(); around.set(k, set); } set.add(t); };
+  const linkEdge = (k: number, t: number) => { let set = around.get(k); if (!set) { capacity?.check('adjacency', face.id, around.size + 1); set = new Set(); around.set(k, set); } set.add(t); };
   const link = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; linkEdge(key(a, b), t); linkEdge(key(b, c), t); linkEdge(key(c, a), t); };
   const unlink = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; around.get(key(a, b))?.delete(t); around.get(key(b, c))?.delete(t); around.get(key(c, a))?.delete(t); };
   tris.forEach((_, t) => link(t));
@@ -863,13 +885,14 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
   const across = (t: number, a: number, b: number) => { const set = around.get(key(a, b)); if (set) for (const x of set) if (x !== t) return x; return undefined; };
   const bisect = (a: number, b: number) => {
     const m = pts.length, mid: XY = [(uv[a][0] + uv[b][0]) / 2, (uv[a][1] + uv[b][1]) / 2];
+    capacity?.check('face-points', face.id, pts.length + 1);
     pts.push(frame.at(mid[0], mid[1])); uv.push(mid);
     for (const t of [...around.get(key(a, b))!]) {
       const tri = tris[t], i = tri.indexOf(a), j = tri.indexOf(b), c = tri[3 - i - j];
       unlink(t);
       // Keep the winding: (x, y, c) with (x, y) in the triangle's own order.
       const [x, y] = (j === (i + 1) % 3) ? [a, b] : [b, a];
-      tris[t] = [x, m, c]; link(t); tris.push([m, y, c]); link(tris.length - 1);
+      capacity?.check('face-triangles', face.id, tris.length + 1); tris[t] = [x, m, c]; link(t); tris.push([m, y, c]); link(tris.length - 1);
     }
   };
   for (let t = 0, guard = 0; t < tris.length && guard < 1e6; guard++) {
@@ -915,11 +938,11 @@ function withoutSpurs(ids: readonly string[], coedges: ReadonlyMap<string, BrepC
  * use such a chord four times. `taken`: the edges' chords by key; `diagonals`: the other faces' so far (key → face),
  * this one's added. How many were bisected (their points appended to `pts` and `uv`).
  */
-function splitTakenDiagonals(faceId: string, pts: Point[], uv: XY[], tris: [number, number, number][], domain: [number, number, number][] | null, boundary: number, at: (u: number, v: number) => Point, taken: ReadonlyMap<string, unknown>, diagonals: Map<string, string>): number {
+function splitTakenDiagonals(faceId: string, pts: Point[], uv: XY[], tris: [number, number, number][], domain: [number, number, number][] | null, boundary: number, at: (u: number, v: number) => Point, taken: ReadonlyMap<string, unknown>, diagonals: Map<string, string>, capacity?: NativeMeshPreparationGuard): number {
   const uses = new Map<number, number>();
   for (const t of tris) for (let e = 0; e < 3; e++) {
     const a = t[e], b = t[(e + 1) % 3]; if (a >= boundary || b >= boundary) continue;
-    const k = a < b ? a * 1e7 + b : b * 1e7 + a; uses.set(k, (uses.get(k) ?? 0) + 1);
+    const k = a < b ? a * 1e7 + b : b * 1e7 + a; capacity?.check('adjacency', faceId, uses.size + (uses.has(k) ? 0 : 1)); uses.set(k, (uses.get(k) ?? 0) + 1);
   }
   const mine: string[] = [];
   let split = 0;
@@ -927,24 +950,25 @@ function splitTakenDiagonals(faceId: string, pts: Point[], uv: XY[], tris: [numb
     if (n !== 2) continue;
     const a = Math.floor(k / 1e7), b = k - a * 1e7, A = pts[a], B = pts[b];
     if (A[0] === B[0] && A[1] === B[1] && A[2] === B[2]) continue;
+    capacity?.check('diagonals', '', mine.length + diagonals.size + 1);
     const key = segmentKey(A, B);
     const owner = diagonals.get(key);
     if (!taken.has(key) && (owner === undefined || owner === faceId)) { mine.push(key); continue; }
     const m = pts.length, mid: XY = [(uv[a][0] + uv[b][0]) / 2, (uv[a][1] + uv[b][1]) / 2];
-    pts.push(at(mid[0], mid[1])); uv.push(mid);
-    bisectAt(tris, a, b, m);
-    if (domain) bisectAt(domain, a, b, m);
+    capacity?.check('face-points', faceId, pts.length + 1); pts.push(at(mid[0], mid[1])); uv.push(mid);
+    bisectAt(tris, a, b, m, capacity, faceId);
+    if (domain) bisectAt(domain, a, b, m, capacity, faceId);
     split++;
   }
   for (const key of mine) diagonals.set(key, faceId);
   return split;
 }
 /** Each triangle of `tris` with the edge a–b split at point m, its winding kept. */
-function bisectAt(tris: [number, number, number][], a: number, b: number, m: number): void {
+function bisectAt(tris: [number, number, number][], a: number, b: number, m: number, capacity?: NativeMeshPreparationGuard, faceId = ''): void {
   for (let t = 0, n = tris.length; t < n; t++) {
     const tri = tris[t], i = tri.indexOf(a), j = tri.indexOf(b); if (i < 0 || j < 0) continue;
     const c = tri[3 - i - j], [x, y] = j === (i + 1) % 3 ? [a, b] : [b, a];
-    tris[t] = [x, m, c]; tris.push([m, y, c]);
+    capacity?.check('face-triangles', faceId, tris.length + 1); tris[t] = [x, m, c]; tris.push([m, y, c]);
   }
 }
 /** Sides of a patch's domain that collapse to one point (poles): `along` is the coordinate that varies. */
@@ -978,7 +1002,7 @@ function isSmoothPatch(S: Surface): boolean {
  */
 interface Inversion { readonly at: (u: number, v: number) => Point; readonly U: readonly [number, number]; readonly V: readonly [number, number]; readonly seeds: readonly { a: number; b: number; p: Point }[]; readonly done: number }
 /** One exact frame for inverse evaluation, seeds and every boundary target; world output stays separate. */
-function localInversion(S: Surface, rings: readonly (readonly Point[])[], original: Inversion): { inversion: Inversion; origin: Point } | null {
+function localInversion(S: Surface, rings: readonly (readonly Point[])[], original: Inversion, capacity?: NativeMeshPreparationGuard, faceId = ''): { inversion: Inversion; origin: Point } | null {
   const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity], origin: Point = [0, 0, 0];
   for (const row of S.controlPoints) for (const p of row) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
   for (const ring of rings) for (const p of ring) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
@@ -996,6 +1020,7 @@ function localInversion(S: Surface, rings: readonly (readonly Point[])[], origin
   }
   const at = surfaceEvaluator({ ...S, controlPoints }), seeds: { a: number; b: number; p: Point }[] = [];
   // Keep the original world pole exclusions and grid order; evaluate seed points directly locally.
+  capacity?.check('local-seeds', faceId, original.seeds.length);
   for (const seed of original.seeds) seeds.push({ a: seed.a, b: seed.b, p: at(seed.a, seed.b) });
   return { inversion: { ...original, at, seeds }, origin };
 }
@@ -1072,17 +1097,19 @@ function localNormalSurface(S: Surface): Surface | null {
   }
   return { ...S, controlPoints };
 }
-function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[] } {
+function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[] } {
+  if (capacity) { let count = 0; for (const r of rings) count += r.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), at = surfaceEvaluator(S);
   // Arc-length scale of each direction.
   let Lu = 0, Lv = 0; for (let i = 0; i < 8; i++) { const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8; Lu += Math.hypot(...sub(at(U[1], b), at(U[0], b))) / 8; Lv += Math.hypot(...sub(at(a, V[1]), at(a, V[0]))) / 8; }
   const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
   const N = 24, grid: { a: number; b: number; p: Point }[] = [];
+  capacity?.check('seed-records', face.id, (N + 1) ** 2);
   for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) { const a = spaced(U, i, N), b = spaced(V, j, N); grid.push({ a, b, p: at(a, b) }); }
   const polar = new Set(polesOf(S).flatMap(q => grid.filter(g => q.along === 0 ? g.b === q.at : g.a === q.at)));
   // (Inversion seeds: the grid off the poles, a pole's parameters saying nothing about the free one.)
   const inv: Inversion = { at, U, V, seeds: grid.filter(g => !polar.has(g)), done: 1e-12 * (Lu + Lv + 1) };
-  const local = localInversion(S, rings, inv);
+  const local = localInversion(S, rings, inv, capacity, face.id);
   // A boundary point at a pole stands for a whole side of the domain: it becomes that side's two ends
   // (at its neighbours' free coordinate), so the domain polygon stays a polygon; the triangles on that
   // side collapse in space and are dropped at the end.
@@ -1092,8 +1119,8 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     const exact = r.map(p => local ? invert(local.inversion, sub(p, local.origin)) : invert(inv, p)), base = snapIsoRuns(exact, U, V), before = pts.length;
     r.forEach((p, i) => {
       const q = atPole(p);
-      if (!q) { pts.push(p); uv.push(base[i]); inverted.push(exact[i]); return; }
-      inverted.push(null, null);
+      if (!q) { capacity?.check('face-points', face.id, pts.length + 1); pts.push(p); uv.push(base[i]); inverted.push(exact[i]); return; }
+      capacity?.check('face-points', face.id, pts.length + 2); inverted.push(null, null);
       const free = (k: number) => base[(k + r.length) % r.length][q.along];
       const end = (f: number): XY => q.along === 0 ? [f, q.at] : [q.at, f];
       // (The boundary's own point — the vertex's, which every face meeting there shares — not the surface's evaluation of
@@ -1123,11 +1150,11 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(q => mirror(flat(q))); off += r.length; return out; });
   const size = (a: XY, b: XY, c: XY) => Math.max(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(b[0] - c[0], b[1] - c[1]), Math.hypot(c[0] - a[0], c[1] - a[1]));
   const outer = ringsUV[0], holes = ringsUV.slice(1);
-  let tris = triangulatePolygon(outer, holes, size);
+  let tris = triangulatePolygon(outer, holes, size, false, capacity, face.id);
   // A nearest bridge can turn back along a genuine hole boundary and leave no ear.
   // Retry from the rightmost hole vertex toward a visible vertex to its right.
   if (!tris && holes.length === 1 && hasDisjointSimpleRings(outer, holes[0])) {
-    const retry = triangulatePolygon(outer, holes, size, true);
+    const retry = triangulatePolygon(outer, holes, size, true, capacity, face.id);
     if (retry && matchesPolygonBoundary(outer, holes[0], retry)) tris = retry;
   }
   if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
@@ -1141,7 +1168,7 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const nrm: Point[] = uv.map(normal), cosStep = Math.cos(1.5 * step);
   const key = (a: number, b: number) => a < b ? a * 1e7 + b : b * 1e7 + a, around = new Map<number, Set<number>>();
   // (Edges in the order a–b, b–c, c–a, as before: the sets' order decides which neighbour `across` and `bisect` meet first.)
-  const linkEdge = (k: number, t: number) => { let set = around.get(k); if (!set) { set = new Set(); around.set(k, set); } set.add(t); };
+  const linkEdge = (k: number, t: number) => { let set = around.get(k); if (!set) { capacity?.check('adjacency', face.id, around.size + 1); set = new Set(); around.set(k, set); } set.add(t); };
   const link = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; linkEdge(key(a, b), t); linkEdge(key(b, c), t); linkEdge(key(c, a), t); };
   const unlink = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; around.get(key(a, b))?.delete(t); around.get(key(b, c))?.delete(t); around.get(key(c, a))?.delete(t); };
   tris.forEach((_, t) => link(t));
@@ -1165,11 +1192,11 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const across = (t: number, a: number, b: number) => { const set = around.get(key(a, b)); if (set) for (const x of set) if (x !== t) return x; return undefined; };
   const bisect = (a: number, b: number) => {
     const m = pts.length, mid: XY = [(uv[a][0] + uv[b][0]) / 2, (uv[a][1] + uv[b][1]) / 2];
-    pts.push(at(mid[0], mid[1])); uv.push(mid); nrm.push(normal(mid));
+    capacity?.check('face-points', face.id, pts.length + 1); pts.push(at(mid[0], mid[1])); uv.push(mid); nrm.push(normal(mid));
     for (const t of [...around.get(key(a, b))!]) {
       const tri = tris[t], i = tri.indexOf(a), j = tri.indexOf(b), c = tri[3 - i - j];
       unlink(t); const [x, y] = (j === (i + 1) % 3) ? [a, b] : [b, a];
-      tris[t] = [x, m, c]; link(t); tris.push([m, y, c]); link(tris.length - 1);
+      capacity?.check('face-triangles', face.id, tris.length + 1); tris[t] = [x, m, c]; link(t); tris.push([m, y, c]); link(tris.length - 1);
     }
   };
   // Lawson flips to the Delaunay triangulation (in the arc-length scaled domain) of the ear-clipped
@@ -1233,16 +1260,18 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     return worst;
   };
   const nu = Math.min(256, Math.ceil(turning(0) / step)), nv = Math.min(256, Math.ceil(turning(1) / step));
+  capacity?.check('turning-axis', face.id, nu); capacity?.check('turning-axis', face.id, nv); capacity?.check('turning-pairs', face.id, Math.max(0, nu - 1) * Math.max(0, nv - 1));
   const boundary: [XY, XY][] = []; off = 0;
   for (const r of ringsUV) { for (let i = 0; i < r.length; i++) boundary.push([r[i], r[(i + 1) % r.length]]); off += r.length; }
   const cell = Math.min(Math.abs((U[1] - U[0]) * ku) / Math.max(nu, 1), Math.abs((V[1] - V[0]) * kv) / Math.max(nv, 1));
   const orientP = (a: number, b: number, P: XY) => { const ax = X(a), ay = Y(a); return (X(b) - ax) * (P[1] - ay) - (Y(b) - ay) * (P[0] - ax); };
-  const legalize = (t: number, x: number, y: number): void => {
+  const legalize = (t: number, x: number, y: number, preparationDepth = 1): void => {
+    capacity?.check('legalize-depth', face.id, preparationDepth);
     const o = across(t, x, y); if (o === undefined) return;
     const m = third(tris[t], x, y), d = third(tris[o], x, y);
     if (incircle(x, y, m, d) <= 1e-9 * len2(x, y) ** 4) return;
     unlink(t); unlink(o); tris[t] = [m, x, d]; tris[o] = [d, y, m]; link(t); link(o);
-    legalize(t, x, d); legalize(o, d, y);
+    legalize(t, x, d, preparationDepth + 1); legalize(o, d, y, preparationDepth + 1);
   };
   let last = 0;
   const locate = (P: XY): { t: number; edge: number } | null => {
@@ -1270,17 +1299,17 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     }
     if (!inside || near < 0.5 * cell) continue;
     const at3 = locate(P); if (!at3) continue;
-    const m = pts.length; pts.push(at(q[0], q[1])); uv.push(q); nrm.push(normal(q));
+    capacity?.check('face-points', face.id, pts.length + 1); const m = pts.length; pts.push(at(q[0], q[1])); uv.push(q); nrm.push(normal(q));
     const t = at3.t, [a, b, c] = tris[t]; last = t;
     if (at3.edge < 0) {
-      unlink(t); tris[t] = [a, b, m]; link(t); tris.push([b, c, m]); link(tris.length - 1); tris.push([c, a, m]); link(tris.length - 1);
+      capacity?.check('face-triangles', face.id, tris.length + 2); unlink(t); tris[t] = [a, b, m]; link(t); tris.push([b, c, m]); link(tris.length - 1); tris.push([c, a, m]); link(tris.length - 1);
       legalize(t, a, b); legalize(tris.length - 2, b, c); legalize(tris.length - 1, c, a);
     } else {
       const x = tris[t][at3.edge], y = tris[t][(at3.edge + 1) % 3], c2 = tris[t][(at3.edge + 2) % 3], o = across(t, x, y);
       if (o === undefined) { pts.pop(); uv.pop(); nrm.pop(); continue; }
       const d = third(tris[o], x, y);
       unlink(t); unlink(o); tris[t] = [x, m, c2]; tris[o] = [y, m, d]; link(t); link(o);
-      tris.push([m, y, c2]); link(tris.length - 1); tris.push([m, x, d]); link(tris.length - 1);
+      capacity?.check('face-triangles', face.id, tris.length + 2); tris.push([m, y, c2]); link(tris.length - 1); tris.push([m, x, d]); link(tris.length - 1);
       legalize(t, c2, x); legalize(tris.length - 2, y, c2); legalize(o, d, y); legalize(tris.length - 1, x, d);
     }
   }
@@ -1335,7 +1364,8 @@ const inward = (x: number, [lo, hi]: readonly [number, number], h: number) => x 
  * its triangles' (smooth within the face, so a curved mesh region shades smooth and its creases stay at region
  * edges), winding and normals turned over for a reversed face. Typed-array loops, no per-vertex objects.
  */
-function emitFacets(faceId: string, f: FacetPatch, forward: boolean, positions: number[], normals: number[], indices: number[], faces: BrepMeshFace[]): void {
+function emitFacets(faceId: string, f: FacetPatch, forward: boolean, positions: number[], normals: number[], indices: number[], faces: BrepMeshFace[], capacity?: NativeMeshPreparationGuard): void {
+  capacity?.check('face-points', faceId, f.positions.length / 3); capacity?.check('face-triangles', faceId, f.indices.length / 3);
   const P = f.positions, X = f.indices, nv = P.length / 3, base = positions.length / 3, indexOffset = indices.length, acc = new Float64Array(P.length);
   for (let i = 0; i < P.length; i++) positions.push(P[i]);
   for (let t = 0; t < X.length; t += 3) {

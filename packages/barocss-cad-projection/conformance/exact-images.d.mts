@@ -1,0 +1,7 @@
+import type {ExactCapture,ExactUnit} from './exact-source.mjs';
+import type * as projection from '../src/index.js';
+export interface ExactWitness {view:string;materialWorld:readonly number[];voidWorld:readonly number[]}
+export interface ExactRawDocument {views:readonly {id:string;projection:{right:readonly number[];up:readonly number[]};fills?:readonly {polygons:readonly (readonly (readonly number[])[])[]}[]}[]}
+export const exactWitnessPlan:{witnesses:(ExactWitness & {owner:string;callbackIndex:number;snapshotWithinCallback:number})[]};
+export function assertExactRawWitness(document:ExactRawDocument,spec:ExactWitness):{role:string;point:number[];rgb:number[]}[];
+export function assertExactPublicImages(capture:ExactCapture,api:Pick<typeof projection,'projectBreps'|'projectFourViews'|'renderSvg'|'renderPng'>,options:{unit:ExactUnit;asset?:(snapshot:number,name:string,value:string|Uint8Array)=>unknown;document?:(snapshot:number,id:string,value:projection.ProjectionDocument)=>unknown}):Promise<{cases:{snapshot:number;callback:number;withinCallback:number;outputs:ExactCapture['snapshots'][number]['outputs'];breps:ExactCapture['snapshots'][number]['breps'];documents:{id:string;document:projection.ProjectionDocument}[]}[];errors:{snapshot:number;reason:unknown}[];snapshotsObserved:number;projectionCalls:number;renderCalls:number;witnessPairs:number;missingWitnessPairs:unknown[];wholeImageQualified:false;generalPhysicalQualified:false;exactTorusClaim:false}>;

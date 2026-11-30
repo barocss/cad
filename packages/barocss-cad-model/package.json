@@ -34,7 +34,8 @@
     "test": "node scripts/test.mjs"
   },
   "dependencies": {
-    "@barocss/cad": "workspace:*"
+    "@barocss/cad": "workspace:*",
+    "@barocss/cad-projection": "workspace:*"
   },
   "devDependencies": {
     "typescript": "5.9.2",

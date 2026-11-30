@@ -1,0 +1,119 @@
+import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
+import type { ProjectionDocument } from './project.js';
+import { curvePoints, validateCurve } from './curves.js';
+import { encodePng } from './png.js';
+import { rasterSegment, rasterFillPolygons } from './raster.js';
+import { checkedProjectedFills } from './fill-selection.js';
+import type { ProjectedFill } from './fill-visibility.js';
+export type { ProjectedFill } from './fill-visibility.js';
+import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
+export type { FaceGuideStyle } from './face-guide-strokes.js';
+export { rasterSegment, rasterDepthTriangle } from './raster.js';
+export { VIEW_IDS, VIEWS, viewsFor, ORIENTATIONS, type Orientation, type ViewId } from './views.js';
+export { curvePoints } from './curves.js';
+export { encodePng } from './png.js';
+export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@barocss/cad';
+export { projectBreps, projectFourViews } from './project.js';
+export type { ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument, ProjectionView, ProjectionFillSelection, FillSelectionReceipt } from './project.js';
+export { projectGeometry, projectGeometryFourViews, ProjectionSceneError } from './scene.js';
+export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument, SceneFillSelection } from './scene-types.js';
+export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
+export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
+
+export interface RenderOptions {
+  /** Default: 1000 × 1000 for four views; 500 × 500 for one. */
+  width?: number;
+  height?: number;
+  padding?: number;
+  /** Include dashed hidden edges. Default: false. Projection data always retains them. */
+  hiddenLines?: boolean;
+  /** Sparse shape hints by default; continuous displays all visible face-guide data. */
+  faceGuideStyle?: FaceGuideStyle;
+}
+interface Cell { id: string; projection: BrepProjection; fills?: readonly ProjectedFill[]; x: number; y: number; scale: number; ox: number; oy: number }
+function layout(doc: ProjectionDocument, options: RenderOptions) {
+  if (!doc.views.length || doc.views.length > 4) throw new Error('Render one to four projections.');
+  const cols = doc.views.length === 1 ? 1 : 2, rows = Math.ceil(doc.views.length / cols);
+  const width = options.width ?? cols * 500, height = options.height ?? rows * 500, padding = options.padding ?? 28;
+  if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 8192) || width * height > 32000000) throw new Error('Image dimensions must be positive integers, at most 8192 per side and 32 million pixels.');
+  const cw = width / cols, ch = height / rows;
+  if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= Math.min(cw, ch)) throw new Error('Padding must leave a positive drawing area in each cell.');
+  const cells: Cell[] = doc.views.map(({ id, projection, fills }, i) => {
+    const { min, max } = projection;
+    if (![...min, ...max].every(Number.isFinite) || max.some((n, k) => n < min[k])) throw new Error('The projection has invalid bounds.');
+    const dx = max[0] - min[0], dy = max[1] - min[1], scale = Math.min((cw - 2 * padding) / Math.max(1e-9, dx), (ch - 2 * padding) / Math.max(1e-9, dy));
+    const x = (i % cols) * cw, y = Math.floor(i / cols) * ch;
+    return { id, projection, ...(fills === undefined ? {} : { fills: checkedProjectedFills(fills) }), x, y, scale, ox: x + (cw - dx * scale) / 2 - min[0] * scale, oy: y + (ch + dy * scale) / 2 + min[1] * scale };
+  });
+  return { width, height, cells };
+}
+const xml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
+const pair = (p: readonly number[]) => `${p[0]} ${p[1]}`;
+/** Exact local SVG geometry for lines and affine circular arcs; polylines retain their samples. */
+export function curveSvg(curve: ProjectedCurve): string {
+  validateCurve(curve);
+  if (curve.kind === 'line') return `<path${curve.a[0] === curve.b[0] && curve.a[1] === curve.b[1] ? ' stroke-linecap="round"' : ''} d="M ${pair(curve.a)} L ${pair(curve.b)}"/>`;
+  if (curve.kind === 'polyline') {
+    if (!curve.points.length) return '';
+    const collapsed = curve.points.every(point => point[0] === curve.points[0][0] && point[1] === curve.points[0][1]);
+    return `<path${collapsed ? ' stroke-linecap="round"' : ''} d="M ${curve.points.map(pair).join(' L ')}"/>`;
+  }
+  const { center: c, u, v, t0, t1 } = curve, sweep = t1 - t0;
+  if (![...c, ...u, ...v, t0, t1].every(Number.isFinite)) throw new Error('An arc has non-finite geometry.');
+  if (sweep === 0) return '';
+  const n = Math.ceil(Math.abs(sweep) / Math.PI);
+  if (n > 10000) throw new Error('Arc sweep exceeds the supported render limit.');
+  const point = (t: number) => [c[0] + u[0] * Math.cos(t) + v[0] * Math.sin(t), c[1] + u[1] * Math.cos(t) + v[1] * Math.sin(t)];
+  // A rank-one affine circle covers a line, with reversals at its scalar extrema.
+  if (u[0] * v[1] - u[1] * v[0] === 0) {
+    const k = Math.abs(u[0]) + Math.abs(v[0]) >= Math.abs(u[1]) + Math.abs(v[1]) ? 0 : 1;
+    const theta = Math.atan2(v[k], u[k]), lo = Math.min(t0, t1), hi = Math.max(t0, t1), ts = [t0, t1];
+    for (let n = Math.ceil((lo - theta) / Math.PI); theta + n * Math.PI < hi; n++) if (theta + n * Math.PI > lo) ts.push(theta + n * Math.PI);
+    ts.sort((a, b) => sweep > 0 ? a - b : b - a);
+    return `<path d="M ${ts.map(t => pair(point(t))).join(' L ')}"/>`;
+  }
+  let d = `M ${Math.cos(t0)} ${Math.sin(t0)}`;
+  for (let i = 1; i <= n; i++) { const t = i === n ? t1 : t0 + sweep * i / n; d += ` A 1 1 0 0 ${sweep > 0 ? 1 : 0} ${Math.cos(t)} ${Math.sin(t)}`; }
+  return `<path transform="matrix(${u[0]} ${u[1]} ${v[0]} ${v[1]} ${c[0]} ${c[1]})" d="${d}"/>`;
+}
+/** Region annotations go below ordinary visible outlines; a coincident region never lightens an outline. */
+const inkOrder = (edges: BrepProjection['edges']) => edges.some(edge => edge.faceGuide)
+  ? [...edges.filter(edge => edge.faceGuide), ...edges.filter(edge => !edge.faceGuide)] : edges;
+const inkCurves = (edge: ProjectedEdge, visible: boolean, guides: ReadonlyMap<ProjectedEdge, readonly ProjectedCurve[]>): readonly ProjectedCurve[] =>
+  visible && edge.faceGuide ? guides.get(edge) ?? [] : edge.pieces.filter(piece => piece.ink !== false && piece.visible === visible).map(piece => piece.curve);
+/** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
+export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
+  const { width, height, cells } = layout(doc, options);
+  const groups = cells.map(cell => {
+    const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
+    const fillInk = cell.fills?.map(fill => `<path fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`).join('') ?? '';
+    let paths = '';
+    for (const visible of [false, true]) {
+      if (!visible && options.hiddenLines !== true) continue;
+      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
+      paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
+    }
+    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}</svg>`;
+}
+/** CPU image, with antialiased lines and 64-step-per-turn arc samples. No DOM, GPU, or canvas. */
+export async function renderPng(doc: ProjectionDocument, options: RenderOptions = {}): Promise<Uint8Array> {
+  const { width, height, cells } = layout(doc, options), rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (const cell of cells) {
+    if (cell.fills?.length) rasterFillPolygons(rgba, width, height, cell.fills, cell.scale, cell.ox, cell.oy);
+    const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
+    for (const visible of [false, true]) {
+      if (!visible && options.hiddenLines !== true) continue;
+      for (const edge of visible ? inkOrder(cell.projection.edges) : cell.projection.edges) for (const curve of inkCurves(edge, visible, guides)) {
+        const points = curvePoints(curve), color = visible ? edge.faceGuide ? [111, 117, 128] : [30, 32, 38] : [150, 155, 165], lineWidth = visible && !edge.faceGuide ? 1.6 : 0.9;
+        let phase = 0;
+        for (let k = 0; k + 1 < points.length; k++) {
+          const a = points[k], b = points[k + 1], x0 = cell.ox + a[0] * cell.scale, y0 = cell.oy - a[1] * cell.scale, x1 = cell.ox + b[0] * cell.scale, y1 = cell.oy - b[1] * cell.scale;
+          phase = rasterSegment(rgba, width, height, x0, y0, x1, y1, lineWidth, color[0], color[1], color[2], visible ? 0 : 4, phase);
+        }
+      }
+    }
+  }
+  return encodePng(rgba, width, height);
+}

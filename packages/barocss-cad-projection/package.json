@@ -1,0 +1,93 @@
+{
+  "name": "@barocss/cad-projection",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "CPU hidden-line CAD geometry projection with SVG and PNG output",
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./compression": {
+      "types": "./src/compression.ts",
+      "import": "./src/compression.ts"
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "IMPLEMENTATION_PLAN.md",
+    "OPERATION_COVERAGE.md",
+    "operations-coverage.json",
+    "LICENSE",
+    "examples"
+  ],
+  "scripts": {
+    "type-check": "tsc --noEmit -p .",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs",
+    "test:consumer": "node scripts/consumer.mjs",
+    "example": "node scripts/example.mjs",
+    "example:step-file": "node scripts/example.mjs step-file",
+    "example:robot": "node scripts/example.mjs robot",
+    "test:robot": "node scripts/test.mjs robot",
+    "example:mixed": "node scripts/example.mjs mixed",
+    "test:representations": "node scripts/test.mjs newrepresentations",
+    "example:robot-mixed": "node scripts/example.mjs robot-mixed",
+    "example:robot-reducer": "node scripts/example.mjs robot-reducer",
+    "test:robot-reducer": "node scripts/test.mjs reducer-robot",
+    "example:operations": "node scripts/example.mjs operations",
+    "test:operations": "node scripts/test.mjs operations",
+    "example:booleans": "node scripts/example.mjs booleans",
+    "test:booleans": "node scripts/test.mjs booleans",
+    "example:chains": "node scripts/example.mjs chains",
+    "test:chains": "node scripts/test.mjs chains",
+    "check:coverage": "node scripts/check-coverage.mjs",
+    "test:robot-mixed": "node scripts/test.mjs mixed-robot",
+    "example:mixed-chain": "node scripts/example.mjs mixed-chain",
+    "test:mixed-chain": "node scripts/test.mjs mixed-chain",
+    "example:features": "node scripts/example.mjs features",
+    "test:features": "node scripts/test.mjs features feature-geometry",
+    "example:generators": "node scripts/example.mjs generators",
+    "test:generators": "node scripts/test.mjs generators generator-geometry",
+    "example:body-operations": "node scripts/example.mjs body-operations",
+    "test:body-operations": "node scripts/test.mjs body-operations body-operation-geometry",
+    "example:hardware": "node scripts/example.mjs hardware",
+    "test:hardware": "node scripts/test.mjs hardware"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./compression": {
+        "types": "./dist/compression.d.ts",
+        "import": "./dist/compression.js"
+      }
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-projection"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-projection#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  }
+}

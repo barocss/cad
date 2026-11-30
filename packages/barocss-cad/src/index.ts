@@ -1,5 +1,6 @@
 export * from './types.js';
 export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, sampleCurve, sampleSurface } from './core/math.js';
+export { binary64Dyadic } from './core/dyadic.js';
 export * from './io/iges.js';
 export * from './core/packet.js';
 export * from './core/preview.js';
@@ -428,7 +429,7 @@ export type { ProfileWithHolesInput } from './brep/brep-sweep.js';
 export { tessellateBrep, triangulatePolygonWithHoles } from './brep/brep-tessellate.js';
 export type { BrepMesh, BrepMeshFace, BrepMeshEdge, BrepTessellationOptions } from './brep/brep-tessellate.js';
 export { projectBrepHiddenLines } from './brep/brep-hidden-line.js';
-export type { BrepProjection, HiddenLineOptions, HiddenLineView, ProjectedCurve, ProjectedCylinderSource, ProjectedEdge, ProjectedPiece, ProjectedXY } from './brep/brep-hidden-line.js';
+export type { BrepProjection, HiddenLineOptions, HiddenLineCurve, HiddenLineView, ProjectedCurve, ProjectedCylinderSource, ProjectedEdge, ProjectedPiece, ProjectedXY } from './brep/brep-hidden-line.js';
 export { booleanPolygons, planarArrangementCounts, planarArrangementError, isPlanarArrangementError } from './brep/planar-arrangement.js';
 export type { PolygonWithHoles, PlanarBooleanOperation } from './brep/planar-arrangement.js';
 export { booleanPolyhedra } from './brep/polyhedral-boolean.js';

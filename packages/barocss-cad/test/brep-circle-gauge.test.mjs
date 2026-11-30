@@ -93,6 +93,17 @@ test('global-gauge source binding admits rigid orientation and coherent native r
   assert.equal(reverseFrame.sign, -circleOf(circle()).sign); close(reverseFrame.c, [0, 0, 0]);
 });
 
+test('free global-gauge circles keep analytic output at original clipped parameters across a nonuniform knot', () => {
+  for (const gauge of [1, 2, .5, 3]) for (const interval of [[2, 5], [2.5, 4.25]]) {
+    const curve = circle(gauge), before = wire(curve);
+    const projection = projectBrepHiddenLines([], TOP, { ...OPTIONS, curves: [{ name: 'source', curve, interval }] });
+    const edge = projection.edges.find(e => e.name === 'source'); assert.ok(edge); assert.equal(edge.kind, 'circle');
+    const arcs = visibleArcs(edge); assert.ok(arcs.length > 0);
+    for (const t of [interval[0], 3, interval[1]]) assert.ok(arcs.some(arc => onArc(sourcePoint(t), arc)), `native t=${t}`);
+    close(edge.ends[0], sourcePoint(interval[0])); close(edge.ends[1], sourcePoint(interval[1]));
+    assert.equal(wire(curve), before);
+  }
+});
 test('the same native half-sheet edge gains analytic output with unchanged unit mesh and no source rewrite', () => {
   const unit = sheet(circle()), scaledCurve = circle(2), scaled = sheet(scaledCurve), before = wire(scaled);
   valid(unit); valid(scaled); assert.equal(scaled.edges.find(e => e.id === 'arc').curve, scaledCurve);
@@ -109,13 +120,17 @@ test('analytic global-gauge recognition retains genuine foreground occlusion', (
     { id: 's', kind: 'sketch', profile: 'rectangle', min: [-2, 3], max: [2, 7] }, { id: 'e', kind: 'extrude', sketch: 's', height: 2 },
   ] }).outputs[0].brep;
   assert.equal(checkBrep(box, { strict: true }).valid, true);
-  const curve = circle(2), cap = sheet(curve), before = wire({ box, cap });
-  const projection = projectBrepHiddenLines([box, cap], TOP, OPTIONS);
-  const edge = projection.edges.find(e => e.name === 'arc'); assert.ok(edge);
-  for (const [t, visible] of [[2.5, true], [3, false], [4, true]]) {
-    assert.ok(edge.pieces.some(piece => piece.visible === visible && piece.ink !== false && piece.curve.kind === 'arc' && onArc(sourcePoint(t), piece.curve)), `native t=${t}, visible=${visible}`);
+  const curve = circle(2), cap = sheet(curve), before = wire({ box, curve, cap });
+  for (const [projection, edgeName] of [
+    [projectBrepHiddenLines([box], TOP, { ...OPTIONS, curves: [{ name: 'source', curve }] }), 'source'],
+    [projectBrepHiddenLines([box, cap], TOP, OPTIONS), 'arc'],
+  ]) {
+    const edge = projection.edges.find(e => e.name === edgeName); assert.ok(edge);
+    for (const [t, visible] of [[2.5, true], [3, false], [4, true]]) {
+      assert.ok(edge.pieces.some(piece => piece.visible === visible && piece.ink !== false && piece.curve.kind === 'arc' && onArc(sourcePoint(t), piece.curve)), `native t=${t}, visible=${visible}`);
+    }
   }
-  assert.equal(wire({ box, cap }), before);
+  assert.equal(wire({ box, curve, cap }), before);
 });
 
 function cylinder(id, radius, from, height) {

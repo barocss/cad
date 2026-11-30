@@ -4,7 +4,7 @@ import type { Curve, Surface, Point } from '../types.js';
 import { validateCurve, validateSurface } from '../core/math.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 
-const RECTANGULAR_ISO_LIMITS = Object.freeze({ work: 2000000, topologyRecords: 16384, referenceEntries: 32768, integerBits: 8192, idCharacters: 256 });
+export const RECTANGULAR_ISO_LIMITS = Object.freeze({ work: 2000000, topologyRecords: 16384, referenceEntries: 32768, integerBits: 8192, idCharacters: 256 });
 export class NativeIsoBudgetError extends Error { constructor(detail: string) { super(detail); this.name = 'NativeIsoBudgetError'; } }
 export type Direction = 1 | -1;
 export type Domain = readonly [number, number];
@@ -68,7 +68,7 @@ const domain = (c: Curve): Domain => [c.knots[c.degree], c.knots[c.controlPoints
 
 /** One caller-owned cumulative work budget. No geometry/source cache is retained. */
 export function createRectangularIsoBinder() {
-  let work = 0;
+  let work = 0, attempts = 0;
   const charge = (n: number) => {
     if (!Number.isSafeInteger(n) || n < 0 || work + n > RECTANGULAR_ISO_LIMITS.work) throw new NativeIsoBudgetError('Native iso binding work limit exceeded.');
     work += n;
@@ -326,7 +326,20 @@ export function createRectangularIsoBinder() {
       })) return;
       return rectangle(t, face, a.shell, a.body)?.boundaries.find(boundary => boundary.edge === edge);
     },
+    snapshot: () => Object.freeze({ work, attempts, limits: RECTANGULAR_ISO_LIMITS }),
+    bindFirstRectangle(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeRectangle | undefined {
+      charge(1); attempts++;
+      if (brep.format !== 'barocss-brep' || brep.version !== 0 || brep.lengthUnit !== 'mm' || first === second) return;
+      const t = topology(brep); if (!t || t.edges.get(edge.id) !== edge) return;
+      const a = member(t, first), b = member(t, second);
+      if (!a || !b || a.body !== b.body || a.shell !== b.shell) return;
+      const uses = t.uses.get(edge.id);
+      if (uses?.length !== 2 || uses[0].twin !== uses[1].id || uses[1].twin !== uses[0].id || uses[0].sense === uses[1].sense) return;
+      const result = rectangle(t, first, a.shell, a.body);
+      return result?.boundaries.some(x => x.edge === edge && uses.includes(x.coedge)) ? result : undefined;
+    },
     bind(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace): NativeIsoResult {
+      attempts++;
       const join = sharedEdge(brep, edge, first, second);
       if (join.kind !== 'shared') return join;
       const { t, a, uses } = join;
