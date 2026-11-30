@@ -56,22 +56,144 @@ function shortened(_k: string, v: unknown): unknown {
 }
 const nodeKeys = new WeakMap<ModelNode, string>();
 function nodeKey(n: ModelNode): string { let k = nodeKeys.get(n); if (k === undefined) { k = JSON.stringify(n, shortened); nodeKeys.set(n, k); } return k; }
+const nodesKeys = new WeakMap<readonly ModelNode[], string>();
+function nodesKey(nodes: readonly ModelNode[]): string {
+  let k = nodesKeys.get(nodes);
+  if (k === undefined) { k = nodes.map(nodeKey).join('\u0001'); nodesKeys.set(nodes, k); }
+  return k;
+}
+const nodesJsonKeys = new WeakMap<readonly ModelNode[], string>();
+function nodesJsonKey(nodes: readonly ModelNode[]): string {
+  let k = nodesJsonKeys.get(nodes);
+  if (k === undefined) { k = `[${nodes.map(nodeKey).join(',')}]`; nodesJsonKeys.set(nodes, k); }
+  return k;
+}
+const plainJsonKeys = new WeakMap<object, string>();
+function plainJson(v: unknown): string | undefined {
+  if (v !== null && typeof v === 'object') {
+    let k = plainJsonKeys.get(v);
+    if (k === undefined) {
+      k = JSON.stringify(v);
+      if (k !== undefined) plainJsonKeys.set(v, k);
+    }
+    return k;
+  }
+  return JSON.stringify(v);
+}
+const shortJsonKeys = new WeakMap<object, string>();
+function shortJson(v: unknown): string | undefined {
+  if (v !== null && typeof v === 'object') {
+    let k = shortJsonKeys.get(v);
+    if (k === undefined) {
+      k = JSON.stringify(v, shortened);
+      if (k !== undefined) shortJsonKeys.set(v, k);
+    }
+    return k;
+  }
+  if (typeof v === 'string') return JSON.stringify(v.length > LONG_TEXT ? `\u0000t${textId(v)}` : v);
+  return JSON.stringify(v);
+}
+const CATALOGUE_KEYS = ['fits', 'bearings', 'orings', 'rings', 'drives', 'connectors', 'fastenerSizes', 'castingRules', 'mounts'] as const;
+function cataloguesKey(doc: StudioDoc): string {
+  let out = '';
+  for (let i = 0; i < CATALOGUE_KEYS.length; i++) {
+    const key = CATALOGUE_KEYS[i], v = doc[key];
+    if (v === undefined) continue;
+    const s = plainJson(v);
+    if (s === undefined) continue;
+    out += (out ? ',' : '') + `"${key}":${s}`;
+  }
+  return `{${out}}`;
+}
+function shortRecordKey(obj: Record<string, unknown>): string {
+  let out = '';
+  for (const k of Object.keys(obj)) {
+    const v = obj[k];
+    if (v === undefined) continue;
+    const s = shortJson(v);
+    if (s === undefined) continue;
+    out += (out ? ',' : '') + `${JSON.stringify(k)}:${s}`;
+  }
+  return `{${out}}`;
+}
+function shopRowsKey(shopRows: ReturnType<typeof provenanceOfTree>): string {
+  const hit = shortJsonKeys.get(shopRows);
+  if (hit !== undefined) return hit;
+  let out = '[';
+  for (let i = 0; i < shopRows.length; i++) {
+    if (i > 0) out += ',';
+    const e = shopRows[i];
+    out += `{"part":${shortJson(e.part)},"rows":${shortJson(e.rows)}}`;
+  }
+  out += ']';
+  shortJsonKeys.set(shopRows, out);
+  return out;
+}
+function instanceKey(inst: NonNullable<StudioDoc['instances']>[number]): string {
+  let out = '';
+  for (const k of Object.keys(inst)) {
+    const v = (inst as unknown as Record<string, unknown>)[k];
+    if (v === undefined) continue;
+    const s = k === 'doc' && v !== null && typeof v === 'object' ? partKey(v as StudioDoc, false) : shortJson(v);
+    if (s === undefined) continue;
+    out += (out ? ',' : '') + `${JSON.stringify(k)}:${s}`;
+  }
+  return `{${out}}`;
+}
+function partKey(
+  part: StudioDoc,
+  clearNodes: boolean,
+  shopRows?: ReturnType<typeof provenanceOfTree>,
+  bearingDependencies?: string,
+): string {
+  let out = '';
+  const append = (k: string, s: string | undefined) => {
+    if (s === undefined) return;
+    out += (out ? ',' : '') + `${JSON.stringify(k)}:${s}`;
+  };
+  for (const k of Object.keys(part)) {
+    if (k === 'nodes') { append('nodes', clearNodes ? '[]' : nodesJsonKey(part.nodes)); continue; }
+    const v = (part as unknown as Record<string, unknown>)[k];
+    if (v === undefined) continue;
+    if (k === 'frames' && v !== null && typeof v === 'object') append('frames', shortRecordKey(v as Record<string, unknown>));
+    else if (k === 'instances' && Array.isArray(v)) append('instances', `[${v.map(instanceKey).join(',')}]`);
+    else append(k, shortJson(v));
+  }
+  if (shopRows !== undefined) append('shopRows', shopRowsKey(shopRows));
+  if (bearingDependencies !== undefined) append('bearingDependencies', shortJson(bearingDependencies));
+  return `{${out}}`;
+}
+const contentKeys = new WeakMap<StudioDoc, string>();
 /**
  * A part's nodes and parameters as a key, without writing out its long texts and arrays again (face tables, PERF3 B12);
  * with its section library and weld records (a frame's geometry follows both), and the shop rows its commands and
  * readings take (O7: the fastener sizes and casting rules among them — the studio's command context is rebuilt by it).
  */
 export function contentKey(doc: StudioDoc): string {
-  doc = resolveShopTree(doc);
-  const rows = doc.frames?.sections?.length ? `\u0002${JSON.stringify(doc.frames.sections)}` : '';
-  const welds = doc.frames?.welds?.length ? `\u0003${JSON.stringify(doc.frames.welds)}` : '';
-  const ownership = doc.frames?.beadOwnership !== undefined ? `\u0004${JSON.stringify(doc.frames.beadOwnership)}` : '';
-  return `${doc.nodes.map(nodeKey).join('\u0001')}\u0002${JSON.stringify(doc.parameters ?? null)}${rows}${welds}${ownership}\u0005${JSON.stringify({ fits: doc.fits, bearings: doc.bearings, orings: doc.orings, rings: doc.rings, drives: doc.drives, connectors: doc.connectors, fastenerSizes: doc.fastenerSizes, castingRules: doc.castingRules, mounts: doc.mounts })}${bearingDependencyKey(doc) ?? ''}`;
+  const hit = contentKeys.get(doc);
+  if (hit !== undefined) return hit;
+  const resolved = resolveShopTree(doc);
+  if (resolved !== doc) {
+    const resolvedHit = contentKeys.get(resolved);
+    if (resolvedHit !== undefined) { contentKeys.set(doc, resolvedHit); return resolvedHit; }
+  }
+  const rows = resolved.frames?.sections?.length ? `\u0002${plainJson(resolved.frames.sections)}` : '';
+  const welds = resolved.frames?.welds?.length ? `\u0003${plainJson(resolved.frames.welds)}` : '';
+  const ownership = resolved.frames?.beadOwnership !== undefined ? `\u0004${plainJson(resolved.frames.beadOwnership)}` : '';
+  const key = `${nodesKey(resolved.nodes)}\u0002${plainJson(resolved.parameters ?? null)}${rows}${welds}${ownership}\u0005${cataloguesKey(resolved)}${bearingDependencyKey(resolved) ?? ''}`;
+  contentKeys.set(resolved, key);
+  if (resolved !== doc) contentKeys.set(doc, key);
+  return key;
 }
+const evaluationKeys = new WeakMap<StudioDoc, string>();
 /** What an evaluation of the document reads, as a key. */
 export function evaluationKey(doc: StudioDoc): string {
+  const hit = evaluationKeys.get(doc);
+  if (hit !== undefined) return hit;
   const part = evaluatedPart(doc);
-  return `${doc.nodes.map(nodeKey).join('\u0001')}\u0002${JSON.stringify({ ...part, nodes: [], shopRows: provenanceOfTree(doc), bearingDependencies: bearingDependencyKey(part) }, shortened)}`;
+  const key = `${nodesKey(doc.nodes)}\u0002${partKey(part, true, provenanceOfTree(doc), bearingDependencyKey(part))}`;
+  evaluationKeys.set(doc, key);
+  return key;
 }
 function evaluateKept(doc: StudioDoc, evaluate: Evaluate, kept: Map<string, Promise<EvalResult | null>>, screwWinding?: number): Promise<EvalResult | null> {
   const modelKey = evaluationKey(doc);

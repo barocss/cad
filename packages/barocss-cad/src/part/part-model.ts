@@ -254,7 +254,7 @@ function admit(input: unknown): CadPartDocument {
     if (!isRecord(f) || typeof f.id !== 'string' || !ID.test(f.id)) fail('every feature needs an id (a letter, then letters, digits, _ or -)');
     if (seen.has(f.id)) fail('duplicate feature id', f.id);
     seen.add(f.id);
-    const named = unitNamedField(f);
+    const named = admittedFrozen.has(f) ? null : unitNamedField(f);
     if (named) fail(`${named.path} is not a field: a length, angle or force carries no unit in its name (R7.7b, D281) — it is ${named.field}`, f.id);
   }
   return copyDocument(doc) as CadPartDocument;
@@ -262,7 +262,7 @@ function admit(input: unknown): CadPartDocument {
 const isMeshArray = (v: unknown): v is Float64Array | Float32Array | Uint32Array | Int32Array => v instanceof Float64Array || v instanceof Float32Array || v instanceof Uint32Array || v instanceof Int32Array;
 /** A deep copy of the document's JSON values; a mesh's typed arrays shared as they are (they are never changed). */
 function copyDocument(v: unknown): unknown {
-  if (isMeshArray(v)) return v;
+  if (isMeshArray(v) || (v !== null && typeof v === 'object' && admittedFrozen.has(v))) return v;
   if (Array.isArray(v)) return v.map(copyDocument);
   if (v && typeof v === 'object') { const out: Record<string, unknown> = {}; for (const [k, x] of Object.entries(v)) if (x !== undefined) out[k] = copyDocument(x); return out; }
   if (typeof v === 'number' && !Number.isFinite(v)) return null;
@@ -309,7 +309,7 @@ export function evaluateCadPart(input: CadPartDocument, previous?: Cache, option
   finally { facetLimit = was; profiling = wasProfiling; }
 }
 function evaluateWith(input: CadPartDocument, previous: Cache | undefined, options: CadPartEvaluationOptions): CadPartSnapshot {
-  const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>();
+  const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>(), pendingMemos: PendingFeatureMemo[] = [];
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
   const remember = (key: string, deps: readonly Result[], result: Result) => { const list = cache.get(key); if (list) list.push({ deps, result }); else cache.set(key, [{ deps, result }]); };
   const featureKind: Tools['featureKind'] = id => doc.features.find(feature => feature.id === id)?.kind;
@@ -439,32 +439,32 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     // A feature whose resolved definition and inputs are unchanged is reused.
     try {
       if (f.kind === 'sketch') {
-        const frame = f.plane === undefined ? undefined : frameOf(f.plane as CadPartSketchPlane, xyz, fail);
-        const loops = (key: 'regions' | 'holes') => {
-          const list = f[key] as unknown;
-          if (list === undefined) return {};
-          if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to 64 loops`);
-          return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xy, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
-        };
-        const authoredCircle = f.profile === 'circle'
-          ? { center: xy(f.center as CadPartPoint2, 'center'), radius: dim(f.radius as CadPartDim, 'radius', true) } : undefined;
-        const outer: ProfileSegmentInput[] = authoredCircle ? [{ kind: 'arc',
-          start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]],
-          center: authoredCircle.center, direction: 'ccw' }] : sketchOuter(f, xy, fail);
-        const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
-        const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
-        const sketch: Result = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}),
-          ...(authoredCircle ? { authoredCircle } : {}) };
-        // (The same sketch as before is the same object, so what is built on it can be reused.)
-        const key = 'sketch:' + JSON.stringify(sketch);
-        result = lookup(key, []) ?? sketch;
-        remember(key, [], result);
+        const cached = admittedFrozen.has(f) ? lookupSketchMemo(f, doc.parameters) : undefined;
+        if (cached) { result = lookup(cached.key, []) ?? cached.sketch; remember(cached.key, [], result); } else {
+          const usedParams = new Map<string, number>();
+          const dimTrack: Tools['dim'] = (v, what, positive) => { const x = dim(v, what, positive); if (isRecord(v) && typeof (v as { parameter?: unknown }).parameter === 'string') usedParams.set((v as { parameter: string }).parameter, x); return x; };
+          const xyTrack: Tools['xy'] = (p, what) => { if (!Array.isArray(p) || p.length !== 2) fail('INPUT', `${what} must be [x, y]`); return [dimTrack(p![0], what), dimTrack(p![1], what)]; };
+          const xyzTrack: Tools['xyz'] = (p, what) => { if (!Array.isArray(p) || p.length !== 3) fail('INPUT', `${what} must be [x, y, z]`); return [dimTrack(p![0], what), dimTrack(p![1], what), dimTrack(p![2], what)]; };
+          const frame = f.plane === undefined ? undefined : frameOf(f.plane as CadPartSketchPlane, xyzTrack, fail);
+          const loops = (key: 'regions' | 'holes') => {
+            const list = f[key] as unknown;
+            if (list === undefined) return {};
+            if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to 64 loops`);
+            return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xyTrack, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
+          };
+          const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
+          const outer: ProfileSegmentInput[] = authoredCircle ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }] : sketchOuter(f, xyTrack, fail);
+          const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
+          const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
+          const sketch: Result = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
+          const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, []) ?? sketch; remember(key, [], result);
+          pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
       } else {
         const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
         // (O19: stored names checked against what they named before the feature builds on them, D277.)
         const expect = f.kind === 'shell' ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' ? expectedThen(f, tools, expect, run) : run;
         // Named results belong to their feature: equal geometry under another id has different persistent names.
-        const key = JSON.stringify([at, f.kind, resolvedDefinition(f, doc.parameters), ...(isEndpointBead(f) ? [endpointContext(doc.features, f.frame, doc.parameters)] : [])]), inputs = deps.map(d => results.get(d)!);
+        const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
         const reused = lookup(key, inputs);
         result = reused ?? compute();
         (reused ? reusedIds : evaluated).push(at);
@@ -492,7 +492,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     });
   }
   const snapshot: CadPartSnapshot = {
-    document: deepFreeze(doc), outputs: Object.freeze(outputs), features: deepFreeze(features), recomputation: deepFreeze({ evaluated, reused: reusedIds }),
+    document: commitFrozenDocument(doc, pendingMemos), outputs: Object.freeze(outputs), features: deepFreeze(features), recomputation: deepFreeze({ evaluated, reused: reusedIds }),
     ...(profile ? { profile: Object.freeze(profile) } : undefined),
   };
   snapshotState.set(snapshot, { cache, ...(options ? { options } : {}) });
@@ -551,8 +551,8 @@ function textKey(t: string): string {
 export function resolvedDefinition(f: unknown, parameters: Readonly<Record<string, number>>): unknown {
   if (isMeshArray(f)) return hashOfArray(f);
   if (typeof f === 'string' && f.length > LONG_TEXT) return textKey(f);
-  if (Array.isArray(f)) return f.map(x => resolvedDefinition(x, parameters));
-  if (isRecord(f)) { if (typeof f.parameter === 'string' && Object.keys(f).length === 1) return parameters[f.parameter]; return Object.fromEntries(Object.entries(f).filter(([k]) => k !== 'id').map(([k, v]) => [k, resolvedDefinition(v, parameters)])); }
+  if (Array.isArray(f)) return resolvedArray(f, parameters);
+  if (isRecord(f)) return resolvedRecord(f, parameters);
   return f;
 }
 
@@ -670,7 +670,7 @@ function exactSweepFaceEditSource(author: CadPartFeature | undefined, ref: Tools
   const frame = sketch.frame?.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
   return {
     id: author.id, mode: 'exact' as const, outer: sketch.outer, holes: sketch.holes, sideTags: sketch.tags,
-    path: { ...structuredClone(author.path), kind: 'curve', id: 'path' } as Curve,
+    path: cloneCurve(author.path, 'path'),
     xAxis: [frame[0], frame[3], frame[6]] as Point,
     yAxis: [frame[1], frame[4], frame[7]] as Point,
   };
@@ -825,7 +825,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const stock = hole?.kind === 'hole' ? ref(hole.target, 'tube stock').author : undefined;
       const circle = stock?.kind === 'extrude' ? ref(stock.sketch, 'tube sketch').author : undefined;
       const exactCylinder = hole?.kind === 'thicken' && hole.mode === 'exact-cylinder' ? {
-        id: hole.id, surface: { ...structuredClone(hole.surface), kind: 'surface', id: 'surface' } as Surface,
+        id: hole.id, surface: cloneSurface(hole.surface, 'surface'),
         thickness: dim(hole.thickness, 'Thicken thickness', true), side: hole.side,
       } : undefined;
       const pairedElbow = exactSweepFaceEditSource(hole, ref);
@@ -840,13 +840,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const secondBoxWall = secondBoxWallPart && secondBoxWallSketch?.kind === 'sketch' && secondBoxWallSketch.profile === 'rectangle'
         && originalRectangularPrism(firstOffset!.target, secondBoxWallPart, t, 'second box wall Offset stock');
       const secondCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' ? {
-        id: original.id, surface: { ...structuredClone(original.surface), kind: 'surface', id: 'surface' } as Surface,
+        id: original.id, surface: cloneSurface(original.surface, 'surface'),
         thickness: dim(original.thickness, 'Thicken thickness', true), side: original.side,
       } : undefined;
       const firstReplacement = hole?.kind === 'replace-face' ? hole : undefined;
       const replacementSource = firstReplacement ? ref(firstReplacement.target, 'original replacement source').author : undefined;
       const replacementCylinder = replacementSource?.kind === 'thicken' && replacementSource.mode === 'exact-cylinder' ? {
-        id: replacementSource.id, surface: { ...structuredClone(replacementSource.surface), kind: 'surface', id: 'surface' } as Surface,
+        id: replacementSource.id, surface: cloneSurface(replacementSource.surface, 'surface'),
         thickness: dim(replacementSource.thickness, 'Thicken thickness', true), side: replacementSource.side,
       } : undefined;
       return () => {
@@ -921,13 +921,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const firstReplacement = author?.kind === 'replace-face' ? author : undefined;
       const replacedSweep = firstReplacement ? exactSweepFaceEditSource(ref(firstReplacement.target, 'original sweep source').author, ref) : undefined;
       const exactCylinder = author?.kind === 'thicken' && author.mode === 'exact-cylinder' ? {
-        id: author.id, surface: { ...structuredClone(author.surface), kind: 'surface', id: 'surface' } as Surface,
+        id: author.id, surface: cloneSurface(author.surface, 'surface'),
         thickness: dim(author.thickness, 'Thicken thickness', true), side: author.side,
       } : undefined;
       const firstOffset = author?.kind === 'offset-face' ? author : undefined;
       const original = firstOffset ? ref(firstOffset.target, 'original radial source').author : undefined;
       const radialCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' ? {
-        id: original.id, surface: { ...structuredClone(original.surface), kind: 'surface', id: 'surface' } as Surface,
+        id: original.id, surface: cloneSurface(original.surface, 'surface'),
         thickness: dim(original.thickness, 'Thicken thickness', true), side: original.side,
       } : undefined;
       return () => {
@@ -1469,3 +1469,105 @@ const PROFILE_SOLID_HELPERS = Object.freeze({ isRecord, CadPartLimits, placed, s
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
 const FACE_FINISH_HELPERS = Object.freeze({ CadPartLimits, brepOf, namedFaceTargetBrep, originalRectangularPrism, originalPolygonPrism, rotatedOriginalPrism, bounds, boxSolid, boolean, empty, exactVolume, faceVertices, affine, draftWedge });
+
+// ---- fast NURBS cloning & feature memo caches -----------------------------------------------------------
+type RawNurbsCurve = { readonly degree: number; readonly knots: readonly number[]; readonly controlPoints: readonly (readonly [number, number, number])[]; readonly weights: readonly number[] };
+type RawNurbsSurface = { readonly degreeU: number; readonly degreeV: number; readonly knotsU: readonly number[]; readonly knotsV: readonly number[]; readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[]; readonly weights: readonly (readonly number[])[] };
+
+/** Deep-copy a NURBS curve's numeric arrays and 3D control points without structuredClone overhead. */
+export function cloneCurve(raw: RawNurbsCurve, id = 'path'): Curve {
+  const srcPoints = raw.controlPoints, n = srcPoints.length;
+  const controlPoints: Point[] = new Array(n);
+  for (let i = 0; i < n; i++) { const p = srcPoints[i]; controlPoints[i] = [p[0], p[1], p[2]]; }
+  return { kind: 'curve', id, degree: raw.degree, knots: raw.knots.slice(), controlPoints, weights: raw.weights.slice() };
+}
+
+/** Deep-copy a NURBS surface's numeric knot vectors, control point grid, and weight grid without structuredClone overhead. */
+export function cloneSurface(raw: RawNurbsSurface, id = 'surface'): Surface {
+  const srcGrid = raw.controlPoints, nu = srcGrid.length;
+  const controlPoints: Point[][] = new Array(nu);
+  for (let i = 0; i < nu; i++) {
+    const srcRow = srcGrid[i], nv = srcRow.length, row: Point[] = new Array(nv);
+    for (let j = 0; j < nv; j++) { const p = srcRow[j]; row[j] = [p[0], p[1], p[2]]; }
+    controlPoints[i] = row;
+  }
+  const srcWeights = raw.weights, nw = srcWeights.length;
+  const weights: number[][] = new Array(nw);
+  for (let i = 0; i < nw; i++) weights[i] = srcWeights[i].slice();
+  return { kind: 'surface', id, degreeU: raw.degreeU, degreeV: raw.degreeV, knotsU: raw.knotsU.slice(), knotsV: raw.knotsV.slice(), controlPoints, weights };
+}
+
+type SketchMemo = { readonly params: readonly [string, number][]; readonly key: string; readonly sketch: Result };
+type FeatureKeyMemo = { readonly at: string; readonly params: readonly [string, number | undefined][]; readonly key: string };
+type PendingFeatureMemo =
+  | { readonly kind: 'sketch'; readonly feature: CadPartFeature; readonly params: readonly [string, number][]; readonly key: string; readonly sketch: Result }
+  | { readonly kind: 'feature'; readonly feature: CadPartFeature; readonly at: string; readonly params: readonly [string, number | undefined][]; readonly key: string };
+
+const admittedFrozen = new WeakSet<object>();
+const sketchMemos = new WeakMap<object, SketchMemo>();
+const featureKeyMemos = new WeakMap<object, FeatureKeyMemo>();
+
+function paramsMatch(params: readonly [string, number | undefined][], current: Readonly<Record<string, number>>): boolean {
+  for (let i = 0; i < params.length; i++) {
+    const [name, prev] = params[i];
+    const cur = Object.hasOwn(current, name) ? current[name] : undefined;
+    if (!Object.is(cur, prev)) return false;
+  }
+  return true;
+}
+
+function lookupSketchMemo(feature: object, parameters: Readonly<Record<string, number>>): SketchMemo | undefined {
+  const hit = sketchMemos.get(feature);
+  return hit && paramsMatch(hit.params, parameters) ? hit : undefined;
+}
+
+function resolvedArray(arr: readonly unknown[], parameters: Readonly<Record<string, number>>, usedParams?: Map<string, number | undefined>): unknown[] {
+  const out = new Array(arr.length);
+  for (let i = 0; i < arr.length; i++) out[i] = resolvedDefinitionTracked(arr[i], parameters, usedParams);
+  return out;
+}
+
+function resolvedRecord(rec: Record<string, unknown>, parameters: Readonly<Record<string, number>>, usedParams?: Map<string, number | undefined>): unknown {
+  const keys = Object.keys(rec);
+  if (keys.length === 1 && keys[0] === 'parameter' && typeof rec.parameter === 'string') {
+    const val = Object.hasOwn(parameters, rec.parameter) ? parameters[rec.parameter] : undefined;
+    if (usedParams) usedParams.set(rec.parameter, val);
+    return val;
+  }
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k !== 'id') out[k] = resolvedDefinitionTracked(rec[k], parameters, usedParams);
+  }
+  return out;
+}
+
+function resolvedDefinitionTracked(f: unknown, parameters: Readonly<Record<string, number>>, usedParams?: Map<string, number | undefined>): unknown {
+  if (isMeshArray(f)) return hashOfArray(f);
+  if (typeof f === 'string' && f.length > LONG_TEXT) return textKey(f);
+  if (Array.isArray(f)) return resolvedArray(f, parameters, usedParams);
+  if (isRecord(f)) return resolvedRecord(f, parameters, usedParams);
+  return f;
+}
+
+function featureMemoKey(at: string, f: CadPartFeature & Record<string, unknown>, doc: CadPartDocument, pendingMemos: PendingFeatureMemo[]): string {
+  if (isEndpointBead(f)) return JSON.stringify([at, f.kind, resolvedDefinition(f, doc.parameters), endpointContext(doc.features, f.frame, doc.parameters)]);
+  if (admittedFrozen.has(f)) {
+    const hit = featureKeyMemos.get(f);
+    if (hit && hit.at === at && paramsMatch(hit.params, doc.parameters)) return hit.key;
+  }
+  const usedParams = new Map<string, number | undefined>();
+  const key = JSON.stringify([at, f.kind, resolvedDefinitionTracked(f, doc.parameters, usedParams)]);
+  pendingMemos.push({ kind: 'feature', feature: f, at, params: [...usedParams], key });
+  return key;
+}
+
+function commitFrozenDocument(doc: CadPartDocument, pendingMemos: readonly PendingFeatureMemo[]): CadPartDocument {
+  deepFreeze(doc);
+  for (const f of doc.features) admittedFrozen.add(f);
+  for (const m of pendingMemos) {
+    if (m.kind === 'sketch') sketchMemos.set(m.feature, { params: m.params, key: m.key, sketch: m.sketch });
+    else featureKeyMemos.set(m.feature, { at: m.at, params: m.params, key: m.key });
+  }
+  return doc;
+}
