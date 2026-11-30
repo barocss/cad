@@ -6,10 +6,9 @@ import type { ViewerReviewSceneV1, ViewerReviewStateV1 } from './review-state.js
 export type { ViewerReviewSceneV1, ViewerReviewStateV1, ViewerMeasuredReviewStateV1 } from './review-state.js';
 import { createCadGeometryReference, curveDomain, evaluateCurve, evaluateSurface,
   queryCadDocumentBounds, queryCadAssemblyInstancePoint, surfaceDomain, validateCadDocumentBounds } from '@barocss/cad';
-import type { AdaptiveCurveSamplingResult, WideAdaptiveCurveSamplingResult, CadAssemblyResult,
-  CadAssemblyInstancePointQuery, CadAssemblyInstancePointResult } from '@barocss/cad';
+import type { CadAssemblyResult, BooleanExtrusionFeatureGraphResult } from '@barocss/cad';
 import { BaroCadLoadAbortError, loadBaroCadSource, parseBaroCadSource } from '@barocss/cad-interop/native';
-import type { BaroCadLoadTransportOptions, BaroCadNativeCapacityV1, BaroCadNativeResult } from '@barocss/cad-interop/native';
+import type { BaroCadLoadTransportOptions, BaroCadNativeResult } from '@barocss/cad-interop/native';
 import { loadBaroCadDocument, prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/document';
 import type { BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveOptionsV2,
   CadDocumentResult } from '@barocss/cad-interop/document';
@@ -19,7 +18,7 @@ import type { BaroCadModelSetLoadOptions, BaroCadModelSetManifest,
 import { prepareMesh, validateMeshCamera, validatePreviewPacket, validateMeshMaterialBinding, prepareClothLayer,
   validateUniformCurvePreview, validateSelectedUniformCurvePreview, prepareMixedDepthFrame, resolveMixedDepthFrame,
   prepareQualifiedFaceScene, resolveQualifiedFaceScene, prepareBooleanShellBuffers } from '@barocss/gpu';
-import type { MeshCamera, MeshLighting, PreviewPacket,
+import type { MeshCamera, MeshLighting,
   PrimitiveSceneEntryV2, MeshMaterialBinding, ParticleLayerV0, ClothLayerV0,
   UniformCurvePreview, SelectedUniformCurvePreview, QualifiedFaceSceneV0, BooleanShellSceneInputV0 } from '@barocss/gpu';
 import { Presenter, itemsOf, DEFAULT_LIGHTING } from './presenter.js';
@@ -33,16 +32,6 @@ export type { ViewerClothFrameV0 } from './cloth-frame.js';
 import { prepareViewerAssembly } from './assembly.js';
 import type { ViewerAssemblyLoadOptions, ViewerAssemblyInstanceBinding } from './assembly.js';
 export type { ViewerAssemblyLoadOptions, ViewerAssemblyInstanceBinding } from './assembly.js';
-export type ViewerAssemblyPointQuery = CadAssemblyInstancePointQuery;
-export type ViewerAssemblyPoint = CadAssemblyInstancePointResult;
-export interface ViewerAssemblyPointDistance {
-  first: ViewerAssemblyPoint;
-  second: ViewerAssemblyPoint;
-  distanceMM: number;
-  metric: 'straight-line';
-  space: 'assembly-space-xyz';
-  certification: 'not-certified';
-}
 
 import { prepareViewerShellGraph } from './shell-graph.js';
 import type { ViewerShellLoadOptions, ViewerShellState } from './shell-graph.js';
@@ -50,7 +39,6 @@ export type { ViewerShellEntry, ViewerShellLoadOptions, ViewerShellState } from 
 import { pickViewerShell } from './shell-pick.js';
 import type { ViewerShellPick } from './shell-pick.js';
 export type { ViewerShellPick } from './shell-pick.js';
-import type { BooleanExtrusionFeatureGraphResult } from '@barocss/cad';
 import { prepareViewerMixedDepth } from './mixed-depth.js';
 import type { ViewerMixedDepthInputV0, ViewerMixedDepthState } from './mixed-depth.js';
 export type { ViewerMixedDepthInputV0, ViewerMixedDepthState } from './mixed-depth.js';
@@ -74,623 +62,63 @@ import { sampleViewerQualifiedFace } from './qualified-face-native-sample.js';
 import type { ViewerQualifiedFaceNativeSample } from './qualified-face-native-sample.js';
 export type { ViewerQualifiedFaceNativeSample } from './qualified-face-native-sample.js';
 
-type Vec3 = [number, number, number];
-/** A vector only read (gpu's readonly Vec3 passes as one, R7.3c). */
-type ReadVec3 = readonly [number, number, number];
-type Quat = [number, number, number, number];
-/**
- * Device recreation does not establish that a frame or its pixels have been restored. `recovery-failed`: the GPU core
- * could not replace a lost device; the view stays blank until the page makes a new viewer. `cause` is the core's failure.
- */
-export type ViewerDeviceEvent = { type: 'lost' } | { type: 'recreated' } | { type: 'recovery-failed'; message: string; cause: unknown };
-export interface ViewerOptions {
-  mmToSceneUnit: number;
-  background: Vec3;
-  lighting?: MeshLighting;
-  onDeviceEvent?: (event: ViewerDeviceEvent) => void;
-}
-export interface ViewerLightingCapabilities {
-  supported: boolean;
-  reason: string | null;
-  lighting: MeshLighting;
-  defaultLighting: MeshLighting;
-  unsupported: { environmentMap: string; shadows: string; postProcessing: string };
-}
-export interface ViewerPointerControlOptions { onError?: (error: unknown) => void }
-export interface ViewerPointerControls { dispose(): void }
-export interface ViewerKeyboardControlOptions { onError?: (error: unknown) => void }
-export interface ViewerKeyboardControls { dispose(): void }
-export interface NativeLoadOptions { sourceVersion: 0; countU: number; countV: number }
-export interface ViewerNativeCurveLoadOptions extends NativeLoadOptions {
-  curveDisplay: { chordToleranceMM: number; maxSegments: number; maxDepth: number };
-}
-export interface ViewerNativeCurveLoadOptionsV1 extends NativeLoadOptions {
-  curveDisplay: { version: 1; chordToleranceMM: number; maxSegments: number; maxDepth: number };
-}
-export interface ViewerRef { modelId: string; surfaceId: string }
-export interface ViewerSurfaceMaterial { ref: ViewerRef; binding: MeshMaterialBinding }
-/** A terminal failure keeps the old CPU scene but has no live presentation. */
-export type ViewerQualifiedFaceAppearanceHandoffResult =
-  | { readonly ok: false; readonly stage: 'preflight'; readonly error: Error }
-  | { readonly ok: false; readonly stage: 'retirement' | 'mount';
-      readonly previousScene: QualifiedFaceSceneV0; readonly error: Error }
-  | { readonly ok: true; readonly stage: 'ready'; readonly previousScene: QualifiedFaceSceneV0 };
-export type ViewerGeometryRef =
-  | ({ kind: 'surface' } & ViewerRef)
-  | ({ kind: 'curve' } & ViewerCurveRef);
-interface PreparedReviewCandidate {
-  camera: MeshCamera;
-  visible: ViewerGeometryRef[];
-  hidden: ViewerGeometryRef[];
-  surface: ViewerRef | null;
-  selection: ViewerGeometryRef | null;
-}
-export interface ViewerPacket { modelId: string; packet: PreviewPacket }
-/** Actual Physics metre positions mapped by the host; Viewer owns the copied display frame. */
-export interface ViewerFluidFrameV0 {
-  version: 0;
-  contextId: string;
-  sceneRevision: string;
-  stepIndex: number;
-  particleCount: 256;
-  positionsM: Float64Array;
-}
-export interface ViewerNativeSurfaceParameter extends ViewerRef { u: number; v: number }
-export interface ViewerNativeSurfacePoint {
-  ref: ViewerRef;
-  u: number;
-  v: number;
-  pointMM: Vec3;
-}
-export interface ViewerNativeSurfaceMeasurement {
-  first: ViewerNativeSurfacePoint;
-  second: ViewerNativeSurfacePoint;
-  distanceMM: number;
-  space: 'native-authored';
-  certification: 'not-certified';
-}
-export interface ViewerMotionBinding { contextId: string; targetId: string; ref: ViewerRef }
-export interface ViewerPose {
-  targetId: string;
-  translation?: Vec3;
-  rotation?: Quat;
-  scale?: Vec3;
-}
-export interface ViewerPoseFrame { contextId: string; timeSeconds: number; poses: ViewerPose[] }
-export const VIEWER_POSE_LIMITS = Object.freeze({
-  durationSeconds: 3600,
-  translation: 10000,
-  scaleMin: 0.001,
-  scaleMax: 100,
-  quaternionNormTolerance: 1e-9,
-});
-export interface ViewerDisplayPose { ref: ViewerRef; translation: Vec3; rotationXYZW: Quat; scale: Vec3 }
-export interface ViewerMotionState {
-  basis: 'part-xyz-matches-rhyup';
-  frame: ViewerPoseFrame;
-  bindings: ViewerMotionBinding[];
-  displayPoses: ViewerDisplayPose[];
-}
-export interface ViewerGeometryMotionBinding { contextId: string; targetId: string; ref: ViewerGeometryRef }
-export interface ViewerGeometryDisplayPose {
-  ref: ViewerGeometryRef; translation: Vec3; rotationXYZW: Quat; scale: Vec3
-}
-export interface ViewerGeometryMotionState {
-  basis: 'part-xyz-matches-rhyup';
-  frame: ViewerPoseFrame;
-  bindings: ViewerGeometryMotionBinding[];
-  displayPoses: ViewerGeometryDisplayPose[];
-}
-export type ViewerNativeSceneSourceV0 =
-  | { kind: 'native'; source: string;
-      options: NativeLoadOptions | ViewerNativeCurveLoadOptions | ViewerNativeCurveLoadOptionsV1;
-      basis: 'authored-xyz-matches-rhyup' }
-  | { kind: 'document'; result: CadDocumentResult; options: BaroCadDocumentPrimitiveOptionsV2;
-      bindings: BaroCadDocumentPrimitiveBindingV2[] };
-export interface ViewerNativeSceneReplacementV0 {
-  version: 0;
-  source: ViewerNativeSceneSourceV0;
-  display: {
-    motion: { frame: ViewerPoseFrame; bindings: ViewerGeometryMotionBinding[];
-      basis: 'part-xyz-matches-rhyup' } | null;
-    visibleGeometry: ViewerGeometryRef[];
-    camera: MeshCamera | null;
-  };
-}
-export interface ViewerCurveRef { modelId: string; curveId: string }
-export interface ViewerNativeCurveParameter extends ViewerCurveRef { t: number }
-export interface ViewerNativeCurvePoint { ref: ViewerCurveRef; t: number; pointMM: Vec3 }
-export interface ViewerNativeCurveMeasurement {
-  first: ViewerNativeCurvePoint;
-  second: ViewerNativeCurvePoint;
-  distanceMM: number;
-  metric: 'straight-chord';
-  space: 'native-authored';
-  certification: 'not-certified';
-}
-export interface ViewerNativeSurfaceCurveMeasurement {
-  surface: ViewerNativeSurfacePoint;
-  curve: ViewerNativeCurvePoint;
-  distanceMM: number;
-  metric: 'straight-line';
-  space: 'native-authored';
-  certification: 'not-certified';
-}
-export type ViewerNativePointInput =
-  | ({ kind: 'surface' } & ViewerNativeSurfaceParameter)
-  | ({ kind: 'curve' } & ViewerNativeCurveParameter);
-export type ViewerNativePoint =
-  | ({ kind: 'surface' } & ViewerNativeSurfacePoint)
-  | ({ kind: 'curve' } & ViewerNativeCurvePoint);
-export interface ViewerNativePointDistance {
-  first: ViewerNativePoint;
-  second: ViewerNativePoint;
-  distanceMM: number;
-  metric: 'straight-line';
-  space: 'native-authored';
-  certification: 'not-certified';
-}
-export interface ViewerNativePointProjection {
-  point: ViewerNativePoint;
-  displayPositionScene: Vec3;
-  xCss: number;
-  yCss: number;
-  depthScene: number;
-  approximate: true;
-  occlusion: 'not-tested';
-  documentBody: BaroCadDocumentPrimitiveBindingV2 | null;
-}
-export interface ViewerPick {
-  ref: ViewerRef;
-  triangleIndex: number;
-  distanceScene: number;
-  positionScene: Vec3;
-  parameterUV: [number, number];
-  approximate: true;
-  ambiguous: boolean;
-}
-export interface ViewerGeometryPoint { xCss: number; yCss: number }
-export interface ViewerGeometryPickOptions {
-  curveTolerancePx?: number;
-  kinds?: Array<'surface' | 'curve'>;
-}
-export type ViewerGeometryPick =
-  | ({ kind: 'surface' } & ViewerPick)
-  | { kind: 'curve'; ref: ViewerCurveRef; segmentIndex: number;
-      parameterInterval: [number, number]; parameterApprox: number;
-      displayPositionScene: Vec3; nativePointMM: Vec3; depthScene: number;
-      screenDistancePx: number; approximate: true; ambiguous: boolean };
-export interface ViewerDocumentBody {
-  ref: ViewerGeometryRef;
-  binding: BaroCadDocumentPrimitiveBindingV2;
-}
-/** Current document revision is required so a saved caller selection cannot silently fit a replacement scene. */
-export interface ViewerNativeDocumentFitInput {
-  ref: ViewerGeometryRef;
-  documentRevision: number;
-}
-/** An explicit set of visible bodies in one current CAD document. */
-export interface ViewerNativeDocumentBodiesFitInput {
-  refs: ViewerGeometryRef[];
-  documentRevision: number;
-}
-export interface ViewerState {
-  displayMeshes: ViewerDisplayMeshStateV0 | null;
-  status: 'empty' | 'ready' | 'disposed';
-  frame: 'right-handed-y-up';
-  sourceUnit: 'mm';
-  mmToSceneUnit: number;
-  lighting: MeshLighting | null;
-  camera: MeshCamera;
-  surfaces: ViewerRef[];
-  curves: ViewerCurveRef[];
-  visibleGeometry: ViewerGeometryRef[];
-  curveSampleVersion: 0 | 1 | 2 | 3 | null;
-  uniformCurve: UniformCurvePreview | null;
-  selectedUniformCurve: SelectedUniformCurvePreview | null;
-  mixedDepth: ViewerMixedDepthState | null;
-  qualifiedFaceScene: QualifiedFaceSceneV0 | null;
-  packets: ViewerPacket[];
-  selected: ViewerRef | null;
-  selectedGeometry: ViewerGeometryRef | null;
-  native: BaroCadNativeResult | null;
-  modelSet: BaroCadModelSetResult | null;
-  document: CadDocumentResult | null;
-  documentBodies: ViewerDocumentBody[];
-  assembly: CadAssemblyResult | null;
-  assemblyInstances: ViewerAssemblyInstanceBinding[];
-  shell: ViewerShellState | null;
-  measurement: ViewerNativeSurfaceMeasurement | null;
-  motion: ViewerMotionState | null;
-  geometryMotion: ViewerGeometryMotionState | null;
-  curveMeasurement: ViewerNativeCurveMeasurement | null;
-  surfaceCurveMeasurement: ViewerNativeSurfaceCurveMeasurement | null;
-  nativeMeasurement: ViewerNativePointDistance | null;
-  fluidFrame: ViewerFluidFrameV0 | null;
-  clothFrame: ViewerClothFrameV0 | null;
-  surfaceMaterial: ViewerSurfaceMaterial | null;
-  surfaceMaterials: ViewerSurfaceMaterial[];
-}
-
-const PALETTE: Vec3[] = [[0.14, 0.58, 0.86], [0.95, 0.57, 0.22], [0.36, 0.72, 0.49], [0.72, 0.48, 0.87]];
-const SELECTED_COLOR: Vec3 = [1, 0.94, 0.38];
-const INITIAL_CAMERA: MeshCamera = { eye: [0, 0, 6], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.01, far: 100 };
-const ID = /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/;
-const MODEL_ID = /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/;
-const MOTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const FLUID_TAG = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
-
-function check(ok: unknown, message: string): asserts ok { if (!ok) throw new RangeError(message); }
-function ownRecord(input: unknown, keys: readonly string[], label: string): Record<string, unknown> {
-  check(input !== null && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype,
-    `${label} must be plain data`);
-  const actual = Reflect.ownKeys(input);
-  check(actual.length === keys.length && actual.every(key => typeof key === 'string' && keys.includes(key)),
-    `${label} has missing or unsupported fields`);
-  const result: Record<string, unknown> = {};
-  for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(input, key);
-    check(descriptor && descriptor.enumerable && 'value' in descriptor, `${label}.${key} must be data`);
-    result[key] = descriptor.value;
-  }
-  return result;
-}
-function finite(value: unknown, label: string, min: number, max: number): number {
-  check(typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max,
-    `${label} must be finite in ${min}..${max}`);
-  return value;
-}
-function vector(input: unknown, label: string, min: number, max: number): Vec3 {
-  check(Array.isArray(input) && Object.getPrototypeOf(input) === Array.prototype && input.length === 3
-    && Reflect.ownKeys(input).length === 4, `${label} must be a dense XYZ array`);
-  return [0, 1, 2].map(index => {
-    const descriptor = Object.getOwnPropertyDescriptor(input, String(index));
-    check(descriptor && descriptor.enumerable && 'value' in descriptor, `${label} must contain data`);
-    return finite(descriptor.value, label, min, max);
-  }) as Vec3;
-}
-function denseArray(input: unknown, length: number, label: string): unknown[] {
-  check(Array.isArray(input) && Object.getPrototypeOf(input) === Array.prototype
-    && input.length === length && Reflect.ownKeys(input).length === length + 1, `${label} must be a dense array`);
-  return Array.from({ length }, (_, index) => {
-    const descriptor = Object.getOwnPropertyDescriptor(input, String(index));
-    check(descriptor && descriptor.enumerable && 'value' in descriptor, `${label}[${index}] must be data`);
-    return descriptor.value;
-  });
-}
-function quaternion(input: unknown): Quat {
-  const values = denseArray(input, 4, 'Motion rotation').map(value => finite(value, 'Motion rotation', -1, 1)) as Quat;
-  check(Math.abs(Math.hypot(...values) - 1) <= VIEWER_POSE_LIMITS.quaternionNormTolerance,
-    'Motion rotation must be a unit XYZW quaternion');
-  return values;
-}
-function motionId(input: unknown, label: string): string {
-  check(typeof input === 'string' && MOTION_ID.test(input), `${label} must be a bounded Motion identifier`);
-  return input;
-}
-function parseMotionFrame(input: unknown): ViewerPoseFrame {
-  const data = ownRecord(input, ['contextId', 'timeSeconds', 'poses'], 'Motion frame');
-  const contextId = motionId(data.contextId, 'Motion contextId');
-  const timeSeconds = finite(data.timeSeconds, 'Motion timeSeconds', 0, VIEWER_POSE_LIMITS.durationSeconds);
-  check(Array.isArray(data.poses) && data.poses.length >= 1 && data.poses.length <= 4,
-    'Motion frame needs 1..4 poses');
-  const poses = denseArray(data.poses, data.poses.length, 'Motion poses').map((inputPose, index) => {
-    check(inputPose !== null && typeof inputPose === 'object' && Object.getPrototypeOf(inputPose) === Object.prototype,
-      `Motion pose ${index} must be plain data`);
-    const keys = Reflect.ownKeys(inputPose);
-    check(keys.includes('targetId') && keys.every(key => typeof key === 'string'
-      && ['targetId', 'translation', 'rotation', 'scale'].includes(key)), 'Motion pose has unsupported fields');
-    const pose = ownRecord(inputPose, keys as string[], 'Motion pose');
-    return { targetId: motionId(pose.targetId, 'Motion targetId'),
-      ...(Object.hasOwn(pose, 'translation') ? { translation: vector(pose.translation, 'Motion translation',
-        -VIEWER_POSE_LIMITS.translation, VIEWER_POSE_LIMITS.translation) } : {}),
-      ...(Object.hasOwn(pose, 'rotation') ? { rotation: quaternion(pose.rotation) } : {}),
-      ...(Object.hasOwn(pose, 'scale') ? { scale: vector(pose.scale, 'Motion scale',
-        VIEWER_POSE_LIMITS.scaleMin, VIEWER_POSE_LIMITS.scaleMax) } : {}) };
-  });
-  check(new Set(poses.map(pose => pose.targetId)).size === poses.length, 'Duplicate Motion targetId');
-  return { contextId, timeSeconds, poses };
-}
-function parseLighting(input: unknown): MeshLighting {
-  const data = ownRecord(input,
-    ['ambientStrength', 'directionalStrength', 'direction'], 'Viewer lighting');
-  const ambientStrength = finite(data.ambientStrength, 'Ambient strength', 0, 1);
-  const directionalStrength = finite(data.directionalStrength, 'Directional strength', 0, 1);
-  check(ambientStrength + directionalStrength <= 1, 'Lighting strengths must sum to at most 1');
-  const direction = vector(data.direction, 'Light direction', -1000, 1000);
-  check(Math.hypot(...direction) > 0, 'Light direction must be nonzero');
-  return { ambientStrength, directionalStrength, direction };
-}
-function parseViewerOptions(input: unknown): ViewerOptions {
-  check(input !== null && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype,
-    'Viewer options must be plain data');
-  const hasLighting = Object.hasOwn(input, 'lighting');
-  const hasDeviceEvent = Object.hasOwn(input, 'onDeviceEvent');
-  const keys = ['mmToSceneUnit', 'background'];
-  if (hasLighting) keys.push('lighting');
-  if (hasDeviceEvent) keys.push('onDeviceEvent');
-  const value = ownRecord(input, keys, 'Viewer options');
-  const lighting = hasLighting ? parseLighting(value.lighting) : undefined;
-  check(!hasDeviceEvent || typeof value.onDeviceEvent === 'function', 'Viewer onDeviceEvent must be a function');
-  return { mmToSceneUnit: finite(value.mmToSceneUnit, 'mmToSceneUnit', 1e-6, 1),
-    background: vector(value.background, 'background', 0, 1),
-    ...(lighting ? { lighting } : {}),
-    ...(hasDeviceEvent ? { onDeviceEvent: value.onDeviceEvent as (event: ViewerDeviceEvent) => void } : {}) };
-}
-function parseNativeOptions(input: unknown):
-  NativeLoadOptions | ViewerNativeCurveLoadOptions | ViewerNativeCurveLoadOptionsV1 {
-  check(input !== null && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype,
-    'Native options must be plain data');
-  const hasCurves = Object.hasOwn(input, 'curveDisplay');
-  const value = ownRecord(input, hasCurves
-    ? ['sourceVersion', 'countU', 'countV', 'curveDisplay']
-    : ['sourceVersion', 'countU', 'countV'], 'Native options');
-  check(value.sourceVersion === 0, 'Only sourceVersion 0 is supported');
-  const countU = finite(value.countU, 'countU', 2, 17), countV = finite(value.countV, 'countV', 2, 17);
-  check(Number.isInteger(countU) && Number.isInteger(countV), 'Grid counts must be integers');
-  if (!hasCurves) return { sourceVersion: 0, countU, countV };
-  check(value.curveDisplay !== null && typeof value.curveDisplay === 'object'
-    && Object.getPrototypeOf(value.curveDisplay) === Object.prototype,
-  'Curve display options must be plain data');
-  const wide = Object.hasOwn(value.curveDisplay, 'version');
-  const display = ownRecord(value.curveDisplay, wide
-    ? ['version', 'chordToleranceMM', 'maxSegments', 'maxDepth']
-    : ['chordToleranceMM', 'maxSegments', 'maxDepth'], 'Curve display options');
-  if (wide) check(display.version === 1, 'Only Curve display version 1 is supported');
-  const chordToleranceMM = finite(display.chordToleranceMM, 'chordToleranceMM', 1e-7, 1000);
-  const maxSegments = finite(display.maxSegments, 'maxSegments', 1, wide ? 4092 : 1024);
-  const maxDepth = finite(display.maxDepth, 'maxDepth', 0, 16);
-  check(Number.isInteger(maxSegments) && Number.isInteger(maxDepth), 'Curve display budgets must be integers');
-  return { sourceVersion: 0, countU, countV,
-    curveDisplay: wide ? { version: 1, chordToleranceMM, maxSegments, maxDepth }
-      : { chordToleranceMM, maxSegments, maxDepth } };
-}
-/** Assembly may explicitly opt in to the Loader's complete-source capacity profile. */
-function parseAssemblyNativeOptions(input: unknown):
-  (NativeLoadOptions | ViewerNativeCurveLoadOptions | ViewerNativeCurveLoadOptionsV1)
-    & { nativeCapacity?: BaroCadNativeCapacityV1 } {
-  if (!input || typeof input !== 'object' || !Object.hasOwn(input, 'nativeCapacity'))
-    return parseNativeOptions(input);
-  const hasCurves = Object.hasOwn(input, 'curveDisplay');
-  const value = ownRecord(input, hasCurves
-    ? ['sourceVersion', 'countU', 'countV', 'curveDisplay', 'nativeCapacity']
-    : ['sourceVersion', 'countU', 'countV', 'nativeCapacity'], 'Assembly native options');
-  const capacity = ownRecord(value.nativeCapacity, ['version', 'maximumObjects'], 'Assembly native capacity');
-  check(capacity.version === 1 && capacity.maximumObjects === 16,
-    'Assembly native capacity requires version 1 and maximumObjects 16');
-  const base = { sourceVersion: value.sourceVersion, countU: value.countU, countV: value.countV,
-    ...(hasCurves ? { curveDisplay: value.curveDisplay } : {}) };
-  return { ...parseNativeOptions(base), nativeCapacity: { version: 1, maximumObjects: 16 } };
-}
-function parseRef(input: unknown): ViewerRef {
-  const value = ownRecord(input, ['modelId', 'surfaceId'], 'Surface reference');
-  check(typeof value.modelId === 'string' && MODEL_ID.test(value.modelId), 'modelId must be a bounded ASCII identifier');
-  check(typeof value.surfaceId === 'string' && ID.test(value.surfaceId), 'surfaceId must be a bounded ASCII identifier');
-  return { modelId: value.modelId, surfaceId: value.surfaceId };
-}
-function parseGeometryRef(input: unknown): ViewerGeometryRef {
-  check(input !== null && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype,
-    'Geometry reference must be plain data');
-  const descriptor = Object.getOwnPropertyDescriptor(input, 'kind');
-  check(descriptor && descriptor.enumerable && 'value' in descriptor,
-    'Geometry reference kind must be data');
-  if (descriptor.value === 'surface') {
-    const value = ownRecord(input, ['kind', 'modelId', 'surfaceId'], 'Surface geometry reference');
-    return { kind: 'surface', ...parseRef({ modelId: value.modelId, surfaceId: value.surfaceId }) };
-  }
-  check(descriptor.value === 'curve', 'Geometry reference kind must be surface or curve');
-  const value = ownRecord(input, ['kind', 'modelId', 'curveId'], 'Curve geometry reference');
-  check(typeof value.modelId === 'string' && MODEL_ID.test(value.modelId), 'modelId must be a bounded ASCII identifier');
-  check(typeof value.curveId === 'string' && ID.test(value.curveId), 'curveId must be a bounded ASCII identifier');
-  return { kind: 'curve', modelId: value.modelId, curveId: value.curveId };
-}
-function parseNativeParameter(input: unknown): ViewerNativeSurfaceParameter {
-  const value = ownRecord(input, ['modelId', 'surfaceId', 'u', 'v'], 'Native Surface parameter');
-  const ref = parseRef({ modelId: value.modelId, surfaceId: value.surfaceId });
-  check(typeof value.u === 'number' && Number.isFinite(value.u)
-    && typeof value.v === 'number' && Number.isFinite(value.v), 'Native U/V parameters must be finite');
-  return { ...ref, u: value.u, v: value.v };
-}
-function parseNativeCurveParameter(input: unknown): ViewerNativeCurveParameter {
-  const value = ownRecord(input, ['modelId', 'curveId', 't'], 'Native Curve parameter');
-  check(typeof value.modelId === 'string' && MODEL_ID.test(value.modelId), 'modelId must be a bounded ASCII identifier');
-  check(typeof value.curveId === 'string' && ID.test(value.curveId), 'curveId must be a bounded ASCII identifier');
-  check(typeof value.t === 'number' && Number.isFinite(value.t), 'Native Curve parameter must be finite');
-  return { modelId: value.modelId, curveId: value.curveId, t: value.t };
-}
-function parseNativePointInput(input: unknown): ViewerNativePointInput {
-  check(input !== null && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype,
-    'Native point must be plain data');
-  const descriptor = Object.getOwnPropertyDescriptor(input, 'kind');
-  check(descriptor && descriptor.enumerable && 'value' in descriptor, 'Native point kind must be data');
-  if (descriptor.value === 'surface') {
-    const value = ownRecord(input, ['kind', 'modelId', 'surfaceId', 'u', 'v'], 'Native Surface point');
-    return { kind: 'surface', ...parseNativeParameter({
-      modelId: value.modelId, surfaceId: value.surfaceId, u: value.u, v: value.v }) };
-  }
-  check(descriptor.value === 'curve', 'Native point kind must be surface or curve');
-  const value = ownRecord(input, ['kind', 'modelId', 'curveId', 't'], 'Native Curve point');
-  return { kind: 'curve', ...parseNativeCurveParameter({
-    modelId: value.modelId, curveId: value.curveId, t: value.t }) };
-}
-function tagSurfacePoint(point: ViewerNativeSurfacePoint): ViewerNativePoint {
-  return { kind: 'surface', ref: { ...point.ref }, u: point.u, v: point.v,
-    pointMM: [...point.pointMM] as Vec3 };
-}
-function tagCurvePoint(point: ViewerNativeCurvePoint): ViewerNativePoint {
-  return { kind: 'curve', ref: { ...point.ref }, t: point.t, pointMM: [...point.pointMM] as Vec3 };
-}
-function nativeDistance(first: ViewerNativePoint, second: ViewerNativePoint): ViewerNativePointDistance {
-  const distanceMM = Math.hypot(...subtract(first.pointMM, second.pointMM));
-  check(Number.isFinite(distanceMM), 'Native point distance is not finite');
-  return { first, second, distanceMM, metric: 'straight-line',
-    space: 'native-authored', certification: 'not-certified' };
-}
-function sameRef(a: ViewerRef | null, b: ViewerRef | null): boolean {
-  return !!a && !!b && a.modelId === b.modelId && a.surfaceId === b.surfaceId;
-}
-function sameGeometryRef(a: ViewerGeometryRef, b: ViewerGeometryRef): boolean {
-  if (a.kind === 'surface' && b.kind === 'surface') {
-    return a.modelId === b.modelId && a.surfaceId === b.surfaceId;
-  }
-  return a.kind === 'curve' && b.kind === 'curve'
-    && a.modelId === b.modelId && a.curveId === b.curveId;
-}
-function refKey(ref: ViewerRef): string { return `${ref.modelId}\0${ref.surfaceId}`; }
-function parseMotionBindings(input: unknown, frame: ViewerPoseFrame, packets: ViewerPacket[]): ViewerMotionBinding[] {
-  const bindings = denseArray(input, packets.length, 'Motion bindings').map(raw => {
-    const value = ownRecord(raw, ['contextId', 'targetId', 'ref'], 'Motion binding');
-    const contextId = motionId(value.contextId, 'Binding contextId');
-    check(contextId === frame.contextId, 'Binding contextId differs from Motion frame');
-    return { contextId, targetId: motionId(value.targetId, 'Binding targetId'), ref: parseRef(value.ref) };
-  });
-  const targets = new Set(bindings.map(binding => binding.targetId));
-  const refs = new Set(bindings.map(binding => refKey(binding.ref)));
-  check(targets.size === bindings.length && refs.size === bindings.length, 'Motion bindings must be one-to-one');
-  check(frame.poses.length === bindings.length && frame.poses.every(pose => targets.has(pose.targetId)),
-    'Motion frame must cover every bound target exactly once');
-  check(packets.every(packet => refs.has(refKey({ modelId: packet.modelId, surfaceId: packet.packet.surfaceId }))),
-    'Motion bindings must cover every Viewer surface exactly once');
-  return bindings;
-}
-function geometryKey(ref: ViewerGeometryRef): string {
-  return ref.kind === 'surface' ? `surface\0${ref.modelId}\0${ref.surfaceId}`
-    : `curve\0${ref.modelId}\0${ref.curveId}`;
-}
-function parseGeometryMotionBindings(input: unknown, frame: ViewerPoseFrame,
-  packets: ViewerPacket[], curves: ViewerCurveEntry[]): ViewerGeometryMotionBinding[] {
-  const count = packets.length + curves.length;
-  const bindings = denseArray(input, count, 'Geometry Motion bindings').map(raw => {
-    const value = ownRecord(raw, ['contextId', 'targetId', 'ref'], 'Geometry Motion binding');
-    const contextId = motionId(value.contextId, 'Binding contextId');
-    check(contextId === frame.contextId, 'Binding contextId differs from Motion frame');
-    return { contextId, targetId: motionId(value.targetId, 'Binding targetId'),
-      ref: parseGeometryRef(value.ref) };
-  });
-  const targets = new Set(bindings.map(binding => binding.targetId));
-  const refs = new Set(bindings.map(binding => geometryKey(binding.ref)));
-  check(targets.size === count && refs.size === count, 'Geometry Motion bindings must be one-to-one');
-  check(frame.poses.length === count && frame.poses.every(pose => targets.has(pose.targetId)),
-    'Motion frame must cover every bound target exactly once');
-  check(packets.every(entry => refs.has(geometryKey({ kind: 'surface', modelId: entry.modelId,
-    surfaceId: entry.packet.surfaceId })))
-    && curves.every(entry => refs.has(geometryKey({ kind: 'curve', modelId: entry.modelId,
-      curveId: viewerCurveId(entry) }))),
-  'Geometry Motion bindings must cover every displayed object exactly once');
-  return bindings;
-}
-function add(a: ReadVec3, b: ReadVec3): Vec3 { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
-function subtract(a: ReadVec3, b: ReadVec3): Vec3 { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
-function multiply(a: ReadVec3, n: number): Vec3 { return [a[0] * n, a[1] * n, a[2] * n]; }
-function dot(a: ReadVec3, b: ReadVec3): number { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-function cross(a: ReadVec3, b: ReadVec3): Vec3 { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
-function unit(a: ReadVec3): Vec3 { const length = Math.hypot(...a); check(length > 1e-12, 'Degenerate camera vector'); return multiply(a, 1 / length); }
-function rotated(q: Quat, v: Vec3): Vec3 {
-  const t = multiply(cross([q[0], q[1], q[2]], v), 2);
-  return add(v, add(multiply(t, q[3]), cross([q[0], q[1], q[2]], t)));
-}
-type DisplayTransform = Pick<ViewerDisplayPose, 'translation' | 'rotationXYZW' | 'scale'>;
-function displayVertex(native: Vec3, pose: DisplayTransform | undefined, mmToSceneUnit: number): Vec3 {
-  if (!pose) return multiply(native, mmToSceneUnit);
-  const scaled = native.map((value, axis) => value * pose.scale[axis]) as Vec3;
-  return multiply(add(pose.translation, rotated(pose.rotationXYZW, scaled)), mmToSceneUnit);
-}
-function surfacePose(ref: ViewerRef, motion: ViewerMotionState | null,
-  geometryMotion: ViewerGeometryMotionState | null): DisplayTransform | undefined {
-  return geometryMotion?.displayPoses.find(value => value.ref.kind === 'surface'
-    && sameRef(value.ref, ref)) ?? motion?.displayPoses.find(value => sameRef(value.ref, ref));
-}
-function curvePose(ref: ViewerCurveRef, geometryMotion: ViewerGeometryMotionState | null):
-  DisplayTransform | undefined {
-  return geometryMotion?.displayPoses.find(value => value.ref.kind === 'curve'
-    && value.ref.modelId === ref.modelId && value.ref.curveId === ref.curveId);
-}
-
-type ViewerCurveEntry = { modelId: string } & (
-  | { sampleVersion: 0; sample: AdaptiveCurveSamplingResult }
-  | { sampleVersion: 1; sample: WideAdaptiveCurveSamplingResult }
-  | { sampleVersion: 2; sample: UniformCurvePreview }
-  | { sampleVersion: 3; sample: SelectedUniformCurvePreview });
-
-function viewerCurveId(entry: ViewerCurveEntry): string {
-  if (entry.sampleVersion === 3) return entry.sample.curveId;
-  return entry.sampleVersion === 2 ? entry.sample.model.objects[0].id : entry.sample.curve.id;
-}
-
-function isGpuCurveSample(sample: BaroCadNativeResult['curves'][number]['sample']): sample is AdaptiveCurveSamplingResult {
-  return sample.report.dto.version === 0;
-}
-function isWideGpuCurveSample(sample: BaroCadNativeResult['curves'][number]['sample']):
-  sample is WideAdaptiveCurveSamplingResult {
-  return sample.report.dto.version === 1;
-}
-
-function cameraForBounds(low: Vec3, high: Vec3, width: number, height: number): MeshCamera {
-  const target = low.map((n, axis) => (n + high[axis]) / 2) as Vec3;
-  const radius = Math.max(0.01, Math.hypot(...high.map((n, axis) => n - target[axis])));
-  const halfFov = 45 * Math.PI / 360;
-  const distance = radius * 1.3 / Math.sin(Math.atan(Math.tan(halfFov) * Math.min(1, width / height)));
-  check(distance + radius * 2 < 10000, 'Scene cannot fit within camera clipping bounds');
-  return validateMeshCamera({ eye: add(target, multiply(unit([1, 1, 1]), distance)), target, up: [0, 1, 0],
-    fovY: 45, near: Math.max(0.0001, distance - radius * 2), far: distance + radius * 2 });
-}
-
-function fittedCamera(packets: ViewerPacket[], curves: ViewerCurveEntry[], scale: number, width: number, height: number,
-  motion: ViewerMotionState | null = null, geometryMotion: ViewerGeometryMotionState | null = null): MeshCamera {
-  const low: Vec3 = [Infinity, Infinity, Infinity], high: Vec3 = [-Infinity, -Infinity, -Infinity];
-  for (const entry of packets) {
-    const pose = surfacePose({ modelId: entry.modelId, surfaceId: entry.packet.surfaceId }, motion, geometryMotion);
-    for (let offset = 0; offset < entry.packet.positions.length; offset += 3) {
-      const point = displayVertex(entry.packet.positions.slice(offset, offset + 3) as Vec3, pose, scale);
-      for (let axis = 0; axis < 3; axis++) {
-        low[axis] = Math.min(low[axis], point[axis]);
-        high[axis] = Math.max(high[axis], point[axis]);
-      }
-    }
-  }
-  for (const entry of curves) {
-    const pose = curvePose({ modelId: entry.modelId, curveId: viewerCurveId(entry) }, geometryMotion);
-    for (const raw of entry.sample.pointsMM) {
-      const point = displayVertex(raw as Vec3, pose, scale);
-      for (let axis = 0; axis < 3; axis++) {
-        low[axis] = Math.min(low[axis], point[axis]);
-        high[axis] = Math.max(high[axis], point[axis]);
-      }
-    }
-  }
-  return cameraForBounds(low, high, width, height);
-}
-
-function rayTriangle(origin: ReadVec3, direction: ReadVec3, a: ReadVec3, b: ReadVec3, c: ReadVec3): { distance: number; u: number; v: number } | null {
-  const edge1 = subtract(b, a), edge2 = subtract(c, a), p = cross(direction, edge2), determinant = dot(edge1, p);
-  if (Math.abs(determinant) < 1e-10) return null;
-  const inverse = 1 / determinant, offset = subtract(origin, a), u = dot(offset, p) * inverse;
-  if (u < -1e-8 || u > 1 + 1e-8) return null;
-  const q = cross(offset, edge1), v = dot(direction, q) * inverse;
-  if (v < -1e-8 || u + v > 1 + 1e-8) return null;
-  const distance = dot(edge2, q) * inverse;
-  return distance > 0 ? { distance, u, v } : null;
-}
-function interpolate(a: Vec3, b: Vec3, fraction: number): Vec3 {
-  return add(multiply(a, 1 - fraction), multiply(b, fraction));
-}
+export { VIEWER_POSE_LIMITS } from './viewer-types.js';
+export type {
+  ViewerAssemblyPointQuery, ViewerAssemblyPoint, ViewerAssemblyPointDistance,
+  ViewerDeviceEvent, ViewerOptions, ViewerLightingCapabilities,
+  ViewerPointerControlOptions, ViewerPointerControls,
+  ViewerKeyboardControlOptions, ViewerKeyboardControls,
+  NativeLoadOptions, ViewerNativeCurveLoadOptions, ViewerNativeCurveLoadOptionsV1,
+  ViewerRef, ViewerSurfaceMaterial, ViewerQualifiedFaceAppearanceHandoffResult,
+  ViewerGeometryRef, ViewerPacket, ViewerFluidFrameV0,
+  ViewerNativeSurfaceParameter, ViewerNativeSurfacePoint, ViewerNativeSurfaceMeasurement,
+  ViewerMotionBinding, ViewerPose, ViewerPoseFrame, ViewerDisplayPose, ViewerMotionState,
+  ViewerGeometryMotionBinding, ViewerGeometryDisplayPose, ViewerGeometryMotionState,
+  ViewerNativeSceneSourceV0, ViewerNativeSceneReplacementV0,
+  ViewerCurveRef, ViewerNativeCurveParameter, ViewerNativeCurvePoint,
+  ViewerNativeCurveMeasurement, ViewerNativeSurfaceCurveMeasurement,
+  ViewerNativePointInput, ViewerNativePoint, ViewerNativePointDistance, ViewerNativePointProjection,
+  ViewerPick, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
+  ViewerDocumentBody, ViewerNativeDocumentFitInput, ViewerNativeDocumentBodiesFitInput, ViewerState,
+} from './viewer-types.js';
+import type {
+  Vec3, ReadVec3, Quat, PreparedReviewCandidate, ViewerCurveEntry,
+  ViewerAssemblyPointQuery, ViewerAssemblyPoint, ViewerAssemblyPointDistance,
+  ViewerOptions, ViewerLightingCapabilities,
+  ViewerPointerControlOptions, ViewerPointerControls,
+  ViewerKeyboardControlOptions, ViewerKeyboardControls,
+  NativeLoadOptions, ViewerNativeCurveLoadOptions, ViewerNativeCurveLoadOptionsV1,
+  ViewerRef, ViewerSurfaceMaterial, ViewerQualifiedFaceAppearanceHandoffResult,
+  ViewerGeometryRef, ViewerPacket, ViewerFluidFrameV0,
+  ViewerNativeSurfaceParameter, ViewerNativeSurfacePoint, ViewerNativeSurfaceMeasurement,
+  ViewerMotionBinding, ViewerPoseFrame, ViewerDisplayPose, ViewerMotionState,
+  ViewerGeometryMotionBinding, ViewerGeometryDisplayPose, ViewerGeometryMotionState,
+  ViewerNativeSceneReplacementV0,
+  ViewerCurveRef, ViewerNativeCurveParameter, ViewerNativeCurvePoint,
+  ViewerNativeCurveMeasurement, ViewerNativeSurfaceCurveMeasurement,
+  ViewerNativePointInput, ViewerNativePoint, ViewerNativePointDistance, ViewerNativePointProjection,
+  ViewerPick, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
+  ViewerDocumentBody, ViewerNativeDocumentFitInput, ViewerNativeDocumentBodiesFitInput, ViewerState,
+} from './viewer-types.js';
+import {
+  check, sameRef, sameGeometryRef, refKey, geometryKey,
+  add, subtract, multiply, dot, cross, unit,
+  displayVertex, surfacePose, curvePose, viewerCurveId,
+  isGpuCurveSample, isWideGpuCurveSample, cameraForBounds, fittedCamera, sphereItem,
+} from './viewer-math.js';
+import {
+  PALETTE, SELECTED_COLOR, INITIAL_CAMERA, ID, MODEL_ID,
+  ownRecord, finite, vector, denseArray, parseMotionFrame, parseLighting, parseViewerOptions,
+  parseNativeOptions, parseAssemblyNativeOptions, parseRef, parseGeometryRef,
+  parseNativeParameter, parseNativeCurveParameter, parseNativePointInput,
+  tagSurfacePoint, tagCurvePoint, nativeDistance,
+  parseMotionBindings, parseGeometryMotionBindings,
+} from './viewer-parse.js';
+import { prepareViewerFluidFrame } from './viewer-fluid.js';
+import { attachViewerKeyboardControls, attachViewerPointerControls } from './viewer-controls.js';
+import { pickViewerGeometry, pickViewerSurface } from './viewer-picking.js';
 
 /** One canvas and one BaroCSS GPU scene backend. The caller retains canvas ownership. */
-/** A UV sphere (scene units). */
-function sphereItem(centre: Vec3, radius: number, color: Vec3): DrawnItem {
-  const positions: number[] = [], normals: number[] = [], indices: number[] = [], rings = 24, segments = 48;
-  for (let i = 0; i <= rings; i++) for (let j = 0; j <= segments; j++) {
-    const t = (i / rings) * Math.PI, p = (j / segments) * Math.PI * 2;
-    const n: Vec3 = [Math.sin(t) * Math.cos(p), Math.cos(t), Math.sin(t) * Math.sin(p)];
-    normals.push(...n); positions.push(centre[0] + n[0] * radius, centre[1] + n[1] * radius, centre[2] + n[2] * radius);
-  }
-  for (let i = 0; i < rings; i++) for (let j = 0; j < segments; j++) {
-    const a = i * (segments + 1) + j, b = a + segments + 1;
-    indices.push(a, a + 1, b, a + 1, b + 1, b);
-  }
-  return { kind: 'triangles', positions, normals, indices, color };
-}
-
 export class Viewer {
   /** What is drawn: nothing yet, a scene of surfaces and curves (qualified: with materials and layers), a Shell, mixed depth or qualified Faces. */
   private drawn: 'none' | 'mesh' | 'qualified' | 'shell' | 'mixed' | 'faces' | 'display' = 'none';
@@ -1514,42 +942,10 @@ export class Viewer {
         surfaceId: this.packets[0].packet.surfaceId }),
     'Fluid layer requires one visible native Surface and no Curves');
     check(this.drawn === 'qualified', 'Fluid layer requires a qualified GPU scene');
-    const data = ownRecord(input,
-      ['version', 'contextId', 'sceneRevision', 'stepIndex', 'particleCount', 'positionsM'], 'Fluid frame');
-    check(data.version === 0 && data.particleCount === 256, 'Fluid frame requires version 0 and 256 particles');
-    check(typeof data.contextId === 'string' && FLUID_TAG.test(data.contextId)
-      && typeof data.sceneRevision === 'string' && FLUID_TAG.test(data.sceneRevision),
-    'Fluid frame requires bounded context and revision tags');
-    check(typeof data.stepIndex === 'number' && Number.isInteger(data.stepIndex)
-      && data.stepIndex >= 0 && data.stepIndex <= 2147483647, 'Fluid step is out of range');
-    check(data.positionsM instanceof Float64Array && Object.getPrototypeOf(data.positionsM) === Float64Array.prototype
-      && data.positionsM.buffer instanceof ArrayBuffer && data.positionsM.length === 768,
-    'Fluid frame requires 256 copied Float64 XYZ metre positions');
-    const positionsM = new Float64Array(768), positions: number[] = [];
-    for (let i = 0; i < 768; i++) {
-      const metre = data.positionsM[i];
-      check(Number.isFinite(metre), 'Fluid metre position must be finite');
-      positionsM[i] = metre;
-      const scene = metre * 1000 * this.options.mmToSceneUnit;
-      check(Number.isFinite(scene) && Math.abs(scene) <= 1000,
-        'Fluid scene position exceeds GPU bounds');
-      positions.push(scene);
-    }
-    const prior = this.fluidFrame;
-    if (prior) {
-      check(data.contextId === prior.contextId && data.sceneRevision === prior.sceneRevision,
-        'Fluid context or revision requires explicit clear or scene replacement');
-      check(data.stepIndex >= prior.stepIndex, 'Fluid step regressed');
-      if (data.stepIndex === prior.stepIndex) check(positionsM.every((value, index) =>
-        Object.is(value, prior.positionsM[index])), 'Equal fluid step changed metre positions');
-    }
-    const layer: ParticleLayerV0 = { version: 0, contextId: data.contextId,
-      sceneRevision: data.sceneRevision, stepIndex: data.stepIndex,
-      coordinateSystem: 'right-handed-y-up-scene-units', positions };
-    this.redrawScene({ particleLayer: layer });
-    this.fluidFrame = { version: 0, contextId: data.contextId, sceneRevision: data.sceneRevision,
-      stepIndex: data.stepIndex, particleCount: 256, positionsM };
-    this.particleLayer = layer;
+    const prepared = prepareViewerFluidFrame(input, this.options.mmToSceneUnit, this.fluidFrame);
+    this.redrawScene({ particleLayer: prepared.layer });
+    this.fluidFrame = prepared.frame;
+    this.particleLayer = prepared.layer;
   }
   setSurfaceMaterial(inputRef: ViewerRef, binding: MeshMaterialBinding | null): void {
     this.gpuLive(); this.primitiveScope();
@@ -1966,158 +1362,20 @@ export class Viewer {
   }
   attachPointerControls(options: ViewerPointerControlOptions = {}): ViewerPointerControls {
     this.live();
-    check(options !== null && typeof options === 'object'
-      && Object.getPrototypeOf(options) === Object.prototype,
-    'Pointer control options must be plain data');
-    const keys = Reflect.ownKeys(options);
-    check(keys.length <= 1 && keys.every(key => key === 'onError'),
-      'Pointer control options have unsupported fields');
-    const value = ownRecord(options, keys as string[], 'Pointer control options');
-    check(value.onError === undefined || typeof value.onError === 'function',
-      'Pointer control onError must be a function');
-    const onError = value.onError as ((error: unknown) => void) | undefined;
-    const canvas = this.canvas;
-    type Gesture = { id: number; x: number; y: number; startX: number; startY: number;
-      mode: 'orbit' | 'pan'; dragged: boolean };
-    let active: Gesture | null = null;
-    let suppressClick = false;
-    let disposed = false;
-    const report = (error: unknown): void => { onError?.(error); };
-    const rect = (): DOMRect => {
-      const value = canvas.getBoundingClientRect();
-      check(Number.isFinite(value.width) && Number.isFinite(value.height)
-        && value.width > 0 && value.height > 0,
-      'Pointer controls require a visible CSS canvas');
-      return value;
-    };
-    const end = (): void => {
-      const gesture = active;
-      active = null;
-      if (gesture && canvas.hasPointerCapture(gesture.id)) {
-        try { canvas.releasePointerCapture(gesture.id); } catch { /* Capture was already lost. */ }
-      }
-    };
-    const down = (event: PointerEvent): void => {
-      if (disposed || active || !event.isPrimary || event.button !== 0) return;
-      try {
-        rect();
-        check(Number.isFinite(event.clientX) && Number.isFinite(event.clientY),
-          'Pointer coordinates must be finite');
-        canvas.setPointerCapture(event.pointerId);
-        active = { id: event.pointerId, x: event.clientX, y: event.clientY,
-          startX: event.clientX, startY: event.clientY,
-          mode: event.shiftKey ? 'pan' : 'orbit', dragged: false };
-        suppressClick = false;
-        event.preventDefault();
-      } catch (error) { report(error); }
-    };
-    const move = (event: PointerEvent): void => {
-      const gesture = active;
-      if (disposed || !gesture || event.pointerId !== gesture.id) return;
-      if (!canvas.hasPointerCapture(gesture.id)) { active = null; return; }
-      if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) { end(); return; }
-      try {
-        const bounds = rect();
-        check(Number.isFinite(event.clientX) && Number.isFinite(event.clientY),
-          'Pointer coordinates must be finite');
-        const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
-        if (dx === 0 && dy === 0) return;
-        if (gesture.mode === 'orbit') {
-          this.orbit(Math.max(-Math.PI * 2, Math.min(Math.PI * 2, 2 * Math.PI * dx / bounds.width)),
-            Math.max(-Math.PI, Math.min(Math.PI, Math.PI * dy / bounds.height)));
-        } else {
-          const camera = this.camera;
-          const distance = Math.hypot(...subtract(camera.eye, camera.target));
-          const perPixel = 2 * distance * Math.tan(camera.fovY * Math.PI / 360) / bounds.height;
-          check(Number.isFinite(perPixel), 'Pointer pan scale must be finite');
-          this.pan(Math.max(-1000, Math.min(1000, -dx * perPixel)),
-            Math.max(-1000, Math.min(1000, dy * perPixel)));
-        }
-        gesture.x = event.clientX; gesture.y = event.clientY;
-        gesture.dragged ||= Math.hypot(event.clientX - gesture.startX,
-          event.clientY - gesture.startY) > 3;
-        event.preventDefault();
-      } catch (error) { end(); report(error); }
-    };
-    const up = (event: PointerEvent): void => {
-      if (!active || event.pointerId !== active.id) return;
-      suppressClick = active.dragged;
-      end();
-    };
-    const cancel = (event: PointerEvent): void => {
-      if (active?.id === event.pointerId) { suppressClick = false; end(); }
-    };
-    const lost = (event: PointerEvent): void => {
-      if (active?.id === event.pointerId) active = null;
-    };
-    const click = (event: MouseEvent): void => {
-      if (!suppressClick) return;
-      suppressClick = false;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const wheel = (event: WheelEvent): void => {
-      if (disposed) return;
-      try {
-        const bounds = rect();
-        check(Number.isFinite(event.deltaY) && [0, 1, 2].includes(event.deltaMode),
-          'Wheel delta must be finite in a supported mode');
-        const pixels = event.deltaY * (event.deltaMode === 1 ? 16
-          : event.deltaMode === 2 ? bounds.height : 1);
-        this.zoom(Math.max(0.1, Math.min(10, Math.exp(-pixels * 0.001))));
-        event.preventDefault();
-      } catch (error) { report(error); }
-    };
-    canvas.addEventListener('pointerdown', down);
-    canvas.addEventListener('pointermove', move);
-    canvas.addEventListener('pointerup', up);
-    canvas.addEventListener('pointercancel', cancel);
-    canvas.addEventListener('lostpointercapture', lost);
-    canvas.addEventListener('click', click, true);
-    canvas.addEventListener('wheel', wheel, { passive: false });
-    return { dispose: (): void => {
-      if (disposed) return;
-      disposed = true;
-      end();
-      canvas.removeEventListener('pointerdown', down);
-      canvas.removeEventListener('pointermove', move);
-      canvas.removeEventListener('pointerup', up);
-      canvas.removeEventListener('pointercancel', cancel);
-      canvas.removeEventListener('lostpointercapture', lost);
-      canvas.removeEventListener('click', click, true);
-      canvas.removeEventListener('wheel', wheel);
-    } };
+    return attachViewerPointerControls(this.canvas, {
+      getCamera: () => this.camera,
+      orbit: (az, el) => this.orbit(az, el),
+      pan: (dx, dy) => this.pan(dx, dy),
+      zoom: factor => this.zoom(factor),
+    }, options);
   }
   attachKeyboardControls(options: ViewerKeyboardControlOptions = {}): ViewerKeyboardControls {
     this.live();
-    check(options !== null && typeof options === 'object'
-      && Object.getPrototypeOf(options) === Object.prototype,
-    'Keyboard control options must be plain data');
-    const keys = Reflect.ownKeys(options);
-    check(keys.length <= 1 && keys.every(key => key === 'onError'),
-      'Keyboard control options have unsupported fields');
-    const value = ownRecord(options, keys as string[], 'Keyboard control options');
-    check(value.onError === undefined || typeof value.onError === 'function',
-      'Keyboard control onError must be a function');
-    const onError = value.onError as ((error: unknown) => void) | undefined;
-    const canvas = this.canvas;
-    let disposed = false;
-    const keydown = (event: KeyboardEvent): void => {
-      if (disposed || this.disposed || event.target !== canvas || event.repeat || event.isComposing
-        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.key !== 'f' && event.key !== 'F' && event.key !== 'Escape') return;
-      try {
-        if (event.key === 'Escape') this.selectGeometry(null);
-        else this.fit();
-        event.preventDefault();
-      } catch (error) { onError?.(error); }
-    };
-    canvas.addEventListener('keydown', keydown);
-    return { dispose: (): void => {
-      if (disposed) return;
-      disposed = true;
-      canvas.removeEventListener('keydown', keydown);
-    } };
+    return attachViewerKeyboardControls(this.canvas, {
+      isDisposed: () => this.disposed,
+      selectGeometry: ref => this.selectGeometry(ref),
+      fit: () => this.fit(),
+    }, options);
   }
   setView(input: MeshCamera): void {
     this.gpuLive(); const camera = validateMeshCamera(input);
@@ -2164,50 +1422,22 @@ export class Viewer {
     const distance = Math.hypot(...offset), near = Math.max(0.0001, distance / 1000), far = Math.min(10000, distance * 1000);
     this.setView({ ...this.camera, eye: add(this.camera.target, offset), near, far });
   }
+  private pickContext() {
+    return {
+      canvas: this.canvas,
+      camera: this.camera,
+      mmToSceneUnit: this.options.mmToSceneUnit,
+      packets: this.packets,
+      curves: this.curves,
+      motion: this.motion,
+      geometryMotion: this.geometryMotion,
+      visible: (ref: ViewerGeometryRef) => this.visible(ref),
+      nativeModel: (modelId: string) => this.nativeModel(modelId),
+    };
+  }
   pick(xCss: number, yCss: number): ViewerPick | null {
     this.gpuLive(); this.primitiveScope();
-    finite(xCss, 'Pick X', 0, 4096); finite(yCss, 'Pick Y', 0, 4096);
-    if (this.packets.length === 0) return null;
-    const rect = this.canvas.getBoundingClientRect();
-    check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for picking');
-    check(xCss <= rect.width && yCss <= rect.height, 'Pick point is outside canvas');
-    const backward = unit(subtract(this.camera.eye, this.camera.target));
-    const right = unit(cross(this.camera.up, backward)), up = cross(backward, right);
-    const tangent = Math.tan(this.camera.fovY * Math.PI / 360);
-    const aspect = this.canvas.width / this.canvas.height;
-    const direction = unit(add(multiply(backward, -1), add(
-      multiply(right, (2 * xCss / rect.width - 1) * tangent * aspect),
-      multiply(up, (1 - 2 * yCss / rect.height) * tangent))));
-    let best: ViewerPick | null = null;
-    for (const entry of this.packets) {
-      if (!this.visible({ kind: 'surface', modelId: entry.modelId,
-        surfaceId: entry.packet.surfaceId })) continue;
-      const { positions, indices, parameters } = entry.packet, scale = this.options.mmToSceneUnit;
-      const pose = surfacePose({ modelId: entry.modelId, surfaceId: entry.packet.surfaceId },
-        this.motion, this.geometryMotion);
-      for (let offset = 0; offset < indices.length; offset += 3) {
-        const vertex = (index: number): Vec3 => displayVertex(positions.slice(index * 3, index * 3 + 3) as Vec3,
-          pose, scale);
-        const a = indices[offset], b = indices[offset + 1], c = indices[offset + 2];
-        const hit = rayTriangle(this.camera.eye, direction, vertex(a), vertex(b), vertex(c));
-        if (!hit) continue;
-        const depth = dot(multiply(direction, hit.distance), multiply(backward, -1));
-        if (depth < this.camera.near || depth > this.camera.far) continue;
-        if (best && Math.abs(hit.distance - best.distanceScene) <= 1e-6) {
-          best.ambiguous = true;
-          continue;
-        }
-        if (best && hit.distance >= best.distanceScene) continue;
-        const w = 1 - hit.u - hit.v;
-        best = { ref: { modelId: entry.modelId, surfaceId: entry.packet.surfaceId },
-          triangleIndex: offset / 3, distanceScene: hit.distance,
-          positionScene: add(this.camera.eye, multiply(direction, hit.distance)),
-          parameterUV: [0, 1].map(axis => w * parameters[a * 2 + axis]
-            + hit.u * parameters[b * 2 + axis] + hit.v * parameters[c * 2 + axis]) as [number, number],
-          approximate: true, ambiguous: false };
-      }
-    }
-    return best;
+    return pickViewerSurface(this.pickContext(), xCss, yCss);
   }
   pickShell(point: ViewerGeometryPoint): ViewerShellPick | null {
     this.gpuLive();
@@ -2219,136 +1449,7 @@ export class Viewer {
   pickGeometry(pointInput: ViewerGeometryPoint,
     optionsInput?: ViewerGeometryPickOptions): ViewerGeometryPick | null {
     this.gpuLive(); this.primitiveScope();
-    const point = ownRecord(pointInput, ['xCss', 'yCss'], 'Geometry pick point');
-    const xCss = finite(point.xCss, 'Pick X', 0, 4096);
-    const yCss = finite(point.yCss, 'Pick Y', 0, 4096);
-    let tolerance = 4;
-    let kinds: Array<'surface' | 'curve'> = ['surface', 'curve'];
-    if (optionsInput !== undefined) {
-      check(optionsInput !== null && typeof optionsInput === 'object'
-        && Object.getPrototypeOf(optionsInput) === Object.prototype,
-      'Geometry pick options must be plain data');
-      const keys = Reflect.ownKeys(optionsInput);
-      check(keys.length <= 2 && keys.every(key => key === 'curveTolerancePx' || key === 'kinds'),
-        'Geometry pick options have unsupported fields');
-      const options = ownRecord(optionsInput, keys as string[], 'Geometry pick options');
-      if (Object.hasOwn(options, 'curveTolerancePx')) {
-        tolerance = finite(options.curveTolerancePx, 'Curve pick tolerance', 0.5, 16);
-      }
-      if (Object.hasOwn(options, 'kinds')) {
-        check(Array.isArray(options.kinds) && options.kinds.length <= 2,
-          'Geometry pick kinds require 0..2 entries');
-        kinds = denseArray(options.kinds, options.kinds.length, 'Geometry pick kinds').map(kind => {
-          check(kind === 'surface' || kind === 'curve', 'Unknown geometry pick kind');
-          return kind;
-        });
-        check(new Set(kinds).size === kinds.length, 'Duplicate geometry pick kind');
-      }
-    }
-    const rect = this.canvas.getBoundingClientRect();
-    check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for picking');
-    check(xCss <= rect.width && yCss <= rect.height, 'Pick point is outside canvas');
-    if (!kinds.length) return null;
-    const surface = kinds.includes('surface') ? this.pick(xCss, yCss) : null;
-    const backward = unit(subtract(this.camera.eye, this.camera.target));
-    const forward = multiply(backward, -1);
-    const right = unit(cross(this.camera.up, backward));
-    const up = cross(backward, right);
-    const tangent = Math.tan(this.camera.fovY * Math.PI / 360);
-    const aspect = this.canvas.width / this.canvas.height;
-    const depth = (position: Vec3) => dot(subtract(position, this.camera.eye), forward);
-    const project = (position: Vec3, z: number): [number, number] => {
-      const offset = subtract(position, this.camera.eye);
-      return [rect.width * (1 + dot(offset, right) / (z * tangent * aspect)) / 2,
-        rect.height * (1 - dot(offset, up) / (z * tangent)) / 2];
-    };
-    const candidates: { result: ViewerGeometryPick; depth: number; distance: number }[] = [];
-    if (surface) candidates.push({ result: { kind: 'surface', ...surface },
-      depth: depth(surface.positionScene), distance: 0 });
-    for (const entry of kinds.includes('curve') ? this.curves : []) {
-      if (!this.visible({ kind: 'curve', modelId: entry.modelId,
-        curveId: viewerCurveId(entry) })) continue;
-      const sample = entry.sample, curveId = viewerCurveId(entry);
-      const nativeCurve = this.nativeModel(entry.modelId)?.objects.find(object => object.kind === 'curve'
-        && object.id === curveId);
-      const pose = curvePose({ modelId: entry.modelId, curveId }, this.geometryMotion);
-      const displayed = (pointMM: number[]): Vec3 => displayVertex(pointMM as Vec3,
-        pose, this.options.mmToSceneUnit).map(Math.fround) as Vec3;
-      const view = (position: Vec3): Vec3 => {
-        const offset = subtract(position, this.camera.eye);
-        return [dot(offset, right), dot(offset, up), dot(offset, forward)];
-      };
-      const planes = (position: Vec3): number[] => [
-        position[2] - this.camera.near, this.camera.far - position[2],
-        position[0] + position[2] * tangent * aspect,
-        position[2] * tangent * aspect - position[0],
-        position[1] + position[2] * tangent,
-        position[2] * tangent - position[1],
-      ];
-      // Consecutive segments share one displayed endpoint, camera-space point
-      // and six clipping-plane distances; calculate each unique vertex once.
-      let previous = sample.pointsMM.length ? displayed(sample.pointsMM[0]) : null;
-      let previousView = previous === null ? null : view(previous);
-      let previousPlanes = previousView === null ? null : planes(previousView);
-      for (let index = 0; index + 1 < sample.pointsMM.length; index++) {
-        const a = previous!;
-        const b = displayed(sample.pointsMM[index + 1]);
-        const secondView = view(b);
-        const firstPlanes = previousPlanes!;
-        const secondPlanes = planes(secondView);
-        previous = b;
-        previousView = secondView;
-        previousPlanes = secondPlanes;
-        let low = 0, high = 1;
-        for (let plane = 0; plane < firstPlanes.length; plane++) {
-          const start = firstPlanes[plane], end = secondPlanes[plane];
-          if (start < 0 && end < 0) { low = 1; high = 0; break; }
-          if (start < 0 || end < 0) {
-            const boundary = start / (start - end);
-            if (start < 0) low = Math.max(low, boundary);
-            else high = Math.min(high, boundary);
-          }
-        }
-        if (low > high) continue;
-        const first = interpolate(a, b, low), second = interpolate(a, b, high);
-        const zFirst = depth(first), zSecond = depth(second);
-        if (zFirst <= 0 || zSecond <= 0) continue;
-        const screenFirst = project(first, zFirst), screenSecond = project(second, zSecond);
-        const dx = screenSecond[0] - screenFirst[0], dy = screenSecond[1] - screenFirst[1];
-        const lengthSquared = dx * dx + dy * dy;
-        const screenFraction = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1,
-          ((xCss - screenFirst[0]) * dx + (yCss - screenFirst[1]) * dy) / lengthSquared));
-        const closestX = screenFirst[0] + screenFraction * dx;
-        const closestY = screenFirst[1] + screenFraction * dy;
-        const screenDistancePx = Math.hypot(xCss - closestX, yCss - closestY);
-        if (screenDistancePx > tolerance) continue;
-        const denominator = (1 - screenFraction) * zSecond + screenFraction * zFirst;
-        const visibleFraction = denominator === 0 ? 0 : screenFraction * zFirst / denominator;
-        const segmentFraction = low + (high - low) * visibleFraction;
-        const displayPositionScene = interpolate(a, b, segmentFraction);
-        const depthScene = depth(displayPositionScene);
-        const cover = this.packets.length ? this.pick(closestX, closestY) : null;
-        if (cover && depth(cover.positionScene) <= depthScene + 1e-6) continue;
-        const parameterInterval: [number, number] =
-          [sample.parameters[index], sample.parameters[index + 1]];
-        const parameterApprox = parameterInterval[0]
-          + (parameterInterval[1] - parameterInterval[0]) * segmentFraction;
-        check(nativeCurve && nativeCurve.kind === 'curve', 'Displayed Curve has no accepted native authority');
-        const nativePointMM = [...evaluateCurve(nativeCurve, parameterApprox)] as Vec3;
-        candidates.push({ result: { kind: 'curve',
-          ref: { modelId: entry.modelId, curveId }, segmentIndex: index,
-          parameterInterval, parameterApprox, displayPositionScene, nativePointMM,
-          depthScene, screenDistancePx, approximate: true, ambiguous: false },
-        depth: depthScene, distance: screenDistancePx });
-      }
-    }
-    if (!candidates.length) return null;
-    candidates.sort((a, b) => a.depth - b.depth || a.distance - b.distance);
-    const best = candidates[0];
-    const ambiguous = candidates.slice(1).some(candidate =>
-      Math.abs(candidate.depth - best.depth) <= 1e-6
-      && Math.abs(candidate.distance - best.distance) <= 0.5);
-    return { ...best.result, ambiguous: best.result.ambiguous || ambiguous };
+    return pickViewerGeometry(this.pickContext(), pointInput, optionsInput);
   }
   select(input: ViewerRef | null): void {
     this.gpuLive();
