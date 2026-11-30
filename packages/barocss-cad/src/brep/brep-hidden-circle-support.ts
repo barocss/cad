@@ -76,8 +76,12 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
   const cubicPlanes = new WeakMap<BrepFace, Extract<Geometry, { kind: 'plane' }> | null>();
   const cubicPlane = (face: BrepFace): Extract<Geometry, { kind: 'plane' }> | null => {
     if (cubicPlanes.has(face)) return cubicPlanes.get(face)!;
-    const native = cubicRimControlPlane(face, charge), ordinary = native ? null : support(face);
-    const result = native ?? (ordinary?.kind === 'plane' ? ordinary : null);
+    const native = cubicRimControlPlane(face, charge);
+    if (native) { cubicPlanes.set(face, native); return native; }
+    let geometry: Geometry;
+    try { geometry = faceGeometry(face); } catch { cubicPlanes.set(face, null); return null; }
+    const ordinary = geometry.kind === 'plane' ? support(face) : null;
+    const result = ordinary?.kind === 'plane' ? ordinary : null;
     cubicPlanes.set(face, result); return result;
   };
   const qualifies = (curve: Curve, a: BrepFace, b: BrepFace) => {
