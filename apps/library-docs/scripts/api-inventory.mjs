@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve, isAbsolute, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import {
   PACKAGES, CORE_ANCHORS, LIMITS, EXCEPTIONS, issue, compareText, slash,
-  readExportMap, expandExports, validateExceptions, canonicalJSON, checkInventory,
+  readExportMap, expandExports, validateExceptions, compactInventory, canonicalCompactJSON, checkInventory,
 } from './api-inventory-policy.mjs';
 
 export function diskIO() {
@@ -73,12 +73,32 @@ export function collectApiInventory({ repo, ts, io = diskIO() }) {
   }
   const program = ts.createProgram(roots, options, host), checker = program.getTypeChecker();
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
+  const workspacePackages = new Map();
+  const workspaceOrigin = file => {
+    const packagesRoot = join(repo, 'packages');
+    if (!inside(packagesRoot, file)) return null;
+    const rel = slash(relative(packagesRoot, file));
+    const dir = rel.split('/')[0];
+    if (!dir) return null;
+    if (!workspacePackages.has(dir)) {
+      const manifestText = io.read(join(packagesRoot, dir, 'package.json'));
+      let name = null;
+      if (manifestText !== undefined) {
+        try { const parsed = JSON.parse(manifestText); if (typeof parsed?.name === 'string' && parsed.name) name = parsed.name; } catch {}
+      }
+      workspacePackages.set(dir, name);
+    }
+    const name = workspacePackages.get(dir);
+    return name ? { package: name, file: rel.slice(dir.length + 1) } : null;
+  };
   const origin = file => {
     file = resolve(file);
     for (const pkg of PACKAGES) {
       const base = join(repo, pkg.directory);
       if (inside(base, file)) return { package: pkg.name, file: slash(relative(base, file)) };
     }
+    const workspace = workspaceOrigin(file);
+    if (workspace) return workspace;
     if (inside(libDir, file)) return { package: 'typescript', file: 'lib/' + slash(relative(libDir, file)) };
     const parts = slash(file).split('/'), n = parts.lastIndexOf('node_modules');
     if (n >= 0 && parts[n + 1]) {
@@ -382,7 +402,7 @@ export function collectApiInventory({ repo, ts, io = diskIO() }) {
 export function writeExpected(collection, file) {
   const failures = [...collection.issues, ...validateExceptions(EXCEPTIONS)];
   if (failures.length) return { status: 'FAIL', issues: failures, notProven: LIMITS };
-  writeFileSync(file, canonicalJSON(collection.data), { flag: 'wx' });
+  writeFileSync(file, canonicalCompactJSON(compactInventory(collection.data)), { flag: 'wx' });
   return { status: 'GENERATED_FOR_REVIEW', file, notProven: LIMITS };
 }
 

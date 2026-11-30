@@ -1,7 +1,9 @@
 // R7.6 bounded static rules. This policy does not certify all API conventions.
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 export const RULE_IDS = Object.freeze(['EX001', 'EX002', 'EX003', 'DA001', 'IV001', 'IV002']);
+export const DEFAULT_OBSERVED_ROLE = 'unclassified-observed; no policy exemption';
 export const CORE_ANCHORS = Object.freeze(['CadPartOutput', 'CadPartSnapshot']);
 export const PACKAGES = Object.freeze([
   { name: '@barocss/cad', directory: 'packages/barocss-cad' },
@@ -117,6 +119,58 @@ export function validateExceptions(entries) {
   }));
 }
 export function canonicalJSON(data) { return JSON.stringify(data, null, 2) + '\n'; }
+const shapeDigest = shape => createHash('sha256').update(JSON.stringify(shape)).digest('base64url');
+function encodeVariant(exposure, variant) {
+  const cond = variant.conditions.map(c => c.join('.')).join(',');
+  const t = variant.target;
+  const pkg = t.package === exposure.package ? '' : `${t.package}:`;
+  const name = t.name === undefined || t.name === exposure.exportName ? '' : `#${t.name}`;
+  const shape = variant.shape ? shapeDigest(variant.shape) : '';
+  return `${cond}|${pkg}${t.file}${name}:${t.kind}|${shape}`;
+}
+export function compactInventory(data) {
+  const exposures = {};
+  for (const row of data.exposures) {
+    const modKey = `${row.package} ${row.subpath}`;
+    const mod = (exposures[modKey] ??= {});
+    const expKey = row.exportName === null ? '*asset*' : `${row.exportName} [${row.space}]`;
+    const role = row.observedRole && row.observedRole !== DEFAULT_OBSERVED_ROLE ? row.observedRole : undefined;
+    const variants = row.variants.map(v => encodeVariant(row, v));
+    mod[expKey] = role ? { role, variants } : variants.length === 1 ? variants[0] : { variants };
+  }
+  return {
+    schemaVersion: 2,
+    policyVersion: data.policyVersion,
+    typescriptVersion: data.typescriptVersion,
+    packageExports: data.packageExports,
+    coreResultChecks: data.coreResultChecks,
+    exposures,
+  };
+}
+export function canonicalCompactJSON(compact) {
+  const lines = [
+    '{',
+    `  "schemaVersion": ${JSON.stringify(compact.schemaVersion)},`,
+    `  "policyVersion": ${JSON.stringify(compact.policyVersion)},`,
+    `  "typescriptVersion": ${JSON.stringify(compact.typescriptVersion)},`,
+    `  "packageExports": ${JSON.stringify(compact.packageExports)},`,
+    `  "coreResultChecks": ${JSON.stringify(compact.coreResultChecks)},`,
+    '  "exposures": {',
+  ];
+  const modKeys = Object.keys(compact.exposures).sort(compareText);
+  for (let i = 0; i < modKeys.length; i++) {
+    const modKey = modKeys[i], mod = compact.exposures[modKey];
+    const expKeys = Object.keys(mod).sort(compareText);
+    lines.push(`    ${JSON.stringify(modKey)}: {`);
+    for (let j = 0; j < expKeys.length; j++) {
+      const expKey = expKeys[j];
+      lines.push(`      ${JSON.stringify(expKey)}: ${JSON.stringify(mod[expKey])}${j + 1 < expKeys.length ? ',' : ''}`);
+    }
+    lines.push(`    }${i + 1 < modKeys.length ? ',' : ''}`);
+  }
+  lines.push('  }', '}');
+  return lines.join('\n') + '\n';
+}
 function firstDifference(expected, actual, at = '$') {
   if (Object.is(expected, actual)) return null;
   if (typeof expected !== typeof actual || expected === null || actual === null || typeof expected !== 'object') return { path: at, expected, actual };
@@ -134,13 +188,21 @@ function firstDifference(expected, actual, at = '$') {
 export function checkInventory(collection, expected, exceptions = EXCEPTIONS) {
   // Hard rules run before baseline comparison. A matching snapshot cannot waive a violation.
   const issues = [...collection.issues];
-  if (!expected || expected.status === 'NOTGENERATED' || expected.schemaVersion !== 1 || expected.policyVersion !== 1
-    || !Array.isArray(expected.exposures) || expected.exposures.length < 2
+  const isV1 = expected?.schemaVersion === 1;
+  const isV2 = expected?.schemaVersion === 2;
+  const exposureCount = isV1
+    ? (Array.isArray(expected.exposures) ? expected.exposures.length : 0)
+    : isV2 && expected.exposures && typeof expected.exposures === 'object' && !Array.isArray(expected.exposures)
+      ? Object.values(expected.exposures).reduce((sum, mod) => sum + (mod && typeof mod === 'object' && !Array.isArray(mod) ? Object.keys(mod).length : 0), 0)
+      : 0;
+  if (!expected || expected.status === 'NOTGENERATED' || (!isV1 && !isV2) || expected.policyVersion !== 1
+    || exposureCount < 2
     || !Array.isArray(expected.packageExports) || expected.packageExports.length !== PACKAGES.length
     || !Array.isArray(expected.coreResultChecks) || !CORE_ANCHORS.every(name => expected.coreResultChecks.some(row => row.exportName === name))) {
     issues.push(issue('IV001', 'Expected inventory is missing, incomplete or NOTGENERATED'));
   } else {
-    const difference = firstDifference(expected, collection.data);
+    const actual = isV2 ? compactInventory(collection.data) : collection.data;
+    const difference = firstDifference(expected, actual);
     if (difference) issues.push(issue('IV001', 'Canonical public inventory differs', difference));
   }
   issues.push(...validateExceptions(exceptions));

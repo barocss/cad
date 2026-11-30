@@ -3,7 +3,7 @@
 // then node --test on the bundles. The pages include the samples' #region blocks, so what a page shows is code that ran.
 //   node samples/run.mjs [name-filter]
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -14,13 +14,31 @@ const filter = process.argv[2] ?? '';
 const tests = readdirSync(here).filter(f => f.endsWith('.test.mjs') && f.includes(filter)).sort();
 const provider = spawnSync(process.execPath, [join(repo, 'packages/barocss-physics/src/generate-provider.mjs')], { stdio: 'pipe' });
 if (provider.status !== 0) throw new Error(provider.stderr?.toString() || 'Physics provider generation failed');
+
+function packageExportAliases(pkgDir) {
+  const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
+  const aliases = { [pkg.name]: join(pkgDir, 'src') };
+  for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+    if (subpath === '.' || subpath.includes('*')) continue;
+    const resolved = typeof target === 'string'
+      ? target
+      : target?.['barocss-source'] ?? target?.import ?? target?.default;
+    if (typeof resolved === 'string') aliases[pkg.name + subpath.slice(1)] = join(pkgDir, resolved);
+  }
+  return aliases;
+}
+
+const alias = Object.assign(
+  {},
+  ...['barocss-physics', 'barocss-cad', 'barocss-cad-model', 'barocss-gpu'].map(dir => packageExportAliases(join(repo, 'packages', dir))),
+);
 const out = mkdtempSync(join(tmpdir(), 'library-docs-samples-'));
 try {
   await build({
     entryPoints: tests.map(f => join(here, f)), outdir: out, bundle: true, platform: 'node', format: 'esm', target: 'node22',
     // (The samples' own paths, import.meta.dirname among them, stay as written: the bundles are told where they came from.)
     define: { 'import.meta.dirname': JSON.stringify(here) },
-    alias: { '@barocss/physics': join(repo, 'packages/barocss-physics/src'), '@barocss/cad': join(repo, 'packages/barocss-cad/src'), '@barocss/cad-model': join(repo, 'packages/barocss-cad-model/src'), '@barocss/gpu': join(repo, 'packages/barocss-gpu/src') },
+    alias,
     outExtension: { '.js': '.mjs' }, logLevel: 'warning',
     banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   });

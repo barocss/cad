@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { collectApiInventory } from '../scripts/api-inventory.mjs';
-import { checkInventory, canonicalJSON } from '../scripts/api-inventory-policy.mjs';
+import { checkInventory, canonicalJSON, compactInventory, canonicalCompactJSON } from '../scripts/api-inventory-policy.mjs';
 
 const ts = createRequire(join(process.cwd(), 'package.json'))('typescript');
 const sourceCore = [
@@ -412,4 +412,39 @@ test('serializer: empty tuple support cannot waive unresolved types or core call
     const c = f.collect(); assert.ok(hasRule(c, 'DA001'));
     assert.ok(hasRule(checkInventory(c, c.data), 'DA001'));
   });
+});
+
+test('compact v2 snapshot: deterministic, detects structural/export/space drift, and never waives hard rules', () => {
+  const first = fixture('/r76-fixture/alpha'), second = fixture('/another-location/beta');
+  const a = first.collect(), b = second.collect();
+  assertClean(a); assertClean(b);
+  const compactA = compactInventory(a.data), compactB = compactInventory(b.data);
+  const serializedA = canonicalCompactJSON(compactA), serializedB = canonicalCompactJSON(compactB);
+  assert.equal(serializedA, serializedB);
+  assert.equal(serializedA.includes('/r76-fixture/alpha'), false);
+  const parsed = JSON.parse(serializedA);
+  assert.equal(parsed.schemaVersion, 2);
+  assert.equal(checkInventory(a, parsed).status, 'SCOPED_PASS');
+
+  // Structural type drift inside a shape must still trigger IV001 via SHA-256 digest.
+  first.set('packages/barocss-gpu/src/index.ts', 'export interface SceneData { readonly value: string; }');
+  const typeDrift = checkInventory(first.collect(), parsed);
+  assert.ok(hasRule(typeDrift, 'IV001'));
+  assert.match(typeDrift.issues.find(i => i.rule === 'IV001').path, /SceneData/);
+
+  // Export removal or condition order change must trigger IV001.
+  const removed = fixture();
+  removed.set('packages/barocss-gpu/package.json', { name: '@barocss/gpu', exports: { '.': './src/index.ts', './api': './src/api/index.ts' } });
+  assert.ok(hasRule(checkInventory(removed.collect(), parsed), 'IV001'));
+
+  // Matching compact baseline cannot waive a hard rule (DA001).
+  const badCore = fixture();
+  badCore.set('packages/barocss-cad/src/index.ts', sourceCore.replace('readonly id: string;', 'save(): string; readonly id: string;'));
+  const badCollection = badCore.collect();
+  const badResult = checkInventory(badCollection, compactInventory(badCollection.data));
+  assert.equal(badResult.status, 'FAIL');
+  assert.ok(hasRule(badResult, 'DA001'));
+
+  // Empty/incomplete v2 snapshot fails IV001.
+  assert.ok(hasRule(checkInventory(a, { ...parsed, exposures: {} }), 'IV001'));
 });
