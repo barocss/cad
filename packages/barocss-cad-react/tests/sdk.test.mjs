@@ -412,3 +412,100 @@ test('<CadViewport /> encapsulates viewer mount, mesh loading, resize, and unmou
   assert.ok(events.includes('disposeKeyboard'));
   assert.ok(events.includes('disposeViewer'));
 });
+
+test('<CadDrawing /> reuses projected document when only render options change (#1107)', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(
+    h(dsl.Part, null, h(dsl.Box, { id: 'b', width: 30, depth: 20, height: 10 })),
+  );
+  const projectedDocs = [];
+  const svgs = [];
+  const onProjected = (doc, svg) => {
+    projectedDocs.push(doc);
+    svgs.push(svg);
+  };
+
+  await host.render(h(sdk.CadDrawing, { snapshot, view: 'iso', hiddenLines: true, width: 400, height: 300, onProjected }));
+  assert.equal(projectedDocs.length, 1);
+
+  // Toggling hiddenLines and resizing SVG should re-render SVG without re-projecting 3D HLR
+  await host.render(h(sdk.CadDrawing, { snapshot, view: 'iso', hiddenLines: false, width: 800, height: 600, onProjected }));
+  assert.equal(projectedDocs.length, 2);
+  assert.equal(projectedDocs[1], projectedDocs[0], 'GeometryProjectionDocument reference should be preserved across render-only prop changes');
+  assert.notEqual(svgs[1], svgs[0]);
+});
+
+test('<CadViewport /> resizes without recreating viewer and caches per-Brep display meshes (#1107)', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(
+    h(dsl.Box, { id: 'cube', width: 20, depth: 20, height: 20 }),
+  );
+  const first = sdk.snapshotToDisplayMeshes(snapshot, 1, { segmentsPerQuarter: 8 });
+  const second = sdk.snapshotToDisplayMeshes(snapshot, 2, { segmentsPerQuarter: 8 });
+  assert.ok(first && second);
+  assert.equal(second.bodies[0].positions, first.bodies[0].positions, 'unchanged Brep should reuse cached Float32Array positions');
+  assert.equal(second.bodies[0].normals, first.bodies[0].normals);
+  assert.equal(second.bodies[0].indices, first.bodies[0].indices);
+
+  let createCalls = 0;
+  let disposeCalls = 0;
+  const loadCalls = [];
+  const resizeCalls = [];
+  const fakeViewer = {
+    attachPointerControls() { return { dispose() {} }; },
+    attachKeyboardControls() { return { dispose() {} }; },
+    loadDisplayMeshes(input) { loadCalls.push(input); },
+    resize(w, h) { resizeCalls.push(`${w}x${h}`); },
+    dispose() { disposeCalls++; },
+  };
+  const createViewer = async () => { createCalls++; return fakeViewer; };
+
+  await host.render(h(sdk.CadViewport, { snapshot, width: 400, height: 300, devicePixelRatio: 1, tessellationOptions: { segmentsPerQuarter: 8 }, createViewer }));
+  await React.act(async () => { await Promise.resolve(); });
+  assert.equal(createCalls, 1);
+  assert.equal(disposeCalls, 0);
+  assert.equal(loadCalls.length, 1);
+
+  // Changing width/height props and passing a fresh inline tessellationOptions object should resize in-place
+  // without tearing down the viewer or reloading display meshes
+  await host.render(h(sdk.CadViewport, { snapshot, width: 640, height: 480, devicePixelRatio: 1, tessellationOptions: { segmentsPerQuarter: 8 }, createViewer }));
+  assert.equal(createCalls, 1, 'viewer must not be recreated on width/height prop changes');
+  assert.equal(disposeCalls, 0, 'viewer must not be disposed on width/height prop changes');
+  assert.deepEqual(resizeCalls, ['640x480']);
+  assert.equal(loadCalls.length, 1, 'inline equivalent tessellationOptions must not trigger mesh reload');
+});
+
+test('useCadDocument preserves stable EMPTY_OUTPUTS and avoids re-evaluating on inline options (#1107)', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const initialDoc = dsl.compileCadElement(
+    h(dsl.Part, null, h(dsl.Box, { id: 'b', width: 10, depth: 10, height: 10 })),
+  );
+
+  const snapshots = [];
+  const outputsList = [];
+  function Harness({ tick, autoEvaluate }) {
+    void tick;
+    const res = sdk.useCadDocument(initialDoc, { autoEvaluate, evaluationOptions: { profile: false } });
+    snapshots.push(res.snapshot);
+    outputsList.push(res.outputs);
+    return null;
+  }
+
+  await host.render(h(Harness, { tick: 0, autoEvaluate: false }));
+  await host.render(h(Harness, { tick: 1, autoEvaluate: false }));
+  assert.equal(outputsList[0], outputsList[1], 'EMPTY_OUTPUTS reference should stay stable when snapshot is null');
+
+  await host.render(h(Harness, { tick: 2, autoEvaluate: true }));
+  await host.render(h(Harness, { tick: 3, autoEvaluate: true }));
+  assert.ok(snapshots[2] !== null);
+  assert.equal(snapshots[3], snapshots[2], 'inline equivalent evaluationOptions should not trigger full re-evaluation');
+});

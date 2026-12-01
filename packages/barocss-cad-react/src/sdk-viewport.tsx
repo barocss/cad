@@ -6,6 +6,7 @@
 import * as React from 'react';
 import {
   tessellateBrep,
+  type Brep,
   type BrepTessellationOptions,
   type CadPartSnapshot,
 } from '@barocss/cad';
@@ -61,9 +62,37 @@ function clampCanvasSize(cssWidth: number, cssHeight: number, dpr: number): { wi
   return { width, height };
 }
 
+interface CachedDisplayBody {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly indices: Uint32Array;
+}
+
+const brepMeshCache = new WeakMap<Brep, Map<number, CachedDisplayBody>>();
+
+function cachedDisplayBody(brep: Brep, options?: BrepTessellationOptions): CachedDisplayBody {
+  const spqKey = options?.segmentsPerQuarter ?? -1;
+  let bySpq = brepMeshCache.get(brep);
+  const hit = bySpq?.get(spqKey);
+  if (hit) return hit;
+  const mesh = tessellateBrep(brep, options);
+  const entry: CachedDisplayBody = {
+    positions: new Float32Array(mesh.positions),
+    normals: new Float32Array(mesh.normals),
+    indices: mesh.indices,
+  };
+  if (!bySpq) {
+    bySpq = new Map();
+    brepMeshCache.set(brep, bySpq);
+  }
+  bySpq.set(spqKey, entry);
+  return entry;
+}
+
 /**
  * Tessellate a `@barocss/cad` `CadPartSnapshot` into `@barocss/viewer` display meshes.
- * Returns `null` if the snapshot has no output bodies.
+ * Caches per-`Brep` display buffers via WeakMap so unchanged bodies across incremental
+ * re-evaluations are reused in O(1). Returns `null` if the snapshot has no output bodies.
  */
 export function snapshotToDisplayMeshes(
   snapshot: CadPartSnapshot,
@@ -72,12 +101,12 @@ export function snapshotToDisplayMeshes(
 ): ViewerDisplayMeshInputV0 | null {
   if (snapshot.outputs.length === 0) return null;
   const bodies = snapshot.outputs.map(output => {
-    const mesh = tessellateBrep(output.brep, options);
+    const cached = cachedDisplayBody(output.brep, options);
     return {
       bodyId: output.id,
-      positions: new Float32Array(mesh.positions),
-      normals: new Float32Array(mesh.normals),
-      indices: mesh.indices,
+      positions: cached.positions,
+      normals: cached.normals,
+      indices: cached.indices,
     };
   });
   return {
@@ -126,28 +155,41 @@ export function CadViewport({
   onErrorRef.current = onError;
   const onResizeRef = React.useRef(onResize);
   onResizeRef.current = onResize;
+  const widthRef = React.useRef(width);
+  widthRef.current = width;
+  const heightRef = React.useRef(height);
+  heightRef.current = height;
+  const devicePixelRatioRef = React.useRef(devicePixelRatio);
+  devicePixelRatioRef.current = devicePixelRatio;
 
   const bg0 = background[0];
   const bg1 = background[1];
   const bg2 = background[2];
+  const tessSpq = tessellationOptions?.segmentsPerQuarter;
 
   const resolvedMeshes = React.useMemo<ViewerDisplayMeshInputV0 | null>(() => {
     if (meshes !== undefined) return meshes;
     if (!snapshot) return null;
     revisionRef.current += 1;
-    return snapshotToDisplayMeshes(snapshot, revisionRef.current, tessellationOptions);
-  }, [meshes, snapshot, tessellationOptions]);
+    return snapshotToDisplayMeshes(
+      snapshot,
+      revisionRef.current,
+      tessSpq !== undefined ? { segmentsPerQuarter: tessSpq } : undefined,
+    );
+  }, [meshes, snapshot, tessSpq]);
 
   React.useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const getDpr = () => devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const getDpr = () => devicePixelRatioRef.current ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
     const measure = () => {
       const rect = container.getBoundingClientRect();
-      const cssW = rect.width > 0 ? rect.width : (typeof width === 'number' ? width : 300);
-      const cssH = rect.height > 0 ? rect.height : (typeof height === 'number' ? height : 150);
+      const w = widthRef.current;
+      const h = heightRef.current;
+      const cssW = rect.width > 0 ? rect.width : (typeof w === 'number' ? w : 300);
+      const cssH = rect.height > 0 ? rect.height : (typeof h === 'number' ? h : 150);
       return clampCanvasSize(cssW, cssH, getDpr());
     };
 
@@ -231,7 +273,29 @@ export function CadViewport({
       cancelled = true;
       disposeResources();
     };
-  }, [createViewer, mmToSceneUnit, bg0, bg1, bg2, interactive, devicePixelRatio, width, height]);
+  }, [createViewer, mmToSceneUnit, bg0, bg1, bg2, interactive]);
+
+  // Resize an existing viewer cleanly when width/height/DPR props change without recreating the WebGPU context.
+  React.useEffect(() => {
+    const viewer = viewerRef.current;
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!viewer || !canvas || !container) return;
+    const dpr = devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const rect = container.getBoundingClientRect();
+    const cssW = rect.width > 0 ? rect.width : (typeof width === 'number' ? width : 300);
+    const cssH = rect.height > 0 ? rect.height : (typeof height === 'number' ? height : 150);
+    const next = clampCanvasSize(cssW, cssH, dpr);
+    if (next.width === canvas.width && next.height === canvas.height) return;
+    canvas.width = next.width;
+    canvas.height = next.height;
+    try {
+      viewer.resize(next.width, next.height);
+      onResizeRef.current?.(next);
+    } catch (cause) {
+      onErrorRef.current?.(toError(cause));
+    }
+  }, [width, height, devicePixelRatio, readyToken]);
 
   React.useEffect(() => {
     const viewer = viewerRef.current;

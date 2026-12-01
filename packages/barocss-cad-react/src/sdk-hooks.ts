@@ -55,6 +55,8 @@ function resolveInitialDocument(initial?: CadPartDocument | (() => CadPartDocume
   return typeof initial === 'function' ? initial() : initial;
 }
 
+const EMPTY_OUTPUTS: readonly CadPartOutput[] = [];
+
 function toError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
@@ -69,7 +71,17 @@ export function useCadDocument(
 ): UseCadDocumentResult {
   const maxHistory = options.maxHistory ?? 100;
   const autoEvaluate = options.autoEvaluate ?? true;
-  const evaluationOptions = options.evaluationOptions;
+  const rawEvalOpts = options.evaluationOptions;
+  const optFacetExplode = rawEvalOpts?.facetExplodeTriangles;
+  const optProfile = rawEvalOpts?.profile;
+  const hasEvalOpts = rawEvalOpts !== undefined && (optFacetExplode !== undefined || optProfile !== undefined);
+  const stableEvaluationOptions = React.useMemo<CadPartEvaluationOptions | undefined>(() => {
+    if (!hasEvalOpts) return undefined;
+    return {
+      ...(optFacetExplode !== undefined ? { facetExplodeTriangles: optFacetExplode } : {}),
+      ...(optProfile !== undefined ? { profile: optProfile } : {}),
+    };
+  }, [hasEvalOpts, optFacetExplode, optProfile]);
 
   const initialRef = React.useRef<CadPartDocument | null>(null);
   if (initialRef.current === null) {
@@ -90,15 +102,15 @@ export function useCadDocument(
     }
     try {
       const prev = prevSnapshotRef.current;
-      const snapshot = prev && evaluationOptions === undefined
+      const snapshot = prev && stableEvaluationOptions === undefined
         ? reevaluate(prev, { document: history.present })
-        : evaluateCadPart(history.present, undefined, evaluationOptions);
+        : evaluateCadPart(history.present, undefined, stableEvaluationOptions);
       prevSnapshotRef.current = snapshot;
       return { snapshot, error: null };
     } catch (cause) {
       return { snapshot: null, error: toError(cause) };
     }
-  }, [history.present, autoEvaluate, evaluationOptions]);
+  }, [history.present, autoEvaluate, stableEvaluationOptions]);
 
   const commit = React.useCallback(
     (updater: (prev: CadPartDocument) => CadPartDocument) => {
@@ -223,7 +235,7 @@ export function useCadDocument(
   return {
     document: history.present,
     snapshot: evaluation.snapshot,
-    outputs: evaluation.snapshot?.outputs ?? [],
+    outputs: evaluation.snapshot?.outputs ?? EMPTY_OUTPUTS,
     error: evaluation.error,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
