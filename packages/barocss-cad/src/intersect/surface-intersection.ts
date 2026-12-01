@@ -187,12 +187,13 @@ function edgeTriCrossing(
   if (w < 0 || w > 1) return;
   out.push([px + dx * w, py + dy * w, pz + dz * w]);
 }
-function triangleCrossings(t1: Point[], t2: Point[], out: Point[]): void {
+/** Points where two triangles cross (zero-alloc scalar Möller–Trumbore on edges, appends into `out`). */
+function triangleCrossingsScalar(
+  a0x: number, a0y: number, a0z: number, a1x: number, a1y: number, a1z: number, a2x: number, a2y: number, a2z: number,
+  b0x: number, b0y: number, b0z: number, b1x: number, b1y: number, b1z: number, b2x: number, b2y: number, b2z: number,
+  out: Point[],
+): void {
   out.length = 0;
-  const a0 = t1[0], a1 = t1[1], a2 = t1[2];
-  const b0 = t2[0], b1 = t2[1], b2 = t2[2];
-  const a0x = a0[0], a0y = a0[1], a0z = a0[2], a1x = a1[0], a1y = a1[1], a1z = a1[2], a2x = a2[0], a2y = a2[1], a2z = a2[2];
-  const b0x = b0[0], b0y = b0[1], b0z = b0[2], b1x = b1[0], b1y = b1[1], b1z = b1[2], b2x = b2[0], b2y = b2[1], b2z = b2[2];
   edgeTriCrossing(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, out);
   edgeTriCrossing(b0x, b0y, b0z, b1x, b1y, b1z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, out);
   edgeTriCrossing(a1x, a1y, a1z, a2x, a2y, a2z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, out);
@@ -201,55 +202,105 @@ function triangleCrossings(t1: Point[], t2: Point[], out: Point[]): void {
   edgeTriCrossing(b2x, b2y, b2z, b0x, b0y, b0z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, out);
 }
 
-/** All intersection chains of two patches within their boxes. `step` is the marching step in mm. */
-interface GridTriangle { readonly pts: Point[]; readonly uv: XY[]; readonly min: Point; readonly max: Point }
-/** Flat (n+1)x(n+1) patch evaluation grid: 5 doubles per sample [u, v, x, y, z] + AABB + extent from (0,0). */
+/** Flat (n+1)x(n+1) patch evaluation grid: 5 doubles per sample [u, v, x, y, z] + per-row AABBs + patch AABB + extent. */
 interface FlatPatchGrid {
   readonly data: Float64Array;
+  readonly rowBoxes: Float64Array;
   readonly min: Point;
   readonly max: Point;
   readonly extent: number;
 }
+interface FlatTriBuf {
+  offs: Int32Array;
+  boxes: Float64Array;
+  cap: number;
+}
+function ensureFlatTriBuf(buf: FlatTriBuf, need: number): void {
+  if (buf.cap >= need) return;
+  buf.cap = need;
+  buf.offs = new Int32Array(need * 3);
+  buf.boxes = new Float64Array(need * 6);
+}
+const _taBuf: FlatTriBuf = { offs: new Int32Array(24 * 24 * 2 * 3), boxes: new Float64Array(24 * 24 * 2 * 6), cap: 24 * 24 * 2 };
+const _tbBuf: FlatTriBuf = { offs: new Int32Array(24 * 24 * 2 * 3), boxes: new Float64Array(24 * 24 * 2 * 6), cap: 24 * 24 * 2 };
+let _tbOrder = new Int32Array(24 * 24 * 2);
+let _tbMinA = new Float64Array(24 * 24 * 2);
+let _tbMaxA = new Float64Array(24 * 24 * 2);
+let _tbPrefixMax = new Float64Array(24 * 24 * 2);
+
 const patchGridCache = new WeakMap<Patch, { n: number; u0: number; v0: number; u1: number; v1: number; grid: FlatPatchGrid }>();
-/** A grid's triangles overlapping the partner box [ox0,oy0,oz0]..[ox1,oy1,oz1], allocated only when they overlap. */
-function gridTrianglesInBox(
-  data: Float64Array, n: number,
+/** Fill flat triangle offset/AABB buffers for all grid triangles overlapping [ox0..oz1], with per-row AABB culling. */
+function fillGridTrianglesInBox(
+  grid: FlatPatchGrid, n: number,
   ox0: number, oy0: number, oz0: number, ox1: number, oy1: number, oz1: number,
-): GridTriangle[] {
-  const out: GridTriangle[] = [];
+  buf: FlatTriBuf,
+): number {
+  ensureFlatTriBuf(buf, n * n * 2);
+  const data = grid.data, rowBoxes = grid.rowBoxes, offs = buf.offs, boxes = buf.boxes;
   const stride = (n + 1) * 5;
-  const pushIf = (o0: number, o1: number, o2: number) => {
-    const ax = data[o0 + 2], ay = data[o0 + 3], az = data[o0 + 4];
-    const bx = data[o1 + 2], by = data[o1 + 3], bz = data[o1 + 4];
-    const cx = data[o2 + 2], cy = data[o2 + 3], cz = data[o2 + 4];
-    const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
-    if (minX > ox1) return;
-    const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
-    if (maxX < ox0) return;
-    const minY = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
-    if (minY > oy1) return;
-    const maxY = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
-    if (maxY < oy0) return;
-    const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
-    if (minZ > oz1) return;
-    const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
-    if (maxZ < oz0) return;
-    out.push({
-      pts: [[ax, ay, az], [bx, by, bz], [cx, cy, cz]],
-      uv: [[data[o0], data[o0 + 1]], [data[o1], data[o1 + 1]], [data[o2], data[o2 + 1]]],
-      min: [minX, minY, minZ],
-      max: [maxX, maxY, maxZ],
-    });
-  };
+  let count = 0;
   for (let i = 0; i < n; i++) {
+    const rb = i * 6;
+    if (rowBoxes[rb] > ox1 || rowBoxes[rb + 3] < ox0 || rowBoxes[rb + 1] > oy1 || rowBoxes[rb + 4] < oy0 || rowBoxes[rb + 2] > oz1 || rowBoxes[rb + 5] < oz0) continue;
     const row0 = i * stride, row1 = row0 + stride;
     for (let j = 0; j < n; j++) {
       const c00 = row0 + j * 5, c10 = row1 + j * 5, c11 = c10 + 5, c01 = c00 + 5;
-      pushIf(c00, c10, c11);
-      pushIf(c00, c11, c01);
+      const p00x = data[c00 + 2], p00y = data[c00 + 3], p00z = data[c00 + 4];
+      const p11x = data[c11 + 2], p11y = data[c11 + 3], p11z = data[c11 + 4];
+      const xLo01 = p00x < p11x ? p00x : p11x, xHi01 = p00x > p11x ? p00x : p11x;
+      const yLo01 = p00y < p11y ? p00y : p11y, yHi01 = p00y > p11y ? p00y : p11y;
+      const zLo01 = p00z < p11z ? p00z : p11z, zHi01 = p00z > p11z ? p00z : p11z;
+      // Triangle 1: (c00, c10, c11)
+      const p10x = data[c10 + 2], minX1 = p10x < xLo01 ? p10x : xLo01;
+      if (minX1 <= ox1) {
+        const maxX1 = p10x > xHi01 ? p10x : xHi01;
+        if (maxX1 >= ox0) {
+          const p10y = data[c10 + 3], minY1 = p10y < yLo01 ? p10y : yLo01;
+          if (minY1 <= oy1) {
+            const maxY1 = p10y > yHi01 ? p10y : yHi01;
+            if (maxY1 >= oy0) {
+              const p10z = data[c10 + 4], minZ1 = p10z < zLo01 ? p10z : zLo01;
+              if (minZ1 <= oz1) {
+                const maxZ1 = p10z > zHi01 ? p10z : zHi01;
+                if (maxZ1 >= oz0) {
+                  const o3 = count * 3, o6 = count * 6;
+                  offs[o3] = c00; offs[o3 + 1] = c10; offs[o3 + 2] = c11;
+                  boxes[o6] = minX1; boxes[o6 + 1] = minY1; boxes[o6 + 2] = minZ1;
+                  boxes[o6 + 3] = maxX1; boxes[o6 + 4] = maxY1; boxes[o6 + 5] = maxZ1;
+                  count++;
+                }
+              }
+            }
+          }
+        }
+      }
+      // Triangle 2: (c00, c11, c01)
+      const p01x = data[c01 + 2], minX2 = p01x < xLo01 ? p01x : xLo01;
+      if (minX2 <= ox1) {
+        const maxX2 = p01x > xHi01 ? p01x : xHi01;
+        if (maxX2 >= ox0) {
+          const p01y = data[c01 + 3], minY2 = p01y < yLo01 ? p01y : yLo01;
+          if (minY2 <= oy1) {
+            const maxY2 = p01y > yHi01 ? p01y : yHi01;
+            if (maxY2 >= oy0) {
+              const p01z = data[c01 + 4], minZ2 = p01z < zLo01 ? p01z : zLo01;
+              if (minZ2 <= oz1) {
+                const maxZ2 = p01z > zHi01 ? p01z : zHi01;
+                if (maxZ2 >= oz0) {
+                  const o3 = count * 3, o6 = count * 6;
+                  offs[o3] = c00; offs[o3 + 1] = c11; offs[o3 + 2] = c01;
+                  boxes[o6] = minX2; boxes[o6 + 1] = minY2; boxes[o6 + 2] = minZ2;
+                  boxes[o6 + 3] = maxX2; boxes[o6 + 4] = maxY2; boxes[o6 + 5] = maxZ2;
+                  count++;
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
-  return out;
+  return count;
 }
 const boxesMeet = (t: { min: Point; max: Point }, b: { min: Point; max: Point }, tol: number) =>
   t.max[0] >= b.min[0] - tol && t.min[0] <= b.max[0] + tol && t.max[1] >= b.min[1] - tol && t.min[1] <= b.max[1] + tol && t.max[2] >= b.min[2] - tol && t.min[2] <= b.max[2] + tol;
@@ -348,10 +399,12 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     if (hit && hit.n === n && hit.u0 === u0 && hit.v0 === v0 && hit.u1 === u1 && hit.v1 === v1) return hit.grid;
     const du = u1 - u0, dv = v1 - v0, count = (n + 1) * (n + 1);
     const data = new Float64Array(count * 5);
+    const vRowMinMax = new Float64Array((n + 1) * 6);
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     let o0x = 0, o0y = 0, o0z = 0, ext = 0, off = 0;
     for (let i = 0; i <= n; i++) {
       const pu = u0 + du * i / n;
+      let rx0 = Infinity, ry0 = Infinity, rz0 = Infinity, rx1 = -Infinity, ry1 = -Infinity, rz1 = -Infinity;
       for (let j = 0; j <= n; j++) {
         const pv = v0 + dv * j / n;
         if (!(Number.isFinite(pu) && Number.isFinite(pv))) throw new SurfaceIntersectionError('grid parameters must be finite');
@@ -367,13 +420,29 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           const d = Math.hypot(px - o0x, py - o0y, pz - o0z);
           if (d > ext) ext = d;
         }
-        if (px < x0) x0 = px; if (px > x1) x1 = px;
-        if (py < y0) y0 = py; if (py > y1) y1 = py;
-        if (pz < z0) z0 = pz; if (pz > z1) z1 = pz;
+        if (px < rx0) rx0 = px; if (px > rx1) rx1 = px;
+        if (py < ry0) ry0 = py; if (py > ry1) ry1 = py;
+        if (pz < rz0) rz0 = pz; if (pz > rz1) rz1 = pz;
         off += 5;
       }
+      const ro = i * 6;
+      vRowMinMax[ro] = rx0; vRowMinMax[ro + 1] = ry0; vRowMinMax[ro + 2] = rz0;
+      vRowMinMax[ro + 3] = rx1; vRowMinMax[ro + 4] = ry1; vRowMinMax[ro + 5] = rz1;
+      if (rx0 < x0) x0 = rx0; if (rx1 > x1) x1 = rx1;
+      if (ry0 < y0) y0 = ry0; if (ry1 > y1) y1 = ry1;
+      if (rz0 < z0) z0 = rz0; if (rz1 > z1) z1 = rz1;
     }
-    const grid: FlatPatchGrid = { data, min: [x0, y0, z0], max: [x1, y1, z1], extent: ext };
+    const rowBoxes = new Float64Array(n * 6);
+    for (let i = 0; i < n; i++) {
+      const r0 = i * 6, r1 = r0 + 6;
+      rowBoxes[r0] = vRowMinMax[r0] < vRowMinMax[r1] ? vRowMinMax[r0] : vRowMinMax[r1];
+      rowBoxes[r0 + 1] = vRowMinMax[r0 + 1] < vRowMinMax[r1 + 1] ? vRowMinMax[r0 + 1] : vRowMinMax[r1 + 1];
+      rowBoxes[r0 + 2] = vRowMinMax[r0 + 2] < vRowMinMax[r1 + 2] ? vRowMinMax[r0 + 2] : vRowMinMax[r1 + 2];
+      rowBoxes[r0 + 3] = vRowMinMax[r0 + 3] > vRowMinMax[r1 + 3] ? vRowMinMax[r0 + 3] : vRowMinMax[r1 + 3];
+      rowBoxes[r0 + 4] = vRowMinMax[r0 + 4] > vRowMinMax[r1 + 4] ? vRowMinMax[r0 + 4] : vRowMinMax[r1 + 4];
+      rowBoxes[r0 + 5] = vRowMinMax[r0 + 5] > vRowMinMax[r1 + 5] ? vRowMinMax[r0 + 5] : vRowMinMax[r1 + 5];
+    }
+    const grid: FlatPatchGrid = { data, rowBoxes, min: [x0, y0, z0], max: [x1, y1, z1], extent: ext };
     patchGridCache.set(P, { n, u0, v0, u1, v1, grid });
     return grid;
   };
@@ -384,63 +453,81 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   // Facet crossings, refined onto both surfaces only when reached (most lie on a chain traced by then).
   const raw: { x: Point; ua: XY; ub: XY }[] = [];
   if (boxesMeet(bA, bB, tol)) {
-    const TA = gridTrianglesInBox(GA.data, n, bB.min[0] - tol, bB.min[1] - tol, bB.min[2] - tol, bB.max[0] + tol, bB.max[1] + tol, bB.max[2] + tol);
-    const TB = gridTrianglesInBox(GB.data, n, bA.min[0] - tol, bA.min[1] - tol, bA.min[2] - tol, bA.max[0] + tol, bA.max[1] + tol, bA.max[2] + tol);
-    if (TA.length && TB.length) {
+    const taCount = fillGridTrianglesInBox(GA, n, bB.min[0] - tol, bB.min[1] - tol, bB.min[2] - tol, bB.max[0] + tol, bB.max[1] + tol, bB.max[2] + tol, _taBuf);
+    const tbCount = fillGridTrianglesInBox(GB, n, bA.min[0] - tol, bA.min[1] - tol, bA.min[2] - tol, bA.max[0] + tol, bA.max[1] + tol, bA.max[2] + tol, _tbBuf);
+    if (taCount && tbCount) {
       // Sweep-and-prune along TB's widest axis with prefix-max pruning; sort matched indices back into
       // original TB order so raw seeds are emitted in the exact same order (bit-identical).
       const sx = bB.max[0] - bB.min[0], sy = bB.max[1] - bB.min[1], sz = bB.max[2] - bB.min[2];
       const axis = sx >= sy && sx >= sz ? 0 : sy >= sz ? 1 : 2;
-      const order = new Int32Array(TB.length);
-      for (let j = 0; j < TB.length; j++) order[j] = j;
-      order.sort((i, j) => TB[i].min[axis] - TB[j].min[axis]);
-      const tbMinA = new Float64Array(TB.length), tbMaxA = new Float64Array(TB.length), tbPrefixMax = new Float64Array(TB.length);
+      if (_tbOrder.length < tbCount) {
+        _tbOrder = new Int32Array(tbCount);
+        _tbMinA = new Float64Array(tbCount);
+        _tbMaxA = new Float64Array(tbCount);
+        _tbPrefixMax = new Float64Array(tbCount);
+      }
+      const order = _tbOrder.subarray(0, tbCount);
+      const tbBoxes = _tbBuf.boxes, tbOffs = _tbBuf.offs;
+      const taBoxes = _taBuf.boxes, taOffs = _taBuf.offs;
+      const dataA = GA.data, dataB = GB.data;
+      for (let j = 0; j < tbCount; j++) order[j] = j;
+      order.sort((i, j) => tbBoxes[i * 6 + axis] - tbBoxes[j * 6 + axis]);
       let runMax = -Infinity;
-      for (let k = 0; k < TB.length; k++) {
-        const t = TB[order[k]];
-        tbMinA[k] = t.min[axis];
-        const mx = t.max[axis];
-        tbMaxA[k] = mx;
+      for (let k = 0; k < tbCount; k++) {
+        const b6 = order[k] * 6;
+        _tbMinA[k] = tbBoxes[b6 + axis];
+        const mx = tbBoxes[b6 + 3 + axis];
+        _tbMaxA[k] = mx;
         if (mx > runMax) runMax = mx;
-        tbPrefixMax[k] = runMax;
+        _tbPrefixMax[k] = runMax;
       }
       const hits: number[] = [];
       const crossingsBuf: Point[] = [];
-      for (let ia = 0; ia < TA.length; ia++) {
-        const a = TA[ia];
-        const aMin0 = a.min[0] - tol, aMax0 = a.max[0] + tol;
-        const aMin1 = a.min[1] - tol, aMax1 = a.max[1] + tol;
-        const aMin2 = a.min[2] - tol, aMax2 = a.max[2] + tol;
-        const loLim = a.min[axis] - tol, hiLim = a.max[axis] + tol;
-        // Binary search upper bound: largest k with tbMinA[k] <= hiLim
-        let lo = 0, hi = TB.length;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (tbMinA[mid] <= hiLim) lo = mid + 1; else hi = mid; }
+      for (let ia = 0; ia < taCount; ia++) {
+        const a6 = ia * 6;
+        const aMin0 = taBoxes[a6] - tol, aMax0 = taBoxes[a6 + 3] + tol;
+        const aMin1 = taBoxes[a6 + 1] - tol, aMax1 = taBoxes[a6 + 4] + tol;
+        const aMin2 = taBoxes[a6 + 2] - tol, aMax2 = taBoxes[a6 + 5] + tol;
+        const loLim = taBoxes[a6 + axis] - tol, hiLim = taBoxes[a6 + 3 + axis] + tol;
+        // Binary search upper bound: largest k with _tbMinA[k] <= hiLim
+        let lo = 0, hi = tbCount;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (_tbMinA[mid] <= hiLim) lo = mid + 1; else hi = mid; }
         hits.length = 0;
         for (let k = lo - 1; k >= 0; k--) {
-          if (tbPrefixMax[k] < loLim) break;
-          if (tbMaxA[k] < loLim) continue;
-          const orig = order[k], b = TB[orig];
-          if (b.max[0] < aMin0 || b.min[0] > aMax0 || b.max[1] < aMin1 || b.min[1] > aMax1 || b.max[2] < aMin2 || b.min[2] > aMax2) continue;
+          if (_tbPrefixMax[k] < loLim) break;
+          if (_tbMaxA[k] < loLim) continue;
+          const orig = order[k], b6 = orig * 6;
+          if (tbBoxes[b6 + 3] < aMin0 || tbBoxes[b6] > aMax0 || tbBoxes[b6 + 4] < aMin1 || tbBoxes[b6 + 1] > aMax1 || tbBoxes[b6 + 5] < aMin2 || tbBoxes[b6 + 2] > aMax2) continue;
           hits.push(orig);
         }
         if (!hits.length) continue;
         if (hits.length > 1) hits.sort((x, y) => x - y);
-        const ap0 = a.pts[0], ap1 = a.pts[1], ap2 = a.pts[2];
-        const au0 = ap1[0] - ap0[0], au1 = ap1[1] - ap0[1], au2 = ap1[2] - ap0[2];
-        const av0 = ap2[0] - ap0[0], av1 = ap2[1] - ap0[1], av2 = ap2[2] - ap0[2];
+        const a3 = ia * 3, ao0 = taOffs[a3], ao1 = taOffs[a3 + 1], ao2 = taOffs[a3 + 2];
+        const a0x = dataA[ao0 + 2], a0y = dataA[ao0 + 3], a0z = dataA[ao0 + 4];
+        const a1x = dataA[ao1 + 2], a1y = dataA[ao1 + 3], a1z = dataA[ao1 + 4];
+        const a2x = dataA[ao2 + 2], a2y = dataA[ao2 + 3], a2z = dataA[ao2 + 4];
+        const au0 = a1x - a0x, au1 = a1y - a0y, au2 = a1z - a0z;
+        const av0 = a2x - a0x, av1 = a2y - a0y, av2 = a2z - a0z;
         const nax = au1 * av2 - au2 * av1, nay = au2 * av0 - au0 * av2, naz = au0 * av1 - au1 * av0;
         const naLen = Math.hypot(nax, nay, naz);
+        let uaCache: XY | null = null;
         for (let hIdx = 0; hIdx < hits.length; hIdx++) {
-          const b = TB[hits[hIdx]];
+          const b3 = hits[hIdx] * 3, bo0 = tbOffs[b3], bo1 = tbOffs[b3 + 1], bo2 = tbOffs[b3 + 2];
           // Facets nearly parallel are a tangency or one surface twice: no curve to trace there.
-          const bp0 = b.pts[0], bp1 = b.pts[1], bp2 = b.pts[2];
-          const bu0 = bp1[0] - bp0[0], bu1 = bp1[1] - bp0[1], bu2 = bp1[2] - bp0[2];
-          const bv0 = bp2[0] - bp0[0], bv1 = bp2[1] - bp0[1], bv2 = bp2[2] - bp0[2];
+          const b0x = dataB[bo0 + 2], b0y = dataB[bo0 + 3], b0z = dataB[bo0 + 4];
+          const b1x = dataB[bo1 + 2], b1y = dataB[bo1 + 3], b1z = dataB[bo1 + 4];
+          const b2x = dataB[bo2 + 2], b2y = dataB[bo2 + 3], b2z = dataB[bo2 + 4];
+          const bu0 = b1x - b0x, bu1 = b1y - b0y, bu2 = b1z - b0z;
+          const bv0 = b2x - b0x, bv1 = b2y - b0y, bv2 = b2z - b0z;
           const nbx = bu1 * bv2 - bu2 * bv1, nby = bu2 * bv0 - bu0 * bv2, nbz = bu0 * bv1 - bu1 * bv0;
           const nbLen = Math.hypot(nbx, nby, nbz);
           if (Math.hypot(nay * nbz - naz * nby, naz * nbx - nax * nbz, nax * nby - nay * nbx) <= 1e-4 * naLen * nbLen) continue;
-          triangleCrossings(a.pts, b.pts, crossingsBuf);
-          for (let ci = 0; ci < crossingsBuf.length; ci++) raw.push({ x: crossingsBuf[ci], ua: a.uv[0], ub: b.uv[0] });
+          triangleCrossingsScalar(a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, crossingsBuf);
+          if (crossingsBuf.length) {
+            const ua = uaCache ?? (uaCache = [dataA[ao0], dataA[ao0 + 1]]);
+            const ub: XY = [dataB[bo0], dataB[bo0 + 1]];
+            for (let ci = 0; ci < crossingsBuf.length; ci++) raw.push({ x: crossingsBuf[ci], ua, ub });
+          }
         }
       }
     }
