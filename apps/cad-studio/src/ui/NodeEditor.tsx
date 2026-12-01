@@ -207,8 +207,13 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   });
   const diameterField = fields.find(field => field.kind === 'number' && field.key === 'dia');
   const countersinkField = fields.find(field => field.kind === 'number' && field.key === 'csk');
+  const depthField = fields.find(field => field.kind === 'number' && field.key === 'depth');
   const countersinkProblem = node?.kind === 'hole' && diameterField?.kind === 'number' && countersinkField?.kind === 'number'
-    ? countersinkHistoryProblem(typed.dia ?? diameterField.get(draft), typed.csk ?? countersinkField.get(draft)) : null;
+    ? countersinkHistoryProblem(
+      typed.dia ?? diameterField.get(draft),
+      typed.csk ?? countersinkField.get(draft),
+      depthField?.kind === 'number' ? (typed.depth ?? depthField.get(draft)) : undefined,
+    ) : null;
   const opposedLengths = new Map(sameOpposedLengthScope ? fields.flatMap(field => {
     const raw = typed[field.key];
     const problem = raw?.trim() ? inspectHistoryOpposingLength(nodes, draft, index, field.key, Number(raw)) : undefined;
@@ -439,7 +444,8 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
         const interiorId = `history-fillet-interior-${f.key}`;
         const opposedLength = opposedLengths.get(f.key);
         const opposedId = `${opposedLengthErrorId}-${f.key}`;
-        const description = [opposedLength && opposedId, rangeId, guideId, interiorProblem && interiorId, f.key === 'csk' && countersinkProblem && countersinkErrorId, failedGuideX && `${guideDescriptionId}-gap`].filter(Boolean).join(' ') || undefined;
+        const countersinkFieldInvalid = (f.key === 'csk' && !!countersinkProblem) || (f.key === 'depth' && !!countersinkProblem?.startsWith('Depth'));
+        const description = [opposedLength && opposedId, rangeId, guideId, interiorProblem && interiorId, countersinkFieldInvalid && countersinkErrorId, failedGuideX && `${guideDescriptionId}-gap`].filter(Boolean).join(' ') || undefined;
         const selectedGuide = f.kind === 'choice' && f.key === 'loftGuide' && sameDraftScope
           ? f.options.find(option => option.value === loftGuideChoice)?.value : undefined;
         const refusedHistoryField = current?.error?.historyField === f.key;
@@ -483,7 +489,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                     e.preventDefault(); e.stopPropagation(); setExprDraft(null);
                   }
                 }} />
-            : <input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || (f.key === 'csk' && !!countersinkProblem) || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)}
+            : <input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || countersinkFieldInvalid || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)}
                 onKeyDown={e => {
                   if (e.metaKey || e.ctrlKey || e.altKey) return;
                   if (isExpressionTriggerKey(e.key)) {
