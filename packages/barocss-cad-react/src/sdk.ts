@@ -30,3 +30,8 @@ export type {
   ViewerFactory,
   CadViewportProps,
 } from './sdk-viewport.js';
+export type {
+  ProjectionItem,
+  ViewId,
+  GeometryProjectionDocument,
+} from '@barocss/cad-projection';
