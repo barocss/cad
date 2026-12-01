@@ -17,7 +17,7 @@ import { circleFromCommonWeightGauge } from './brep-circle-gauge.js';
 //                      turns by more than 1.5 steps bisected conformingly
 //   other faces        refused (BrepError GEOMETRY): poles, seams inside one face, edges off the surface
 import { BrepError, type Brep, type BrepCoedge, type BrepEdge } from './brep-core.js';
-import { evaluateCurve, curveDomain, evaluateSurface, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { evaluateCurve, curveDomain, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
@@ -471,23 +471,201 @@ function ruledFrame(S: Surface) {
   let f = ruledFrames.get(S); if (!f) ruledFrames.set(S, f = makeRuledFrame(S));
   return f;
 }
+const INV_PHI = (Math.sqrt(5) - 1) / 2;
+const INV_PHI2 = 1 - INV_PHI;
+// Reusable module-private scratch buffers for non-reentrant hot loops (newtonUV, invert, normalAt, ruledFrame).
+const _d1 = new Float64Array(9);
+const _p0 = new Float64Array(3);
+const _pa = new Float64Array(3);
+const _pb = new Float64Array(3);
+const _n0 = new Float64Array(3);
+const _n1 = new Float64Array(3);
+const _uvTmp = new Float64Array(2);
+const _rfTmp = new Float64Array(3);
+
+const edgeKey = (a: number, b: number) => a < b ? a * 1e7 + b : b * 1e7 + a;
+
+/**
+ * Lightweight flat 2-slot edge-to-triangle adjacency avoiding per-edge Set allocations and spread churn.
+ * Preserves exact insertion order, duplicate suppression, and `capacity.check('adjacency', ...)` semantics,
+ * with a lazy overflow map only if a degenerate non-manifold edge ever has > 2 incident triangles.
+ */
+function createEdgeAdjacency(initialEdges: number, faceId: string, capacity?: NativeMeshPreparationGuard) {
+  const edgeSlot = new Map<number, number>();
+  let cap = Math.max(64, initialEdges);
+  let s0 = new Int32Array(cap).fill(-1);
+  let s1 = new Int32Array(cap).fill(-1);
+  let count = 0;
+  let extra: Map<number, number[]> | null = null;
+  const grow = () => {
+    const nextCap = cap * 2;
+    const next0 = new Int32Array(nextCap).fill(-1);
+    const next1 = new Int32Array(nextCap).fill(-1);
+    next0.set(s0);
+    next1.set(s1);
+    s0 = next0;
+    s1 = next1;
+    cap = nextCap;
+  };
+  const linkEdge = (k: number, t: number) => {
+    let slot = edgeSlot.get(k);
+    if (slot === undefined) {
+      capacity?.check('adjacency', faceId, count + 1);
+      if (count === cap) grow();
+      slot = count++;
+      edgeSlot.set(k, slot);
+      s0[slot] = t;
+      return;
+    }
+    const a = s0[slot];
+    if (a === -1) { s0[slot] = t; return; }
+    if (a === t) return;
+    const b = s1[slot];
+    if (b === -1) { s1[slot] = t; return; }
+    if (b === t) return;
+    let ex = extra?.get(slot);
+    if (!ex) {
+      if (!extra) extra = new Map();
+      ex = [];
+      extra.set(slot, ex);
+    }
+    if (!ex.includes(t)) ex.push(t);
+  };
+  const unlinkEdge = (k: number, t: number) => {
+    const slot = edgeSlot.get(k);
+    if (slot === undefined) return;
+    if (s0[slot] === t) {
+      s0[slot] = s1[slot];
+      const ex = extra?.get(slot);
+      if (ex && ex.length > 0) {
+        s1[slot] = ex.shift()!;
+        if (ex.length === 0) extra!.delete(slot);
+      } else {
+        s1[slot] = -1;
+      }
+      return;
+    }
+    if (s1[slot] === t) {
+      const ex = extra?.get(slot);
+      if (ex && ex.length > 0) {
+        s1[slot] = ex.shift()!;
+        if (ex.length === 0) extra!.delete(slot);
+      } else {
+        s1[slot] = -1;
+      }
+      return;
+    }
+    const ex = extra?.get(slot);
+    if (ex) {
+      const idx = ex.indexOf(t);
+      if (idx >= 0) {
+        ex.splice(idx, 1);
+        if (ex.length === 0) extra!.delete(slot);
+      }
+    }
+  };
+  const link = (a: number, b: number, c: number, t: number) => {
+    linkEdge(edgeKey(a, b), t);
+    linkEdge(edgeKey(b, c), t);
+    linkEdge(edgeKey(c, a), t);
+  };
+  const unlink = (a: number, b: number, c: number, t: number) => {
+    unlinkEdge(edgeKey(a, b), t);
+    unlinkEdge(edgeKey(b, c), t);
+    unlinkEdge(edgeKey(c, a), t);
+  };
+  const across = (t: number, a: number, b: number): number | undefined => {
+    const slot = edgeSlot.get(edgeKey(a, b));
+    if (slot === undefined) return undefined;
+    const t0 = s0[slot];
+    if (t0 === -1) return undefined;
+    if (t0 !== t) return t0;
+    const t1 = s1[slot];
+    return t1 !== -1 ? t1 : undefined;
+  };
+  const isInterior = (a: number, b: number): boolean => {
+    const slot = edgeSlot.get(edgeKey(a, b));
+    return slot !== undefined && s1[slot] !== -1 && (extra === null || !extra.has(slot));
+  };
+  const forEachIncident = (a: number, b: number, fn: (t: number) => void) => {
+    const slot = edgeSlot.get(edgeKey(a, b));
+    if (slot === undefined) return;
+    const t0 = s0[slot];
+    if (t0 === -1) return;
+    const t1 = s1[slot];
+    const ex = extra?.get(slot);
+    if (!ex) {
+      fn(t0);
+      if (t1 !== -1) fn(t1);
+      return;
+    }
+    const snapshot = [t0, t1, ...ex];
+    for (let i = 0; i < snapshot.length; i++) fn(snapshot[i]);
+  };
+  return { link, unlink, across, isInterior, forEachIncident };
+}
+
 function makeRuledFrame(S: Surface) {
-  const at = surfaceEvaluator(S), d = surfaceDomain(S), size = Math.max(1, ...S.controlPoints.flat().map(p => Math.hypot(...p))), tol = 1e-7 * size;
+  const atInto = surfaceEvaluatorInto(S), d = surfaceDomain(S);
+  let size = 1;
+  for (const row of S.controlPoints) for (const p of row) { const l = Math.hypot(p[0], p[1], p[2]); if (l > size) size = l; }
+  const tol = 1e-7 * size;
   const isos = [{ along: d.u, fix: d.v[0] }, { along: d.u, fix: d.v[1] }, { along: d.v, fix: d.u[0] }, { along: d.v, fix: d.u[1] }];
-  const point = (i: number, t: number): Point => i < 2 ? at(t, isos[i].fix) : at(isos[i].fix, t);
+  const point = (i: number, t: number): Point => {
+    if (i < 2) atInto(t, isos[i].fix, _rfTmp); else atInto(isos[i].fix, t, _rfTmp);
+    return [_rfTmp[0], _rfTmp[1], _rfTmp[2]];
+  };
+  const dist2 = (i: number, t: number, px: number, py: number, pz: number): number => {
+    if (i < 2) atInto(t, isos[i].fix, _rfTmp); else atInto(isos[i].fix, t, _rfTmp);
+    const dx = _rfTmp[0] - px, dy = _rfTmp[1] - py, dz = _rfTmp[2] - pz;
+    return dx * dx + dy * dy + dz * dz;
+  };
   // Each iso-line's coarse samples (the projection's starting search), worked out once per iso-line.
-  const N = 64, coarse: ({ t: number; p: Point }[] | null)[] = [null, null, null, null];
+  const N = 64, coarse: (Float64Array | null)[] = [null, null, null, null];
   const samplesOf = (i: number) => {
     let c = coarse[i];
-    if (!c) { const [t0, t1] = isos[i].along; c = []; for (let k = 0; k <= N; k++) { const t = t0 + (t1 - t0) * k / N; c.push({ t, p: point(i, t) }); } coarse[i] = c; }
+    if (!c) {
+      const [t0, t1] = isos[i].along, fix = isos[i].fix;
+      c = new Float64Array((N + 1) * 4);
+      for (let k = 0; k <= N; k++) {
+        const t = t0 + (t1 - t0) * k / N;
+        if (i < 2) atInto(t, fix, _rfTmp); else atInto(fix, t, _rfTmp);
+        const o = k * 4;
+        c[o] = t; c[o + 1] = _rfTmp[0]; c[o + 2] = _rfTmp[1]; c[o + 3] = _rfTmp[2];
+      }
+      coarse[i] = c;
+    }
     return c;
   };
   const project = (i: number, p: Point): [number, number] => {
-    const [t0, t1] = isos[i].along; let best = t0, dist = Infinity;
-    for (const c of samplesOf(i)) { const e = Math.hypot(c.p[0] - p[0], c.p[1] - p[1], c.p[2] - p[2]); if (e < dist) { dist = e; best = c.t; } }
+    const [t0, t1] = isos[i].along, px = p[0], py = p[1], pz = p[2];
+    const c = samplesOf(i);
+    let best = t0, bestD2 = Infinity;
+    for (let o = 0; o < c.length; o += 4) {
+      const dx = c[o + 1] - px, dy = c[o + 2] - py, dz = c[o + 3] - pz;
+      const e2 = dx * dx + dy * dy + dz * dz;
+      if (e2 < bestD2) { bestD2 = e2; best = c[o]; }
+    }
     let lo = Math.max(t0, best - (t1 - t0) / N), hi = Math.min(t1, best + (t1 - t0) / N);
-    for (let it = 0; it < 60; it++) { const a = lo + (hi - lo) * 0.382, b = lo + (hi - lo) * 0.618; if (Math.hypot(...sub(point(i, a), p)) < Math.hypot(...sub(point(i, b), p))) hi = b; else lo = a; }
-    const t = (lo + hi) / 2; return [t, Math.hypot(...sub(point(i, t), p))];
+    let a = lo + (hi - lo) * INV_PHI2, b = lo + (hi - lo) * INV_PHI;
+    let fa = dist2(i, a, px, py, pz), fb = dist2(i, b, px, py, pz);
+    for (let it = 0; it < 60; it++) {
+      if (fa < fb) {
+        hi = b;
+        if (it === 59) break;
+        b = a; fb = fa;
+        a = lo + (hi - lo) * INV_PHI2;
+        fa = dist2(i, a, px, py, pz);
+      } else {
+        lo = a;
+        if (it === 59) break;
+        a = b; fa = fb;
+        b = lo + (hi - lo) * INV_PHI;
+        fb = dist2(i, b, px, py, pz);
+      }
+    }
+    const t = (lo + hi) / 2;
+    return [t, Math.sqrt(dist2(i, t, px, py, pz))];
   };
   const isoOf = (R: readonly Point[]) => isos.findIndex((_, i) => [R[0], R[R.length >> 1], R[R.length - 1]].every(p => project(i, p)[1] <= tol));
   const across = (A: readonly Point[], B: readonly Point[]) => {
@@ -500,14 +678,33 @@ function makeRuledFrame(S: Surface) {
   /** The surface a share `f` of the way from rail A's k-th point to rail B's (paired at one parameter). */
   const between = (x: NonNullable<ReturnType<typeof across>>, k: number, f: number): Point => {
     const fix = isos[x.ia].fix + (isos[x.ib].fix - isos[x.ia].fix) * f;
-    return x.ia < 2 ? at(x.ta[k], fix) : at(fix, x.ta[k]);
+    if (x.ia < 2) atInto(x.ta[k], fix, _rfTmp); else atInto(fix, x.ta[k], _rfTmp);
+    return [_rfTmp[0], _rfTmp[1], _rfTmp[2]];
   };
   /** The normal turns along the rulings (the v-lines): not a plane, cylinder or cone (not developable). */
   /** How far (radians) the normal turns along a ruling, the most over nine of them (0: not twisted). */
   const twist = () => {
-    const normal = (u: number, v: number): Point => { const hu = 1e-6 * (d.u[1] - d.u[0]), hv = 1e-6 * (d.v[1] - d.v[0]) * (v > (d.v[0] + d.v[1]) / 2 ? -1 : 1), p = at(u, v), n = cross(sub(at(u + hu, v), p), sub(at(u, v + hv), p)); return unit(hv < 0 ? [-n[0], -n[1], -n[2]] : n); };
+    const hu = 1e-6 * (d.u[1] - d.u[0]), vSpan = d.v[1] - d.v[0], vMid = (d.v[0] + d.v[1]) / 2;
+    const normalInto = (u: number, v: number, out: Float64Array) => {
+      const hv = 1e-6 * vSpan * (v > vMid ? -1 : 1);
+      atInto(u + hu, v, _pa);
+      atInto(u, v, _p0);
+      atInto(u, v + hv, _pb);
+      const ux = _pa[0] - _p0[0], uy = _pa[1] - _p0[1], uz = _pa[2] - _p0[2];
+      const vx = _pb[0] - _p0[0], vy = _pb[1] - _p0[1], vz = _pb[2] - _p0[2];
+      const s = hv < 0 ? -1 : 1;
+      const nx = (uy * vz - uz * vy) * s, ny = (uz * vx - ux * vz) * s, nz = (ux * vy - uy * vx) * s;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      out[0] = nx / l; out[1] = ny / l; out[2] = nz / l;
+    };
     let most = 0;
-    for (let k = 0; k <= 8; k++) { const u = d.u[0] + (d.u[1] - d.u[0]) * (0.05 + 0.9 * k / 8), gap = Math.hypot(...sub(normal(u, d.v[0]), normal(u, d.v[1]))); if (gap > most) most = gap; }
+    for (let k = 0; k <= 8; k++) {
+      const u = d.u[0] + (d.u[1] - d.u[0]) * (0.05 + 0.9 * k / 8);
+      normalInto(u, d.v[0], _n0);
+      normalInto(u, d.v[1], _n1);
+      const gap = Math.hypot(_n0[0] - _n1[0], _n0[1] - _n1[1], _n0[2] - _n1[2]);
+      if (gap > most) most = gap;
+    }
     return most > 1e-4 ? 2 * Math.asin(Math.min(1, most / 2)) : 0;
   };
   return { isoOf, project, point, across, between, twist };
@@ -675,13 +872,10 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
     for (let i = 0; i < n; i++) { const a = seg[(i + n - 1) % n], b = seg[i]; runs.push(a === b ? [a] : [a, b]); }
   }
   unfoldRunTriangles(tris, ringsUV.flat(), runs, capacity, face.id);
-  const key = (a: number, b: number) => a < b ? a * 1e7 + b : b * 1e7 + a;
-  const around = new Map<number, Set<number>>();
-  // (Edges in the order a–b, b–c, c–a, as before: the sets' order decides which neighbour `across` and `bisect` meet first.)
-  const linkEdge = (k: number, t: number) => { let set = around.get(k); if (!set) { capacity?.check('adjacency', face.id, around.size + 1); set = new Set(); around.set(k, set); } set.add(t); };
-  const link = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; linkEdge(key(a, b), t); linkEdge(key(b, c), t); linkEdge(key(c, a), t); };
-  const unlink = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; around.get(key(a, b))?.delete(t); around.get(key(b, c))?.delete(t); around.get(key(c, a))?.delete(t); };
-  tris.forEach((_, t) => link(t));
+  const adj = createEdgeAdjacency(tris.length * 3, face.id, capacity);
+  const link = (t: number) => { const tri = tris[t]; adj.link(tri[0], tri[1], tri[2], t); };
+  const unlink = (t: number) => { const tri = tris[t]; adj.unlink(tri[0], tri[1], tri[2], t); };
+  for (let t = 0; t < tris.length; t++) link(t);
   // Rivara's longest-edge bisection (LEPP): to refine a triangle wider (in U) than one angular step,
   // follow neighbours across widest edges until two triangles share their widest edge, bisect it in
   // both, and repeat. Terminates; boundary chords (at most one step) are never the edge split.
@@ -696,18 +890,24 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
     if (width(c, a) > width(x, y)) { x = c; y = a; }
     return [x, y];
   };
-  const across = (t: number, a: number, b: number) => { const set = around.get(key(a, b)); if (set) for (const x of set) if (x !== t) return x; return undefined; };
+  const across = adj.across;
   const bisect = (a: number, b: number) => {
     const m = pts.length, mid: XY = [(uv[a][0] + uv[b][0]) / 2, (uv[a][1] + uv[b][1]) / 2];
     capacity?.check('face-points', face.id, pts.length + 1);
     pts.push(frame.at(mid[0], mid[1])); uv.push(mid);
-    for (const t of [...around.get(key(a, b))!]) {
+    adj.forEachIncident(a, b, t => {
       const tri = tris[t], i = tri.indexOf(a), j = tri.indexOf(b), c = tri[3 - i - j];
       unlink(t);
       // Keep the winding: (x, y, c) with (x, y) in the triangle's own order.
-      const [x, y] = (j === (i + 1) % 3) ? [a, b] : [b, a];
-      capacity?.check('face-triangles', face.id, tris.length + 1); tris[t] = [x, m, c]; link(t); tris.push([m, y, c]); link(tris.length - 1);
-    }
+      const x = j === (i + 1) % 3 ? a : b;
+      const y = j === (i + 1) % 3 ? b : a;
+      capacity?.check('face-triangles', face.id, tris.length + 1);
+      tri[0] = x; tri[1] = m; tri[2] = c;
+      link(t);
+      const nt = tris.length;
+      tris.push([m, y, c]);
+      link(nt);
+    });
   };
   for (let t = 0, guard = 0; t < tris.length && guard < 1e6; guard++) {
     const [a, b] = widest(t), [p0, p1, p2] = tris[t];
@@ -718,7 +918,7 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
       const next = across(cur, x, y);
       if (next === undefined) break; // a boundary edge (cannot happen when wider than a step)
       const [p, q] = widest(next);
-      if (key(p, q) === key(x, y)) break;
+      if (edgeKey(p, q) === edgeKey(x, y)) break;
       cur = next; [x, y] = [p, q];
     }
     if (across(cur, x, y) === undefined) { t++; continue; }
@@ -787,23 +987,46 @@ function bisectAt(tris: [number, number, number][], a: number, b: number, m: num
 }
 /** Sides of a patch's domain that collapse to one point (poles): `along` is the coordinate that varies. */
 export function polesOf(S: Surface): { along: 0 | 1; at: number; point: Point }[] {
-  const { u, v } = surfaceDomain(S), at = surfaceEvaluator(S), out: { along: 0 | 1; at: number; point: Point }[] = [];
+  const { u, v } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S), out: { along: 0 | 1; at: number; point: Point }[] = [];
   let size = 0; for (const row of S.controlPoints) for (const p of row) size = Math.max(size, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
-  const same = (pts: Point[]) => pts.every(p => Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1], p[2] - pts[0][2]) <= 1e-12 * Math.max(1, size));
-  for (const b of v) { const pts = [0, 0.3, 0.7, 1].map(f => at(u[0] + (u[1] - u[0]) * f, b)); if (same(pts)) out.push({ along: 0, at: b, point: pts[0] }); }
-  for (const a of u) { const pts = [0, 0.3, 0.7, 1].map(f => at(a, v[0] + (v[1] - v[0]) * f)); if (same(pts)) out.push({ along: 1, at: a, point: pts[0] }); }
+  const tol = 1e-12 * Math.max(1, size), fracs = [0, 0.3, 0.7, 1];
+  for (const b of v) {
+    atInto(u[0], b, _pa);
+    const x0 = _pa[0], y0 = _pa[1], z0 = _pa[2];
+    let ok = true;
+    for (let k = 1; k < 4; k++) {
+      atInto(u[0] + (u[1] - u[0]) * fracs[k], b, _p0);
+      if (Math.hypot(_p0[0] - x0, _p0[1] - y0, _p0[2] - z0) > tol) { ok = false; break; }
+    }
+    if (ok) out.push({ along: 0, at: b, point: [x0, y0, z0] });
+  }
+  for (const a of u) {
+    atInto(a, v[0], _pa);
+    const x0 = _pa[0], y0 = _pa[1], z0 = _pa[2];
+    let ok = true;
+    for (let k = 1; k < 4; k++) {
+      atInto(a, v[0] + (v[1] - v[0]) * fracs[k], _p0);
+      if (Math.hypot(_p0[0] - x0, _p0[1] - y0, _p0[2] - z0) > tol) { ok = false; break; }
+    }
+    if (ok) out.push({ along: 1, at: a, point: [x0, y0, z0] });
+  }
   return out;
 }
 
 /** A surface whose (u, v) → point map is usable for trimmed triangulation (regular but at its poles). */
 function isSmoothPatch(S: Surface): boolean {
-  const { u, v } = surfaceDomain(S), poles = polesOf(S);
+  const { u, v } = surfaceDomain(S), poles = polesOf(S), atInto = surfaceEvaluatorInto(S);
   for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) {
     if (poles.some(q => q.along === 0 ? j === (q.at === v[0] ? 0 : 4) : i === (q.at === u[0] ? 0 : 4))) continue;
     const a = u[0] + (u[1] - u[0]) * i / 4, b = v[0] + (v[1] - v[0]) * j / 4, h = 1e-6;
-    const p = evaluateSurface(S, a, b), pu = evaluateSurface(S, inward(a, u, h), b), pv = evaluateSurface(S, a, inward(b, v, h));
-    const du = sub(pu, p), dv = sub(pv, p);
-    if (Math.hypot(...cross(du, dv)) <= 1e-14 * (Math.hypot(...du) + Math.hypot(...dv)) ** 2) return false;
+    atInto(inward(a, u, h), b, _pa);
+    atInto(a, b, _p0);
+    atInto(a, inward(b, v, h), _pb);
+    const dux = _pa[0] - _p0[0], duy = _pa[1] - _p0[1], duz = _pa[2] - _p0[2];
+    const dvx = _pb[0] - _p0[0], dvy = _pb[1] - _p0[1], dvz = _pb[2] - _p0[2];
+    const cx = duy * dvz - duz * dvy, cy = duz * dvx - dux * dvz, cz = dux * dvy - duy * dvx;
+    const scale = Math.hypot(dux, duy, duz) + Math.hypot(dvx, dvy, dvz);
+    if (Math.hypot(cx, cy, cz) <= 1e-14 * scale * scale) return false;
   }
   return true;
 }
@@ -814,7 +1037,17 @@ function isSmoothPatch(S: Surface): boolean {
  * arc length), and refined by longest-edge bisection until the surface normals across every interior
  * edge differ by at most one angular step. Boundary edges are never split.
  */
-interface Inversion { readonly at: (u: number, v: number) => Point; readonly U: readonly [number, number]; readonly V: readonly [number, number]; readonly seeds: readonly { a: number; b: number; p: Point }[]; readonly done: number }
+interface Inversion {
+  readonly atInto: (u: number, v: number, out: Float64Array) => void;
+  readonly d1Into: (u: number, v: number, out: Float64Array) => boolean;
+  readonly U: readonly [number, number];
+  readonly V: readonly [number, number];
+  readonly seedCount: number;
+  readonly seedU: Float64Array;
+  readonly seedV: Float64Array;
+  readonly seedP: Float64Array;
+  readonly done: number;
+}
 /** One exact frame for inverse evaluation, seeds and every boundary target; world output stays separate. */
 function localInversion(S: Surface, rings: readonly (readonly Point[])[], original: Inversion, capacity?: NativeMeshPreparationGuard, faceId = ''): { inversion: Inversion; origin: Point } | null {
   const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity], origin: Point = [0, 0, 0];
@@ -832,40 +1065,91 @@ function localInversion(S: Surface, rings: readonly (readonly Point[])[], origin
     for (const p of row) local.push(sub(p, origin));
     controlPoints.push(local);
   }
-  const at = surfaceEvaluator({ ...S, controlPoints }), seeds: { a: number; b: number; p: Point }[] = [];
+  const localSurface = { ...S, controlPoints };
+  const atInto = surfaceEvaluatorInto(localSurface), d1Into = surfaceD1Into(localSurface);
+  const count = original.seedCount, seedU = original.seedU, seedV = original.seedV, seedP = new Float64Array(count * 3);
   // Keep the original world pole exclusions and grid order; evaluate seed points directly locally.
-  capacity?.check('local-seeds', faceId, original.seeds.length);
-  for (const seed of original.seeds) seeds.push({ a: seed.a, b: seed.b, p: at(seed.a, seed.b) });
-  return { inversion: { ...original, at, seeds }, origin };
-}
-/** Newton steps from a seed (a, b) to the surface point nearest p. */
-function newtonUV(x: Inversion, start: { a: number; b: number }, p: Point): XY {
-  const { at, U, V } = x;
-  let a = start.a, b = start.b;
-  for (let it = 0; it < 40; it++) {
-    const h = 1e-7, ia = inward(a, U, h), ib = inward(b, V, h), q = at(a, b), qa = at(ia, b), qb = at(a, ib), da = ia - a, db = ib - b;
-    const Su = scale3(sub(qa, q), 1 / da), Sv = scale3(sub(qb, q), 1 / db), r = sub(p, q);
-    const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), r1 = dot(r, Su), r2 = dot(r, Sv), det = g11 * g22 - g12 * g12;
-    if (Math.abs(det) < 1e-300) break;
-    const stepA = (r1 * g22 - r2 * g12) / det, stepB = (g11 * r2 - g12 * r1) / det;
-    a = Math.min(U[1], Math.max(U[0], a + stepA)); b = Math.min(V[1], Math.max(V[0], b + stepB));
-    if (Math.abs(stepA) < 1e-14 * (U[1] - U[0]) && Math.abs(stepB) < 1e-14 * (V[1] - V[0])) break;
+  capacity?.check('local-seeds', faceId, count);
+  for (let i = 0; i < count; i++) {
+    atInto(seedU[i], seedV[i], _p0);
+    const o = i * 3;
+    seedP[o] = _p0[0]; seedP[o + 1] = _p0[1]; seedP[o + 2] = _p0[2];
   }
-  return [a, b];
+  return { inversion: { ...original, atInto, d1Into, seedP }, origin };
+}
+/** Newton steps from a seed (a, b) to the surface point nearest (px, py, pz), using zero-alloc analytical D1 with FD fallback. */
+function newtonUV(x: Inversion, startA: number, startB: number, px: number, py: number, pz: number, outUV: Float64Array): void {
+  const { atInto, d1Into, U, V } = x;
+  const u0 = U[0], u1 = U[1], v0 = V[0], v1 = V[1];
+  const tolU = 1e-14 * (u1 - u0), tolV = 1e-14 * (v1 - v0);
+  let a = startA, b = startB;
+  for (let it = 0; it < 40; it++) {
+    let qx = 0, qy = 0, qz = 0;
+    let sux = 0, suy = 0, suz = 0;
+    let svx = 0, svy = 0, svz = 0;
+    let g11 = 0, g12 = 0, g22 = 0, det = 0;
+    let useFd = !d1Into(a, b, _d1);
+    if (!useFd) {
+      qx = _d1[0]; qy = _d1[1]; qz = _d1[2];
+      sux = _d1[3]; suy = _d1[4]; suz = _d1[5];
+      svx = _d1[6]; svy = _d1[7]; svz = _d1[8];
+      g11 = sux * sux + suy * suy + suz * suz;
+      g12 = sux * svx + suy * svy + suz * svz;
+      g22 = svx * svx + svy * svy + svz * svz;
+      det = g11 * g22 - g12 * g12;
+      if (!(Math.abs(det) >= 1e-300)) useFd = true;
+    }
+    if (useFd) {
+      const h = 1e-7, ia = inward(a, U, h), ib = inward(b, V, h);
+      const da = ia - a, db = ib - b;
+      atInto(ia, b, _pa);
+      atInto(a, b, _p0);
+      atInto(a, ib, _pb);
+      qx = _p0[0]; qy = _p0[1]; qz = _p0[2];
+      const invDa = 1 / da, invDb = 1 / db;
+      sux = (_pa[0] - qx) * invDa; suy = (_pa[1] - qy) * invDa; suz = (_pa[2] - qz) * invDa;
+      svx = (_pb[0] - qx) * invDb; svy = (_pb[1] - qy) * invDb; svz = (_pb[2] - qz) * invDb;
+      g11 = sux * sux + suy * suy + suz * suz;
+      g12 = sux * svx + suy * svy + suz * svz;
+      g22 = svx * svx + svy * svy + svz * svz;
+      det = g11 * g22 - g12 * g12;
+      if (Math.abs(det) < 1e-300) break;
+    }
+    const rx = px - qx, ry = py - qy, rz = pz - qz;
+    const r1 = rx * sux + ry * suy + rz * suz;
+    const r2 = rx * svx + ry * svy + rz * svz;
+    const stepA = (r1 * g22 - r2 * g12) / det, stepB = (g11 * r2 - g12 * r1) / det;
+    a = Math.min(u1, Math.max(u0, a + stepA)); b = Math.min(v1, Math.max(v0, b + stepB));
+    if (Math.abs(stepA) < tolU && Math.abs(stepB) < tolV) break;
+  }
+  outUV[0] = a; outUV[1] = b;
 }
 /** A boundary point's (u, v): Newton from the four nearest seeds (nearest first, ties in grid order). */
-function invert(x: Inversion, p: Point): XY {
-  const near: { a: number; b: number }[] = [], nd: number[] = [];
-  for (const g of x.seeds) {
-    const d = (g.p[0] - p[0]) ** 2 + (g.p[1] - p[1]) ** 2 + (g.p[2] - p[2]) ** 2;
-    if (near.length === 4 && d >= nd[3]) continue;
-    let k = near.length < 4 ? near.length : 3;
-    while (k > 0 && nd[k - 1] > d) k--;
-    near.splice(k, 0, g); nd.splice(k, 0, d); if (near.length > 4) { near.pop(); nd.pop(); }
+function invert(x: Inversion, px: number, py: number, pz: number): XY {
+  const { seedCount, seedU, seedV, seedP, atInto, done } = x;
+  let i0 = -1, i1 = -1, i2 = -1, i3 = -1;
+  let d0 = Infinity, d1 = Infinity, d2 = Infinity, d3 = Infinity;
+  for (let i = 0, o = 0; i < seedCount; i++, o += 3) {
+    const dx = seedP[o] - px, dy = seedP[o + 1] - py, dz = seedP[o + 2] - pz;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d >= d3) continue;
+    if (d < d0) { d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d0; i1 = i0; d0 = d; i0 = i; }
+    else if (d < d1) { d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d; i1 = i; }
+    else if (d < d2) { d3 = d2; i3 = i2; d2 = d; i2 = i; }
+    else { d3 = d; i3 = i; }
   }
-  let best: XY = [near[0].a, near[0].b], bd = Infinity;
-  for (const g of near) { const q = newtonUV(x, g, p), e = x.at(q[0], q[1]), d = Math.hypot(e[0] - p[0], e[1] - p[1], e[2] - p[2]); if (d < bd) { bd = d; best = q; } if (d <= x.done) break; }
-  return best;
+  let bestU = seedU[i0], bestV = seedV[i0], bd = Infinity;
+  for (let k = 0; k < 4; k++) {
+    const idx = k === 0 ? i0 : k === 1 ? i1 : k === 2 ? i2 : i3;
+    if (idx < 0) break;
+    newtonUV(x, seedU[idx], seedV[idx], px, py, pz, _uvTmp);
+    const qu = _uvTmp[0], qv = _uvTmp[1];
+    atInto(qu, qv, _p0);
+    const d = Math.hypot(_p0[0] - px, _p0[1] - py, _p0[2] - pz);
+    if (d < bd) { bd = d; bestU = qu; bestV = qv; }
+    if (d <= done) break;
+  }
+  return [bestU, bestV];
 }
 /**
  * A boundary ring's (u, v) with each run of three or more consecutive points along one parameter line (the coordinate
@@ -913,24 +1197,52 @@ function localNormalSurface(S: Surface): Surface | null {
 }
 function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[] } {
   if (capacity) { let count = 0; for (const r of rings) count += r.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
-  const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), at = surfaceEvaluator(S);
+  const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S);
+  let worldD1Into: ReturnType<typeof surfaceD1Into> | null = null;
+  const getWorldD1Into = () => (worldD1Into ??= surfaceD1Into(S));
   // Arc-length scale of each direction.
-  let Lu = 0, Lv = 0; for (let i = 0; i < 8; i++) { const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8; Lu += Math.hypot(...sub(at(U[1], b), at(U[0], b))) / 8; Lv += Math.hypot(...sub(at(a, V[1]), at(a, V[0]))) / 8; }
+  let Lu = 0, Lv = 0;
+  for (let i = 0; i < 8; i++) {
+    const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
+    atInto(U[1], b, _pa); atInto(U[0], b, _p0);
+    Lu += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
+    atInto(a, V[1], _pa); atInto(a, V[0], _p0);
+    Lv += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
+  }
   const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
-  const N = 24, grid: { a: number; b: number; p: Point }[] = [];
-  capacity?.check('seed-records', face.id, (N + 1) ** 2);
-  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) { const a = spaced(U, i, N), b = spaced(V, j, N); grid.push({ a, b, p: at(a, b) }); }
-  const polar = new Set(polesOf(S).flatMap(q => grid.filter(g => q.along === 0 ? g.b === q.at : g.a === q.at)));
+  const N = 24, maxSeeds = (N + 1) ** 2, poles = polesOf(S);
+  capacity?.check('seed-records', face.id, maxSeeds);
+  const seedU = new Float64Array(maxSeeds), seedV = new Float64Array(maxSeeds), seedP = new Float64Array(maxSeeds * 3);
+  let seedCount = 0;
+  for (let i = 0; i <= N; i++) {
+    const a = spaced(U, i, N);
+    if (poles.length && poles.some(q => q.along === 1 && a === q.at)) continue;
+    for (let j = 0; j <= N; j++) {
+      const b = spaced(V, j, N);
+      if (poles.length && poles.some(q => q.along === 0 && b === q.at)) continue;
+      atInto(a, b, _p0);
+      const o = seedCount * 3;
+      seedU[seedCount] = a; seedV[seedCount] = b;
+      seedP[o] = _p0[0]; seedP[o + 1] = _p0[1]; seedP[o + 2] = _p0[2];
+      seedCount++;
+    }
+  }
   // (Inversion seeds: the grid off the poles, a pole's parameters saying nothing about the free one.)
-  const inv: Inversion = { at, U, V, seeds: grid.filter(g => !polar.has(g)), done: 1e-12 * (Lu + Lv + 1) };
-  const local = localInversion(S, rings, inv, capacity, face.id);
+  const invBase: Inversion = {
+    atInto,
+    d1Into: (u, v, out) => getWorldD1Into()(u, v, out),
+    U, V, seedCount, seedU, seedV, seedP, done: 1e-12 * (Lu + Lv + 1),
+  };
+  const local = localInversion(S, rings, invBase, capacity, face.id);
+  const inv: Inversion = local ? local.inversion : { ...invBase, d1Into: getWorldD1Into() };
   // A boundary point at a pole stands for a whole side of the domain: it becomes that side's two ends
   // (at its neighbours' free coordinate), so the domain polygon stays a polygon; the triangles on that
   // side collapse in space and are dropped at the end.
-  const poles = polesOf(S), atPole = (p: Point) => poles.find(q => Math.hypot(p[0] - q.point[0], p[1] - q.point[1], p[2] - q.point[2]) <= 1e-9 * (Lu + Lv + 1));
+  const atPole = (p: Point) => poles.find(q => Math.hypot(p[0] - q.point[0], p[1] - q.point[1], p[2] - q.point[2]) <= 1e-9 * (Lu + Lv + 1));
   const pts: Point[] = [], uv: XY[] = [], ringSizes: number[] = [], inverted: (XY | null)[] = [], polar3 = new Set<Point>();
+  const ox = local ? local.origin[0] : 0, oy = local ? local.origin[1] : 0, oz = local ? local.origin[2] : 0;
   for (const r of rings) {
-    const exact = r.map(p => local ? invert(local.inversion, sub(p, local.origin)) : invert(inv, p)), base = snapIsoRuns(exact, U, V), before = pts.length;
+    const exact = r.map(p => invert(inv, p[0] - ox, p[1] - oy, p[2] - oz)), base = snapIsoRuns(exact, U, V), before = pts.length;
     r.forEach((p, i) => {
       const q = atPole(p);
       if (!q) { capacity?.check('face-points', face.id, pts.length + 1); pts.push(p); uv.push(base[i]); inverted.push(exact[i]); return; }
@@ -957,7 +1269,11 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   // The boundary must lie on the surface (a curve off it would be projected, not tessellated): within 1e-5 of the face's
   // size, or its edges' own tolerance where that is more.
   const off3 = Math.max(1e-5 * (Lu + Lv) + 1e-6, near);
-  pts.forEach((p, i) => { const q = at(uv[i][0], uv[i][1]); if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) > off3) throw new BrepError('GEOMETRY', `tessellation: an edge of face ${face.id} does not lie on its surface`); });
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    atInto(uv[i][0], uv[i][1], _p0);
+    if (Math.hypot(_p0[0] - p[0], _p0[1] - p[1], _p0[2] - p[2]) > off3) throw new BrepError('GEOMETRY', `tessellation: an edge of face ${face.id} does not lie on its surface`);
+  }
   let area = 0; const outerN = rings[0].length;
   for (let i = 0; i < outerN; i++) { const a = flat(uv[i]), b = flat(uv[(i + 1) % outerN]); area += a[0] * b[1] - b[0] * a[1]; }
   const flip = area < 0, mirror = (q: XY): XY => flip ? [-q[0], q[1]] : q;
@@ -972,21 +1288,68 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     if (retry && matchesPolygonBoundary(outer, holes[0], retry)) tris = retry;
   }
   if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
-  // One-sided differences stepping inward, signed so the normal is always along Su × Sv.
-  // (The point between its two neighbours: each shares a parameter with the call before, whose basis the evaluator keeps.
-  // K13, D244.)
-  const normalSurface = localNormalSurface(S), normalPoint = normalSurface ? surfaceEvaluator(normalSurface) : at;
-  const normalAt = (q: XY): Point => { const h = 1e-6, a = inward(q[0], U, h), b = inward(q[1], V, h), pa = normalPoint(a, q[1]), p = normalPoint(q[0], q[1]), pb = normalPoint(q[0], b); return scale3(cross(sub(pa, p), sub(pb, p)), Math.sign(a - q[0]) * Math.sign(b - q[1])); };
+  // Analytical Su × Sv via zero-alloc surfaceD1Into, with inward finite-difference fallback on C0 interior knots
+  // or degenerate derivatives, and inward pole limit matching the established scale threshold.
+  const normalSurface = localNormalSurface(S);
+  const normalAtInto = normalSurface ? surfaceEvaluatorInto(normalSurface) : atInto;
+  const normalD1Into = normalSurface ? surfaceD1Into(normalSurface) : getWorldD1Into();
+  const spanU = U[1] - U[0], spanV = V[1] - V[0], scaleSq = (Lu + Lv + 1) ** 2;
+  const minAnalyticNormal = 1e-8 * scaleSq / (spanU * spanV);
+  const minFdNormal = 1e-20 * scaleSq;
+  const normalAtFd = (u: number, v: number, out: Float64Array): number => {
+    const h = 1e-6, a = inward(u, U, h), b = inward(v, V, h);
+    normalAtInto(a, v, _pa);
+    normalAtInto(u, v, _p0);
+    normalAtInto(u, b, _pb);
+    const ux = _pa[0] - _p0[0], uy = _pa[1] - _p0[1], uz = _pa[2] - _p0[2];
+    const vx = _pb[0] - _p0[0], vy = _pb[1] - _p0[1], vz = _pb[2] - _p0[2];
+    const s = Math.sign(a - u) * Math.sign(b - v);
+    const nx = (uy * vz - uz * vy) * s, ny = (uz * vx - ux * vz) * s, nz = (ux * vy - uy * vx) * s;
+    out[0] = nx; out[1] = ny; out[2] = nz;
+    return Math.hypot(nx, ny, nz);
+  };
+  const epsU = 1e-12 * spanU, epsV = 1e-12 * spanV;
+  const normalUnitAt = (u: number, v: number, out: Float64Array): boolean => {
+    // Use zero-alloc analytical D1 across the smooth interior (with FD fallback on C0 interior knots
+    // or degenerate derivatives). Domain-boundary points use the zero-alloc inward FD stencil so
+    // shared-seam normal smoothing (e.g. symmetric SubD face-guide tie-breaking) and turning-angle
+    // endpoint counts retain exact parity with the established one-sided stencil.
+    if (u > U[0] + epsU && u < U[1] - epsU && v > V[0] + epsV && v < V[1] - epsV && normalD1Into(u, v, _d1)) {
+      const ux = _d1[3], uy = _d1[4], uz = _d1[5];
+      const vx = _d1[6], vy = _d1[7], vz = _d1[8];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz);
+      if (l > minAnalyticNormal) {
+        out[0] = nx / l; out[1] = ny / l; out[2] = nz / l;
+        return true;
+      }
+      return false;
+    }
+    const l = normalAtFd(u, v, out);
+    if (l > minFdNormal) {
+      out[0] /= l; out[1] /= l; out[2] /= l;
+      return true;
+    }
+    return false;
+  };
   // At a pole the normal is the limit from inside the domain.
-  const normal = (q: XY): Point => { const n = normalAt(q); if (Math.hypot(...n) > 1e-20 * (Lu + Lv + 1) ** 2) return unit(n); return unit(normalAt([inward(q[0], U, 1e-5), inward(q[1], V, 1e-5)])); };
+  const normalInto = (u: number, v: number, out: Float64Array): void => {
+    if (normalUnitAt(u, v, out)) return;
+    const u2 = inward(u, U, 1e-5), v2 = inward(v, V, 1e-5);
+    if (normalUnitAt(u2, v2, out)) return;
+    const l = normalAtFd(u2, v2, out);
+    if (l > 0) { out[0] /= l; out[1] /= l; out[2] /= l; } else { out[0] = 0; out[1] = 0; out[2] = 0; }
+  };
+  const normal = (q: XY): Point => { normalInto(q[0], q[1], _n0); return [_n0[0], _n0[1], _n0[2]]; };
   const nrm: Point[] = uv.map(normal), cosStep = Math.cos(1.5 * step);
-  const key = (a: number, b: number) => a < b ? a * 1e7 + b : b * 1e7 + a, around = new Map<number, Set<number>>();
-  // (Edges in the order a–b, b–c, c–a, as before: the sets' order decides which neighbour `across` and `bisect` meet first.)
-  const linkEdge = (k: number, t: number) => { let set = around.get(k); if (!set) { capacity?.check('adjacency', face.id, around.size + 1); set = new Set(); around.set(k, set); } set.add(t); };
-  const link = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; linkEdge(key(a, b), t); linkEdge(key(b, c), t); linkEdge(key(c, a), t); };
-  const unlink = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; around.get(key(a, b))?.delete(t); around.get(key(b, c))?.delete(t); around.get(key(c, a))?.delete(t); };
-  tris.forEach((_, t) => link(t));
-  const len2 = (a: number, b: number) => Math.hypot((uv[a][0] - uv[b][0]) * ku, (uv[a][1] - uv[b][1]) * kv) + 1e-15 * (a + b) / (a * b + 1);
+  const adj = createEdgeAdjacency(tris.length * 3, face.id, capacity);
+  const link = (t: number) => { const tri = tris[t]; adj.link(tri[0], tri[1], tri[2], t); };
+  const unlink = (t: number) => { const tri = tris[t]; adj.unlink(tri[0], tri[1], tri[2], t); };
+  for (let t = 0; t < tris.length; t++) link(t);
+  const len2 = (a: number, b: number) => {
+    const du = (uv[a][0] - uv[b][0]) * ku, dv = (uv[a][1] - uv[b][1]) * kv;
+    return Math.sqrt(du * du + dv * dv) + 1e-15 * (a + b) / (a * b + 1);
+  };
   // (The first of the longest, a–b, b–c, c–a in turn, as the reduce had it.)
   const widest = (t: number): [number, number] => {
     const tri = tris[t], a = tri[0], b = tri[1], c = tri[2];
@@ -997,21 +1360,30 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   };
   // Bent: an interior edge across which the normal turns by more than 1.5 steps (boundary chords are
   // already one step long and cannot be split).
-  const interior = (x: number, y: number) => (around.get(key(x, y))?.size ?? 0) === 2;
+  const interior = adj.isInterior;
   // Edges at a pole are left out: its normal depends on the direction it is approached from (a cone tip).
   const atPoleIdx = (i: number) => polar3.has(pts[i]);
   // (A flat triangle is left too: bisecting it only makes flat triangles.)
   const bentEdge = (x: number, y: number) => interior(x, y) && !atPoleIdx(x) && !atPoleIdx(y) && dot(nrm[x], nrm[y]) < cosStep;
   const bent = (t: number) => { const tri = tris[t], a = tri[0], b = tri[1], c = tri[2]; return !flat3(t) && (bentEdge(a, b) || bentEdge(b, c) || bentEdge(c, a)); };
-  const across = (t: number, a: number, b: number) => { const set = around.get(key(a, b)); if (set) for (const x of set) if (x !== t) return x; return undefined; };
+  const across = adj.across;
   const bisect = (a: number, b: number) => {
     const m = pts.length, mid: XY = [(uv[a][0] + uv[b][0]) / 2, (uv[a][1] + uv[b][1]) / 2];
-    capacity?.check('face-points', face.id, pts.length + 1); pts.push(at(mid[0], mid[1])); uv.push(mid); nrm.push(normal(mid));
-    for (const t of [...around.get(key(a, b))!]) {
+    capacity?.check('face-points', face.id, pts.length + 1);
+    atInto(mid[0], mid[1], _p0);
+    pts.push([_p0[0], _p0[1], _p0[2]]); uv.push(mid); nrm.push(normal(mid));
+    adj.forEachIncident(a, b, t => {
       const tri = tris[t], i = tri.indexOf(a), j = tri.indexOf(b), c = tri[3 - i - j];
-      unlink(t); const [x, y] = (j === (i + 1) % 3) ? [a, b] : [b, a];
-      capacity?.check('face-triangles', face.id, tris.length + 1); tris[t] = [x, m, c]; link(t); tris.push([m, y, c]); link(tris.length - 1);
-    }
+      unlink(t);
+      const x = j === (i + 1) % 3 ? a : b;
+      const y = j === (i + 1) % 3 ? b : a;
+      capacity?.check('face-triangles', face.id, tris.length + 1);
+      tri[0] = x; tri[1] = m; tri[2] = c;
+      link(t);
+      const nt = tris.length;
+      tris.push([m, y, c]);
+      link(nt);
+    });
   };
   // Lawson flips to the Delaunay triangulation (in the arc-length scaled domain) of the ear-clipped
   // polygon: ears along a nearly straight boundary are slivers spanning long chords, which no
@@ -1044,7 +1416,10 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
         // boundary sampled finely, a SubD face's — flat triangles flip into flat triangles for ever, and every pass
         // up to the cap went round that cycle: a ~2k-face cage's tessellation 1 → 7 s.)
         if (isFlat && (+flatOf(c, x, d) + +flatOf(d, y, c)) >= 1 + +flat3(o)) continue;
-        unlink(t); unlink(o); tris[t] = [c, x, d]; tris[o] = [d, y, c]; link(t); link(o); changed = true; break;
+        unlink(t); unlink(o);
+        tri[0] = c; tri[1] = x; tri[2] = d;
+        const to = tris[o]; to[0] = d; to[1] = y; to[2] = c;
+        link(t); link(o); changed = true; break;
         }
       }
     }
@@ -1053,7 +1428,7 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     for (let t = 0, guard = 0; t < tris.length && guard < 2e5; guard++) {
       if (!bent(t)) { t++; continue; }
       let cur = t, [x, y] = widest(t);
-      for (let depth = 0; depth < 1000; depth++) { const next = across(cur, x, y); if (next === undefined) break; const [p, q] = widest(next); if (key(p, q) === key(x, y)) break; cur = next; [x, y] = [p, q]; }
+      for (let depth = 0; depth < 1000; depth++) { const next = across(cur, x, y); if (next === undefined) break; const [p, q] = widest(next); if (edgeKey(p, q) === edgeKey(x, y)) break; cur = next; [x, y] = [p, q]; }
       if (across(cur, x, y) === undefined) {
         // The longest-edge path ends on the boundary: split the most bent interior edge of t itself.
         const [a, b, c] = tris[t], edges = ([[a, b], [b, c], [c, a]] as [number, number][]).filter(([p, q]) => interior(p, q));
@@ -1067,64 +1442,102 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const turning = (along: 0 | 1) => {
     let worst = 0;
     for (let j = 0; j <= 8; j++) {
-      let acc = 0; const q = (k: number): XY => along === 0 ? [spaced(U, k, 8), spaced(V, j, 8)] : [spaced(U, j, 8), spaced(V, k, 8)];
-      for (let i = 0; i < 8; i++) acc += Math.acos(Math.min(1, Math.max(-1, dot(normal(q(i)), normal(q(i + 1))))));
-      worst = Math.max(worst, acc);
+      let acc = 0;
+      const fixed = along === 0 ? spaced(V, j, 8) : spaced(U, j, 8);
+      if (along === 0) normalInto(spaced(U, 0, 8), fixed, _n0);
+      else normalInto(fixed, spaced(V, 0, 8), _n0);
+      let px = _n0[0], py = _n0[1], pz = _n0[2];
+      for (let i = 1; i <= 8; i++) {
+        if (along === 0) normalInto(spaced(U, i, 8), fixed, _n1);
+        else normalInto(fixed, spaced(V, i, 8), _n1);
+        const cx = _n1[0], cy = _n1[1], cz = _n1[2];
+        acc += Math.acos(Math.min(1, Math.max(-1, px * cx + py * cy + pz * cz)));
+        px = cx; py = cy; pz = cz;
+      }
+      if (acc > worst) worst = acc;
     }
     return worst;
   };
   const nu = Math.min(256, Math.ceil(turning(0) / step)), nv = Math.min(256, Math.ceil(turning(1) / step));
   capacity?.check('turning-axis', face.id, nu); capacity?.check('turning-axis', face.id, nv); capacity?.check('turning-pairs', face.id, Math.max(0, nu - 1) * Math.max(0, nv - 1));
-  const boundary: [XY, XY][] = []; off = 0;
-  for (const r of ringsUV) { for (let i = 0; i < r.length; i++) boundary.push([r[i], r[(i + 1) % r.length]]); off += r.length; }
+  let boundaryEdges = 0;
+  for (const r of ringsUV) boundaryEdges += r.length;
+  const bSeg = new Float64Array(boundaryEdges * 7);
+  {
+    let o = 0;
+    for (const r of ringsUV) {
+      const rn = r.length;
+      for (let i = 0; i < rn; i++) {
+        const A = r[i], B = r[(i + 1) % rn];
+        const dx = B[0] - A[0], dy = B[1] - A[1], d2 = dx * dx + dy * dy;
+        bSeg[o] = A[0]; bSeg[o + 1] = A[1]; bSeg[o + 2] = B[0]; bSeg[o + 3] = B[1];
+        bSeg[o + 4] = dx; bSeg[o + 5] = dy; bSeg[o + 6] = d2 || 1;
+        o += 7;
+      }
+    }
+  }
   const cell = Math.min(Math.abs((U[1] - U[0]) * ku) / Math.max(nu, 1), Math.abs((V[1] - V[0]) * kv) / Math.max(nv, 1));
-  const orientP = (a: number, b: number, P: XY) => { const ax = X(a), ay = Y(a); return (X(b) - ax) * (P[1] - ay) - (Y(b) - ay) * (P[0] - ax); };
+  const minCell2 = (0.5 * cell) ** 2;
+  const orientP = (a: number, b: number, px: number, py: number) => { const ax = X(a), ay = Y(a); return (X(b) - ax) * (py - ay) - (Y(b) - ay) * (px - ax); };
   const legalize = (t: number, x: number, y: number, preparationDepth = 1): void => {
     capacity?.check('legalize-depth', face.id, preparationDepth);
     const o = across(t, x, y); if (o === undefined) return;
-    const m = third(tris[t], x, y), d = third(tris[o], x, y);
-    if (incircle(x, y, m, d) <= 1e-9 * len2(x, y) ** 4) return;
-    unlink(t); unlink(o); tris[t] = [m, x, d]; tris[o] = [d, y, m]; link(t); link(o);
+    const tt = tris[t], to = tris[o], m = third(tt, x, y), d = third(to, x, y);
+    const lxy = len2(x, y), lxy2 = lxy * lxy;
+    if (incircle(x, y, m, d) <= 1e-9 * lxy2 * lxy2) return;
+    unlink(t); unlink(o); tt[0] = m; tt[1] = x; tt[2] = d; to[0] = d; to[1] = y; to[2] = m; link(t); link(o);
     legalize(t, x, d, preparationDepth + 1); legalize(o, d, y, preparationDepth + 1);
   };
-  let last = 0;
-  const locate = (P: XY): { t: number; edge: number } | null => {
+  let last = 0, locT = 0, locEdge = -1;
+  const locate = (px: number, py: number): boolean => {
     const test = (t: number) => { const tri = tris[t]; let edge = -1;
-      for (let e = 0; e < 3; e++) { const o = orientP(tri[e], tri[(e + 1) % 3], P), scale = len2(tri[e], tri[(e + 1) % 3]); if (o < -1e-9 * scale * scale) return -2; if (o <= 1e-9 * scale * scale) edge = e; }
+      for (let e = 0; e < 3; e++) { const a = tri[e], b = tri[(e + 1) % 3], o = orientP(a, b, px, py), scale = len2(a, b), eps = 1e-9 * scale * scale; if (o < -eps) return -2; if (o <= eps) edge = e; }
       return edge; };
     // Walk from the last triangle; fall back to a scan (the region need not be convex).
     let t = last;
     for (let k = 0; k < 4 * tris.length; k++) {
-      const r = test(t); if (r !== -2) return { t, edge: r };
+      const r = test(t); if (r !== -2) { locT = t; locEdge = r; return true; }
       const tri = tris[t]; let moved = false;
-      for (let e = 0; e < 3 && !moved; e++) if (orientP(tri[e], tri[(e + 1) % 3], P) < 0) { const o = across(t, tri[e], tri[(e + 1) % 3]); if (o !== undefined) { t = o; moved = true; } }
+      for (let e = 0; e < 3 && !moved; e++) if (orientP(tri[e], tri[(e + 1) % 3], px, py) < 0) { const o = across(t, tri[e], tri[(e + 1) % 3]); if (o !== undefined) { t = o; moved = true; } }
       if (!moved) break;
     }
-    for (let k = 0; k < tris.length; k++) { const r = test(k); if (r !== -2) return { t: k, edge: r }; }
-    return null;
+    for (let k = 0; k < tris.length; k++) { const r = test(k); if (r !== -2) { locT = k; locEdge = r; return true; } }
+    return false;
   };
-  if (nu > 1 || nv > 1) for (let i = 1; i < nu; i++) for (let j = 1; j < nv; j++) {
-    const q: XY = [spaced(U, i, nu), spaced(V, j, nv)], P = mirror(flat(q));
-    let inside = false, near = Infinity;
-    for (const [A, B] of boundary) {
-      if ((A[1] > P[1]) !== (B[1] > P[1]) && P[0] < A[0] + (B[0] - A[0]) * (P[1] - A[1]) / (B[1] - A[1])) inside = !inside;
-      const dx = B[0] - A[0], dy = B[1] - A[1], f = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / (dx * dx + dy * dy || 1)));
-      near = Math.min(near, Math.hypot(A[0] + dx * f - P[0], A[1] + dy * f - P[1]));
-    }
-    if (!inside || near < 0.5 * cell) continue;
-    const at3 = locate(P); if (!at3) continue;
-    capacity?.check('face-points', face.id, pts.length + 1); const m = pts.length; pts.push(at(q[0], q[1])); uv.push(q); nrm.push(normal(q));
-    const t = at3.t, [a, b, c] = tris[t]; last = t;
-    if (at3.edge < 0) {
-      capacity?.check('face-triangles', face.id, tris.length + 2); unlink(t); tris[t] = [a, b, m]; link(t); tris.push([b, c, m]); link(tris.length - 1); tris.push([c, a, m]); link(tris.length - 1);
-      legalize(t, a, b); legalize(tris.length - 2, b, c); legalize(tris.length - 1, c, a);
-    } else {
-      const x = tris[t][at3.edge], y = tris[t][(at3.edge + 1) % 3], c2 = tris[t][(at3.edge + 2) % 3], o = across(t, x, y);
-      if (o === undefined) { pts.pop(); uv.pop(); nrm.pop(); continue; }
-      const d = third(tris[o], x, y);
-      unlink(t); unlink(o); tris[t] = [x, m, c2]; tris[o] = [y, m, d]; link(t); link(o);
-      capacity?.check('face-triangles', face.id, tris.length + 2); tris.push([m, y, c2]); link(tris.length - 1); tris.push([m, x, d]); link(tris.length - 1);
-      legalize(t, c2, x); legalize(tris.length - 2, y, c2); legalize(o, d, y); legalize(tris.length - 1, x, d);
+  if (nu > 1 || nv > 1) for (let i = 1; i < nu; i++) {
+    const qu = spaced(U, i, nu), px = flip ? -(qu * ku) : qu * ku;
+    for (let j = 1; j < nv; j++) {
+      const qv = spaced(V, j, nv), py = qv * kv;
+      let inside = false, near2 = Infinity;
+      for (let o = 0; o < bSeg.length; o += 7) {
+        const ax = bSeg[o], ay = bSeg[o + 1], by = bSeg[o + 3], dx = bSeg[o + 4], dy = bSeg[o + 5];
+        if ((ay > py) !== (by > py) && px < ax + dx * (py - ay) / dy) inside = !inside;
+        const f = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / bSeg[o + 6]));
+        const ex = ax + dx * f - px, ey = ay + dy * f - py;
+        const d2 = ex * ex + ey * ey;
+        if (d2 < near2) near2 = d2;
+      }
+      if (!inside || near2 < minCell2) continue;
+      if (!locate(px, py)) continue;
+      const q: XY = [qu, qv];
+      capacity?.check('face-points', face.id, pts.length + 1); const m = pts.length; atInto(qu, qv, _p0); pts.push([_p0[0], _p0[1], _p0[2]]); uv.push(q); nrm.push(normal(q));
+      const t = locT, tt = tris[t], a = tt[0], b = tt[1], c = tt[2]; last = t;
+      if (locEdge < 0) {
+        capacity?.check('face-triangles', face.id, tris.length + 2);
+        unlink(t); tt[0] = a; tt[1] = b; tt[2] = m; link(t);
+        const t1 = tris.length; tris.push([b, c, m]); link(t1);
+        const t2 = tris.length; tris.push([c, a, m]); link(t2);
+        legalize(t, a, b); legalize(t1, b, c); legalize(t2, c, a);
+      } else {
+        const x = tt[locEdge], y = tt[(locEdge + 1) % 3], c2 = tt[(locEdge + 2) % 3], o = across(t, x, y);
+        if (o === undefined) { pts.pop(); uv.pop(); nrm.pop(); continue; }
+        const to = tris[o], d = third(to, x, y);
+        unlink(t); unlink(o); tt[0] = x; tt[1] = m; tt[2] = c2; to[0] = y; to[1] = m; to[2] = d; link(t); link(o);
+        capacity?.check('face-triangles', face.id, tris.length + 2);
+        const t1 = tris.length; tris.push([m, y, c2]); link(t1);
+        const t2 = tris.length; tris.push([m, x, d]); link(t2);
+        legalize(t, c2, x); legalize(t1, y, c2); legalize(o, d, y); legalize(t2, x, d);
+      }
     }
   }
   refine(); flipAll(); refine();
@@ -1148,7 +1561,10 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
         const lcd2 = len2(c, d) ** 2;
         if (orient(c, x, d) <= 1e-12 * lcd2 || orient(d, y, c) <= 1e-12 * lcd2) continue;
         if (!(Math.min(facetAgreement(pts, nrm, sgn, c, x, d), facetAgreement(pts, nrm, sgn, d, y, c)) > before)) continue;
-        unlink(t); unlink(o); tris[t] = [c, x, d]; tris[o] = [d, y, c]; link(t); link(o); changed = true; break;
+        unlink(t); unlink(o);
+        tri[0] = c; tri[1] = x; tri[2] = d;
+        const to = tris[o]; to[0] = d; to[1] = y; to[2] = c;
+        link(t); link(o); changed = true; break;
       }
     }
   }
