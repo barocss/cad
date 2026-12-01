@@ -164,6 +164,22 @@ export const CircularPatternNodeSchema = NodeExtrasSchema.extend({
   pivot: Dim3Schema.optional(),
 });
 
+export const CurveBodyPatternNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('curve-body-pattern'),
+  parent: BodyRefSchema,
+  path: z.unknown(),
+  spacingMode: z.enum(['count', 'spacing', 'ratios']),
+  count: z.number().int().min(1).max(64).optional(),
+  spacing: DimSchema.optional(),
+  ratios: z.array(FiniteNumberSchema).min(1).max(64).optional(),
+  startOffset: DimSchema.optional(),
+  endOffset: DimSchema.optional(),
+  orientation: z.enum(['follow-tangent', 'keep-orientation', 'surface-normal']),
+  bankDeg: FiniteNumberSchema.optional(),
+  anchor: z.enum(['center', 'origin', 'relative']).optional(),
+  result: z.enum(['one', 'separate']).optional(),
+});
+
 export const UnionNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('union'),
   left: BodyRefSchema,
@@ -384,6 +400,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ScaleNodeSchema,
   LinearPatternNodeSchema,
   CircularPatternNodeSchema,
+  CurveBodyPatternNodeSchema,
   UnionNodeSchema,
   IntersectNodeSchema,
   DifferenceNodeSchema,

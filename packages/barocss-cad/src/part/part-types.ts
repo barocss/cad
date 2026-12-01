@@ -145,6 +145,25 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'fill-feature-pattern'; readonly target: string; readonly source?: string; readonly region: FillFeaturePatternRegion; readonly anchor: readonly [number, number]; readonly spacing: CadPartDim; readonly count: number; readonly spacing2: CadPartDim; readonly count2: number }
   /** Repeat a difference's tool, or an original rectangular tool across a contiguous chain of same-stock rectangular cuts via source, with fixed orientation on an admitted open path. */
   | { readonly kind: 'curve-feature-pattern'; readonly target: string; readonly source?: string; readonly path: RawNurbsPath; readonly spacing: CadPartDim; readonly count: number }
+  /** Repeat a body along any 2D/3D NURBS curve chain or B-rep edge chain with RMF follow-tangent, keep-orientation, or surface-normal alignment and optional bank twist. */
+  | {
+      readonly kind: 'curve-body-pattern';
+      readonly target: string;
+      readonly path?: RawNurbsPath | readonly RawNurbsPath[];
+      readonly edgeRef?: { readonly target: string; readonly edges: readonly string[]; readonly face?: string };
+      readonly spacingMode: 'count' | 'spacing' | 'ratios';
+      readonly count?: number;
+      readonly spacing?: CadPartDim;
+      readonly ratios?: readonly number[];
+      readonly startOffset?: CadPartDim;
+      readonly endOffset?: CadPartDim;
+      readonly orientation: 'follow-tangent' | 'keep-orientation' | 'surface-normal';
+      /** Twist angle about the local curve tangent, in degrees. */
+      readonly bank?: number;
+      readonly referenceNormal?: CadPartPoint3;
+      readonly anchor?: 'center' | 'origin' | 'relative';
+      readonly result?: 'one' | 'separate';
+    }
   /** Copies k·angle about the axis through `pivot` (about X or Y: multiples of 90°). */
   | { readonly kind: 'circular-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly angle: number; readonly count: number; readonly pivot?: CadPartPoint3 }
   /**

@@ -1,5 +1,6 @@
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { curvePatternDocumentProblem } from './curveFeaturePattern';
+import { curveBodyPatternDocumentProblem } from './curveBodyPattern';
 import { refusal } from './refusal';
 import { provenanceOfTree, registerShopRowProvenance, resolveShopTree, type ShopTreeProvenance } from './shopRows';
 // The document as the engine worker sees it: what evaluation reads (parameters, nodes, outputs and the
@@ -36,11 +37,13 @@ export function evaluatedPart(doc: StudioDoc, includeAssemblyCuts = false): Stud
   if (fillProblem) throw refusal('VALUE', fillProblem);
   const pathProblem = curvePatternDocumentProblem(doc);
   if (pathProblem) throw refusal('VALUE', pathProblem);
+  const curveBodyProblem = curveBodyPatternDocumentProblem(doc);
+  if (curveBodyProblem) throw refusal('VALUE', curveBodyProblem);
   doc = resolveShopTree(doc);
   const out: StudioDoc = { format: doc.format, schema: doc.schema, units: doc.units, parameters: doc.parameters, nodes: doc.nodes, outputs: doc.outputs };
   // Ordinary evaluation strips direct geometry. Bundle admission instead needs its metadata
   // and direct sources: keep each field's own presence and value, including invalid values.
-  if (doc.schema === 4 || Object.prototype.hasOwnProperty.call(doc, 'routeBundles') || doc.nodes.some(n => n.kind === 'curve-feature-pattern' && 'objectId' in n.path)) {
+  if (doc.schema === 4 || Object.prototype.hasOwnProperty.call(doc, 'routeBundles') || doc.nodes.some(n => (n.kind === 'curve-feature-pattern' || n.kind === 'curve-body-pattern') && 'objectId' in n.path)) {
     if (Object.prototype.hasOwnProperty.call(doc, 'routeBundles')) out.routeBundles = doc.routeBundles;
     if (Object.prototype.hasOwnProperty.call(doc, 'direct')) out.direct = doc.direct;
   }

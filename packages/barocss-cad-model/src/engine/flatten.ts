@@ -95,6 +95,13 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'difference': return { ...node, parent: ref(node.parent), tool: ref(node.tool) };
     case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern':
       return { ...node, parent: ref(node.parent), ...(node.source ? { source: ref(node.source) } : {}) };
+    case 'curve-body-pattern': {
+      const path = 'sketch' in node.path ? { sketch: node.path.sketch + k }
+        : 'skeleton' in node.path ? { skeleton: node.path.skeleton + k }
+        : 'body' in node.path ? { body: ref(node.path.body), edges: node.path.edges.map(name), ...(node.path.face ? { face: name(node.path.face) } : {}) }
+        : node.path;
+      return { ...node, parent: ref(node.parent), path };
+    }
     case 'chamfer': case 'fillet': return { ...node, parent: ref(node.parent), edges: node.edges.map(name) };
     case 'sheet-flange': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
     case 'draft': return { ...node, parent: ref(node.parent), faces: node.faces.map(name),

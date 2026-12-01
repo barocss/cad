@@ -569,6 +569,44 @@ export function editFieldsCore(
       number('span', 'Total span', 'mm', n => (n as typeof node).span, (n, v) => ({ ...(n as typeof node), span: v }));
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
       break;
+    case 'curve-body-pattern':
+      out.push({
+        kind: 'choice', key: 'spacingMode', label: 'Spacing mode',
+        options: [{ value: 'count', label: 'Count' }, { value: 'spacing', label: 'Spacing (mm)' }, { value: 'ratios', label: 'Ratios' }],
+        get: n => self<typeof node>(n).spacingMode,
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur, spacingMode: v as typeof node.spacingMode };
+          if (v === 'count' && next.count === undefined) next.count = 5;
+          if (v === 'spacing' && next.spacing === undefined) next.spacing = 15;
+          if (v === 'ratios' && !next.ratios?.length) next.ratios = [0, 0.25, 0.5, 0.75, 1];
+          return replace(n, i, next);
+        },
+      });
+      if (node.spacingMode === 'count') {
+        number('count', 'Count', undefined, n => (n as typeof node).count ?? 1, (n, v) => ({ ...(n as typeof node), count: v }), { min: 1, max: 64 });
+      }
+      if (node.spacingMode === 'spacing') {
+        number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing ?? 15), (n, v) => ({ ...(n as typeof node), spacing: v }));
+      }
+      number('startOffset', 'Start offset', 'mm', (n, ctx) => ctx.num((n as typeof node).startOffset ?? 0), (n, v) => ({ ...(n as typeof node), startOffset: v }));
+      number('endOffset', 'End offset', 'mm', (n, ctx) => ctx.num((n as typeof node).endOffset ?? 0), (n, v) => ({ ...(n as typeof node), endOffset: v }));
+      out.push({
+        kind: 'choice', key: 'orientation', label: 'Orientation',
+        options: [{ value: 'follow-tangent', label: 'Follow tangent (RMF)' }, { value: 'keep-orientation', label: 'Keep orientation' }, { value: 'surface-normal', label: 'Surface normal' }],
+        get: n => self<typeof node>(n).orientation,
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), orientation: v as typeof node.orientation }),
+      });
+      if (node.orientation !== 'keep-orientation') {
+        number('bankDeg', 'Bank angle', '°', n => (n as typeof node).bankDeg ?? 0, (n, v) => ({ ...(n as typeof node), bankDeg: v }));
+      }
+      out.push({
+        kind: 'choice', key: 'result', label: 'Result',
+        options: [{ value: 'one', label: 'One body' }, { value: 'separate', label: 'Separate bodies' }],
+        get: n => self<typeof node>(n).result ?? 'one',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), result: v as 'one' | 'separate' }),
+      });
+      break;
     case 'circular-pattern':
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && circularPatternDirection(nodes, i)) out.push({
         kind: 'choice', key: 'patternAxis', label: 'Axis', options: axes(['x', 'y', 'z']),

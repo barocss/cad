@@ -556,3 +556,19 @@ export type {
   BrepDisplayMetadata,
   EdgeFilletCapability,
 } from './brep/display-metadata.js';
+export {
+  planCurveBodyPattern,
+  computeCurvePatternArcLengths,
+  resolveBrepEdgeChain,
+  brepBoundingCenter,
+} from './features/curve-body-pattern.js';
+export type {
+  CurveBodyPatternSpacingMode,
+  CurveBodyPatternOrientation,
+  CurveBodyPatternAnchor,
+  CurveBodyPatternResultMode,
+  CurveBodyPatternEdgeRef,
+  CurveBodyPatternStation,
+  CurveBodyPatternPlan,
+  CurveBodyPatternPlanOptions,
+} from './features/curve-body-pattern.js';

@@ -42,6 +42,8 @@ export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] 
   : node.kind === 'align' ? [node.parent.node, node.target.body.node]
   : (node.kind === 'rectangular-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
     ? [node.parent.node, node.source.node]
+  : node.kind === 'curve-body-pattern'
+    ? [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])]
   : node.kind === 'face-end-extrude' ? [node.sketch, node.target.body.node]
   : (node.kind === 'offset-face' || node.kind === 'replace-face') && node.target ? [node.parent.node, node.target.body.node]
   : node.kind === 'extrude' && node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);
@@ -97,6 +99,14 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
       else refs.push({ node: index, side: 'solid' });
     }
     else if (node.kind === 'mesh' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'curve-body-pattern' && node.result === 'separate') {
+      const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
+      if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {
+        Array.from({ length: staticCount }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+      } else {
+        refs.push({ node: index, side: 'solid' });
+      }
+    }
     else refs.push({ node: index, side: 'solid' });
   });
   return refs;

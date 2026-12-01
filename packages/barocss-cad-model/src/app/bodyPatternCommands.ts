@@ -7,6 +7,7 @@ import { linearSpanPatternInput } from '../engine/linearSpanPattern';
 import { refusal } from '../engine/refusal';
 import { centreOf, oneBody, refOf } from './bodyRef';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
+import { curveBodyPatternCommand } from './curveBodyPatternCommand';
 import { linearSpanHandles } from './linearSpanHandles';
 
 const available: Command['available'] = ctx => oneBody(ctx)
@@ -128,4 +129,5 @@ export const bodyPatternCommands: Command[] = [
         : { kind: 'circular-pattern', parent: refOf(oneBody(ctx)!), axis: v.axis as Axis, angle: 90, count: n });
     },
   },
+  curveBodyPatternCommand,
 ];

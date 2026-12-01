@@ -2,7 +2,15 @@ import { planarScaleSliver } from '../brep/brep-check-geometry.js';
 import { checkBrep, BrepError } from '../brep/brep-core.js';
 // Transform and pattern operation cases. Shared geometry/state stays with part-model.ts.
 import { fillCutSnapshot, fillCutPlacements } from '../features/fill-cut-pattern.js';
-import { curveCutOffsets, priorCurveCutPlan } from '../features/curve-cut-pattern.js';
+import { curveCutOffsets, priorCurveCutPlan, type RawNurbsPath } from '../features/curve-cut-pattern.js';
+import {
+  brepBoundingCenter,
+  planCurveBodyPattern,
+  type CurveBodyPatternAnchor,
+  type CurveBodyPatternEdgeRef,
+  type CurveBodyPatternOrientation,
+  type CurveBodyPatternSpacingMode,
+} from '../features/curve-body-pattern.js';
 import { certifyPriorCutPlacements, certifyPriorRectangularCut } from './part-prior-rectangular-cut.js';
 import { certifyPriorCircularCut, certifyPriorCircularGrid, certifyPriorCircularPlacements } from './part-prior-circular-cut.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
@@ -276,6 +284,77 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
         let cut = seed.solid;
         for (let k = 1; k < count; k++) cut = boolean(cut, affine(joined, matrix, offsets[k], suffixes[k - 1]), 'difference', at);
         return one(cut);
+      };
+    }
+    case 'curve-body-pattern': {
+      const target = solids(f.target, 'target', true);
+      const spacingMode = f.spacingMode as CurveBodyPatternSpacingMode;
+      const orientation = f.orientation as CurveBodyPatternOrientation;
+      const anchor = (f.anchor ?? 'center') as CurveBodyPatternAnchor;
+      const resultMode = f.result === 'separate' ? 'separate' : 'one';
+      const count = f.count === undefined ? undefined : integer(f.count, 'count', 1, CadPartLimits.copies);
+      const spacing = f.spacing === undefined ? undefined : dim(f.spacing as CadPartDim, 'spacing', true);
+      const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
+      const endOffset = f.endOffset === undefined ? 0 : dim(f.endOffset as CadPartDim, 'endOffset');
+      const ratios = f.ratios === undefined ? undefined : Array.isArray(f.ratios) ? f.ratios as readonly number[] : fail('INPUT', 'ratios must be an array of numbers in [0, 1]');
+      const bankDeg = f.bank === undefined ? 0 : typeof f.bank === 'number' ? f.bank : fail('INPUT', 'bank must be a finite number of degrees');
+      const referenceNormal = f.referenceNormal === undefined ? undefined : xyz(f.referenceNormal as CadPartPoint3, 'referenceNormal');
+
+      // Read optional guide B-rep via t.ref without consuming the guide body.
+      let guidePart: Part | undefined;
+      let edgeRef: CurveBodyPatternEdgeRef | undefined;
+      if (f.edgeRef !== undefined) {
+        const rawRef = f.edgeRef as Record<string, unknown>;
+        if (!rawRef || typeof rawRef !== 'object' || typeof rawRef.target !== 'string' || !Array.isArray(rawRef.edges) || !rawRef.edges.every(e => typeof e === 'string')) {
+          fail('INPUT', 'edgeRef must specify target and edges');
+        }
+        edgeRef = {
+          target: rawRef.target as string,
+          edges: rawRef.edges as readonly string[],
+          ...(typeof rawRef.face === 'string' ? { face: rawRef.face } : {}),
+        };
+        const resolved = t.ref(edgeRef.target, 'edgeRef.target');
+        if (resolved.result.kind !== 'solid') return fail('REFERENCE', `edgeRef.target: ${resolved.id} is not a solid`);
+        const guideResult = resolved.result;
+        const guideParts = resolved.part === null ? guideResult.parts : [guideResult.parts[resolved.part]];
+        if (!guideParts.length) return fail('SELECTION', `edgeRef.target: ${edgeRef.target} is empty`);
+        guidePart = guideParts[0];
+      }
+      const curves: readonly RawNurbsPath[] | undefined = f.path === undefined
+        ? undefined
+        : Array.isArray(f.path) ? f.path as readonly RawNurbsPath[] : [f.path as RawNurbsPath];
+
+      return () => {
+        const guideBrep = guidePart && edgeRef ? brepOf(guidePart, `${at}_guide`) : undefined;
+        const allOut: Solid[] = [];
+        for (const p of target) {
+          const seedBrep = brepOf(p, `${at}_seed`);
+          const seedCenter = brepBoundingCenter(seedBrep);
+          const plan = planCurveBodyPattern({
+            ...(curves ? { curves } : {}),
+            ...(guideBrep && edgeRef ? { brepEdge: { brep: guideBrep, edges: edgeRef.edges, face: edgeRef.face } } : {}),
+            spacingMode,
+            count,
+            spacing,
+            ratios,
+            startOffset,
+            endOffset,
+            orientation,
+            bankDeg,
+            referenceNormal,
+            anchor,
+            seedCenter,
+            maxCopies: CadPartLimits.copies,
+            lengthLimit: CadPartLimits.length,
+          }, fail);
+          const suffixes = copySuffixes(p.solid, p.solid, at, Array.from({ length: Math.max(0, plan.stations.length - 1) }, (_, i) => String(i + 1)));
+          const copies = plan.stations.map((st, idx) =>
+            affine(p.solid, st.matrix, st.offset, idx === 0 ? undefined : n => `${n}${suffixes[idx - 1]}`),
+          );
+          if (resultMode === 'separate') allOut.push(...copies);
+          else allOut.push(unionAll(copies, at));
+        }
+        return many(allOut);
       };
     }
     case 'circular-pattern': {

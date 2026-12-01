@@ -16,6 +16,7 @@ import { regionExtrudeProblem, resolveExtrudeRegion } from './regionExtrude';
 import { linearSpanPatternInput, linearSpanPatternProblem } from './linearSpanPattern';
 import { assertJoinedBossPattern } from './joinedBossPattern';
 import { curvePatternDocumentProblem, resolveCurveFeaturePatternPath } from './curveFeaturePattern';
+import { curveBodyPatternDocumentProblem, resolveCurveBodyPatternGuide } from './curveBodyPattern';
 import { resolveShopTree } from './shopRows';
 // The studio document as a kernel part document: a node is the feature of its stable id (`n<k>`, see ids.ts),
 // so persistent face and edge names read `n1.side0`, `n1.top`, `n2.side0|n1.top` and keep their names as other
@@ -201,6 +202,27 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.source ? { source: ref(node.source) } : {}), region: node.region, anchor: node.anchor, spacing: node.spacing, count: node.count, spacing2: node.spacing2, count2: node.count2 };
     case 'curve-feature-pattern': return { ...at, kind: 'curve-feature-pattern', target: ref(node.parent),
       ...(node.source ? { source: ref(node.source) } : {}), path: resolveCurveFeaturePatternPath(curvePathDoc, node.path), spacing: node.spacing, count: node.count };
+    case 'curve-body-pattern': {
+      const guide = resolveCurveBodyPatternGuide(curvePathDoc, current, node.path, ref, params);
+      return {
+        ...at,
+        kind: 'curve-body-pattern',
+        target: ref(node.parent),
+        ...(guide.path !== undefined ? { path: guide.path } : {}),
+        ...(guide.edgeRef !== undefined ? { edgeRef: guide.edgeRef } : {}),
+        ...(guide.referenceNormal !== undefined ? { referenceNormal: guide.referenceNormal } : {}),
+        spacingMode: node.spacingMode,
+        ...(node.count !== undefined ? { count: node.count } : {}),
+        ...(node.spacing !== undefined ? { spacing: node.spacing } : {}),
+        ...(node.ratios !== undefined ? { ratios: [...node.ratios] } : {}),
+        ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}),
+        ...(node.endOffset !== undefined ? { endOffset: node.endOffset } : {}),
+        orientation: node.orientation,
+        ...(node.bankDeg !== undefined ? { bank: node.bankDeg } : {}),
+        ...(node.anchor !== undefined ? { anchor: node.anchor } : {}),
+        ...(node.result !== undefined ? { result: node.result } : {}),
+      };
+    }
     case 'rectangular-feature-pattern': return { ...at, kind: 'rectangular-feature-pattern', target: ref(node.parent),
       ...(node.source ? { source: ref(node.source) } : {}), axis: node.axis, spacing: node.spacing, count: node.count, axis2: node.axis2, spacing2: node.spacing2, count2: node.count2 };
     case 'circular-pattern': return { ...at, kind: 'circular-pattern', target: ref(node.parent), axis: node.axis, angle: node.angle, count: node.count, ...(node.pivot ? { pivot: node.pivot } : {}) };
@@ -676,6 +698,8 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   if (fillProblem) throw coded(fillProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', fillProblem);
   const curveProblem = curvePatternDocumentProblem(doc);
   if (curveProblem) throw coded(curveProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', curveProblem);
+  const curveBodyProblem = curveBodyPatternDocumentProblem(doc);
+  if (curveBodyProblem) throw coded(curveBodyProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', curveBodyProblem);
   curvePathDoc = doc;
   const patternProblem = rectangularPatternDocumentProblem(doc);
   if (patternProblem) throw coded(patternProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', patternProblem);
@@ -1025,7 +1049,7 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   if (!(k >= 0)) return outputId;
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
-  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame')) return `b${k}_part${m[2]}`;
+  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'curve-body-pattern')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
 
