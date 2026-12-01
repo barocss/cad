@@ -17,6 +17,8 @@ import type { ValueStore } from '../state/valueStore';
 import { Icon } from './atoms';
 import { InfoTip } from './InfoTip';
 import { ExplodeButton } from './ExplodeButton';
+import { ContactStopToolbarChip } from './ContactStopControl';
+import type { ContactStopController } from '../viewport/useContactStopController';
 import { MapLegend, MouldLegend } from './MapLegend';
 import { SectionBar } from './SectionBar';
 
@@ -95,6 +97,7 @@ export interface ViewPickingControls {
   snapStep: number;
   cycleSnapStep(): void;
   setSelection(selection: Selection): void;
+  contactStop?: ContactStopController;
 }
 
 export interface ViewDisplayControlsProps {
@@ -118,7 +121,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
-  const { pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection } = picking;
+  const { pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection, contactStop } = picking;
   const [sketchCameraProblem, setSketchCameraProblem] = useState<{ doc: StudioDoc; message: string } | null>(null);
   const sketchCameraAction = (action: () => void) => {
     if (document.activeElement?.matches('input, textarea, select') || document.activeElement?.closest('[contenteditable="true"], [role="textbox"]')) {
@@ -207,6 +210,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         <Button size="sm" variant="secondary" className="chip snap" aria-label="Selection filter" data-tip="Selection filter" data-tip-desc="Cycle pick filter (All / Faces / Edges / Bodies)"
           onClick={cyclePickFilter}>
           <Icon name="ads_click" small />{({ all: 'Pick all', face: 'Faces', edge: 'Edges', body: 'Bodies' } as const)[pickFilter]}</Button>
+        {contactStop && <ContactStopToolbarChip controller={contactStop} />}
         <Button size="sm" variant="secondary" className="chip snap" aria-label="Grid snap" data-tip="Grid snap" data-tip-desc="Cycle grid snap step (1, 0.5, 0.1, 5, 10 mm, off)"
           onClick={cycleSnapStep}>
           <Icon name="adjust" small />{snapStep ? `Grid ${fmt(snapStep)} mm` : 'Grid off'}</Button>

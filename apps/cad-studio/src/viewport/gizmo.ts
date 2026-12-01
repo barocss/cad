@@ -31,8 +31,8 @@ export interface TransformGizmo {
   cancelOnEscape?: true;
   /** Cancels this pointer's drag without committing its draft. */
   onCancel?(pointerId: number, reason: GizmoCancelReason): void;
-  /** The whole move from the drag's start (mm, snapped to 1 mm; Shift: 0.1), live and once more at the end. */
-  onMove?(delta: Vec3, done: boolean, pointerId?: number): void;
+  /** The whole move from the drag's start (mm, snapped to 1 mm; Shift: 0.1), live and once more at the end. May return the applied delta when clamped (e.g. Contact Stop). */
+  onMove?(delta: Vec3, done: boolean, pointerId?: number): Vec3 | void;
   /** The whole turn from the drag's start (degrees, right-handed about the axis). */
   onTurn?(axis: Axis3, degrees: number, done: boolean, pointerId?: number): void;
   onTurnAlong?(degrees: number, done: boolean, pointerId?: number): void;

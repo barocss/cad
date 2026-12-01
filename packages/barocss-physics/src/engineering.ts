@@ -1,6 +1,14 @@
 export { checkAssemblyStability } from './engineering/stability.js';
 export { checkMotionClearance } from './engineering/clearance.js';
 export { simulateDropSettle } from './engineering/drop-settle.js';
+export { buildContactStopBvh, getCachedContactStopBvh, minDistanceBetweenBvhs, querySweptContact } from './contact-stop.js';
+export type {
+  BvhDistanceResult,
+  ContactStopBvh,
+  ContactStopMesh,
+  SweptContactHit,
+  SweptContactQueryInput,
+} from './contact-stop.js';
 export type {
   Vec2,
   EngineeringPose,

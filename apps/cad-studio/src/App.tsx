@@ -68,7 +68,7 @@ function StudioShell() {
     clearanceDisplay, displayScopeReason, stepsDisp, openSteps, isolatedInstances, sectionClip,
     sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
     mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
-    bodyColors, faceColors, hiddenBodies, snapStep, crossingBodies, placedSketchSnaps,
+    bodyColors, faceColors, hiddenBodies, snapStep, contactStop, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
     ctx, variants, startTool, toolDragStart, toolDragEnd, browserOpen, commit,
     filletEndpointLocations, changeHudValue, setHudExpressionDraft, changeFillet, removeFilletEdge, locateFilletEdge,
@@ -137,6 +137,7 @@ function StudioShell() {
       tool={skel.tool}
       handles={sectionDrag.length ? sectionDrag : handles}
       instancePreview={instancePreview}
+      contactStopFeedback={contactStop.feedback}
       contactLinks={robotMotion.contactShown && robotMotion.motionContact ? robotMotion.motionContact.links : undefined}
       render={rendering ? render : null}
       analysis={rendering ? null : viewAnalysis}
@@ -303,6 +304,7 @@ function StudioShell() {
       onApplySafeRepair={featureDiagnostic.applySafeRepair}
       onAskAiRepair={featureDiagnostic.askAi}
       onFocusDiagnosticEntity={featureDiagnostic.focusEntity}
+      contactStop={contactStop}
     />
   );
 

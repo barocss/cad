@@ -848,7 +848,9 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         delta[2] = distance * direction[2];
       }
       else { const dir: Vec3 = [0, 0, 0]; dir[hit.axis] = 1; delta[hit.axis] = snapTo(dragAlong(d.from!, [x, y], o, dir, P), step); }
-      d.delta = delta; g.onMove?.(delta, done, d.pointerId); return;
+      const applied = g.onMove?.(delta, done, d.pointerId);
+      d.delta = applied ?? delta;
+      return;
     }
     if (hit.kind === 'scale') {
       const k = dragScale(d.from!, [x, y], d.origin ?? g.origin, hit.axis, P), step = shift ? 0.01 : 0.05;

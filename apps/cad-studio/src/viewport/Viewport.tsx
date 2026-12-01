@@ -46,6 +46,8 @@ import { regionMesh, type ToolRegion } from '@barocss/cad-model/app/holeRegion';
 import { toWorld, type SketchPlane } from '@barocss/cad-model/sketch/plane';
 import { handleLayout, type FeatureHandle } from './gizmo';
 import { gizmoMarks } from './GizmoMarks';
+import { contactStopMarks } from './ContactStopMarks';
+import type { ContactStopFeedback } from './gizmoContactStop';
 import { HandleValueBox } from './HandleValueBox';
 import { SketchCornerSizeHandle } from './SketchCornerSizeHandle';
 import { ViewCube } from './ViewCube';
@@ -206,6 +208,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   instanceFaces?: { id: string; body: number; face: number }[];
   /** An instance shown moved while the gizmo drags it (see assembly/drag.ts previewMatrix). */
   instancePreview?: { id: string; matrix: Float64Array } | null;
+  /** Live Contact Stop visual feedback while gizmo drag contacts a wall or body (#1186). */
+  contactStopFeedback?: ContactStopFeedback | null;
 }
 export type ViewportProps = Props;
 
@@ -746,6 +750,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     request();
   }, [props.instances, props.instanceSelection, backend]);
   useEffect(() => { renderer.current?.setContactLinks?.(props.contactLinks ?? []); request(); }, [props.contactLinks, backend]);
+  useEffect(() => { request(); }, [props.contactStopFeedback, backend]);
   useEffect(() => { renderer.current?.setInstancePreview?.(props.instancePreview ?? null); request(); }, [props.instancePreview, backend]);
   useEffect(() => { renderer.current?.setInstanceTransforms?.(props.instanceTransforms ?? null); request(); }, [props.instanceTransforms, backend]);
   useEffect(() => {
@@ -1225,6 +1230,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       items.push(<g key={'pf' + p.id} className={'profile' + (p.picked ? ' picked' : '')} data-profile={p.id} data-picked-regions={p.pickedRegions?.join(',')}>
         {p.picked && <path d={fills.map(r => 'M' + r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join('L') + 'Z').join('')} fillRule="evenodd" className="profile-fill" />}
         {rings.map((r, k) => <polygon key={k} points={r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ')} className="profile-line" />)}</g>);
+    }
+    // Collision-aware Contact Stop highlight and `0.00 mm Contact` badge (#1186).
+    if (props.contactStopFeedback && !sk) {
+      items.push(...contactStopMarks(props.contactStopFeedback, projector(), w, h));
     }
     // The gizmo and feature handles, and while one is dragged what the drag means.
     if (props.gizmo || props.handles?.length) {
