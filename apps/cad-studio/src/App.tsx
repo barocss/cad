@@ -50,7 +50,7 @@ function StudioShell() {
     leftPanelTab, openLeftTab, activeDomainPacks, toggleDomainPack,
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
     active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout,
-    open, save, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
+    open, save, saveShared, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
     sketchSession, workspaceModeExit, libraryOpen, setLibraryOpen,
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
@@ -262,6 +262,7 @@ function StudioShell() {
           onExportStep={() => void exportStepFile()}
           onExportStl={askStlExport}
           onExportThreeMf={() => void exportThreeMf()}
+          onExportBcad={saveShared}
           onAskAi={prompt => { exitQuickFit(); setChat(true); setChatOutbox({ id: Date.now(), text: prompt }); }}
           onExitQuickFit={exitQuickFit}
         />

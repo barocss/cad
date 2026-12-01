@@ -4,7 +4,7 @@ import type { BodyResult } from '@barocss/cad-model/engine';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { buildFullStudioUrl, type EmbedChrome } from '../app/embedMode';
-import { QUICK_FIT_PRESETS, type QuickFitPresetId } from '../app/quickFitMode';
+import { isNamedQuickFitPreset, QUICK_FIT_PRESETS, type QuickFitPresetId } from '../app/quickFitMode';
 import { sliderBoundsForParameter } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
 
@@ -22,10 +22,11 @@ export interface QuickFitModeViewProps {
   onChangeParameter(name: string, value: number): void;
   onApplyConfiguration(name: string): void;
   onReset(): void;
-  onCopyShareLink(): void;
+  onCopyShareLink(): boolean | void;
   onExportStep(): void;
   onExportStl(): void;
   onExportThreeMf(): void;
+  onExportBcad?: () => void;
   onAskAi(prompt: string): void;
   onExitQuickFit(): void;
 }
@@ -53,6 +54,7 @@ export function QuickFitModeView({
   onExportStep,
   onExportStl,
   onExportThreeMf,
+  onExportBcad,
   onAskAi,
   onExitQuickFit,
 }: QuickFitModeViewProps) {
@@ -64,6 +66,10 @@ export function QuickFitModeView({
     setDrafts({});
   }, [doc.parameters]);
 
+  useEffect(() => {
+    setCopied(false);
+  }, [preset]);
+
   const paramEntries = Object.entries(doc.parameters).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
   const configNames = Object.keys(doc.configurations ?? {});
   const box = fresh && bodies.length ? boundsOf([...bodies]) : null;
@@ -71,13 +77,15 @@ export function QuickFitModeView({
     ? [0, 1, 2].map(k => fmt(Math.round((box.max[k] - box.min[k]) * 10) / 10)).join(' × ') + ' mm'
     : busy ? 'Updating…' : 'Ready';
 
+  const canShare = isNamedQuickFitPreset(preset);
   const handleCopy = () => {
-    onCopyShareLink();
+    const result = onCopyShareLink();
+    if (!canShare || result === false) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
 
-  const openInStudioHref = embed && typeof window !== 'undefined'
+  const openInStudioHref = embed && typeof window !== 'undefined' && canShare
     ? buildFullStudioUrl(window.location.href, preset, doc.parameters)
     : null;
   const showTopbar = !embed;
@@ -104,15 +112,34 @@ export function QuickFitModeView({
                 {item.title}
               </Button>
             ))}
+            {preset === 'current' && (
+              <span className="quickfit-current-badge" data-quickfit-current>
+                Current part
+              </span>
+            )}
           </div>
 
           <div className="grow" />
 
           <div className="quickfit-actions">
-            <Button size="sm" variant="ghost" onClick={onReset} title="Reset parameters">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!canShare}
+              onClick={onReset}
+              title={canShare ? 'Reset parameters' : 'Reset available for built-in presets'}
+            >
               <Icon name="restart_alt" small /> Reset
             </Button>
-            <Button size="sm" variant="outline" onClick={handleCopy} title="Copy shareable Quick-Fit URL">
+            <Button
+              size="sm"
+              variant={canShare ? 'outline' : 'ghost'}
+              className={canShare ? undefined : 'quickfit-share-unavailable'}
+              aria-disabled={!canShare || undefined}
+              data-quickfit-share={canShare ? 'preset' : 'unavailable'}
+              onClick={handleCopy}
+              title={canShare ? 'Copy shareable Quick-Fit URL' : 'Preset links only — export .bcad or STEP'}
+            >
               <Icon name="link" small /> {copied ? 'Copied' : 'Share'}
             </Button>
             <Button size="sm" variant="default" onClick={onExitQuickFit}>
@@ -211,10 +238,20 @@ export function QuickFitModeView({
           </div>
 
           <div className="quickfit-footer">
+            {!canShare && (
+              <div className="quickfit-handoff-note" data-quickfit-handoff-note>
+                Current part · Share via .bcad or STEP
+              </div>
+            )}
             <div className="quickfit-export-row">
               <Button size="sm" variant="default" onClick={onExportStep}>STEP</Button>
               <Button size="sm" variant="outline" onClick={onExportThreeMf}>3MF</Button>
               <Button size="sm" variant="outline" onClick={onExportStl}>STL</Button>
+              {onExportBcad && (
+                <Button size="sm" variant="outline" onClick={onExportBcad} title="Download .bcad copy">
+                  .bcad
+                </Button>
+              )}
             </div>
 
             <form

@@ -2,9 +2,10 @@ import { emptyDoc, prefixDoc, type StudioDoc } from '@barocss/cad-model/doc';
 import { nema17BracketDoc, sensorEnclosureDoc } from './quickstartTemplates';
 
 export type QuickFitPresetId = 'enclosure' | 'nema17' | 'adapter' | 'current';
+export type NamedQuickFitPresetId = Exclude<QuickFitPresetId, 'current'>;
 
 export interface QuickFitPreset {
-  readonly id: Exclude<QuickFitPresetId, 'current'>;
+  readonly id: NamedQuickFitPresetId;
   readonly title: string;
   readonly subtitle: string;
   readonly fileName: string;
@@ -70,6 +71,13 @@ export interface ParsedQuickFitUrl {
 
 const VALID_PRESETS = new Set<string>(QUICK_FIT_PRESETS.map(p => p.id));
 
+/** Returns true only when `preset` identifies a built-in named Quick-Fit preset that can be shared by URL. */
+export function isNamedQuickFitPreset(
+  preset: QuickFitPresetId | null | undefined,
+): preset is NamedQuickFitPresetId {
+  return typeof preset === 'string' && VALID_PRESETS.has(preset);
+}
+
 /**
  * Parses URL search parameters for Quick-Fit Configure mode:
  * - `?mode=quickfit` or `?mode=configure`
@@ -109,16 +117,21 @@ export function applyQuickFitOverrides(
   return { ...doc, parameters: { ...doc.parameters, ...patch } };
 }
 
-/** Builds a shareable `?mode=quickfit` URL preserving preset and current numeric parameters. */
+/**
+ * Builds a shareable `?mode=quickfit` URL preserving a built-in named preset and its current numeric parameters.
+ * Returns `null` when no shareable named preset is active (e.g. `preset === 'current'` or `null`), because
+ * local Studio parts have no shareable preset reference and omitting `preset` would open the default enclosure.
+ */
 export function buildQuickFitShareUrl(
   baseHref: string,
   preset: QuickFitPresetId | null,
   parameters: Readonly<Record<string, number>>,
-): string {
+): string | null {
+  if (!isNamedQuickFitPreset(preset)) return null;
   const [originPath] = baseHref.split(/[?#]/);
   const params = new URLSearchParams();
   params.set('mode', 'quickfit');
-  if (preset && preset !== 'current') params.set('preset', preset);
+  params.set('preset', preset);
   for (const [name, value] of Object.entries(parameters)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
       params.set(`p.${name}`, String(Number(value.toFixed(3))));
