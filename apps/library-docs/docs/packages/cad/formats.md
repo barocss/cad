@@ -73,7 +73,7 @@ With `each: true`, the `import` feature makes each solid in the file its own par
 `exportIGES` writes curves and surfaces as rational B-spline entities (126 and 128). `importIGES` reads the same profile:
 untransformed rational B-spline curves and surfaces in IGES 5.3. It gives typed diagnostics for anything else.
 
-In the studio, IGES is for curves and surfaces you edit directly, not solids. See [Files and exports](/studio/files).
+In the studio, IGES is for curves and surfaces you edit directly, not solids. Native IGES exchange is verified end-to-end across `@barocss/cad`, `@barocss/cad-model`, and `@barocss/viewer` with strict bounds validation and refusal diagnostics. See [Files and exports](/studio/files).
 
 ## STL
 

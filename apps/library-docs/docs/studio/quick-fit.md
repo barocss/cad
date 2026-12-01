@@ -26,7 +26,7 @@ Quick-Fit share links are for built-in named presets (`enclosure`, `nema17`, `ad
 
 - `mode=quickfit` (or `mode=configure`): enters Quick-Fit mode on load (bare `?mode=quickfit` without `preset` starts on the default `enclosure` preset).
 - `preset=enclosure|nema17|adapter`: selects a built-in parametric template. Required for shareable preset links.
-- `p.<parameterName>=<number>`: overrides matching numeric parameters safely (unknown keys and non-finite numbers are ignored).
+- `p.<parameterName>=<number>`: overrides matching numeric parameters safely (unknown keys and non-finite numbers are ignored) and preserves exact named Quick-Fit dimensions across shared URLs without rounding drift.
 
 When you open Quick-Fit from an existing part in Studio (**Current part**) or from a local `.bcad` file, Studio does not serialize local feature history into a URL and **Share** will not copy a preset-less link (which would otherwise open the default enclosure). Export a native `.bcad` copy or **STEP** / **3MF** / **STL** from the Quick-Fit sidebar to hand off custom parts.
 

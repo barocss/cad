@@ -92,6 +92,10 @@ model, over any preview but the print and CNC previews. Clicking one picks what 
 
 They show only in the Model workspace, and not while an edit is under way, such as a sketch or a running command.
 
+### Persistent named inspection views
+
+Named inspection views (including saved camera framing, display mode, section planes, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry.
+
 ## Frame cost
 
 For diagnosing slow scenes, the viewer can count each body's draw work per display mode: draw calls, triangles, lines

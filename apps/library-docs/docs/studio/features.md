@@ -171,9 +171,14 @@ opens; a copied output alone does not carry that provider.
 ### Qualified solid profiles, draft, loft and split boundaries
 
 - Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
+- Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces.
+- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets.
 - Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces.
-- Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains.
-- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume across both resulting halves.
+- Open NURBS RMF sweeps and general 3D sweep-curves emit smooth B-spline skins and support in-place path edits from feature history.
+- Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains, with minimum-twist seam alignment on mixed-profile circular lofts.
+- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving `split-face` remapping across `.bcad` save/open round-trips.
+- Feature patterns and transformed copies are qualified across accepted solid profiles, with explicit overlap warnings on 360° circular patterns.
+- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge.
 
 ## Patterns and Booleans
 
