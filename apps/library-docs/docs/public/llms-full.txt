@@ -176,6 +176,199 @@ Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D
 
 ---
 
+<!-- Group: Introduction | Route: /guide/embedding -->
+
+# Embedding & Self-Hosting
+
+BaroCSS CAD ships as a **100% static client-side bundle** — no backend geometry servers, no database migrations, and no WebAssembly build quirks. You can embed interactive 3D CAD directly inside documentation, product configurators, or internal portals, or deploy the entire unified site on any static host.
+
+## 1. Unified Static Build (`pnpm build:site`)
+
+Running `pnpm build:site` executes `scripts/build-static-site.mjs` and assembles a single static directory (`dist-site/`):
+
+| Route | Source App | Role |
+| :--- | :--- | :--- |
+| `/` | `apps/library-docs` | Product showcase, documentation, 77 `/how/` visualizers, Live TS Playground |
+| `/app/` | `apps/cad-studio` | Full 5-Workspace CAD Studio + `?embed=1` Quick-Fit mode |
+| `/review/` | `apps/cad-viewer` | Shareable BaroCSS Review (`.bcad` 3D/2D diff + automatic 2D HLR fallback) |
+| `/llms*.txt` | `generate-llms.mjs` | AI-Ready context indexes (`llms.txt`, `llms-sdk.txt`, `llms-mcp.txt`, `llms-full.txt`) |
+
+### Root Domain vs Subpath Hosting (`SITE_BASE`)
+
+```bash
+# Custom root domain (e.g. https://barocss.dev/)
+pnpm build:library
+pnpm build:site
+
+# Subpath hosting (e.g. https://barocss.github.io/cad/)
+SITE_BASE=/cad/ SITE_ORIGIN=https://barocss.github.io pnpm build:site
+```
+
+`build-static-site.mjs` automatically configures:
+- VitePress `base` and sitemap/OpenGraph URLs
+- `cad-studio` `VITE_BASE` (`/app/` or `/cad/app/`)
+- Base-prefixed `dist-site/llms.txt` links (without mutating repo-tracked `docs/public/llms.txt`)
+- `_headers` with strict `frame-ancestors` CSP and immutable asset caching for Cloudflare Pages / Netlify
+
+### Static Host Recipes
+
+- **GitHub Pages**: Already automated via `.github/workflows/deploy-site.yml` (`actions/configure-pages@v5` automatically injects `SITE_BASE` and `SITE_ORIGIN`). Enable **Settings → Pages → Source: GitHub Actions**.
+- **Cloudflare Pages / Netlify**: Set build command to `pnpm build:library && pnpm build:site` and output directory to `dist-site`.
+- **Vercel**: Set build command to `pnpm build:library && pnpm build:site` and output directory to `dist-site`.
+
+## 2. Embedding Quick-Fit Studio (`?embed=1`)
+
+Embed a live, interactive parametric part configurator in any webpage with a single `<iframe>`:
+
+```html
+<iframe
+  src="https://barocss.github.io/cad/app/?mode=quickfit&preset=nema17&embed=1&chrome=minimal"
+  title="BaroCSS CAD Live Quick-Fit"
+  style="width: 100%; height: 480px; border: 0; border-radius: 12px;"
+  allow="webgpu; clipboard-write"
+></iframe>
+```
+
+### Supported Query Parameters
+
+| Parameter | Values | Behavior |
+| :--- | :--- | :--- |
+| `embed` | `1` \| `true` | Enables embed mode: hides top navigation chrome and uses an **ephemeral session** so embedded previews never overwrite a visitor's saved Studio workspace |
+| `mode` | `quickfit` | Opens directly in Quick-Fit parametric slider mode |
+| `preset` | `nema17` \| `enclosure` \| `adapter` | Loads a built-in parametric B-Rep preset |
+| `chrome` | `none` \| `minimal` | `minimal` shows the Quick-Fit parameter panel and `Open in Studio ↗` handoff button; `none` renders a pure 3D canvas |
+| `theme` | `dark` \| `light` | Matches host page appearance |
+| `renderer` | `auto` \| `webgl2` | Forces WebGL2 when WebGPU is unavailable (recommended fallback after probing `navigator.gpu?.requestAdapter()`) |
+
+## 3. Controlling the Embed via `postMessage` (`barocss-embed-v1`)
+
+The Studio iframe exposes a typed, origin-checked `postMessage` bridge on channel `'barocss-embed-v1'`:
+
+### Messages Sent by Studio → Host
+
+```ts
+type EmbedChildToHost =
+  | { channel: 'barocss-embed-v1'; type: 'ready'; renderer: 'webgpu' | 'webgl2'; preset: string }
+  | {
+      channel: 'barocss-embed-v1';
+      type: 'metrics';
+      volumeMm3: number | null;
+      massG: number | null;
+      boundsMm: [number, number, number] | null;
+      health: 'healthy' | 'warning' | 'error';
+      parameters: Record<string, number>;
+    }
+  | { channel: 'barocss-embed-v1'; type: 'error'; code: string; message: string };
+```
+
+### Messages Sent by Host → Studio
+
+```ts
+const frame = document.querySelector<HTMLIFrameElement>('#cad-embed');
+
+// Switch parametric preset live without reloading the iframe
+frame?.contentWindow?.postMessage(
+  { channel: 'barocss-embed-v1', type: 'setPreset', preset: 'enclosure' },
+  '*',
+);
+
+// Update a single named parameter deterministically
+frame?.contentWindow?.postMessage(
+  { channel: 'barocss-embed-v1', type: 'setParam', name: 'thickness', value: 8 },
+  '*',
+);
+
+// Reframe the 3D camera
+frame?.contentWindow?.postMessage(
+  { channel: 'barocss-embed-v1', type: 'fitCamera' },
+  '*',
+);
+```
+
+Incoming host messages are validated against `isAllowedEmbedOrigin` (same-origin, `localhost` / `127.0.0.1`, `barocss.dev`, `*.pages.dev`, `*.vercel.app`). When self-hosting on a custom domain, keep the embed on the **same origin** (`/app/` alongside `/`) so origin validation passes automatically with zero CORS or cross-origin friction.
+
+## 4. Embedding BaroCSS Review (`/review/?embed=1`)
+
+To embed an interactive `.bcad` pull-request review with Before/After geometry diffs, approval evidence, and Quick-Fit sliders:
+
+```html
+<iframe
+  src="https://barocss.github.io/cad/review/?embed=1"
+  title="BaroCSS Review Live Demo"
+  style="width: 100%; height: 480px; border: 0; border-radius: 12px;"
+  allow="webgpu"
+></iframe>
+```
+
+On browsers without WebGPU (Firefox, Safari, VMs, headless environments), BaroCSS Review automatically switches to **interactive 2D HLR projection fallback** (`Iso | Front | Top | Right | 4-View` + clickable edges/faces) so proposal diffs and spec verification remain 100% functional.
+
+## Related Pages
+
+- [Quick-Fit & Casual Studio](/studio/quick-fit)
+- [BaroCSS Review](/studio/review)
+- [React CAD SDK (`@barocss/cad-react/sdk`)](/packages/cad-react/sdk)
+- [Browser Support & FAQ](/guide/faq)
+
+---
+
+<!-- Group: Introduction | Route: /guide/faq -->
+
+# Browser Support, Privacy & FAQ
+
+## Browser Compatibility Matrix
+
+BaroCSS CAD runs **100% client-side in pure TypeScript** (zero WebAssembly). Graphics rendering adapts gracefully to each browser's capabilities:
+
+| Browser / Environment | CAD Studio (`Design`, `Assemble`, `Draw`, `Manufacture`) | Studio `Render` Workspace (PBR / Path Tracing) | BaroCSS Review (`.bcad` PR Diff) | Live TS Kernel (`@barocss/cad/api`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Chrome / Edge / Arc / Brave** (Desktop, WebGPU enabled) | **Full WebGPU** (GPU thickness/draft maps + shadows) | **Full WebGPU** (PBR + Path Tracing) | **3D WebGPU** + 2D HLR inspector | Full client-side B-Rep + STEP |
+| **Firefox** (Desktop) | **WebGL2 automatic fallback** (full parametric B-Rep + Draw) | Notice shown (WebGPU required for path tracing) | **Interactive 2D HLR Fallback** (`Iso`/`Front`/`Top`/`Right`/`4-View` + Proposal Diff + Quick-Fit) | Full client-side B-Rep + STEP |
+| **Safari / WebKit** (macOS / iPadOS) | **WebGL2 automatic fallback** | WebGPU when enabled in Safari | **Interactive 2D HLR Fallback** (or 3D when WebGPU enabled) | Full client-side B-Rep + STEP |
+| **Headless / Remote VM / Software GPU** | **WebGL2 (`?renderer=webgl2`)** | Unavailable | **Interactive 2D HLR Fallback** | Full client-side B-Rep + STEP |
+
+> **Tip:** If a corporate GPU blocklist exposes `navigator.gpu` without a usable adapter, open Studio with `?renderer=webgl2` — `StudioEmbed` already probes `navigator.gpu.requestAdapter()` automatically before booting the iframe.
+
+## Local-First Storage & Privacy
+
+- **Zero mandatory cloud account.** You can design, run 2D HLR drawings, inspect DFM maps, and export STEP/3MF/STL/DXF/URDF/MJCF without signing up.
+- **OPFS WAL persistence.** Local projects and version history are stored in your browser's Origin Private File System (OPFS) with write-ahead logging (WAL) and crash recovery. See [Projects, Versions & Release Evidence](/studio/projects).
+- **Ephemeral embeds.** Embedded previews (`?embed=1`) run in an ephemeral session so experimenting on a docs page or partner site never touches your local Studio documents.
+- **Bring your own AI key or local MCP.** The Browser AI Runner supports provider-agnostic API endpoints, and `cad-mcp` connects directly to local Claude Code / Cursor / Codex sessions over stdio without uploading proprietary `.bcad` files to third-party CAD servers.
+
+## End-to-End Cookbook Recipes
+
+Choose the workflow that matches what you are shipping today:
+
+1. **Bracket from Sketch to Approved Release (10 min)**
+   - Build & constrain the part in [60-Second Quickstart](/guide/getting-started) and [Modeling Workflow](/studio/modeling)
+   - Iterate with [⌘K 3D Spatial Pin & Variant Explorer](/agent/variants)
+   - Generate a 4-view sheet in [Drawings Workflow](/studio/drawing-workflows)
+   - Share & sign off in [BaroCSS Review](/studio/review) with a SHA-256 [Release Evidence Pack](/studio/projects)
+2. **Robotic Mechanism to MuJoCo & ROS 2**
+   - Mate links in [Assemblies & Mates](/studio/assemblies)
+   - Inspect kinematic joint trees, clearance sweeps, and gravity holding torque in [Robotics & Export](/studio/robots)
+   - Export URDF, MJCF, SDF, or USD with revision-pinned `.source.json` records
+3. **Embed Pure-TS CAD inside Your React / Three.js App**
+   - Evaluate B-Rep off-thread with [`@barocss/cad-worker`](/packages/cad-worker/)
+   - Mount `` & `` via [`@barocss/cad-react/sdk`](/packages/cad-react/sdk), or push directly to Three.js / Babylon.js / Pixi3D via [`@barocss/cad-interop`](/packages/cad-interop/)
+   - Or embed the full Quick-Fit configurator in 5 lines of HTML via [Embedding & Self-Hosting](/guide/embedding)
+
+## Troubleshooting Common Refusals
+
+BaroCSS CAD follows a strict **"Correct or Refused"** contract — invalid geometry raises one of [583 typed refusal codes](/reference/refusals) instead of returning a broken non-manifold mesh.
+
+| Symptom / Code | Why It Happened | Fastest Fix |
+| :--- | :--- | :--- |
+| `FILLET_RADIUS` / `FILLET_CONFLICT` | Rolling-ball fillet radius exceeds the adjacent face width or collides with a nearby hole/edge | Reduce fillet radius below half the narrowest adjacent face, or reorder the hole feature *after* the fillet |
+| `SKETCH_OVERLAP` / `PROFILE_OPEN` | Self-intersecting sketch curves or an unclosed contour loop | Trim overlapping segments and close endpoints; put nested islands inside a hole in a separate sketch |
+| `MATE_CONTRADICTION` / `MATE_FACES` | Two mates demand conflicting positions/orientations, or incompatible face kinds were paired | Check the coupled DOF contradiction callout in the Mates panel, flip mate orientation, or relax one redundant constraint |
+| `MOUNT_RANGE` / `MOUNT_FACE` | Motor/servo mount extends past the plate edge or target face is not planar & axis-aligned | Widen the plate parameter or pick a flat ±X/±Y/±Z face |
+| `WEBGPU_UNAVAILABLE` / `NO_ADAPTER` | Browser lacks a hardware WebGPU adapter | Use `?renderer=webgl2` in Studio; BaroCSS Review automatically renders in interactive 2D HLR mode |
+
+For the full searchable index of all 583 error codes, see [Refusals Reference](/reference/refusals). For explicit feature limits, see [Capability Boundaries](/reference/limits).
+
+---
+
 <!-- Group: Introduction | Route: /guide/concepts -->
 
 # Concepts
@@ -1368,6 +1561,9 @@ export function prepareDxf(drawing: DxfDocument) {
   A face that goes once round its axis is cut along a new edge. Other offset bases, nested offsets, unsupported boundary curves and singular cylinder offsets are refused by name.
   A non-positive resulting cylinder radius is not repaired. `stepMeshes(text)` reads a file of AP242 tessellated meshes only.
 
+- **Multi-level STEP assemblies.** STEP import and export preserve multi-level assembly definitions, shared part instances, and rigid placement transforms across round-trips rather than flattening every occurrence into unlinked bodies.
+- **Zero-RegExp Part 21 parsing.** STEP real/point formatting and Part 21 token parsing run on a dedicated scanner with zero RegExp backtracking overhead for large assemblies.
+
 ```js
 const [body] = evaluateCadPart(plate).outputs;
   const step = exportStep(body, { name: 'plate' });          // exact B-rep, AP214
@@ -1395,6 +1591,9 @@ In the studio, IGES is for curves and surfaces you edit directly, not solids. Se
   triangles as a faceted body.
 
 STL carries triangles only: no units, colours, names or exact curves.
+
+- **Unit scaling and malformed refusal.** Binary and ASCII STL readers support explicit unit scaling (`mm`, `cm`, `m`, `in`) and refuse truncated buffers, non-finite coordinates, or malformed headers with typed diagnostics instead of silently dropping triangles.
+- **Approximation disclosure.** Exporting a curved B-rep to STL approximates exact analytic/NURBS faces as triangles; Studio surfaces triangle count and chordal approximation metadata alongside the export.
 
 Omitting `segmentsPerQuarter` from `exportStl` uses 16.
 This dimensionless tessellation setting is not a millimetre tolerance or a guarantee of geometric error.
@@ -1504,6 +1703,166 @@ This sample runs directly in CI via `pnpm --filter @barocss/library-docs test:sa
 - **`renderPng(doc, options?)`**: Deterministic RGB PNG (`Promise<Uint8Array>`) rasterized on CPU using standard `CompressionStream`.
 - **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds). Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
 - **Scope separation**: ISO/ASME title blocks, GD&T callouts, and DXF/PDF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
+
+---
+
+<!-- Group: CAD | Route: /packages/cad-interop/ -->
+
+# @barocss/cad-interop
+
+`@barocss/cad-interop` bridges exact `@barocss/cad` B-Rep geometry and native face/curve packets into third-party WebGL/WebGPU scene graphs (**Three.js**, **Babylon.js**, **Pixi3D**) and binary **glTF / GLB** preview assets.
+
+Use `@barocss/cad-interop` when your application already renders with Three.js, Babylon.js, or Pixi3D and wants to embed BaroCSS CAD's pure-TypeScript B-Rep modeling engine without replacing your existing 3D engine.
+
+## Core Capabilities
+
+| Entry Point | Target Engine / Format | What It Provides |
+| :--- | :--- | :--- |
+| `@barocss/cad-interop` | Engine-agnostic packets & GLB | `copyCadPreviewPacket`, `prepareCadPreviewMesh`, `prepareOwnNativeFaceMesh`, `encodeCadPreviewGlb`, `encodeOwnNativeFaceMeshGlb` |
+| `@barocss/cad-interop/three` | **Three.js** (`three`) | Direct BufferGeometry & scene adapters (`/three-document`, `/three-assembly`, `/three-boolean-mesh`, `/three-uniform-curve`, `/qualified-body-boundary-mesh-three`) |
+| `@barocss/cad-interop/babylon` | **Babylon.js** (`@babylonjs/core`) | Babylon mesh & assembly adapters (`/babylon-document`, `/babylon-assembly`, `/babylon-boolean-mesh`, `/babylon-uniform-curve`, `/qualified-body-boundary-mesh-babylon`) |
+| `@barocss/cad-interop/pixi3d` | **Pixi3D** (`pixi3d`) | Pixi3D mesh & document adapters (`/pixi3d-document`, `/pixi3d-assembly`, `/pixi3d-boolean-mesh`, `/qualified-body-boundary-mesh-pixi3d`) |
+| `@barocss/cad-interop/document-glb` | **glTF 2.0 Binary (`.glb`)** | Document, boolean mesh (`/boolean-mesh-glb`), and boolean extrusion (`/boolean-extrusion-glb`) GLB encoders |
+| `@barocss/cad-interop/native` | **Native CAD loaders** | Qualified body, native uniform curve (`/native-uniform-curve`), assembly (`/assembly`), and model-set (`/model-set`) loaders |
+
+All engine peer dependencies (`three`, `@babylonjs/core`, `pixi.js`, `pixi3d`) are optional — install only the renderer your app uses.
+
+## Engine-Agnostic Packet & GLB Export
+
+The root entry point prepares detached, bounds-verified preview meshes and encodes binary `.glb` buffers directly from pure TypeScript:
+
+```ts
+import {
+  prepareCadPreviewMesh,
+  encodeCadPreviewGlb,
+  type CadPreviewPacket,
+} from '@barocss/cad-interop';
+
+export function buildPreviewGlb(packet: CadPreviewPacket): Uint8Array {
+  // Validates & normalizes positions, normals, indices, and metadata
+  const prepared = prepareCadPreviewMesh(packet);
+  // Encodes a self-contained binary glTF 2.0 (.glb) buffer in memory
+  return encodeCadPreviewGlb(prepared);
+}
+```
+
+## Choosing Between `@barocss/cad-interop` and `@barocss/cad-react/sdk`
+
+- **Already using Three.js, Babylon.js, or Pixi3D?** Use `@barocss/cad-interop` adapters to mount exact BaroCSS B-Rep solids, curves, and assemblies into your existing camera, lighting, and shader pipeline.
+- **Building a CAD viewer or product configurator in React from scratch?** Use [`@barocss/cad-react/sdk`](/packages/cad-react/sdk) (`` + ``) powered by BaroCSS's native WebGPU renderer and exact 2D HLR projection.
+- **Need manufacturing exchange formats (STEP, IGES, DXF, STL)?** Those live directly in [`@barocss/cad` Exchange formats](/packages/cad/formats).
+
+## Related Pages
+
+- [Exchange formats (STEP, IGES, STL, DXF)](/packages/cad/formats)
+- [React CAD SDK (`@barocss/cad-react/sdk`)](/packages/cad-react/sdk)
+- [WebGPU Renderer (`@barocss/gpu`)](/packages/gpu/)
+- [Viewer SDK (`@barocss/viewer`)](/packages/viewer/)
+
+---
+
+<!-- Group: CAD | Route: /packages/cad-worker/ -->
+
+# @barocss/cad-worker
+
+`@barocss/cad-worker` moves heavy B-Rep evaluation, mass properties, 2D proposal callouts, robotics workspace sweeps, and parallel generative variants off the browser main thread using standard Web Workers and zero-copy transferable buffers.
+
+Because the underlying `@barocss/cad` kernel is pure TypeScript with zero WebAssembly, the same worker modules run identically in browser Web Workers, Vite/esbuild apps, or synchronous in-process test ports.
+
+## Subpath Entry Points
+
+| Entry Point | Purpose |
+| :--- | :--- |
+| `@barocss/cad-worker` | Main barrel exporting `EngineClient`, `Lanes`, ports, analysis router, robot tasks, and `VariantWorkerPool` |
+| `@barocss/cad-worker/client` | `EngineClient` RPC wrapper over a Web Worker with typed replies (`MassReply`, `VolumeReply`, `FootprintReply`, `RobotSweepReply`, `ProposalOverlay`) |
+| `@barocss/cad-worker/worker` | Ready-to-bundle `engine.worker.ts` entry point |
+| `@barocss/cad-worker/analysis` | `createAnalysisWorkerRouter` for modular auxiliary analysis workers (`faces`, `print`, `clearance`, `cam`) |
+| `@barocss/cad-worker/port` | `createDefaultEnginePort`, `createWorkerEnginePort`, and `createSyncEnginePort` (`CadEnginePort` abstraction) |
+| `@barocss/cad-worker/lanes` | `Lanes` request-lane coordinator (latest-wins cancellation for live slider dragging vs queued exports) |
+| `@barocss/cad-worker/variantPool` | `VariantWorkerPool`, `evaluateVariants`, `buildParametricVariantCandidates`, `computeSafeParameterBounds`, and `projectVariantThumbnail` |
+| `@barocss/cad-worker/robotTasks` | `collectRobotPartMeshes`, `runRobotSweep`, and `runRobotWorkspace` |
+| `@barocss/cad-worker/proposalDrawingCallouts` | `proposalDrawingCallouts` for computing 2D drawing annotation diffs on AI proposals |
+| `@barocss/cad-worker/stepMetadata` | `stepMetadata` / `receiveStepMetadata` for STEP provenance inspection |
+| `@barocss/cad-worker/mouldView` | `mouldView` parting-line and draft loop computation |
+
+## Choosing an Engine Port (`CadEnginePort`)
+
+Use `@barocss/cad-worker/port` when your UI or SDK wants automatic Web Worker acceleration in browsers while falling back seamlessly to synchronous execution in Node.js or unit tests:
+
+```ts
+import {
+  createDefaultEnginePort,
+  createSyncEnginePort,
+  createWorkerEnginePort,
+} from '@barocss/cad-worker/port';
+
+// Browser: spawns a Web Worker when available; Node/SSR: falls back to synchronous evaluation.
+const port = createDefaultEnginePort();
+
+// Explicit synchronous port for deterministic CI tests or CLI tooling:
+const syncPort = createSyncEnginePort();
+```
+
+### Request Lanes (`Lanes`)
+
+Interactive CAD sliders fire dozens of updates per second. `Lanes` separates high-frequency interactive preview requests from authoritative operations:
+- **Latest-wins lanes** supersede stale in-flight slider evaluations so the UI never queues behind obsolete drag frames.
+- **Authoritative lanes** preserve ordering for saves, exports, and proposal acceptance.
+
+## Parallel Generative Variants (`VariantWorkerPool`)
+
+The [Generative Variant Explorer](/agent/variants) uses `@barocss/cad-worker/variantPool` to evaluate multiple parameter and topology candidates in parallel without blocking viewport orbiting:
+
+```ts
+import {
+  buildParametricVariantCandidates,
+  evaluateVariants,
+  applyCandidateToDoc,
+  type VariantCandidateInput,
+} from '@barocss/cad-worker/variantPool';
+
+// 1. Derive safe bounded parameter candidates around the active document
+const candidates: VariantCandidateInput[] = buildParametricVariantCandidates(doc, {
+  preset: 'lightweight',
+  count: 4,
+});
+
+// 2. Evaluate all candidates in parallel (B-Rep mass, bounds, DFM, checkSpec, 2D thumbnails)
+const batch = await evaluateVariants(doc, candidates);
+
+// 3. Promote the winning candidate into an editable document revision
+const winner = batch.results.find(r => r.ok && r.specs?.hardFailing === 0);
+if (winner) {
+  const nextDoc = applyCandidateToDoc(doc, winner.candidate);
+}
+```
+
+Each `VariantCandidateResult` carries:
+- `VariantBaselineMetrics` deltas (mass, volume, bounding box)
+- `VariantSpecSummary` (`checkSpec` pass/fail counts)
+- `VariantDfmSummary` & `VariantPhysicsSummary`
+- `VariantThumbnail` lightweight 2D projection segments for side-by-side card previews
+
+## Auxiliary Analysis Router (`createAnalysisWorkerRouter`)
+
+Heavy inspection tasks — print slice previews, clearance checks, face queries, and CAM toolpaths — run on isolated auxiliary workers routed through `createAnalysisWorkerRouter`:
+
+```ts
+import { createAnalysisWorkerRouter } from '@barocss/cad-worker/analysis';
+
+const router = createAnalysisWorkerRouter({
+  print: () => import('./printLane'),
+  clearance: () => import('./clearanceLane'),
+  cam: () => import('./camLane'),
+});
+```
+
+## Related Pages
+
+- [Generative Variant Explorer & Self-Verification](/agent/variants)
+- [`@barocss/cad` Core Kernel](/packages/cad/)
+- [React CAD SDK (`@barocss/cad-react/sdk`)](/packages/cad-react/sdk)
+- [Embedding & Self-Hosting Guide](/guide/embedding)
 
 ---
 
@@ -6581,6 +6940,8 @@ In a feature editor, choose a supported field's parameter from its ƒ list, then
 The field follows that parameter while it is bound.
 When editing an existing parameter, submit its value with Enter or by leaving its field.
 Typing alone changes the draft.
+Numeric fields in the HUD and feature editors also evaluate inline math expressions (for example `48 / 2`, `plate_width - 12`, or `wall * 2`) and offer a HUD parameter picker for direct binding.
+In the viewport, single-click a command handle value box to type an exact dimension directly on the 3D gizmo, and check the mass summary for any excluded or unavailable bodies before signing off on mass properties.
 Check the accepted result. A refused change keeps the accepted parameters, part and references.
 Use Configurations to save and apply sets of parameter values.
 A configuration does not change suppression or replace assembly components.
@@ -6993,6 +7354,13 @@ SI inertia exports are refused. A saved document rebuilds the evaluated mass pro
 opens; a copied output alone does not carry that provider.
 
 ![Editing a reopened cylindrical wrap in Studio at 1024 by 768 pixels](/shots/studio/cylindrical-wrap.png)
+
+### Qualified solid profiles, draft, loft and split boundaries
+
+- Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
+- Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces.
+- Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains.
+- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume across both resulting halves.
 
 ## Patterns and Booleans
 
@@ -7511,6 +7879,10 @@ with `MOTION_UNSUPPORTED`; unsupported loop mates use `LOOP_MATE_UNSUPPORTED`.
 
 The agent locks a part with `assembly.lock` (`part`, `to`): a lock mate that keeps the part where it stands in the
 other's coordinates, proposed for you to accept as its other assembly changes are.
+
+### Coupled mate DOF and contradiction diagnostics
+
+When multiple mates act together on a moving instance, the assembly solver tracks coupled degrees of freedom (DOF) across the combined constraints rather than checking each mate in isolation. If a new or edited mate contradicts an earlier constraint, Studio surfaces the conflicting mate pair and recovery options while keeping the last accepted assembly placement intact.
 
 The freedom that mates leave is also what makes a mechanism move. [Robots](/studio/robots) reads the mates as joints.
 
@@ -9024,6 +9396,10 @@ slicer.
 Writing a 3MF file does not run or pass the manufacturability report. Check the report separately before sending
 the file to the slicer; exported bodies and orientation do not certify the print settings or machine program.
 
+## CNC skipped operations and tool refusal diagnostics
+
+In the CAM preview, any machining operation that cannot reach a pocket, exceeds flute length, or violates tool clearance is surfaced explicitly with its skipped reason rather than silently omitted from the toolpath. Stock and overcut overlays render with depth-bias separation so coplanar inspection faces stay crisp while orbiting.
+
 ## Quote package
 
 **Quote package** in the library panel downloads the part as STEP, its manufacturability report and the request
@@ -9464,6 +9840,7 @@ validation. See [Files and exports](/studio/files).
 
 Pause playback and choose the view before exporting a still. **Export image** does not pause the timeline for you
 or write a document revision or animation time into PNG metadata. Keep that context separately if you need it.
+Turntable camera orbits are evaluated deterministically from timeline time across both continuous playback and direct scrubbing, so seeking back to a timestamp reproduces the exact same framing.
 The PNG export has no explicit preparation-cancel or stale-design check like the STL export.
 
 ### Pixel data, PNG and the download

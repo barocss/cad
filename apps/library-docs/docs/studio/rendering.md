@@ -153,6 +153,7 @@ validation. See [Files and exports](/studio/files).
 
 Pause playback and choose the view before exporting a still. **Export image** does not pause the timeline for you
 or write a document revision or animation time into PNG metadata. Keep that context separately if you need it.
+Turntable camera orbits are evaluated deterministically from timeline time across both continuous playback and direct scrubbing, so seeking back to a timestamp reproduces the exact same framing.
 The PNG export has no explicit preparation-cancel or stale-design check like the STL export.
 
 ### Pixel data, PNG and the download

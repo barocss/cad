@@ -104,6 +104,10 @@ with `MOTION_UNSUPPORTED`; unsupported loop mates use `LOOP_MATE_UNSUPPORTED`.
 The agent locks a part with `assembly.lock` (`part`, `to`): a lock mate that keeps the part where it stands in the
 other's coordinates, proposed for you to accept as its other assembly changes are.
 
+### Coupled mate DOF and contradiction diagnostics
+
+When multiple mates act together on a moving instance, the assembly solver tracks coupled degrees of freedom (DOF) across the combined constraints rather than checking each mate in isolation. If a new or edited mate contradicts an earlier constraint, Studio surfaces the conflicting mate pair and recovery options while keeping the last accepted assembly placement intact.
+
 The freedom that mates leave is also what makes a mechanism move. [Robots](/studio/robots) reads the mates as joints.
 
 ## Interference and clearance

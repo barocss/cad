@@ -33,6 +33,8 @@ const topNav: DefaultTheme.NavItem[] = [
       { text: 'Tour & Workspaces', link: '/studio/tour' },
       { text: 'Quick-Fit & Casual Studio', link: '/studio/quick-fit' },
       { text: 'BaroCSS Review', link: '/studio/review' },
+      { text: 'Embedding & Self-Hosting', link: '/guide/embedding' },
+      { text: 'Browser Support & FAQ', link: '/guide/faq' },
       { text: 'Core Concepts', link: '/guide/concepts' },
     ],
   },
@@ -54,6 +56,8 @@ const topNav: DefaultTheme.NavItem[] = [
     items: [
       { text: 'CAD Kernel (@barocss/cad)', link: '/packages/cad/' },
       { text: 'CAD Projection (@barocss/cad-projection)', link: '/packages/cad-projection/' },
+      { text: 'CAD Worker (@barocss/cad-worker)', link: '/packages/cad-worker/' },
+      { text: 'CAD Interop (@barocss/cad-interop)', link: '/packages/cad-interop/' },
       { text: 'Object API Facade', link: '/packages/api' },
       { text: 'CAD Model (@barocss/cad-model)', link: '/packages/cad-model/' },
       { text: 'CAD React & SDK (@barocss/cad-react)', link: '/packages/cad-react/' },

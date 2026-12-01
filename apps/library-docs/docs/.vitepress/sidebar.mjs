@@ -9,6 +9,8 @@ export const sidebar = [
       { text: 'Hardware showcase', link: '/showcase/', lane: 'outer' },
       { text: 'Compare CAD tools', link: '/compare/', lane: 'outer' },
       { text: 'Getting started', link: '/guide/getting-started', lane: 'outer' },
+      { text: 'Embedding & self-hosting', link: '/guide/embedding', lane: 'outer' },
+      { text: 'Browser support & FAQ', link: '/guide/faq', lane: 'outer' },
       { text: 'Concepts', link: '/guide/concepts', lane: 'coordinator' },
       { text: 'Robot motion', link: '/guide/robot-motion', lane: 'physics-motion-2276' },
       { text: 'How it works', link: '/how/', lane: 'kernel' },
@@ -25,6 +27,8 @@ export const sidebar = [
       { text: 'Boolean operations in 3D', link: '/packages/cad/robustness#build-the-result-in-3d-one-stage-at-a-time', lane: 'kernel' },
       { text: 'Exchange formats', link: '/packages/cad/formats', lane: 'kernel' },
       { text: 'CAD Projection (2D HLR)', link: '/packages/cad-projection/', lane: 'kernel' },
+      { text: 'CAD Interop (Three / Babylon / GLB)', link: '/packages/cad-interop/', lane: 'outer' },
+      { text: 'CAD Worker (Web Workers & Variants)', link: '/packages/cad-worker/', lane: 'outer' },
       {
         text: 'Object API',
         link: '/packages/api',
@@ -296,6 +300,8 @@ export const navigationSections = [
     prefixes: [
       '/packages/cad/',
       '/packages/cad-projection/',
+      '/packages/cad-interop/',
+      '/packages/cad-worker/',
       '/packages/api',
       '/how/boolean',
       '/how/nurbs',
