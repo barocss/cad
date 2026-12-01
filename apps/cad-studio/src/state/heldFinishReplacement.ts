@@ -21,7 +21,7 @@ export function heldFinishReplaceable(node: ModelNode | undefined, parameters: P
  if(!node?.held || (node.kind!=='fillet'&&node.kind!=='chamfer') || node.edges.length!==1)return false;
  if(node.kind==='chamfer'||!node.radii)return true;
  const controls=node.radii,last=controls.length-1;
- if(node.section!==undefined || !positiveSize(node.radius,parameters) || controls.length<2 || controls.length>4)return false;
+ if(node.section!==undefined || node.radius===undefined || !positiveSize(node.radius,parameters) || controls.length<2 || controls.length>4)return false;
  return controls.every((p,i)=>point(p.at)&&positiveSize(p.radius,parameters)
   && (i===0||i===last ? p.atEnd===true&&p.fraction===undefined
     : p.atEnd===undefined&&typeof p.fraction==='number'&&Number.isFinite(p.fraction)&&p.fraction>1e-9&&p.fraction<1-1e-9
@@ -81,7 +81,7 @@ export function heldFinishProblem(doc: StudioDoc, index: number, problems: reado
  }
  if (!isHeldConstantFinishGroup(node) || node.kind !== 'fillet' || node.edges.length !== 2 ||
      (allowDownstream ? index !== doc.nodes.length - 2 : index !== doc.nodes.length - 1) ||
-     !positiveSize(node.radius, doc.parameters)) return;
+     node.radius === undefined || !positiveSize(node.radius, doc.parameters)) return;
  const failures = problems.filter(problem => problem.node === index);
  if (failures.length !== 1) return;
  const [problem] = failures;
@@ -120,7 +120,7 @@ export function heldFinishReplacement(doc:StudioDoc,index:number,edge:DisplayEdg
   if (!isHeldConstantFinishGroup(original) || original.kind !== 'fillet' || original.edges.length !== 2 ||
       (allowDownstream ? index !== doc.nodes.length - 2 : index !== doc.nodes.length - 1) ||
       !original.edges.includes(heldName) ||
-      !positiveSize(original.radius, doc.parameters) || signature.k !== 'line' || signature.n !== undefined) return null;
+      original.radius === undefined || !positiveSize(original.radius, doc.parameters) || signature.k !== 'line' || signature.n !== undefined) return null;
  } else if (!heldFinishReplaceable(original,doc.parameters)||(original.kind==='fillet'&&original.radii&&index!==doc.nodes.length-1)) return null;
  const candidate=heldFinishCandidate(original,edge,edges,doc.parameters,heldName);if('error'in candidate)return null;
  const feature={...original};delete feature.held;delete feature.suppressed;delete feature.rematched;

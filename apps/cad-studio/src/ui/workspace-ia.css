@@ -23,7 +23,12 @@
 
 .studio.ia-3panel .corner-left {
   left: calc(56px + var(--strip-w, 0px));
-  max-width: 172px;
+  max-width: min(360px, calc(100% - 140px - var(--strip-w, 0px)));
+}
+
+.studio.ia-3panel .corner-left > .mono {
+  display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

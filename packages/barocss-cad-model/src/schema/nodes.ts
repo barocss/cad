@@ -208,10 +208,13 @@ export const FilletNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('fillet'),
   parent: BodyRefSchema,
   edges: z.array(z.string().min(1)).min(1),
-  radius: DimSchema,
+  radius: DimSchema.optional(),
   radii: FilletRadiiSchema.optional(),
   section: FilletSectionSchema.optional(),
-});
+}).refine(
+  node => node.radius !== undefined || node.radii !== undefined,
+  { message: 'Fillet requires either radius or radii.' },
+);
 
 export const ChamferNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('chamfer'),

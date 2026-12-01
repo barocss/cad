@@ -47,8 +47,8 @@ export function filletRadiusMode(nodes: readonly ModelNode[], index: number): { 
 export function setFilletRadiusMode(nodes: readonly ModelNode[], index: number, value: unknown): ModelNode[] {
   const info = filletRadiusMode(nodes,index), out = [...nodes];
   if (!info || (value !== 'constant' && value !== 'varying') || info.mode === value) return out;
-  const f = nodes[index]; if (f.kind !== 'fillet') return out;
-  if (value === 'constant') { const next = {...f}; delete next.radii; out[index] = next; }
-  else out[index] = {...f, radii: info.ends.map(at => ({at:[...at] as Vec3, radius:f.radius, atEnd:true as const}))};
+  const f = nodes[index]; if (f.kind !== 'fillet' || f.radius === undefined) return out;
+  if (value === 'constant') { const next = { ...f, radius: f.radius }; delete next.radii; out[index] = next; }
+  else out[index] = { ...f, radii: info.ends.map(at => ({ at: [...at] as Vec3, radius: f.radius!, atEnd: true as const })) };
   return out;
 }

@@ -181,8 +181,9 @@ async function heldChainedFinishRecovery({ doc, bodies }: ChatState, evaluate: E
   const index = chain.at(-1)!, downstreamIndex = chain[chain.length - 2]!;
   const node = doc.nodes[index];
   if (!node || (node.kind !== 'chamfer' && (node.kind !== 'fillet' || node.radii || node.section !== undefined))
-      || node.edges.length !== 1 || node.rematched
-      || !positiveSize(node.kind === 'fillet' ? node.radius : node.distance, doc.parameters)) return;
+      || node.edges.length !== 1 || node.rematched) return;
+  const size = node.kind === 'fillet' ? node.radius : node.distance;
+  if (size === undefined || !positiveSize(size, doc.parameters)) return;
   const [name] = node.edges;
   if (node.sigs?.[name]?.n !== undefined) return;
 
