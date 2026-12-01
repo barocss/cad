@@ -1,4 +1,4 @@
-import { isNamedQuickFitPreset, type QuickFitPresetId } from './quickFitMode';
+import { appendQuickFitParamOverrides, isNamedQuickFitPreset, type QuickFitPresetId } from './quickFitMode';
 
 export const EMBED_CHANNEL = 'barocss-embed-v1' as const;
 
@@ -107,11 +107,7 @@ export function buildFullStudioUrl(currentHref: string, preset: QuickFitPresetId
   params.set('mode', 'quickfit');
   if (isNamedQuickFitPreset(preset)) {
     params.set('preset', preset);
-    for (const [name, value] of Object.entries(parameters)) {
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        params.set(`p.${name}`, String(Number(value.toFixed(3))));
-      }
-    }
+    appendQuickFitParamOverrides(params, parameters);
   }
   return `${originPath}?${params.toString()}`;
 }
