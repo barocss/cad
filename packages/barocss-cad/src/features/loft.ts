@@ -66,6 +66,33 @@ export interface LoftInput {
 }
 
 const startOf = (q: Piece): XY => q.kind === 'line' ? q.a : [q.c[0] + q.r * Math.cos(q.t0), q.c[1] + q.r * Math.sin(q.t0)];
+/** Returns circle geometry when a normalized CCW loop is a single continuous smooth full circle. */
+function fullCircleOf(loop: ReturnType<typeof buildProfileLoop>): { readonly c: XY; readonly r: number } | null {
+  if (loop.segments.length === 0) return null;
+  const first = loop.segments[0];
+  if (first.kind !== 'arc' || !(first.radius > 0)) return null;
+  const c: XY = first.center, r = first.radius;
+  const tol = 1e-9 * Math.max(1, r, Math.abs(c[0]), Math.abs(c[1]));
+  let totalSweep = 0;
+  for (const g of loop.segments) {
+    if (g.kind !== 'arc' || !(g.sweep > 0)) return null;
+    if (Math.hypot(g.center[0] - c[0], g.center[1] - c[1]) > tol) return null;
+    if (Math.abs(g.radius - r) > tol) return null;
+    totalSweep += g.sweep;
+  }
+  return Math.abs(totalSweep - 2 * Math.PI) <= 1e-6 ? { c, r } : null;
+}
+/** Continuous minimum-twist starting phase θ₀ for n uniform CCW circle vertices against target directions. */
+function circleMinimumTwistPhase(target: readonly XY[]): number {
+  const n = target.length, dt = (2 * Math.PI) / n;
+  let cosSum = 0, sinSum = 0;
+  for (let i = 0; i < n; i++) {
+    const phi = dt * i, cp = Math.cos(phi), sp = Math.sin(phi);
+    cosSum += target[i][0] * cp + target[i][1] * sp;
+    sinSum += target[i][1] * cp - target[i][0] * sp;
+  }
+  return Math.hypot(cosSum, sinSum) > 1e-12 ? Math.atan2(sinSum, cosSum) : 0;
+}
 /** A shared guide displacement preserves the distances between ruling midpoints within a span. */
 function collapsesQuadSpan(lower: readonly Piece[], upper: readonly Piece[]): boolean {
   if (lower.length !== 4 || lower.some(piece => piece.kind !== 'line') || upper.some(piece => piece.kind !== 'line')) return false;
@@ -149,15 +176,53 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     const stations = z.map(value => (value - z[0]) / (z[K] - z[0]));
     authoredLineArc = fitLineArcScrew(loops, rows, z, stations) ?? fitLineArcTurn(loops, rows, z, stations);
   }
-  for (const p of sections) while (p.length < n) { let i = 0; p.forEach((q, j) => { if (lengthOf(q) > lengthOf(p[i])) i = j; }); p.splice(i, 1, ...half(p[i])); if (p === sections[0]) src0.splice(i, 1, src0[i], src0[i]); }
+  const autoAlign = !authoredScrew && !authoredLineArc && !guideFactory && !nurbsGuide;
+  const circles = autoAlign ? loops.map((loop, si) => (si === 0 && input.sideTags !== undefined) ? null : fullCircleOf(loop)) : loops.map(() => null);
+  const hasMixedCircleAnchor = circles.some(c => c !== null) && circles.some(c => c === null);
+  for (let si = 0; si < sections.length; si++) {
+    if (hasMixedCircleAnchor && circles[si] !== null) continue;
+    const p = sections[si];
+    while (p.length < n) { let i = 0; p.forEach((q, j) => { if (lengthOf(q) > lengthOf(p[i])) i = j; }); p.splice(i, 1, ...half(p[i])); if (si === 0) src0.splice(i, 1, src0[i], src0[i]); }
+  }
   const tagged = taggedSides(src0, input.sideTags);
   // Turn each section to start nearest the previous one's start (directions about the centroids).
-  const shape = (p: Piece[]) => { const pts = p.map(startOf), c = pts.reduce((m, q) => [m[0] + q[0] / n, m[1] + q[1] / n], [0, 0]), rms = Math.sqrt(pts.reduce((m, q) => m + (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2, 0) / n) || 1; return pts.map(q => [(q[0] - c[0]) / rms, (q[1] - c[1]) / rms]); };
-  for (let k = 1; !authoredScrew && !authoredLineArc && !guideFactory && !nurbsGuide && k < sections.length; k++) {
-    const a = shape(sections[k - 1]), b = shape(sections[k]);
+  const shape = (p: Piece[]): XY[] => { const pts = p.map(startOf), c = pts.reduce((m, q) => [m[0] + q[0] / n, m[1] + q[1] / n], [0, 0]), rms = Math.sqrt(pts.reduce((m, q) => m + (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2, 0) / n) || 1; return pts.map(q => [(q[0] - c[0]) / rms, (q[1] - c[1]) / rms]); };
+  const alignCyclic = (prev: Piece[], cur: Piece[]): Piece[] => {
+    const a = shape(prev), b = shape(cur);
     let best = 0, cost = Infinity;
     for (let sh = 0; sh < n; sh++) { const c = a.reduce((m, q, i) => m + (q[0] - b[(i + sh) % n][0]) ** 2 + (q[1] - b[(i + sh) % n][1]) ** 2, 0); if (c < cost - 1e-12) { cost = c; best = sh; } }
-    sections[k] = [...sections[k].slice(best), ...sections[k].slice(0, best)];
+    return [...cur.slice(best), ...cur.slice(0, best)];
+  };
+  if (hasMixedCircleAnchor) {
+    // First align non-circle anchor sections to each other in sequence with deterministic tie-breaking.
+    let lastAnchor = -1;
+    for (let k = 0; k < sections.length; k++) {
+      if (circles[k] !== null) continue;
+      if (lastAnchor >= 0) sections[k] = alignCyclic(sections[lastAnchor], sections[k]);
+      lastAnchor = k;
+    }
+    // Then re-phase each full circle to n uniform arcs starting at the continuous minimum-twist phase
+    // against its neighboring non-circle anchor(s), eliminating arbitrary 0°/90°/180°/270° seam twist.
+    const dt = (2 * Math.PI) / n;
+    for (let k = 0; k < sections.length; k++) {
+      const circle = circles[k];
+      if (!circle) continue;
+      let prev = -1, next = -1;
+      for (let j = k - 1; j >= 0; j--) if (circles[j] === null) { prev = j; break; }
+      for (let j = k + 1; j < sections.length; j++) if (circles[j] === null) { next = j; break; }
+      let target: XY[];
+      if (prev >= 0 && next >= 0) {
+        const sp = shape(sections[prev]), sn = shape(sections[next]);
+        const lam = (z[k] - z[prev]) / (z[next] - z[prev]);
+        target = sp.map((p, i) => [(1 - lam) * p[0] + lam * sn[i][0], (1 - lam) * p[1] + lam * sn[i][1]]);
+      } else {
+        target = shape(sections[prev >= 0 ? prev : next]);
+      }
+      const theta0 = circleMinimumTwistPhase(target);
+      sections[k] = Array.from({ length: n }, (_, i) => ({ kind: 'arc' as const, c: circle.c, r: circle.r, t0: theta0 + dt * i, dt }));
+    }
+  } else if (autoAlign) {
+    for (let k = 1; k < sections.length; k++) sections[k] = alignCyclic(sections[k - 1], sections[k]);
   }
 
   const scale = Math.max(1, ...sections.flat().map(q => Math.max(...startOf(q).map(Math.abs))), ...z.map(Math.abs)), tol = 1e-9 * scale;
