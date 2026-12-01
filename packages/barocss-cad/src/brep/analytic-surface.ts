@@ -3,7 +3,7 @@ import { BrepError, nurbsOf as surfaceOfFace, type BrepFace } from './brep-core.
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf } from './brep-tessellate.js';
 import type { CurveRegion2, CurveSegment2, XY } from './curved-arrangement.js';
-import { evaluateSurface, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -19,7 +19,7 @@ export type Cylinder = { kind: 'cylinder'; mappedChord?: boolean; c: P3; a: P3; 
  * Any other smooth surface patch: domain coordinates (ku·u, kv·v), scaled to arc length, with ku < 0 for
  * a reversed face so loops run counter-clockwise in the domain. Points map back by Newton projection.
  */
-export type Nurbs = { kind: 'nurbs'; exactDomainMap?: boolean; S: Surface; rev?: Revolution | null; ev: (u: number, v: number) => P3; ku: number; kv: number; U: [number, number]; V: [number, number]; sense: 1 | -1;
+export type Nurbs = { kind: 'nurbs'; exactDomainMap?: boolean; S: Surface; rev?: Revolution | null; ev: (u: number, v: number) => P3; evInto?: (u: number, v: number, out: Float64Array | number[]) => void; d1Into?: (u: number, v: number, out: Float64Array | number[]) => boolean; ku: number; kv: number; U: [number, number]; V: [number, number]; sense: 1 | -1;
   /** 25 × 25 samples of the patch (made on first use). */
   readonly grid: { p: XY; x: P3; pole?: boolean }[]; last: { p: XY }; size: number;
   /** The box of the control points: the patch lies inside it (positive weights). */
@@ -52,15 +52,58 @@ export type Curve3 = { kind: 'line'; p: P3; q: P3 } | { kind: 'arc'; c: P3; n: P
 export const paramAt = (k: Extract<Curve3, { kind: 'param' }>, u: number) => k.at(k.t0 + (k.t1 - k.t0) * u);
 export const arcAt = (k: Extract<Curve3, { kind: 'arc' }>, phi: number): P3 => add(k.c, add(scale(k.u, k.r * Math.cos(phi)), scale(cross(k.n, k.u), k.r * Math.sin(phi))));
 
+const _paramD1 = new Float64Array(9), _paramP0 = new Float64Array(3), _paramP1 = new Float64Array(3), _paramP2 = new Float64Array(3);
+const _normD1 = new Float64Array(9), _normP0 = new Float64Array(3), _normP1 = new Float64Array(3), _normP2 = new Float64Array(3);
+const _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
+const _lenP0 = new Float64Array(3), _lenP1 = new Float64Array(3);
+
+function evalNurbsD1OrFD(
+  s: Nurbs, a: number, b: number, h: number,
+  out: Float64Array, p0: Float64Array, p1: Float64Array, p2: Float64Array,
+): void {
+  const d1 = s.d1Into;
+  if (d1 && d1(a, b, out)) return;
+  const uSpan = s.U[1] - s.U[0], vSpan = s.V[1] - s.V[0];
+  const ia = a + h * uSpan <= s.U[1] ? a + h * uSpan : a - h * uSpan;
+  const ib = b + h * vSpan <= s.V[1] ? b + h * vSpan : b - h * vSpan;
+  const invDa = 1 / (ia - a), invDb = 1 / (ib - b);
+  const evInto = s.evInto;
+  if (evInto) {
+    evInto(a, b, p0); evInto(ia, b, p1); evInto(a, ib, p2);
+    out[0] = p0[0]; out[1] = p0[1]; out[2] = p0[2];
+    out[3] = (p1[0] - p0[0]) * invDa; out[4] = (p1[1] - p0[1]) * invDa; out[5] = (p1[2] - p0[2]) * invDa;
+    out[6] = (p2[0] - p0[0]) * invDb; out[7] = (p2[1] - p0[1]) * invDb; out[8] = (p2[2] - p0[2]) * invDb;
+    return;
+  }
+  const q = s.ev(a, b), qu = s.ev(ia, b), qv = s.ev(a, ib);
+  out[0] = q[0]; out[1] = q[1]; out[2] = q[2];
+  out[3] = (qu[0] - q[0]) * invDa; out[4] = (qu[1] - q[1]) * invDa; out[5] = (qu[2] - q[2]) * invDa;
+  out[6] = (qv[0] - q[0]) * invDb; out[7] = (qv[1] - q[1]) * invDb; out[8] = (qv[2] - q[2]) * invDb;
+}
+
 export function nurbsOf(S: Surface, sense: 1 | -1): Nurbs {
-  const { u: U, v: V } = surfaceDomain(S), at = surfaceEvaluator(S);
-  let Lu = 0, Lv = 0; for (let i = 0; i < 8; i++) { const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8; for (let k = 0; k < 8; k++) { Lu += len(sub(at(k === 7 ? U[1] : U[0] + (U[1] - U[0]) * (k + 1) / 8, b), at(U[0] + (U[1] - U[0]) * k / 8, b))) / 8; Lv += len(sub(at(a, k === 7 ? V[1] : V[0] + (V[1] - V[0]) * (k + 1) / 8), at(a, V[0] + (V[1] - V[0]) * k / 8))) / 8; } }
+  const { u: U, v: V } = surfaceDomain(S), evInto = surfaceEvaluatorInto(S);
+  const tmp = new Float64Array(3);
+  const at = (u: number, v: number): P3 => { evInto(u, v, tmp); return [tmp[0], tmp[1], tmp[2]]; };
+  let Lu = 0, Lv = 0;
+  for (let i = 0; i < 8; i++) {
+    const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
+    for (let k = 0; k < 8; k++) {
+      evInto(k === 7 ? U[1] : U[0] + (U[1] - U[0]) * (k + 1) / 8, b, _lenP0);
+      evInto(U[0] + (U[1] - U[0]) * k / 8, b, _lenP1);
+      Lu += Math.hypot(_lenP0[0] - _lenP1[0], _lenP0[1] - _lenP1[1], _lenP0[2] - _lenP1[2]) / 8;
+      evInto(a, k === 7 ? V[1] : V[0] + (V[1] - V[0]) * (k + 1) / 8, _lenP0);
+      evInto(a, V[0] + (V[1] - V[0]) * k / 8, _lenP1);
+      Lv += Math.hypot(_lenP0[0] - _lenP1[0], _lenP0[1] - _lenP1[1], _lenP0[2] - _lenP1[2]) / 8;
+    }
+  }
   const ku = sense * (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
   const poles = polesOf(S).map(q => ({ along: q.along, at: q.along === 0 ? q.at * kv : q.at * ku, point: q.point as P3 }));
   const hullMin: P3 = [Infinity, Infinity, Infinity], hullMax: P3 = [-Infinity, -Infinity, -Infinity];
   for (const row of S.controlPoints) for (const q of row) for (let k = 0; k < 3; k++) { if (q[k] < hullMin[k]) hullMin[k] = q[k]; if (q[k] > hullMax[k]) hullMax[k] = q[k]; }
   let grid: { p: XY; x: P3; pole?: boolean }[] | null = null;
-  return { kind: 'nurbs', S, ev: at, ku, kv, U: [U[0], U[1]], V: [V[0], V[1]], sense, last: { p: [(U[0] + U[1]) / 2, (V[0] + V[1]) / 2] }, size: Math.max(Lu, Lv), poles, hullMin, hullMax,
+  let d1: ((u: number, v: number, out: Float64Array | number[]) => boolean) | null = null;
+  return { kind: 'nurbs', S, ev: at, evInto, get d1Into() { return d1 ??= surfaceD1Into(S); }, ku, kv, U: [U[0], U[1]], V: [V[0], V[1]], sense, last: { p: [(U[0] + U[1]) / 2, (V[0] + V[1]) / 2] }, size: Math.max(Lu, Lv), poles, hullMin, hullMax,
     get grid() { return grid ??= gridOf(at, U, V, poles, Math.max(Lu, Lv)); } };
 }
 /** 25 × 25 samples of a patch, those at a collapsed side marked (their free parameter is arbitrary). */
@@ -77,35 +120,63 @@ function gridOf(at: (u: number, v: number) => P3, U: readonly number[], V: reado
  * else is retried from the nearest grid point.
  */
 export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
+  const x0 = x[0], x1 = x[1], x2 = x[2];
+  const u0 = s.U[0], u1 = s.U[1], v0 = s.V[0], v1 = s.V[1];
+  const tolU = 1e-14 * (u1 - u0), tolV = 1e-14 * (v1 - v0);
+  const evInto = s.evInto;
   const newton = (start: XY): XY => {
     let a = start[0], b = start[1];
     for (let it = 0; it < 30; it++) {
-      const h = 1e-7, ia = a + h * (s.U[1] - s.U[0]) <= s.U[1] ? a + h * (s.U[1] - s.U[0]) : a - h * (s.U[1] - s.U[0]), ib = b + h * (s.V[1] - s.V[0]) <= s.V[1] ? b + h * (s.V[1] - s.V[0]) : b - h * (s.V[1] - s.V[0]);
-      const q = s.ev(a, b), Su = scale(sub(s.ev(ia, b), q), 1 / (ia - a)), Sv = scale(sub(s.ev(a, ib), q), 1 / (ib - b)), r = sub(x, q);
-      const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), r1 = dot(r, Su), r2 = dot(r, Sv), det = g11 * g22 - g12 * g12;
+      evalNurbsD1OrFD(s, a, b, 1e-7, _paramD1, _paramP0, _paramP1, _paramP2);
+      const rx = x0 - _paramD1[0], ry = x1 - _paramD1[1], rz = x2 - _paramD1[2];
+      const sux = _paramD1[3], suy = _paramD1[4], suz = _paramD1[5];
+      const svx = _paramD1[6], svy = _paramD1[7], svz = _paramD1[8];
+      const g11 = sux * sux + suy * suy + suz * suz;
+      const g12 = sux * svx + suy * svy + suz * svz;
+      const g22 = svx * svx + svy * svy + svz * svz;
+      const r1 = rx * sux + ry * suy + rz * suz;
+      const r2 = rx * svx + ry * svy + rz * svz;
+      const det = g11 * g22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) break;
       const da = (r1 * g22 - r2 * g12) / det, db = (g11 * r2 - g12 * r1) / det;
-      a = Math.min(s.U[1], Math.max(s.U[0], a + da)); b = Math.min(s.V[1], Math.max(s.V[0], b + db));
-      if (Math.abs(da) < 1e-14 * (s.U[1] - s.U[0]) && Math.abs(db) < 1e-14 * (s.V[1] - s.V[0])) break;
+      const na = Math.min(u1, Math.max(u0, a + da)), nb = Math.min(v1, Math.max(v0, b + db));
+      const held = na === a && nb === b;
+      a = na; b = nb;
+      if (held || (Math.abs(da) < tolU && Math.abs(db) < tolV)) break;
     }
     return [a, b];
   };
-  const near = (p: XY) => len(sub(s.ev(p[0], p[1]), x));
+  const near = (p: XY): number => {
+    if (evInto) { evInto(p[0], p[1], _paramP0); return Math.hypot(_paramP0[0] - x0, _paramP0[1] - x1, _paramP0[2] - x2); }
+    const q = s.ev(p[0], p[1]);
+    return Math.hypot(q[0] - x0, q[1] - x1, q[2] - x2);
+  };
   const from = hint ?? s.last;
   let p = newton(from.p);
-  if (near(p) > 1e-9 * s.size) {
+  const dp = near(p);
+  if (dp > 1e-9 * s.size) {
     // (Grid points at a pole are skipped: their free parameter is arbitrary.)
-    let best = s.grid[0], d = Infinity;
-    for (const g of s.grid) { if (g.pole) continue; const e = (g.x[0] - x[0]) ** 2 + (g.x[1] - x[1]) ** 2 + (g.x[2] - x[2]) ** 2; if (e < d) { d = e; best = g; } }
-    const q = newton(best.p); if (near(q) < near(p)) p = q;
+    const grid = s.grid;
+    let best = grid[0], d = Infinity;
+    for (let i = 0; i < grid.length; i++) {
+      const g = grid[i];
+      if (g.pole) continue;
+      const dx = g.x[0] - x0, dy = g.x[1] - x1, dz = g.x[2] - x2;
+      const e = dx * dx + dy * dy + dz * dz;
+      if (e < d) { d = e; best = g; }
+    }
+    const q = newton(best.p); if (near(q) < dp) p = q;
   }
   from.p = p; if (hint) s.last.p = p;
   return p;
 }
 export const nurbsNormal = (s: Nurbs, p: XY): P3 => {
-  const h = 1e-6, a = p[0] + h * (s.U[1] - s.U[0]) <= s.U[1] ? p[0] + h * (s.U[1] - s.U[0]) : p[0] - h * (s.U[1] - s.U[0]), b = p[1] + h * (s.V[1] - s.V[0]) <= s.V[1] ? p[1] + h * (s.V[1] - s.V[0]) : p[1] - h * (s.V[1] - s.V[0]);
-  const q = s.ev(p[0], p[1]);
-  return unit(scale(cross(sub(s.ev(a, p[1]), q), sub(s.ev(p[0], b), q)), Math.sign(a - p[0]) * Math.sign(b - p[1])));
+  evalNurbsD1OrFD(s, p[0], p[1], 1e-6, _normD1, _normP0, _normP1, _normP2);
+  const sux = _normD1[3], suy = _normD1[4], suz = _normD1[5];
+  const svx = _normD1[6], svy = _normD1[7], svz = _normD1[8];
+  const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
+  const l = Math.hypot(nx, ny, nz) || 1;
+  return [nx / l, ny / l, nz / l];
 };
 
 export function canonicalFrame(axis: P3): { a: P3; e1: P3; e2: P3 } {
@@ -118,17 +189,24 @@ export function canonicalFrame(axis: P3): { a: P3; e1: P3; e2: P3 } {
 export const wrap = (x: number) => ((x + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
 export function to2(f: { surf: Surf }, x: P3, hint?: { p: XY }): XY {
   const s = f.surf;
-  if (s.kind === 'plane') { const d = sub(x, s.o); return [dot(d, s.e1), dot(d, s.e2)]; }
+  if (s.kind === 'plane') {
+    const dx = x[0] - s.o[0], dy = x[1] - s.o[1], dz = x[2] - s.o[2];
+    return [dx * s.e1[0] + dy * s.e1[1] + dz * s.e1[2], dx * s.e2[0] + dy * s.e2[1] + dz * s.e2[2]];
+  }
   if (s.kind === 'nurbs') { const p = nurbsParam(s, x, hint); return [p[0] * s.ku, p[1] * s.kv]; }
-  const d = sub(x, s.c), th = Math.atan2(dot(d, s.e2), dot(d, s.e1));
-  return [s.s * s.r * (s.ref + wrap(th - s.ref)), dot(d, s.a)];
+  const dx = x[0] - s.c[0], dy = x[1] - s.c[1], dz = x[2] - s.c[2];
+  const th = Math.atan2(dx * s.e2[0] + dy * s.e2[1] + dz * s.e2[2], dx * s.e1[0] + dy * s.e1[1] + dz * s.e1[2]);
+  return [s.s * s.r * (s.ref + wrap(th - s.ref)), dx * s.a[0] + dy * s.a[1] + dz * s.a[2]];
 }
 export function to3(f: { surf: Surf }, p: XY): P3 {
   const s = f.surf;
-  if (s.kind === 'plane') return add(s.o, add(scale(s.e1, p[0]), scale(s.e2, p[1])));
+  if (s.kind === 'plane') {
+    const p0 = p[0], p1 = p[1];
+    return [s.o[0] + s.e1[0] * p0 + s.e2[0] * p1, s.o[1] + s.e1[1] * p0 + s.e2[1] * p1, s.o[2] + s.e1[2] * p0 + s.e2[2] * p1];
+  }
   if (s.kind === 'nurbs') return s.ev(Math.min(s.U[1], Math.max(s.U[0], p[0] / s.ku)), Math.min(s.V[1], Math.max(s.V[0], p[1] / s.kv)));
-  const th = p[0] / (s.s * s.r);
-  return add(add(s.c, scale(s.a, p[1])), add(scale(s.e1, s.r * Math.cos(th)), scale(s.e2, s.r * Math.sin(th))));
+  const th = p[0] / (s.s * s.r), p1 = p[1], rc = s.r * Math.cos(th), rs = s.r * Math.sin(th);
+  return [s.c[0] + s.a[0] * p1 + s.e1[0] * rc + s.e2[0] * rs, s.c[1] + s.a[1] * p1 + s.e1[1] * rc + s.e2[1] * rs, s.c[2] + s.a[2] * p1 + s.e1[2] * rc + s.e2[2] * rs];
 }
 /**
  * A patch continued past its domain by its tangent plane at the nearest domain point (C¹ across the
@@ -138,11 +216,26 @@ export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   const s = f.surf;
   if (s.kind !== 'nurbs') return to3(f, p);
   const u = p[0] / s.ku, v = p[1] / s.kv, cu = Math.min(s.U[1], Math.max(s.U[0], u)), cv = Math.min(s.V[1], Math.max(s.V[0], v));
-  const x = s.ev(cu, cv);
-  if (cu === u && cv === v) return x;
-  const h = 1e-7, hu = h * (s.U[1] - s.U[0]), hv = h * (s.V[1] - s.V[0]), ia = cu + hu <= s.U[1] ? cu + hu : cu - hu, ib = cv + hv <= s.V[1] ? cv + hv : cv - hv;
-  const Su = scale(sub(s.ev(ia, cv), x), 1 / (ia - cu)), Sv = scale(sub(s.ev(cu, ib), x), 1 / (ib - cv));
-  return add(x, add(scale(Su, u - cu), scale(Sv, v - cv)));
+  if (cu === u && cv === v) return s.ev(cu, cv);
+  const h = 1e-7, hu = h * (s.U[1] - s.U[0]), hv = h * (s.V[1] - s.V[0]);
+  const ia = cu + hu <= s.U[1] ? cu + hu : cu - hu, ib = cv + hv <= s.V[1] ? cv + hv : cv - hv;
+  const invDa = 1 / (ia - cu), invDb = 1 / (ib - cv), du = u - cu, dv = v - cv;
+  const evInto = s.evInto;
+  if (evInto) {
+    evInto(cu, cv, _extP0); evInto(ia, cv, _extP1); evInto(cu, ib, _extP2);
+    const x0 = _extP0[0], x1 = _extP0[1], x2 = _extP0[2];
+    return [
+      x0 + (_extP1[0] - x0) * invDa * du + (_extP2[0] - x0) * invDb * dv,
+      x1 + (_extP1[1] - x1) * invDa * du + (_extP2[1] - x1) * invDb * dv,
+      x2 + (_extP1[2] - x2) * invDa * du + (_extP2[2] - x2) * invDb * dv,
+    ];
+  }
+  const x = s.ev(cu, cv), qu = s.ev(ia, cv), qv = s.ev(cu, ib);
+  return [
+    x[0] + (qu[0] - x[0]) * invDa * du + (qv[0] - x[0]) * invDb * dv,
+    x[1] + (qu[1] - x[1]) * invDa * du + (qv[1] - x[1]) * invDb * dv,
+    x[2] + (qu[2] - x[2]) * invDa * du + (qv[2] - x[2]) * invDb * dv,
+  ];
 }
 /** Outward normal of the face's material at x. */
 export function normalOut(f: GFace, x: P3): P3 {

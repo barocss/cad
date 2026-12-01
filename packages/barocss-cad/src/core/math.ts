@@ -199,6 +199,125 @@ function basisInto(
   return span - degree;
 }
 
+/**
+ * Basis values and first derivatives into caller-owned buffers (length degree + 1); returns the first pole index,
+ * or -1 if parameter lands on an exact C0 interior knot or derivative arithmetic exceeds the finite range.
+ */
+function basisD1Into(
+  knots: ArrayLike<number>, degree: number, count: number, parameter: number,
+  values: Float64Array, derivs: Float64Array,
+  lower: Float64Array, distancesLeft: Float64Array, distancesRight: Float64Array,
+): number {
+  const left = knots[degree];
+  const right = knots[count];
+  if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
+    throw new Error('Parameter is outside the knot domain');
+  }
+  let span = count - 1;
+  if (parameter !== right) {
+    let low = degree;
+    let high = count;
+    while (high - low > 1) {
+      const mid = (low + high) >> 1;
+      if (knots[mid] <= parameter) low = mid;
+      else high = mid;
+    }
+    span = low;
+    if (parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
+      return -1;
+    }
+  }
+  const scale = Math.max(1, Math.abs(left), Math.abs(right));
+  if (degree === 1) {
+    const kl = knots[span], kr = knots[span + 1], a = parameter - kl, b = kr - parameter;
+    const dl = scale === 1 ? a : (Number.isFinite(a) ? a / scale : parameter / scale - kl / scale);
+    const dr = scale === 1 ? b : (Number.isFinite(b) ? b / scale : kr / scale - parameter / scale);
+    const den = dr + dl;
+    const v0 = den === 0 ? 0 : dr / den;
+    const v1 = den === 0 ? 0 : dl / den;
+    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new Error('Knot arithmetic exceeded the finite range');
+    const delta = kr - kl;
+    const t0 = delta === 0 ? 0 : (Number.isFinite(delta) ? 1 / delta : (1 / scale) / (kr / scale - kl / scale));
+    if (!Number.isFinite(t0)) return -1;
+    values[0] = v0;
+    values[1] = v1;
+    derivs[0] = -t0;
+    derivs[1] = t0;
+    return span - 1;
+  }
+  if (degree === 2) {
+    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
+    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
+    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
+    const den1 = dr1 + dl1;
+    const n0 = den1 === 0 ? 0 : dr1 / den1;
+    const n1 = den1 === 0 ? 0 : dl1 / den1;
+    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
+    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
+    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
+    const den20 = dr1 + dl2;
+    const v0 = (den20 === 0 ? 0 : dr1 / den20) * n0;
+    const s0 = (den20 === 0 ? 0 : dl2 / den20) * n0;
+    const den21 = dr2 + dl1;
+    const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
+    const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new Error('Knot arithmetic exceeded the finite range');
+    const d0 = kr1 - kl2;
+    const t0 = (d0 === 0 || n0 === 0) ? 0 : (Number.isFinite(d0) ? 2 * n0 / d0 : (2 * n0 / scale) / (kr1 / scale - kl2 / scale));
+    const d1 = kr2 - kl1;
+    const t1 = (d1 === 0 || n1 === 0) ? 0 : (Number.isFinite(d1) ? 2 * n1 / d1 : (2 * n1 / scale) / (kr2 / scale - kl1 / scale));
+    const dv1 = t0 - t1;
+    if (!(Number.isFinite(t0) && Number.isFinite(t1) && Number.isFinite(dv1))) return -1;
+    values[0] = v0;
+    values[1] = v1;
+    values[2] = v2;
+    derivs[0] = -t0;
+    derivs[1] = dv1;
+    derivs[2] = t1;
+    return span - 2;
+  }
+  values[0] = 1;
+  for (let level = 1; level <= degree; level++) {
+    if (level === degree) {
+      for (let i = 0; i < degree; i++) lower[i] = values[i];
+    }
+    const kl = knots[span + 1 - level], kr = knots[span + level], a = parameter - kl, b = kr - parameter;
+    if (scale === 1) {
+      distancesLeft[level] = a;
+      distancesRight[level] = b;
+    } else {
+      distancesLeft[level] = Number.isFinite(a) ? a / scale : parameter / scale - kl / scale;
+      distancesRight[level] = Number.isFinite(b) ? b / scale : kr / scale - parameter / scale;
+    }
+    let saved = 0;
+    for (let index = 0; index < level; index++) {
+      const r = distancesRight[index + 1], l = distancesLeft[level - index], denominator = r + l, previousValue = values[index];
+      const rightFraction = denominator === 0 ? 0 : r / denominator, leftFraction = denominator === 0 ? 0 : l / denominator;
+      values[index] = saved + rightFraction * previousValue;
+      saved = leftFraction * previousValue;
+    }
+    values[level] = saved;
+  }
+  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new Error('Knot arithmetic exceeded the finite range');
+  const start = span - degree;
+  let prevTerm = 0;
+  for (let i = 0; i < degree; i++) {
+    const val = lower[i], ka = knots[start + i + 1], kb = knots[start + i + 1 + degree];
+    let term = 0;
+    if (val !== 0 && ka !== kb) {
+      const delta = kb - ka;
+      term = Number.isFinite(delta) ? degree * val / delta : (degree * val / scale) / (kb / scale - ka / scale);
+      if (!Number.isFinite(term)) return -1;
+    }
+    const dv = prevTerm - term;
+    if (!Number.isFinite(dv)) return -1;
+    derivs[i] = dv;
+    prevTerm = term;
+  }
+  derivs[degree] = prevTerm;
+  return start;
+}
+
 function project(sum: Point, weight: number): Point {
   requireValue(Number.isFinite(weight) && weight > 0, 'Rational denominator must be positive and finite');
   const point: Point = [sum[0] / weight, sum[1] / weight, sum[2] / weight];
@@ -289,30 +408,41 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
   };
 }
 
-/** An evaluator for one surface, validated once (for callers that evaluate it many times). */
-export function surfaceEvaluator(surface: Surface): (u: number, v: number) => Point {
+interface PreparedSurface {
+  du: number; dv: number; nu: number; nv: number;
+  knotsU: Float64Array; knotsV: Float64Array; pw: Float64Array;
+  c0: boolean; c1: boolean; c2: boolean; k0: number; k1: number; k2: number;
+  rational: boolean;
+}
+
+function prepareSurface(surface: Surface): PreparedSurface {
   validateSurface(surface);
   const P = surface.controlPoints, W = surface.weights, du = surface.degreeU, dv = surface.degreeV, nu = P.length, nv = P[0].length;
   const knotsU = Float64Array.from(surface.knotsU), knotsV = Float64Array.from(surface.knotsV);
   const pw = new Float64Array(nu * nv * 4);
+  let rational = false;
   for (let i = 0; i < nu; i++) {
     const pRow = P[i], wRow = W[i], base = i * nv;
     for (let j = 0; j < nv; j++) {
-      const o = (base + j) * 4, pole = pRow[j];
-      pw[o] = wRow[j]; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
+      const o = (base + j) * 4, pole = pRow[j], w = wRow[j];
+      if (w !== 1) rational = true;
+      pw[o] = w; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
     }
   }
-  const c0 = P.every(row => row.every(pole => Object.is(pole[0], P[0][0][0])));
-  const c1 = P.every(row => row.every(pole => Object.is(pole[1], P[0][0][1])));
-  const c2 = P.every(row => row.every(pole => Object.is(pole[2], P[0][0][2])));
   const k0 = P[0][0][0], k1 = P[0][0][1], k2 = P[0][0][2];
+  const c0 = P.every(row => row.every(pole => Object.is(pole[0], k0)));
+  const c1 = P.every(row => row.every(pole => Object.is(pole[1], k1)));
+  const c2 = P.every(row => row.every(pole => Object.is(pole[2], k2)));
+  return { du, dv, nu, nv, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational };
+}
+
+/** An evaluator for one surface, validated once, writing [x, y, z] into caller-owned `out` (zero allocations). */
+export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, out: Float64Array | number[]) => void {
+  const { du, dv, nu, nv, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2 } = prepareSurface(surface);
   const bu = new Float64Array(du + 1), lu = new Float64Array(du + 1), ru = new Float64Array(du + 1);
   const bv = new Float64Array(dv + 1), lv = new Float64Array(dv + 1), rv = new Float64Array(dv + 1);
-  // The same arithmetic as evaluateSurface (bit-identical points), without its per-call allocation. A parameter equal to the
-  // last call's (Object.is) keeps its basis: a boundary side, an iso-curve or a difference stencil holds one fixed (K13,
-  // D244). A failed basis is never kept.
   let keptU = false, lastU = 0, startU = 0, keptV = false, lastV = 0, startV = 0;
-  return (u, v) => {
+  return (u, v, out) => {
     if (!keptU || !Object.is(u, lastU)) { keptU = false; startU = basisInto(knotsU, du, nu, u, bu, lu, ru); lastU = u; keptU = true; }
     if (!keptV || !Object.is(v, lastV)) { keptV = false; startV = basisInto(knotsV, dv, nv, v, bv, lv, rv); lastV = v; keptV = true; }
     const su = startU, sv = startV;
@@ -328,7 +458,97 @@ export function surfaceEvaluator(surface: Surface): (u: number, v: number) => Po
     if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
     const rx = x / weight, ry = y / weight, rz = z / weight;
     if (!(Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rz))) throw new Error('Evaluated coordinates must be finite');
-    return [c0 ? k0 : rx, c1 ? k1 : ry, c2 ? k2 : rz];
+    out[0] = c0 ? k0 : rx; out[1] = c1 ? k1 : ry; out[2] = c2 ? k2 : rz;
+  };
+}
+
+/**
+ * Analytic point and first partial derivatives for one surface into caller-owned `out` (length >= 9:
+ * [x, y, z, dux, duy, duz, dvx, dvy, dvz], zero allocations). Returns false at exact C0 interior knots or
+ * non-finite derivative arithmetic so callers can fall back safely to finite differences.
+ */
+export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Float64Array | number[]) => boolean {
+  const { du, dv, nu, nv, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
+  const bu = new Float64Array(du + 1), dbu = new Float64Array(du + 1), lowU = new Float64Array(du);
+  const lu = new Float64Array(du + 1), ru = new Float64Array(du + 1);
+  const bv = new Float64Array(dv + 1), dbv = new Float64Array(dv + 1), lowV = new Float64Array(dv);
+  const lv = new Float64Array(dv + 1), rv = new Float64Array(dv + 1);
+  const vLeft = knotsV[dv], vRight = knotsV[nv];
+  let keptU = false, lastU = 0, startU = 0, keptV = false, lastV = 0, startV = 0;
+  return (u, v, out) => {
+    if (!keptU || !Object.is(u, lastU)) {
+      keptU = false;
+      const su = basisD1Into(knotsU, du, nu, u, bu, dbu, lowU, lu, ru);
+      if (su < 0) {
+        if (!(Number.isFinite(v) && v >= vLeft && v <= vRight)) throw new Error('Parameter is outside the knot domain');
+        return false;
+      }
+      startU = su; lastU = u; keptU = true;
+    }
+    if (!keptV || !Object.is(v, lastV)) {
+      keptV = false;
+      const sv = basisD1Into(knotsV, dv, nv, v, bv, dbv, lowV, lv, rv);
+      if (sv < 0) return false;
+      startV = sv; lastV = v; keptV = true;
+    }
+    const su = startU, sv = startV;
+    if (!rational) {
+      let x = 0, y = 0, z = 0, ux = 0, uy = 0, uz = 0, vx = 0, vy = 0, vz = 0;
+      for (let i = 0; i <= du; i++) {
+        let rx = 0, ry = 0, rz = 0, rvx = 0, rvy = 0, rvz = 0;
+        for (let j = 0, o = ((su + i) * nv + sv) * 4; j <= dv; j++, o += 4) {
+          const bvj = bv[j], dbvj = dbv[j], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+          rx += bvj * px; ry += bvj * py; rz += bvj * pz;
+          rvx += dbvj * px; rvy += dbvj * py; rvz += dbvj * pz;
+        }
+        const bui = bu[i], dbui = dbu[i];
+        x += bui * rx; y += bui * ry; z += bui * rz;
+        ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+        vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+      }
+      if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) throw new Error('Evaluated coordinates must be finite');
+      if (!(Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) && Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz))) return false;
+      out[0] = c0 ? k0 : x; out[1] = c1 ? k1 : y; out[2] = c2 ? k2 : z;
+      out[3] = c0 ? 0 : ux; out[4] = c1 ? 0 : uy; out[5] = c2 ? 0 : uz;
+      out[6] = c0 ? 0 : vx; out[7] = c1 ? 0 : vy; out[8] = c2 ? 0 : vz;
+      return true;
+    }
+    let weight = 0, x = 0, y = 0, z = 0;
+    let wu = 0, ux = 0, uy = 0, uz = 0;
+    let wv = 0, vx = 0, vy = 0, vz = 0;
+    for (let i = 0; i <= du; i++) {
+      let rw = 0, rx = 0, ry = 0, rz = 0, rvw = 0, rvx = 0, rvy = 0, rvz = 0;
+      for (let j = 0, o = ((su + i) * nv + sv) * 4; j <= dv; j++, o += 4) {
+        const w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+        const fw = bv[j] * w, dw = dbv[j] * w;
+        rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
+        rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
+      }
+      const bui = bu[i], dbui = dbu[i];
+      weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
+      wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+      wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+    }
+    if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
+    const px = x / weight, py = y / weight, pz = z / weight;
+    if (!(Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz))) throw new Error('Evaluated coordinates must be finite');
+    const dux = (ux - wu * px) / weight, duy = (uy - wu * py) / weight, duz = (uz - wu * pz) / weight;
+    const dvx = (vx - wv * px) / weight, dvy = (vy - wv * py) / weight, dvz = (vz - wv * pz) / weight;
+    if (!(Number.isFinite(dux) && Number.isFinite(duy) && Number.isFinite(duz) && Number.isFinite(dvx) && Number.isFinite(dvy) && Number.isFinite(dvz))) return false;
+    out[0] = c0 ? k0 : px; out[1] = c1 ? k1 : py; out[2] = c2 ? k2 : pz;
+    out[3] = c0 ? 0 : dux; out[4] = c1 ? 0 : duy; out[5] = c2 ? 0 : duz;
+    out[6] = c0 ? 0 : dvx; out[7] = c1 ? 0 : dvy; out[8] = c2 ? 0 : dvz;
+    return true;
+  };
+}
+
+/** An evaluator for one surface, validated once (for callers that evaluate it many times). */
+export function surfaceEvaluator(surface: Surface): (u: number, v: number) => Point {
+  const evalInto = surfaceEvaluatorInto(surface);
+  const tmp = new Float64Array(3);
+  return (u, v) => {
+    evalInto(u, v, tmp);
+    return [tmp[0], tmp[1], tmp[2]];
   };
 }
 

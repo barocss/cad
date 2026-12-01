@@ -11,6 +11,8 @@ type XY = [number, number];
 export interface Patch {
   readonly at: (p: XY) => Point;
   readonly box: readonly [XY, XY];
+  /** Optional analytic point + first partial derivatives into out[0..8]: [x,y,z, dux,duy,duz, dvx,dvy,dvz]. */
+  readonly d1?: (p: XY, out: Float64Array | number[]) => boolean;
 }
 export interface IntersectionChain {
   readonly points: readonly Point[]; readonly tangents: readonly Point[]; readonly closed: boolean;
@@ -21,39 +23,67 @@ export interface IntersectionChain {
 }
 export class SurfaceIntersectionError extends KernelError { constructor(detail: string) { super('Surface intersection: ' + detail, { code: 'SURFACE_INTERSECTION' }); this.name = 'SurfaceIntersectionError'; } }
 
-function derivatives(P: Patch, p: XY): { x: Point; du: Point; dv: Point } {
-  const [[u0, v0], [u1, v1]] = P.box, hu = 1e-6 * (u1 - u0 || 1), hv = 1e-6 * (v1 - v0 || 1);
+const _uv: XY = [0, 0];
+const _projD = new Float64Array(9);
+const _da = new Float64Array(9), _db = new Float64Array(9), _normD = new Float64Array(9);
+const _r0 = new Float64Array(5), _r1 = new Float64Array(5), _r2 = new Float64Array(5), _r3 = new Float64Array(5);
+const _rows = [_r0, _r1, _r2, _r3];
+const _jj0 = new Float64Array(4), _jj1 = new Float64Array(4), _jj2 = new Float64Array(4), _jj3 = new Float64Array(4);
+const _JJ = [_jj0, _jj1, _jj2, _jj3];
+const _rhs = new Float64Array(4), _sol = new Float64Array(4);
+
+function derivativesInto(P: Patch, u: number, v: number, out: Float64Array): void {
+  if (P.d1) {
+    _uv[0] = u; _uv[1] = v;
+    if (P.d1(_uv, out)) return;
+  }
+  const b0 = P.box[0], b1 = P.box[1];
+  const hu = 1e-6 * (b1[0] - b0[0] || 1), hv = 1e-6 * (b1[1] - b0[1] || 1);
   // Evaluate (u+hu,v), (u-hu,v), (u,v), (u,v+hv), (u,v-hv) so surfaceEvaluator's lastU/lastV basis cache
   // hits on 4 of the 5 calls (6 basis evaluations instead of 8, bit-identical).
-  const u = p[0], v = p[1];
-  const a = P.at([u + hu, v]), b = P.at([u - hu, v]), x = P.at(p), c = P.at([u, v + hv]), d = P.at([u, v - hv]);
+  _uv[0] = u + hu; _uv[1] = v; const a = P.at(_uv);
+  _uv[0] = u - hu; const b = P.at(_uv);
+  _uv[0] = u; const x = P.at(_uv);
+  _uv[1] = v + hv; const c = P.at(_uv);
+  _uv[1] = v - hv; const d = P.at(_uv);
   const inv2hu = 1 / (2 * hu), inv2hv = 1 / (2 * hv);
-  return {
-    x,
-    du: [(a[0] - b[0]) * inv2hu, (a[1] - b[1]) * inv2hu, (a[2] - b[2]) * inv2hu],
-    dv: [(c[0] - d[0]) * inv2hv, (c[1] - d[1]) * inv2hv, (c[2] - d[2]) * inv2hv],
-  };
+  out[0] = x[0]; out[1] = x[1]; out[2] = x[2];
+  out[3] = (a[0] - b[0]) * inv2hu; out[4] = (a[1] - b[1]) * inv2hu; out[5] = (a[2] - b[2]) * inv2hu;
+  out[6] = (c[0] - d[0]) * inv2hv; out[7] = (c[1] - d[1]) * inv2hv; out[8] = (c[2] - d[2]) * inv2hv;
 }
 const inside = (P: Patch, p: XY, slack = 0) => p[0] >= P.box[0][0] - slack && p[0] <= P.box[1][0] + slack && p[1] >= P.box[0][1] - slack && p[1] <= P.box[1][1] + slack;
 /** Within a hundredth of each side's length of the patch's box. */
 const nearBox = (P: Patch, p: XY) => { const [[u0, v0], [u1, v1]] = P.box, su = 0.01 * (u1 - u0), sv = 0.01 * (v1 - v0); return p[0] >= u0 - su && p[0] <= u1 + su && p[1] >= v0 - sv && p[1] <= v1 + sv; };
 /** Whether x lies within r of a chain point other than its first and last eight (a march running back over itself). */
 function runsBack(pts: readonly Point[], x: Point, r: number): boolean {
-  for (let i = 1; i < pts.length - 8; i++) if (len(sub(x, pts[i])) < r) return true;
+  const x0 = x[0], x1 = x[1], x2 = x[2];
+  for (let i = 1; i < pts.length - 8; i++) {
+    const q = pts[i];
+    if (Math.hypot(x0 - q[0], x1 - q[1], x2 - q[2]) < r) return true;
+  }
   return false;
 }
 /** Nearest point of a patch to x by Newton (from a start), unclamped (callers test the box). */
 function project(P: Patch, x: Point, start: XY): XY {
-  let p: XY = [start[0], start[1]];
+  let pu = start[0], pv = start[1];
+  const x0 = x[0], x1 = x[1], x2 = x[2];
   for (let it = 0; it < 30; it++) {
-    const { x: q, du, dv } = derivatives(P, p), r = sub(x, q);
-    const g11 = dot(du, du), g12 = dot(du, dv), g22 = dot(dv, dv), r1 = dot(r, du), r2 = dot(r, dv), det = g11 * g22 - g12 * g12;
+    derivativesInto(P, pu, pv, _projD);
+    const rx = x0 - _projD[0], ry = x1 - _projD[1], rz = x2 - _projD[2];
+    const dux = _projD[3], duy = _projD[4], duz = _projD[5];
+    const dvx = _projD[6], dvy = _projD[7], dvz = _projD[8];
+    const g11 = dux * dux + duy * duy + duz * duz;
+    const g12 = dux * dvx + duy * dvy + duz * dvz;
+    const g22 = dvx * dvx + dvy * dvy + dvz * dvz;
+    const r1 = rx * dux + ry * duy + rz * duz;
+    const r2 = rx * dvx + ry * dvy + rz * dvz;
+    const det = g11 * g22 - g12 * g12;
     if (!(Math.abs(det) > 1e-300)) break;
     const a = (r1 * g22 - r2 * g12) / det, b = (g11 * r2 - g12 * r1) / det;
-    p = [p[0] + a, p[1] + b];
-    if (Math.abs(a) + Math.abs(b) < 1e-15 * (1 + Math.abs(p[0]) + Math.abs(p[1]))) break;
+    pu += a; pv += b;
+    if (Math.abs(a) + Math.abs(b) < 1e-15 * (1 + Math.abs(pu) + Math.abs(pv))) break;
   }
-  return p;
+  return [pu, pv];
 }
 /**
  * A point on both surfaces near x (and, with a plane, on it): Newton on F = PA(a) − PB(b) (3 rows) plus
@@ -61,52 +91,82 @@ function project(P: Patch, x: Point, start: XY): XY {
  */
 function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, plane?: { o: Point; n: Point }): { pa: XY; pb: XY; x: Point } | null {
   const m = plane ? 4 : 3;
-  const r0 = [0, 0, 0, 0, 0], r1 = [0, 0, 0, 0, 0], r2 = [0, 0, 0, 0, 0], r3 = [0, 0, 0, 0, 0];
-  const rows = plane ? [r0, r1, r2, r3] : [r0, r1, r2];
-  const jj0 = new Array<number>(m), jj1 = new Array<number>(m), jj2 = new Array<number>(m), jj3 = new Array<number>(m);
-  const JJ = plane ? [jj0, jj1, jj2, jj3] : [jj0, jj1, jj2];
-  const rhs = new Array<number>(m);
+  let pa0 = pa[0], pa1 = pa[1], pb0 = pb[0], pb1 = pb[1];
   for (let it = 0; it < 40; it++) {
-    const da = derivatives(A, pa), db = derivatives(B, pb);
-    const fx = da.x[0] - db.x[0], fy = da.x[1] - db.x[1], fz = da.x[2] - db.x[2];
+    derivativesInto(A, pa0, pa1, _da);
+    derivativesInto(B, pb0, pb1, _db);
+    const fx = _da[0] - _db[0], fy = _da[1] - _db[1], fz = _da[2] - _db[2];
     // Rows: F (3) and optionally n·(PA − o) (1); columns: a0, a1, b0, b1.
-    r0[0] = da.du[0]; r0[1] = da.dv[0]; r0[2] = -db.du[0]; r0[3] = -db.dv[0]; r0[4] = -fx;
-    r1[0] = da.du[1]; r1[1] = da.dv[1]; r1[2] = -db.du[1]; r1[3] = -db.dv[1]; r1[4] = -fy;
-    r2[0] = da.du[2]; r2[1] = da.dv[2]; r2[2] = -db.du[2]; r2[3] = -db.dv[2]; r2[4] = -fz;
+    _r0[0] = _da[3]; _r0[1] = _da[6]; _r0[2] = -_db[3]; _r0[3] = -_db[6]; _r0[4] = -fx;
+    _r1[0] = _da[4]; _r1[1] = _da[7]; _r1[2] = -_db[4]; _r1[3] = -_db[7]; _r1[4] = -fy;
+    _r2[0] = _da[5]; _r2[1] = _da[8]; _r2[2] = -_db[5]; _r2[3] = -_db[8]; _r2[4] = -fz;
     if (plane) {
       const pn = plane.n, po = plane.o;
-      r3[0] = pn[0] * da.du[0] + pn[1] * da.du[1] + pn[2] * da.du[2];
-      r3[1] = pn[0] * da.dv[0] + pn[1] * da.dv[1] + pn[2] * da.dv[2];
-      r3[2] = 0; r3[3] = 0;
-      r3[4] = -(pn[0] * (da.x[0] - po[0]) + pn[1] * (da.x[1] - po[1]) + pn[2] * (da.x[2] - po[2]));
+      _r3[0] = pn[0] * _da[3] + pn[1] * _da[4] + pn[2] * _da[5];
+      _r3[1] = pn[0] * _da[6] + pn[1] * _da[7] + pn[2] * _da[8];
+      _r3[2] = 0; _r3[3] = 0;
+      _r3[4] = -(pn[0] * (_da[0] - po[0]) + pn[1] * (_da[1] - po[1]) + pn[2] * (_da[2] - po[2]));
     }
     // Minimum-norm least squares: solve (J Jᵀ) y = rhs, step = Jᵀ y.
     for (let i = 0; i < m; i++) {
-      const r = rows[i], row = JJ[i];
-      for (let k = 0; k < m; k++) { const q = rows[k]; row[k] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]; }
-      rhs[i] = r[4];
+      const r = _rows[i], row = _JJ[i];
+      for (let k = 0; k < m; k++) { const q = _rows[k]; row[k] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]; }
+      _rhs[i] = r[4];
     }
-    const y = solve(JJ, rhs, m); if (!y) return null;
+    if (!solveInto(_JJ, _rhs, _sol, m)) return null;
     let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-    for (let i = 0; i < m; i++) { const ri = rows[i], yi = y[i]; s0 += ri[0] * yi; s1 += ri[1] * yi; s2 += ri[2] * yi; s3 += ri[3] * yi; }
-    pa = [pa[0] + s0, pa[1] + s1]; pb = [pb[0] + s2, pb[1] + s3];
-    if (Math.abs(s0) + Math.abs(s1) + Math.abs(s2) + Math.abs(s3) < 1e-14 * (1 + Math.abs(pa[0]) + Math.abs(pa[1]) + Math.abs(pb[0]) + Math.abs(pb[1]))) break;
+    for (let i = 0; i < m; i++) { const ri = _rows[i], yi = _sol[i]; s0 += ri[0] * yi; s1 += ri[1] * yi; s2 += ri[2] * yi; s3 += ri[3] * yi; }
+    pa0 += s0; pa1 += s1; pb0 += s2; pb1 += s3;
+    if (Math.abs(s0) + Math.abs(s1) + Math.abs(s2) + Math.abs(s3) < 1e-14 * (1 + Math.abs(pa0) + Math.abs(pa1) + Math.abs(pb0) + Math.abs(pb1))) break;
   }
-  const xa = A.at(pa), xb = B.at(pb);
-  return { pa, pb, x: [(xa[0] + xb[0]) * 0.5, (xa[1] + xb[1]) * 0.5, (xa[2] + xb[2]) * 0.5] };
+  const paRes: XY = [pa0, pa1], pbRes: XY = [pb0, pb1];
+  const xa = A.at(paRes), xb = B.at(pbRes);
+  return { pa: paRes, pb: pbRes, x: [(xa[0] + xb[0]) * 0.5, (xa[1] + xb[1]) * 0.5, (xa[2] + xb[2]) * 0.5] };
 }
-function solve(M: number[][], b: number[], n: number): number[] | null {
+function solveInto(M: Float64Array[], b: Float64Array, x: Float64Array, n: number): boolean {
   for (let c = 0; c < n; c++) {
     let piv = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    if (Math.abs(M[piv][c]) < 1e-300) return null;
-    [M[c], M[piv]] = [M[piv], M[c]]; [b[c], b[piv]] = [b[piv], b[c]];
-    for (let r = c + 1; r < n; r++) { const f = M[r][c] / M[c][c]; for (let k = c; k < n; k++) M[r][k] -= f * M[c][k]; b[r] -= f * b[c]; }
+    if (Math.abs(M[piv][c]) < 1e-300) return false;
+    if (piv !== c) {
+      const tmp = M[c]; M[c] = M[piv]; M[piv] = tmp;
+      const tb = b[c]; b[c] = b[piv]; b[piv] = tb;
+    }
+    const mc = M[c], mcc = mc[c], bc = b[c];
+    for (let r = c + 1; r < n; r++) {
+      const mr = M[r], f = mr[c] / mcc;
+      for (let k = c; k < n; k++) mr[k] -= f * mc[k];
+      b[r] -= f * bc;
+    }
   }
-  const x = Array(n).fill(0);
-  for (let r = n - 1; r >= 0; r--) { let s = b[r]; for (let k = r + 1; k < n; k++) s -= M[r][k] * x[k]; x[r] = s / M[r][r]; }
-  return x;
+  for (let r = n - 1; r >= 0; r--) {
+    const mr = M[r];
+    let s = b[r];
+    for (let k = r + 1; k < n; k++) s -= mr[k] * x[k];
+    x[r] = s / mr[r];
+  }
+  return true;
 }
-const normalOf = (P: Patch, p: XY) => { const d = derivatives(P, p); return unit(cross(d.du, d.dv)); };
+function normalOf(P: Patch, p: XY): Point {
+  const u = p[0], v = p[1];
+  let dux: number, duy: number, duz: number, dvx: number, dvy: number, dvz: number;
+  if (P.d1 && P.d1(p, _normD)) {
+    dux = _normD[3]; duy = _normD[4]; duz = _normD[5];
+    dvx = _normD[6]; dvy = _normD[7]; dvz = _normD[8];
+  } else {
+    const b0 = P.box[0], b1 = P.box[1];
+    const hu = 1e-6 * (b1[0] - b0[0] || 1), hv = 1e-6 * (b1[1] - b0[1] || 1);
+    _uv[0] = u + hu; _uv[1] = v; const a = P.at(_uv);
+    _uv[0] = u - hu; const b = P.at(_uv);
+    _uv[0] = u; _uv[1] = v + hv; const c = P.at(_uv);
+    _uv[1] = v - hv; const d = P.at(_uv);
+    const inv2hu = 1 / (2 * hu), inv2hv = 1 / (2 * hv);
+    dux = (a[0] - b[0]) * inv2hu; duy = (a[1] - b[1]) * inv2hu; duz = (a[2] - b[2]) * inv2hu;
+    dvx = (c[0] - d[0]) * inv2hv; dvy = (c[1] - d[1]) * inv2hv; dvz = (c[2] - d[2]) * inv2hv;
+  }
+  const nx = duy * dvz - duz * dvy, ny = duz * dvx - dux * dvz, nz = dux * dvy - duy * dvx;
+  const l = Math.hypot(nx, ny, nz) || 1;
+  return [nx / l, ny / l, nz / l];
+}
 
 /** Segment–triangle crossing points of two triangles (Möller-style: each triangle's edges against the other). */
 function triangleCrossings(t1: Point[], t2: Point[]): Point[] {
@@ -161,10 +221,15 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   if (!Number.isFinite(n) || !Number.isInteger(n) || !(n > 0)) throw new SurfaceIntersectionError('grid must be a finite positive integer');
   // A chain point and both parameter tracks must describe the same finite intersection.
   const withinTolerance = (r: NonNullable<ReturnType<typeof onBoth>>): boolean => {
-    if (!r.pa.every(Number.isFinite) || !r.pb.every(Number.isFinite) || !r.x.every(Number.isFinite)) return false;
+    if (!Number.isFinite(r.pa[0]) || !Number.isFinite(r.pa[1]) || !Number.isFinite(r.pb[0]) || !Number.isFinite(r.pb[1])
+      || !Number.isFinite(r.x[0]) || !Number.isFinite(r.x[1]) || !Number.isFinite(r.x[2])) return false;
     const a = A.at(r.pa), b = B.at(r.pb);
-    return a.every(Number.isFinite) && b.every(Number.isFinite)
-      && len(sub(a, b)) <= tol && len(sub(a, r.x)) <= tol && len(sub(b, r.x)) <= tol;
+    const a0 = a[0], a1 = a[1], a2 = a[2], b0 = b[0], b1 = b[1], b2 = b[2], x0 = r.x[0], x1 = r.x[1], x2 = r.x[2];
+    return Number.isFinite(a0) && Number.isFinite(a1) && Number.isFinite(a2)
+      && Number.isFinite(b0) && Number.isFinite(b1) && Number.isFinite(b2)
+      && Math.hypot(a0 - b0, a1 - b1, a2 - b2) <= tol
+      && Math.hypot(a0 - x0, a1 - x1, a2 - x2) <= tol
+      && Math.hypot(b0 - x0, b1 - x1, b2 - x2) <= tol;
   };
   let budget = options.budget ?? 200000;
   if (!Number.isFinite(budget) || !(budget >= 0)) throw new SurfaceIntersectionError('budget must be a finite nonnegative number');

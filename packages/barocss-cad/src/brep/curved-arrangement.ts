@@ -80,11 +80,22 @@ function samples(s: CurveSegment2) {
   return r;
 }
 const samplesOf = (s: CurveSegment2) => samples(s).ps;
-/** A general curve's 2 CURVE_SAMPLES + 1 samples (crossings with horizontal lines), once per segment. */
-const denseSampled = new WeakMap<CurveSegment2, XY[]>();
-function denseSamples(s: CurveSegment2): XY[] {
+/** A general curve's 2 CURVE_SAMPLES + 1 samples and y-range (crossings with horizontal lines), once per segment. */
+const denseSampled = new WeakMap<CurveSegment2, { ps: XY[]; minY: number; maxY: number }>();
+function denseSamples(s: CurveSegment2): { ps: XY[]; minY: number; maxY: number } {
   let r = denseSampled.get(s);
-  if (!r) { r = Array.from({ length: CURVE_SAMPLES * 2 + 1 }, (_, k) => segAt(s, k / (CURVE_SAMPLES * 2))); denseSampled.set(s, r); }
+  if (!r) {
+    const n = CURVE_SAMPLES * 2, ps = new Array<XY>(n + 1);
+    let minY = Infinity, maxY = -Infinity;
+    for (let k = 0; k <= n; k++) {
+      const q = segAt(s, k / n);
+      ps[k] = q;
+      if (q[1] < minY) minY = q[1];
+      if (q[1] > maxY) maxY = q[1];
+    }
+    r = { ps, minY, maxY };
+    denseSampled.set(s, r);
+  }
   return r;
 }
 /**
@@ -167,20 +178,98 @@ function segD2(s: CurveSegment2, p: XY, u: number): number {
   return (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
 }
 const INV_PHI = (Math.sqrt(5) - 1) / 2;
-/** Golden-section search (60 steps, 1 eval/step) for the u in [lo, hi] nearest p: the middle of the last bracket. */
+const CGOLD = 1 - INV_PHI;
+/**
+ * Guarded Brent parabolic + secant search with golden-section fallback for the u in [lo, hi] nearest p.
+ * Initializes with the same two golden-section probes as pure golden section so non-unimodal brackets
+ * select the same sub-interval, then converges superlinearly instead of 60 fixed steps.
+ */
 function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number {
-  let m1 = hi - (hi - lo) * INV_PHI, m2 = lo + (hi - lo) * INV_PHI;
-  let d1 = segD2(s, p, m1), d2 = segD2(s, p, m2);
-  for (let i = 0; i < 60; i++) {
-    if (d1 < d2) {
-      hi = m2; m2 = m1; d2 = d1;
-      m1 = hi - (hi - lo) * INV_PHI; d1 = segD2(s, p, m1);
+  if (!(hi > lo)) return lo;
+  const px = p[0], py = p[1], span = hi - lo;
+  const isCurve = s.kind === 'curve';
+  const t0 = isCurve ? s.t0 : 0, dt = isCurve ? s.t1 - s.t0 : 0;
+  const m1 = hi - span * INV_PHI, m2 = lo + span * INV_PHI;
+  const q1 = isCurve ? s.f(t0 + dt * m1) : segAt(s, m1);
+  const x1 = q1[0], y1 = q1[1], f1 = (x1 - px) * (x1 - px) + (y1 - py) * (y1 - py);
+  const q2 = isCurve ? s.f(t0 + dt * m2) : segAt(s, m2);
+  const x2 = q2[0], y2 = q2[1], f2 = (x2 - px) * (x2 - px) + (y2 - py) * (y2 - py);
+  let a: number, b: number, x: number, w: number, v: number;
+  let xx: number, xy: number, wx: number, wy: number;
+  let fx: number, fw: number, fv: number;
+  if (f1 < f2) {
+    a = lo; b = m2;
+    x = m1; xx = x1; xy = y1; fx = f1;
+    w = m2; wx = x2; wy = y2; fw = f2;
+    v = m2; fv = f2;
+  } else {
+    a = m1; b = hi;
+    x = m2; xx = x2; xy = y2; fx = f2;
+    w = m1; wx = x1; wy = y1; fw = f1;
+    v = m1; fv = f1;
+  }
+  const tol1 = 1e-14 * span + 1e-16, tol2 = 2 * tol1;
+  let d = 0, e = 0;
+  for (let iter = 0; iter < 80; iter++) {
+    const xm = 0.5 * (a + b);
+    if (Math.abs(x - xm) <= tol2 - 0.5 * (b - a)) return x;
+    let useGolden = true;
+    let u = xm;
+    // Priority 1: guarded chord-secant Gauss–Newton step when the chord is local and step stays inside (a, b).
+    if (w !== x && fx > 0 && Math.abs(w - x) <= 0.1 * span) {
+      const cx = wx - xx, cy = wy - xy, l2 = cx * cx + cy * cy, du = w - x;
+      if (l2 > 1e-300) {
+        const dgn = du * ((px - xx) * cx + (py - xy) * cy) / l2;
+        const ugn = x + dgn;
+        if (ugn > a + tol1 && ugn < b - tol1 && (e === 0 || Math.abs(dgn) < 0.5 * Math.abs(e))) {
+          e = d; d = dgn;
+          u = Math.abs(d) >= tol1 ? ugn : x + (d >= 0 ? tol1 : -tol1);
+          useGolden = false;
+        }
+      }
+    }
+    // Priority 2: Brent parabolic interpolation through (x, w, v).
+    if (useGolden && Math.abs(e) > tol1) {
+      const r = (x - w) * (fx - fv);
+      let qq = (x - v) * (fx - fw);
+      let pp = (x - v) * qq - (x - w) * r;
+      qq = 2 * (qq - r);
+      if (qq > 0) pp = -pp; else qq = -qq;
+      const etemp = e;
+      e = d;
+      if (Math.abs(pp) < Math.abs(0.5 * qq * etemp) && pp > qq * (a - x) && pp < qq * (b - x)) {
+        d = pp / qq;
+        const up = x + d;
+        if (up - a < tol2 || b - up < tol2) d = x < xm ? tol1 : -tol1;
+        u = Math.abs(d) >= tol1 ? x + d : x + (d >= 0 ? tol1 : -tol1);
+        useGolden = false;
+      }
+    }
+    // Priority 3: golden-section bracket step.
+    if (useGolden) {
+      e = x >= xm ? a - x : b - x;
+      d = CGOLD * e;
+      u = Math.abs(d) >= tol1 ? x + d : x + (d >= 0 ? tol1 : -tol1);
+    }
+    if (u <= a || u >= b) u = xm;
+    const q = isCurve ? s.f(t0 + dt * u) : segAt(s, u);
+    const ux = q[0], uy = q[1], fu = (ux - px) * (ux - px) + (uy - py) * (uy - py);
+    if (fu <= fx) {
+      if (u >= x) a = x; else b = x;
+      v = w; fv = fw;
+      w = x; fw = fx; wx = xx; wy = xy;
+      x = u; fx = fu; xx = ux; xy = uy;
     } else {
-      lo = m1; m1 = m2; d1 = d2;
-      m2 = lo + (hi - lo) * INV_PHI; d2 = segD2(s, p, m2);
+      if (u < x) a = u; else b = u;
+      if (fu <= fw || w === x) {
+        v = w; fv = fw;
+        w = u; fw = fu; wx = ux; wy = uy;
+      } else if (fu <= fv || v === x || v === w) {
+        v = u; fv = fu;
+      }
     }
   }
-  return (lo + hi) / 2;
+  return 0.5 * (a + b);
 }
 /** Parameter u ∈ [0, 1] of a point known to lie on the segment's carrier (line or circle). */
 export function paramOf(s: CurveSegment2, p: XY): number {
@@ -188,6 +277,7 @@ export function paramOf(s: CurveSegment2, p: XY): number {
     // Nearest polyline sample, then golden-section search on the squared distance around it.
     const ps = samplesOf(s);
     let best = 0, bd = Infinity; for (let k = 0; k <= CURVE_SAMPLES; k++) { const q = ps[k], v = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2; if (v < bd) { bd = v; best = k; } }
+    if (bd === 0 && best > 0 && best < CURVE_SAMPLES) return best / CURVE_SAMPLES;
     const lo = Math.max(0, (best - 1) / CURVE_SAMPLES), hi = Math.min(1, (best + 1) / CURVE_SAMPLES);
     // (A point on a curve sampled sparsely against its turn — a plane's ellipse on a cylinder nearly along its axis, 25 mm
     // a sample — can lie nearer a sample of another of its branches, and the search beside that sample ends far off: a
@@ -781,7 +871,12 @@ function crossingsAt(rings: readonly (readonly CurveSegment2[])[], y: number): n
     const g = ring[si], start = segEnd(ring[(si - 1 + ring.length) % ring.length]);
     // The segment as points at parameters, its first point replaced by the shared vertex.
     const us = g.kind === 'line' ? LINE_US : g.kind === 'curve' ? DENSE_US : arcCuts(g);
-    const dense = g.kind === 'curve' ? denseSamples(g) : null;
+    let dense: XY[] | null = null;
+    if (g.kind === 'curve') {
+      const ds = denseSamples(g);
+      if ((yAbove < ds.minY && start[1] > yAbove) || (yAbove >= ds.maxY && start[1] <= yAbove)) continue;
+      dense = ds.ps;
+    }
     for (let k = 0; k + 1 < us.length; k++) {
       let lo = us[k], hi = us[k + 1]; const a = lo === 0 ? start : dense ? dense[k] : segAt(g, lo), b = hi === 0 ? start : dense ? dense[k + 1] : segAt(g, hi);
       const aAbove = a[1] > yAbove;
@@ -793,8 +888,30 @@ function crossingsAt(rings: readonly (readonly CurveSegment2[])[], y: number): n
         xs.push(g.c[0] + r * Math.cos(t0 + sweep * ((lo + hi) / 2)));
         continue;
       }
-      for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((segAt(g, m)[1] > yAbove) === aAbove) lo = m; else hi = m; }
-      xs.push(segAt(g, (lo + hi) / 2)[0]);
+      let ya = a[1] - yAbove, yb = b[1] - yAbove, side = 0, xm = (a[0] + b[0]) * 0.5;
+      for (let i = 0; i < 60; i++) {
+        const spanU = hi - lo;
+        if (spanU <= 1e-15 * (1 + Math.abs(lo))) break;
+        let m = (lo + hi) * 0.5;
+        const denom = yb - ya;
+        if (denom !== 0 && Number.isFinite(denom)) {
+          const sec = lo - ya * spanU / denom;
+          if (sec > lo + 1e-15 * spanU && sec < hi - 1e-15 * spanU) m = sec;
+        }
+        const q = segAt(g, m), ym = q[1] - yAbove;
+        xm = q[0];
+        if (ym === 0) { lo = hi = m; break; }
+        if ((q[1] > yAbove) === aAbove) {
+          lo = m; ya = ym;
+          if (side === -1) yb *= 0.5;
+          side = -1;
+        } else {
+          hi = m; yb = ym;
+          if (side === 1) ya *= 0.5;
+          side = 1;
+        }
+      }
+      xs.push(xm);
     }
   }
   return xs;
