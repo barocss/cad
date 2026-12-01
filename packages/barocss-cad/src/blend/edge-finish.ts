@@ -54,6 +54,70 @@ export { faceReach, type ChamferProfile, type EdgeFinishKind };
 
 type XY = [number, number];
 const TAU = 2 * Math.PI;
+const TANGENT_SAMPLE_FRACTIONS = [0.5, 0.25, 0.75] as const;
+
+function bodyScaleMM(body: Brep): number {
+  let scaleMM = 1;
+  for (const v of body.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
+  return scaleMM;
+}
+
+/**
+ * Refuse with `TANGENT_FACES` when the two faces meeting at `e` are tangent along it (180° dihedral angle),
+ * such as revolve seam edges between half-faces or fillet tangent boundaries. Samples interior stations
+ * (`0.5`, `0.25`, `0.75`) so endpoint poles never degenerate and single-point grazing intersections are skipped.
+ */
+function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
+  if (uses.length !== 2 || uses.some(u => u.face.surface.kind === 'facets')) return;
+  const [t0, t1] = curveDomain(e.curve), dt = t1 - t0;
+  if (!(Number.isFinite(t0) && Number.isFinite(t1) && dt > 0)) return;
+  const h = 1e-6 * dt;
+  for (const frac of TANGENT_SAMPLE_FRACTIONS) {
+    const t = t0 + frac * dt, x = evaluateCurve(e.curve, t);
+    const d = sub(evaluateCurve(e.curve, t + h), evaluateCurve(e.curve, t - h));
+    if (len(d) <= 1e-12) return;
+    const tangent = unit(d);
+    const sides: { n: Point; w: Point }[] = [];
+    for (const u of uses) {
+      const n = normalOf(u.geometry, x) ?? sheetNormal(u.face, x);
+      if (!Number.isFinite(n[0]) || !Number.isFinite(n[1]) || !Number.isFinite(n[2]) || len(n) <= 1e-12) return;
+      const dir = u.sense === 'forward' ? tangent : scale(tangent, -1);
+      const c = cross(n, dir);
+      if (len(c) <= 1e-12) return;
+      sides.push({ n: unit(n), w: unit(c) });
+    }
+    if (!(dot(sides[0].w, sides[1].w) < -1 + 1e-9 && dot(sides[0].n, sides[1].n) > 1 - 1e-6)) return;
+  }
+  refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`);
+}
+
+/**
+ * Guard named edges on `body` against tangent/smooth pairs (180° dihedral angle) before wedge or Boolean
+ * construction runs, matching `fillet`'s typed `TANGENT_FACES` refusal.
+ */
+export function guardTangentEdges(body: Brep, names: readonly string[]): void {
+  const byName = new Map(body.edges.map(e => [e.name, e]));
+  const selected: Edge[] = [], selectedIds = new Set<string>();
+  for (const name of names) {
+    const e = byName.get(name);
+    if (!e) return;
+    selected.push(e);
+    selectedIds.add(e.id);
+  }
+  const scaleMM = bodyScaleMM(body);
+  const faces = new Map(body.faces.map(f => [f.id, f])), loopFace = new Map(body.loops.map(l => [l.id, l.face]));
+  const geomCache = new Map<string, Geo>();
+  const geom = (fid: string) => { let g = geomCache.get(fid); if (!g) { g = geoOf(faces.get(fid)!, scaleMM); geomCache.set(fid, g); } return g; };
+  const usesOf = new Map<string, Use[]>();
+  for (const c of body.coedges) {
+    if (!selectedIds.has(c.edge)) continue;
+    const f = faces.get(loopFace.get(c.loop)!)!;
+    let list = usesOf.get(c.edge);
+    if (!list) { list = []; usesOf.set(c.edge, list); }
+    list.push({ face: f, geometry: geom(f.id), sense: c.sense });
+  }
+  for (const e of selected) refuseIfTangentEdge(e, usesOf.get(e.id) ?? []);
+}
 const refuse = (code: 'SELECTION' | 'CAPABILITY' | 'PARAMETER', detail: string, diagnostic?: KernelDiagnostic): never => {
   throw new BrepError(code === 'PARAMETER' ? 'INPUT' : 'GEOMETRY', `${code}: ${detail}`, undefined, undefined, diagnostic);
 };
@@ -139,7 +203,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
 interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
-  let scaleMM = 1; for (const v of body.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
+  const scaleMM = bodyScaleMM(body);
   const faces = new Map(body.faces.map(f => [f.id, f])), loopFace = new Map(body.loops.map(l => [l.id, l.face]));
   const usesOf = new Map<string, Use[]>(), geometry = new Map<string, Geo>();
   const geom = (fid: string) => { let g = geometry.get(fid); if (!g) { g = geoOf(faces.get(fid)!, scaleMM); geometry.set(fid, g); } return g; };
@@ -231,6 +295,11 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   for (const queue = [...chain.values()]; queue.length;) {
     const e = queue.pop()!;
     for (const end of ends(e)) for (const o of continues(e, end)) if (!chain.has(o.id)) { chain.set(o.id, o); queue.push(o); }
+  }
+  for (const e of chain.values()) {
+    const uses = usesOf.get(e.id) ?? [];
+    if (uses.length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
+    refuseIfTangentEdge(e, uses);
   }
   if (options.singleConvexEdge && chain.size !== 1)
     refuse('SELECTION', 'two interior fillet stations need one edge without tangent continuations.');

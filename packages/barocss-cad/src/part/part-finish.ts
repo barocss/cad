@@ -7,7 +7,7 @@ import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import { faceReach, finishBrepEdges, type ChamferProfile } from '../blend/edge-finish.js';
+import { faceReach, finishBrepEdges, guardTangentEdges, type ChamferProfile } from '../blend/edge-finish.js';
 import { chamferLegs } from '../blend/edge-finish-reach.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
@@ -169,6 +169,8 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     else if (straight && kind === 'chamfer') wedges.push(e!);
     else general.push(name);
   }
+  try { guardTangentEdges(brep, names); }
+  catch (cause) { failFromBrepError(cause, fail); }
   // Straight chamfer edges that close a tangent loop with curved general edges (e.g., face-picked slot or
   // rounded-rectangle rims) must stay in the single general pass so wedge cuts do not notch the adjacent cylinders.
   if (kind === 'chamfer' && wedges.length && general.length) {
@@ -220,13 +222,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
       if (missing !== undefined) fail('SELECTION', `Chamfer intermediate edge ${missing} is unavailable at this distance.`);
     }
     try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}), ...(chamfer ? { chamfer } : {}) }) }; }
-    catch (cause) {
-      const diagnostic = kernelDiagnosticOf(cause);
-      const m = cause instanceof BrepError ? /^B-rep: (SELECTION|CAPABILITY|PARAMETER): (.*)$/s.exec(cause.message) : null;
-      if (m) fail(m[1] as CadPartErrorCode, m[2], diagnostic);
-      if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: analytic Boolean: /, ''), diagnostic);
-      throw cause;
-    }
+    catch (cause) { failFromBrepError(cause, fail, true); }
   }
   if (targets) {
     if (!general.length) {
@@ -241,6 +237,16 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   }
   return solid;
 }
+/** Translate a kernel BrepError refusal (`SELECTION` / `CAPABILITY` / `PARAMETER`) into the part feature error. */
+function failFromBrepError(cause: unknown, fail: Tools['fail'], mapUnsupported = false): never {
+  const diagnostic = kernelDiagnosticOf(cause);
+  const m = cause instanceof BrepError ? /^B-rep: (SELECTION|CAPABILITY|PARAMETER): (.*)$/s.exec(cause.message) : null;
+  if (m) fail(m[1] as CadPartErrorCode, m[2], diagnostic);
+  if (mapUnsupported && cause instanceof BrepError && /not supported yet/.test(cause.message)) {
+    fail('CAPABILITY', cause.message.replace(/^B-rep: analytic Boolean: /, ''), diagnostic);
+  }
+  throw cause;
+}
 /** Whether (x, y) is a corner between two straight walls in some slab of an upright body. */
 function uprightCorner(solid: PrismaticSolid, x: number, y: number, tol: number): boolean {
   return solid.slabs.some(slab => slab.regions.some(r => [r.outer, ...r.holes].some(ring => ring.some((s, i) => {
@@ -252,12 +258,7 @@ function uprightCorner(solid: PrismaticSolid, x: number, y: number, tol: number)
 /** Resolve chamfer leg lengths and translate any kernel BrepError into the feature's typed refusal. */
 function resolveChamferLegs(faceName0: string | undefined, faceName1: string | undefined, alpha: number, distance: number, chamfer: ChamferProfile | undefined, edgeName: string, fail: Tools['fail']): [number, number] {
   try { return chamferLegs(faceName0, faceName1, alpha, distance, chamfer, edgeName); }
-  catch (cause) {
-    const diagnostic = kernelDiagnosticOf(cause);
-    const m = cause instanceof BrepError ? /^B-rep: (SELECTION|CAPABILITY|PARAMETER): (.*)$/s.exec(cause.message) : null;
-    if (m) fail(m[1] as CadPartErrorCode, m[2], diagnostic);
-    throw cause;
-  }
+  catch (cause) { failFromBrepError(cause, fail); }
 }
 
 /** Chamfer or round the ring corners at the selected vertical edges, in every slab the edge spans. */
