@@ -94,7 +94,8 @@ import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoop
 
 const representation = (s: Solid): CadPartOutput['representation'] => s.kind === 'upright' ? 'upright' : s.brep.faces.some(isFacetFace) ? 'faceted' : planarBrep(s.brep) ? 'planar' : 'curved';
 function attachPartLineageSpec(f: CadPartFeature & Record<string, unknown>, deps: readonly string[], results: ReadonlyMap<string, Result>, result: Result): Result {
-  if (result.kind !== 'solid' || !result.parts.length || !LINEAGE_PART_FEATURE_KINDS.has(f.kind)) return result;
+  const isMirror = f.kind === 'mirror';
+  if (result.kind !== 'solid' || !result.parts.length || (!isMirror && !LINEAGE_PART_FEATURE_KINDS.has(f.kind))) return result;
   const pickRef = (refVal: unknown): Part[] => {
     if (typeof refVal !== 'string') return [];
     const [rid, partIdx] = refVal.split('/');
@@ -107,7 +108,7 @@ function attachPartLineageSpec(f: CadPartFeature & Record<string, unknown>, deps
   const inputs = explicit.length ? explicit : [...new Set(deps)].flatMap(d => { const r = results.get(d); return r?.kind === 'solid' ? r.parts.filter(p => !empty(p.solid)) : []; });
   if (!inputs.length) return result;
   const generatedSourceEdges = (f.kind === 'fillet' || f.kind === 'chamfer') && Array.isArray(f.edges) ? f.edges.filter((e): e is string => typeof e === 'string') : undefined;
-  const pattern = PATTERN_PART_FEATURE_KINDS.has(f.kind) || undefined;
+  const pattern = isMirror || PATTERN_PART_FEATURE_KINDS.has(f.kind) || undefined;
   const spec = { opId: f.id, opKind: f.kind, inputs, ...(generatedSourceEdges?.length ? { generatedSourceEdges } : {}), ...(pattern ? { pattern } : {}) };
   return { kind: 'solid', parts: result.parts.map(p => ({ ...p, lineageOp: spec })) };
 }

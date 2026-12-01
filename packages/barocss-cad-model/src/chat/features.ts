@@ -484,50 +484,64 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   if (n.kind === 'frame' && n.follows && !('part' in n.follows)) (n as { follows: unknown }).follows = 'skeleton' in n.follows ? { skeleton: map(n.follows.skeleton) } : { sketch: map(n.follows.sketch) };
   return n;
 }
-/** A node's names (fillet and chamfer edges, shell openings, draft faces) with feature ids replaced. */
+/** A node's names (fillet and chamfer edges, shell openings, draft faces, holes, sigs) with feature ids replaced. */
 function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode {
-  if (node.kind === 'region-extrude') return { ...node, sourceFeature: rename(node.sourceFeature) };
   const r = (name: string) => renameFeatureIds(name, rename);
+  const withExtras = <T extends ModelNode>(out: T): T => {
+    const next = { ...out } as T & { sigs?: Record<string, unknown>; rematched?: Record<string, string> };
+    if (out.sigs) next.sigs = Object.fromEntries(Object.entries(out.sigs).map(([name, sig]) => [r(name), sig]));
+    if (out.rematched) next.rematched = Object.fromEntries(Object.entries(out.rematched).map(([k, v]) => [r(k), r(v)]));
+    return next;
+  };
+  if (node.kind === 'region-extrude') return withExtras({ ...node, sourceFeature: rename(node.sourceFeature) });
   if ((node.kind === 'union' || node.kind === 'difference') && node.made?.command === 'offset-face'
-    && typeof node.made.values?.face === 'string') return { ...node, made: { ...node.made, values: { ...node.made.values, face: r(node.made.values.face) } } };
-  if (node.kind === 'align') return {
+    && typeof node.made.values?.face === 'string') return withExtras({ ...node, made: { ...node.made, values: { ...node.made.values, face: r(node.made.values.face) } } });
+  if (node.kind === 'align') return withExtras({
     ...node,
     source: { ...node.source, feature: rename(node.source.feature), face: r(node.source.face) },
     target: { ...node.target, feature: rename(node.target.feature), face: r(node.target.face) },
-  };
-  if (node.kind === 'revolve' && node.axisRef) return {
+  });
+  if (node.kind === 'revolve' && node.axisRef) return withExtras({
     ...node, axisRef: { ...node.axisRef, sourceFeature: rename(node.axisRef.sourceFeature), edge: r(node.axisRef.edge) },
-  };
-  if (node.kind === 'sketch' && node.pocketFloor) return {
+  });
+  if (node.kind === 'sketch' && node.pocketFloor) return withExtras({
     ...node, pocketFloor: { ...node.pocketFloor, sourceFeature: rename(node.pocketFloor.sourceFeature), face: r(node.pocketFloor.face) },
-  };
-  if (node.kind === 'fillet' || node.kind === 'chamfer') return { ...node, edges: node.edges.map(r) };
-  if (node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief') return { ...node, edges: [r(node.edges[0])] };
-  if (node.kind === 'shell') return { ...node, open: node.open.map(r) };
-  if (node.kind === 'delete-face') return { ...node, faces: [r(node.faces[0])],
-    ...(node.sigs && { sigs: Object.fromEntries(Object.entries(node.sigs).map(([name, sig]) => [r(name), sig])) }) };
-  if (node.kind === 'replace-face') return { ...node, faces: [r(node.faces[0])],
+  });
+  if (node.kind === 'fillet' || node.kind === 'chamfer') return withExtras({ ...node, edges: node.edges.map(r) });
+  if (node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief') return withExtras({ ...node, edges: [r(node.edges[0])] });
+  if (node.kind === 'shell') return withExtras({ ...node, open: node.open.map(r) });
+  if (node.kind === 'shell-walls') return withExtras({
+    ...node,
+    opening: node.opening === null ? null : r(node.opening),
+    ...(node.secondOpening !== undefined ? { secondOpening: r(node.secondOpening) } : {}),
+    ...(node.thirdOpening !== undefined ? { thirdOpening: r(node.thirdOpening) } : {}),
+    ...(node.fourthOpening !== undefined ? { fourthOpening: r(node.fourthOpening) } : {}),
+    walls: Object.fromEntries(Object.entries(node.walls).map(([name, thickness]) => [r(name), thickness])),
+  });
+  if (node.kind === 'delete-face') return withExtras({ ...node, faces: [r(node.faces[0])] });
+  if (node.kind === 'replace-face') return withExtras({
+    ...node, faces: [r(node.faces[0])],
     target: { ...node.target, feature: rename(node.target.feature), face: r(node.target.face) },
-    ...(node.sigs && { sigs: Object.fromEntries(Object.entries(node.sigs).map(([name, sig]) => [r(name), sig])) }) };
+  });
   if (node.kind === 'offset-face') {
     const { target, distance, ...rest } = node;
-    const recipe = { ...rest, faces: [r(node.faces[0])] as [string],
-      ...(node.sigs && { sigs: Object.fromEntries(Object.entries(node.sigs).map(([name, sig]) => [r(name), sig])) }) };
-    return target
+    const recipe = { ...rest, faces: [r(node.faces[0])] as [string] };
+    return withExtras(target
       ? { ...recipe, target: { ...target, feature: rename(target.feature), face: r(target.face) } }
-      : { ...recipe, distance };
+      : { ...recipe, distance });
   }
-  if (node.kind === 'draft' && node.hingeEdge !== undefined) return { ...node, faces: node.faces.map(r), hingeEdge: r(node.hingeEdge),
-    ...(node.sigs && { sigs: Object.fromEntries(Object.entries(node.sigs).map(([name, sig]) => [r(name), sig])) }) };
-  if (node.kind === 'draft' || node.kind === 'full-round') return { ...node, faces: node.faces.map(r) };
-  if (node.kind === 'face-fillet') return { ...node, faces: [r(node.faces[0]), r(node.faces[1])] };
-  if (node.kind === 'band-surface') return { ...node, a: { ...node.a, edges: node.a.edges.map(r) }, b: { ...node.b, edges: node.b.edges.map(r) } };
-  if (node.kind === 'keyway' || node.kind === 'oring-gland' || node.kind === 'connector-opening' || node.kind === 'face-thread' || node.kind === 'blind-drill-hole' || node.kind === 'split-face') return { ...node, face: r(node.face) };
-  return node;
+  if (node.kind === 'draft' && node.hingeEdge !== undefined) return withExtras({ ...node, faces: node.faces.map(r), hingeEdge: r(node.hingeEdge) });
+  if (node.kind === 'draft' || node.kind === 'full-round') return withExtras({ ...node, faces: node.faces.map(r) });
+  if (node.kind === 'cylindrical-wrap' || node.kind === 'text-relief') return withExtras({ ...node, faces: [r(node.faces[0])] });
+  if (node.kind === 'face-fillet') return withExtras({ ...node, faces: [r(node.faces[0]), r(node.faces[1])] });
+  if (node.kind === 'band-surface') return withExtras({ ...node, a: { ...node.a, edges: node.a.edges.map(r) }, b: { ...node.b, edges: node.b.edges.map(r) } });
+  if (node.kind === 'hole' && node.face !== undefined) return withExtras({ ...node, face: r(node.face) });
+  if (node.kind === 'keyway' || node.kind === 'oring-gland' || node.kind === 'connector-opening' || node.kind === 'face-thread' || node.kind === 'blind-drill-hole' || node.kind === 'split-face') return withExtras({ ...node, face: r(node.face) });
+  return withExtras(node);
 }
 /** The persistent names a node is built on. */
 const named = (n: ModelNode): readonly string[] => n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' ? n.faces : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {
@@ -732,7 +746,12 @@ export function duplicateBody(doc: StudioDoc, body: BodyRef, offset: [number, nu
     if (chain.has(i) || !node) continue;
     chain.add(i);
     // A copied Revolve shares its earlier axis source unless its body graph already copies that source.
-    stack.push(...(node.kind === 'extrude' && node.cutDepth === 'through' ? usesOf(node, nodes) : parentsOf(node)));
+    const next = node.kind === 'extrude' && node.cutDepth === 'through'
+      ? usesOf(node, nodes)
+      : (node.kind === 'linear-feature-pattern' || node.kind === 'rectangular-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
+        ? usesOf(node, nodes)
+        : parentsOf(node);
+    stack.push(...next);
   }
   if ([...chain].some(i => nodes[i].kind === 'align')) throw refusal('BAD_REFERENCE', 'Align: duplicating a body with a bound target face is not supported.');
   if ([...chain].some(i => { const node = nodes[i]; return node.kind === 'offset-face' && node.target; })) throw refusal('BAD_REFERENCE', 'Offset face: duplicating a body with a reference plane is not supported.');
