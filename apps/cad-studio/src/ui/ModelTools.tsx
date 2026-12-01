@@ -164,7 +164,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
           return (
             <div key="boolean" className="rail-flyout-anchor">
               <ToolIconButton
-                state={isBoolActive || booleanOpen ? 'on' : 'idle'}
+                state={isBoolActive || booleanOpen ? 'on' : booleanAvail.ok ? 'idle' : 'off'}
                 className="model-command justify-between px-2"
                 aria-expanded={booleanOpen}
                 aria-label="Boolean"

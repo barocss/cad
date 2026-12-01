@@ -54,20 +54,28 @@ export function useStudioMeasurementReadouts({ session, model, live, view, mass 
     meshCircle.choose(circle);
     setMeasure(targets);
   };
-  const panel = <>
-    {view.showActive && measure && meshCircle.mode && <MeshCircleInspector state={meshCircle.state} ready={meshCircle.ready}
-      requireStl={meshCircle.mode === 'stl'} onRequireStl={checked => changeCircle(checked ? 'stl' : 'evaluated', [])}
-      onReset={meshCircle.reset} onBack={() => changeCircle(null, [])} onClose={() => changeCircle(null, null)} />}
-    {view.showActive && measure && !meshCircle.mode && <MeasurementInspector onMeshCircle={() => changeCircle('evaluated', [])}
-      pickFilter={view.pickFilter} targets={measure} items={live.items ?? []} measured={live.result}
-      approximateDistance={live.approximateDistance} onClose={close} onPin={pinnedReadout.pin} />}
-    {mass.show && (massPin.pinned || mass.idle) && <PinnedMassControls pinned={massPin.pinned} result={massPin.result}
+  const hasActiveMeasurement = Boolean(view.showActive && measure);
+  const showPinnedMass = Boolean(mass.show && (massPin.pinned || mass.idle));
+  const showPinnedFace = Boolean(view.showPin && pinnedFaces.pair && !measure);
+  const panel = hasActiveMeasurement && measure ? (
+    meshCircle.mode
+      ? <MeshCircleInspector state={meshCircle.state} ready={meshCircle.ready}
+          requireStl={meshCircle.mode === 'stl'} onRequireStl={checked => changeCircle(checked ? 'stl' : 'evaluated', [])}
+          onReset={meshCircle.reset} onBack={() => changeCircle(null, [])} onClose={() => changeCircle(null, null)} />
+      : <MeasurementInspector onMeshCircle={() => changeCircle('evaluated', [])}
+          pickFilter={view.pickFilter} targets={measure} items={live.items ?? []} measured={live.result}
+          approximateDistance={live.approximateDistance} onClose={close} onPin={pinnedReadout.pin} />
+  ) : null;
+  const pinnedPanel = (showPinnedMass || showPinnedFace) ? <>
+    {showPinnedMass && <PinnedMassControls pinned={massPin.pinned} result={massPin.result}
       canPin={massPin.canPin} onPin={massPin.pin} onClear={massPin.clear} />}
-    {view.showPin && pinnedFaces.pair && !measure && <PinnedMeasurement distance={pinnedReadout.result?.normalDistance ?? null}
+    {showPinnedFace && <PinnedMeasurement distance={pinnedReadout.result?.normalDistance ?? null}
       onClear={pinnedFaces.clear} />}
-  </>;
+  </> : null;
   return {
+    hasActiveMeasurement,
     panel,
+    pinnedPanel,
     measurementLine: measurementLineFor(measure ? live.result : pinnedReadout.result, measure !== null && live.approximateDistance),
     centreOfMass: mass.show && massPin.result?.ok ? massPin.result.centroid : null,
   };

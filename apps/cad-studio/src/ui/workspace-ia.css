@@ -210,7 +210,7 @@
 .context-chips {
   position: absolute;
   left: 50%;
-  bottom: 64px;
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 24px);
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -225,7 +225,7 @@
 }
 
 .studio.history-stacked .context-chips {
-  bottom: 98px;
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 58px);
 }
 
 .context-chip {

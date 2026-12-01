@@ -139,8 +139,10 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
               <option value="xy">XY (top)</option><option value="xz">XZ (front)</option><option value="yz">YZ (right)</option>
             </NativeSelect></label>
           <label className={FIELD}><span>Offset</span>
-            <span className={NUM}><Input aria-label="Plane offset" type="number" step="any" value={anchor.offset}
-              onChange={e => { const text = e.target.value, v = Number(text); if (text && Number.isFinite(v) && Math.abs(v) <= 10000) onPlace(anchor.kind, v, anchor.angle); }} /><em>mm</em></span></label>
+            <span className={NUM}><Input aria-label="Plane offset" type="number" step="any"
+              {...liveNumber('plane-offset', anchor.offset, value => {
+                if (Math.abs(value) <= 10000) onPlace(anchor.kind, value, anchor.angle);
+              }, sketch)} /><em>mm</em></span></label>
           <label className={FIELD}><span>Angle</span>
             <span className={NUM}><Input aria-label="Plane angle" type="number" step={5} min={-89} max={89}
               {...liveNumber('plane-angle', anchor.angle ?? 0, value => {

@@ -58,7 +58,7 @@ export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHa
     if (L.localArc) {
       const { points, label } = L.localArc;
       const active = drag?.hit.kind === 'turn-along', on = active || hot?.kind === 'turn-along';
-      const color = on ? HOT : '#e8e9eb', forward = (drag?.degrees ?? 0) > 0;
+      const color = on ? HOT : 'var(--gizmo-neutral, #e8e9eb)', forward = (drag?.degrees ?? 0) > 0;
       const end = points[forward ? points.length - 1 : 0], prev = points[forward ? points.length - 3 : 2];
       items.push(<g key="turnAlong" className="gizmo-arc" opacity={emphasis(active)} data-active={on} data-dragging={active} data-gizmo="turnAlong" aria-label={`Rotate about ${label}`}>
         <polyline points={pts(points)} fill="none" stroke={active ? DRAG_EDGE : EDGE} strokeWidth={active ? 9 : 5.5} strokeLinecap="round" />
@@ -78,9 +78,9 @@ export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHa
         <text x={label[0]} y={label[1]} className="gizmo-axis-label" fill={color} textAnchor="middle" dominantBaseline="central">{axisLabel}</text></g>);
     };
     for (const a of L.arrows) moveArrow(a, { kind: 'move', axis: a.axis }, 'move' + 'XYZ'[a.axis], 'XYZ'[a.axis], AXIS_COLORS[a.axis]);
-    if (L.along) moveArrow(L.along, { kind: 'move-along' }, 'moveAlong', L.along.label, '#e8e9eb');
+    if (L.along) moveArrow(L.along, { kind: 'move-along' }, 'moveAlong', L.along.label, 'var(--gizmo-neutral, #e8e9eb)');
     for (const c of L.cubes) {
-      const active = same(drag?.hit ?? null, { kind: 'scale', axis: c.axis }), on = active || same(hot, { kind: 'scale', axis: c.axis }), half = c.axis === null ? 7 : 5, color = on ? HOT : c.axis === null ? '#e8e9eb' : AXIS_COLORS[c.axis];
+      const active = same(drag?.hit ?? null, { kind: 'scale', axis: c.axis }), on = active || same(hot, { kind: 'scale', axis: c.axis }), half = c.axis === null ? 7 : 5, color = on ? HOT : c.axis === null ? 'var(--gizmo-neutral, #e8e9eb)' : AXIS_COLORS[c.axis];
       if (c.axis !== null) items.push(<line key={'gsl' + c.axis} opacity={emphasis(active)} x1={L.origin[0]} y1={L.origin[1]} x2={c.at[0]} y2={c.at[1]} stroke={color} strokeOpacity={active ? 1 : 0.6} strokeWidth={active ? 3 : 1.5} strokeDasharray="3 3" />);
       items.push(<rect key={'gs' + c.axis} x={c.at[0] - half} y={c.at[1] - half} width={half * 2} height={half * 2} rx={1.5} fill={color} stroke={active ? DRAG_EDGE : "#000"} strokeOpacity={active ? 1 : 0.4} strokeWidth={active ? 3 : 1}
         className="gizmo-scale" opacity={emphasis(active)} data-active={on} data-dragging={active} data-gizmo={'scale' + (c.axis === null ? '' : 'XYZ'[c.axis])} />);
@@ -121,10 +121,19 @@ export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHa
       <line x1={from[0]} y1={from[1]} x2={head[2][0]} y2={head[2][1]} strokeWidth={on ? 3.5 : 2.8} strokeLinecap="round" />
       <polygon points={pts(head)} /><circle cx={from[0]} cy={from[1]} r={3.5} /></g>);
   });
-  if (readout) {
-    const w = Math.max(48, readout.text.length * 7 + 16);
-    items.push(<g key="gread" className="gizmo-readout"><rect x={readout.at[0] + 16} y={readout.at[1] - 32} width={w} height={20} rx={4} className="dim-chip" />
-      <text x={readout.at[0] + 16 + w / 2} y={readout.at[1] - 18} textAnchor="middle" className="dim-text">{readout.text}</text></g>);
+  let effectiveReadout = readout;
+  if (!effectiveReadout && hot?.kind === 'handle') {
+    const h = handles[hot.index];
+    if (h && !historyFilletEndOnBlocked(h, P)) {
+      const { to } = handleLayout(h, P);
+      const valText = h.plane ? `${h.format(h.value)}, ${h.format(h.plane.value2)}` : h.format(h.value);
+      effectiveReadout = { at: to, text: `${h.label} ${valText}` };
+    }
+  }
+  if (effectiveReadout) {
+    const w = Math.max(48, effectiveReadout.text.length * 7 + 16);
+    items.push(<g key="gread" className="gizmo-readout"><rect x={effectiveReadout.at[0] + 16} y={effectiveReadout.at[1] - 32} width={w} height={20} rx={4} className="dim-chip" />
+      <text x={effectiveReadout.at[0] + 16 + w / 2} y={effectiveReadout.at[1] - 18} textAnchor="middle" className="dim-text">{effectiveReadout.text}</text></g>);
   }
   return items;
 }
