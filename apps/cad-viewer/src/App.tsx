@@ -272,6 +272,16 @@ export function App() {
     void openStudioReviewInput(JSON.stringify(sampleDoc), 'mounting-plate-review.bcad');
   };
 
+  const embedSampleBootedRef = useRef(false);
+  useEffect(() => {
+    if (embedSampleBootedRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('embed') === '1' || params.get('sample') === 'proposal-diff') {
+      embedSampleBootedRef.current = true;
+      openReviewSample();
+    }
+  }, []);
+
   useEffect(() => {
     if (!studioReview || !selectedProposalId) {
       setProposalDelta(null);

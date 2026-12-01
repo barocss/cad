@@ -198,3 +198,7 @@ examples/**/evidence/
 examples/**/*.jsonl.gz
 examples/**/*.tar.gz
 apps/cad-studio/handover/notes/*/
+
+# Unified static site assembly output
+dist-site/
+apps/cad-viewer/dist/

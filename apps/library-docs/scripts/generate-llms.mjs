@@ -61,7 +61,7 @@ function cleanMarkdown(filePath) {
     const inner = match[0].split('\n').slice(1, -1).join('\n').trim();
     return '```js\n' + inner + '\n```';
   });
-  raw = raw.replace(/<[A-Z][A-Za-z0-9]*\s*\/>/g, '');
+  raw = raw.replace(/<[A-Z][A-Za-z0-9]*\b[^>]*\/>/g, '');
   return raw.replace(/\n{3,}/g, '\n\n').trim();
 }
 

@@ -10,7 +10,9 @@ From the repository root:
 pnpm dev:viewer
 ```
 
-Open `http://127.0.0.1:53032` in a desktop browser with WebGPU (or WebGL2 fallback).
+Open `http://127.0.0.1:53032` in a desktop browser with WebGPU (or WebGL2 fallback), or launch the embedded preview below when served from a unified static build:
+
+<ReviewEmbed />
 
 ## What reviewers can inspect
 

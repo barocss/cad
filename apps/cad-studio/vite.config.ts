@@ -31,6 +31,7 @@ const chatStatusOff: Plugin = { name: 'cad-studio-chat-status-off', configureSer
 const kernelTreeshake = { moduleSideEffects: (id: string) => !/[\\/]packages[\\/]barocss-cad[\\/]src[\\/]/.test(id) };
 
 export default defineConfig({
+  base: process.env.VITE_BASE || '/',
   // (G12b: Tailwind v4 for the shadcn/ui components; `@/` is src/, as components.json has it.)
   plugins: [tailwindcss(), chatStatusOff],
   // Linked workspace dependencies must share the app's React dispatcher.

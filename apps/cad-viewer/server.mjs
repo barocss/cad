@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile, readdir, realpath } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { resolve, dirname, relative, isAbsolute, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -146,5 +146,21 @@ const buildSummary = { url: 'http://127.0.0.1:' + port, mode: audit.mode,
     ownSourceCount: ownSource.length, ownDistCount: ownDist.length,
     htmlSHA256: audit.htmlSHA256, cssSHA256: audit.cssSHA256,
     cssInputs: cssInputs.length, cssCandidateCount: candidates.length };
-if (process.argv.includes('--check')) console.log(JSON.stringify({ ...buildSummary, listening: false }));
+const outDirIdx = process.argv.indexOf('--out-dir');
+if (outDirIdx >= 0) {
+  const outArg = process.argv[outDirIdx + 1];
+  if (!outArg) throw new Error('--out-dir requires a destination directory');
+  const outDir = resolve(directory, outArg);
+  await mkdir(outDir, { recursive: true });
+  const relativeHtml = html.toString('utf8')
+    .replaceAll('href="/styles.css"', 'href="./styles.css"')
+    .replaceAll('src="/bundle.js"', 'src="./bundle.js"');
+  await writeFile(resolve(outDir, 'index.html'), relativeHtml, 'utf8');
+  await writeFile(resolve(outDir, 'styles.css'), css);
+  await writeFile(resolve(outDir, 'bundle.js'), bundle.outputFiles[0].contents);
+  await writeFile(resolve(outDir, 'sample.cad-document.json'), sample);
+  await writeFile(resolve(outDir, 'sample.cad-assembly.json'), assemblySample);
+  await writeFile(resolve(outDir, 'input-audit.json'), JSON.stringify(audit, null, 2), 'utf8');
+  console.log(JSON.stringify({ ...buildSummary, outDir, listening: false }));
+} else if (process.argv.includes('--check')) console.log(JSON.stringify({ ...buildSummary, listening: false }));
 else server.listen(port, '127.0.0.1', () => console.log(JSON.stringify(buildSummary)));

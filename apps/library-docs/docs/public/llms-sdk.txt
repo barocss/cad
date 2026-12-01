@@ -2556,7 +2556,7 @@ import {
 export function Plate({ lifecycle }: { lifecycle: ModelLifecycle }) {
   return <Part admission="synchronous" lifecycle={lifecycle} units="mm">
     <Extrude distance={6}>
-      <Rectangle min={[0,0]} max={[80,60]} />
+      
     </Extrude>
   </Part>;
 }
@@ -2652,8 +2652,8 @@ import { Difference, Target, Tools, Extrude, Rectangle, Circle } from '@barocss/
 
 export function HoledPlate() {
   return <Difference>
-    <Target><Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude></Target>
-    <Tools><Extrude from={-1} distance={8}><Circle center={[10,10]} radius={3} /></Extrude></Tools>
+    <Target><Extrude distance={6}></Extrude></Target>
+    <Tools><Extrude from={-1} distance={8}></Extrude></Tools>
   </Difference>;
 }
 ```
@@ -2675,7 +2675,7 @@ import { Translate, Rotate, Extrude, Rectangle } from '@barocss/cad-react';
 export function PositionedPlate() {
   return <Translate offset={[30,40,5]}>
     <Rotate axis="z" angle={90} pivot={[0,0,0]}>
-      <Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude>
+      <Extrude distance={6}></Extrude>
     </Rotate>
   </Translate>;
 }
@@ -2734,7 +2734,7 @@ import { Part, Extrude, Rectangle, type ModelLifecycle } from '@barocss/cad-reac
 
 export function PlateModel({ lifecycle }: { lifecycle: ModelLifecycle }) {
   return <Part admission="synchronous" lifecycle={lifecycle}>
-    <Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude>
+    <Extrude distance={6}></Extrude>
   </Part>;
 }
 ```
@@ -2782,7 +2782,7 @@ import { Rectangle, Extrude } from '@barocss/cad-react';
 
 export function RectangularPlate() {
   return <Extrude distance={6}>
-    <Rectangle min={[0,0]} max={[80,60]} />
+    
   </Extrude>;
 }
 ```
@@ -2830,7 +2830,7 @@ import { Circle, Extrude } from '@barocss/cad-react';
 
 export function CircularTool() {
   return <Extrude from={-1} distance={8}>
-    <Circle center={[10,10]} radius={3} />
+    
   </Extrude>;
 }
 ```
@@ -2879,7 +2879,7 @@ import {Polygon,Extrude} from '@barocss/cad-react';
 
 export function PolygonPlate({width}:{width:number}) {
   return <Extrude distance={8}>
-    <Polygon points={[[0,0],[width,0],[width,50],[10,50],[0,40]]}/>
+    
   </Extrude>;
 }
 ```
@@ -2893,14 +2893,14 @@ import * as React from 'react';
 import {Polygon,Extrude,Definitions,type ProfileRef,type ProfileHandle} from '@barocss/cad-react';
 
 function Outline({ref,width}:{ref?:ProfileRef;width:number}) {
-  return <Polygon ref={ref} points={[[0,0],[width,0],[width,50],[10,50],[0,40]]}/>;
+  return ;
 }
 
 export function SharedPolygon({width}:{width:number}) {
   const outline=React.useRef<ProfileHandle|null>(null);
   return <>
-    <Extrude distance={8} profile={outline}/>
-    <Definitions><Outline ref={outline} width={width}/></Definitions>
+    
+    <Definitions></Definitions>
   </>;
 }
 ```
@@ -2934,8 +2934,8 @@ Coordinates are millimetres on one localXY plane. Source values are copied, neve
 ```tsx
 import {Loop,LineSegment,Extrude} from '@barocss/cad-react';
 export function LoopedPlate(){return <Extrude distance={8}><Loop>
-  <LineSegment start={[0,0]}/><LineSegment start={[60,0]}/>
-  <LineSegment start={[60,40]}/><LineSegment start={[0,40]}/>
+  
+  
 </Loop></Extrude>;}
 ```
 
@@ -2966,8 +2966,8 @@ Coordinates are millimetres on one localXY plane. Source values are copied, neve
 ```tsx
 import {Loop,LineSegment} from '@barocss/cad-react';
 export function Boundary(){return <Loop>
-  <LineSegment start={[0,0]}/><LineSegment start={[60,0]}/>
-  <LineSegment start={[60,40]}/><LineSegment start={[0,40]}/>
+  
+  
 </Loop>;}
 ```
 
@@ -2998,7 +2998,7 @@ Coordinates are millimetres on one localXY plane. Source values are copied, neve
 ```tsx
 import {Loop,ArcSegment} from '@barocss/cad-react';
 export function CircularVoid(){return <Loop>
-  <ArcSegment start={[36,20]} center={[30,20]} direction="ccw"/>
+  
 </Loop>;}
 ```
 
@@ -3029,8 +3029,8 @@ Coordinates are millimetres on one localXY plane. Source values are copied, neve
 ```tsx
 import {Profile,Outer,Voids,Rectangle,Circle,Extrude} from '@barocss/cad-react';
 export function BoredPlate({radius}:{radius:number}){return <Extrude distance={8}>
-  <Profile><Outer><Rectangle min={[0,0]} max={[60,40]}/></Outer>
-    <Voids><Circle center={[30,20]} radius={radius}/></Voids>
+  <Profile><Outer></Outer>
+    <Voids></Voids>
   </Profile>
 </Extrude>;}
 ```
@@ -3063,8 +3063,8 @@ Coordinates are millimetres on one localXY plane. Source values are copied, neve
 import * as React from 'react';
 import {Profile,Outer,Rectangle,Definitions,Extrude,type ProfileHandle} from '@barocss/cad-react';
 export function ReusedOuter(){const outline=React.useRef<ProfileHandle|null>(null);return <>
-  <Extrude distance={8}><Profile><Outer profile={outline}/></Profile></Extrude>
-  <Definitions><Rectangle ref={outline} min={[0,0]} max={[60,40]}/></Definitions>
+  <Extrude distance={8}><Profile></Profile></Extrude>
+  <Definitions></Definitions>
 </>;}
 ```
 
@@ -3096,9 +3096,9 @@ Coordinates are millimetres on one localXY plane. Source values are copied, neve
 import * as React from 'react';
 import {Profile,Outer,Voids,Rectangle,Circle,Definitions,Extrude,type ProfileHandle} from '@barocss/cad-react';
 export function ReusedVoid(){const bore=React.useRef<ProfileHandle|null>(null);return <>
-  <Extrude distance={8}><Profile><Outer><Rectangle min={[0,0]} max={[60,40]}/></Outer>
-    <Voids profiles={[bore]}/></Profile></Extrude>
-  <Definitions><Circle ref={bore} center={[30,20]} radius={6}/></Definitions>
+  <Extrude distance={8}><Profile><Outer></Outer>
+    </Profile></Extrude>
+  <Definitions></Definitions>
 </>;}
 ```
 
@@ -3137,7 +3137,7 @@ import { Extrude, Rectangle } from '@barocss/cad-react';
 
 export function Floor() {
   return <Extrude from={0} distance={6}>
-    <Rectangle min={[0,0]} max={[80,60]} />
+    
   </Extrude>;
 }
 ```
@@ -3196,7 +3196,7 @@ import { Rectangle, Revolve } from '@barocss/cad-react';
 
 export function RevolvedSection({ angle = 90 }: { angle?: number }) {
   return <Revolve axis="y" angle={angle}>
-    <Rectangle min={[10,20]} max={[20,50]} />
+    
   </Revolve>;
 }
 ```
@@ -3251,8 +3251,8 @@ import { Union, Extrude, Rectangle } from '@barocss/cad-react';
 
 export function BracketTarget() {
   return <Union>
-    <Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude>
-    <Extrude distance={56}><Rectangle min={[0,54]} max={[80,60]} /></Extrude>
+    <Extrude distance={6}></Extrude>
+    <Extrude distance={56}></Extrude>
   </Union>;
 }
 ```
@@ -3299,8 +3299,8 @@ import { Difference, Target, Tools, Extrude, Rectangle, Circle } from '@barocss/
 
 export function HoledPlate() {
   return <Difference>
-    <Target><Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude></Target>
-    <Tools><Extrude from={-1} distance={8}><Circle center={[10,10]} radius={3} /></Extrude></Tools>
+    <Target><Extrude distance={6}></Extrude></Target>
+    <Tools><Extrude from={-1} distance={8}></Extrude></Tools>
   </Difference>;
 }
 ```
@@ -3350,10 +3350,10 @@ export function ReusedTarget() {
   const plate = React.useRef<SolidHandle|null>(null);
   return <>
     <Difference>
-      <Target solid={plate} />
-      <Tools><Extrude from={-1} distance={8}><Circle center={[10,10]} radius={3} /></Extrude></Tools>
+      
+      <Tools><Extrude from={-1} distance={8}></Extrude></Tools>
     </Difference>
-    <Definitions><Extrude ref={plate} distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude></Definitions>
+    <Definitions><Extrude ref={plate} distance={6}></Extrude></Definitions>
   </>;
 }
 ```
@@ -3399,10 +3399,10 @@ import { Difference, Target, Tools, Extrude, Rectangle, Circle } from '@barocss/
 
 export function TwoHolePlate() {
   return <Difference>
-    <Target><Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude></Target>
+    <Target><Extrude distance={6}></Extrude></Target>
     <Tools>
       {[10,70].map(x => <Extrude key={x} from={-1} distance={8}>
-        <Circle center={[x,10]} radius={3} />
+        
       </Extrude>)}
     </Tools>
   </Difference>;
@@ -3452,8 +3452,8 @@ import { Definitions, Circle, Extrude, type ProfileHandle } from '@barocss/cad-r
 export function SharedProfile() {
   const profile = React.useRef<ProfileHandle|null>(null);
   return <>
-    <Extrude profile={profile} distance={20} />
-    <Definitions><Circle ref={profile} center={[0,0]} radius={4} /></Definitions>
+    
+    <Definitions></Definitions>
   </>;
 }
 ```
@@ -3510,7 +3510,7 @@ import { Translate, Extrude, Rectangle } from '@barocss/cad-react';
 
 export function MovedPlate() {
   return <Translate offset={[30,40,5]}>
-    <Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude>
+    <Extrude distance={6}></Extrude>
   </Translate>;
 }
 ```
@@ -3562,7 +3562,7 @@ import { Rotate, Translate, Extrude, Rectangle } from '@barocss/cad-react';
 export function PlacedPlate() {
   return <Translate offset={[30,40,5]}>
     <Rotate axis="z" angle={90} pivot={[0,0,0]}>
-      <Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude>
+      <Extrude distance={6}></Extrude>
     </Rotate>
   </Translate>;
 }
@@ -3609,7 +3609,7 @@ import { Hole, Extrude, Rectangle } from '@barocss/cad-react';
 
 export function BlindPlate({depth = 6}: {depth?: number}) {
   return <Hole center={[30,20]} radius={4} depth={depth}>
-    <Extrude distance={20}><Rectangle min={[0,0]} max={[60,40]} /></Extrude>
+    <Extrude distance={20}></Extrude>
   </Hole>;
 }
 ```
@@ -3639,8 +3639,8 @@ import { Definitions, Circle, Extrude, type ProfileHandle } from '@barocss/cad-r
 export function SharedProfile() {
   const profile = React.useRef<ProfileHandle|null>(null);
   return <>
-    <Extrude profile={profile} distance={20} />
-    <Definitions><Circle ref={profile} center={[0,0]} radius={4} /></Definitions>
+    
+    <Definitions></Definitions>
   </>;
 }
 ```
@@ -3656,10 +3656,10 @@ import { Definitions, Extrude, Rectangle, Rotate, Translate, type SolidHandle } 
 export function SharedSolid() {
   const source = React.useRef<SolidHandle|null>(null);
   return <>
-    <Translate offset={[30,40,5]} solid={source} />
+    
     <Definitions>
       <Rotate ref={source} axis="z" angle={90}>
-        <Extrude distance={6}><Rectangle min={[0,0]} max={[80,60]} /></Extrude>
+        <Extrude distance={6}></Extrude>
       </Rotate>
     </Definitions>
   </>;
@@ -3826,15 +3826,15 @@ export function Bracket({ width }: { width: number }) {
   ];
   return <Difference>
     <Target><Union>
-      <Extrude distance={6}><Rectangle min={[0,0]} max={[width,60]} /></Extrude>
-      <Extrude distance={56}><Rectangle min={[0,54]} max={[width,60]} /></Extrude>
+      <Extrude distance={6}></Extrude>
+      <Extrude distance={56}></Extrude>
     </Union></Target>
     <Tools>
       {holes.map(hole => <Extrude key={hole.key} from={-1} distance={8}>
-        <Circle center={hole.at} radius={3} />
+        
       </Extrude>)}
       <Extrude from={34} distance={14}>
-        <Rectangle min={[width/2-10,53]} max={[width/2+10,61]} />
+        
       </Extrude>
     </Tools>
   </Difference>;
@@ -3854,7 +3854,7 @@ import { Bracket } from './Bracket';
 export function TransformedBracket({ dx, angle }: { dx: number; angle: number }) {
   return <Translate offset={[dx,40,5]}>
     <Rotate axis="z" angle={angle} pivot={[0,0,0]}>
-      <Bracket width={80} />
+      
     </Rotate>
   </Translate>;
 }
@@ -3880,7 +3880,7 @@ export function PlacementControls({ lifecycle }: { lifecycle: ModelLifecycle }) 
     <label>Rotation Z <input type="number" value={angle}
       onChange={event => setAngle(event.currentTarget.valueAsNumber)} /></label>
     <Part admission="synchronous" lifecycle={lifecycle}>
-      <TransformedBracket dx={dx} angle={angle} />
+      
     </Part>
   </>;
 }
