@@ -646,6 +646,69 @@ export function editFieldsCore(
       else out.push(splitNormalComponentsField(scope?.doc, nodes, i) ?? { kind: 'choice', key: 'axis', label: 'Normal', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('at', 'At', 'mm', (n, ctx) => ctx.num((n as typeof node).at), (n, v) => ({ ...(n as typeof node), at: v }));
       break;
+    case 'mounting-boss':
+      number('outerDiameter', 'Outer Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).outerDiameter), (n, outerDiameter) => ({ ...(n as typeof node), outerDiameter }));
+      number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
+      number('holeDiameter', 'Pilot hole Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).holeDiameter ?? 0), (n, holeDiameter) => ({ ...(n as typeof node), holeDiameter }));
+      if (node.holeDiameter !== undefined) {
+        number('holeDepth', 'Hole depth', 'mm', (n, ctx) => ctx.num((n as typeof node).holeDepth ?? (n as typeof node).height), (n, holeDepth) => ({ ...(n as typeof node), holeDepth }));
+      }
+      number('draft', 'Draft angle', '°', n => (n as typeof node).draft ?? 0, (n, draft) => ({ ...(n as typeof node), draft }));
+      number('ribCount', 'Radial ribs', undefined, n => (n as typeof node).ribCount ?? 0, (n, ribCount) => ({ ...(n as typeof node), ribCount }), { min: 0, max: 12 });
+      if ((node.ribCount ?? 0) > 0) {
+        number('ribThickness', 'Rib thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).ribThickness ?? 1.6), (n, ribThickness) => ({ ...(n as typeof node), ribThickness }));
+        number('ribHeight', 'Rib height', 'mm', (n, ctx) => ctx.num((n as typeof node).ribHeight ?? (n as typeof node).height), (n, ribHeight) => ({ ...(n as typeof node), ribHeight }));
+        number('ribLength', 'Rib length', 'mm', (n, ctx) => ctx.num((n as typeof node).ribLength ?? 5), (n, ribLength) => ({ ...(n as typeof node), ribLength }));
+      }
+      break;
+    case 'lip-groove':
+      out.push({
+        kind: 'choice', key: 'mode', label: 'Type',
+        options: [{ value: 'lip', label: 'Lip' }, { value: 'groove', label: 'Groove' }],
+        get: n => self<typeof node>(n).mode ?? 'lip',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'groove' ? 'groove' : 'lip' }),
+      });
+      out.push({
+        kind: 'choice', key: 'side', label: 'Side',
+        options: [{ value: 'inner', label: 'Inner' }, { value: 'outer', label: 'Outer' }],
+        get: n => self<typeof node>(n).side ?? 'inner',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), side: v === 'outer' ? 'outer' : 'inner' }),
+      });
+      number('lipHeight', 'Lip height', 'mm', (n, ctx) => ctx.num((n as typeof node).lipHeight), (n, lipHeight) => ({ ...(n as typeof node), lipHeight }));
+      number('lipThickness', 'Lip thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).lipThickness), (n, lipThickness) => ({ ...(n as typeof node), lipThickness }));
+      number('clearance', 'Clearance', 'mm', (n, ctx) => ctx.num((n as typeof node).clearance ?? 0), (n, clearance) => ({ ...(n as typeof node), clearance }));
+      break;
+    case 'snap-fit':
+      number('beamLength', 'Beam length', 'mm', (n, ctx) => ctx.num((n as typeof node).beamLength), (n, beamLength) => ({ ...(n as typeof node), beamLength }));
+      number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as typeof node).width), (n, width) => ({ ...(n as typeof node), width }));
+      number('baseThickness', 'Base thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).baseThickness), (n, baseThickness) => ({ ...(n as typeof node), baseThickness }));
+      number('tipThickness', 'Tip thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).tipThickness), (n, tipThickness) => ({ ...(n as typeof node), tipThickness }));
+      number('hookUndercut', 'Hook undercut', 'mm', (n, ctx) => ctx.num((n as typeof node).hookUndercut), (n, hookUndercut) => ({ ...(n as typeof node), hookUndercut }));
+      number('entryAngle', 'Entry angle', '°', n => (n as typeof node).entryAngle ?? 30, (n, entryAngle) => ({ ...(n as typeof node), entryAngle }));
+      number('retentionAngle', 'Retention angle', '°', n => (n as typeof node).retentionAngle ?? 85, (n, retentionAngle) => ({ ...(n as typeof node), retentionAngle }));
+      number('direction', 'Direction', '°', n => (n as typeof node).direction ?? 0, (n, direction) => ({ ...(n as typeof node), direction }));
+      break;
+    case 'vent':
+      out.push({
+        kind: 'choice', key: 'pattern', label: 'Pattern',
+        options: [{ value: 'linear', label: 'Linear' }, { value: 'honeycomb', label: 'Honeycomb' }, { value: 'radial', label: 'Radial' }],
+        get: n => self<typeof node>(n).pattern,
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), pattern: v === 'honeycomb' || v === 'radial' ? v : 'linear' }),
+      });
+      if (node.sketch === undefined) {
+        number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as typeof node).width ?? 40), (n, width) => ({ ...(n as typeof node), width }));
+        if ((node.boundary ?? 'rectangle') === 'rectangle') {
+          number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as typeof node).height ?? 24), (n, height) => ({ ...(n as typeof node), height }));
+        }
+      }
+      number('rimWidth', 'Rim width', 'mm', (n, ctx) => ctx.num((n as typeof node).rimWidth ?? 2), (n, rimWidth) => ({ ...(n as typeof node), rimWidth }));
+      number('sparWidth', 'Spar width', 'mm', (n, ctx) => ctx.num((n as typeof node).sparWidth), (n, sparWidth) => ({ ...(n as typeof node), sparWidth }));
+      number('slotWidth', 'Slot width', 'mm', (n, ctx) => ctx.num((n as typeof node).slotWidth), (n, slotWidth) => ({ ...(n as typeof node), slotWidth }));
+      if (node.pattern === 'radial') {
+        number('spokeCount', 'Radial spars', undefined, n => (n as typeof node).spokeCount ?? 6, (n, spokeCount) => ({ ...(n as typeof node), spokeCount }), { min: 3, max: 16 });
+      }
+      number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      break;
   }
   return out;
 }

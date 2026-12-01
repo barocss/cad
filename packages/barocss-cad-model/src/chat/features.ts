@@ -61,6 +61,10 @@ const SPECS: Record<string, Spec> = {
   difference: { parent: 'ref', tool: 'ref' },
   rib: { parent: 'ref', min: 'dim3', max: 'dim3' },
   'rectangular-relief': { parent: 'ref', min: 'dim2', max: 'dim2', depth: 'dim', mode: 'enum:emboss|engrave' },
+  'mounting-boss': { parent: 'ref', face: 'text', center: 'dim2', outerDiameter: 'dim', height: 'dim', 'holeDiameter?': 'dim', 'holeDepth?': 'dim', 'draft?': 'num', 'ribCount?': 'num', 'ribThickness?': 'dim', 'ribHeight?': 'dim', 'ribLength?': 'dim', 'ribAngle?': 'num' },
+  'lip-groove': { parent: 'ref', face: 'text', lipHeight: 'dim', lipThickness: 'dim', 'clearance?': 'dim', 'side?': 'enum:outer|inner', 'mode?': 'enum:lip|groove' },
+  'snap-fit': { parent: 'ref', face: 'text', position: 'dim2', 'direction?': 'num', baseThickness: 'dim', tipThickness: 'dim', beamLength: 'dim', width: 'dim', hookUndercut: 'dim', 'entryAngle?': 'num', 'retentionAngle?': 'num' },
+  vent: { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'boundary?': 'enum:rectangle|circle', 'center?': 'dim2', 'width?': 'dim', 'height?': 'dim', pattern: 'enum:linear|honeycomb|radial', 'rimWidth?': 'dim', sparWidth: 'dim', slotWidth: 'dim', 'depth?': 'dim', 'angle?': 'num', 'spokeCount?': 'num' },
   'offset-face': { parent: 'ref', faces: 'names1', 'distance?': 'num', 'target?': 'any' },
   'cylindrical-wrap': { parent: 'ref', faces: 'names1', rectangle: 'any', height: 'dim' },
   // (B2: thickness and side are listed only so their refusal names exact thicken, #2258.)

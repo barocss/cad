@@ -46,6 +46,7 @@ import { circularFilletPair, closedCircularFilletPair } from './circularFilletPa
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
 import { shellCommand } from './shellCommand';
 import { ATTACHED_RIB } from './attachedRibCommand';
+import { enclosureCommands } from './enclosureCommands';
 import type { BearingAssemblyInput } from '../engine/bearingContext';
 import type { DisplayEdge } from '../engine/mesh';
 import { centreOf, oneBody, refOf, selectedBodies } from './bodyRef';
@@ -1198,6 +1199,7 @@ const allCommands: Command[] = [
     available: ctx => subdNodeOf(ctx) !== null ? ok : no('Pick a SubD body (its cage is edited).'), action: 'cage' },
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
   ATTACHED_RIB,
+  ...enclosureCommands,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

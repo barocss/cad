@@ -32,6 +32,13 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'chamfer' && key === 'angle') return 'chamfer-angle';
   if (command === 'fillet' && key === 'radius') return 'positive';
   if (command === 'fillet' && (key === 'rho' || key === 'tension')) return 'open-unit';
+  if (command === 'mounting-boss' && (key === 'outerDiameter' || key === 'height' || key === 'holeDepth' || key === 'ribThickness' || key === 'ribHeight' || key === 'ribLength')) return 'positive';
+  if (command === 'mounting-boss' && key === 'holeDiameter') return 'nonnegative-mm';
+  if (command === 'lip-groove' && (key === 'lipHeight' || key === 'lipThickness')) return 'positive';
+  if (command === 'lip-groove' && key === 'clearance') return 'nonnegative-mm';
+  if (command === 'snap-fit' && (key === 'beamLength' || key === 'width' || key === 'baseThickness' || key === 'tipThickness' || key === 'hookUndercut')) return 'positive';
+  if (command === 'vent' && (key === 'width' || key === 'height' || key === 'sparWidth' || key === 'slotWidth')) return 'positive';
+  if (command === 'vent' && key === 'rimWidth') return 'nonnegative-mm';
 }
 
 export function historyNumberRule(nodes: readonly ModelNode[], index: number, key: string): FeatureNumberRule | undefined {
@@ -60,6 +67,9 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'chamfer' && key === 'angle') return 'chamfer-angle';
   if (node?.kind === 'align' && key === 'gap') return 'align-gap';
   if (node?.kind === 'blind-drill-hole' && (key === 'depth' || key === 'dia')) return 'positive';
+  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'vent') {
+    return commandNumberRule(node.kind, key);
+  }
   if (node?.kind === 'hole' && node.depth !== undefined && key === 'depth') return 'positive';
   if (key.endsWith('linkedInsetMM')) return 'positive';
   if (node?.kind === 'extrude' && key === 'h') return isSketchAnchoredCut(nodes, index) ? 'positive' : commandNumberRule('extrude', key);
