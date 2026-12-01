@@ -111,13 +111,13 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         }
         return;
       }
-      // An IGES file adds its curves and surfaces as direct geometry too, saying what came in.
+      // An IGES file adds its curves and surfaces as direct geometry too, saying what came in and what IGES does not carry.
       if (/\.(igs|iges)$/i.test(file.name)) {
         const module = await loadDirect(); if (!ownership.isCurrent()) return;
         const source = await file.text(); if (!ownership.isCurrent()) return;
         const r = module.importIGESFile(doc.direct ?? emptyDirect(), source, file.name.replace(/\.(igs|iges)$/i, ''));
         if (!commitDirect(r.direct, r.direct.objects.slice((doc.direct?.objects.length ?? 0)).map(o => o.id))) return;
-        setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm.`, detail: '' });
+        setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm. Trimmed faces, topology, solids, and truncated or lost writer labels are unsupported and not recovered.`, detail: '' });
         fitLater();
         return;
       }

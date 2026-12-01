@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { exportIGES } from '../dist/index.js'
+import { exportIGES, importIGES, validateIGESImport, IGESImportError } from '../dist/index.js'
 
 const curve = {
   kind: 'curve', id: 'circle', degree: 2, knots: [0, 0, 0, 1, 1, 1],
@@ -55,6 +55,8 @@ test('IGES is deterministic ASCII with complete fixed-width records and correct 
   assert.equal(first.report.geometryLoss, 'none')
   assert.equal(first.report.nativeSourceIncluded, false)
   assert.equal(first.report.solid, false)
+  assert.equal(first.report.geometryLossScope, 'selected-raw-curves-and-untrimmed-surfaces')
+  assert.deepEqual(first.report.unsupported, ['trimmed-faces', 'topology', 'solid-models'])
 })
 
 test('126 parameters retain rational weights, all coordinates, knots and domain', () => {
@@ -109,4 +111,56 @@ test('global section contains exact Hollerith lengths and unit/scale fields', ()
   assert.match(globals, /15H20000101\.000000/)
   // Delimiters in a name are Hollerith content, not extra global parameters.
   assert.match(globals, /12Ha,b;name\.igs/)
+})
+
+test('importIGES + validateIGESImport preserve Curve126/Surface128 coefficients, report label truncation and refuse unsupported entities', () => {
+  const longCurve = { ...curve, id: 'guide_curve_long_a' }
+  const longSurface = { ...surface, id: 'guide_curve_long_b' }
+  const exported = exportIGES({ ...model, objects: [longCurve, longSurface] }, [longCurve.id, longSurface.id])
+  assert.equal(exported.report.geometryLossScope, 'selected-raw-curves-and-untrimmed-surfaces')
+  assert.deepEqual(exported.report.unsupported, ['trimmed-faces', 'topology', 'solid-models'])
+  // Both writer IDs share the same 8-char prefix and truncate to 'guide_cu'.
+  assert.deepEqual(exported.report.objects.map(o => o.directoryLabel), ['guide_cu', 'guide_cu'])
+
+  const imported = importIGES(exported.iges, {
+    sourceId: 'iges_roundtrip',
+    modelName: 'iges_roundtrip',
+    idPrefix: 'rt',
+    maximumEntities: 16,
+    maximumRecords: 8192,
+  })
+  const validated = validateIGESImport(imported)
+  assert.equal(validated.entityCount, 2)
+  assert.equal(validated.curveCount, 1)
+  assert.equal(validated.surfaceCount, 1)
+  assert.equal(validated.duplicateDirectoryLabelCount, 1)
+  assert.equal(validated.losses.originalFullNativeIdsRecovered, false)
+  assert.equal(validated.losses.directoryLabelsMayBeTruncated, true)
+  assert.equal(validated.losses.originalFeaturesHistoryRecovered, false)
+  assert.equal(validated.quality.trimmedTopology, false)
+  assert.equal(validated.quality.topologyCertified, false)
+  assert.equal(validated.quality.solid, false)
+  assert.equal(imported.model.objects[0].kind, 'curve')
+  assert.deepEqual(imported.model.objects[0].controlPoints, curve.controlPoints)
+  assert.deepEqual(imported.model.objects[0].weights, curve.weights)
+  assert.deepEqual(imported.model.objects[0].knots, curve.knots)
+  assert.equal(imported.model.objects[1].kind, 'surface')
+  assert.deepEqual(imported.model.objects[1].controlPoints, surface.controlPoints)
+  assert.deepEqual(imported.model.objects[1].weights, surface.weights)
+  assert.deepEqual(imported.model.objects[1].knotsU, surface.knotsU)
+  assert.deepEqual(imported.model.objects[1].knotsV, surface.knotsV)
+
+  // Tampering with the owned import result fails strict validateIGESImport reconstruction.
+  const tampered = structuredClone(imported)
+  tampered.model.objects[0].controlPoints[0][0] += 1
+  assert.throws(() => validateIGESImport(tampered), err => err instanceof IGESImportError && err.code === 'OWNED')
+
+  // Entity 144 (trimmed parametric surface) and non-zero transform matrix pointer are explicitly refused.
+  const trimmedRows = exported.iges.split('\n')
+  const firstDirIdx = trimmedRows.findIndex(row => row[72] === 'D')
+  trimmedRows[firstDirIdx] = '     144' + trimmedRows[firstDirIdx].slice(8)
+  trimmedRows[firstDirIdx + 1] = '     144' + trimmedRows[firstDirIdx + 1].slice(8)
+  assert.throws(() => importIGES(trimmedRows.join('\n'), {
+    sourceId: 'bad_trim', modelName: 'bad_trim', idPrefix: 'bt', maximumEntities: 16, maximumRecords: 8192,
+  }), err => err instanceof IGESImportError && err.code === 'UNSUPPORTED')
 })

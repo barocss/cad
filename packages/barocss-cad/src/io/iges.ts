@@ -24,6 +24,8 @@ export interface IGESExportReport {
   objects: IGESObjectReport[]
   records: { S: number; G: number; D: number; P: number; T: number }
   timestampPolicy: 'fixed-20000101.000000'
+  geometryLossScope: 'selected-raw-curves-and-untrimmed-surfaces'
+  unsupported: readonly ['trimmed-faces', 'topology', 'solid-models']
 }
 
 function integer(value: number, width: number): string {
@@ -176,5 +178,7 @@ export function exportIGES(model: Model, ids: string[]): { iges: string; report:
   return { iges: [...start, ...globals, ...directories, ...parameters, terminate].join('\n') + '\n',
     report: { format: 'IGES 5.3 ASCII', model: model.name, lengthUnit: 'mm', modelScale: 1,
       geometryLoss: 'none', nativeSourceIncluded: false, solid: false, objects, records,
-      timestampPolicy: 'fixed-20000101.000000' } }
+      timestampPolicy: 'fixed-20000101.000000',
+      geometryLossScope: 'selected-raw-curves-and-untrimmed-surfaces',
+      unsupported: ['trimmed-faces', 'topology', 'solid-models'] } }
 }

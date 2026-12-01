@@ -56,6 +56,15 @@ test('writer-compatible 126/128 input opens through document admission and origi
     { directoryPointer: 1, nativeId: 'iges_d1', bodyId: 'iges_body_d1' },
     { directoryPointer: 3, nativeId: 'iges_d3', bodyId: 'iges_body_d3' },
   ]);
+  assert.equal(source.igesReport.schema, 'barocss-viewer-iges-exchange-report');
+  assert.equal(source.igesReport.format, 'IGES 5.3 ASCII');
+  assert.equal(source.igesReport.sourceSHA256, sha256(iges));
+  assert.equal(source.igesReport.curveCount, 1);
+  assert.equal(source.igesReport.surfaceCount, 1);
+  assert.equal(source.igesReport.losses.originalFullNativeIdsRecovered, false);
+  assert.equal(source.igesReport.losses.directoryLabelsMayBeTruncated, true);
+  assert.equal(source.igesReport.losses.truncatedDirectoryLabelCount, 2);
+  assert.deepEqual(source.igesReport.unsupported, ['trimmed-faces', 'topology', 'solid-models', 'lost-writer-labels']);
   assert.deepEqual(source.catalog.map(row => [row.id, row.kind, row.supported]),
     [['iges_body_d1', 'curve', true], ['iges_body_d3', 'surface', true]]);
   const { instance } = viewer(); api.admitSource(instance, source, source.origin.mappings.map(row => row.bodyId));
