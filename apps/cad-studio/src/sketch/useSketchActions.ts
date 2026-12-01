@@ -11,9 +11,9 @@ import { draftShapeOrder, sketchRegion, detachSketchLink, sketchCutInputs, sketc
 import { emptySel } from '../app/studioConstants';
 import { useCallback, useRef, useState } from 'react';
 import { currentPocketSketch, resolveAssociativeSketch } from '@barocss/cad-model/engine/part';
-import { evaluatePlaneAlongPathNode } from '@barocss/cad-model/engine';
+import { evaluateConstructionPlaneNode } from '@barocss/cad-model/engine';
 import { partBreps } from '@barocss/cad-model/engine/evaluate';
-import { dropStaleMade, prefixDoc, withNode, NODE_EXTRA_FIELDS, type ModelNode, type SketchNode } from '@barocss/cad-model/engine/doc';
+import { dropStaleMade, parentsOf, prefixDoc, withNode, NODE_EXTRA_FIELDS, type ModelNode, type SketchNode } from '@barocss/cad-model/engine/doc';
 import { bodyNodeOf, featureId } from '@barocss/cad-model/engine/ids';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { type SketchAnchor } from '../viewport/Viewport';
@@ -160,7 +160,16 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
           brepMap.set(outId, item.brep);
           brepMap.set(feature, item.brep);
         }
-        constructionPlane = evaluatePlaneAlongPathNode(doc, planeRef, undefined, brepMap).plane;
+        const planeNode = doc.nodes[planeRef];
+        const missingDep = planeNode ? parentsOf(planeNode).some(dep => !brepMap.has(featureId(doc.nodes, dep))) : false;
+        if (missingDep) {
+          for (const item of partBreps(prefixDoc(doc, planeRef))) {
+            const ref = bodyNodeOf(doc.nodes, item.key);
+            const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+            if (!brepMap.has(feature)) brepMap.set(feature, item.brep);
+          }
+        }
+        constructionPlane = evaluateConstructionPlaneNode(doc, planeRef, undefined, brepMap).plane;
       } catch {
         return;
       }
@@ -308,7 +317,16 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
           brepMap.set(outId, item.brep);
           brepMap.set(feature, item.brep);
         }
-        plane = evaluatePlaneAlongPathNode(sourceDoc, node.planeRef, undefined, brepMap).plane;
+        const planeNode = sourceDoc.nodes[node.planeRef];
+        const missingDep = planeNode ? parentsOf(planeNode).some(dep => !brepMap.has(featureId(sourceDoc.nodes, dep))) : false;
+        if (missingDep) {
+          for (const item of partBreps(prefixDoc(sourceDoc, node.planeRef))) {
+            const ref = bodyNodeOf(sourceDoc.nodes, item.key);
+            const feature = ref ? featureId(sourceDoc.nodes, ref.node) : item.key;
+            if (!brepMap.has(feature)) brepMap.set(feature, item.brep);
+          }
+        }
+        plane = evaluateConstructionPlaneNode(sourceDoc, node.planeRef, undefined, brepMap).plane;
         constructionAnchor = { kind: 'construction', offset: 0, planeRef: node.planeRef, constructionPlane: plane };
       } catch (error) {
         setToast({ title: 'Cannot open sketch', hint: error instanceof Error ? error.message : String(error), detail: '' });

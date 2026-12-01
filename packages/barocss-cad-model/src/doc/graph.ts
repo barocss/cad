@@ -63,6 +63,24 @@ export function parentsOf(node: ModelNode): number[] {
         : node.source.kind === 'skeleton' ? [node.source.skeleton]
         : node.source.kind === 'edge' ? [node.source.parent.node]
         : [];
+    case 'tangent-plane':
+    case 'plane-at-angle':
+    case 'three-point-plane':
+    case 'midplane': {
+      const refDep = (x: unknown): number[] => {
+        if (!x || typeof x !== 'object') return [];
+        const r = x as { parent?: { node: number }; sketch?: number; skeleton?: number; planeRef?: number };
+        if (r.parent) return [r.parent.node];
+        if (r.sketch !== undefined) return [r.sketch];
+        if (r.skeleton !== undefined) return [r.skeleton];
+        if (r.planeRef !== undefined) return [r.planeRef];
+        return [];
+      };
+      if (node.kind === 'tangent-plane') return [node.source.parent.node, ...refDep(node.referencePoint), ...refDep(node.parallelPlane)];
+      if (node.kind === 'plane-at-angle') return [...refDep(node.axis), ...refDep(node.referencePlane)];
+      if (node.kind === 'three-point-plane') return node.points.flatMap(pt => refDep(pt));
+      return [...refDep(node.a), ...refDep(node.b)];
+    }
     case 'driven-sketch': return [];
     case 'rounded-rectangle-inset': return [node.sourceSketch];
     case 'sketch': {
@@ -99,7 +117,7 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   nodes.forEach(node => {
     if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
     if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
-    if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame') return;
+    if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame') return;
     const refs = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right]
       : node.kind === 'difference' ? [node.parent, node.tool]
       : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]

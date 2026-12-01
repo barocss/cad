@@ -293,6 +293,188 @@ function edgeCurveFromBrep(brep: Brep, edgeName: string): Curve {
   return matches[0].curve;
 }
 
+export function sketchPlaneOfNode(
+  doc: Pick<StudioDoc, 'nodes'>,
+  sk: SketchNode,
+  planeResolver: (planeIndex: number) => SketchPlane,
+): DocPlane {
+  return sk.planeRef !== undefined
+    ? planeResolver(sk.planeRef)
+    : sk.plane
+      ? { origin: [...sk.plane.origin], normal: [...sk.plane.normal], xAxis: [...sk.plane.xAxis] }
+      : xyPlane();
+}
+
+export function sketchPoint3d(
+  doc: Pick<StudioDoc, 'nodes' | 'parameters'>,
+  sketchIndex: number,
+  pointIndex: number,
+  planeResolver: (planeIndex: number) => SketchPlane,
+): Point {
+  const node = doc.nodes[sketchIndex];
+  if (!node || node.kind !== 'sketch' || node.suppressed) {
+    throw refusal('BAD_REFERENCE', `Construction plane: feature ${sketchIndex} is not an active sketch.`);
+  }
+  const sk = node as SketchNode;
+  const plane = sketchPlaneOfNode(doc, sk, planeResolver);
+  const params = doc.parameters ?? {};
+  if (sk.profile === 'rectangle') {
+    const x0 = dimNumber(sk.min[0], params), y0 = dimNumber(sk.min[1], params);
+    const x1 = dimNumber(sk.max[0], params), y1 = dimNumber(sk.max[1], params);
+    const corners: [number, number][] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= 4) {
+      throw refusal('BAD_REFERENCE', `Construction plane: rectangle vertex ${pointIndex} must be 0..3.`);
+    }
+    return toWorld(plane, corners[pointIndex]);
+  }
+  if (sk.profile === 'polygon') {
+    if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= sk.points.length) {
+      throw refusal('BAD_REFERENCE', `Construction plane: polygon vertex ${pointIndex} is out of range.`);
+    }
+    const pt = sk.points[pointIndex];
+    return toWorld(plane, [dimNumber(pt[0], params), dimNumber(pt[1], params)]);
+  }
+  if (sk.profile === 'loop') {
+    if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= sk.segments.length) {
+      throw refusal('BAD_REFERENCE', `Construction plane: loop vertex ${pointIndex} is out of range.`);
+    }
+    const seg = sk.segments[pointIndex];
+    return toWorld(plane, [dimNumber(seg.start[0], params), dimNumber(seg.start[1], params)]);
+  }
+  if (sk.profile === 'circle') {
+    if (pointIndex !== 0) throw refusal('BAD_REFERENCE', 'Construction plane: a circle sketch has only center point 0.');
+    return toWorld(plane, [dimNumber(sk.center[0], params), dimNumber(sk.center[1], params)]);
+  }
+  throw refusal('VALUE', 'Band sketch cannot provide a standalone vertex.');
+}
+
+export function sketchSegmentLine3d(
+  doc: Pick<StudioDoc, 'nodes' | 'parameters'>,
+  sketchIndex: number,
+  segmentIndex: number,
+  planeResolver: (planeIndex: number) => SketchPlane,
+): { origin: Point; direction: Point } {
+  const node = doc.nodes[sketchIndex];
+  if (!node || node.kind !== 'sketch' || node.suppressed) {
+    throw refusal('BAD_REFERENCE', `Construction plane: feature ${sketchIndex} is not an active sketch.`);
+  }
+  const sk = node as SketchNode;
+  const plane = sketchPlaneOfNode(doc, sk, planeResolver);
+  const params = doc.parameters ?? {};
+  let a: Point;
+  let b: Point;
+  if (sk.profile === 'rectangle') {
+    const x0 = dimNumber(sk.min[0], params), y0 = dimNumber(sk.min[1], params);
+    const x1 = dimNumber(sk.max[0], params), y1 = dimNumber(sk.max[1], params);
+    const corners: [number, number][] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= 4) {
+      throw refusal('BAD_REFERENCE', `Construction plane: rectangle segment ${segmentIndex} must be 0..3.`);
+    }
+    a = toWorld(plane, corners[segmentIndex]);
+    b = toWorld(plane, corners[(segmentIndex + 1) % 4]);
+  } else if (sk.profile === 'polygon') {
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= sk.points.length) {
+      throw refusal('BAD_REFERENCE', `Construction plane: polygon segment ${segmentIndex} is out of range.`);
+    }
+    const pA = sk.points[segmentIndex];
+    const pB = sk.points[(segmentIndex + 1) % sk.points.length];
+    a = toWorld(plane, [dimNumber(pA[0], params), dimNumber(pA[1], params)]);
+    b = toWorld(plane, [dimNumber(pB[0], params), dimNumber(pB[1], params)]);
+  } else if (sk.profile === 'loop') {
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= sk.segments.length) {
+      throw refusal('BAD_REFERENCE', `Construction plane: loop segment ${segmentIndex} is out of range.`);
+    }
+    const seg = sk.segments[segmentIndex];
+    if (seg.kind !== 'line') {
+      throw refusal('VALUE', '[PLANE_AT_ANGLE_AXIS] Construction plane requires a straight sketch segment.');
+    }
+    const next = sk.segments[(segmentIndex + 1) % sk.segments.length];
+    a = toWorld(plane, [dimNumber(seg.start[0], params), dimNumber(seg.start[1], params)]);
+    b = toWorld(plane, [dimNumber(next.start[0], params), dimNumber(next.start[1], params)]);
+  } else {
+    throw refusal('VALUE', '[PLANE_AT_ANGLE_AXIS] Circle sketch cannot define a linear rotation axis.');
+  }
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const l = Math.hypot(dx, dy, dz);
+  if (!(l > 1e-12)) throw refusal('VALUE', '[PLANE_AT_ANGLE_AXIS] Selected sketch segment has zero length.');
+  return {
+    origin: [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])],
+    direction: [dx / l, dy / l, dz / l],
+  };
+}
+
+export function skeletonPoint3d(
+  doc: Pick<StudioDoc, 'nodes' | 'parameters'>,
+  skeletonIndex: number,
+  pointIndex: number,
+): Point {
+  const node = doc.nodes[skeletonIndex];
+  if (!node || node.kind !== 'skeleton' || node.suppressed) {
+    throw refusal('BAD_REFERENCE', `Construction plane: feature ${skeletonIndex} is not an active skeleton.`);
+  }
+  if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= node.points.length) {
+    throw refusal('BAD_REFERENCE', `Construction plane: skeleton point ${pointIndex} is out of range.`);
+  }
+  const params = doc.parameters ?? {};
+  const p = node.points[pointIndex];
+  return [dimNumber(p[0], params), dimNumber(p[1], params), dimNumber(p[2], params)];
+}
+
+export function skeletonSegmentLine3d(
+  doc: Pick<StudioDoc, 'nodes' | 'parameters'>,
+  skeletonIndex: number,
+  segmentIndex: number,
+): { origin: Point; direction: Point } {
+  const node = doc.nodes[skeletonIndex];
+  if (!node || node.kind !== 'skeleton' || node.suppressed) {
+    throw refusal('BAD_REFERENCE', `Construction plane: feature ${skeletonIndex} is not an active skeleton.`);
+  }
+  if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= node.segments.length) {
+    throw refusal('BAD_REFERENCE', `Construction plane: skeleton segment ${segmentIndex} is out of range.`);
+  }
+  const [ia, ib] = node.segments[segmentIndex];
+  const a = skeletonPoint3d(doc, skeletonIndex, ia);
+  const b = skeletonPoint3d(doc, skeletonIndex, ib);
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const l = Math.hypot(dx, dy, dz);
+  if (!(l > 1e-12)) throw refusal('VALUE', '[PLANE_AT_ANGLE_AXIS] Selected skeleton segment has zero length.');
+  return {
+    origin: [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])],
+    direction: [dx / l, dy / l, dz / l],
+  };
+}
+
+export function resolveBrepForBodyRef(
+  doc: Pick<StudioDoc, 'nodes' | 'parameters'>,
+  bodyRef: BodyRef,
+  role: string,
+  options?: {
+    readonly prefixFeatures?: readonly CadPartFeature[];
+    readonly brepsByFeatureId?: ReadonlyMap<string, Brep>;
+  },
+): Brep {
+  const targetFeature = featureId(doc.nodes, bodyRef.node);
+  const outputId = bodyRef.side === 'negative' ? `${targetFeature}/0`
+    : bodyRef.side === 'positive' ? `${targetFeature}/1`
+      : bodyRef.side.startsWith('part') ? `${targetFeature}/${bodyRef.side.slice(4)}`
+        : targetFeature;
+  const cached = options?.brepsByFeatureId?.get(outputId) ?? options?.brepsByFeatureId?.get(targetFeature);
+  if (cached) return cached;
+  if (!options?.prefixFeatures) {
+    throw refusal('BAD_REFERENCE', `${role}: referenced solid requires evaluated prefix geometry.`);
+  }
+  const snapshot = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: doc.parameters ?? {},
+    features: options.prefixFeatures,
+  });
+  const out = snapshot.outputs.find(o => o.id === outputId) ?? snapshot.outputs.find(o => o.feature === targetFeature);
+  if (!out) throw refusal('BAD_REFERENCE', `${role}: target body "${targetFeature}" is unavailable.`);
+  return out.brep;
+}
+
 /** Resolve the kernel Curve for a non-edge or edge PlaneAlongPathSource. */
 export function resolvePlaneAlongPathCurve(
   doc: Pick<StudioDoc, 'nodes' | 'parameters' | 'direct'>,
@@ -302,11 +484,13 @@ export function resolvePlaneAlongPathCurve(
     readonly prefixFeatures?: readonly CadPartFeature[];
     readonly brepsByFeatureId?: ReadonlyMap<string, Brep>;
     readonly visitedPlanes?: Set<number>;
+    readonly resolvePlaneRef?: (planeIndex: number, visited: Set<number>) => DocPlane;
   },
 ): Curve {
   const visited = options?.visitedPlanes ?? new Set<number>();
   const resolveSketchPlaneRef = (planeIndex: number): SketchPlane => {
     if (visited.has(planeIndex)) throw refusal('BAD_REFERENCE', 'Plane along path: cyclic plane reference.');
+    if (options?.resolvePlaneRef) return options.resolvePlaneRef(planeIndex, visited);
     visited.add(planeIndex);
     const evaluated = evaluatePlaneAlongPathNode(doc as StudioDoc, planeIndex, options?.prefixFeatures, options?.brepsByFeatureId, visited);
     return evaluated.plane;
@@ -331,26 +515,8 @@ export function resolvePlaneAlongPathCurve(
     case 'skeleton':
       return skeletonNodeToCurve(doc, source.skeleton, source.segment, id);
     case 'edge': {
-      const targetFeature = featureId(doc.nodes, source.parent.node);
-      const outputId = source.parent.side === 'negative' ? `${targetFeature}/0`
-        : source.parent.side === 'positive' ? `${targetFeature}/1`
-          : source.parent.side.startsWith('part') ? `${targetFeature}/${source.parent.side.slice(4)}`
-            : targetFeature;
-      const cached = options?.brepsByFeatureId?.get(outputId) ?? options?.brepsByFeatureId?.get(targetFeature);
-      if (cached) return edgeCurveFromBrep(cached, source.edge);
-      if (!options?.prefixFeatures) {
-        throw refusal('BAD_REFERENCE', 'Plane along path: edge source requires evaluated prefix geometry.');
-      }
-      const snapshot = evaluateCadPart({
-        format: 'barocss-cad-part',
-        version: 1,
-        units: 'mm',
-        parameters: doc.parameters ?? {},
-        features: options.prefixFeatures,
-      });
-      const out = snapshot.outputs.find(o => o.id === outputId) ?? snapshot.outputs.find(o => o.feature === targetFeature);
-      if (!out) throw refusal('BAD_REFERENCE', `Plane along path: target body "${targetFeature}" is unavailable.`);
-      return edgeCurveFromBrep(out.brep, source.edge);
+      const brep = resolveBrepForBodyRef(doc, source.parent, 'Plane along path', options);
+      return edgeCurveFromBrep(brep, source.edge);
     }
   }
 }
@@ -362,6 +528,7 @@ export function evaluatePlaneAlongPathNode(
   prefixFeatures?: readonly CadPartFeature[],
   brepsByFeatureId?: ReadonlyMap<string, Brep>,
   visitedPlanes?: Set<number>,
+  resolvePlaneRef?: (planeIndex: number, visited: Set<number>) => DocPlane,
 ): EvaluatedPlaneAlongPath {
   const node = doc.nodes[index];
   if (!node || node.kind !== 'plane-along-path') {
@@ -376,6 +543,7 @@ export function evaluatePlaneAlongPathNode(
     prefixFeatures,
     brepsByFeatureId,
     visitedPlanes: visited,
+    resolvePlaneRef,
   });
   const distVal = node.distanceMm !== undefined ? dimNumber(node.distanceMm, doc.parameters ?? {}) : undefined;
   let result: ReturnType<typeof evaluatePlaneAlongPath>;

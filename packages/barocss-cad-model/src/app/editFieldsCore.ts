@@ -127,6 +127,104 @@ export function editFieldsCore(
       });
       break;
     }
+    case 'tangent-plane': {
+      if (node.angleDeg !== undefined || (!node.referencePoint && !node.parallelPlane)) {
+        number('angleDeg', 'Angle', '°', (n, ctx) => ctx.num((n as typeof node).angleDeg ?? 0), (n, angleDeg) => ({
+          ...(n as typeof node),
+          angleDeg,
+        }));
+      }
+      if (node.elevationDeg !== undefined) {
+        number('elevationDeg', 'Elevation', '°', (n, ctx) => ctx.num((n as typeof node).elevationDeg ?? 0), (n, elevationDeg) => ({
+          ...(n as typeof node),
+          elevationDeg,
+        }));
+      }
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Orientation',
+        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Opposite / Flipped' }],
+        get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'flipped') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    }
+    case 'plane-at-angle': {
+      number('angleDeg', 'Angle', '°', (n, ctx) => ctx.num((n as typeof node).angleDeg), (n, angleDeg) => ({
+        ...(n as typeof node),
+        angleDeg,
+      }));
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Direction',
+        options: [{ value: 'forward', label: 'Forward (+angle)' }, { value: 'flipped', label: 'Reversed (−angle)' }],
+        get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'flipped') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    }
+    case 'three-point-plane': {
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Normal',
+        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'flipped') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    }
+    case 'midplane': {
+      out.push({
+        kind: 'choice',
+        key: 'alternate',
+        label: 'Bisector',
+        options: [{ value: 'primary', label: 'Internal / primary' }, { value: 'alternate', label: 'Alternate (orthogonal)' }],
+        get: n => self<typeof node>(n).alternate ? 'alternate' : 'primary',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'alternate') next.alternate = true;
+          else delete next.alternate;
+          return replace(n, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Normal',
+        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'flipped') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    }
     case 'driven-sketch': case 'sketch': return sketchFields(nodes, i, '', parameters);
     case 'region-extrude':
       number('h', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));

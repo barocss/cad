@@ -580,11 +580,78 @@ export const PlaneAlongPathNodeSchema = NodeExtrasSchema.extend({
   'plane-along-path requires either t or distanceMm, not both',
 );
 
+export const CurvedFaceSourceSchema = z.object({
+  parent: BodyRefSchema,
+  faces: z.array(z.string().min(1)).min(1),
+}).strict();
+
+export const PlanarFaceOrPlaneSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('face'), parent: BodyRefSchema, faces: z.array(z.string().min(1)).min(1) }).strict(),
+  z.object({ kind: z.literal('plane'), plane: DocPlaneSchema }).strict(),
+  z.object({ kind: z.literal('plane-ref'), planeRef: NonNegativeIntSchema }).strict(),
+]);
+
+export const PlaneAxisSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('datum'), axis: AxisSchema }).strict(),
+  z.object({ kind: z.literal('edge'), parent: BodyRefSchema, edge: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('sketch'), sketch: NonNegativeIntSchema, segment: NonNegativeIntSchema }).strict(),
+  z.object({ kind: z.literal('skeleton'), skeleton: NonNegativeIntSchema, segment: NonNegativeIntSchema }).strict(),
+  z.object({ kind: z.literal('line'), origin: Dim3Schema, direction: Dim3Schema }).strict(),
+]);
+
+export const PlanePointSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('point'), point: Dim3Schema }).strict(),
+  z.object({ kind: z.literal('vertex'), parent: BodyRefSchema, vertex: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('edge-end'), parent: BodyRefSchema, edge: z.string().min(1), end: z.enum(['start', 'end', 'mid']).optional() }).strict(),
+  z.object({ kind: z.literal('sketch-point'), sketch: NonNegativeIntSchema, point: NonNegativeIntSchema }).strict(),
+  z.object({ kind: z.literal('skeleton-point'), skeleton: NonNegativeIntSchema, point: NonNegativeIntSchema }).strict(),
+]);
+
+export const TangentPlaneNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('tangent-plane'),
+  name: z.string().optional(),
+  source: CurvedFaceSourceSchema,
+  angleDeg: DimSchema.optional(),
+  elevationDeg: DimSchema.optional(),
+  referencePoint: PlanePointSourceSchema.optional(),
+  parallelPlane: PlanarFaceOrPlaneSourceSchema.optional(),
+  flip: z.boolean().optional(),
+});
+
+export const PlaneAtAngleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('plane-at-angle'),
+  name: z.string().optional(),
+  axis: PlaneAxisSourceSchema,
+  angleDeg: DimSchema,
+  referencePlane: PlanarFaceOrPlaneSourceSchema.optional(),
+  flip: z.boolean().optional(),
+});
+
+export const ThreePointPlaneNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('three-point-plane'),
+  name: z.string().optional(),
+  points: z.tuple([PlanePointSourceSchema, PlanePointSourceSchema, PlanePointSourceSchema]),
+  flip: z.boolean().optional(),
+});
+
+export const MidplaneNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('midplane'),
+  name: z.string().optional(),
+  a: PlanarFaceOrPlaneSourceSchema,
+  b: PlanarFaceOrPlaneSourceSchema,
+  alternate: z.boolean().optional(),
+  flip: z.boolean().optional(),
+});
+
 /** Union of all core parametric feature node schemas. */
 export const CoreModelNodeSchema = z.union([
   SketchNodeSchema,
   OffsetFaceNodeSchema,
   PlaneAlongPathNodeSchema,
+  TangentPlaneNodeSchema,
+  PlaneAtAngleNodeSchema,
+  ThreePointPlaneNodeSchema,
+  MidplaneNodeSchema,
   NonSketchFeatureNodeSchema,
 ]);
 

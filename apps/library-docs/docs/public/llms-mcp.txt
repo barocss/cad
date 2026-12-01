@@ -1148,7 +1148,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[INSERTION]` | `core/error-codes.ts (declared)` | — |
 | `[INTERVAL]` | `core/error-codes.ts (declared)` | — |
 | `[INVALID_DOCUMENT]` | `core/error-codes.ts (declared)` | — |
-| `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `part` | … |
+| `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `features`, `part` | … must be a finite [x, y, z] point. |
 | `[INVOLUTE_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[ISO]` | `core/error-codes.ts (declared)` | — |
 | `[JOINERY_IN_PIECES]` | `core/error-codes.ts (declared)`, `frame-sheet` | …: joinery cut leaves … disconnected bodies instead of one |
@@ -1173,6 +1173,8 @@ when it is raised. A code raised in several places has more messages than the on
 | `[MESH_BREP]` | `core/error-codes.ts (declared)`, `mesh` | … |
 | `[MESH_WALL_THIN]` | `core/error-codes.ts (declared)`, `mesh` | the offset comes … mm from the mesh at (…), more than 1 % thinner than the wall … mm: the mesh is too coarse there for its offset |
 | `[METRIC]` | `core/error-codes.ts (declared)` | — |
+| `[MIDPLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Selected planes are coincident and have no unique midplane. |
+| `[MIDPLANE_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `features` | — |
 | `[MITRE_SECTIONS_DIFFER]` | `core/error-codes.ts (declared)`, `part` | point …: members … and … would not meet face to face on the mitre (different sections, or turned differently); give a butt |
 | `[NATIVE]` | `core/error-codes.ts (declared)` | — |
 | `[NATIVE_CAPACITY]` | `core/error-codes.ts (declared)` | — |
@@ -1205,6 +1207,8 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
 | `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
+| `[PLANE_AT_ANGLE_AXIS]` | `core/error-codes.ts (declared)`, `features` | …: edge '…' is ambiguous. |
+| `[PLANE_AT_ANGLE_PERPENDICULAR]` | `core/error-codes.ts (declared)`, `features` | Reference plane cannot be perpendicular to the rotation axis. |
 | `[PLATES_DO_NOT_INTERSECT]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates must intersect to cut a finger joint |
 | `[PLATES_DO_NOT_MATE]` | `core/error-codes.ts (declared)`, `frame-sheet` | plate A's edge wall (…) does not face plate B's mating face … |
 | `[PLATES_PARALLEL]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates are parallel or coplanar; a finger joint requires crossing plates |
@@ -1289,8 +1293,13 @@ when it is raised. A code raised in several places has more messages than the on
 | `[TAB_EXCEEDS_SLOT]` | `core/error-codes.ts (declared)`, `frame-sheet` | tab protrusion (… mm) exceeds blind slotDepth (… mm) |
 | `[TANGENCY]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENT_FACES]` | `core/error-codes.ts (declared)` | — |
+| `[TANGENT_PLANE_NOT_PARALLEL]` | `core/error-codes.ts (declared)`, `features` | Parallel reference plane normal must be perpendicular to the cylinder axis. |
+| `[TANGENT_PLANE_NO_SOLUTION]` | `core/error-codes.ts (declared)`, `features` | Reference point lies strictly inside the cylinder; no tangent plane passes through it. |
+| `[TANGENT_PLANE_SURFACE]` | `core/error-codes.ts (declared)`, `features` | Tangent plane requires a cylindrical, conical, or spherical face; '…' is …. |
 | `[TARGET]` | `core/error-codes.ts (declared)` | — |
 | `[TEXT_TOO_LONG]` | `core/error-codes.ts (declared)` | — |
+| `[THREE_POINT_PLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Three-point plane requires three distinct points. |
+| `[THREE_POINT_PLANE_COLLINEAR]` | `core/error-codes.ts (declared)`, `features` | Three points are collinear and do not define a unique plane. |
 | `[TOOTH_FORM]` | `core/error-codes.ts (declared)` | — |
 | `[TOO_FEW]` | `core/error-codes.ts (declared)` | — |
 | `[TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
@@ -1341,7 +1350,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
 | `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Snap Copy requires command initialization via commands.ts. |
 | `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
-| `[BAD_VALUE]` | `chat`, `engine` | … is a size above 0 mm |
+| `[BAD_VALUE]` | `app`, `chat`, `engine` | …: enter x, y, z coordinates separated by commas. |
 | `[BAD_VALUES]` | `chat`, `print`, `robot` | a wall t > 0, a voxel 0 < h ≤ t/2 and a drain Ø > 0 (t …, h …, drain …) |
 | `[BASELINE_FROZEN]` | `team` | … is …: it is never changed; draft a new baseline with … as its parent |
 | `[BEAD_ACCOUNTING_INCOMPLETE]` | `frames` | no complete welded-part quantity: … |
@@ -1544,6 +1553,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PATTERN_DRIVEN]` | `assembly` | … is occurrence … of pattern …, driven by its seed …: … |
 | `[PATTERN_REFERENCED]` | `assembly` | … would remove …, and …: change that first. |
 | `[PATTERN_VALUE]` | `assembly`, `engine` | Pattern of …: orientation must be rotate or keep for a circular pattern. |
+| `[PLANE_AT_ANGLE_AXIS]` | `app`, `engine` | Choose a linear edge or axis. |
 | `[PRIMITIVE_SIZE]` | `app` | The tube radius must be smaller than the ring radius. |
 | `[PRINT_PREVIEW_INPUT]` | `engine` | …: … |
 | `[REFERENCE_LOCKED]` | `chat` | … is a reference: the user removes it, in the studio. |
@@ -1578,6 +1588,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[STOCK_ALLOWANCE]` | `chat/part` | allowance is mm a face, 0 to 100. |
 | `[STOCK_ROW]` | `chat` | row …: an id and a source (where the size comes from: your shop, a page) are needed. |
 | `[SWEEP_PATH]` | `app` | … |
+| `[TANGENT_PLANE_SURFACE]` | `app` | Select a cylindrical, conical, or spherical face. |
 | `[TEXT_RELIEF_PICK]` | `app` | … |
 | `[THREAD_PICK]` | `app` | … |
 | `[TOO_BIG_TWO_WAYS]` | `print` | no split along one axis makes …'s pieces: the part (… mm) is too big two ways |

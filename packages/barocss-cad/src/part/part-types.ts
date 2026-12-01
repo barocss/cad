@@ -75,6 +75,26 @@ export type CadPartPlaneAlongPathSource =
   | RawNurbsPath
   | { readonly target: string; readonly edge: string };
 
+export type CadPartCurvedFaceTarget = {
+  readonly target: string;
+  readonly faces: readonly string[];
+};
+
+export type CadPartPlanarTarget =
+  | { readonly target: string; readonly faces: readonly string[] }
+  | { readonly plane: CadPartSketchPlane }
+  | { readonly planeRef: string };
+
+export type CadPartAxisSource =
+  | CadPartAxis
+  | { readonly target: string; readonly edge: string }
+  | { readonly origin: CadPartPoint3; readonly direction: CadPartPoint3 };
+
+export type CadPartPointSource =
+  | CadPartPoint3
+  | { readonly target: string; readonly vertex: string }
+  | { readonly target: string; readonly edge: string; readonly end?: 'start' | 'end' | 'mid' };
+
 type Placed = { readonly plane?: CadPartSketchPlane; readonly planeRef?: string; readonly regions?: readonly (readonly CadPartLoopSegment[])[]; readonly holes?: readonly (readonly CadPartLoopSegment[])[]; readonly sideTags?: CadPartSideTags };
 export type CadPartSideTags = SideTags;
 export type CadPartFeature = Base & (
@@ -85,6 +105,34 @@ export type CadPartFeature = Base & (
       readonly distance?: CadPartDim;
       readonly distanceMm?: CadPartDim;
       readonly fromEnd?: boolean;
+      readonly flip?: boolean;
+    }
+  | {
+      readonly kind: 'tangent-plane';
+      readonly source: CadPartCurvedFaceTarget;
+      readonly angle?: CadPartDim;
+      readonly elevation?: CadPartDim;
+      readonly referencePoint?: CadPartPointSource;
+      readonly parallelPlane?: CadPartPlanarTarget;
+      readonly flip?: boolean;
+    }
+  | {
+      readonly kind: 'plane-at-angle';
+      readonly axis: CadPartAxisSource;
+      readonly angle: CadPartDim;
+      readonly referencePlane?: CadPartPlanarTarget;
+      readonly flip?: boolean;
+    }
+  | {
+      readonly kind: 'three-point-plane';
+      readonly points: readonly [CadPartPointSource, CadPartPointSource, CadPartPointSource];
+      readonly flip?: boolean;
+    }
+  | {
+      readonly kind: 'midplane';
+      readonly a: CadPartPlanarTarget;
+      readonly b: CadPartPlanarTarget;
+      readonly alternate?: boolean;
       readonly flip?: boolean;
     }
   | ({ readonly kind: 'sketch'; readonly profile: 'rectangle'; readonly min: CadPartPoint2; readonly max: CadPartPoint2 } & Placed)
@@ -876,7 +924,7 @@ export type SweepStep = { kind: 'straight'; length: number } | { kind: 'bend'; r
 export type Frame = { readonly m: BrepAffine['matrix']; readonly o: Point };
 export type Result =
   | { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly authoredCircle?: AuthoredCircle; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags }
-  | { readonly kind: 'plane'; readonly plane: CadPartSketchPlane; readonly frame: Frame; readonly parameter: number; readonly arcLength: number; readonly totalLength: number; readonly ratio: number }
+  | { readonly kind: 'plane'; readonly plane: CadPartSketchPlane; readonly frame: Frame; readonly parameter?: number; readonly arcLength?: number; readonly totalLength?: number; readonly ratio?: number; readonly contactPoint?: readonly [number, number, number]; readonly angle?: number; readonly parallel?: boolean }
   | { readonly kind: 'solid'; readonly parts: readonly Part[] }
   | { readonly kind: 'curve'; readonly curves: readonly Curve[]; readonly report: ProjectCurveReport };
 

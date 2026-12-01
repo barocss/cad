@@ -82,6 +82,29 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const title = node.name ? `Plane ${node.name}` : 'Plane along path';
       return `${title} · ${loc}${flags ? ` (${flags})` : ''}`;
     }
+    case 'tangent-plane': {
+      const title = node.name ? `Plane ${node.name}` : 'Tangent plane';
+      const detail = node.referencePoint ? 'by point'
+        : node.parallelPlane ? 'parallel'
+          : `${n(node.angleDeg ?? 0)}°`;
+      return `${title} · ${detail}${node.flip ? ' (flipped)' : ''}`;
+    }
+    case 'plane-at-angle': {
+      const title = node.name ? `Plane ${node.name}` : 'Plane at angle';
+      const axisText = node.axis.kind === 'datum' ? node.axis.axis.toUpperCase()
+        : node.axis.kind === 'edge' ? node.axis.edge
+          : node.axis.kind;
+      return `${title} · ${n(node.angleDeg)}° (${axisText})${node.flip ? ' (flipped)' : ''}`;
+    }
+    case 'three-point-plane': {
+      const title = node.name ? `Plane ${node.name}` : '3-point plane';
+      return `${title}${node.flip ? ' (flipped)' : ''}`;
+    }
+    case 'midplane': {
+      const title = node.name ? `Plane ${node.name}` : 'Midplane';
+      const flags = [node.alternate ? 'alternate' : '', node.flip ? 'flipped' : ''].filter(Boolean).join(', ');
+      return `${title}${flags ? ` (${flags})` : ''}`;
+    }
     case 'text': return `Text · ${node.text}`;
     case 'cylindrical-wrap': return 'Cylindrical wrap';
     case 'offset-face': return (node.target ? 'Offset face to plane' : `Offset face ${node.distance > 0 ? '+' : ''}${node.distance} mm`) + offsetFaceLabelSuffix(node.faces[0]);

@@ -1,20 +1,36 @@
-// 3D viewport overlay for `plane-along-path` construction planes and live command previews.
+// 3D viewport overlay for all construction planes (`plane-along-path`, `tangent-plane`, `plane-at-angle`, `three-point-plane`, `midplane`) and live command previews.
 import { curveDomain, evaluateCurve, type Brep, type Curve } from '@barocss/cad';
-import type { StudioDoc } from '@barocss/cad-model/doc';
-import { bodyNodeOf, featureId } from '@barocss/cad-model/doc';
+import { bodyNodeOf, featureId, isConstructionPlaneNode, parentsOf, prefixDoc, type ConstructionPlaneNode, type StudioDoc } from '@barocss/cad-model/doc';
+type ConstructionPlaneKind = ConstructionPlaneNode['kind'];
 import {
-  evaluatePlaneAlongPathNode,
+  evaluateConstructionPlaneNode,
   partBreps,
-  type EvaluatedPlaneAlongPath,
+  type EvaluatedConstructionPlane,
   type Vec3,
 } from '@barocss/cad-model/engine';
-import { planeAlongPathCommand } from '@barocss/cad-model/app';
 import type { Active } from '../app/commandState';
 import type { OrbitCamera } from './camera';
 import { projectOverlaySegment } from './curvatureCombSegments';
 
+const CONSTRUCTION_PLANE_COMMAND_IDS = new Set<string>([
+  'plane-along-path',
+  'tangent-plane',
+  'plane-at-angle',
+  'three-point-plane',
+  'midplane',
+]);
+
+const KIND_COLORS: Record<ConstructionPlaneKind, string> = {
+  'plane-along-path': '#38bdf8',
+  'tangent-plane': '#2dd4bf',
+  'plane-at-angle': '#a78bfa',
+  'three-point-plane': '#f472b6',
+  midplane: '#34d399',
+};
+
 export interface ConstructionPlaneVisual {
   readonly id: string;
+  readonly kind: ConstructionPlaneKind;
   readonly index: number;
   readonly label: string;
   readonly origin: Vec3;
@@ -23,26 +39,41 @@ export interface ConstructionPlaneVisual {
   readonly yAxis: Vec3;
   readonly halfSize: number;
   readonly pathPoints?: readonly Vec3[];
+  readonly contactPoint?: Vec3;
+  readonly axisLine?: { readonly origin: Vec3; readonly direction: Vec3 };
+  readonly referencePoints?: readonly Vec3[];
   readonly preview?: boolean;
   readonly selected?: boolean;
 }
 
 const brepCache = new WeakMap<StudioDoc, Map<string, Brep>>();
 
+function addPartBreps(doc: StudioDoc, targetDoc: StudioDoc, map: Map<string, Brep>) {
+  for (const item of partBreps(targetDoc)) {
+    const ref = bodyNodeOf(doc.nodes, item.key);
+    const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+    const outId = ref?.side === 'negative' ? `${feature}/0`
+      : ref?.side === 'positive' ? `${feature}/1`
+        : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
+          : feature;
+    if (!map.has(outId)) map.set(outId, item.brep);
+    if (!map.has(feature)) map.set(feature, item.brep);
+  }
+}
+
 function brepsForDoc(doc: StudioDoc): Map<string, Brep> {
   const cached = brepCache.get(doc);
   if (cached) return cached;
   const map = new Map<string, Brep>();
   try {
-    for (const item of partBreps(doc)) {
-      const ref = bodyNodeOf(doc.nodes, item.key);
-      const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
-      const outId = ref?.side === 'negative' ? `${feature}/0`
-        : ref?.side === 'positive' ? `${feature}/1`
-          : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
-            : feature;
-      map.set(outId, item.brep);
-      map.set(feature, item.brep);
+    addPartBreps(doc, doc, map);
+    // Recover earlier solids consumed by downstream holes, fillets, or booleans.
+    for (let i = 0; i < doc.nodes.length; i++) {
+      const node = doc.nodes[i];
+      if (!node || !isConstructionPlaneNode(node) || node.suppressed) continue;
+      if (parentsOf(node).some(dep => !map.has(featureId(doc.nodes, dep)))) {
+        try { addPartBreps(doc, prefixDoc(doc, i), map); } catch { /* skip broken prefix */ }
+      }
     }
   } catch {
     // Ignore evaluation errors during transient edits.
@@ -66,68 +97,93 @@ function sampleCurvePolyline(curve: Curve, samples = 72): Vec3[] {
   }
 }
 
-function planeHalfSize(evaluated: EvaluatedPlaneAlongPath): number {
-  const L = evaluated.totalLength;
-  return Math.max(8, Math.min(28, L * 0.14));
+function planeHalfSize(evaluated: EvaluatedConstructionPlane): number {
+  if (evaluated.kind === 'plane-along-path') {
+    const L = evaluated.totalLength;
+    return Math.max(8, Math.min(28, L * 0.14));
+  }
+  if (evaluated.kind === 'three-point-plane' && evaluated.referencePoints?.length === 3) {
+    const [p0, p1, p2] = evaluated.referencePoints;
+    const span = Math.max(
+      Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]),
+      Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]),
+      Math.hypot(p0[0] - p2[0], p0[1] - p2[1], p0[2] - p2[2]),
+    );
+    return Math.max(10, Math.min(28, span * 0.48));
+  }
+  return 18;
 }
 
-/** Resolve active `plane-along-path` construction planes in the document plus any live command preview. */
+function toVisual(
+  res: EvaluatedConstructionPlane,
+  drawnCurves: Set<string>,
+  options?: { preview?: boolean; selected?: boolean; showPathForDirect?: boolean; idOverride?: string; labelPrefix?: string },
+): ConstructionPlaneVisual {
+  let pathPoints: readonly Vec3[] | undefined;
+  if (res.kind === 'plane-along-path') {
+    const curveKey = JSON.stringify(res.curve.controlPoints);
+    if (!drawnCurves.has(curveKey) || options?.showPathForDirect) {
+      drawnCurves.add(curveKey);
+      pathPoints = sampleCurvePolyline(res.curve);
+    }
+  }
+  return {
+    id: options?.idOverride ?? res.id,
+    kind: res.kind,
+    index: res.index,
+    label: options?.labelPrefix ? `${options.labelPrefix}${res.label}` : res.label,
+    origin: res.plane.origin,
+    normal: res.plane.normal,
+    xAxis: res.plane.xAxis,
+    yAxis: res.yAxis,
+    halfSize: planeHalfSize(res),
+    ...(pathPoints ? { pathPoints } : {}),
+    ...(res.kind !== 'plane-along-path' && res.contactPoint ? { contactPoint: res.contactPoint } : {}),
+    ...(res.kind !== 'plane-along-path' && res.axisLine ? { axisLine: res.axisLine } : {}),
+    ...(res.kind !== 'plane-along-path' && res.referencePoints ? { referencePoints: res.referencePoints } : {}),
+    ...(options?.preview ? { preview: true } : {}),
+    ...(options?.selected ? { selected: true } : {}),
+  };
+}
+
+/** Resolve active construction planes in the document plus any live command preview. */
 export function buildConstructionPlaneVisuals(
   doc: StudioDoc,
   active: Active | null,
   editNode: number | null,
 ): ConstructionPlaneVisual[] {
   const visuals: ConstructionPlaneVisual[] = [];
-  const needsBrep = doc.nodes.some(n => !n.suppressed && n.kind === 'plane-along-path' && n.source.kind === 'edge')
-    || (active?.cmd.id === 'plane-along-path' && String(active.values.path ?? '').startsWith('edge:'));
+  const needsBrep = doc.nodes.some(n => !n.suppressed && isConstructionPlaneNode(n) && (n.kind !== 'plane-along-path' || n.source.kind === 'edge'))
+    || (active !== null && CONSTRUCTION_PLANE_COMMAND_IDS.has(active.cmd.id));
   const brepMap = needsBrep ? brepsForDoc(doc) : undefined;
   const drawnCurves = new Set<string>();
 
   for (let i = 0; i < doc.nodes.length; i++) {
     const node = doc.nodes[i];
-    if (!node || node.kind !== 'plane-along-path' || node.suppressed) continue;
+    if (!node || !isConstructionPlaneNode(node) || node.suppressed) continue;
     try {
-      const res = evaluatePlaneAlongPathNode(doc, i, undefined, brepMap);
-      const curveKey = JSON.stringify(res.curve.controlPoints);
-      const showPath = !drawnCurves.has(curveKey) && node.source.kind !== 'direct';
-      if (showPath) drawnCurves.add(curveKey);
-      visuals.push({
-        id: res.id,
-        index: i,
-        label: res.label,
-        origin: res.plane.origin,
-        normal: res.plane.normal,
-        xAxis: res.plane.xAxis,
-        yAxis: res.yAxis,
-        halfSize: planeHalfSize(res),
-        ...(showPath ? { pathPoints: sampleCurvePolyline(res.curve) } : {}),
+      const res = evaluateConstructionPlaneNode(doc, i, undefined, brepMap);
+      visuals.push(toVisual(res, drawnCurves, {
         selected: editNode === i,
-      });
+        showPathForDirect: node.kind === 'plane-along-path' ? node.source.kind !== 'direct' : false,
+      }));
     } catch {
       // Skip invalid or unresolved plane nodes.
     }
   }
 
-  // Live preview when creating a new plane-along-path command in Studio.
-  if (active?.cmd.id === 'plane-along-path' && planeAlongPathCommand.build) {
+  // Live preview when creating any construction plane command in Studio.
+  if (active && CONSTRUCTION_PLANE_COMMAND_IDS.has(active.cmd.id) && active.cmd.build) {
     try {
-      const previewDoc = planeAlongPathCommand.build(active.ctx, active.values);
+      const previewDoc = active.cmd.build(active.ctx, active.values);
       const idx = previewDoc.nodes.length - 1;
-      const res = evaluatePlaneAlongPathNode(previewDoc, idx, undefined, brepMap);
-      const curveKey = JSON.stringify(res.curve.controlPoints);
-      const showPath = !drawnCurves.has(curveKey);
-      visuals.push({
-        id: '__preview_plane_along_path__',
-        index: idx,
-        label: `Preview · ${res.label}`,
-        origin: res.plane.origin,
-        normal: res.plane.normal,
-        xAxis: res.plane.xAxis,
-        yAxis: res.yAxis,
-        halfSize: planeHalfSize(res),
-        ...(showPath ? { pathPoints: sampleCurvePolyline(res.curve) } : {}),
+      const res = evaluateConstructionPlaneNode(previewDoc, idx, undefined, brepMap);
+      visuals.push(toVisual(res, drawnCurves, {
+        idOverride: `__preview_${active.cmd.id}__`,
+        labelPrefix: 'Preview · ',
         preview: true,
-      });
+        showPathForDirect: true,
+      }));
     } catch {
       // Preview unavailable until valid inputs are entered.
     }
@@ -178,8 +234,13 @@ export function ConstructionPlanesOverlay({
         const yNeg = proj(addScaled(plane.origin, plane.yAxis, -s));
         const yPos = proj(addScaled(plane.origin, plane.yAxis, s));
 
-        const stroke = plane.preview ? '#f59e0b' : plane.selected ? '#fbbf24' : '#38bdf8';
+        const baseColor = KIND_COLORS[plane.kind] ?? '#38bdf8';
+        const stroke = plane.preview ? '#f59e0b' : plane.selected ? '#fbbf24' : baseColor;
         const fillOpacity = plane.preview ? 0.24 : plane.selected ? 0.22 : 0.14;
+        const axisNeg = plane.axisLine ? proj(addScaled(plane.axisLine.origin, plane.axisLine.direction, -Math.max(30, s * 1.6))) : null;
+        const axisPos = plane.axisLine ? proj(addScaled(plane.axisLine.origin, plane.axisLine.direction, Math.max(30, s * 1.6))) : null;
+        const contact2 = plane.contactPoint ? proj(plane.contactPoint) : null;
+        const refPts2 = plane.referencePoints?.map(pt => proj(pt)).filter((p): p is [number, number] => p !== null);
 
         // Build path curve polyline segments if present.
         const pathParts: string[] = [];
@@ -204,8 +265,33 @@ export function ConstructionPlanesOverlay({
           <g
             key={plane.id}
             data-construction-plane={plane.id}
+            data-construction-kind={plane.kind}
             data-preview={plane.preview ? 'true' : undefined}
           >
+            {axisNeg && axisPos && (
+              <line
+                x1={axisNeg[0]} y1={axisNeg[1]} x2={axisPos[0]} y2={axisPos[1]}
+                stroke={stroke}
+                strokeWidth={2}
+                strokeDasharray="5 4"
+                opacity={0.85}
+              />
+            )}
+            {refPts2 && refPts2.length === 3 && (
+              <>
+                <polygon
+                  points={refPts2.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={1.3}
+                  strokeDasharray="4 3"
+                  opacity={0.75}
+                />
+                {refPts2.map((p, idx) => (
+                  <circle key={idx} cx={p[0]} cy={p[1]} r={4} fill="#ffffff" stroke={stroke} strokeWidth={1.8} />
+                ))}
+              </>
+            )}
             {pathParts.length > 1 && (
               <path
                 d={pathParts.join(' ')}
@@ -216,6 +302,9 @@ export function ConstructionPlanesOverlay({
                 strokeLinejoin="round"
                 opacity={0.9}
               />
+            )}
+            {contact2 && (
+              <circle cx={contact2[0]} cy={contact2[1]} r={5} fill="none" stroke="#f59e0b" strokeWidth={2} />
             )}
             {quad.every((pt): pt is [number, number] => pt !== null) && (
               <polygon

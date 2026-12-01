@@ -37,8 +37,14 @@ export function alignRecipeProblem(node: Record<string, unknown>, index: number,
       return 'Align: target plane must reference an earlier construction plane.';
     }
     const targetNode = nodes[planeIdx];
-    if (!record(targetNode) || targetNode.kind !== 'plane-along-path') {
-      return 'Align: target plane must be a plane-along-path construction plane.';
+    if (!record(targetNode) || (
+      targetNode.kind !== 'plane-along-path'
+      && targetNode.kind !== 'tangent-plane'
+      && targetNode.kind !== 'plane-at-angle'
+      && targetNode.kind !== 'three-point-plane'
+      && targetNode.kind !== 'midplane'
+    )) {
+      return 'Align: target plane must be a construction plane.';
     }
     return null;
   }

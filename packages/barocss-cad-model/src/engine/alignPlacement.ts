@@ -1,9 +1,9 @@
 import { CadNumericPolicy, CadPartLimits, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, quarterTurn,
   type Brep, type BrepFace, type CadPartFeature, type CadPartOutput } from '@barocss/cad';
-import type { AlignNode, Axis, BodyRef, StudioDoc } from '../doc/types';
+import { isConstructionPlaneNode, type AlignNode, type Axis, type BodyRef, type StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps, type Mat3 } from '../util/rotation';
-import { evaluatePlaneAlongPathNode } from './planeAlongPath';
+import { evaluateConstructionPlaneNode } from './constructionPlanes';
 import { refusal } from './refusal';
 import { add, cross, dot, scale, sub, unit, type Axis3, type Vec3 } from './vec3';
 
@@ -159,14 +159,14 @@ export function alignFeatures(doc: StudioDoc, node: AlignNode, index: number, pr
   if ('plane' in node.target) {
     const planeIndex = node.target.plane;
     const planeNode = doc.nodes[planeIndex];
-    if (!Number.isInteger(planeIndex) || planeIndex < 0 || planeIndex >= index || !planeNode || planeNode.kind !== 'plane-along-path' || planeNode.suppressed) {
+    if (!Number.isInteger(planeIndex) || planeIndex < 0 || planeIndex >= index || !planeNode || !isConstructionPlaneNode(planeNode) || planeNode.suppressed) {
       return badReference('the target construction plane is missing or suppressed.');
     }
     const { outputs } = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: doc.parameters, features: prefix });
     const sourceBody = solidOf(outputs, node.source.feature, 'source');
     const source = boundFace(sourceBody, node.source, 'source');
     const brepMap = new Map<string, Brep>(outputs.map(o => [o.id, o.brep]));
-    const evaluatedPlane = evaluatePlaneAlongPathNode(doc, planeIndex, prefix, brepMap);
+    const evaluatedPlane = evaluateConstructionPlaneNode(doc, planeIndex, prefix, brepMap);
     const tOrigin = evaluatedPlane.plane.origin;
     const tNormal = unit(evaluatedPlane.plane.normal);
     const tXAxis = unit(evaluatedPlane.plane.xAxis);

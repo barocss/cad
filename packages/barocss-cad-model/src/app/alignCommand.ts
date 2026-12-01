@@ -14,14 +14,14 @@ import { CadPartLimits } from '@barocss/cad';
 import { withNode } from '../doc/graph';
 import { bodyKeyFor, featureId } from '../doc/ids';
 import { featureLabel } from '../doc/labels';
-import type { AlignFace, AlignOrientation, Axis, BodyRef, ModelNode, PartInstance, StudioDoc } from '../doc/types';
+import { isConstructionPlaneNode, type AlignFace, type AlignOrientation, type Axis, type BodyRef, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
 import { boundsOf } from '../engine/bounds';
 import { evaluatePlaced, type BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { hostOf } from '../engine/occurrences';
 import { placedBase, placedDoc } from '../engine/placedDoc';
 import { placementOf } from '../engine/placement';
-import { constructionPlaneIndices } from '../engine/planeAlongPath';
+import { constructionPlaneIndices } from '../engine/constructionPlanes';
 import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';
 import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps, type Mat3 } from '../util/rotation';
@@ -704,7 +704,8 @@ export const alignCommand: Command = {
     if (v.target === 'plane') {
       const planeIdx = Number(v.planeIndex);
       if (!sourceBinding) throw refusal('ALIGN_PICK', 'Select a named flat face on a solid to align onto the construction plane.');
-      if (!Number.isInteger(planeIdx) || ctx.doc.nodes[planeIdx]?.kind !== 'plane-along-path' || ctx.doc.nodes[planeIdx]?.suppressed) {
+      const targetPlane = ctx.doc.nodes[planeIdx];
+      if (!Number.isInteger(planeIdx) || !targetPlane || !isConstructionPlaneNode(targetPlane) || targetPlane.suppressed) {
         throw refusal('ALIGN_PICK', 'Choose an active construction plane.');
       }
       return withNode(ctx.doc, {

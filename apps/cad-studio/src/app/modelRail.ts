@@ -25,12 +25,25 @@ const interference = findCmd('interference');
 const planeAlongPath = findCmd('plane-along-path');
 const convertMeshToCad = findCmd('convert-mesh-to-cad');
 const fitMeshSection = findCmd('fit-mesh-section');
+const tangentPlane = findCmd('tangent-plane');
+const planeAtAngle = findCmd('plane-at-angle');
+const threePointPlane = findCmd('three-point-plane');
+const midplane = findCmd('midplane');
 
 /** Backward-compatible primary model commands (always Sketch + Extrude). */
 export const primaryModelCommands = [sketch, extrude] as const;
 
 /** The 3 boolean commands exposed via the Design rail's Boolean slot and 2-body chips. */
 export const BOOLEAN_COMMANDS: readonly Command[] = [union, difference, intersect];
+
+/** The 5 construction plane commands exposed in the Design rail's Construction plane menu. */
+export const CONSTRUCTION_PLANE_COMMANDS: readonly Command[] = [
+  planeAlongPath,
+  tangentPlane,
+  planeAtAngle,
+  threePointPlane,
+  midplane,
+];
 
 /**
  * Tier-1 Design Quick Rail: 6 essential commands (#934):
@@ -100,13 +113,19 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Two faces -> Align (distinct bodies) or Center Between Faces (same body housing/frame); two or more flat faces -> Loft
+  // Two faces -> Align (distinct bodies) or Center Between Faces / Midplane (same body); two or more flat faces -> Loft
   if (!edges.length && !bodies.length && faces.length >= 2) {
     if (faces.length === 2) {
       if (faces[0].body !== faces[1].body) {
         pushIfAvailable(align, 'Align');
       } else {
         pushIfAvailable(centerBetweenFaces, 'Center Between Faces');
+      }
+    }
+    if (faces.length === 2 && faces[0].body === faces[1].body) {
+      const b0 = ctx.bodies[faces[0].body];
+      if (b0?.mesh.faces[faces[0].face]?.kind === 'plane' && b0?.mesh.faces[faces[1].face]?.kind === 'plane') {
+        pushIfAvailable(midplane, 'Midplane');
       }
     }
     pushIfAvailable(loft, 'Loft');
@@ -120,15 +139,17 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   }
   const pickedBodies = selectedBodies(ctx.selection);
 
-  // Single face selected -> Sketch, Hole, Offset face, Shell
+  // Single face selected -> Sketch, Hole, Offset face, Shell (+ Tangent plane on curved faces)
   if (!edges.length && !bodies.length && faces.length === 1) {
     const face = faces[0];
     const body = ctx.bodies[face.body];
-    if (!body || !body.mesh.faces[face.face]) return [];
+    const mf = body?.mesh.faces[face.face];
+    if (!body || !mf) return [];
     pushIfAvailable(sketch, 'Sketch');
     pushIfAvailable(hole, 'Hole');
     pushIfAvailable(offsetFace, 'Offset');
     pushIfAvailable(shell, 'Shell');
+    if (mf.kind === 'curved') pushIfAvailable(tangentPlane, 'Tangent plane');
     return chips;
   }
 
