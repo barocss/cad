@@ -6,7 +6,10 @@ import { withNode } from '../doc/graph';
 import type { ModelNode } from '../doc/types';
 import { oneProfile } from './profileCommands';
 import { refOf } from './bodyRef';
-import type { Command, Field, Values } from './commands';
+import type { Command, Field, HandleSpec, Values } from './commands';
+import type { BodyResult } from '../engine/evaluate';
+import type { DisplayEdge, DisplayMesh } from '../engine/mesh';
+import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
 import { refusal } from '../engine/refusal';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
@@ -98,6 +101,181 @@ function flangeEdgeProblem(pick: ReturnType<typeof sheetEdge>): string | null {
 const POSITIONS = [{ value: 'material-inside', label: 'Material inside' }, { value: 'material-outside', label: 'Material outside' }, { value: 'bend-outside', label: 'Bend outside' }];
 const MEASURES = [{ value: 'outer', label: 'Outer sharp' }, { value: 'inner', label: 'Inner sharp' }, { value: 'tangent', label: 'From the bend' }];
 
+const finite3 = (p: readonly number[] | undefined): p is Vec3 =>
+  !!p && p.length === 3 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
+const unit3 = (v: readonly number[] | undefined): v is Vec3 =>
+  finite3(v) && Math.abs(len(v) - 1) <= 1e-6;
+const cleanZero = (v: Vec3): Vec3 => [
+  Math.abs(v[0]) < 1e-15 ? 0 : v[0],
+  Math.abs(v[1]) < 1e-15 ? 0 : v[1],
+  Math.abs(v[2]) < 1e-15 ? 0 : v[2],
+];
+
+function faceBehindPlane(mesh: DisplayMesh, faceIndex: number, origin: Vec3, outward: Vec3, tol: number): boolean {
+  let count = 0, maxD = -Infinity, minD = Infinity;
+  const { positions, faceOfVertex } = mesh;
+  for (let v = 0; v < faceOfVertex.length; v++) {
+    if (faceOfVertex[v] !== faceIndex) continue;
+    const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+    const d = (x - origin[0]) * outward[0] + (y - origin[1]) * outward[1] + (z - origin[2]) * outward[2];
+    if (d > maxD) maxD = d;
+    if (d < minD) minD = d;
+    count++;
+  }
+  return count > 0 && maxD <= tol && minD < -tol;
+}
+
+function hasEdgeBelow(
+  mesh: DisplayMesh,
+  thicknessFaceIndex: number,
+  origin: Vec3,
+  u: Vec3,
+  span: number,
+  skinNormal: Vec3,
+  thickness: number,
+): boolean {
+  const tol = 1e-5 * Math.max(1, thickness, span);
+  for (const member of mesh.edges) {
+    if (!member.straight || !member.faces.includes(thicknessFaceIndex)) continue;
+    if (!finite3(member.a) || !finite3(member.b)) continue;
+    const d = sub(member.b, member.a), l = len(d);
+    if (!(l > tol) || Math.abs(Math.abs(dot(d, u)) / l - 1) > 1e-6) continue;
+    if (Math.abs(dot(sub(member.a, origin), skinNormal) + thickness) > tol) continue;
+    if (Math.abs(dot(sub(member.b, origin), skinNormal) + thickness) > tol) continue;
+    const s0 = Math.min(dot(sub(member.a, origin), u), dot(sub(member.b, origin), u));
+    const s1 = Math.max(dot(sub(member.a, origin), u), dot(sub(member.b, origin), u));
+    if (Math.min(s1, span) - Math.max(s0, 0) > tol) return true;
+  }
+  return false;
+}
+
+/**
+ * Derive the orthonormal sheet-flange frame `(m, n, w)` strictly from the selected native sheet skin
+ * and thickness face of `edge`. Returns `null` when frame evidence is uncertain or unsupported rather
+ * than falling back to a world axis.
+ */
+function sheetFlangeFrame(body: BodyResult, edge: DisplayEdge) {
+  const sheet = body.sheet;
+  if (!sheet || !(Number.isFinite(sheet.thickness) && sheet.thickness > 0)
+    || !(Number.isFinite(sheet.bendRadius) && sheet.bendRadius > 0)) return null;
+  if (!edge.straight || !edge.nativeJoint) return null;
+  if (!finite3(edge.a) || !finite3(edge.b)) return null;
+  if (edge.faces.length !== 2 || edge.faces[0] === edge.faces[1]) return null;
+
+  const mesh = body.mesh;
+  const f0 = mesh.faces[edge.faces[0]], f1 = mesh.faces[edge.faces[1]];
+  if (!f0 || !f1 || f0.facet || f1.facet) return null;
+  if (f0.exact?.kind !== 'plane' || f1.exact?.kind !== 'plane') return null;
+  const p0 = f0.exact, p1 = f1.exact;
+  if (!finite3(p0.o) || !unit3(p0.n) || !finite3(p1.o) || !unit3(p1.n)) return null;
+
+  const diff = sub(edge.b, edge.a);
+  const span = len(diff);
+  const coordScale = Math.max(1, ...edge.a.map(Math.abs), ...edge.b.map(Math.abs), span, sheet.thickness);
+  const tol = 1e-6 * coordScale;
+  if (!Number.isFinite(span) || !(span > tol)) return null;
+  const u = scale(diff, 1 / span);
+  if (!unit3(u)) return null;
+
+  for (const plane of [p0, p1]) {
+    if (Math.abs(dot(sub(edge.a, plane.o), plane.n)) > tol || Math.abs(dot(sub(edge.b, plane.o), plane.n)) > tol) return null;
+  }
+  if (Math.abs(dot(p0.n, p1.n)) > 1e-6 || Math.abs(dot(p0.n, u)) > 1e-6 || Math.abs(dot(p1.n, u)) > 1e-6) return null;
+
+  const faces = [f0, f1] as const;
+  const planes = [p0, p1] as const;
+  const matches: { m: Vec3; n: Vec3 }[] = [];
+  for (const [s, k] of [[0, 1], [1, 0]] as const) {
+    const skin = faces[s], thicknessFace = faces[k];
+    const ns = planes[s].n, me = planes[k].n;
+    if (faceBehindPlane(mesh, skin.index, edge.a, me, tol)
+      && hasEdgeBelow(mesh, thicknessFace.index, edge.a, u, span, ns, sheet.thickness)) {
+      matches.push({ m: me, n: ns });
+    }
+  }
+  if (matches.length !== 1) return null;
+
+  const m = cleanZero(matches[0].m);
+  const n = cleanZero(matches[0].n);
+  const w = cleanZero(cross(m, n));
+  if (!unit3(w) || Math.abs(Math.abs(dot(w, u)) - 1) > 1e-6) return null;
+
+  return {
+    a: [...edge.a] as Vec3,
+    b: [...edge.b] as Vec3,
+    u,
+    span,
+    m,
+    n,
+    w,
+    thickness: sheet.thickness,
+    bendRadius: sheet.bendRadius,
+  };
+}
+
+/**
+ * Viewport handles for `sheet-flange`, oriented strictly to the selected sheet edge's native skin/hinge
+ * frame and current signed flange geometry (`length`, `angle`, `position`, `measure`, `r`, `o0`, `o1`).
+ */
+function sheetFlangeHandles(body: BodyResult, edge: DisplayEdge, v: Values): HandleSpec[] {
+  const frame = sheetFlangeFrame(body, edge);
+  if (!frame) return [];
+
+  const lengthVal = Number(v.length);
+  const deg = Number(v.angle);
+  const ownR = Number(v.r ?? 0);
+  const o0 = Number(v.o0 ?? 0);
+  const o1 = Number(v.o1 ?? 0);
+  if (!Number.isFinite(lengthVal) || !(lengthVal > 0)) return [];
+  if (!Number.isFinite(deg) || !(deg > 1e-6 && deg < 180 - 1e-6)) return [];
+  if (!Number.isFinite(ownR) || ownR < 0) return [];
+  if (!Number.isFinite(o0) || !Number.isFinite(o1) || o0 < 0 || o1 < 0 || o0 + o1 >= frame.span - 1e-6) return [];
+
+  const R = ownR > 0 ? ownR : frame.bendRadius;
+  const T = frame.thickness;
+  const measure = v.measure === 'inner' || v.measure === 'tangent' ? v.measure : 'outer';
+  const position = v.position === 'material-outside' || v.position === 'bend-outside' ? v.position : 'material-inside';
+
+  const th = deg * Math.PI / 180;
+  const sin = Math.sin(th), cos = Math.cos(th);
+  const ossb = (R + T) * Math.tan(th / 2);
+  const issb = R * Math.tan(th / 2);
+  const rawStraight = measure === 'outer' ? lengthVal - ossb : measure === 'inner' ? lengthVal - issb : lengthVal;
+  const straight = Math.max(0, rawStraight);
+  const trim = position === 'material-inside' ? ossb : position === 'material-outside' ? issb : 0;
+
+  const mid = scale(add(frame.a, frame.b), 0.5);
+  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+
+  // Exact flange leg unit direction and tip midpoint in the local (m, n) section frame (matches kernel flangeSection).
+  const flangeDir = cleanZero(add(scale(frame.m, cos), scale(frame.n, sin)));
+  const xTip = -trim + (R + T / 2) * sin + straight * cos;
+  const yTip = R - (R + T / 2) * cos + straight * sin;
+  const lengthAt = cleanZero(add(hingeMid, add(scale(frame.m, xTip), scale(frame.n, yTip))));
+
+  // Bend-angle arc in the (m, n) plane about w = cross(m, n): starts at 0° (+m, flat continuation)
+  // and sweeps positively through `angle` to `flangeDir(angle)` so dragging matches the signed bend.
+  const rad = Math.max(8, Math.min(24, lengthVal * 0.6));
+  const arcFrom = cleanZero(add(hingeMid, scale(frame.m, rad)));
+  const arcAxis = frame.w;
+
+  if (![lengthAt, flangeDir, hingeMid, arcAxis, arcFrom].every(finite3)) return [];
+
+  return [
+    { key: 'length', at: lengthAt, dir: flangeDir, min: 0.1 },
+    {
+      key: 'angle',
+      at: arcFrom,
+      dir: arcAxis,
+      min: 1,
+      max: 179,
+      step: 5,
+      arc: { centre: hingeMid, axis: arcAxis, from: arcFrom, worldPlane: true },
+    },
+  ];
+}
+
 /**
  * An edge flange (R12.3, D118) on a picked straight edge of a sheet's skin: bent up from that skin, its length to the
  * outer virtual sharp by default, the plate trimmed so that sharp lies on the edge (material inside); a part width by
@@ -125,20 +303,7 @@ export const sheetFlangeCommand: Command = {
   handles: (ctx, v) => {
     const p = sheetEdge(ctx);
     if (!p || flangeEdgeProblem(p)) return [];
-    const a = p.edge.a, b = p.edge.b;
-    if (!a || !b) return [];
-    const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-    const ex = b[0] - a[0], ey = b[1] - a[1], ez = b[2] - a[2], el = Math.hypot(ex, ey, ez) || 1;
-    const axis: [number, number, number] = [ex / el, ey / el, ez / el];
-    const len = Number(v.length) || 20;
-    const rad = Math.max(8, Math.min(24, len * 0.6));
-    // Perpendicular radial in the plate plane for the bend-angle arc handle.
-    const rx = -axis[1], ry = axis[0], rl = Math.hypot(rx, ry);
-    const radial: [number, number, number] = rl > 1e-6 ? [rx / rl, ry / rl, 0] : [1, 0, 0];
-    return [
-      { key: 'length', at: [mid[0], mid[1], mid[2] + len], dir: [0, 0, 1], min: 0.1 },
-      { key: 'angle', at: mid, dir: [0, 0, 1], min: 1, max: 179, step: 5, arc: { centre: mid, axis, from: [mid[0] + radial[0] * rad, mid[1] + radial[1] * rad, mid[2] + radial[2] * rad] } },
-    ];
+    return sheetFlangeHandles(p.body, p.edge, v);
   },
   build: (ctx, v) => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
