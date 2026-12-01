@@ -15,6 +15,7 @@ import { captureSignatures, refreshSignatures, verifyReferences } from '../engin
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { r3Signed as r3 } from '../util/round';
 import { isObj } from '../util/guards';
+import type { KernelDiagnostic } from '../engine/errors';
 
 /** @internal The response mode and hard-requirement reason for one invocation. */
 export interface CallOptions {
@@ -39,8 +40,8 @@ export interface ChatState {
   readonly approvalRequired?: true;
   doc: StudioDoc; bodies: BodyResult[]; /** FRf2: a part-scoped call's placed part (its document the state's). */ partOf?: string; selection?: NameSelection; images?: ImageTrace[]; policy?: Policy; tx?: Transactions; turnBase?: StudioDoc; turns?: readonly string[]; rowFiles?: PersonRowFiles; /** CG6: the document's versions and branches — the studio's open project, else this session's (versions/tools.ts). */ versions?: import('../versions/log').VersionLog; /** Versions whose documents a call needed and the turn did not carry: the host sends them with the next turn. */ versionsWanted?: string[] }
 export type { Evaluate } from '../engine/evalMemo';
-/** `images`: PNGs to show the model along with the text (base64). */
-export interface ToolOutcome { state: ChatState; content: string; isError: boolean; changed: boolean; summary: string; images?: { data: string; mediaType: 'image/png' }[] }
+/** `images`: PNGs to show the model along with the text (base64). `diagnostic`: structured kernel diagnostic on refusal. */
+export interface ToolOutcome { state: ChatState; content: string; isError: boolean; changed: boolean; summary: string; images?: { data: string; mediaType: 'image/png' }[]; diagnostic?: KernelDiagnostic }
 
 export const v3 = (v: readonly number[]) => v.map(r3);
 export const json = (v: unknown) => JSON.stringify(v);
@@ -90,13 +91,13 @@ export async function accept(state: ChatState, next: StudioDoc, evaluate: Evalua
   // the candidates. Never built on the other edge.)
   if (!r.ok && r.error.code === 'REFERENCE_MOVED') {
     const v = await verifyReferences(next, [], evaluate, undefined, { preserveAgentRematch: true });
-    if (v.problems.length || !v.changes.length) return fail(state, `${r.error.title}. ${r.error.hint}`, { detail: r.error.detail, references: v.problems.map(p => ({ where: p.where, name: p.name, candidates: p.candidates })), kept: 'the part is unchanged' });
+    if (v.problems.length || !v.changes.length) return fail(state, `${r.error.title}. ${r.error.hint}`, { detail: r.error.detail, ...(r.error.diagnostic ? { diagnostic: r.error.diagnostic } : {}), references: v.problems.map(p => ({ where: p.where, name: p.name, candidates: p.candidates })), kept: 'the part is unchanged' });
     const again = await evaluate(v.doc);
     if (!again) return fail(state, 'The evaluation was superseded; try again.');
     if (again.ok) { next = v.doc; r = again; extra = { ...extra, rematched: v.changes.map(c => ({ where: c.where, was: c.was, now: c.now })), note_rematched: 'these stored names had moved to other geometry and were matched again by it; check them' }; }
     else r = again;
   }
-  if (!r.ok) return fail(state, `${r.error.title}. ${r.error.hint}`, { detail: r.error.detail, kept: 'the part is unchanged' });
+  if (!r.ok) return fail(state, `${r.error.title}. ${r.error.hint}`, { detail: r.error.detail, ...(r.error.diagnostic ? { diagnostic: r.error.diagnostic } : {}), kept: 'the part is unchanged' });
   // (A change breaking a hard requirement that passed at the last check is refused, unless it says why.)
   const broken: string[] = [];
   if (state.policy?.passedHard.length && !because) for (const id of state.policy.passedHard) {
@@ -121,8 +122,20 @@ export async function accept(state: ChatState, next: StudioDoc, evaluate: Evalua
   return { state: { ...state, doc: next, bodies: r.bodies }, content: json(result), isError: false, changed: true, summary: `${what} → ${r.bodies.length} bod${r.bodies.length === 1 ? 'y' : 'ies'}${r.bodies[0]?.volume != null ? `, ${Math.round(r.bodies.reduce((s, b) => s + (b.volume ?? 0), 0))} mm³` : ''}` };
 }
 
-export function fail(state: ChatState, reason: string, extra: Record<string, unknown> = {}): ToolOutcome {
-  return { state, content: json({ ok: false, error: reason, ...extra }), isError: true, changed: false, summary: reason };
+export interface ToolFailExtra extends Record<string, unknown> {
+  readonly diagnostic?: KernelDiagnostic;
+}
+
+export function fail(state: ChatState, reason: string, extra: ToolFailExtra = {}): ToolOutcome {
+  const { diagnostic, ...rest } = extra;
+  return {
+    state,
+    content: json({ ok: false, error: reason, ...rest, ...(diagnostic ? { diagnostic } : {}) }),
+    isError: true,
+    changed: false,
+    summary: reason,
+    ...(diagnostic ? { diagnostic } : {}),
+  };
 }
 
 export function checkValues(fields: Field[], values: Values): string | null {

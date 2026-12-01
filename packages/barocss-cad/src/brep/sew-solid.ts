@@ -9,10 +9,10 @@ import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvalu
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { dist } from '../core/vec3.js';
-import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 
 /** This module's refusal (R7.3a batch 2: the SewError class folded, D279): a BarocssError, `details.source` 'sew'. */
-export const sewError = (message: string) => kernelRefusal('sew', 'SEW', message) as KernelError & { readonly code: 'SEW' };
+export const sewError = (message: string, diagnostic?: KernelDiagnostic) => kernelRefusal('sew', 'SEW', message, undefined, diagnostic) as KernelError & { readonly code: 'SEW' };
 /** Whether something thrown is this module's refusal. */
 export const isSewError = (e: unknown): e is KernelError & { readonly code: 'SEW' } => isFrom<'SEW'>(e, 'sew');
 
@@ -124,7 +124,18 @@ export function sewSolid(req: SewSolidRequest): Brep {
   }
   const openFaces = new Set<number>(); let open = 0;
   for (let i = 0; i < sides.length; i++) if (mate[i] < 0) { open++; openFaces.add(sides[i].face + 1); }
-  if (open) throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${[...openFaces].join(', ')})`);
+  if (open) {
+    const surfaceIndices = [...openFaces];
+    throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${surfaceIndices.join(', ')})`, {
+      diagnosticCode: 'SEW_UNMATCHED_EDGES',
+      entityIds: surfaceIndices.map(index => `surface:${index}`),
+      measured: open,
+      limit: 0,
+      unit: 'count',
+      recoveryHint: 'Check the gap between the unmatched surfaces and adjust the sew tolerance.',
+      context: { unmatchedEdgeCount: open, surfaceIndices, toleranceMM: tol },
+    });
+  }
   // Faces turned so each edge runs opposite ways in its two faces (a breadth-first walk from the first).
   const flip = new Int8Array(surfaces.length).fill(-1); flip[0] = 0;
   const queue = [0];

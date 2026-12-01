@@ -1,3 +1,7 @@
+import { kernelDiagnosticOf, type KernelDiagnostic } from '@barocss/cad';
+
+export type { KernelDiagnostic };
+
 // Kernel refusals are precise but written for kernel authors. Map them to what a designer can act on.
 export interface FriendlyError {
   title: string; hint: string; detail: string;
@@ -10,6 +14,8 @@ export interface FriendlyError {
   feature?: string;
   /** The linked sketch whose native offset failed. */
   linkedInsetFeature?: string;
+  /** Machine-actionable structured kernel diagnostic payload, when supplied by the kernel refusal. */
+  diagnostic?: KernelDiagnostic;
 }
 
 // A refusal maps here by its code: the kernel or model message carries a bracketed one (`[MY_CODE] …`, via the kernel's
@@ -573,101 +579,288 @@ function matches(rule: (typeof rules)[number], codes: ReadonlySet<string>, messa
   if (c !== undefined && (typeof c === 'string' ? codes.has(c) : c.some(x => codes.has(x)))) return true;
   return rule.text !== undefined && rule.text.test(message);
 }
+const isSafeNonNegativeIndex = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
+
+const isSafePositiveInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
+/**
+ * Primary structured dispatch over `KernelDiagnostic` payloads emitted by `@barocss/cad`.
+ * Returns `{ title, hint }` without inspecting English error prose, or `null` when a code is not handled here.
+ */
+function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; hint: string } | null {
+  switch (diagnostic.diagnosticCode) {
+    case 'BUTT_ON_OPEN_SIDE': {
+      const ctx = diagnostic.context;
+      const point = ctx?.pointIndex, member = ctx?.memberIndex, through = ctx?.throughMemberIndex;
+      const location = isSafeNonNegativeIndex(point) && isSafeNonNegativeIndex(member) && isSafeNonNegativeIndex(through)
+        ? `At Point ${point + 1}, member ${member + 1} meets member ${through + 1}. ` : '';
+      return {
+        title: 'Butt joint would leave a gap',
+        hint: `${location}The end does not fully meet material on the through member. For a T-joint, try T-joints → Cope; otherwise change this joint or section. Check the resulting preview before applying.`,
+      };
+    }
+    case 'PROFILE_RELIEF_OUTSIDE_CAP':
+      return {
+        title: 'Text relief extends outside the selected face',
+        hint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
+      };
+    case 'DRAFT_ANGLE_RANGE':
+      return DRAFT_ANGLE_HELP;
+    case 'DRAFT_ANNULAR_ANGLE_RANGE':
+      return {
+        title: 'Tube Draft angle is out of range',
+        hint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.',
+      };
+    case 'DRAFT_CYLINDER_AXIS_CROSSING':
+      return {
+        title: 'Draft reaches the cylinder axis',
+        hint: 'Reduce Angle or move the neutral plane so both caps keep a positive radius.',
+      };
+    case 'DRAFT_BORE_AXIS_CROSSING':
+      return {
+        title: 'Draft reaches the bore axis',
+        hint: 'Reduce Angle or move the neutral plane to keep the bore open.',
+      };
+    case 'DRAFT_BORE_OUTER_CROSSING':
+      return {
+        title: 'Draft reaches the outer tube wall',
+        hint: 'Reduce Angle or move the neutral plane to keep material around the bore.',
+      };
+    case 'DRAFT_OUTER_BORE_CROSSING':
+      return {
+        title: 'Draft reaches the retained bore',
+        hint: 'Reduce Angle or move the neutral plane to keep material around the bore.',
+      };
+    case 'DRAFT_ANNULAR_WALLS_CROSSING':
+      return {
+        title: 'Drafted tube walls meet',
+        hint: 'Reduce Angle or move the neutral plane to keep material between the walls.',
+      };
+    case 'SHELL_BOX_NO_CAVITY':
+      return {
+        title: 'Wall thicknesses leave no cavity',
+        hint: 'Reduce the thickness of one or more walls.',
+      };
+    case 'SHELL_FLOOR_NO_CAVITY':
+      return {
+        title: 'The Shell floor is too thick',
+        hint: 'Reduce Floor thickness to leave room below the opening.',
+      };
+    case 'SHELL_CEILING_NO_CAVITY':
+      return {
+        title: 'The Shell ceiling is too thick',
+        hint: 'Reduce Ceiling thickness to leave room above the opening.',
+      };
+    case 'SHELL_CAPS_NO_CAVITY':
+      return {
+        title: 'The Shell floor and ceiling leave no cavity',
+        hint: 'Reduce Floor thickness or Ceiling thickness.',
+      };
+    case 'SHELL_CYLINDER_NO_CAVITY':
+      return {
+        title: 'The Shell wall leaves no cylindrical cavity',
+        hint: 'Reduce Wall to leave a supported cavity radius.',
+      };
+    case 'SHELL_L_NO_CAVITY':
+      return {
+        title: 'The Shell walls leave no supported L cavity',
+        hint: 'Choose a Wall thickness that leaves both arms open.',
+      };
+    case 'SHELL_JOIN_WALL_LIMIT':
+      return {
+        title: 'The wall is too thick',
+        hint: diagnostic.limit !== undefined && Number.isFinite(diagnostic.limit) && diagnostic.limit > 0
+          ? `Enter Wall less than ${diagnostic.limit} mm to keep the cavity open inside the L shape.`
+          : 'Use a thinner wall: it must leave room inside the body.',
+      };
+    case 'SHELL_OPENING_WALL_LIMIT':
+      return {
+        title: 'The wall is too thick',
+        hint: diagnostic.limit !== undefined && Number.isFinite(diagnostic.limit) && diagnostic.limit > 0
+          && (diagnostic.measured === undefined || diagnostic.measured >= diagnostic.limit)
+          ? `Enter Wall less than ${diagnostic.limit} mm to keep the selected face open.`
+          : 'Reduce Wall to keep the selected face open.',
+      };
+    case 'SHELL_NO_HOLLOW':
+      return {
+        title: 'The wall is too thick',
+        hint: 'Use a thinner wall: it must leave room inside the body.',
+      };
+    case 'SHELL_FACE_KIND': {
+      const face = diagnostic.entityIds?.[0];
+      if (!face || /\s/.test(face)) return null;
+      return {
+        title: 'Shell does not support this face',
+        hint: `Shell cannot offset face ${face} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
+      };
+    }
+    case 'SHELL_REGIONS_SHARP': {
+      const location = diagnostic.location ? diagnostic.location.join(', ') : undefined;
+      return {
+        title: 'Shell cannot cross this sharp edge',
+        hint: location ? `Two smooth regions meet at a sharp edge near ${location} mm. Shell does not support this junction.`
+          : 'Two smooth regions meet at a sharp edge. Shell does not support this junction.',
+      };
+    }
+    case 'SHELL_DISCONNECTED':
+      return {
+        title: 'Shell would leave two disconnected walls',
+        hint: 'Choose the openings so the two retained walls meet.',
+      };
+    case 'SHELL_NOT_CLOSED':
+    case 'SHELL_WALL_UNION':
+      return {
+        title: 'Shell could not form a closed wall',
+        hint: 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.',
+      };
+    case 'SEW_UNMATCHED_EDGES': {
+      const ctx = diagnostic.context;
+      const count = typeof ctx?.unmatchedEdgeCount === 'number' ? ctx.unmatchedEdgeCount : diagnostic.measured;
+      const indices = Array.isArray(ctx?.surfaceIndices) ? ctx.surfaceIndices : undefined;
+      if (!isSafePositiveInt(count) || !indices?.length || !indices.every(isSafePositiveInt)) return null;
+      return {
+        title: 'Sew leaves unmatched edges',
+        hint: `${count} ${count === 1 ? 'edge' : 'edges'} could not be matched on ${indices.length === 1 ? 'surface' : 'surfaces'} ${indices.join(', ')} in the listed source order. Check the gap and the tolerance.`,
+      };
+    }
+    case 'FINISH_EDGES_LIMIT':
+      return {
+        title: 'Too many edges in one finish',
+        hint: 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).',
+      };
+    case 'RADIUS_EXCEEDS_FACE':
+      return {
+        title: 'The chamfer or fillet is too large',
+        hint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
+      };
+    case 'RADIUS_EXCEEDS_CURVATURE':
+      return {
+        title: 'The fillet is larger than the curve it sits in',
+        hint: 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.',
+      };
+    case 'CONTACT_LEAVES_FACE':
+      return {
+        title: 'The fillet runs off its faces',
+        hint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
+      };
+    case 'VERTEX_BLEND_UNSUPPORTED':
+      return {
+        title: 'These fillets meet at a corner',
+        hint: 'Up to three rounded edges can meet at a corner. Where more meet, or one edge would have to be rounded first at one corner and last at another, leave one of them out and round it in a second fillet.',
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Deprecated prose fallback for callers that supply only an unstructured message string without `details.diagnostic`.
+ * Prefer emitting a typed `KernelDiagnostic` at the kernel refusal site instead of adding new regexes here.
+ */
+function friendlyLegacyProseFallback(detail: string, code: string | undefined, codes: ReadonlySet<string>): { title: string; hint: string } | null {
+  if (code === 'BUTT_ON_OPEN_SIDE') {
+    const match = /^\[BUTT_ON_OPEN_SIDE\] point (0|[1-9]\d*): member (0|[1-9]\d*) meets member (0|[1-9]\d*): its end spans /.exec(detail);
+    const indices = match?.slice(1).map(Number);
+    const location = indices?.every(index => Number.isSafeInteger(index) && index < Number.MAX_SAFE_INTEGER)
+      ? `At Point ${indices[0] + 1}, member ${indices[1] + 1} meets member ${indices[2] + 1}. ` : '';
+    return {
+      title: 'Butt joint would leave a gap',
+      hint: `${location}The end does not fully meet material on the through member. For a T-joint, try T-joints → Cope; otherwise change this joint or section. Check the resulting preview before applying.`,
+    };
+  }
+  const bossPattern = /^(?:\[VALUE\] )?Joined boss pattern: (.+)$/.exec(detail);
+  if (bossPattern) return { title: 'Joined boss pattern not changed', hint: bossPattern[1] };
+  if (code === 'GEOMETRY' && /^path feature pattern source cells must stay disjoint from the newer cuts? and every other cell$/.test(detail))
+    return { title: 'Path cut pattern copies touch or overlap',
+      hint: 'Choose a path or spacing that keeps each copy clear of the newer cuts and the other copies.' };
+  if (code === 'GEOMETRY' && (detail === 'profile relief component leaves the selected cap or target material'
+    || detail === 'profile relief exact containment leaves the selected cap or target material'))
+    return { title: 'Text relief extends outside the selected face',
+      hint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material." };
+  if (code === 'INPUT' && detail === 'angle must be a number of degrees, not 0, below 45 in size')
+    return DRAFT_ANGLE_HELP;
+  if (code === 'INPUT' && detail === 'Annular Extrude Draft must be below 45 degrees in size.')
+    return { title: 'Tube Draft angle is out of range',
+      hint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.' };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'circular wall draft: the draft reaches or crosses the cylinder axis')
+    return { title: 'Draft reaches the cylinder axis',
+      hint: 'Reduce Angle or move the neutral plane so both caps keep a positive radius.' };
+  if (code === 'GEOMETRY' && /^(?:B-rep: )?annular (?:bore|walls) draft: the draft reaches or crosses the bore axis$/.test(detail))
+    return { title: 'Draft reaches the bore axis', hint: 'Reduce Angle or move the neutral plane to keep the bore open.' };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular bore draft: the draft reaches or crosses the outer tube wall')
+    return { title: 'Draft reaches the outer tube wall', hint: 'Reduce Angle or move the neutral plane to keep material around the bore.' };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular outer draft: the draft reaches or crosses the retained bore')
+    return { title: 'Draft reaches the retained bore', hint: 'Reduce Angle or move the neutral plane to keep material around the bore.' };
+  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular walls draft: the drafted inner and outer walls reach or cross each other')
+    return { title: 'Drafted tube walls meet', hint: 'Reduce Angle or move the neutral plane to keep material between the walls.' };
+  if (code === 'PARAMETER' && detail === 'The wall thicknesses leave no cavity in this box.')
+    return { title: 'Wall thicknesses leave no cavity', hint: 'Reduce the thickness of one or more walls.' };
+  if (code === 'PARAMETER' && detail === 'The Shell floor thickness leaves no cavity height.')
+    return { title: 'The Shell floor is too thick', hint: 'Reduce Floor thickness to leave room below the opening.' };
+  if (code === 'PARAMETER' && detail === 'The Shell ceiling thickness leaves no cavity height.')
+    return { title: 'The Shell ceiling is too thick', hint: 'Reduce Ceiling thickness to leave room above the opening.' };
+  if (code === 'PARAMETER' && detail === 'The Shell floor and ceiling thicknesses leave no supported cavity height.')
+    return { title: 'The Shell floor and ceiling leave no cavity', hint: 'Reduce Floor thickness or Ceiling thickness.' };
+  if (code === 'PARAMETER' && detail === 'The Shell wall thickness leaves no supported cylindrical cavity.')
+    return { title: 'The Shell wall leaves no cylindrical cavity', hint: 'Reduce Wall to leave a supported cavity radius.' };
+  if (code === 'PARAMETER' && detail === 'The Shell side thickness leaves no supported L cavity.')
+    return { title: 'The Shell walls leave no supported L cavity', hint: 'Choose a Wall thickness that leaves both arms open.' };
+  const shellCornerLimit = code === 'PARAMETER' ? /^Shell join wall thickness must be less than (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm to keep both L arms and the closed height\.$/i.exec(detail) : null;
+  if (shellCornerLimit && Number.isFinite(Number(shellCornerLimit[1])) && Number(shellCornerLimit[1]) > 0)
+    return { title: 'The wall is too thick', hint: `Enter Wall less than ${shellCornerLimit[1]} mm to keep the cavity open inside the L shape.` };
+  const shellLimit = code === 'PARAMETER' ? /^a wall of (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm leaves no hollow at ([^\r\n;]+); use a wall less than (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm$/i.exec(detail) : null;
+  if (shellLimit && [shellLimit[1], shellLimit[3]].every(value => Number.isFinite(Number(value)) && Number(value) > 0)
+    && Number(shellLimit[1]) >= Number(shellLimit[3]))
+    return { title: 'The wall is too thick', hint: `Enter Wall less than ${shellLimit[3]} mm to keep the selected face open.` };
+  const shellFace = code === 'SHELL_FACE_KIND' ? /^\[SHELL_FACE_KIND\] (?:shell: )?face (\S+) is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet$/.exec(detail) : null;
+  if (shellFace?.[0] === detail)
+    return {
+      title: 'Shell does not support this face',
+      hint: `Shell cannot offset face ${shellFace[1]} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
+    };
+  const unmatched = /^the surfaces do not close: (\d+ edges?) meet no other surface \((surfaces? [\d, ]+)\)$/.exec(detail);
+  if (unmatched)
+    return { title: 'Sew leaves unmatched edges', hint: `${unmatched[1]} could not be matched on ${unmatched[2]} in the listed source order. Check the gap and the tolerance.` };
+  if (codes.has('SHELL_REGIONS_SHARP')) {
+    const location = /\(at ((?:-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?:, -?\d+(?:\.\d+)?(?:e[+-]?\d+)?){2})\): shelling there is not supported yet/i.exec(detail)?.[1];
+    return {
+      title: 'Shell cannot cross this sharp edge',
+      hint: location ? `Two smooth regions meet at a sharp edge near ${location} mm. Shell does not support this junction.`
+        : 'Two smooth regions meet at a sharp edge. Shell does not support this junction.',
+    };
+  }
+  return null;
+}
+
 /**
  * A kernel refusal as a designer can act on it; `kind`, the thrown error's own code, kept when the message has no
- * bracketed one. The title and hint are as before; `detail` starts with the bracketed code when there is one.
+ * bracketed one. Dispatches on structured `details` (`KernelDiagnostic`) first, falling back to legacy rules/regexes
+ * only when no structured diagnostic matches. `detail` starts with the bracketed code when there is one.
  */
-export function friendly(message: string, kind?: string): FriendlyError {
+export function friendly(message: string, kind?: string, details?: Record<string, unknown>): FriendlyError {
   let detail = message.replace(/^n\d+:\s*/, '').trim();
   const codes = new Set<string>();
   for (const m of message.matchAll(CODE)) codes.add(m[1]);
   const bracketed = FIRST_CODE.exec(detail)?.[1], code = bracketed ?? kind;
   if (bracketed && !detail.startsWith(`[${bracketed}]`)) detail = `[${bracketed}] ${detail.replace(`[${bracketed}] `, '').replace(`[${bracketed}]`, '').trim()}`;
-  const extra = code ? { code } : {};
-  if (code === 'BUTT_ON_OPEN_SIDE') {
-    // Only the kernel's exact location prefix identifies members; never infer a joint from prose.
-    const match = /^\[BUTT_ON_OPEN_SIDE\] point (0|[1-9]\d*): member (0|[1-9]\d*) meets member (0|[1-9]\d*): its end spans /.exec(detail);
-    const indices = match?.slice(1).map(Number);
-    const location = indices?.every(index => Number.isSafeInteger(index) && index < Number.MAX_SAFE_INTEGER)
-      ? `At Point ${indices[0] + 1}, member ${indices[1] + 1} meets member ${indices[2] + 1}. ` : '';
-    return { title: 'Butt joint would leave a gap',
-      hint: `${location}The end does not fully meet material on the through member. For a T-joint, try T-joints → Cope; otherwise change this joint or section. Check the resulting preview before applying.`,
-      detail, ...extra };
+  const diagnostic = kernelDiagnosticOf(details);
+  const extra = { ...(code ? { code } : {}), ...(diagnostic ? { diagnostic } : {}) };
+  if (diagnostic) {
+    const structured = friendlyFromDiagnostic(diagnostic);
+    if (structured) return { ...structured, detail, ...extra };
   }
-  const bossPattern = /^(?:\[VALUE\] )?Joined boss pattern: (.+)$/.exec(detail);
-  if (bossPattern) return { title: 'Joined boss pattern not changed', hint: bossPattern[1], detail, ...extra };
-  if (code === 'GEOMETRY' && /^path feature pattern source cells must stay disjoint from the newer cuts? and every other cell$/.test(detail))
-    return { title: 'Path cut pattern copies touch or overlap',
-      hint: 'Choose a path or spacing that keeps each copy clear of the newer cuts and the other copies.',
-      detail, ...extra };
-  if (code === 'GEOMETRY' && (detail === 'profile relief component leaves the selected cap or target material'
-    || detail === 'profile relief exact containment leaves the selected cap or target material'))
-    return { title: 'Text relief extends outside the selected face',
-      hint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
-      detail, ...extra };
-  if (code === 'INPUT' && detail === 'angle must be a number of degrees, not 0, below 45 in size')
-    return { ...DRAFT_ANGLE_HELP, detail, ...extra };
-  if (code === 'INPUT' && detail === 'Annular Extrude Draft must be below 45 degrees in size.')
-    return { title: 'Tube Draft angle is out of range',
-      hint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.', detail, ...extra };
-  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'circular wall draft: the draft reaches or crosses the cylinder axis')
-    return { title: 'Draft reaches the cylinder axis',
-      hint: 'Reduce Angle or move the neutral plane so both caps keep a positive radius.', detail, ...extra };
-  if (code === 'GEOMETRY' && /^(?:B-rep: )?annular (?:bore|walls) draft: the draft reaches or crosses the bore axis$/.test(detail))
-    return { title: 'Draft reaches the bore axis', hint: 'Reduce Angle or move the neutral plane to keep the bore open.', detail, ...extra };
-  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular bore draft: the draft reaches or crosses the outer tube wall')
-    return { title: 'Draft reaches the outer tube wall', hint: 'Reduce Angle or move the neutral plane to keep material around the bore.', detail, ...extra };
-  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular outer draft: the draft reaches or crosses the retained bore')
-    return { title: 'Draft reaches the retained bore', hint: 'Reduce Angle or move the neutral plane to keep material around the bore.', detail, ...extra };
-  if (code === 'GEOMETRY' && detail.replace(/^B-rep: /, '') === 'annular walls draft: the drafted inner and outer walls reach or cross each other')
-    return { title: 'Drafted tube walls meet', hint: 'Reduce Angle or move the neutral plane to keep material between the walls.', detail, ...extra };
-  if (code === 'PARAMETER' && detail === 'The wall thicknesses leave no cavity in this box.')
-    return { title: 'Wall thicknesses leave no cavity', hint: 'Reduce the thickness of one or more walls.', detail, ...extra };
-  if (code === 'PARAMETER' && detail === 'The Shell floor thickness leaves no cavity height.')
-    return { title: 'The Shell floor is too thick', hint: 'Reduce Floor thickness to leave room below the opening.', detail, ...extra };
-  if (code === 'PARAMETER' && detail === 'The Shell ceiling thickness leaves no cavity height.')
-    return { title: 'The Shell ceiling is too thick', hint: 'Reduce Ceiling thickness to leave room above the opening.', detail, ...extra };
-  if (code === 'PARAMETER' && detail === 'The Shell floor and ceiling thicknesses leave no supported cavity height.')
-    return { title: 'The Shell floor and ceiling leave no cavity', hint: 'Reduce Floor thickness or Ceiling thickness.', detail, ...extra };
-  if (code === 'PARAMETER' && detail === 'The Shell wall thickness leaves no supported cylindrical cavity.')
-    return { title: 'The Shell wall leaves no cylindrical cavity', hint: 'Reduce Wall to leave a supported cavity radius.', detail, ...extra };
-  if (code === 'PARAMETER' && detail === 'The Shell side thickness leaves no supported L cavity.')
-    return { title: 'The Shell walls leave no supported L cavity', hint: 'Choose a Wall thickness that leaves both arms open.', detail, ...extra };
-  const shellCornerLimit = code === 'PARAMETER' ? /^Shell join wall thickness must be less than (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm to keep both L arms and the closed height\.$/i.exec(detail) : null;
-  if (shellCornerLimit && Number.isFinite(Number(shellCornerLimit[1])) && Number(shellCornerLimit[1]) > 0)
-    return { title: 'The wall is too thick', hint: `Enter Wall less than ${shellCornerLimit[1]} mm to keep the cavity open inside the L shape.`, detail, ...extra };
-  // Preserve the measured strict limit; rounded guidance can recommend a refused wall.
-  const shellLimit = code === 'PARAMETER' ? /^a wall of (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm leaves no hollow at ([^\r\n;]+); use a wall less than (\d+(?:\.\d+)?(?:e[+-]?\d+)?) mm$/i.exec(detail) : null;
-  if (shellLimit && [shellLimit[1], shellLimit[3]].every(value => Number.isFinite(Number(value)) && Number(value) > 0)
-    && Number(shellLimit[1]) >= Number(shellLimit[3])) return {
-    title: 'The wall is too thick', hint: `Enter Wall less than ${shellLimit[3]} mm to keep the selected face open.`, detail, ...extra,
-  };
-  // Preserve the native face identity without guessing its owning feature or generalizing its limit.
-  const shellFace = code === 'SHELL_FACE_KIND' ? /^\[SHELL_FACE_KIND\] (?:shell: )?face (\S+) is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet$/.exec(detail) : null;
-  if (shellFace?.[0] === detail) return {
-    title: 'Shell does not support this face',
-    hint: `Shell cannot offset face ${shellFace[1]} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
-    detail, ...extra,
-  };
-  const unmatched = /^the surfaces do not close: (\d+ edges?) meet no other surface \((surfaces? [\d, ]+)\)$/.exec(detail);
-  if (unmatched) return { title: 'Sew leaves unmatched edges',
-    hint: `${unmatched[1]} could not be matched on ${unmatched[2]} in the listed source order. Check the gap and the tolerance.`,
-    detail, ...extra };
-  if (codes.has('SHELL_REGIONS_SHARP')) {
-    const location = /\(at ((?:-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?:, -?\d+(?:\.\d+)?(?:e[+-]?\d+)?){2})\): shelling there is not supported yet/i.exec(detail)?.[1];
-    return { title: 'Shell cannot cross this sharp edge',
-      hint: location ? `Two smooth regions meet at a sharp edge near ${location} mm. Shell does not support this junction.`
-        : 'Two smooth regions meet at a sharp edge. Shell does not support this junction.',
-      detail, ...extra };
-  }
+  const legacy = friendlyLegacyProseFallback(detail, code, codes);
+  if (legacy) return { ...legacy, detail, ...extra };
   for (const rule of rules) if (matches(rule, codes, message)) return { title: rule.title, hint: rule.hint, detail, ...extra };
   return { title: 'The kernel could not build this', hint: 'Undo the last change, or adjust the values and try again.', detail, ...extra };
 }
-/** What was thrown, as friendly(): its message and, when it has one, its code (the kernel's errors carry a string `code`). */
+/** What was thrown, as friendly(): its message, its code, and any structured `details` diagnostic. */
 export function friendlyCause(cause: unknown): FriendlyError {
   if (!(cause instanceof Error)) return friendly(String(cause));
   const { code, feature, details } = cause as Error & { code?: unknown; feature?: unknown; details?: Record<string, unknown> };
-  const error = friendly(cause.message, typeof code === 'string' ? code : undefined);
+  const error = friendly(cause.message, typeof code === 'string' ? code : undefined, details);
   if (code === 'BAD_REFERENCE' && details?.field === 'insetMM' && typeof details.linkedInsetFeature === 'string')
     error.linkedInsetFeature = details.linkedInsetFeature;
   return typeof feature === 'string' && feature ? { ...error, feature } : error;

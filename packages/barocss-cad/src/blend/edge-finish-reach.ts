@@ -218,7 +218,15 @@ export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch:
     if (need > reach + slack && lim.smooth <= reach + slack) throw new Overflow(e.id);
     if (need > reach + slack) {
       const unitOf = (x: number) => side.curve.kind === 'line' ? `${+x.toFixed(6)} mm` : `${+(x * 180 / Math.PI).toFixed(6)}°`;
-      refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${what} reaches ${unitOf(need)} into face ${uses[k].face.name ?? uses[k].face.id}, which reaches only ${unitOf(reach)} across the edge`);
+      const faceName = uses[k].face.name ?? uses[k].face.id;
+      refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${what} reaches ${unitOf(need)} into face ${faceName}, which reaches only ${unitOf(reach)} across the edge`, {
+        diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+        entityIds: [e.name ?? e.id, faceName],
+        measured: side.curve.kind === 'line' ? +need.toFixed(6) : +(need * 180 / Math.PI).toFixed(6),
+        limit: side.curve.kind === 'line' ? +reach.toFixed(6) : +(reach * 180 / Math.PI).toFixed(6),
+        unit: side.curve.kind === 'line' ? 'mm' : 'deg',
+        recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
+      });
     }
   });
 }

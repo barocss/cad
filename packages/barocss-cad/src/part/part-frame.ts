@@ -468,7 +468,8 @@ function sideContact(P: MemberPlace, axis: 0 | 1, at: number): [number, number][
  * angle from square; refused where the side is no face of T's box (`BUTT_NOT_ON_A_FACE`) or where O's end would reach past
  * the material on that side (`BUTT_ON_OPEN_SIDE`: an angle's or a channel's open side, a round tube, a round corner).
  */
-function faceButt(PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Point, at: Point, where: string, fail: Tools['fail']): { face: Point; w: Point; side: number; runO: number; deg: number } {
+function faceButt(PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Point, at: Point, where: string, fail: Tools['fail'],
+  joint?: { readonly point: number; readonly member: number; readonly through: number }): { face: Point; w: Point; side: number; runO: number; deg: number } {
   // The side of T that O comes from, square to T's line, in T's section axes.
   const tAxis = inT ?? PT.u, w0 = sub(scale(inO, -1), scale(tAxis, dot(scale(inO, -1), tAxis))), wl = len(w0), w = scale(w0, 1 / wl), wx = dot(w, PT.F.x), wy = dot(w, PT.F.y);
   const found: 0 | 1 | -1 = Math.abs(Math.abs(wx) - 1) < 1e-9 ? 0 : Math.abs(Math.abs(wy) - 1) < 1e-9 ? 1 : -1;
@@ -480,7 +481,18 @@ function faceButt(PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Poin
   const lo = Math.min(...ext), hi = Math.max(...ext), contact = sideContact(PT, axis, boxAt), tol = 1e-9 * Math.max(1, hi - lo);
   if (!contact.some(([a, b]) => a <= lo + tol && b >= hi - tol)) {
     const names = ['x', 'y'], spans = contact.length ? contact.map(([a, b]) => `${+a.toFixed(3)} to ${+b.toFixed(3)}`).join(', ') : 'none';
-    fail('PARAMETER', `[BUTT_ON_OPEN_SIDE] ${where}: its end spans ${+lo.toFixed(3)} to ${+hi.toFixed(3)} mm along the through member's section ${names[other]}, but the side ${sign > 0 ? '+' : '−'}${names[axis]} of that section has material only at ${spans}: a gap would be left (trim it to the envelope, or cope it)`);
+    fail('PARAMETER', `[BUTT_ON_OPEN_SIDE] ${where}: its end spans ${+lo.toFixed(3)} to ${+hi.toFixed(3)} mm along the through member's section ${names[other]}, but the side ${sign > 0 ? '+' : '−'}${names[axis]} of that section has material only at ${spans}: a gap would be left (trim it to the envelope, or cope it)`, {
+      diagnosticCode: 'BUTT_ON_OPEN_SIDE',
+      ...(joint ? { entityIds: [`point:${joint.point}`, `member:${joint.member}`, `member:${joint.through}`] } : {}),
+      location: [+at[0].toFixed(4), +at[1].toFixed(4), +at[2].toFixed(4)],
+      recoveryHint: 'For a T-joint, try T-joints → Cope; otherwise change this joint or section.',
+      context: {
+        ...(joint ? { pointIndex: joint.point, memberIndex: joint.member, throughMemberIndex: joint.through } : {}),
+        endSpan: [+lo.toFixed(3), +hi.toFixed(3)],
+        contactAxis: names[other],
+        sideAxis: `${sign > 0 ? '+' : '-'}${names[axis]}`,
+      },
+    });
   }
   const sO = Math.max(...boxCorners(PO, at).map(v => dot(sub(v, at), w)));
   return { face: add(at, scale(w, side)), w, side, runO: Math.max(0, (sO - side) / wl) + reachOf(PO, at) + 1, deg: Math.acos(Math.min(1, Math.abs(dot(inO, w)))) * 180 / Math.PI };
@@ -700,7 +712,7 @@ function teeOrButt(plan: EndsPlan, envelope: boolean, PT: MemberPlace, PO: Membe
     plan.report[O.member].push({ end: endName(O.end), point: p, kind: 'cope', with: T });
     return;
   }
-  const b = faceButt(PT, PO, inT, inO, at, `point ${p}: member ${O.member} meets member ${T}`, fail);
+  const b = faceButt(PT, PO, inT, inO, at, `point ${p}: member ${O.member} meets member ${T}`, fail, { point: p, member: O.member, through: T });
   plan.extend[O.member][O.end] = b.runO;
   plan.cuts[O.member].push({ o: b.face, n: scale(b.w, -1), name: `${endName(O.end)}.butt` });
   plan.report[O.member].push({ end: endName(O.end), point: p, kind: 'butt', with: T, angle: b.deg, plane: { origin: b.face, normal: scale(b.w, -1) } });

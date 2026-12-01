@@ -8,6 +8,7 @@ import { SectionRationalContext, type SectionRational } from '../section-rationa
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { brepFromPrismatic, prismaticFromProfile, prismaticVolume, type PrismaticCapSource, type PrismaticSolid } from './prismatic-solid.js';
 import type { Point } from '../types.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { CadPartErrorCode } from '../part/part-model.js';
 
 /** Internal native geometry only. Font parsing and source text remain in cad-model. */
@@ -17,7 +18,7 @@ export interface ReliefSketch {
   readonly regions?: readonly (readonly ProfileSegmentInput[])[];
   readonly frame?: { readonly m: readonly number[]; readonly o: Point };
 }
-type Fail = (code: CadPartErrorCode, detail: string) => never;
+type Fail = (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never;
 type Line = Extract<CurveSegment2, { kind: 'line' }>;
 type R = SectionRational;
 type RV = readonly [R, R, R];
@@ -446,7 +447,14 @@ export function profileRelief(source: PrismaticSolid, sourceBrep: Brep, face: st
   const tolerance = linearToleranceMM(scale), thickness = slab.z1 - slab.z0;
   // Clearance is additional to the native policy; upward rounding never weakens the exact requested sum.
   const clearance = q.upward(q.add(q.from(tolerance), q.from(requested ?? 0)));
-  if (!(Number.isFinite(depth) && depth > 0 && (mode === 'emboss' || depth < thickness))) fail('PARAMETER', 'profile relief depth must be positive and a pocket must stay below the slab thickness');
+  if (!(Number.isFinite(depth) && depth > 0 && (mode === 'emboss' || depth < thickness))) fail('PARAMETER', 'profile relief depth must be positive and a pocket must stay below the slab thickness', {
+    diagnosticCode: 'PROFILE_RELIEF_DEPTH',
+    entityIds: [face],
+    ...(Number.isFinite(depth) ? { measured: depth } : {}),
+    ...(mode === 'engrave' ? { limit: thickness } : {}),
+    unit: 'mm',
+    recoveryHint: mode === 'engrave' ? `Use a positive depth strictly less than ${thickness} mm.` : 'Use a positive relief depth.',
+  });
   // Raised material needs a positive seat; only a pocket consumes the authored depth below the top.
   const bottom = slab.z1 - (mode === 'emboss' ? Math.min(depth, thickness / 2) : depth), top = mode === 'emboss' ? slab.z1 + depth : slab.z1;
   if (!Number.isFinite(bottom) || !Number.isFinite(top) || Math.abs(bottom) > CadNumericPolicy.coordinateAbs || Math.abs(top) > CadNumericPolicy.coordinateAbs) fail('PARAMETER', 'profile relief tool levels exceed the CAD range');
@@ -457,9 +465,23 @@ export function profileRelief(source: PrismaticSolid, sourceBrep: Brep, face: st
   for (const sketch of sketches) {
     const part = component(sketch, tolerance, ctx);
     for (const domain of [material, [selected]]) {
-      if (exactBoolean([part.polygon], domain, 'difference', ctx).length) fail('GEOMETRY', 'profile relief component leaves the selected cap or target material');
-      for (const polygon of domain) if (!boundariesApart(part.polygon, polygon, clearance, ctx)) fail('GEOMETRY', 'profile relief component does not meet the requested cap/material clearance');
-      if (!inside(part.polygon, domain, ctx)) fail('GEOMETRY', 'profile relief exact containment leaves the selected cap or target material');
+      if (exactBoolean([part.polygon], domain, 'difference', ctx).length) fail('GEOMETRY', 'profile relief component leaves the selected cap or target material', {
+        diagnosticCode: 'PROFILE_RELIEF_OUTSIDE_CAP',
+        entityIds: [face],
+        recoveryHint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
+      });
+      for (const polygon of domain) if (!boundariesApart(part.polygon, polygon, clearance, ctx)) fail('GEOMETRY', 'profile relief component does not meet the requested cap/material clearance', {
+        diagnosticCode: 'PROFILE_RELIEF_CLEARANCE',
+        entityIds: [face],
+        limit: clearance,
+        unit: 'mm',
+        recoveryHint: `Keep every stroke at least ${clearance} mm inside the selected cap boundary.`,
+      });
+      if (!inside(part.polygon, domain, ctx)) fail('GEOMETRY', 'profile relief exact containment leaves the selected cap or target material', {
+        diagnosticCode: 'PROFILE_RELIEF_OUTSIDE_CAP',
+        entityIds: [face],
+        recoveryHint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
+      });
     }
     for (const prior of components) if (exactBoolean([part.polygon], [prior.polygon], 'intersection', ctx).length || !boundariesApart(part.polygon, prior.polygon, 2 * clearance, ctx) || inPolygon(part.polygon.outer[0], prior.polygon, ctx) || inPolygon(prior.polygon.outer[0], part.polygon, ctx)) fail('GEOMETRY', 'profile relief component overlap or contact is outside the initial scope');
     totalArea = q.add(totalArea, part.area); components.push(part);

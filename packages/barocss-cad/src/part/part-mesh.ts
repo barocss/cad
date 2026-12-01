@@ -1,6 +1,7 @@
 // R5.3 (D224): the mesh and import features of the part model — STEP import, SubD, sew, mesh, decimate and separate —
 // moved out of part-model.ts's operation() as they were there. The dispatcher calls `meshOperation` for those kinds.
 import { type Brep, BrepError, isFacetFace } from '../brep/brep-core.js';
+import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
 import { isSewError, sewSolid } from '../brep/sew-solid.js';
@@ -63,7 +64,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       });
       return () => {
         try { return one({ kind: 'brep', brep: sewSolid({ id: at, surfaces, ...(tol === undefined ? {} : { tolerance: tol as number }) }) }); }
-        catch (cause) { if (isSewError(cause)) fail('GEOMETRY', cause.message); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, '')); throw cause; }
+        catch (cause) { if (isSewError(cause)) fail('GEOMETRY', cause.message, kernelDiagnosticOf(cause)); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause)); throw cause; }
       };
     }
     case 'mesh': {

@@ -39,11 +39,23 @@ export function closedCylinderCaps(part: Part, cylinder: NonNullable<ReturnType<
   floor: number, ceiling: number, id: string, fail: Tools['fail']): Part {
   const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness;
   if (!(thickness >= ExtrudedProfileLimits.minimumLengthMM && r >= ExtrudedProfileLimits.minimumRadiusMM))
-    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.');
+    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', {
+      diagnosticCode: 'SHELL_CYLINDER_NO_CAVITY',
+      measured: thickness,
+      limit: Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM),
+      unit: 'mm',
+      recoveryHint: 'Reduce Wall to leave a supported cavity radius.',
+    });
   const z0 = slab.z0 + floor, z1 = slab.z1 - ceiling;
   if (!(slab.z1 - slab.z0 - floor - ceiling >= ExtrudedProfileLimits.minimumLengthMM
     && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && z0 > slab.z0 && z1 < slab.z1))
-    fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.');
+    fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.', {
+      diagnosticCode: 'SHELL_CAPS_NO_CAVITY',
+      measured: floor + ceiling,
+      limit: Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM),
+      unit: 'mm',
+      recoveryHint: 'Reduce Floor thickness or Ceiling thickness.',
+    });
   const original = brepOf(part, id), input = checkBrep(original, { strict: true });
   if (!input.valid || original.bodies.length !== 1 || original.bodies[0].kind !== 'solid'
     || original.shells.length !== 1 || !original.shells[0].closed || original.faces.length !== 4
@@ -84,12 +96,26 @@ function singleOpenCylinderCap(part: Part, cylinder: NonNullable<ReturnType<type
   depth: number, opening: string, id: string, fail: Tools['fail'], sign: 1 | -1): Part {
   const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness;
   if (!(thickness >= ExtrudedProfileLimits.minimumLengthMM && r >= ExtrudedProfileLimits.minimumRadiusMM))
-    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.');
+    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', {
+      diagnosticCode: 'SHELL_CYLINDER_NO_CAVITY',
+      entityIds: [opening],
+      measured: thickness,
+      limit: Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM),
+      unit: 'mm',
+      recoveryHint: 'Reduce Wall to leave a supported cavity radius.',
+    });
   const label = sign === 1 ? 'floor' : 'ceiling', cap = sign === 1 ? 'top' : 'bottom';
   const z0 = sign === 1 ? slab.z0 + depth : slab.z0, z1 = sign === 1 ? slab.z1 : slab.z1 - depth;
   if (!(slab.z1 - slab.z0 - depth >= ExtrudedProfileLimits.minimumLengthMM
     && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && (sign === 1 ? z0 > slab.z0 : z1 < slab.z1) && z0 < z1))
-    fail('PARAMETER', `The Shell ${label} thickness leaves no cavity height.`);
+    fail('PARAMETER', `The Shell ${label} thickness leaves no cavity height.`, {
+      diagnosticCode: sign === 1 ? 'SHELL_FLOOR_NO_CAVITY' : 'SHELL_CEILING_NO_CAVITY',
+      entityIds: [opening],
+      measured: depth,
+      limit: Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM),
+      unit: 'mm',
+      recoveryHint: sign === 1 ? 'Reduce Floor thickness to leave room below the opening.' : 'Reduce Ceiling thickness to leave room above the opening.',
+    });
   const original = brepOf(part, id), input = checkBrep(original, { strict: true });
   const selected = original.faces.filter(face => face.name === opening), face = selected[0], g = face && faceGeometry(face);
   if (!input.valid || original.bodies.length !== 1 || original.bodies[0].kind !== 'solid'

@@ -1,5 +1,6 @@
 // Sketch-driven solid operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
 import { BrepError, type Brep } from '../brep/brep-core.js';
+import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bindAuthoredPrismaticCircle } from '../brep/authored-circle-nominal.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
@@ -58,7 +59,13 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       });
       if (h > 0 && typeof f.height === 'number' && (f.from === undefined || typeof f.from === 'number')
         && !frame && !regions?.length && holes?.length === 1 && literalAnnularExtrudeSketch(f.sketch, sketchOwner)) {
-        if (!(Math.abs(draft as number) < 45)) fail('INPUT', 'Annular Extrude Draft must be below 45 degrees in size.');
+        if (!(Math.abs(draft as number) < 45)) fail('INPUT', 'Annular Extrude Draft must be below 45 degrees in size.', {
+          diagnosticCode: 'DRAFT_ANNULAR_ANGLE_RANGE',
+          ...(typeof draft === 'number' && Number.isFinite(draft) ? { measured: draft } : {}),
+          limit: 45,
+          unit: 'deg',
+          recoveryHint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.',
+        });
         return () => {
           const solid = prismaticFromProfile({ outer, holes, ...(tags ? { sideTags: tags } : {}), height: h, from, tag: at });
           const original = brepFromPrismatic(solid, { id: at });
@@ -76,7 +83,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       return placed(frame, () => {
         let brep: Brep;
         try { brep = draftedExtrusion({ profile: outer, z0: 0, z1: Math.abs(h), draft: draft as number, tag: at, id: at, ...(tags ? { sideTags: tags.outer } : {}) }); }
-        catch (cause) { if (cause instanceof BrepError) fail(/not supported yet/.test(cause.message) ? 'CAPABILITY' : 'PARAMETER', cause.message.replace(/^B-rep: drafted extrusion: /, '')); throw cause; }
+        catch (cause) { if (cause instanceof BrepError) fail(/not supported yet/.test(cause.message) ? 'CAPABILITY' : 'PARAMETER', cause.message.replace(/^B-rep: drafted extrusion: /, ''), kernelDiagnosticOf(cause)); throw cause; }
         return one({ kind: 'brep', brep: transformBrep(brep!, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, h > 0 ? 1 : -1], offset: [0, 0, from] }) });
       });
     }
