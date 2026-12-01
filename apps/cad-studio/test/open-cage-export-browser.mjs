@@ -24,6 +24,7 @@ await f.run(async()=>{
   const open3mf=async()=>{const pending=f.page.waitForEvent('download',{predicate:d=>d.suggestedFilename().endsWith('.3mf')});await tool('Export 3MF');const dl=await pending;assert.ok((await readFile(await dl.path())).length>100);await f.page.getByText(/edges are not closed: the slicer may repair it/).waitFor();};
   const exportMesh=async(quality,open)=>{
     await button('Export STL').click();const dialog=f.page.getByRole('dialog',{name:'STL export',exact:true});await dialog.waitFor();await dialog.getByLabel('STL export quality').selectOption(quality);
+    await f.openAudit('stl-export-targets');
     const hint=await dialog.getByLabel('STL target boundaries').innerText();assert.match(hint,/Root bodies/);assert.match(hint,open?/Open surface/:/Solid/);assert.match(hint,/native boundary edges/);if(open)assert.match(hint,/open STL mesh boundaries/);
     await f.snapshot(`stl-${quality}-${open?'open':'closed'}-${f.page.viewportSize().width}`);
     const pending=f.page.waitForEvent('download',{predicate:d=>d.suggestedFilename().endsWith('.stl')});await dialog.getByRole('button',{name:'Export',exact:true}).click();const dl=await pending,bytes=await readFile(await dl.path());const count=bytes.readUInt32LE(80),edges=new Map();assert.equal(bytes.length,84+50*count);

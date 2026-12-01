@@ -20,7 +20,7 @@ await f.run(async()=>{
    if(hidden){await button('Hide body').last().click();await f.ready();}
    const before=await f.doc();
    for(const quality of ['automatic','16']){
-    await tool('Export STL');const dialog=f.page.getByRole('dialog',{name:'STL export',exact:true});await dialog.getByLabel('STL export quality').selectOption(quality);assert.match(await dialog.getByLabel('STL target boundaries').innerText(),new RegExp(`Root bodies: 2, including ${hidden} hidden`));await f.snapshot(`${width}-${hidden}-stl-${quality}`);
+    await tool('Export STL');const dialog=f.page.getByRole('dialog',{name:'STL export',exact:true});await dialog.getByLabel('STL export quality').selectOption(quality);await f.openAudit('stl-export-targets');assert.match(await dialog.getByLabel('STL target boundaries').innerText(),new RegExp(`Root bodies: 2, including ${hidden} hidden`));await f.snapshot(`${width}-${hidden}-stl-${quality}`);
     const downloads=[];const listener=d=>{if(d.suggestedFilename().endsWith('.stl'))downloads.push(d);};f.page.on('download',listener);await button('Export',dialog).click();await dialog.waitFor({state:'hidden'});await f.page.waitForTimeout(300);f.page.off('download',listener);assert.equal(downloads.length,2);for(const dl of downloads){const bytes=await readFile(await dl.path());assert.equal(bytes.readUInt32LE(80),12);}
    }
    await tool('Export STEP');const step=f.page.getByRole('region',{name:'STEP export',exact:true});await step.getByLabel('STEP included bodies').waitFor();assert.match(await step.getByLabel('STEP included bodies').innerText(),new RegExp(`2 output bodies: 2 root bodies, including ${hidden} hidden; 0 placed bodies`));await f.snapshot(`${width}-${hidden}-step`);

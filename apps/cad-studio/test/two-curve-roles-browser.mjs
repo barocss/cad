@@ -28,6 +28,7 @@ await f.run(async()=>{
     await f.same(original);assert.equal(await button('Undo').isEnabled(),beforeUndo);
     const role=panel().locator('.kv').filter({hasText:'Sweep profile / Ruled first'});
     assert.match(await role.textContent(),reverse?/Path B/:/Profile A/);
+    await f.openAudit('two-curve-details');
     const direction=panel().getByRole('status',{name:'Ruled surface direction'});
     if(parallel) assert.match(await direction.textContent(),reverse?/0, 0, -1\.000/:/0, 0, 1\.000/);
     await direction.scrollIntoViewIfNeeded();await f.snapshot(`${tag}-roles`);

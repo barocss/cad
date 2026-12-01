@@ -31,6 +31,9 @@ import { smoothLoftHeightKey } from '@barocss/cad-model/app/smoothLoftHeight';
 import { smoothScrewAngleField, smoothScrewAngleKey, smoothScrewPitchField } from '@barocss/cad-model/app/smoothLoftTurn';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { Icon } from './atoms';
+import { AuditDisclosure } from './AuditDisclosure';
+import { InfoTip } from './InfoTip';
+import { collectNodeEditorNotes } from './nodeEditorNotes';
 import { FillPatternHints } from './FillPatternHints';
 import { FeatureFailureNotice } from './FeatureFailureNotice';
 import { applyDiagnosticSafeRepairToNode, type ResolvedFeatureDiagnostic, type SafeLimitRepair } from '../app/featureDiagnostic';
@@ -263,6 +266,8 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   };
   const close = () => { retireEvaluation(); onClose(); };
   const remove = (opener: HTMLElement) => { retireEvaluation(); onDelete?.(opener); };
+  const fieldKeySet = new Set(fields.map(field => field.key));
+  const editorNotes = collectNodeEditorNotes(node, fieldKeySet, index, nodes.length);
   return (
     <div className="node-editor" onKeyDown={event => {
       if (event.key === 'Enter' && event.target instanceof HTMLElement && !event.target.closest('button')) {
@@ -281,30 +286,25 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       }
     }}>
       <div className="card-title" style={{ marginTop: 10 }}>EDIT FEATURE <ToolIconButton size="tiny" aria-label="Close editor" onClick={close}><Icon name="close" small /></ToolIconButton></div>
-      {node?.kind === 'shell' && fields.some(field => field.key === 'shellOpening') && <p className="small muted">Apply the opening change before you change Wall.</p>}
-      {node?.kind === 'revolve' && fields.some(field => field.key === 'sketchAxis') && <p className="small muted">Sketch X/Y axes pass through the sketch origin in its own plane, not world X/Y. The profile stays unchanged.</p>}
-      {node?.kind === 'revolve' && fields.some(field => field.key === 'fixedAxisPosition') && <p className="small muted">Axis position is measured in the sketch plane. Only the perpendicular position changes; the direction stays fixed. This axis does not follow its originally picked edge.</p>}
-      {node?.kind === 'revolve' && !fields.some(field => field.key === 'sketchAxis') && <div className="field"><span>Axis</span><span>{node.axisRef
+      {node?.kind === 'revolve' && !fieldKeySet.has('sketchAxis') && <div className="field"><span>Axis</span><span>{node.axisRef
         ? `Linked edge ${node.axisRef.edge}` : node.dir ? 'Fixed edge' : `Sketch ${node.axis.toUpperCase()}`}</span></div>}
       {node?.kind === 'loft' && node.sections.length === 2 && !node.guide && <div className="field"><span>Mode</span><span>{node.guides ? 'Two guides' : 'Ruled · 2 sections'}</span></div>}
       {node?.kind === 'sweep-curve' && <SweepHistoryInputs sweep={node} profile={draft[node.sketch]} parameters={parameters} />}
       {sharedHolePair && <div role="group" aria-label="Shared hole layout">
         <div className="small">{sharedHolePair.first.id} · Ø{Number(sharedHolePair.first.radius) * 2} through + {sharedHolePair.second.id} · Ø{Number(sharedHolePair.second.radius) * 2}, depth {String(sharedHolePair.second.depth)} mm.</div>
         <div className="small">Centre [{sharedHolePair.first.center.map(String).join(', ')}] · {sharedHolePair.first.pattern ? <>Copies {sharedHolePair.first.pattern.count} · {'step' in sharedHolePair.first.pattern ? 'Step [' + sharedHolePair.first.pattern.step.join(', ') + ']' : 'Circle centre [' + sharedHolePair.first.pattern.about.join(', ') + ']'}</> : 'One hole'}</div>
-        <div className="small">These separate features currently share a centre and copy layout. Creation provenance is unavailable. This is an explicit one-time edit of both, not a persistent link; diameters and depths stay independent.</div>
-        <button type="button" className="ghost" disabled={ordinaryLocked || changed || hasInvalidNumber || Object.keys(typed).length > 0 || !sameDraftScope}
-          onClick={onEditSharedHoleLayout}>Edit shared layout…</button>
+        <div className="cad-scope-row">
+          <button type="button" className="ghost" disabled={ordinaryLocked || changed || hasInvalidNumber || Object.keys(typed).length > 0 || !sameDraftScope}
+            onClick={onEditSharedHoleLayout}>Edit shared layout…</button>
+          <InfoTip title="Shared layout" desc="One-time edit of both centres/patterns; diameters and depths stay independent." auditId="shared-hole-layout-help" />
+        </div>
       </div>}
-      {node?.kind === 'hole' && <HoleHistoryInputs hole={node} doc={doc} index={index} editableEnds={fields.some(field => field.key === 'end')}
+      {node?.kind === 'hole' && <HoleHistoryInputs hole={node} doc={doc} index={index} editableEnds={fieldKeySet.has('end')}
         drillDiameter={typed.dia ?? (diameterField?.kind === 'number' ? diameterField.get(draft) : undefined)} />}
-      {node?.kind === 'extrude' && fields.some(field => field.key === 'cutDepthMode') && <p className="small muted">Cut depth changes only this terminal cut. Distance starts at 8 mm from the attached sketch; edit it before Apply. Through all follows the current target.</p>}
-      {node?.kind === 'extrude' && node.cutDepth === 'through' && !fields.some(field => field.key === 'cutDepthMode') && <div className="field"><span>Depth</span><span>Through all</span></div>}
+      {node?.kind === 'extrude' && node.cutDepth === 'through' && !fieldKeySet.has('cutDepthMode') && <div className="field"><span>Depth</span><span>Through all</span></div>}
       {node?.kind === 'fillet' && node.radii && <FilletEndpointNotice locations={filletEndpoints ?? {reason:'Endpoint locations are unavailable in this editing context.'}} />}
-      {fields.some(field => field.key === 'filletRadiusMode') && <p className="small muted">Radius mode changes preserve the same positive radius at both ends. Apply radius edits separately before changing mode.</p>}
-      {node?.kind === 'fillet' && node.radii && !fields.some(field => field.key === 'filletRadiusMode') && <p className="small muted">Constant conversion requires exactly two equal positive numeric end radii on a verified single box edge. Unequal radii and interior stations are kept unchanged. Apply equal end radii first if you intend to convert.</p>}
-      {fields.some(field => field.key === 'filletSection') && <p className="small muted">Section changes keep the same original edge and radius. Conic starts at Rho 0.5. Apply section changes separately from Radius.</p>}
-      {filletType && <FilletTypeFields type={filletType} mode={draft[index]?.kind === 'fillet' && draft[index].radii ? 'varying' : 'constant'} section={node?.kind === 'fillet' ? node.section : undefined} hideSection={fields.some(field => field.key === 'filletSection')} hideMode={fields.some(field => field.key === 'filletRadiusMode')} fixed />}
-      {onEditSketch && <button className="ghost" aria-label="Edit sketch" title="Reopen the sketch this feature is made from, with its constraints" onClick={() => { retireEvaluation(); onEditSketch(); }}><Icon name="draw" small /> Edit sketch</button>}
+      {filletType && <FilletTypeFields type={filletType} mode={draft[index]?.kind === 'fillet' && draft[index].radii ? 'varying' : 'constant'} section={node?.kind === 'fillet' ? node.section : undefined} hideSection={fieldKeySet.has('filletSection')} hideMode={fieldKeySet.has('filletRadiusMode')} fixed />}
+      {onEditSketch && <button className="ghost" aria-label="Edit sketch" title="Reopen source sketch" onClick={() => { retireEvaluation(); onEditSketch(); }}><Icon name="draw" small /> Edit sketch</button>}
       {insetBinding && insetTarget !== undefined && insetTargetNode && <div role="group" aria-label="Linked inset">
         <div className="field"><span>Inset source face</span><span className="break-all">{insetBinding.face}</span></div>
         <div className="field"><span>Sketch target</span><span>{featureLabel(insetTargetNode, insetTarget, nodes)} ({featureId(nodes, insetTarget)})</span></div>
@@ -329,10 +329,6 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       </div>}
       {node?.kind === 'sew' && <SewSourceList names={node.names} />}
       {splitProblem && <p role="status" className="hud-error">{splitProblem}</p>}
-      {node?.kind === 'split' && <p className="small muted">
-        Negative and Positive follow the plane normal; reversing the normal swaps their physical sides.
-        {index !== nodes.length - 1 && ` Output side: ${node.outputSide ?? 'both'}. Change output sides only while Split is the last feature; later features may depend on its sides.`}
-      </p>}
       {node?.kind === 'face-end-extrude' && <div className="field">
         <span>End face</span><span>{node.target.face}</span>
       </div>}
@@ -424,7 +420,6 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       </>}
       {drillTotalDepth !== null && Number.isFinite(drillTotalDepth) && <div className="field"><span>Total depth</span><span>{drillTotalDepth.toFixed(3)} mm · 118° point</span></div>}
       {cutSource && <div className="field"><span>Cut source</span><span>{cutSource}</span></div>}
-      {node?.kind === 'circular-pattern' && fields.some(f => f.key === 'span') && <p className="small" role="note" aria-label="Spread over behavior">360° or more uses one full turn. Negative values reverse direction. Spread over cannot be bound to a parameter.</p>}
       {fields.length ? fields.map(f => {
         const rule = f.kind === 'number' ? historyNumberRule(draft, index, f.key) : undefined;
         const numberBounds = featureNumberBounds(rule);
@@ -512,10 +507,26 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           {range && <span id={rangeId} role={(rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? 'status' : undefined} className={(rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? 'hud-error small col-span-2' : 'muted small col-span-2'}>{range}</span>}
         </div>
       ); }) : node?.kind !== 'face-end-extrude' && <div className="empty">{node?.kind === 'sweep-curve' && onEditSketch ? 'Edit the profile dimensions with Edit sketch.' : savedFeatureEdit ? `Use ${savedFeatureEdit.label} to edit the saved group.` : 'This feature has no editable dimensions.'}</div>}
-      {node?.kind === 'circular-pattern' && <div className="muted small">Axis direction editing is limited to a final plain-box pattern: four copies at 90° through the world origin, with no custom pivot or later features.</div>}
       {node?.kind === 'linear-span-pattern' && <LinearSpanSpacing span={node.span} count={node.count} />}
       {draft[index]?.kind === 'fill-feature-pattern' && <FillPatternHints />}
-      {onDelete && <button className="ghost danger" disabled={ordinaryLocked} aria-label="Delete feature" title="Delete this feature (and the sketch only it uses) · Undo restores it" onClick={event => remove(event.currentTarget)}><Icon name="delete" small /> Delete feature</button>}
+      {editorNotes.length > 0 && (
+        <AuditDisclosure
+          auditId="node-editor-notes"
+          kind="scope"
+          summary="Editing rules"
+          count={editorNotes.length}
+          compatIds={editorNotes.map(note => note.id)}
+          ariaLabel="Feature editing rules"
+        >
+          {editorNotes.map(note => (
+            <div key={note.id} className="cad-audit-item" role="note" aria-label={note.ariaLabel}>
+              <strong>{note.label}:</strong>
+              <span>{note.detail}</span>
+            </div>
+          ))}
+        </AuditDisclosure>
+      )}
+      {onDelete && <button className="ghost danger" disabled={ordinaryLocked} aria-label="Delete feature" title="Delete feature (Undo restores)" onClick={event => remove(event.currentTarget)}><Icon name="delete" small /> Delete feature</button>}
       {pending && <div className="empty" role="status">{pendingLabel}</div>}
       {!current && oppositeRadiusResult?.kind === 'pending' && <div role="status">Checking bend radius preview…</div>}
       {!current && oppositeRadiusResult?.kind === 'ready' && <div role="status">Bend radius preview</div>}

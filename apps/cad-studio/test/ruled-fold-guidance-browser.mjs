@@ -14,6 +14,7 @@ await f.run(async()=>{
   await f.newPage();await f.page.setViewportSize({width:1024,height:800});await f.openFile({name:'line-pair.bcad',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(seed))},0);await f.same(seed);
   await select('Second line');await button('Reverse',panel()).click();await f.changed(seed);const reversed=await f.doc(), reversedObject=reversed.direct.objects.at(-1);
   await select('First line');await select(reversedObject.name,true);
+  await f.openAudit('two-curve-details');
   const correspondence=panel().getByLabel('Ruled endpoint correspondence');await correspondence.getByRole('status').waitFor();assert.match(await correspondence.textContent(),/connections may cross and fold/);
   assert.match(await correspondence.textContent(),/Select one curve alone and use Reverse/);
   await button('Swap curve order',panel()).click();await correspondence.getByRole('status').waitFor();await f.same(reversed);await button('Swap curve order',panel()).click();
