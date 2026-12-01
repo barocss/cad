@@ -10,7 +10,9 @@ import { deleteFeature } from '../src/chat/features';
 import { dispatchTool, type ChatState, type Evaluate } from '../src/chat/tools';
 import { toPartDocument } from '../src/engine/part';
 import { boundsOf } from '../src/engine/bounds';
-import { turnAbout, turnOnto } from '../src/app/alignCommand';
+import { applyTurn, composeAlignRotation, edgeAnchorPoint, turnAbout, turnOnto } from '../src/app/alignCommand';
+import { measureBetween } from '../src/app/measure';
+import { dot, len, sub } from '../src/engine/vec3';
 
 const blank: Ctx = { doc: emptyDoc(), bodies: [], selection: { faces: [], edges: [], bodies: [] } };
 const make = (id: string, doc: StudioDoc, v: Values) => { const c = commands.find(x => x.id === id)!; return c.build!({ ...blank, doc }, { ...c.defaults!({ ...blank, doc }), ...v }); };
@@ -18,16 +20,32 @@ const bodiesOf = (doc: StudioDoc): BodyResult[] => { const r = evaluateDoc(doc, 
 const faceAt = (b: BodyResult, n: [number, number, number]) => b.mesh.faces.findIndex(f => f.kind === 'plane' && f.normal.every((x, k) => Math.abs(x - n[k]) < 1e-6));
 const align = commands.find(c => c.id === 'align')!;
 const distribute = commands.find(c => c.id === 'distribute')!;
+const snapMove = commands.find(c => c.id === 'snap-move')!;
 const round = (v: readonly number[]) => v.map(x => Math.round(x * 1000) / 1000);
 const near = (actual: number, expected: number, eps = 1e-3) => assert.ok(Math.abs(actual - expected) <= eps, `${actual} vs ${expected}`);
 const evalChat: Evaluate = async doc => evaluateDoc(doc, 1);
 
-test('turns that bring one axis-aligned normal onto another', () => {
+test('turns that bring one normal onto another (cardinal exact + arbitrary 3D minimal rotation)', () => {
   assert.equal(turnOnto([0, 0, 1], [0, 0, 1]), 'none');
   assert.deepEqual(turnOnto([1, 0, 0], [0, 0, -1]), { axis: 1, deg: 90 });
   assert.deepEqual(round(turnAbout([1, 0, 0], 1, 90)), [0, 0, -1]);
   assert.deepEqual(turnOnto([0, 0, 1], [0, 0, -1]), { axis: 0, deg: 180 });
-  assert.equal(turnOnto([0.6, 0.8, 0], [0, 0, 1]), null);
+  // Arbitrary 3D normals now compute minimal quaternion/axis-angle rotation instead of returning null.
+  const oblique = turnOnto([0.6, 0.8, 0], [0, 0, 1]);
+  assert.ok(oblique && oblique !== 'none' && 'quat' in oblique && Array.isArray(oblique.axis));
+  assert.deepEqual(round(applyTurn([0.6, 0.8, 0], oblique)), [0, 0, 1]);
+  near(Math.hypot(...oblique.quat), 1, 1e-9);
+  near(oblique.deg, 90, 1e-6);
+  // Antipodal arbitrary normal (180 deg)
+  const anti = turnOnto([0.6, 0.8, 0], [-0.6, -0.8, 0]);
+  assert.ok(anti && anti !== 'none' && 'quat' in anti && Array.isArray(anti.axis));
+  assert.deepEqual(round(applyTurn([0.6, 0.8, 0], anti)), [-0.6, -0.8, 0]);
+  near(anti.deg, 180, 1e-6);
+  // Zero vector still returns null
+  assert.equal(turnOnto([0, 0, 0], [0, 0, 1]), null);
+  // Composed align + spin rotation
+  const composed = composeAlignRotation([0, 0, -1], [-Math.SQRT1_2, 0, -Math.SQRT1_2], [Math.SQRT1_2, 0, Math.SQRT1_2], 90);
+  assert.ok(composed && composed.steps.length >= 1 && composed.steps.length <= 3);
 });
 
 test('Align puts a box’s bottom on another’s top, middles lined up; its side turned down onto the floor', () => {
@@ -47,9 +65,16 @@ test('Align puts a box’s bottom on another’s top, middles lined up; its side
   // A whole body (no face) just drops onto the floor.
   const body: Ctx = { ...ctx, selection: { faces: [], edges: [], bodies: [small] } };
   assert.equal(Math.round(bodiesOf(align.build!(body, align.defaults!(body))).find(b => b.mesh.bounds.min[0] > 50)!.mesh.bounds.min[2] * 1000), 0);
-  for (const gap of [-1, 10000.1, Infinity]) {
+  // Negative gap is now allowed (signed embed), while out-of-range gaps still throw VALUE.
+  const embedded = bodiesOf(align.build!(body, { ...align.defaults!(body), gap: -2 })).find(b => b.mesh.bounds.min[0] > 50)!;
+  near(embedded.mesh.bounds.min[2], -2);
+  for (const gap of [-10000.1, 10000.1, Infinity]) {
     assert.throws(() => align.build!(body, { ...align.defaults!(body), gap }),
-      /\[VALUE\] Align: enter a Gap from 0 to 10000 mm/);
+      /\[VALUE\] Align: enter a Gap from −10000 to 10000 mm/);
+  }
+  for (const spinDeg of [-361, 361, NaN]) {
+    assert.throws(() => align.build!(ctx, { ...picked, spinDeg }),
+      /\[VALUE\] Align: enter a Spin angle from −360° to 360°/);
   }
 });
 
@@ -317,4 +342,257 @@ test('AI chat run_command supports multi-body align and distribute', async () =>
   assert.equal(dist.isError, false, dist.content);
   const sorted = [...dist.state.bodies].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0]);
   near(sorted[1].mesh.bounds.min[0] - sorted[0].mesh.bounds.max[0], sorted[2].mesh.bounds.min[0] - sorted[1].mesh.bounds.max[0], 1e-2);
+});
+
+test('Arbitrary-Normal Face Align mates onto 30° drafted wall and 45° oblique split wall (flush & coplanar, spinDeg, signed gap)', () => {
+  // 1) 30° drafted extrusion wall: sketch 40x30 extruded 24 mm with 30° draft
+  let draftDoc: StudioDoc = withNode(
+    withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] }),
+    { kind: 'extrude', sketch: 0, height: 24, draft: 30 },
+  );
+  // Add an asymmetric rectangular lug to align onto the 30° drafted wall
+  draftDoc = make('box', draftDoc, { w: 14, d: 8, h: 6, x: 70, y: 10, z: 0 });
+  const draftBodies = bodiesOf(draftDoc);
+  const draftedIdx = 0, lugIdx = 1;
+  const slopedWallIdx = draftBodies[draftedIdx].mesh.faces.findIndex(f => {
+    const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+    return n !== null && n[0] > 0.7 && n[2] > 0.3;
+  });
+  assert.ok(slopedWallIdx >= 0, '30 deg drafted wall should be found');
+  const wallFace = draftBodies[draftedIdx].mesh.faces[slopedWallIdx];
+  const wallNormal = wallFace.exact?.kind === 'plane' ? wallFace.exact.n : wallFace.normal;
+  near(wallNormal[2], 0.5, 1e-2); // sin(30°) = 0.5
+  const lugBottom = faceAt(draftBodies[lugIdx], [0, 0, -1]);
+  const lugVolBefore = draftBodies[lugIdx].volume!;
+
+  const draftCtx: Ctx = { doc: draftDoc, bodies: draftBodies, selection: { faces: [{ body: lugIdx, face: lugBottom }], edges: [], bodies: [] } };
+  const picked30 = align.onPick!(draftCtx, align.defaults!(draftCtx), { face: { body: draftedIdx, face: slopedWallIdx }, edge: null }) as Values;
+  assert.ok(!('error' in picked30), String((picked30 as { error?: string }).error));
+
+  // Flush align onto 30° wall
+  const flush30Bodies = bodiesOf(align.build!(draftCtx, { ...picked30, orientation: 'flush', gap: 0 }));
+  const lug30 = flush30Bodies[lugIdx];
+  near(lug30.volume!, lugVolBefore, 1e-2);
+  // Find lug's mated face: normal should equal -wallNormal and sit on wall plane
+  const mated30 = lug30.mesh.faces.find(f => (f.kind === 'plane' || f.exact?.kind === 'plane')
+    && dot(f.exact?.kind === 'plane' ? f.exact.n : f.normal, wallNormal) < -0.9999);
+  assert.ok(mated30, 'aligned lug should have a face opposing the 30 deg wall normal');
+  const wallD = dot(wallFace.exact?.kind === 'plane' ? wallFace.exact.o : wallFace.centroid, wallNormal);
+  const lugD = dot(mated30.exact?.kind === 'plane' ? mated30.exact.o : mated30.centroid, wallNormal);
+  near(lugD - wallD, 0, 1e-3);
+
+  // Coplanar align onto 30° wall (normals point same way!)
+  const coplanar30Bodies = bodiesOf(align.build!(draftCtx, { ...picked30, orientation: 'coplanar', gap: 0 }));
+  const lug30Cop = coplanar30Bodies[lugIdx];
+  const copFace = lug30Cop.mesh.faces.find(f => (f.kind === 'plane' || f.exact?.kind === 'plane')
+    && dot(f.exact?.kind === 'plane' ? f.exact.n : f.normal, wallNormal) > 0.9999
+    && Math.abs(dot(f.exact?.kind === 'plane' ? f.exact.o : f.centroid, wallNormal) - wallD) < 1e-3);
+  assert.ok(copFace, 'coplanar aligned lug should have its mated face coplanar with the 30 deg wall');
+
+  // 2) 45° oblique split wall: box [0..40, 0..30, 0..40] split by plane x + z = 40 (normal [1, 0, 1]/sqrt(2))
+  let splitDoc = make('box', emptyDoc(), { w: 40, d: 30, h: 40, x: 0, y: 0, z: 0 });
+  splitDoc = withNode(splitDoc, { kind: 'split', parent: { node: 1, side: 'solid' }, axis: 'x', at: 40 / Math.SQRT2, normal: [1, 0, 1], outputSide: 'negative' });
+  splitDoc = make('box', splitDoc, { w: 20, d: 8, h: 6, x: 70, y: 10, z: 0 });
+  const splitBodies = bodiesOf(splitDoc);
+  const rampIdx = 0, blockIdx = 1;
+  const rampFaceIdx = splitBodies[rampIdx].mesh.faces.findIndex(f => {
+    const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+    return n !== null && Math.abs(n[0] - Math.SQRT1_2) < 1e-3 && Math.abs(n[2] - Math.SQRT1_2) < 1e-3;
+  });
+  assert.ok(rampFaceIdx >= 0, '45 deg split ramp face should be found');
+  const rampFace = splitBodies[rampIdx].mesh.faces[rampFaceIdx];
+  const rampN = rampFace.exact?.kind === 'plane' ? rampFace.exact.n : rampFace.normal;
+  const rampD = dot(rampFace.exact?.kind === 'plane' ? rampFace.exact.o : rampFace.centroid, rampN);
+  const blockBottom = faceAt(splitBodies[blockIdx], [0, 0, -1]);
+
+  // Pre-selected 2-face align workflow!
+  const twoFaceCtx: Ctx = {
+    doc: splitDoc,
+    bodies: splitBodies,
+    selection: { faces: [{ body: blockIdx, face: blockBottom }, { body: rampIdx, face: rampFaceIdx }], edges: [], bodies: [] },
+  };
+  assert.ok(align.available(twoFaceCtx).ok);
+  const defaults45 = align.defaults!(twoFaceCtx);
+  assert.equal(defaults45.target, 'face');
+  assert.equal(defaults45.orientation, 'flush');
+
+  // Positive clearance gap = +4 mm, spinDeg = 0°
+  const clearBodies = bodiesOf(align.build!(twoFaceCtx, { ...defaults45, gap: 4, spinDeg: 0 }));
+  const clearBlock = clearBodies[blockIdx];
+  const clearMated = clearBlock.mesh.faces.find(f => dot(f.exact?.kind === 'plane' ? f.exact.n : f.normal, rampN) < -0.9999)!;
+  assert.ok(clearMated);
+  near(dot(clearMated.exact?.kind === 'plane' ? clearMated.exact.o : clearMated.centroid, rampN) - rampD, 4, 1e-3);
+
+  // Negative embed gap = -2.5 mm, spinDeg = 90° around the 45° ramp normal!
+  // Before spin, the 20x8x6 block has its 20mm long side along the slope and 8mm side along Y.
+  // After spinDeg = 90° around rampN, the 20mm long side turns to lie along Y (Y span = 20 mm instead of 8 mm)!
+  const spin0Y = clearBlock.mesh.bounds.max[1] - clearBlock.mesh.bounds.min[1];
+  near(spin0Y, 8, 1e-2);
+
+  const spunBodies = bodiesOf(align.build!(twoFaceCtx, { ...defaults45, gap: -2.5, spinDeg: 90 }));
+  const spunBlock = spunBodies[blockIdx];
+  const spunMated = spunBlock.mesh.faces.find(f => dot(f.exact?.kind === 'plane' ? f.exact.n : f.normal, rampN) < -0.9999)!;
+  assert.ok(spunMated);
+  near(dot(spunMated.exact?.kind === 'plane' ? spunMated.exact.o : spunMated.centroid, rampN) - rampD, -2.5, 1e-3);
+  const spin90Y = spunBlock.mesh.bounds.max[1] - spunBlock.mesh.bounds.min[1];
+  near(spin90Y, 20, 1e-2);
+});
+
+test('Arbitrary-Normal Align supports cylindrical and conical concentric (coaxial) alignment', () => {
+  // 1) Cylinder-to-Cylinder concentric align onto a 35° tilted cylinder
+  let doc = make('cylinder', emptyDoc(), { r: 10, h: 30, x: 0, y: 0, z: 0 });
+  doc = withNode(doc, { kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'y', angle: 35, pivot: [0, 0, 15] });
+  doc = make('cylinder', doc, { r: 5, h: 16, x: 50, y: 20, z: 5 });
+  const bodies = bodiesOf(doc);
+  const hostIdx = 0, pinIdx = 1;
+  const hostCylFace = bodies[hostIdx].mesh.faces.findIndex(f => f.exact?.kind === 'cylinder');
+  const pinCylFace = bodies[pinIdx].mesh.faces.findIndex(f => f.exact?.kind === 'cylinder');
+  assert.ok(hostCylFace >= 0 && pinCylFace >= 0);
+
+  const cylCtx: Ctx = { doc, bodies, selection: { faces: [{ body: pinIdx, face: pinCylFace }], edges: [], bodies: [] } };
+  assert.ok(align.available(cylCtx).ok);
+  const pickedCyl = align.onPick!(cylCtx, align.defaults!(cylCtx), { face: { body: hostIdx, face: hostCylFace }, edge: null }) as Values;
+  assert.equal(pickedCyl.orientation, 'coplanar');
+  const alignedCylDoc = align.build!(cylCtx, { ...pickedCyl, spinDeg: 45, gap: 3 });
+  const alignedCylBodies = bodiesOf(alignedCylDoc);
+  const hostCylAfter = alignedCylBodies[hostIdx].mesh.faces.findIndex(f => f.exact?.kind === 'cylinder');
+  const pinCylAfter = alignedCylBodies[pinIdx].mesh.faces.findIndex(f => f.exact?.kind === 'cylinder');
+  const mCyl = measureBetween(alignedCylBodies[hostIdx].mesh, { body: hostIdx, face: hostCylAfter }, alignedCylBodies[pinIdx].mesh, { body: pinIdx, face: pinCylAfter });
+  assert.ok(mCyl.axes?.coaxial, `cylinders should be coaxial: ${JSON.stringify(mCyl.axes)}`);
+
+  // 2) Cone-to-Cone coaxial align onto a 40° tilted cone frustum
+  let coneDoc = make('cone', emptyDoc(), { r: 12, rt: 6, h: 24, x: 0, y: 0, z: 0 });
+  const coneSolidRef = bodiesOf(coneDoc)[0].ref!;
+  coneDoc = withNode(coneDoc, { kind: 'rotate', parent: coneSolidRef, axis: 'x', angle: 40, pivot: [0, 0, 12] });
+  coneDoc = make('cone', coneDoc, { r: 8, rt: 4, h: 16, x: 45, y: -15, z: 0 });
+  const coneBodies = bodiesOf(coneDoc);
+  const hostConeFace = coneBodies[0].mesh.faces.findIndex(f => !!f.revolutionAxis);
+  const pinConeFace = coneBodies[1].mesh.faces.findIndex(f => !!f.revolutionAxis);
+  assert.ok(hostConeFace >= 0 && pinConeFace >= 0, 'both cones should expose revolutionAxis');
+
+  const coneCtx: Ctx = {
+    doc: coneDoc,
+    bodies: coneBodies,
+    selection: { faces: [{ body: 1, face: pinConeFace }, { body: 0, face: hostConeFace }], edges: [], bodies: [] },
+  };
+  assert.ok(align.available(coneCtx).ok);
+  const alignedConeBodies = bodiesOf(align.build!(coneCtx, align.defaults!(coneCtx)));
+  const hostAxis = alignedConeBodies[0].mesh.faces.find(f => !!f.revolutionAxis)!.revolutionAxis!;
+  const pinAxis = alignedConeBodies[1].mesh.faces.find(f => !!f.revolutionAxis)!.revolutionAxis!;
+  // Axes must be parallel and collinear (perpendicular distance ~ 0)
+  near(Math.abs(dot(hostAxis.a, pinAxis.a)), 1, 1e-4);
+  const diff = sub(pinAxis.c, hostAxis.c);
+  const perpDist = len(sub(diff, hostAxis.a.map(v => v * dot(diff, hostAxis.a)) as [number, number, number]));
+  near(perpDist, 0, 1e-3);
+});
+
+test('Point-to-Point & Edge-to-Edge Snap Move snaps vertices and edge midpoints with optional axis lock', async () => {
+  let doc = make('box', emptyDoc(), { w: 20, d: 10, h: 10, x: 0, y: 0, z: 0 });
+  doc = make('box', doc, { w: 12, d: 8, h: 6, x: 45, y: 22, z: 14 });
+  const bodies = bodiesOf(doc);
+
+  // 1) Point-to-Point vertex snap (pre-selected pair: B1 min corner [45,22,14] -> B0 max corner [20,10,10])
+  const vSrc = { body: 1, at: [45, 22, 14] as [number, number, number] };
+  const vDst = { body: 0, at: [20, 10, 10] as [number, number, number] };
+  const vCtx: Ctx = { doc, bodies, selection: { faces: [], edges: [], bodies: [], vertices: [vSrc, vDst] } };
+  assert.ok(snapMove.available(vCtx).ok);
+  const vSnapped = bodiesOf(snapMove.build!(vCtx, snapMove.defaults!(vCtx)));
+  assert.deepEqual(round(vSnapped[1].mesh.bounds.min), [20, 10, 10]);
+
+  // 2) Point-to-Point with X-only axis lock (only X moves from 45 -> 20; Y stays 22, Z stays 14)
+  const vLockedX = bodiesOf(snapMove.build!(vCtx, { ...snapMove.defaults!(vCtx), axisLock: 'x' }));
+  assert.deepEqual(round(vLockedX[1].mesh.bounds.min), [20, 22, 14]);
+
+  // 3) Point-to-Point via interactive onPick (1 vertex selected -> click target vertex)
+  const vOneCtx: Ctx = { doc, bodies, selection: { faces: [], edges: [], bodies: [], vertices: [vSrc] } };
+  const pickedVertex = snapMove.onPick!(vOneCtx, snapMove.defaults!(vOneCtx), { face: null, edge: null, vertex: vDst }) as Values;
+  assert.ok(!('error' in pickedVertex));
+  const vPickedOut = bodiesOf(snapMove.build!(vOneCtx, { ...pickedVertex, axisLock: 'xy' }));
+  assert.deepEqual(round(vPickedOut[1].mesh.bounds.min), [20, 10, 14]);
+
+  // 4) Edge-to-Edge midpoint snap (B1 edge 0 midpoint -> B0 edge 0 midpoint)
+  const eSrc = { body: 1, edge: 0 }, eDst = { body: 0, edge: 0 };
+  const srcMidBefore = edgeAnchorPoint(bodies[1].mesh, 0, 'midpoint')!;
+  const dstMid = edgeAnchorPoint(bodies[0].mesh, 0, 'midpoint')!;
+  const eCtx: Ctx = { doc, bodies, selection: { faces: [], edges: [eSrc, eDst], bodies: [] } };
+  assert.ok(snapMove.available(eCtx).ok);
+  const eSnappedDoc = snapMove.build!(eCtx, snapMove.defaults!(eCtx));
+  const eSnappedBodies = bodiesOf(eSnappedDoc);
+  const expectedOffset = [dstMid[0] - srcMidBefore[0], dstMid[1] - srcMidBefore[1], dstMid[2] - srcMidBefore[2]];
+  assert.deepEqual(round(eSnappedBodies[1].mesh.bounds.min), round([45 + expectedOffset[0], 22 + expectedOffset[1], 14 + expectedOffset[2]]));
+
+  // 5) AI chat run_command supports snap-move with two named edges
+  const srcEdgeName = bodies[1].mesh.edges[0].names[0];
+  const dstEdgeName = bodies[0].mesh.edges[0].names[0];
+  const chatRes = await dispatchTool({ doc, bodies }, 'run_command', {
+    command: 'snap-move',
+    edges: [srcEdgeName, dstEdgeName],
+    values: { sourceAnchor: 'midpoint', targetAnchor: 'midpoint', axisLock: 'z' },
+  }, evalChat);
+  assert.equal(chatRes.isError, false, chatRes.content);
+  near(chatRes.state.bodies[1].mesh.bounds.min[0], 45, 1e-3);
+  near(chatRes.state.bodies[1].mesh.bounds.min[1], 22, 1e-3);
+  near(chatRes.state.bodies[1].mesh.bounds.min[2], 14 + expectedOffset[2], 1e-3);
+});
+
+test('Oblique Face Align (spin + negative gap), linked AlignNode (spin + coplanar + negative gap), and Snap Move roundtrip .bcad', async () => {
+  // Part A: 45° split ramp + block aligned with spinDeg=90, gap=-2 + block snapped via snap-move
+  let doc = make('box', emptyDoc(), { w: 40, d: 30, h: 40, x: 0, y: 0, z: 0 });
+  doc = withNode(doc, { kind: 'split', parent: { node: 1, side: 'solid' }, axis: 'x', at: 40 / Math.SQRT2, normal: [1, 0, 1], outputSide: 'negative' });
+  doc = make('box', doc, { w: 20, d: 8, h: 6, x: 70, y: 10, z: 0 });
+  let bodies = bodiesOf(doc);
+  const rampFaceIdx = bodies[0].mesh.faces.findIndex(f => {
+    const n = f.exact?.kind === 'plane' ? f.exact.n : f.normal;
+    return Math.abs(n[0] - Math.SQRT1_2) < 1e-3 && Math.abs(n[2] - Math.SQRT1_2) < 1e-3;
+  });
+  const blockBottom = faceAt(bodies[1], [0, 0, -1]);
+  const alignCtx: Ctx = { doc, bodies, selection: { faces: [{ body: 1, face: blockBottom }, { body: 0, face: rampFaceIdx }], edges: [], bodies: [] } };
+  doc = align.build!(alignCtx, { ...align.defaults!(alignCtx), spinDeg: 90, gap: -2 });
+
+  // Also add a third box and Snap-Move it onto the ramp's bottom-back corner
+  doc = make('box', doc, { w: 10, d: 10, h: 10, x: 90, y: 50, z: 25 });
+  bodies = bodiesOf(doc);
+  const snapCtx: Ctx = {
+    doc,
+    bodies,
+    selection: {
+      faces: [],
+      edges: [],
+      bodies: [],
+      vertices: [{ body: 2, at: [90, 50, 25] }, { body: 0, at: [0, 30, 0] }],
+    },
+  };
+  doc = snapMove.build!(snapCtx, snapMove.defaults!(snapCtx));
+
+  const beforeBodies = bodiesOf(doc);
+  const reopened = await readStudioFile(encodeStudioFile(doc));
+  assert.ok(!('error' in reopened), 'error' in reopened ? reopened.error : '');
+  const afterBodies = bodiesOf(reopened.doc);
+  assert.equal(afterBodies.length, beforeBodies.length);
+  for (let i = 0; i < beforeBodies.length; i++) {
+    assert.deepEqual(round(afterBodies[i].mesh.bounds.min), round(beforeBodies[i].mesh.bounds.min));
+    assert.deepEqual(round(afterBodies[i].mesh.bounds.max), round(beforeBodies[i].mesh.bounds.max));
+    near(afterBodies[i].volume!, beforeBodies[i].volume!, 1e-2);
+  }
+
+  // Part B: Linked cardinal AlignNode with orientation='coplanar', spinDeg=90, negative gap=-1.5 roundtrips .bcad
+  let linkedDoc = make('box', emptyDoc(), { w: 20, d: 10, h: 8, x: 0, y: 0, z: 0 });
+  linkedDoc = make('box', linkedDoc, { w: 16, d: 6, h: 6, x: 50, y: 20, z: 12 });
+  const lb = bodiesOf(linkedDoc);
+  const lCtx: Ctx = {
+    doc: linkedDoc,
+    bodies: lb,
+    selection: { faces: [{ body: 1, face: faceAt(lb[1], [0, 0, 1]) }, { body: 0, face: faceAt(lb[0], [0, 0, 1]) }], edges: [], bodies: [] },
+  };
+  const linkedAligned = align.build!(lCtx, { ...align.defaults!(lCtx), orientation: 'coplanar', spinDeg: 90, gap: -1.5 });
+  assert.equal(linkedAligned.nodes.at(-1)?.kind, 'align');
+  const linkedReopened = await readStudioFile(encodeStudioFile(linkedAligned));
+  assert.ok(!('error' in linkedReopened), 'error' in linkedReopened ? linkedReopened.error : '');
+  const linkedBefore = bodiesOf(linkedAligned);
+  const linkedAfter = bodiesOf(linkedReopened.doc);
+  // Top face of box 1 is coplanar with top of box 0 (Z=8) shifted by gap -1.5 -> max Z = 6.5; spun 90° -> X span 6, Y span 16!
+  near(linkedAfter[1].mesh.bounds.max[2], 6.5, 1e-3);
+  near(linkedAfter[1].mesh.bounds.max[0] - linkedAfter[1].mesh.bounds.min[0], 6, 1e-3);
+  near(linkedAfter[1].mesh.bounds.max[1] - linkedAfter[1].mesh.bounds.min[1], 16, 1e-3);
+  assert.deepEqual(round(linkedAfter[1].mesh.bounds.min), round(linkedBefore[1].mesh.bounds.min));
 });

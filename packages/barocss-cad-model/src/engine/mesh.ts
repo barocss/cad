@@ -33,6 +33,8 @@ export interface DisplayFace { nativeFaces?: NativeDisplayFace[]; index: number;
   curvedBoundary?: true;
   /** The face's exact surface where the kernel knows it (A6.3: datums and measures to rounding, not to the Float32 mesh): a plane (a point, the normal out of the face) or a cylinder (a point on the axis, its direction, the radius). */
   exact?: { kind: 'plane'; o: Vec3; n: Vec3 } | { kind: 'cylinder'; c: Vec3; a: Vec3; r: number; out?: 1 | -1 };
+  /** Exact axis of a conical/revolved ruled face (a point on the axis and its unit direction). */
+  revolutionAxis?: { c: Vec3; a: Vec3 };
   /** Diameter in millimetres, verified on the current group of native B-rep faces. */
   nativeBoreDiameter?: number;
   /** Area in square millimetres of the full native source face, verified for one cylindrical member. */
@@ -502,9 +504,16 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
             const diameter = checkBore(members.map(id => faceById.get(id)!));
             if (diameter !== undefined) df.nativeBoreDiameter = diameter;
           }
+        } else if (g.kind === 'plane' && !df.exact) {
+          const sign = dot(g.n, df.normal) < 0 ? -1 : 1;
+          df.exact = { kind: 'plane', o: [...g.o], n: [g.n[0] * sign, g.n[1] * sign, g.n[2] * sign] };
         }
       } catch { /* A general or unresolved native surface has no verified bore. */ }
-      if (radius === undefined && face.surface.kind === 'surface') { const r = revolutionOf(face.surface, 100); if (r?.profile.kind === 'arc' && Math.abs(r.profile.c[0]) < 1e-9 * (1 + r.profile.r)) radius = r.profile.r; }
+      if (radius === undefined && face.surface.kind === 'surface') {
+        const r = revolutionOf(face.surface, 100);
+        if (r?.profile.kind === 'arc' && Math.abs(r.profile.c[0]) < 1e-9 * (1 + r.profile.r)) radius = r.profile.r;
+        else if (!df.exact && r?.profile.kind === 'line') df.revolutionAxis = { c: [...r.c], a: [...r.a] };
+      }
       if (radius !== undefined) df.radius = radius;
       // (O59: the edge-sag bound is exact only at constant curvature along circles; a freeform face is measured instead.)
       // (Measured only on request, measureChords: twenty times the tessellation's own time.)

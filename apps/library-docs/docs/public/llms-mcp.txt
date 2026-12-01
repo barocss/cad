@@ -1300,7 +1300,7 @@ when it is raised. A code raised in several places has more messages than the on
 |---|---|---|
 | `[ACTUATOR_INPUT]` | `robot` | unit "…" is not known (…) |
 | `[ALIGN_PICK]` | `app` | Could not read geometry bounds for …. |
-| `[ALIGN_TURN]` | `app` | The faces must face along X, Y or Z for the body to be turned onto it: turn it first (Rotate). |
+| `[ALIGN_TURN]` | `app` | The picked faces have invalid normal or axis directions. |
 | `[APPROVAL_IS_THE_USERS]` | `team` | …: only the user moves a baseline |
 | `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |

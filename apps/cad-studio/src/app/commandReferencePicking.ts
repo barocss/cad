@@ -74,7 +74,7 @@ export function createCommandReferencePicking({ model, command, selection, onNot
     if (!picked || typeof picked.error === 'string') {
       const hint = typeof picked?.error === 'string' ? picked.error
         : mirror ? (current.values.pickPlane === 'yes' ? 'Click an original planar face normal to X, Y or Z, not an edge or vertex. Cancel plane pick restores the previous preview.' : 'Use Pick plane and click an original planar face normal to X, Y or Z.')
-        : split ? 'Pick an original planar face normal to X, Y or Z. For a tilted plane, choose Any direction and enter its Normal X/Y/Z and At values.' : 'Pick an original planar face on another body.';
+        : split ? 'Pick an original planar face normal to X, Y or Z. For a tilted plane, choose Any direction and enter its Normal X/Y/Z and At values.' : 'Pick a planar, cylindrical, or conical face on another body.';
       setToast({ title: `${current.cmd.label} ${split || mirror ? 'plane' : 'target'} not selected`, hint, detail: '', inputPick: current.cmd });
       return true;
     }

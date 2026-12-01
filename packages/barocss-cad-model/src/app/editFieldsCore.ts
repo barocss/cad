@@ -496,6 +496,22 @@ export function editFieldsCore(
     }
     case 'align':
       number('gap', 'Gap', 'mm', n => (n as typeof node).gap, (n, gap) => ({ ...(n as typeof node), gap }));
+      number('spinDeg', 'Spin', '°', n => (n as typeof node).spinDeg ?? 0, (n, spinDeg) => {
+        const next = { ...(n as typeof node) };
+        if (spinDeg === 0) delete next.spinDeg;
+        else next.spinDeg = spinDeg;
+        return next;
+      });
+      out.push({
+        kind: 'choice', key: 'orientation', label: 'Orientation', options: [{ value: 'flush', label: 'Flush (opposing)' }, { value: 'coplanar', label: 'Coplanar (same side)' }],
+        get: n => self<typeof node>(n).orientation ?? 'flush', set: (n, value) => {
+          if (value !== 'flush' && value !== 'coplanar') return [...n];
+          const next = { ...self<typeof node>(n) };
+          if (value === 'flush') delete next.orientation;
+          else next.orientation = value;
+          return replace(n, i, next);
+        },
+      });
       out.push({
         kind: 'choice', key: 'lineUp', label: 'Line up', options: [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }],
         get: n => self<typeof node>(n).lineUp, set: (n, value) => {

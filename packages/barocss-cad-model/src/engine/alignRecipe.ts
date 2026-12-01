@@ -2,7 +2,7 @@ import { CadPartLimits } from '@barocss/cad';
 import { NODE_EXTRA_FIELDS } from '../doc/types';
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const recipeFields = new Set(['kind', 'version', 'parent', 'source', 'target', 'gap', 'lineUp']);
+const recipeFields = new Set(['kind', 'version', 'parent', 'source', 'target', 'gap', 'lineUp', 'orientation', 'spinDeg']);
 const faceFields = new Set(['feature', 'face', 'axis', 'sign']);
 const targetFields = new Set([...faceFields, 'body']);
 
@@ -21,8 +21,14 @@ function faceValid(value: unknown, fields: Set<string>, producer: unknown): bool
 
 export function alignRecipeProblem(node: Record<string, unknown>, index: number, nodes: readonly unknown[]): string | null {
   if (node.version !== 1 || Object.keys(node).some(key => !recipeFields.has(key) && !(NODE_EXTRA_FIELDS as readonly string[]).includes(key))) return 'Align: the saved recipe is invalid.';
-  if (typeof node.gap !== 'number' || !Number.isFinite(node.gap) || node.gap < 0 || node.gap > CadPartLimits.length
-    || (node.lineUp !== 'touch' && node.lineUp !== 'centre')) return 'Align: enter a bounded nonnegative Gap and a Line up option.';
+  if (typeof node.gap !== 'number' || !Number.isFinite(node.gap) || Math.abs(node.gap) > CadPartLimits.length
+    || (node.lineUp !== 'touch' && node.lineUp !== 'centre')) return 'Align: enter a bounded Gap and a Line up option.';
+  if (node.orientation !== undefined && node.orientation !== 'flush' && node.orientation !== 'coplanar') {
+    return 'Align: choose orientation flush or coplanar.';
+  }
+  if (node.spinDeg !== undefined && (typeof node.spinDeg !== 'number' || !Number.isFinite(node.spinDeg) || Math.abs(node.spinDeg) > 360)) {
+    return 'Align: enter a Spin angle from −360° to 360°.';
+  }
   const parent = bodyIndex(node.parent, index), target = record(node.target) ? bodyIndex(node.target.body, index) : null;
   if (parent === null || target === null || parent === target || !faceValid(node.source, faceFields, nodes[parent])
     || !faceValid(node.target, targetFields, nodes[target])) return 'Align: select named native faces on two preceding solids.';

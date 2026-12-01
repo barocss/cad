@@ -15,6 +15,7 @@ const mirror = findCmd('mirror');
 const align = findCmd('align');
 const distribute = findCmd('distribute');
 const placeOnFace = findCmd('place-on-face');
+const snapMove = findCmd('snap-move');
 const union = findCmd('union');
 const difference = findCmd('difference');
 const intersect = findCmd('intersect');
@@ -68,13 +69,28 @@ export interface ContextualActionChip {
 export function contextualActionChips(ctx: Ctx, current: boolean): ContextualActionChip[] {
   if (!current || ctx.direct?.length) return [];
   const { faces, edges, bodies, vertices, sketches } = ctx.selection;
-  if (vertices?.length || sketches?.length) return [];
+  if (sketches?.length) return [];
 
   const chips: ContextualActionChip[] = [];
   const pushIfAvailable = (cmd: Command | undefined, label = cmd?.label ?? '') => {
     if (!cmd) return;
     if (cmd.available(ctx).ok) chips.push({ command: cmd, label });
   };
+
+  // Two vertices or vertex+edge across two bodies -> Snap Move
+  if (vertices?.length) {
+    if (!faces.length && !bodies.length && ((vertices.length === 2 && !edges.length && vertices[0].body !== vertices[1].body)
+      || (vertices.length === 1 && edges.length === 1 && vertices[0].body !== edges[0].body))) {
+      pushIfAvailable(snapMove, 'Snap Move');
+    }
+    return chips;
+  }
+
+  // Two faces across two bodies -> Align
+  if (!edges.length && !bodies.length && faces.length === 2 && faces[0].body !== faces[1].body) {
+    pushIfAvailable(align, 'Align');
+    return chips;
+  }
 
   // Single face selected -> Sketch, Hole, Offset face, Shell
   if (!edges.length && !bodies.length && faces.length === 1) {
@@ -85,6 +101,12 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     pushIfAvailable(hole, 'Hole');
     pushIfAvailable(offsetFace, 'Offset');
     pushIfAvailable(shell, 'Shell');
+    return chips;
+  }
+
+  // Two edges across two bodies -> Snap Move
+  if (!faces.length && !bodies.length && edges.length === 2 && edges[0].body !== edges[1].body) {
+    pushIfAvailable(snapMove, 'Snap Move');
     return chips;
   }
 

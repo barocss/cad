@@ -245,7 +245,7 @@ export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApp
   const statusContract = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'stale'
     : active.preview === 'ok' ? 'ready' : active.preview === 'error' ? 'invalid' : active.preview === 'busy' ? 'busy' : 'empty';
   const statusLabel = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'formula'
-    : active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : 'pick face') : 'refused';
+    : active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : active.cmd.id === 'snap-move' ? 'pick point/edge' : 'pick face') : 'refused';
   return (
     <div className="card hud" role="dialog" aria-label={active.fillet ? 'Fillet' : active.cmd.label}>
       <div className="hud-title"><Icon name={commandIconName(active.cmd.id, active.cmd.icon)} small className="accent" />{active.fillet ? 'Fillet' : active.cmd.label}
@@ -329,6 +329,30 @@ export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApp
       )}
       {active.preview === 'error' && active.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(active) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && active.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && active.error.code === 'DRAFT_ANGLE') && !(active.error.historyField && (interiorProblems[active.error.historyField as FilletInteriorKey] || active.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? active.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
       <div className="hud-actions">
+        {active.cmd.id === 'align' && active.values.target === 'face' && (
+          <>
+            <Button variant="ghost" aria-label="Spin -90 degrees"
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+              onClick={() => {
+                const cur = Number(active.values.spinDeg ?? 0);
+                const next = (((cur - 90) % 360) + 360) % 360;
+                onChange('spinDeg', next, active);
+              }}>−90°</Button>
+            <Button variant="ghost" aria-label="Spin +90 degrees"
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+              onClick={() => {
+                const cur = Number(active.values.spinDeg ?? 0);
+                const next = (((cur + 90) % 360) + 360) % 360;
+                onChange('spinDeg', next, active);
+              }}>+90°</Button>
+            <Button variant="ghost" aria-label="Flip orientation"
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+              onClick={() => {
+                const next = active.values.orientation === 'coplanar' ? 'flush' : 'coplanar';
+                onChange('orientation', next, active);
+              }}>Flip</Button>
+          </>
+        )}
         {active.cmd.id === 'mirror' && <Button variant="ghost" aria-pressed={pickingMirrorPlane}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
           onClick={() => onChange('pickPlane', pickingMirrorPlane ? '' : 'yes')}>{pickingMirrorPlane ? 'Cancel plane pick' : 'Pick plane'}</Button>}

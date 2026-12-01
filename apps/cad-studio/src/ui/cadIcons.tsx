@@ -162,6 +162,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-align': <>{block(0, 0, 0, 1, 1, 0.38, { accent: i => i === 2 })}<g transform="translate(0 -6.2)">{block(0.22, 0.22, 0.38, 0.78, 0.78, 0.8)}</g>{arrow([12, 0.9], [12, 4.6])}</>,
   // Three blocks evenly spaced between two fixed outer guides.
   'cad-distribute': <>{ac('M3.2 3.5v17M20.8 3.5v17')}{face('M5.4 7h2.8v10H5.4z', TONE.left)}{line('M5.4 7h2.8v10H5.4z')}{face('M10.4 5.5h3.2v13h-3.2z', 0, true)}{ac('M10.4 5.5h3.2v13h-3.2z')}{face('M15.8 7h2.8v10h-2.8z', TONE.right)}{line('M15.8 7h2.8v10h-2.8z')}</>,
+  // A source point snapped along an arrow onto a target corner point.
+  'cad-snap': <>{face('M3 13.5h6.5V20H3z', TONE.left)}{line('M3 13.5h6.5V20H3z')}{face('M14.5 4H21v6.5h-6.5z', TONE.right)}{line('M14.5 4H21v6.5h-6.5z')}<circle cx="9.5" cy="13.5" r="2.1" className="acf ac" /><circle cx="14.5" cy="10.5" r="2.1" fill="currentColor" stroke="none" />{ac('M9.5 13.5L14.5 10.5')}</>,
   // A hex head bolt: the head, the shank with cosmetic thread lines.
   'cad-fastener': <>{cylinder(0.5, 0.18, -0.95, 0.35, 0.18)}{prism([[0.12, 0.35], [0.88, 0.35], [0.88, 0.62], [0.12, 0.62]], 0.12, 0.88)}{ac('M10.6 15.4l2.8 1.4M10.6 17.6l2.8 1.4M10.6 19.8l2.8 1.4')}</>,
   // A block and its copy beside it.
