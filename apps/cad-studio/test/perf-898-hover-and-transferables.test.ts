@@ -202,10 +202,10 @@ test('perf #898: GpuRenderer reuses edge highlight GPU buffers across face hover
   assert.equal(h.internal.bodies[0].surface.geometry.fillColorsCalls, fillsBefore);
   assert.equal(h.internal.bodies[0].surface.geometry.setColorsCalls, setsBefore);
 
-  // Hovering a different edge DOES rebuild highlights.
+  // Hovering a different edge adds the hover highlight without disposing the unchanged picked highlight (#915).
   h.api.setState(baseView({ selectedEdges: [{ body: 0, edge: 0 }], hoverEdge: { body: 0, edge: 1 } }));
-  assert.equal(firstGeo.disposed, 1, 'old highlight geometry disposed when edgeState changes');
-  assert.equal(h.internal.bodies[0].highlights.length, 2, 'hovered + picked highlights created');
+  assert.equal(firstGeo.disposed, 0, 'unchanged picked highlight geometry retained when only hoverEdge changes');
+  assert.equal(h.internal.bodies[0].highlights.length, 2, 'hovered + picked highlights present');
 
   // Theme switch rebuilds highlight with updated theme colors.
   const preThemeGeos = h.internal.bodies[0].highlights.map(m => m.geometry);

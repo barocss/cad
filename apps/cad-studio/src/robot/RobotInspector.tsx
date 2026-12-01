@@ -1,10 +1,12 @@
+import { useRef } from 'react';
 import { RobotWorkspacePanel } from './RobotWorkspacePanel';
 import { convexHull } from '@barocss/cad';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import { motionOf } from '@barocss/cad-model/robot/motion';
 import { sweepLinks } from '@barocss/cad-model/robot/sweep';
-import { sweepTimed } from '@barocss/cad-model/robot/ccd';
+import { sweepTimed, type TimedSweep } from '@barocss/cad-model/robot/ccd';
+import { collectRobotPartMeshes, type EngineClient } from '../engine/client';
 import { JointsPanelLive } from '../ui/JointsPanelLive';
 import { draftPath, pathLimits, refuseMotionSweep, timedMotion, type LoopMotionContext } from '../state/motion';
 import { poseKinematics, type useJoints } from '../state/useJoints';
@@ -24,10 +26,12 @@ export interface RobotInspectorProps {
   chosenMotion: { duration?: number; problem?: string };
   video: { busy: boolean; record(seconds: number, draw: (time: number) => void, name: string): Promise<void> };
   changes: RobotInspectorChanges;
+  engine?: EngineClient;
 }
 
 /** Existing joints/motion inspector, using the assembly's robot export controller. */
-export function RobotInspector({ controller, motion: joints, loopMotionContext, chosenMotion, video, changes }: RobotInspectorProps) {
+export function RobotInspector({ controller, motion: joints, loopMotionContext, chosenMotion, video, changes, engine }: RobotInspectorProps) {
+  const pathCheckReq = useRef(0);
   const { model: { doc, bodies, instanceBodies }, fileName, onNotice: setToast, jointTree, robotReady, linkInertias, jointMasses,
     reportMotionError, exportUrdfFile, exportMjcfFile, exportSdfFile, exportUsdFile } = controller;
   const { poseStore, jointInputStore, readJointInputs, setJointValues, jointPlaying, setJointPlaying, pathCheck, setPathCheck,
@@ -67,22 +71,36 @@ export function RobotInspector({ controller, motion: joints, loopMotionContext, 
           } catch (error) { reportMotionError(error); }
         }} onClearWaypoints={() => { setJointWaypoints([]); setPathCheck(null); }}
         workspacePanel={<RobotWorkspacePanel tree={jointTree} readBodies={p => p === BASE ? bodies : instanceBodies.get(p)?.bodies}
-          ready={robotReady} workspace={workspace} onChange={setWorkspace} fileName={fileName} onNotice={setToast} />}
+          ready={robotReady} workspace={workspace} onChange={setWorkspace} fileName={fileName} onNotice={setToast} engine={engine} />}
         path={pathCheck} ready={robotReady}
         onCheckPath={() => {
           try { refuseMotionSweep(jointTree); }
           catch (error) { setToast({ title: 'Path check refused', hint: error instanceof Error ? error.message : String(error), detail: '' }); return; }
-          // (RM6, RM9a: the timed path from the solved pose through the waypoints to the sliders', the links as placed; each
-          // segment a trapezoid within the joints' velocity limits — 1 rad/s or 100 mm/s where none is set — and twice that
-          // per second's acceleration; the whole path certified, or its time of impact.)
-          const links = sweepLinks(jointTree, p => p === BASE ? bodies : instanceBodies.get(p)?.bodies, pts => convexHull(pts).positions);
           const { limits, assumed } = pathLimits(jointTree);
-          const r = sweepTimed(jointTree, links, { waypoints: [{}, ...jointWaypoints, poseStore.get()], profile: 'trapezoid', limits });
-          const name = (l: string) => jointTree.links.find(x => x.id === l)?.name ?? l, total = r.segments.reduce((t, g) => t + g.duration, 0), n = r.segments.length;
-          const note = assumed.length ? `; no velocity limit on ${assumed.join(', ')}: 1 rad/s (100 mm/s) taken` : '';
-          setPathCheck(r.exhausted ? { contact: false, uncertified: true, text: `Not certified: the sweep ran out of its sample budget at t ${r.exhausted.t.toFixed(3)} s${n > 1 ? ` (segment ${r.exhausted.segment + 1} of ${n})` : ''}, least clearance ${r.minClearance ? `${r.minClearance.mm.toFixed(2)} mm` : 'none met'} (${r.samples} steps${note}); the path is neither clear nor in contact` }
-            : r.toi !== undefined ? { contact: true, text: `Contact ${name(r.links![0])} – ${name(r.links![1])} at ${(total > 0 ? r.toi / total * 100 : 0).toFixed(1)} % of the move, t ${r.toi.toFixed(3)} s${n > 1 ? ` (segment ${r.segment! + 1} of ${n})` : ''} (${r.samples} steps${note})` }
-            : { contact: false, text: `Clear: the whole move certified, ${total.toFixed(3)} s${n > 1 ? ` over ${n} segments` : ''} (${r.samples} steps${note})${r.minClearance ? `; least clearance ${r.minClearance.mm.toFixed(2)} mm at t ${r.minClearance.t.toFixed(3)} s, ${name(r.minClearance.links[0])} – ${name(r.minClearance.links[1])}` : ''}` });
+          const path = { waypoints: [{}, ...jointWaypoints, poseStore.get()], profile: 'trapezoid' as const, limits };
+          const formatSweep = (r: TimedSweep) => {
+            const name = (l: string) => jointTree.links.find(x => x.id === l)?.name ?? l, total = r.segments.reduce((t, g) => t + g.duration, 0), n = r.segments.length;
+            const note = assumed.length ? `; no velocity limit on ${assumed.join(', ')}: 1 rad/s (100 mm/s) taken` : '';
+            setPathCheck(r.exhausted ? { contact: false, uncertified: true, text: `Not certified: the sweep ran out of its sample budget at t ${r.exhausted.t.toFixed(3)} s${n > 1 ? ` (segment ${r.exhausted.segment + 1} of ${n})` : ''}, least clearance ${r.minClearance ? `${r.minClearance.mm.toFixed(2)} mm` : 'none met'} (${r.samples} steps${note}); the path is neither clear nor in contact` }
+              : r.toi !== undefined ? { contact: true, text: `Contact ${name(r.links![0])} – ${name(r.links![1])} at ${(total > 0 ? r.toi / total * 100 : 0).toFixed(1)} % of the move, t ${r.toi.toFixed(3)} s${n > 1 ? ` (segment ${r.segment! + 1} of ${n})` : ''} (${r.samples} steps${note})` }
+              : { contact: false, text: `Clear: the whole move certified, ${total.toFixed(3)} s${n > 1 ? ` over ${n} segments` : ''} (${r.samples} steps${note})${r.minClearance ? `; least clearance ${r.minClearance.mm.toFixed(2)} mm at t ${r.minClearance.t.toFixed(3)} s, ${name(r.minClearance.links[0])} – ${name(r.minClearance.links[1])}` : ''}` });
+          };
+          if (engine) {
+            const reqId = ++pathCheckReq.current;
+            const partMeshes = collectRobotPartMeshes(jointTree, p => p === BASE ? bodies : instanceBodies.get(p)?.bodies);
+            void engine.robotSweep({ tree: jointTree, partMeshes, path }).then(reply => {
+              if (pathCheckReq.current !== reqId) return;
+              if ('error' in reply) {
+                if (reply.error !== 'stopped') setToast({ title: 'Path check refused', hint: reply.error, detail: '' });
+                return;
+              }
+              formatSweep(reply.sweep);
+            });
+            return;
+          }
+          // Fallback when no worker engine is passed (e.g. isolated component unit tests).
+          const links = sweepLinks(jointTree, p => p === BASE ? bodies : instanceBodies.get(p)?.bodies, pts => convexHull(pts).positions);
+          formatSweep(sweepTimed(jointTree, links, path));
         }}
         onExportMjcf={exportMjcfFile}
         onExportSdf={exportSdfFile}

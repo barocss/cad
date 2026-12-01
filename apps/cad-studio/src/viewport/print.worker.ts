@@ -19,7 +19,26 @@ export type PrintWireDisplay = Omit<PrintDisplay, 'summary' | 'supportMesh'> & {
 };
 export type PrintReply = { request: number; display: PrintWireDisplay } | { request: number; error: string };
 let latest = 0, summaryKey = 0, cacheKey = '', model: PrintLayers | null = null, supportMesh: DisplayMesh | null = null;
-let heldSource: { key: number; meshes: DisplayMesh[] } | null = null;
+const MAX_HELD_SOURCES = 4;
+const heldSources = new Map<number, DisplayMesh[]>();
+
+function rememberSource(key: number, meshes: DisplayMesh[]): void {
+  heldSources.delete(key);
+  heldSources.set(key, meshes);
+  while (heldSources.size > MAX_HELD_SOURCES) {
+    const oldest = heldSources.keys().next().value;
+    if (oldest === undefined) break;
+    heldSources.delete(oldest);
+  }
+}
+
+function readSource(key: number): DisplayMesh[] | undefined {
+  const meshes = heldSources.get(key);
+  if (!meshes) return undefined;
+  heldSources.delete(key);
+  heldSources.set(key, meshes);
+  return meshes;
+}
 
 function printCacheKey(job: PrintRequest): string {
   const d = job.direction;
@@ -29,12 +48,12 @@ function printCacheKey(job: PrintRequest): string {
 export function handleMessage(event: MessageEvent<PrintRequest>): void {
   const job = event.data; latest = job.request;
   if (job.meshes !== undefined) {
-    heldSource = { key: job.sourceKey, meshes: job.meshes };
+    rememberSource(job.sourceKey, job.meshes);
   }
   setTimeout(() => {
     if (latest !== job.request) return;
     try {
-      const meshes = job.meshes ?? (heldSource?.key === job.sourceKey ? heldSource.meshes : undefined);
+      const meshes = job.meshes ?? readSource(job.sourceKey);
       if (!meshes?.length || !meshes.some(m => m.indices.length)) throw new Error('No visible solid mesh to preview.');
       if (job.layerHeight !== undefined && !(Number.isFinite(job.layerHeight) && job.layerHeight > 0)) throw new Error('Layer height must be a finite positive distance.');
       if (job.direction && (job.direction.some(x => !Number.isFinite(x)) || !(Math.hypot(...job.direction) > 0))) throw new Error('Build direction must be finite and nonzero.');

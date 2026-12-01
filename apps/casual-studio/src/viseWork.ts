@@ -1,6 +1,7 @@
 import { lookOf } from '@barocss/cad-model/app/bodies';
 import { encodeStudioFile } from '@barocss/cad-model/engine/container';
-import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { casualEngine } from './engineAdapter';
 import { defaultViseValues, gripHeight, readViseSource, viseDocumentAt, viseOpening, viseSource, type ViseValues } from './centeringVise';
 import { drawFixture, type FixtureBody, type FixturePart } from './fixtureViewport';
 
@@ -12,8 +13,7 @@ const fields = {gap:'opening',left:'leftGrip',right:'rightGrip'} as const;
 const partNames = { 'Vise base':'body', 'Left jaw':'left', 'Right jaw':'right' } as const;
 const fmt = (n:number) => String(Number(n.toPrecision(10)));
 
-function geometry(values: ViseValues) {
-  const doc = viseDocumentAt(values), res = evaluateDoc(doc,0,8);
+function geometryFromResult(values: ViseValues, doc: ReturnType<typeof viseDocumentAt>, res: EvalResult) {
   if (!res.ok || res.bodies.length !== 3) throw new Error('Vise geometry');
   const bodies: FixtureBody[] = res.bodies.map(b=>{
     const name = lookOf(doc,b).name as keyof typeof partNames;
@@ -23,6 +23,16 @@ function geometry(values: ViseValues) {
   const bounds = (part: FixturePart) => bodies.find(b=>b.part===part)!.mesh.bounds;
   const l = bounds('left'), r = bounds('right');
   return { values, doc, bodies, left:l.max[0], right:r.min[0], leftTop:l.max[2], rightTop:r.max[2] };
+}
+function geometry(values: ViseValues) {
+  const doc = viseDocumentAt(values);
+  return geometryFromResult(values, doc, casualEngine().evaluateSync(doc));
+}
+async function geometryAsync(values: ViseValues) {
+  const doc = viseDocumentAt(values);
+  const reply = await casualEngine().evaluateAsync('casual:vise', doc);
+  if (reply.stale) return null;
+  return geometryFromResult(values, doc, reply.result);
 }
 type Scene = ReturnType<typeof geometry>;
 
@@ -98,7 +108,7 @@ export function mountVise(root: HTMLElement, hooks: Hooks, values = defaultViseV
       row.className='sensor-row'; name.textContent=label; amount.textContent=value; row.append(name,amount); return row;
     }));
   }
-  function reset() { next=undefined; updateField(); error(); draw(); }
+  function reset() { casualEngine().cancel('casual:vise'); next=undefined; updateField(); error(); draw(); }
   function choose(id:Target) {
     if (id===target) return;
     hooks.touch(); status(draft()?'미적용 미리보기를 취소했어요.':''); target=id; reset();
@@ -108,19 +118,25 @@ export function mountVise(root: HTMLElement, hooks: Hooks, values = defaultViseV
     if (part && part in names) choose(part as Target);
   };
   root.querySelectorAll<HTMLButtonElement>('[data-target]').forEach(b=>b.onclick=()=>choose(b.dataset.target as Target));
-  field.oninput=()=>{hooks.touch();next=undefined;error();status();draw();};
+  field.oninput=()=>{casualEngine().cancel('casual:vise'); hooks.touch();next=undefined;error();status();draw();};
   get<HTMLFormElement>('form').onsubmit=event=>{
     event.preventDefault();
     if (target==='body') return;
+    casualEngine().cancel('casual:vise');
     hooks.touch(); next=undefined; status();
     const value=field.valueAsNumber, limits=target==='gap'?viseOpening:gripHeight;
-    if (!Number.isFinite(value)||value<limits.min||value>limits.max) error(`${limits.min}–${limits.max} mm 사이의 값을 입력하세요.`);
-    else if (value===current.values[fields[target]]) { error(); status('변경 없음'); }
+    if (!Number.isFinite(value)||value<limits.min||value>limits.max) { error(`${limits.min}–${limits.max} mm 사이의 값을 입력하세요.`); draw(); }
+    else if (value===current.values[fields[target]]) { error(); status('변경 없음'); draw(); }
     else {
-      try { next=geometry({...current.values,[fields[target]]:value}); error(); }
-      catch { error('미리보기를 계산하지 못했어요. 적용된 모델은 그대로예요.'); }
+      status('미리보기를 계산하는 중이에요…');
+      draw();
+      void geometryAsync({...current.values,[fields[target]]:value}).then(built => {
+        if (!built) return;
+        next=built; error(); status(); draw();
+      }).catch(() => {
+        error('미리보기를 계산하지 못했어요. 적용된 모델은 그대로예요.'); status(); draw();
+      });
     }
-    draw();
   };
   button('cancel').onclick=()=>{hooks.touch(); reset(); status('미리보기를 취소했어요.'); field.focus();};
   button('apply').onclick=()=>{

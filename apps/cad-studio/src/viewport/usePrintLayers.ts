@@ -17,7 +17,7 @@ export function usePrintLayers(active: boolean, meshes: DisplayMesh[], options: 
   const [result, setResult] = useState<{ key: object; state: PrintState } | null>(null);
   useEffect(() => {
     if (!active) return;
-    const next = new Worker(new URL('./print.worker.ts', import.meta.url), { type: 'module' }); worker.current = next; support.current = null; sentSource.current = 0;
+    const next = new Worker(new URL('../workers/analysis.worker.ts', import.meta.url), { type: 'module', name: 'print' }); worker.current = next; support.current = null; sentSource.current = 0;
     return () => { request.current++; next.terminate(); if (worker.current === next) worker.current = null; };
   }, [active]);
   useEffect(() => {
@@ -38,7 +38,7 @@ export function usePrintLayers(active: boolean, meshes: DisplayMesh[], options: 
       range.current = { scope, count: support.current.summary.count };
       setResult({ key, state: { stage: 'ready', display: { ...value.display, supportMesh: support.current.mesh, summary: support.current.summary } } });
     };
-    next.onerror = event => { if (id === request.current) setResult({ key, state: { stage: 'error', display: null, error: event.message || 'Print preview worker failed.' } }); };
+    next.onerror = event => { if (id === request.current) { sentSource.current = 0; setResult({ key, state: { stage: 'error', display: null, error: event.message || 'Print preview worker failed.' } }); } };
     // Send meshes only when the source changed; copy, do not transfer, because the viewport retains `meshes`.
     const fresh = sentSource.current !== source.current.key;
     const job: PrintRequest = {

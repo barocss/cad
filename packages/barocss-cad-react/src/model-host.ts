@@ -6,6 +6,7 @@ import { EngineAdapter, type Owner, type State } from './adapter.js';
 import type { Compiled } from './compiler.js';
 import type { ModelLifecycle } from './components.js';
 
+import { createDefaultEnginePort } from '@barocss/cad-worker/port';
 import type {ExistingViewerSink,ModelHostOptions} from './ports.js';
 
 function errorMessage(error: unknown): string {
@@ -36,7 +37,9 @@ export class ModelHost implements ModelLifecycle {
   private submitted: { fingerprint: string; revision: number }[] = [];
   constructor(private options: ModelHostOptions) {
     this.sink = options.sink;
-    this.adapter = new EngineAdapter({ engine: options.engine, ownership: options.ownership,
+    const engine = options.engine ?? (options.ownership === 'owned' ? createDefaultEnginePort() : undefined);
+    if (!engine) throw new Error('ModelHost requires an engine port when ownership is borrowed');
+    this.adapter = new EngineAdapter({ engine, ownership: options.ownership,
       massPolicy: { merge: (bodies, patches) => {
         const merged = options.massPolicy.merge(bodies, patches);
         if (merged !== bodies && this.adapter.state.desired) {

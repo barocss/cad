@@ -2,7 +2,7 @@
 // options, image textures, geometry kept on the CPU and its GPU buffers, meshes and their object blocks.
 import { ViewerError } from './viewer-error.js';
 import type { MeshCost } from './viewer.js';
-import { transformBox, unionBox, type Box3 } from './bounds.js';
+import { boxOfPositions, transformBox, unionBox, type Box3 } from './bounds.js';
 import { prepareScalars, segmentInstances, pointInstances, rasterOrigin, vertexColors, fillVertexColors, type PreparedGeometry } from './geometry.js';
 import { BufferUsage, type BindGroup, type Buffer, type Device, type Texture } from './gpu.js';
 import { linear, parseColor, type Color } from './lights.js';
@@ -211,7 +211,7 @@ export function packInstances(input: InstancesInput): { count: number; data: Arr
 export class Geometry {
   /** @internal Triangles: positions, normals, colours, indices. Lines: positions holds the segment instances. */
   /** `ownUVs` false: `uvs` is the viewer's shared zero buffer (the geometry has none; G13). */
-  gpu: { positions: Buffer; normals: Buffer | null; colors: Buffer | null; uvs: Buffer | null; ownUVs?: boolean; indices: Buffer | null; device: Device; labels?: { count: number; atlas: number; data: Float32Array; glyphs: readonly { labelIndex: number; instance: number }[] } } | null = null;
+  gpu: { positions: Buffer; positionsCapacity?: number; normals: Buffer | null; colors: Buffer | null; uvs: Buffer | null; ownUVs?: boolean; indices: Buffer | null; device: Device; labels?: { count: number; atlas: number; data: Float32Array; glyphs: readonly { labelIndex: number; instance: number }[] } } | null = null;
   disposed = false;
   constructor(readonly data: PreparedGeometry, private readonly owner: Viewer) {}
   get topology(): 'triangles' | 'lines' | 'points' | 'labels' { return this.data.topology; }
@@ -258,6 +258,49 @@ export class Geometry {
   /** @internal */ releaseScalars(): void {
     const s = this.scalarGpu; if (!s) return;
     s.positions?.destroy(); s.normals?.destroy(); s.values.destroy(); this.scalarGpu = null;
+  }
+  /**
+   * Update line segment positions in-place without disposing the geometry or reallocating its GPU buffer
+   * when capacity suffices (arch #915: hover/selection edge highlight reuse).
+   */
+  setLinePositions(positions: ArrayLike<number>): void {
+    if (this.data.topology !== 'lines' || this.data.contour) throw new ViewerError('GEOMETRY_INVALID', 'setLinePositions only applies to non-contour line geometry');
+    if (positions.length % 6) throw new ViewerError('GEOMETRY_INVALID', 'line positions must hold six numbers per segment');
+    const nextPositions = positions instanceof Float64Array ? Float64Array.from(positions) : Float32Array.from(positions);
+    const vertexCount = nextPositions.length / 3;
+    this.data.positions = nextPositions;
+    this.data.normals = new Float32Array(nextPositions.length);
+    this.data.colors = vertexColors(undefined, vertexCount);
+    this.data.indices = null;
+    this.data.edges = null;
+    this.data.vertexCount = vertexCount;
+    this.data.elementCount = vertexCount;
+    this.data.bounds = boxOfPositions(nextPositions);
+    if (this.gpu) {
+      const bytes = new Uint8Array(segmentInstances(this.data));
+      const needed = Math.max(4, Math.ceil(bytes.byteLength / 4) * 4);
+      const currentCapacity = this.gpu.positionsCapacity ?? this.gpu.positions.size;
+      if (needed > currentCapacity) {
+        const grown = Math.max(needed, currentCapacity * 2);
+        this.gpu.positions.destroy();
+        this.gpu.positions = this.gpu.device.createBuffer({ size: grown, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, label: 'lines' });
+        this.gpu.positionsCapacity = grown;
+      }
+      if (bytes.byteLength) {
+        if (bytes.byteLength % 4) {
+          const padded = new Uint8Array(needed);
+          padded.set(bytes);
+          this.gpu.device.queue.writeBuffer(this.gpu.positions, 0, padded);
+        } else {
+          this.gpu.device.queue.writeBuffer(this.gpu.positions, 0, bytes);
+        }
+      }
+    }
+    for (const mesh of this.owner.meshList) {
+      if (mesh.geometry === this) mesh.invalidateBounds();
+    }
+    this.owner.sceneMoved();
+    this.owner.requestRender();
   }
   /** Release the GPU buffers (meshes using it stop drawing). */
   dispose(): void { this.disposed = true; this.release(); this.owner.forget(this); this.owner.requestRender(); }
@@ -338,6 +381,8 @@ export class Mesh {
   get instanceCount(): number { return this.instances?.count ?? 1; }
 
   get transform(): Mat4 { return this._transform; }
+  /** @internal Clear cached world bounds after in-place geometry vertex updates. */
+  invalidateBounds(): void { this.worldBox = undefined; }
   set transform(m: ArrayLike<number>) {
     if (m.length !== 16) throw new ViewerError('TRANSFORM_INVALID', 'A transform has 16 numbers (column-major)');
     this._transform = Float64Array.from(m); this.worldBox = undefined; this.owner.sceneMoved(); this.touch();

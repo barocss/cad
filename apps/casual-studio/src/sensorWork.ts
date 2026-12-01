@@ -1,6 +1,7 @@
 import { lookOf } from '@barocss/cad-model/app/bodies';
 import { encodeStudioFile } from '@barocss/cad-model/engine/container';
-import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { casualEngine } from './engineAdapter';
 import { drawFixture, type FixtureBody, type FixturePart, type FixtureView } from './fixtureViewport';
 import { readSensorSource, sensorDocumentAt, sensorSource } from './sensorEnclosure';
 import { isSensorWidth, sensorWidth, sensorWidthRange } from './sensorWidth';
@@ -13,8 +14,7 @@ const roles: Record<string, FixturePart> = {
   'Left front support':'left', 'Left rear support':'left', 'Right front support':'right', 'Right rear support':'right',
 };
 
-function buildScene(width: number) {
-  const doc = sensorDocumentAt(width), result = evaluateDoc(doc, 0, 8);
+function sceneFromResult(width: number, doc: ReturnType<typeof sensorDocumentAt>, result: EvalResult) {
   if (!result.ok || result.bodies.length !== 7) throw new Error('케이스 형상을 계산하지 못했어요.');
   const bodies: FixtureBody[] = result.bodies.map(b => {
     const part = roles[lookOf(doc, b).name ?? ''];
@@ -29,6 +29,16 @@ function buildScene(width: number) {
     throw new Error('Sensor part dimensions do not agree');
   }
   return { width, doc, bodies, board: span('board'), body, left, right };
+}
+function buildScene(width: number) {
+  const doc = sensorDocumentAt(width);
+  return sceneFromResult(width, doc, casualEngine().evaluateSync(doc));
+}
+async function buildSceneAsync(width: number) {
+  const doc = sensorDocumentAt(width);
+  const reply = await casualEngine().evaluateAsync('casual:sensor', doc);
+  if (reply.stale) return null;
+  return sceneFromResult(width, doc, reply.result);
 }
 type Scene = ReturnType<typeof buildScene>;
 type Hooks = { touch(): void; home(): void; open(): void; download(blob: Blob, name: string): void };
@@ -112,16 +122,26 @@ export function mountSensor(root: HTMLElement, hooks: Hooks, width: number = sen
     renderCanvas();
   }
   const resetInput = () => { field.value = String(current.width); source.value = sensorSource(current.width); codeDirty = false; };
-  function clear() { next = undefined; focused = []; resetInput(); error(); render(); }
-  function preview(value: number | null) {
+  function clear() { casualEngine().cancel('casual:sensor'); next = undefined; focused = []; resetInput(); error(); render(); }
+  function preview(value: number | null, focusApply = false) {
+    casualEngine().cancel('casual:sensor');
     next = undefined; focused = []; status();
     if (!isSensorWidth(value)) {
       error(`${sensorWidthRange} 사이의 보드 폭을 입력하세요.`); render(); return;
     }
     if (value === current.width) { error(); status('변경 없음'); render(); return; }
-    try { next = buildScene(value); error(); }
-    catch { error('케이스 형상을 계산하지 못했어요. 현재 모델은 그대로예요.'); }
+    status('형상을 계산하는 중이에요…');
     render();
+    void buildSceneAsync(value).then(built => {
+      if (!built) return;
+      next = built; error(); status();
+      render();
+      if (focusApply) button('apply').focus();
+    }).catch(() => {
+      error('케이스 형상을 계산하지 못했어요. 현재 모델은 그대로예요.'); status();
+      render();
+      if (focusApply) field.focus();
+    });
   }
   const draftExists = () => !!next || field.valueAsNumber !== current.width || codeDirty;
   button('home').onclick = hooks.home; button('open').onclick = hooks.open;
@@ -132,9 +152,7 @@ export function mountSensor(root: HTMLElement, hooks: Hooks, width: number = sen
     if (current.width === sensorWidth.default || draftExists()) return;
     hooks.touch();
     field.value = String(sensorWidth.default);
-    preview(sensorWidth.default);
-    if (next) button('apply').focus();
-    else field.focus();
+    preview(sensorWidth.default, true);
   };
   button('cancel').onclick = () => { hooks.touch(); clear(); status('미리보기를 취소했어요.'); field.focus(); };
   button('apply').onclick = () => {
