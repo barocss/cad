@@ -137,8 +137,8 @@ const surelyOff = (s: CurveSegment2, p: XY, eps: number) => { if (s.kind !== 'cu
 const CURVE_SAMPLES = 64;
 /** Where liesAlong looks first: the middle, then the ends. */
 const LIES_ALONG_FIRST: readonly number[] = [0.5, 0, 1];
-/** The parameters crossingsAt reads a line and a general curve at (the curve's: those of its dense samples). */
-const LINE_US: readonly number[] = [0, 1], DENSE_US: readonly number[] = Array.from({ length: CURVE_SAMPLES * 2 + 1 }, (_, k) => k / (CURVE_SAMPLES * 2));
+/** The parameters crossingsAt reads a general curve at (those of its dense samples). */
+const DENSE_US: readonly number[] = Array.from({ length: CURVE_SAMPLES * 2 + 1 }, (_, k) => k / (CURVE_SAMPLES * 2));
 /** Area contribution ½∮(x dy − y dx) of a segment. */
 export function segArea(s: CurveSegment2): number {
   if (s.kind === 'line') return (s.a[0] * s.b[1] - s.b[0] * s.a[1]) / 2;
@@ -192,7 +192,22 @@ function pointOutsidePolyBox(p: XY, b: readonly [number, number, number, number]
   return py < b[1] || py >= b[3] || px < b[0] - 1e-12 * (1 + Math.abs(b[0])) || px > b[2] + 1e-12 * (1 + Math.abs(b[2]));
 }
 /** Even–odd point in a polygon (sampled rings). */
-export const pointInPolygon = (p: XY, poly: readonly XY[]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+export const pointInPolygon = (p: XY, poly: readonly XY[]): boolean => {
+  const n = poly.length;
+  if (n === 0) return false;
+  const px = p[0], py = p[1];
+  let c = false;
+  let bx = poly[n - 1][0], by = poly[n - 1][1];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], ax = a[0], ay = a[1];
+    if ((ay > py) !== (by > py)) {
+      if (ax > px && bx > px) c = !c;
+      else if ((ax > px || bx > px) && px < (bx - ax) * (py - ay) / (by - ay) + ax) c = !c;
+    }
+    bx = ax; by = ay;
+  }
+  return c;
+};
 
 /** Whether every one of a's CURVE_SAMPLES + 1 samples lies within eps of b (its middle and ends looked at first). */
 function liesAlong(a: CurveSegment2, b: CurveSegment2, eps: number): boolean {
@@ -706,12 +721,27 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
     // eps. The same first point as a look at all nine.)
     const px = p[0], py = p[1], gx = Math.floor(px / cell), gy = Math.floor(py / cell), r = 2 * eps;
     const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0, y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -GRID_BIAS && gx < GRID_BIAS && gy >= -GRID_BIAS && gy < GRID_BIAS) {
+      const key = (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS);
+      const g = grid.get(key);
+      if (g) {
+        for (let k = 0; k < g.length; k++) {
+          const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
+          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+        }
+        const v = points.length; points.push(p); g.push(v); return v;
+      }
+      const v = points.length; points.push(p); grid.set(key, [v]); return v;
+    }
     if (gx + x0 >= -GRID_BIAS && gx + x1 < GRID_BIAS && gy + y0 >= -GRID_BIAS && gy + y1 < GRID_BIAS) {
       for (let i = x0; i <= x1; i++) {
         const base = (gx + i + GRID_BIAS) * GRID_STRIDE + gy + GRID_BIAS;
         for (let j = y0; j <= y1; j++) {
           const g = grid.get(base + j);
-          if (g) for (let k = 0; k < g.length; k++) { const v = g[k]; if (Math.hypot(points[v][0] - px, points[v][1] - py) <= eps) return v; }
+          if (g) for (let k = 0; k < g.length; k++) {
+            const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
+            if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+          }
         }
       }
       const v = points.length; points.push(p);
@@ -724,7 +754,10 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
       for (let j = y0; j <= y1; j++) {
         const cy = gy + j;
         const g = inIntGrid(cx, cy) ? grid.get((cx + GRID_BIAS) * GRID_STRIDE + (cy + GRID_BIAS)) : fallbackGrid.get(cx + ',' + cy);
-        if (g) for (let k = 0; k < g.length; k++) { const v = g[k]; if (Math.hypot(points[v][0] - px, points[v][1] - py) <= eps) return v; }
+        if (g) for (let k = 0; k < g.length; k++) {
+          const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
+          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+        }
       }
     }
     const v = points.length; points.push(p);
@@ -1128,56 +1161,63 @@ export function curveFaceRegions(rings: readonly (readonly CurveSegment2[])[], c
 function crossingsAt(rings: readonly (readonly CurveSegment2[])[], y: number): number[] {
   const xs: number[] = [];
   const yAbove = y + 1e-12 * (1 + Math.abs(y));
-  for (const ring of rings) for (let si = 0; si < ring.length; si++) {
-    const g = ring[si], start = segEnd(ring[(si - 1 + ring.length) % ring.length]);
-    // The segment as points at parameters, its first point replaced by the shared vertex.
-    const us = g.kind === 'line' ? LINE_US : g.kind === 'curve' ? DENSE_US : arcCuts(g);
-    let dense: XY[] | null = null;
-    if (g.kind === 'curve') {
-      const ds = denseSamples(g);
-      if ((yAbove < ds.minY && start[1] > yAbove) || (yAbove >= ds.maxY && start[1] <= yAbove)) continue;
-      dense = ds.ps;
-    }
-    for (let k = 0; k + 1 < us.length; k++) {
-      let lo = us[k], hi = us[k + 1]; const a = lo === 0 ? start : dense ? dense[k] : segAt(g, lo), b = hi === 0 ? start : dense ? dense[k + 1] : segAt(g, hi);
-      const aAbove = a[1] > yAbove;
-      if (aAbove === b[1] > yAbove) continue;
-      if (g.kind === 'line') { xs.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])); continue; }
-      if (g.kind === 'arc') {
-        const cy = g.c[1], r = g.r, t0 = g.t0, sweep = g.sweep, dy = yAbove - cy;
-        if (Math.abs(dy) <= r) {
-          const dx = Math.sqrt(Math.max(0, r * r - dy * dy));
-          xs.push(Math.cos(t0 + sweep * ((lo + hi) * 0.5)) >= 0 ? g.c[0] + dx : g.c[0] - dx);
-        } else {
-          for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((cy + r * Math.sin(t0 + sweep * m) > yAbove) === aAbove) lo = m; else hi = m; }
-          xs.push(g.c[0] + r * Math.cos(t0 + sweep * ((lo + hi) / 2)));
-        }
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri], len = ring.length;
+    for (let si = 0; si < len; si++) {
+      const g = ring[si], start = segEnd(ring[(si - 1 + len) % len]);
+      if (g.kind === 'line') {
+        const b = g.b, aAbove = start[1] > yAbove;
+        if (aAbove !== b[1] > yAbove) xs.push(start[0] + (b[0] - start[0]) * (y - start[1]) / (b[1] - start[1]));
         continue;
       }
-      let ya = a[1] - yAbove, yb = b[1] - yAbove, side = 0, xm = (a[0] + b[0]) * 0.5;
-      for (let i = 0; i < 60; i++) {
-        const spanU = hi - lo;
-        if (spanU <= 1e-15 * (1 + Math.abs(lo))) break;
-        let m = (lo + hi) * 0.5;
-        const denom = yb - ya;
-        if (denom !== 0 && Number.isFinite(denom)) {
-          const sec = lo - ya * spanU / denom;
-          if (sec > lo + 1e-15 * spanU && sec < hi - 1e-15 * spanU) m = sec;
-        }
-        const q = segAt(g, m), ym = q[1] - yAbove;
-        xm = q[0];
-        if (ym === 0) { lo = hi = m; break; }
-        if ((q[1] > yAbove) === aAbove) {
-          lo = m; ya = ym;
-          if (side === -1) yb *= 0.5;
-          side = -1;
-        } else {
-          hi = m; yb = ym;
-          if (side === 1) ya *= 0.5;
-          side = 1;
-        }
+      // The segment as points at parameters, its first point replaced by the shared vertex.
+      const us = g.kind === 'curve' ? DENSE_US : arcCuts(g);
+      let dense: XY[] | null = null;
+      if (g.kind === 'curve') {
+        const ds = denseSamples(g);
+        if ((yAbove < ds.minY && start[1] > yAbove) || (yAbove >= ds.maxY && start[1] <= yAbove)) continue;
+        dense = ds.ps;
       }
-      xs.push(xm);
+      for (let k = 0; k + 1 < us.length; k++) {
+        let lo = us[k], hi = us[k + 1]; const a = lo === 0 ? start : dense ? dense[k] : segAt(g, lo), b = hi === 0 ? start : dense ? dense[k + 1] : segAt(g, hi);
+        const aAbove = a[1] > yAbove;
+        if (aAbove === b[1] > yAbove) continue;
+        if (g.kind === 'arc') {
+          const cy = g.c[1], r = g.r, t0 = g.t0, sweep = g.sweep, dy = yAbove - cy;
+          if (Math.abs(dy) <= r) {
+            const dx = Math.sqrt(Math.max(0, r * r - dy * dy));
+            xs.push(Math.cos(t0 + sweep * ((lo + hi) * 0.5)) >= 0 ? g.c[0] + dx : g.c[0] - dx);
+          } else {
+            for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((cy + r * Math.sin(t0 + sweep * m) > yAbove) === aAbove) lo = m; else hi = m; }
+            xs.push(g.c[0] + r * Math.cos(t0 + sweep * ((lo + hi) / 2)));
+          }
+          continue;
+        }
+        let ya = a[1] - yAbove, yb = b[1] - yAbove, side = 0, xm = (a[0] + b[0]) * 0.5;
+        for (let i = 0; i < 60; i++) {
+          const spanU = hi - lo;
+          if (spanU <= 1e-15 * (1 + Math.abs(lo))) break;
+          let m = (lo + hi) * 0.5;
+          const denom = yb - ya;
+          if (denom !== 0 && Number.isFinite(denom)) {
+            const sec = lo - ya * spanU / denom;
+            if (sec > lo + 1e-15 * spanU && sec < hi - 1e-15 * spanU) m = sec;
+          }
+          const q = segAt(g, m), ym = q[1] - yAbove;
+          xm = q[0];
+          if (ym === 0) { lo = hi = m; break; }
+          if ((q[1] > yAbove) === aAbove) {
+            lo = m; ya = ym;
+            if (side === -1) yb *= 0.5;
+            side = -1;
+          } else {
+            hi = m; yb = ym;
+            if (side === 1) ya *= 0.5;
+            side = 1;
+          }
+        }
+        xs.push(xm);
+      }
     }
   }
   return xs;
@@ -1199,11 +1239,39 @@ function arcCuts(g: Extract<CurveSegment2, { kind: 'arc' }>): readonly number[] 
 export function locateInRegion(p: XY, region: CurveRegion2, tolerance: number): 'in' | 'out' | 'boundary' {
   // (Only the rings whose box holds p, within the tolerance: any other is on no side of it that changes the answer — see
   // ringBox. A face with many holes is not every hole at every point.)
+  const px = p[0], py = p[1];
+  const tolPad = tolerance * (1 + 1e-9) + 1e-12 * (Math.abs(px) + Math.abs(py));
   const rings: (readonly CurveSegment2[])[] = [];
   if (!outsideBy(ringBox(region.outer), p, tolerance)) rings.push(region.outer);
-  for (const h of region.holes) if (!outsideBy(ringBox(h), p, tolerance)) rings.push(h);
-  for (const ring of rings) for (const g of ring) if (!surelyOff(g, p, tolerance) && segDistance(g, p) <= tolerance) return 'boundary';
-  return crossingsAt(rings, p[1]).filter(x => x > p[0]).length % 2 === 1 ? 'in' : 'out';
+  for (let i = 0; i < region.holes.length; i++) {
+    const h = region.holes[i];
+    if (!outsideBy(ringBox(h), p, tolerance)) rings.push(h);
+  }
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri];
+    for (let gi = 0; gi < ring.length; gi++) {
+      const g = ring[gi];
+      if (g.kind === 'line') {
+        const ax = g.a[0], bx = g.b[0];
+        if ((ax > px + tolPad && bx > px + tolPad) || (ax < px - tolPad && bx < px - tolPad)) continue;
+        const ay = g.a[1], by = g.b[1];
+        if ((ay > py + tolPad && by > py + tolPad) || (ay < py - tolPad && by < py - tolPad)) continue;
+      } else if (g.kind === 'arc') {
+        const dx = px - g.c[0], dy = py - g.c[1], r = g.r;
+        const pad = tolPad + 1e-12 * r, outer = r + pad;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > outer * outer) continue;
+        if (r > pad) { const inner = r - pad; if (d2 < inner * inner) continue; }
+      } else if (surelyOff(g, p, tolerance)) {
+        continue;
+      }
+      if (segDistance(g, p) <= tolerance) return 'boundary';
+    }
+  }
+  const xs = crossingsAt(rings, py);
+  let right = 0;
+  for (let i = 0; i < xs.length; i++) if (xs[i] > px) right++;
+  return (right & 1) === 1 ? 'in' : 'out';
 }
 /**
  * A point strictly inside a region: on a few horizontal lines through it, the exact crossings with
@@ -1213,9 +1281,29 @@ export function locateInRegion(p: XY, region: CurveRegion2, tolerance: number): 
 export function regionInteriorPoint(region: CurveRegion2): XY | null {
   const rings = [region.outer, ...region.holes];
   let y0 = Infinity, y1 = -Infinity;
-  const extent = (g: CurveSegment2): XY[] => g.kind === 'line' ? [g.a, g.b] : g.kind === 'curve' ? polyline(g, CURVE_SAMPLES)
-    : [segStart(g), segEnd(g), ...([[g.c[0], g.c[1] - g.r], [g.c[0], g.c[1] + g.r]] as XY[]).filter(p => { const u = paramOf(g, p); return u >= 0 && u <= 1; })];
-  for (const ring of rings) for (const g of ring) for (const p of extent(g)) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri];
+    for (let gi = 0; gi < ring.length; gi++) {
+      const g = ring[gi];
+      if (g.kind === 'line') {
+        const ay = g.a[1], by = g.b[1];
+        if (ay < y0) y0 = ay; if (ay > y1) y1 = ay;
+        if (by < y0) y0 = by; if (by > y1) y1 = by;
+      } else if (g.kind === 'curve') {
+        const ps = polyline(g, CURVE_SAMPLES);
+        for (let k = 0; k < ps.length; k++) { const yk = ps[k][1]; if (yk < y0) y0 = yk; if (yk > y1) y1 = yk; }
+      } else {
+        const cy = g.c[1], r = g.r, t0 = g.t0, t1 = t0 + g.sweep;
+        const sy0 = cy + r * Math.sin(t0), sy1 = cy + r * Math.sin(t1);
+        if (sy0 < y0) y0 = sy0; if (sy0 > y1) y1 = sy0;
+        if (sy1 < y0) y0 = sy1; if (sy1 > y1) y1 = sy1;
+        const uBot = paramOf(g, [g.c[0], cy - r]);
+        if (uBot >= 0 && uBot <= 1) { if (cy - r < y0) y0 = cy - r; if (cy - r > y1) y1 = cy - r; }
+        const uTop = paramOf(g, [g.c[0], cy + r]);
+        if (uTop >= 0 && uTop <= 1) { if (cy + r < y0) y0 = cy + r; if (cy + r > y1) y1 = cy + r; }
+      }
+    }
+  }
   // Candidates: the middles of the inside intervals on several lines; the one farthest from the boundary
   // wins (a line along an edge or through a vertex gives a candidate on the boundary, never chosen).
   const ringBoxesList = rings.map(ringBox);
@@ -1230,27 +1318,46 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
     }
     const xs = crossingsAt(activeRings, y).sort((a, b) => a - b);
     for (let k = 0; k + 1 < xs.length; k += 2) {
-      const p: XY = [(xs[k] + xs[k + 1]) / 2, y];
-      // (A candidate no farther from the boundary than the best so far is dropped at once; a ring or general
-      // curve whose padded box is no nearer than the nearest so far is not measured.)
+      const hw = (xs[k + 1] - xs[k]) * 0.5;
+      // The horizontal interval half-width bounds the true clearance from above (plus crossing tolerance slack).
+      const bound = hw + (yAbove - y) + 1e-6 * (1 + Math.abs(y) + hw);
+      if (bound <= clearance) continue;
+      const px = (xs[k] + xs[k + 1]) * 0.5;
+      const p: XY = [px, y];
+      // (A candidate no farther from the boundary than the best so far is dropped at once; a ring or segment
+      // whose box/annulus is no nearer than the nearest bound so far is not measured.)
       let d = Infinity;
+      let lim = bound;
       scan: for (let ri = 0; ri < rings.length; ri++) {
         const rb = ringBoxesList[ri];
-        if (d < Infinity) {
-          const rx = rb[0] > p[0] ? rb[0] - p[0] : p[0] > rb[2] ? p[0] - rb[2] : 0;
-          const ry = rb[1] > p[1] ? rb[1] - p[1] : p[1] > rb[3] ? p[1] - rb[3] : 0;
-          if (rx * rx + ry * ry >= d * d) continue;
-        }
+        const rx = rb[0] > px ? rb[0] - px : px > rb[2] ? px - rb[2] : 0;
+        const ry = rb[1] > y ? rb[1] - y : y > rb[3] ? y - rb[3] : 0;
+        if (rx * rx + ry * ry >= lim * lim) continue;
         const ring = rings[ri];
         for (let gi = 0; gi < ring.length; gi++) {
           const g = ring[gi];
-          if (g.kind === 'curve') {
+          if (g.kind === 'line') {
+            const ax = g.a[0], bx = g.b[0];
+            if ((ax > px + lim && bx > px + lim) || (ax < px - lim && bx < px - lim)) continue;
+            const ay = g.a[1], by = g.b[1];
+            if ((ay > y + lim && by > y + lim) || (ay < y - lim && by < y - lim)) continue;
+          } else if (g.kind === 'arc') {
+            const dx = px - g.c[0], dy = y - g.c[1], r = g.r;
+            const outer = r + lim, d2 = dx * dx + dy * dy;
+            if (d2 > outer * outer) continue;
+            if (r > lim) { const inner = r - lim; if (d2 < inner * inner) continue; }
+          } else {
             const { lo, hi } = samples(g);
-            const gx = lo[0] > p[0] ? lo[0] - p[0] : p[0] > hi[0] ? p[0] - hi[0] : 0;
-            const gy = lo[1] > p[1] ? lo[1] - p[1] : p[1] > hi[1] ? p[1] - hi[1] : 0;
-            if (gx * gx + gy * gy >= d * d) continue;
+            const gx = lo[0] > px ? lo[0] - px : px > hi[0] ? px - hi[0] : 0;
+            const gy = lo[1] > y ? lo[1] - y : y > hi[1] ? y - hi[1] : 0;
+            if (gx * gx + gy * gy >= lim * lim) continue;
           }
-          d = Math.min(d, segDistance(g, p)); if (d <= clearance) break scan;
+          const sd = segDistance(g, p);
+          if (sd < d) {
+            d = sd;
+            if (d <= clearance) break scan;
+            if (d < lim) lim = d;
+          }
         }
       }
       if (d > clearance) { clearance = d; best = p; }
