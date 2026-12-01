@@ -49,6 +49,7 @@ import { placedBoxSnapPoints, type PlacedBoxSnapPoint } from './placedBoxSnap';
 import type { PlacedSketchSnapInput, PlacedSketchSnapSource } from './placedSketchSnaps';
 import type { SectionCornerMesh } from './sectionEdgePick';
 import { pickVertex } from './vertexPick';
+import { findHiddenOrGhostUnderCursor, type HiddenCursorCandidateInstance, type HiddenCursorHit } from './hiddenUnderCursor';
 import { raycastPlaceOnFaceViewport, type PlaceOnFaceViewportInput } from './placeOnFaceSurface';
 import type { CageOverlay, Spot, ToolView, ViewportTool } from './Viewport';
 
@@ -67,6 +68,17 @@ export interface ViewportPointerProps {
   bodies: BodyResult[];
   direct?: DirectDisplay[];
   hiddenBodies?: Set<number>;
+  /** Memoized set of base bodies excluded from model snaps, box-select, vertices, and pickThrough. */
+  nonPickableBodies?: Set<number>;
+  /** Base bodies marked ghost in the document (targetable by Show Hidden Under Cursor, distinct from transient sketchGhost). */
+  docGhostBodies?: ReadonlySet<number>;
+  /** Hidden or ghosted instances available to Show Hidden Under Cursor even when hidden from normal rendering. */
+  hiddenCursorInstances?: readonly HiddenCursorCandidateInstance[];
+  instanceTransforms?: ReadonlyMap<string, Float64Array>;
+  /** Interactive preview/restore mode for hidden/ghost bodies under the cursor. */
+  peekHiddenActive?: boolean;
+  onPeekHiddenHover?(hit: HiddenCursorHit | null): void;
+  onRestorePeekedHidden?(hit: HiddenCursorHit): void;
   /** Grid step in mm for sketch points, placing and gizmo moves (0: off). */
   snapStep?: number;
   sketch: SketchState | null;
@@ -330,7 +342,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   const twoPointHover = useRef<{ points: readonly SnapPoint[]; hit: SnapPoint | null } | null>(null);
   const modelSnapCache = useRef<ModelSketchSnaps | null>(null);
   const placedSnapCache = useRef<{ sources: readonly PlacedSketchSnapSource[]; plane: SketchState['plane']; points: PlacedBoxSnapPoint[] } | null>(null);
-  const { bodies: snapBodies, hiddenBodies: snapHidden } = propsRef.current;
+  const { bodies: snapBodies, hiddenBodies: rawSnapHidden, nonPickableBodies: snapNonPickable } = propsRef.current;
+  const snapHidden = snapNonPickable ?? rawSnapHidden;
   const snapPlaneKey = sketch ? JSON.stringify(sketch.plane) : null;
   const { crossingBodies, objectKinds, placed } = propsRef.current.sketchSnaps ?? {};
   const placedSources = placed?.current() ? placed.sources : undefined;
@@ -385,8 +398,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   };
   /** The sketch point for the pointer: an eligible object snap within 8 px, then grid fallback. */
   const sketchSnap = (x: number, y: number, w: number, h: number, sk: SketchState, p: [number, number]): { at: [number, number]; snap: SnapPoint | null; liveMiddle?: boolean; extension?: boolean; terminal?: boolean } => {
-    const { bodies, hiddenBodies, sketchSnaps, circleChord } = propsRef.current;
-    const model = modelSnapCache.current = modelSketchSnaps(modelSnapCache.current, bodies, hiddenBodies, sk.plane, sketchSnaps?.crossingBodies);
+    const { bodies, hiddenBodies, nonPickableBodies, sketchSnaps, circleChord } = propsRef.current;
+    const model = modelSnapCache.current = modelSketchSnaps(modelSnapCache.current, bodies, nonPickableBodies ?? hiddenBodies, sk.plane, sketchSnaps?.crossingBodies);
     const live = liveShape.current;
     const livePoints = live ? shapeSnaps(live, drafting.current) : [];
     const guide = sketchSnaps?.extension.read(sk);
@@ -629,13 +642,43 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     return [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
   };
 
+  const excludedBodies = () => propsRef.current.nonPickableBodies ?? propsRef.current.hiddenBodies;
+  const lastPointerRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const findHiddenAt = (x: number, y: number, w: number, h: number): HiddenCursorHit | null => {
+    const c = canvas.current;
+    if (!c || w <= 0 || h <= 0) return null;
+    const p = propsRef.current;
+    const cam = camera.current;
+    cam.aspect = w / Math.max(1, h);
+    const { origin, dir } = cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+    const view = viewState();
+    const byId = new Map<string, HiddenCursorCandidateInstance>();
+    for (const item of rendererInstances.current?.instances ?? []) byId.set(item.id, item);
+    for (const item of p.hiddenCursorInstances ?? []) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
+      else if (item.name && !byId.get(item.id)!.name) byId.set(item.id, { ...byId.get(item.id)!, name: item.name, hidden: item.hidden, ghost: item.ghost });
+    }
+    return findHiddenOrGhostUnderCursor({
+      rayOrigin: origin,
+      rayDir: dir,
+      bodies: bodiesForMeshPicking(),
+      hiddenBodies: p.hiddenBodies,
+      docGhostBodies: p.docGhostBodies,
+      bodyOffsets: view.offsets,
+      bodyTransforms: view.transforms,
+      instances: [...byId.values()],
+      instanceTransforms: p.instanceTransforms,
+    });
+  };
+
   /** The view as a tool sees it (G17). */
   const toolView = (): ToolView => {
     const c = canvas.current!, w = Math.max(1, c.clientWidth), h = Math.max(1, c.clientHeight), cam = camera.current;
     cam.aspect = w / h;
+    const skipBodies = excludedBodies();
     return {
       w, h, camera: cam, project: p => cam.project(p, w, h), ray: (x, y) => cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2), request,
-      vertices: () => { const out: Vec3[] = []; propsRef.current.bodies.forEach((b, i) => { if (propsRef.current.hiddenBodies?.has(i)) return; for (const e of b.mesh.edges) out.push(e.a as Vec3, e.b as Vec3); }); return out; },
+      vertices: () => { const out: Vec3[] = []; propsRef.current.bodies.forEach((b, i) => { if (skipBodies?.has(i)) return; for (const e of b.mesh.edges) out.push(e.a as Vec3, e.b as Vec3); }); return out; },
     };
   };
   /** Canvas pixels of world points, for the gizmo and handles: they keep one size on screen (GIZMO_PX at their origin). */
@@ -649,9 +692,10 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   /** The nearest face under a pixel among the bodies not in `skip` (a ray through their triangles). */
   const pickThrough = (x: number, y: number, w: number, h: number, skip: ReadonlySet<string>): FaceRef | null => {
     const { origin: o, dir: d } = camera.current.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+    const skipBodies = excludedBodies();
     let best: FaceRef | null = null, tBest = Infinity;
     bodiesForMeshPicking().forEach((b, bi) => {
-      if (skip.has(b.key) || propsRef.current.hiddenBodies?.has(bi)) return;
+      if (skip.has(b.key) || skipBodies?.has(bi)) return;
       const { min, max } = b.mesh.bounds; let t0 = 0, t1 = tBest;
       for (let k = 0; k < 3; k++) { if (Math.abs(d[k]) < 1e-12) { if (o[k] < min[k] || o[k] > max[k]) return; continue; } let a = (min[k] - o[k]) / d[k], c = (max[k] - o[k]) / d[k]; if (a > c) [a, c] = [c, a]; t0 = Math.max(t0, a); t1 = Math.min(t1, c); if (t0 > t1) return; }
       const P = b.mesh.positions, I = b.mesh.indices;
@@ -1017,7 +1061,9 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
 
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current; if (d.mode === 'gizmo' && d.pointerId !== e.pointerId) return;
-    const { x, y, w, h } = local(e); const r = renderer.current; if (!r) return;
+    const { x, y, w, h } = local(e);
+    lastPointerRef.current = { x, y, w, h };
+    const r = renderer.current; if (!r) return;
     const press = pointPress.current;
     if (press) {
       if (press.pointer === e.pointerId) {
@@ -1150,6 +1196,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
           hiddenBodyKeys: propsRef.current.placeOnFace.hiddenBodyKeys,
           skipBodyKeys: propsRef.current.placeOnFace.skipBodyKeys,
           skipInstanceIds: propsRef.current.placeOnFace.skipInstanceIds,
+          isolatedBodies: propsRef.current.placeOnFace.isolatedBodies,
+          isolatedInstances: propsRef.current.placeOnFace.isolatedInstances,
           instances: rendererInstances.current?.instances,
         });
         propsRef.current.placeOnFace.onHover(hit);
@@ -1158,6 +1206,9 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       return;
     }
     if (propsRef.current.placing && !d.mode) { propsRef.current.onSpot?.(spotAt(x, y, w, h), false); return; }
+    if (propsRef.current.peekHiddenActive && !d.mode) {
+      propsRef.current.onPeekHiddenHover?.(findHiddenAt(x, y, w, h));
+    }
     const hit = pickAt(r, x, y), { face, edge } = hit;
     const prev = hover.current;
     const vertex = vertexAt(x, y, w, h, hit.front ?? hit);
@@ -1270,10 +1321,19 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         hiddenBodyKeys: propsRef.current.placeOnFace.hiddenBodyKeys,
         skipBodyKeys: propsRef.current.placeOnFace.skipBodyKeys,
         skipInstanceIds: propsRef.current.placeOnFace.skipInstanceIds,
+        isolatedBodies: propsRef.current.placeOnFace.isolatedBodies,
+        isolatedInstances: propsRef.current.placeOnFace.isolatedInstances,
         instances: rendererInstances.current?.instances,
       });
       propsRef.current.placeOnFace.onClick(hit);
       return;
+    }
+    if (propsRef.current.peekHiddenActive && propsRef.current.onRestorePeekedHidden) {
+      const peekHit = findHiddenAt(x, y, w, h);
+      if (peekHit) {
+        propsRef.current.onRestorePeekedHidden(peekHit);
+        return;
+      }
     }
     if (propsRef.current.placing) { propsRef.current.onSpot?.(spotAt(x, y, w, h), true); return; }
     // A cage being edited takes the click (a miss clears its selection; the body under it is not picked).
@@ -1457,8 +1517,9 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const crossingViewport = crossing && mouse && ordinaryModel && cam.ortho && p.meshBoxCrossing ? c.getBoundingClientRect() : null;
     const box = { left: lx, right: hx, top: ly, bottom: hy };
     if (renderer.current) syncDisplayedBodies(renderer.current);
+    const skipBodies = excludedBodies();
     bodiesForMeshPicking().forEach((b, i) => {
-      if ((ordinaryModel || p.printActive) && p.hiddenBodies?.has(i)) return;
+      if ((ordinaryModel || p.printActive) && (p.hiddenBodies?.has(i) || skipBodies?.has(i))) return;
       const P = b.mesh.positions; let inside = 0, total = 0;
       if (p.printActive) {
         // G19 can retain unused original vertices; only the displayed triangles can enter this box.
@@ -1549,5 +1610,12 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       return press?.active && press.owner === sketch ? press.last ?? press.outline : null;
     },
     dragTrimPreview: () => canvas.current ? trimStroke.preview(trimOwner(), pointerFrame) : null,
+    findHiddenUnderCursor: () => {
+      const c = canvas.current;
+      if (!c) return null;
+      const w = Math.max(1, c.clientWidth), h = Math.max(1, c.clientHeight);
+      const p = lastPointerRef.current ?? { x: w / 2, y: h / 2, w, h };
+      return findHiddenAt(p.x, p.y, w, h);
+    },
   };
 }

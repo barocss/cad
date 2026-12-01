@@ -67,6 +67,7 @@ interface KeyboardBindings {
   cageKey?: (event: KeyboardEvent) => boolean;
   skeletonKey?: (event: KeyboardEvent) => boolean;
   placeOnFaceKey?: (event: KeyboardEvent) => boolean;
+  hiddenUnderCursor?: { peek(on: boolean): void; restore(): void };
   measurement: { active: boolean; canFocus: boolean; focus: () => void; clear: () => void };
   escape: {
     hasDirectCandidate: () => boolean;
@@ -109,6 +110,18 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   if (undoKey && typing) return;
   if (!typing && event.altKey && !modifier && !event.shiftKey && (event.code === 'KeyM' || lower === 'm') && measurement.canFocus) {
     event.preventDefault(); measurement.focus(); return;
+  }
+  if (!typing && !modifier && event.altKey && !event.shiftKey && (event.code === 'KeyH' || lower === 'h') && bindings.hiddenUnderCursor) {
+    event.preventDefault();
+    bindings.hiddenUnderCursor.restore();
+    return;
+  }
+  if (!typing && !modifier && !event.altKey && event.shiftKey && !active && !draft && (event.code === 'KeyH' || lower === 'h') && bindings.hiddenUnderCursor) {
+    if (!event.repeat) {
+      event.preventDefault();
+      bindings.hiddenUnderCursor.peek(true);
+    }
+    return;
   }
   const control = target instanceof Element && target.closest('button, summary, select, [role="button"], [role="menuitem"]');
   if ((key === 'Enter' || key === ' ') && control) return;
@@ -254,9 +267,19 @@ export function useStudioKeyboard(bindings: KeyboardBindings): void {
     };
     window.addEventListener('keydown', capture, true);
     window.addEventListener('keydown', listen);
+    const up = (event: KeyboardEvent) => {
+      if (event.code === 'KeyH' || event.key === 'Shift' || event.key.toLowerCase() === 'h') {
+        current.current.hiddenUnderCursor?.peek(false);
+      }
+    };
+    const blur = () => current.current.hiddenUnderCursor?.peek(false);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
     return () => {
       window.removeEventListener('keydown', capture, true);
       window.removeEventListener('keydown', listen);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
     };
   }, []);
 }

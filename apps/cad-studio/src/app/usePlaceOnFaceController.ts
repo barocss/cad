@@ -24,6 +24,9 @@ interface Options {
   activeStore: ValueStore<Active | null>;
   bodies: readonly BodyResult[];
   hiddenBodies: ReadonlySet<number>;
+  docGhostBodies?: ReadonlySet<number>;
+  isolatedBodies?: ReadonlySet<number>;
+  isolatedInstances?: readonly string[];
   shownBodies: readonly BodyResult[];
   viewportReadyRef?: RefObject<boolean>;
 }
@@ -34,7 +37,7 @@ export interface PlaceOnFaceHudActions {
   toggleTracking(): void;
 }
 
-export function usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, shownBodies }: Options): {
+export function usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, docGhostBodies, isolatedBodies, isolatedInstances, shownBodies }: Options): {
   viewport: PlaceOnFaceViewportInput | null;
   indicator: PlaceOnFaceIndicator | null;
   instanceTransforms: Map<string, Float64Array> | null;
@@ -50,8 +53,14 @@ export function usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, sh
       const key = shownBodies[index]?.key;
       if (key) out.add(key);
     }
+    if (docGhostBodies) {
+      for (const index of docGhostBodies) {
+        const key = shownBodies[index]?.key;
+        if (key) out.add(key);
+      }
+    }
     return out;
-  }, [hiddenBodies, shownBodies]);
+  }, [hiddenBodies, docGhostBodies, shownBodies]);
 
   const source = useMemo(() => (isPlaceOnFace && active ? placeOnFaceSourceFrame(active.ctx) : null), [isPlaceOnFace, active]);
 
@@ -121,11 +130,13 @@ export function usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, sh
       hiddenBodyKeys,
       skipBodyKeys,
       skipInstanceIds,
+      isolatedBodies,
+      isolatedInstances,
       onHover,
       onClick,
       onSpinWheel: spinBy,
     };
-  }, [isPlaceOnFace, active, source, bodies, hiddenBodyKeys, onHover, onClick, spinBy]);
+  }, [isPlaceOnFace, active, source, bodies, hiddenBodyKeys, isolatedBodies, isolatedInstances, onHover, onClick, spinBy]);
 
   const indicator = useMemo(() => placeOnFaceIndicatorOf(isPlaceOnFace ? active : null), [isPlaceOnFace, active]);
   const instanceTransforms = useMemo(() => placeOnFaceInstanceTransform(isPlaceOnFace ? active : null), [isPlaceOnFace, active]);

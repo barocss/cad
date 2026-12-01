@@ -82,7 +82,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
       else setToast({ title: 'Not a flat face', hint: 'A section plane is taken from a flat face.', detail: '' });
       return;
     }
-    const validInstance = !!hit.instance && !!doc.instances?.some(inst => inst.id === hit.instance && !inst.hidden);
+    const validInstance = !!hit.instance && !!doc.instances?.some(inst => inst.id === hit.instance && !inst.hidden && !inst.ghost);
     if (hit.instance && !validInstance) return;
     if (sectionRef.current && !validInstance) {
       if (activeRef.current || hit.direct) return;

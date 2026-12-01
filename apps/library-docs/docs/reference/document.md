@@ -54,7 +54,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `configurations` | Saved sets of parameter values, by name |
 | `nodes` | The features, in order, each with its stable id |
 | `outputs` | The bodies, by key, and the feature and side each comes from |
-| `bodies` | Each body's own name, colour and visibility, kept with it as features change |
+| `bodies` | Each body's own name, colour, visibility, ghost pass-through and opacity (10%–100%), kept with it as features change |
 | `direct` | NURBS curves and surfaces beside the model: imported sources and what tools made of them |
 | `routeBundles` | One explicit tie between two interior curve control points and their matching copied sweeps; schema 4 |
 | `underlays` | Imported drawings' outlines and text, to trace over. They are never geometry |

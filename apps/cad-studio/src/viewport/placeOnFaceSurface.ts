@@ -36,6 +36,8 @@ export interface PlaceOnFaceViewportInput {
   readonly hiddenBodyKeys: ReadonlySet<string>;
   readonly skipBodyKeys: ReadonlySet<string>;
   readonly skipInstanceIds: ReadonlySet<string>;
+  readonly isolatedBodies?: ReadonlySet<number>;
+  readonly isolatedInstances?: readonly string[];
   readonly onHover: (hit: SurfaceRayHit | null) => void;
   readonly onClick: (hit: SurfaceRayHit | null) => void;
   readonly onSpinWheel: (deltaDeg: number) => void;
@@ -45,6 +47,8 @@ export interface PlaceOnFaceViewportInput {
  * Raycast against original scene bodies and visible assembly instances, excluding the body
  * or instance currently being placed so live previews never self-intersect.
  */
+import type { InstanceRenderLooks } from './instanceLook';
+
 export function raycastPlaceOnFaceViewport(input: {
   rayOrigin: Vec3;
   rayDir: Vec3;
@@ -52,16 +56,23 @@ export function raycastPlaceOnFaceViewport(input: {
   hiddenBodyKeys: ReadonlySet<string>;
   skipBodyKeys: ReadonlySet<string>;
   skipInstanceIds: ReadonlySet<string>;
-  instances?: readonly { id: string; bodies: readonly BodyResult[] }[];
+  isolatedBodies?: ReadonlySet<number>;
+  isolatedInstances?: readonly string[];
+  instances?: readonly { id: string; bodies: readonly BodyResult[]; looks?: InstanceRenderLooks }[];
 }): SurfaceRayHit | null {
   const candidates: SurfaceCandidate[] = [];
+  const hasIso = !!(input.isolatedInstances?.length || input.isolatedBodies?.size);
   input.sourceBodies.forEach((body, bodyIndex) => {
     if (input.hiddenBodyKeys.has(body.key) || input.skipBodyKeys.has(body.key)) return;
+    if (hasIso && !input.isolatedBodies?.has(bodyIndex)) return;
     candidates.push({ bodyIndex, bodyKey: body.key, mesh: body.mesh });
   });
   for (const inst of input.instances ?? []) {
     if (input.skipInstanceIds.has(inst.id)) continue;
+    if (hasIso && !input.isolatedInstances?.includes(inst.id)) continue;
     inst.bodies.forEach((body, bodyIndex) => {
+      const look = inst.looks?.get(body.key);
+      if (look?.hidden || look?.ghost) return;
       candidates.push({ bodyIndex, bodyKey: `${inst.id}:${body.key}`, mesh: body.mesh, instanceId: inst.id });
     });
   }

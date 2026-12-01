@@ -330,15 +330,21 @@ function instanceLooksProblem(raw: unknown, where: string): string | null {
   for (const [i, instance] of raw.instances.entries()) {
     if (!record(instance)) continue;
     const who = `${where}instances[${i}] (${typeof instance.id === 'string' ? instance.id : '?'})`;
+    if (instance.ghost !== undefined && typeof instance.ghost !== 'boolean') return `${who}: "ghost" is not true or false`;
+    if (instance.opacity !== undefined && (typeof instance.opacity !== 'number' || !Number.isFinite(instance.opacity) || instance.opacity < 0.1 || instance.opacity > 1)) {
+      return `${who}: "opacity" must be a number between 0.1 and 1`;
+    }
     if (instance.looks !== undefined) {
       if (!record(instance.looks)) return `${who}: "looks" is an object of body key to look`;
       for (const [key, look] of Object.entries(instance.looks)) {
-        if (!record(look)) return `${who}: the look of ${key} is an object of color, material, hidden and faces`;
-        const unknown = Object.keys(look).find(f => !['color', 'material', 'hidden', 'faces'].includes(f));
-        if (unknown) return `${who}: "${unknown}" is not a look field of ${key}; the fields are color, material, hidden, faces`;
+        if (!record(look)) return `${who}: the look of ${key} is an object of color, material, hidden, ghost, opacity and faces`;
+        const unknown = Object.keys(look).find(f => !['color', 'material', 'hidden', 'ghost', 'opacity', 'faces'].includes(f));
+        if (unknown) return `${who}: "${unknown}" is not a look field of ${key}; the fields are color, material, hidden, ghost, opacity, faces`;
         if (look.color !== undefined && (typeof look.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(look.color))) return `${who}: the colour of ${key} is not a colour like "#d9534f"`;
         if (look.material !== undefined && (typeof look.material !== 'string' || !MATERIALS.some(m => m.id === look.material))) return `${who}: the material of ${key} is not a material of the library (${MATERIALS.map(m => m.id).join(', ')})`;
         if (look.hidden !== undefined && typeof look.hidden !== 'boolean') return `${who}: "hidden" of ${key} is not true or false`;
+        if (look.ghost !== undefined && typeof look.ghost !== 'boolean') return `${who}: "ghost" of ${key} is not true or false`;
+        if (look.opacity !== undefined && (typeof look.opacity !== 'number' || !Number.isFinite(look.opacity) || look.opacity < 0.1 || look.opacity > 1)) return `${who}: "opacity" of ${key} must be a number between 0.1 and 1`;
         if (look.faces !== undefined && (!record(look.faces) || Object.values(look.faces).some(c => typeof c !== 'string' || !/^#[0-9a-f]{6}$/i.test(c)))) return `${who}: the face colours of ${key} are not an object of face name to colour`;
       }
     }
@@ -348,14 +354,19 @@ function instanceLooksProblem(raw: unknown, where: string): string | null {
   return null;
 }
 
-/** Keep literal body material IDs, including unknown strings. A material ID must be a string. */
+/** Keep literal body material IDs, including unknown strings. A material ID must be a string; ghost/opacity validated too. */
 function bodyMaterialProblem(root: unknown): string | null {
   const stack = [{ raw: root, where: '' }];
   while (stack.length) {
     const { raw, where } = stack.pop()!;
     if (!record(raw)) continue;
     if (record(raw.bodies)) for (const [key, look] of Object.entries(raw.bodies)) {
-      if (record(look) && Object.hasOwn(look, 'material') && typeof look.material !== 'string') return `${where}bodies[${JSON.stringify(key)}].material must be a material ID string`;
+      if (!record(look)) continue;
+      if (Object.hasOwn(look, 'material') && typeof look.material !== 'string') return `${where}bodies[${JSON.stringify(key)}].material must be a material ID string`;
+      if (look.ghost !== undefined && typeof look.ghost !== 'boolean') return `${where}bodies[${JSON.stringify(key)}].ghost must be true or false`;
+      if (look.opacity !== undefined && (typeof look.opacity !== 'number' || !Number.isFinite(look.opacity) || look.opacity < 0.1 || look.opacity > 1)) {
+        return `${where}bodies[${JSON.stringify(key)}].opacity must be a number between 0.1 and 1`;
+      }
     }
     if (Array.isArray(raw.instances)) raw.instances.forEach((instance, i) => {
       if (record(instance)) stack.push({ raw: instance.doc, where: `${where}instances[${i}].doc.` });

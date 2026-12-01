@@ -14,6 +14,8 @@ const GENERAL: [string, string][] = [
   ['⌘L', 'Toggle AI Copilot pane'],
   ['Space / ⌘↵', 'Before/After · Accept previewed proposal'],
   ['Alt+M', 'Focus current measurement / pin (opens the dock)'],
+  ['Alt+H', 'Restore hidden or ghost body under cursor'],
+  ['⇧H', 'Hold to peek hidden or ghost body under cursor'],
   ['Enter', 'Apply'], ['⇧Enter', 'Apply, then the same command again'],
   ['Esc', 'Cancel, or clear the selection'], ['Del', 'Delete what is picked'],
   ['⌘Z / ⇧⌘Z', 'Undo / redo'], ['⌘D', 'Duplicate a body'], ['⌘C / ⌘V', 'Copy a body / paste a copy beside it'],

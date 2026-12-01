@@ -116,6 +116,8 @@ export interface PartInstance {
   position: [number, number, number];
   rotation: [number, number, number];
   hidden?: boolean;
+  ghost?: boolean;
+  opacity?: number;
   grounded?: boolean;
   part?: { id: string; rev: string; source?: string };
   joints?: Record<string, number>;

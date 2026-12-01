@@ -1,5 +1,5 @@
 import { FILLET_LAUNCHER } from './filletFamily';
-import { commands, type Selection } from '@barocss/cad-model/app/commands';
+import { commands, type Command, type Selection } from '@barocss/cad-model/app/commands';
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import { SKETCH3D_COMMAND } from '../skeleton/useSkeletonEditor';
 import type { DisplayMode } from '../viewport/renderer';
@@ -26,8 +26,49 @@ export const whenOf = (at: string) => { const d = new Date(at); return Number.is
 /** Where the Browser mounts (G12b): the dock's top section, or the stage's left as before. */
 export const BROWSER_PLACEMENT = 'dock' as 'dock' | 'left';
 
+export const SHOW_HIDDEN_UNDER_CURSOR_COMMAND: Command = {
+  id: 'show-hidden-under-cursor',
+  label: 'Show hidden body under cursor',
+  icon: 'visibility',
+  shortcut: 'Alt+H',
+  group: 'inspect',
+  keywords: 'show hidden ghost restore reveal unhide under cursor',
+  hint: 'Restore the hidden or ghosted body or instance under the viewport cursor',
+  available: () => ({ ok: true }),
+};
+
+export const PEEK_HIDDEN_UNDER_CURSOR_COMMAND: Command = {
+  id: 'peek-hidden-under-cursor',
+  label: 'Peek hidden body under cursor',
+  icon: 'ghost',
+  shortcut: 'Shift+H',
+  group: 'inspect',
+  keywords: 'peek preview hidden ghost body under cursor',
+  hint: 'Toggle cursor hover preview and click-to-restore for hidden or ghosted parts',
+  available: () => ({ ok: true }),
+};
+
+export const ISOLATE_SELECTION_COMMAND: Command = {
+  id: 'isolate-selection',
+  label: 'Isolate selection / Restore view',
+  icon: 'filter_center_focus',
+  group: 'inspect',
+  keywords: 'isolate focus hide ghost wireframe context restore view',
+  hint: 'Isolate the selected bodies or instances, or restore all parts',
+  available: () => ({ ok: true }),
+};
+
 /** The studio's own commands in the palette, after the model's (G17's 3D sketch). */
-export const PALETTE_EXTRA = [SKETCH3D_COMMAND, STEPS_COMMAND, PROJECT_TO_SKETCH, SKETCH_AT_MIDPOINT, LINKED_INSET_EXTRUDE];
+export const PALETTE_EXTRA = [
+  SKETCH3D_COMMAND,
+  STEPS_COMMAND,
+  PROJECT_TO_SKETCH,
+  SKETCH_AT_MIDPOINT,
+  LINKED_INSET_EXTRUDE,
+  SHOW_HIDDEN_UNDER_CURSOR_COMMAND,
+  PEEK_HIDDEN_UNDER_CURSOR_COMMAND,
+  ISOLATE_SELECTION_COMMAND,
+];
 export const CAD_DISPLAY_MODES: { value: DisplayMode; label: string }[] = [
   { value: 'shaded-with-edges', label: 'Shaded with edges' },
   { value: 'hidden-lines-removed', label: 'Hidden lines removed' },

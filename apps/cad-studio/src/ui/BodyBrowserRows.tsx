@@ -51,10 +51,13 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
           const steps = bodySteps(evaluated.nodes, refOf(b).node), open = expanded.includes(b.key);
           const name = bodyName(doc, b), last = lastFeature(doc, b);
           const fullLabel = last ? `${name} · ${last}` : name;
-          return <Fragment key={b.key}><div className={'ol-row' + (sel ? ' sel' : '') + (look.hidden ? ' hidden-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
+          const opacityPct = look.opacity !== undefined && look.opacity < 1 ? Math.round(look.opacity * 100) : null;
+          return <Fragment key={b.key}><div className={'ol-row' + (sel ? ' sel' : '') + (look.hidden ? ' hidden-obj' : '') + (look.ghost ? ' ghost-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
             <button className="ol-caret" aria-label={open ? 'Hide its features' : 'Show its features'} disabled={steps.length < 2} onClick={() => setExpanded(x => open ? x.filter(k => k !== b.key) : [...x, b.key])}><Icon name={open ? 'expand_more' : 'chevron_right'} small /></button>
             <button className="ol-eye" aria-label={look.hidden ? 'Show body' : 'Hide body'} data-tip={look.hidden ? 'Show' : 'Hide'}
               onClick={() => { if (!commitVisibility(withLook(doc, b, { hidden: !look.hidden }))) return; if (!look.hidden) setSelection(emptySel); }}><Icon name={look.hidden ? 'visibility_off' : 'visibility'} small /></button>
+            <button className={'ol-eye' + (look.ghost ? ' on' : '')} aria-label={look.ghost ? `Disable ghost on ${name}` : `Ghost pass-through ${name}`} aria-pressed={!!look.ghost} data-tip={look.ghost ? 'Disable ghost' : 'Ghost pass-through'}
+              onClick={() => commitVisibility(withLook(doc, b, { ghost: !look.ghost }))}><Icon name="ghost" small /></button>
             <span className="ol-swatch" style={look.color ? { background: look.color } : undefined} />
             {renaming === b.key
               ? <input className="ol-name-edit" autoFocus defaultValue={name} aria-label="Body name"
@@ -62,6 +65,7 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
                 onBlur={e => { if (e.currentTarget.value.trim() !== name) commit(withLook(doc, b, { name: e.currentTarget.value.trim() })); setRenaming(null); }} />
               : <button data-browser-body-key={b.key} ref={row => registerBodyRow?.(b.key, row)} className={'ol' + (sel ? ' sel' : '')} onClick={pick} onDoubleClick={() => setRenaming(b.key)} title={`${fullLabel} — Double-click to rename`}>
                 <span className="ol-label">{name}{last ? <span className="muted"> · {last}</span> : null}</span></button>}
+            {opacityPct !== null && <span className="ol-opacity" title="Body opacity">{opacityPct}%</span>}
             {meshBadges(i, b, steps)}
           </div>
           {open && steps.map(k => {

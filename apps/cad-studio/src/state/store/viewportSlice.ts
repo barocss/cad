@@ -31,6 +31,9 @@ export interface ViewportSliceState {
   camOptions: CamOptions;
   pmiEnabled: boolean;
   isolatedInstances: readonly string[] | undefined;
+  isolatedBodyKeys: readonly string[] | undefined;
+  isolationContextMode: 'hide' | 'ghost' | 'wireframe';
+  peekHiddenActive: boolean;
   analysis: 'zebra' | 'draft' | 'curvature' | 'overhang' | null;
   surfaceAnalysisSettings: SurfaceAnalysisSettings;
   mapKind: MapKind | 'parting' | 'halves' | null;
@@ -86,6 +89,9 @@ export function createViewportSlice(): ViewportSlice {
     camOptions: { setup: 0, progress: 0, cellPitch: 0.5 },
     pmiEnabled: false,
     isolatedInstances: undefined,
+    isolatedBodyKeys: undefined,
+    isolationContextMode: 'ghost',
+    peekHiddenActive: false,
     analysis: null,
     surfaceAnalysisSettings: DEFAULT_SURFACE_ANALYSIS_SETTINGS,
     mapKind: null,

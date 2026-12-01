@@ -9,7 +9,7 @@ import type { ProposalOverlay } from '../engine/client';
 import type { OrbitCamera } from './camera';
 import type { CamDisplay } from './camDisplay';
 import type { ClearanceDisplay } from './clearanceDisplay';
-import { EDGE_OPACITY, FADED, GHOST_OPACITY, HATCH_OPACITY, PALETTE, THREAD_OPACITY, XRAY_OPACITY } from './displayPolicy';
+import { EDGE_OPACITY, FADED, GHOST_OPACITY, HATCH_OPACITY, ISOLATION_WIREFRAME_EDGE_OPACITY, PALETTE, THREAD_OPACITY, XRAY_OPACITY } from './displayPolicy';
 import type { FrameCost } from './frameCost';
 import type { InstanceRenderLooks } from './instanceLook';
 import type { OverlayDrawing } from './overlayDrawing';
@@ -36,6 +36,12 @@ export function displayModeStatus(
   return { requested, effective: reason ? previous : requested, supported: !reason, ...(reason ? { reason } : {}) };
 }
 
+export type IsolationContextMode = 'hide' | 'ghost' | 'wireframe';
+
+export type PeekHiddenTarget =
+  | { kind: 'body'; bodyIndex: number; bodyKey: string; state: 'hidden' | 'ghost' }
+  | { kind: 'instance-body'; instanceId: string; bodyIndex: number; bodyKey: string; state: 'hidden' | 'ghost' };
+
 export interface ViewState {
   /** Appearance only: leaves document, geometry and picking authority unchanged. */
   displayMode?: DisplayMode;
@@ -47,8 +53,16 @@ export interface ViewState {
   /** Bodies shown moved by a matrix (column-major 4 × 4) while a gizmo drags them (its turn too, on WebGL2 as well: G16). */
   transforms?: Map<number, Float64Array>;
   ghostBodies: Set<number>;
-  /** Session-only focus: other solids fade and have no pick authority. */
+  /** Per-body opacity in [0.1, 1] (omitted / 1 = opaque). */
+  bodyOpacities?: Map<number, number>;
+  /** Session-only focus: other solids fade/hide/wireframe and have no pick authority. */
   isolatedInstances?: readonly string[];
+  /** Base bodies kept opaque/pickable when isolating. */
+  isolatedBodies?: ReadonlySet<number>;
+  /** How non-isolated context renders: 'hide', 'ghost' (default), or 'wireframe'. */
+  isolationContextMode?: IsolationContextMode;
+  /** Temporary peek preview for a hidden/ghost body or instance body under cursor. */
+  peekTarget?: PeekHiddenTarget | null;
   /** Bodies' own colours (0…1 RGB) in the modelling view, by index; the rest are the theme's grey. */
   bodyColors?: Map<number, [number, number, number]>;
   /** Colours of single faces, by body and face index (WebGPU only). */
@@ -321,10 +335,19 @@ export const viewportPixelRatio = (): number => {
 
 // ---- Shared selection, isolation, and opacity policy ----
 
-/** Whether an instance is faded out due to active session-only isolation. */
-export function isInstanceFaded(view: ViewState | null, id: string): boolean {
-  const ids = view?.isolatedInstances;
-  return !!ids?.length && !ids.includes(id);
+/** Whether any session isolation filter (instances and/or base bodies) is active. */
+export function hasActiveIsolation(view: Pick<ViewState, 'isolatedInstances' | 'isolatedBodies'> | null | undefined): boolean {
+  return !!(view?.isolatedInstances?.length || view?.isolatedBodies?.size);
+}
+
+/** Whether a base body is outside the active session isolation set. */
+export function isBodyIsolatedOut(view: Pick<ViewState, 'isolatedInstances' | 'isolatedBodies'> | null | undefined, bodyIndex: number): boolean {
+  return hasActiveIsolation(view) && !view?.isolatedBodies?.has(bodyIndex);
+}
+
+/** Whether an instance is faded/contexted out due to active session-only isolation. */
+export function isInstanceFaded(view: Pick<ViewState, 'isolatedInstances' | 'isolatedBodies'> | null | undefined, id: string): boolean {
+  return hasActiveIsolation(view) && !view?.isolatedInstances?.includes(id);
 }
 
 /** Exact set equality for contact-link updates. */
@@ -420,6 +443,9 @@ export interface BodyStateSnapshot {
   contactBase: boolean;
   transform: Float64Array | null;
   offset: Vec3 | null;
+  opacity: number;
+  isolationMode: IsolationContextMode;
+  peeking: boolean;
 }
 
 export function sameBodyState(
@@ -436,6 +462,9 @@ export function sameBodyState(
   contactBase: boolean,
   transform: Float64Array | null | undefined,
   offset: Vec3 | null | undefined,
+  opacity = 1,
+  isolationMode: IsolationContextMode = 'ghost',
+  peeking = false,
 ): boolean {
   if (
     prev.mode !== mode
@@ -444,6 +473,9 @@ export function sameBodyState(
     || prev.hidden !== hidden
     || prev.bodyPick !== bodyPick
     || prev.contactBase !== contactBase
+    || prev.opacity !== opacity
+    || prev.isolationMode !== isolationMode
+    || prev.peeking !== peeking
   ) return false;
   if (!sameVec3OrNull(prev.bodyColor, bodyColor)) return false;
   if (!sameNumberMap(prev.faceState, faceState)) return false;
@@ -466,6 +498,9 @@ export function captureBodyState(
   contactBase: boolean,
   transform: Float64Array | null | undefined,
   offset: Vec3 | null | undefined,
+  opacity = 1,
+  isolationMode: IsolationContextMode = 'ghost',
+  peeking = false,
 ): BodyStateSnapshot {
   let clonedFaces: Map<number, Vec3> | null = null;
   if (faceColors && faceColors.size > 0) {
@@ -485,35 +520,48 @@ export function captureBodyState(
     contactBase,
     transform: transform ? Float64Array.from(transform) : null,
     offset: !transform && offset ? [offset[0], offset[1], offset[2]] : null,
+    opacity,
+    isolationMode,
+    peeking,
   };
 }
 
 /** Body highlight level (0 = plain, 1 = hovered, 2 = selected) when not isolated, ghosted, or in contact. */
 export function bodyHighlightLevel(view: ViewState, bodyIndex: number, contactLinks: ReadonlySet<string>): 0 | 1 | 2 {
-  if (view.isolatedInstances?.length || view.ghostBodies.has(bodyIndex) || contactLinks.has(BASE)) return 0;
+  if (isBodyIsolatedOut(view, bodyIndex) || view.ghostBodies.has(bodyIndex) || contactLinks.has(BASE)) return 0;
   return view.selectedBodies.includes(bodyIndex) ? 2 : view.hoverBody === bodyIndex ? 1 : 0;
 }
 
 /** Whether a body's crease edges should take selection thickness (not ghosted or isolated). */
 export function isBodySelectedForEdges(view: ViewState, bodyIndex: number): boolean {
-  return view.selectedBodies.includes(bodyIndex) && !view.ghostBodies.has(bodyIndex) && !view.isolatedInstances?.length;
+  return view.selectedBodies.includes(bodyIndex) && !view.ghostBodies.has(bodyIndex) && !isBodyIsolatedOut(view, bodyIndex);
 }
 
 /** Whether a base body participates in face/edge picking. */
 export function isBodyPickable(view: ViewState, bodyIndex: number, halvesOn = false): boolean {
-  return !view.ghostBodies.has(bodyIndex) && !view.hiddenBodies?.has(bodyIndex) && !view.isolatedInstances?.length && !halvesOn;
+  return !view.ghostBodies.has(bodyIndex) && !view.hiddenBodies?.has(bodyIndex) && !isBodyIsolatedOut(view, bodyIndex) && !halvesOn;
 }
 
-/** Effective surface opacity applying X-ray, ghost, and isolation fade policy. */
-export function bodySurfaceOpacity(baseOpacity: number, mode: DisplayMode, ghost: boolean, isolated: boolean): number {
+/** Effective surface opacity applying X-ray and isolation fade policy. */
+export function bodySurfaceOpacity(
+  baseOpacity: number,
+  mode: DisplayMode,
+  ghost: boolean,
+  isolated: boolean,
+  bakeGhostXray = false,
+): number {
   const effective = mode === 'x-ray'
-    ? Math.min(ghost ? XRAY_OPACITY * GHOST_OPACITY : XRAY_OPACITY, baseOpacity)
+    ? Math.min(bakeGhostXray && ghost ? XRAY_OPACITY * GHOST_OPACITY : XRAY_OPACITY, baseOpacity)
     : baseOpacity;
   return effective * (isolated ? FADED : 1);
 }
 
 /** Effective edge opacity applying ghost and isolation fade policy. */
-export function bodyEdgeOpacity(ghost: boolean, isolated: boolean): number {
+export function bodyEdgeOpacity(ghost: boolean, isolated: boolean, isolationMode: IsolationContextMode = 'ghost'): number {
+  if (isolated) {
+    if (isolationMode === 'hide') return 0;
+    if (isolationMode === 'wireframe') return ISOLATION_WIREFRAME_EDGE_OPACITY;
+  }
   return (ghost ? GHOST_OPACITY : EDGE_OPACITY) * (isolated ? FADED : 1);
 }
 

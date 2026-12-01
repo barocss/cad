@@ -45,7 +45,8 @@ export function useInstanceLooks(doc: StudioDoc, instanceBodies: ReadonlyMap<str
     for (const inst of doc.instances ?? []) {
       const entry = instanceBodies.get(inst.id); if (!entry) continue;
       // (The occurrence as the document has it now: looks change without the bodies being evaluated again.)
-      const placed = placedLooksOf(entry.inst, doc, entry.bodies), looks = renderLooksOf(looksOnFold(inst, placed.targets), entry.bodies);
+      const placed = placedLooksOf(entry.inst, doc, entry.bodies);
+      const looks = renderLooksOf(looksOnFold(inst, placed.targets), entry.bodies, { ghost: inst.ghost, opacity: inst.opacity });
       if (looks) out.set(inst.id, looks);
     }
     return out;

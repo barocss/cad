@@ -1,4 +1,5 @@
 import { Profiler, Suspense, lazy } from 'react';
+import { bodyName } from '@barocss/cad-model/app/bodies';
 import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
 import { partCutList } from '@barocss/cad-model/app/cutList';
 import { defaultDrawing } from '@barocss/cad-model/drawing/types';
@@ -52,7 +53,10 @@ export function StudioStageOverlays({
     inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
     stage, stopStage, cancelWork, ortho, lastMs, cursorSink,
     inspection, viewDisplay, isolatedInstances, setIsolatedInstances, isolationReason,
-    isolationSelection, modelWheelZoom, sketchSession, ao, setAo, theme, setTheme,
+    isolationSelection, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection,
+    isolationContextMode, setIsolationContextMode, peekHiddenActive, peekHit,
+    togglePeekHidden, toggleIsolateSelection, restoreHiddenUnderCursor,
+    modelWheelZoom, sketchSession, ao, setAo, theme, setTheme,
     printing, viewBackend, section, setSection, sectionHatchOn, setSectionHatchOn,
     sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
@@ -206,6 +210,22 @@ export function StudioStageOverlays({
         />
       )}
 
+      {(peekHit || peekHiddenActive) && (
+        <div
+          className="peek-banner"
+          role="status"
+          data-peek-hidden={peekHit ? peekHit.state : 'idle'}
+          aria-label={peekHit ? 'Peek hidden target' : 'Peek hidden mode'}
+        >
+          {peekHit ? (() => {
+            const targetName = peekHit.kind === 'body'
+              ? (bodies[peekHit.bodyIndex] ? bodyName(doc, bodies[peekHit.bodyIndex]) : peekHit.bodyKey)
+              : (peekHit.name ?? doc.instances?.find(it => it.id === peekHit.instanceId)?.name ?? peekHit.bodyKey);
+            return `Peek (${peekHit.state}): ${targetName} — Click or Alt+H to restore`;
+          })() : 'Peek hidden active — hover a hidden or ghost body'}
+        </div>
+      )}
+
       <div className="corner-left">
         {(() => {
           const statusText = resolveStatusBarReadout({
@@ -235,7 +255,20 @@ export function StudioStageOverlays({
         doc={doc}
         viewport={viewport}
         cornerRight={historyLayout.cornerRight}
-        display={{ ...viewDisplay.controls, isolatedInstances, setIsolatedInstances, isolationReason, isolationSelection }}
+        display={{
+          ...viewDisplay.controls,
+          isolatedInstances,
+          setIsolatedInstances,
+          isolationReason,
+          isolationSelection,
+          isolatedBodyKeys,
+          setIsolatedBodyKeys,
+          isolationBodySelection,
+          isolationContextMode,
+          setIsolationContextMode,
+          peekHiddenActive,
+          onTogglePeekHidden: togglePeekHidden,
+        }}
         view={{
           ortho,
           sketching: !!sketch,
@@ -342,6 +375,12 @@ export function StudioStageOverlays({
         setMenu={setMenu}
         viewport={viewport}
         onAskAi={spatialPinPrompt.openFromContextMenu}
+        onShowHiddenUnderCursor={restoreHiddenUnderCursor}
+        isolation={{
+          canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
+          active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
+          toggle: toggleIsolateSelection,
+        }}
         changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }}
       />
 

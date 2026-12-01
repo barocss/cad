@@ -7,7 +7,7 @@ import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportR
 // With render settings (the Render workspace) bodies take their appearances, and the lights, environment
 // and ground come from the settings instead of the theme's modelling look.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
-import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
+import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type SurfaceAnalysisOptions, type Viewer } from '@barocss/gpu/viewer';
 import { analysisKeyOf, overhang, surfaceAnalysisOptionsOf, type Analysis } from './analysis';
 import { BASE } from '@barocss/cad-model/assembly/mates';
@@ -50,6 +50,7 @@ import {
   growBounds,
   hasCurvedSilhouette,
   instanceThreadOpacity,
+  isBodyIsolatedOut,
   isBodyPickable,
   isInstanceFaded,
   lineDisplayMode,
@@ -72,7 +73,9 @@ import {
   type FaceRef,
   type GpuViewportTheme,
   type InstanceItem,
+  type IsolationContextMode,
   type MouldShown,
+  type PeekHiddenTarget,
   type OverlayLabels,
   type OverlayLines,
   type OverlayPoints,
@@ -237,6 +240,9 @@ export class GpuRenderer implements ViewRenderer {
   private instancePainted = new WeakMap<Mesh, InstancePaintState>();
   /** The isolation list last applied to instance materials (render may resolve a mode before setState). */
   private instanceIsolation: readonly string[] | null | undefined;
+  private instanceIsolationMode: IsolationContextMode | undefined;
+  private instanceHasBodyIsolation: boolean | undefined;
+  private instancePeekKey: string | undefined;
   private silhouettes?: Map<Mesh, SilhouetteEntry>;
   private fadedInstance(id: string): boolean { return isInstanceFaded(this.view, id); }
   private instanceDisplayMode: DisplayModeStatus['effective'] = 'shaded-with-edges';
@@ -744,7 +750,7 @@ export class GpuRenderer implements ViewRenderer {
   private resolveDisplayMode(view: ViewState): DisplayModeStatus {
     const localReason = view.displayMode === 'x-ray' && this.clip && this.viewer.orderIndependent === false
       ? 'X-ray section caps require order-independent transparency; the sorted transparency path is unsupported.'
-      : this.settings || this.analysisActive || this.scalarMaps?.length || this.direct.length || this.proposalMeshes.length || this.mould
+      : this.settings || this.analysis || this.analysisActive || this.scalarMaps?.length || this.direct.length || this.proposalMeshes.length || this.mould
       ? 'CAD display modes currently support ordinary modelling solids and placed instances only; Render, analysis, direct/proposal and mould displays are unsupported.' : undefined;
     return displayModeStatus(view, this.displayMode.effective, localReason);
   }
@@ -753,7 +759,9 @@ export class GpuRenderer implements ViewRenderer {
     this.view = view;
     this.displayMode = this.resolveDisplayMode(view);
     const mode = this.displayMode.effective, lineOnly = lineDisplayMode(mode);
-    const isolated = !!view.isolatedInstances?.length, contactBase = this.contactLinks.has(BASE);
+    const isolationMode: IsolationContextMode = view.isolationContextMode ?? 'ghost';
+    const contactBase = this.contactLinks.has(BASE);
+    const peek = view.peekTarget;
     let anyBodyChanged = false;
     this.bodies.forEach((b, bi) => {
       const faceState = faceStateOf(view, bi);
@@ -765,47 +773,67 @@ export class GpuRenderer implements ViewRenderer {
       // (Only a body whose look changed is painted again: a hover repaints one body, not all.)
       const t = view.transforms?.get(bi), bodyColor = view.bodyColors?.get(bi), faces = view.faceColors?.get(bi);
       const ghost = view.ghostBodies.has(bi), hidden = !!view.hiddenBodies?.has(bi);
+      const isolated = isBodyIsolatedOut(view, bi);
+      const customOpacity = view.bodyOpacities?.get(bi);
+      const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
       const bodyPick: 0 | 1 | 2 = view.selectedBodies.includes(bi) ? 2 : view.hoverBody === bi ? 1 : 0;
       const offset = t ? undefined : view.offsets.get(bi);
-      if (typeof b.state === 'object' && b.state !== null && sameBodyState(b.state, mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset)) return;
-      b.state = captureBodyState(mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset);
+      if (typeof b.state === 'object' && b.state !== null && sameBodyState(b.state, mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset, customOpacity ?? 1, isolationMode, peeking)) return;
+      b.state = captureBodyState(mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset, customOpacity ?? 1, isolationMode, peeking);
       anyBodyChanged = true;
       this.paint(b, faceState, bodyColor, faces);
       // (Its cap as the CPU's section painted its cut face: selected, the body's own colour or the base mixed with the accent; G2b.)
       b.surface.capColor = mixColor(this.settings ? WHITE : bodyColor ?? this.theme.base, ACCENT, SELECT_MIX);
       this.updateBodyEdgeHighlights(b, edgeState);
+      const wireContext = isolated && isolationMode === 'wireframe';
+      const hideContext = isolated && isolationMode === 'hide';
+      const fadeContext = isolated && isolationMode === 'ghost';
       const look = this.settings ? appearanceOf(this.settings, b.result.key) : null;
+      const lookOpacity = look ? look.opacity : 1;
+      const baseOpacity = customOpacity !== undefined
+        ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
+        : ghost ? Math.min(GHOST_OPACITY, lookOpacity) : lookOpacity;
       b.surface.material = look
-        ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: ghost ? Math.min(GHOST_OPACITY, look.opacity) : look.opacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
-        : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: ghost ? GHOST_OPACITY : 1, shader: this.analysis, unlit: !!this.analysis, map: this.mapFor(b.surface.geometry, b.result.mesh, null, b), alphaCutoff: 0, ...finishOf(null, null) };
+        ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
+        : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, map: this.mapFor(b.surface.geometry, b.result.mesh, null, b), alphaCutoff: 0, ...finishOf(null, null) };
       // Keep the original pick opacity while x-ray changes only its appearance.
-      b.surface.pickTransparent = isolated || (b.surface.material.opacity ?? 1) < 1;
-      b.surface.material = { colorWrite: !lineOnly, opacity: bodySurfaceOpacity(b.surface.material.opacity ?? 1, mode, ghost, isolated) };
+      b.surface.pickTransparent = fadeContext || ghost || baseOpacity < 1;
+      b.surface.material = { colorWrite: !lineOnly, opacity: peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext, customOpacity === undefined) };
       // (While the mould's halves show, picks reach only them, G6.)
       const halvesOn = !!this.mould?.halves.length;
       const pickable = isBodyPickable(view, bi, halvesOn);
-      b.surface.pickable = pickable; b.surface.visible = !hidden && !(isolated && lineOnly);
+      b.surface.pickable = pickable; b.surface.visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
       // Body picks use the same native edge centerlines as the normal display.
-      // Keep the surface outline for contact warnings only; hover must not restore a halo.
-      b.surface.outline = lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
+      // Keep the surface outline for contact warnings and active hidden/ghost peek.
+      b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
       const moved = t ?? translation(offset ?? [0, 0, 0]);
       b.surface.transform = moved;
       if (b.edges) b.edges.transform = moved;
       for (let i = 0; i < b.highlights.length; i++) b.highlights[i].transform = moved;
       // (Its hatch on the exact section's cut, G19.3/4: moved with it, faint when it is.)
       const hatch = this.hatchLines.get(bi);
-      if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, isolated) }; }
-      const edgeStyle = { lineOver: mode === 'wireframe', lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
+      if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !hideContext && !wireContext && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, fadeContext) }; }
+      const edgeStyle = { lineOver: mode === 'wireframe' || peeking || wireContext, lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
       const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
-      if (b.edges) { b.edges.material = { color: bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: bodyEdgeOpacity(ghost, isolated), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = !hidden && (bodyState > 0 || (this.settings ? this.settings.environment.edges : true)); }
+      if (b.edges) { b.edges.material = { color: peeking ? ACCENT : bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: peeking ? SELECTION_EDGE_WIDTH : bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, isolated, isolationMode), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = peeking || (!hidden && !hideContext && (wireContext || bodyState > 0 || (this.settings ? this.settings.environment.edges : true))); }
       for (let i = 0; i < b.highlights.length; i++) { const highlight = b.highlights[i]; highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
     });
     const nextIsolation = view.isolatedInstances?.length ? view.isolatedInstances : null;
+    const hasBodyIsolation = !!view.isolatedBodies?.size;
+    const nextPeekKey = peek ? (peek.kind === 'body' ? `b:${peek.bodyIndex}` : `i:${peek.instanceId}:${peek.bodyIndex}`) : '';
     const isolationChanged = this.instanceIsolation === undefined
       ? nextIsolation !== null
-      : !sameStringArray(this.instanceIsolation, nextIsolation);
-    if (isolationChanged || this.instanceIsolation === undefined) this.instanceIsolation = nextIsolation ? nextIsolation.slice() : null;
-    const instancesChanged = this.instanceDisplayMode !== mode || isolationChanged;
+      : !sameStringArray(this.instanceIsolation, nextIsolation)
+        || this.instanceIsolationMode !== isolationMode
+        || this.instanceHasBodyIsolation !== hasBodyIsolation;
+    const peekChanged = this.instancePeekKey !== nextPeekKey;
+    if (isolationChanged || this.instanceIsolation === undefined) {
+      this.instanceIsolation = nextIsolation ? nextIsolation.slice() : null;
+      this.instanceIsolationMode = isolationMode;
+      this.instanceHasBodyIsolation = hasBodyIsolation;
+    }
+    this.instancePeekKey = nextPeekKey;
+    const instancesChanged = this.instanceDisplayMode !== mode || isolationChanged || peekChanged;
     if (instancesChanged) this.paintInstances();
     if (anyBodyChanged || instancesChanged) this.applyClip();
   }
@@ -990,13 +1018,26 @@ export class GpuRenderer implements ViewRenderer {
   private updateSilhouettes(): void {
     // (R2: the frame's seen set kept and cleared, not made a frame.)
     const cache = this.silhouettes ??= new Map(), seen = this.silhouettesSeen ??= new Set<Mesh>(); seen.clear();
+    const isolationMode: IsolationContextMode = this.view?.isolationContextMode ?? 'ghost';
+    const peek = this.view?.peekTarget;
     for (let bi = 0; bi < this.bodies.length; bi++) {
       const b = this.bodies[bi];
-      this.updateSilhouette(cache, seen, b.surface, b.result.mesh, b.edges?.material.opacity ?? (b.surface.pickable ? EDGE_OPACITY : FADED), !this.view?.hiddenBodies?.has(bi));
+      const isolated = isBodyIsolatedOut(this.view, bi);
+      const hideContext = isolated && isolationMode === 'hide';
+      const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
+      const visible = peeking || (!this.view?.hiddenBodies?.has(bi) && !hideContext);
+      this.updateSilhouette(cache, seen, b.surface, b.result.mesh, peeking ? EDGE_OPACITY : b.edges?.material.opacity ?? (b.surface.pickable ? EDGE_OPACITY : FADED), visible);
     }
     for (const it of this.instances) {
-      const opacity = this.fadedInstance(it.id) ? FADED : 1;
-      for (let bi = 0; bi < it.surfaces.length; bi++) this.updateSilhouette(cache, seen, it.surfaces[bi], it.sharing[bi] ? it.shapes[bi]!.ref : it.bodies[bi].mesh, opacity, !it.looks[bi]?.hidden);
+      const faded = this.fadedInstance(it.id);
+      const wireContext = faded && isolationMode === 'wireframe';
+      const hideContext = faded && isolationMode === 'hide';
+      for (let bi = 0; bi < it.surfaces.length; bi++) {
+        const mine = it.looks[bi];
+        const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
+        const opacity = peeking ? EDGE_OPACITY : wireContext ? ISOLATION_WIREFRAME_EDGE_OPACITY : faded ? FADED : mine?.ghost ? GHOST_OPACITY : 1;
+        this.updateSilhouette(cache, seen, it.surfaces[bi], it.sharing[bi] ? it.shapes[bi]!.ref : it.bodies[bi].mesh, opacity, peeking || (!mine?.hidden && !hideContext));
+      }
     }
     let dropped = false;
     for (const [surface, entry] of cache) if (!seen.has(surface)) { entry.line?.remove(); cache.delete(surface); dropped = true; }
@@ -1351,24 +1392,34 @@ export class GpuRenderer implements ViewRenderer {
     const edgeStyle = { lineOver: mode === 'wireframe', lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
     // (G10: which copies share their shape's geometry; a swapped mesh is placed, clipped and painted below.)
     const swapped = this.bindShares();
+    const isolationMode: IsolationContextMode = this.view?.isolationContextMode ?? 'ghost';
+    const peek = this.view?.peekTarget;
     for (const it of this.instances) {
       const faded = this.fadedInstance(it.id);
+      const wireContext = faded && isolationMode === 'wireframe';
+      const hideContext = faded && isolationMode === 'hide';
+      const fadeContext = faded && isolationMode === 'ghost';
       // (A nested part of a sub-assembly lights only its own bodies; `sourceBodies`: a section's cut bodies by their source.)
       const sourceBodies = instanceLit(this.litBodies, it.id) ? this.lastItems.find(x => x.id === it.id)?.sourceBodies : undefined;
       const look = r ? appearanceOf(r, 'inst:' + it.id) : null;
       it.surfaces.forEach((m, bi) => {
         const tiles = this.instanceTiles.get(m) ?? {}; this.instanceTiles.set(m, tiles);
         const dm = this.instanceMeshes.get(it.id)?.[bi], shared = it.sharing[bi];
-        m.material = look ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: look.opacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: dm && !shared ? this.mapFor(m.geometry, dm, look, tiles) : null, alphaCutoff: look.cutout ?? 0, ...finishOf(look, dm?.positions ?? null) }
-          : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: 1, shader: this.analysis, unlit: !!this.analysis, map: null, alphaCutoff: 0, ...finishOf(null, null) };
+        const mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost, customOpacity = mine?.opacity;
+        const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
+        const lookOpacity = look ? look.opacity : 1;
+        const baseOpacity = customOpacity !== undefined
+          ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
+          : ghost ? Math.min(GHOST_OPACITY, lookOpacity) : lookOpacity;
+        m.material = look ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: dm && !shared ? this.mapFor(m.geometry, dm, look, tiles) : null, alphaCutoff: look.cutout ?? 0, ...finishOf(look, dm?.positions ?? null) }
+          : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, map: null, alphaCutoff: 0, ...finishOf(null, null) };
         // X-ray changes appearance only; picks retain the original material's transparency policy.
-        m.pickTransparent = faded || (m.material.opacity ?? 1) < 1;
-        const mine = it.looks[bi], hidden = !!mine?.hidden;
-        m.pickable = !faded && !hidden;
-        // Faded line-only context contributes edges, not an occluder in front of the focus.
-        m.visible = !(faded && lineOnly) && !hidden;
-        m.material = { colorWrite: !lineOnly, opacity: bodySurfaceOpacity(m.material.opacity ?? 1, mode, false, faded) };
-        m.outline = lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
+        m.pickTransparent = fadeContext || ghost || baseOpacity < 1;
+        m.pickable = !faded && !hidden && !ghost;
+        // Faded line-only / wireframe / hide context never acts as a solid occluder in front of isolated focus.
+        m.visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
+        m.material = { colorWrite: !lineOnly, opacity: peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext, customOpacity === undefined) };
+        m.outline = peeking ? ACCENT : lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
         // Face colours as the bodies' (paint): the base, picked faces mixed with the accent.
         const mesh = this.instanceMeshes.get(it.id)?.[bi];
         if (!mesh) return;
@@ -1432,12 +1483,16 @@ export class GpuRenderer implements ViewRenderer {
         m.geometry.setColors(colors);
       });
       it.edges.forEach((e, k) => {
-        const bi = it.edgeBody[k], selected = !faded && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
-        e.material = { color: selected ? this.theme.selection : this.theme.edge, lineWidth: selected ? SELECTION_EDGE_WIDTH : 1.2, opacity: faded ? FADED : 1, ...edgeStyle };
-        e.visible = (selected || (env ? env.edges : true)) && !it.looks[bi]?.hidden;
+        const bi = it.edgeBody[k], mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost;
+        const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
+        const selected = !faded && !ghost && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
+        const edgeOpacity = peeking ? EDGE_OPACITY : wireContext ? ISOLATION_WIREFRAME_EDGE_OPACITY : fadeContext ? FADED : ghost ? GHOST_OPACITY : 1;
+        e.material = { color: peeking ? ACCENT : selected ? this.theme.selection : this.theme.edge, lineWidth: peeking || selected ? SELECTION_EDGE_WIDTH : 1.2, opacity: edgeOpacity, ...edgeStyle, lineOver: edgeStyle.lineOver || peeking || wireContext };
+        e.pickable = false;
+        e.visible = peeking || (!hidden && !hideContext && (wireContext || selected || (env ? env.edges : true)));
       });
       // Cosmetic thread rings are not native CAD edges.
-      if (it.threads) { it.threads.material = { color: this.theme.edge, opacity: instanceThreadOpacity(faded) }; it.threads.visible = !lineOnly; }
+      if (it.threads) { it.threads.material = { color: this.theme.edge, opacity: hideContext ? 0 : instanceThreadOpacity(fadeContext) }; it.threads.visible = !lineOnly && !hideContext && !wireContext; }
     }
     this.instanceDisplayMode = mode;
     if (swapped) { this.placePreview(); this.applyClip(); }
