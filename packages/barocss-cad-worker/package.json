@@ -52,6 +52,10 @@
     "./port": {
       "types": "./src/port.ts",
       "import": "./src/port.ts"
+    },
+    "./variantPool": {
+      "types": "./src/variantPool.ts",
+      "import": "./src/variantPool.ts"
     }
   },
   "files": [

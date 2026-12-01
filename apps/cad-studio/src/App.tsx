@@ -15,6 +15,7 @@ import { Dock } from './layout/Dock';
 import { PreviewSection } from './layout/PreviewSection';
 import { CHAT_STRIP } from './layout/useLayout';
 import { createStudioStore, StudioStoreProvider } from './state/store';
+import { useVariantExplorer } from './state/useVariantExplorer';
 import { indexedDbBlobStore } from './ui/blobStore';
 import { Hud } from './ui/Hud';
 import { ModelBrowser } from './ui/ModelBrowser';
@@ -24,6 +25,8 @@ import { RouteBundlePanel } from './ui/RouteBundlePanel';
 import { StudioBrowserPanels } from './ui/StudioBrowserPanels';
 import { StudioTopBar } from './ui/StudioTopBar';
 import { TooltipLayer } from './ui/Tooltip';
+import { VariantExplorerOverlay } from './ui/VariantExplorerOverlay';
+import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import { SceneViewport } from './viewport/SceneViewport';
 import { viewportRecoveryToast } from './viewport/viewportRecovery';
 
@@ -90,6 +93,17 @@ function StudioShell() {
     reviewTaskRun, reviewView, setChatRunning, chatRowFiles, setPreviewBodies,
     chatOutbox, setChatOutbox, isStale, acceptIt, rejectIt,
   } = c;
+
+  const variantExplorer = useVariantExplorer({
+    doc,
+    bodies,
+    disabled: Boolean(sketch || drawing || rendering || active || marker !== null || variants.showing),
+    evaluatePart: partEval,
+    commit,
+    setPreviewBodies,
+    showProposal: proposals.showProposal,
+    onNotice: setToast,
+  });
 
   const hud = active && (
     <Hud
@@ -320,6 +334,11 @@ function StudioShell() {
 
         {browserPlacement === 'left' && browserPanel}
         <StudioStageOverlays c={stageController} />
+        <VariantExplorerOverlay
+          controller={variantExplorer}
+          showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost}
+        />
+        <VariantParameterScrubber controller={variantExplorer} />
       </div>
 
       <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
@@ -412,6 +431,7 @@ function StudioShell() {
               proposalBusy={proposalBusy}
               onAcceptProposal={p => void acceptIt(p)}
               onRejectProposal={rejectIt}
+              onExploreVariants={prompt => variantExplorer.openExplorer(prompt)}
             />
           </Suspense>
         }

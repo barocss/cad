@@ -33,6 +33,7 @@ import { Tool } from '@/components/ai/tool';
 import { ProposalLink } from '@/components/ai/proposal';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Icon } from './atoms';
+import { isVariantExplorerPrompt } from '../state/useVariantExplorer';
 import './chat.css';
 
 export interface ChatOutboxMessage {
@@ -113,6 +114,8 @@ export interface ChatPanelProps {
   proposalBusy?: boolean;
   onAcceptProposal?(p: Proposal): void;
   onRejectProposal?(p: Proposal): void;
+  /** Open the Generative Variant Explorer overlay when user asks for alternatives or clicks the trigger (#937). */
+  onExploreVariants?(prompt?: string): void;
 }
 
 const brief = (input: unknown) => {
@@ -168,6 +171,7 @@ export function ChatPanel(props: ChatPanelProps) {
   useEffect(() => {
     const o = props.outbox; if (!o || running || !status?.enabled || props.blocked) return;
     props.onOutboxSent?.(o.id);
+    if (isVariantExplorerPrompt(o.text)) props.onExploreVariants?.(o.text);
     const mergedChips = o.chips?.length
       ? [...chips, ...o.chips.filter(c => !chips.some(existing => existing.kind === c.kind && existing.name === c.name))]
       : chips;
@@ -202,6 +206,7 @@ export function ChatPanel(props: ChatPanelProps) {
     const limit = chat.imageLimitNotice(images.length);
     if (limit) { chat.notice(limit); return; }
     const typed = text, attached = images, rows = rowFiles, withViewport = includeViewport;
+    if (isVariantExplorerPrompt(typed)) props.onExploreVariants?.(typed);
     const approval = props.approvalAttachment, faceDiagnosis = props.faceDiagnosis;
     void chat.send(typed, attached, rows, chips, { taskFinding, approval, faceDiagnosis, includeViewport: withViewport, onAdmitted: () => {
       setText(''); setImages([]); setRowFiles([]); setIncludeViewport(false);
@@ -246,6 +251,16 @@ export function ChatPanel(props: ChatPanelProps) {
             chat.setAutonomy(Number(e.currentTarget.value));
           }}>
           {AUTONOMY_MODES.map(mode => <option key={mode.level} value={mode.level} title={mode.tooltip}>{mode.label}</option>)}</select>
+        {props.onExploreVariants && (
+          <button
+            className="tool small"
+            aria-label="Explore design variants"
+            title="Compare parametric design variants in parallel"
+            onClick={() => props.onExploreVariants?.(text.trim() || undefined)}
+          >
+            <Icon name="widgets" small />
+          </button>
+        )}
         <button className="tool small" aria-label="New conversation" title="New conversation" disabled={running || !messages.length} onClick={newConversation}><Icon name="restart_alt" small /></button>
         <button className="tool small" aria-label="Close chat" title="Close" onClick={props.onClose}><Icon name="close" small /></button>
       </div>
