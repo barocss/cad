@@ -73,7 +73,12 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
       ] }];
     }
     case 'chamfer':
-      return [{ id: nextId(doc, 'chamfer'), kind: 'chamfer', target: target(), edges: [...spec.edges], distance: spec.values.distance }];
+      return [{
+        id: nextId(doc, 'chamfer'), kind: 'chamfer', target: target(), edges: [...spec.edges], distance: spec.values.distance,
+        ...(spec.values.distance2 !== undefined ? { distance2: spec.values.distance2 } : {}),
+        ...(spec.values.angle !== undefined ? { angle: spec.values.angle } : {}),
+        ...(spec.values.flip ? { flip: true } : {}),
+      }];
     case 'cylindrical-wrap': {
       const { u0, u1, v0, v1, height } = spec.values;
       return [{ id: nextId(doc, 'cylindrical-wrap'), kind: 'cylindrical-wrap', target: target(), faces: [spec.face], rectangle: { u: [u0, u1], v: [v0, v1] }, height }];
@@ -146,7 +151,7 @@ const BINDS: Record<string, Record<string, readonly [feature: number, path: read
   extrude: { h: [1, ['height']] },
   hole: { x: [0, ['center', 0]], y: [0, ['center', 1]] },
   fillet: { radius: [0, ['radius']] },
-  chamfer: { distance: [0, ['distance']] },
+  chamfer: { distance: [0, ['distance']], distance2: [0, ['distance2']] },
   shell: { t: [0, ['thickness']] },
   thicken: { t: [0, ['thickness']] },
   'cylindrical-wrap': { height: [0, ['height']] },

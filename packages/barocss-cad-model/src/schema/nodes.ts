@@ -218,6 +218,9 @@ export const ChamferNodeSchema = NodeExtrasSchema.extend({
   parent: BodyRefSchema,
   edges: z.array(z.string().min(1)).min(1),
   distance: DimSchema,
+  distance2: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  flip: z.boolean().optional(),
 });
 
 export const ShellNodeSchema = NodeExtrasSchema.extend({

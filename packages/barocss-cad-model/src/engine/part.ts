@@ -238,7 +238,13 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...expectOf(node, [...[node.opening, node.secondOpening, node.thirdOpening, node.fourthOpening].filter((name): name is string => typeof name === 'string'),
           ...Object.keys(node.walls)]) };
     }
-    case 'chamfer': return { ...at, kind: 'chamfer', target: ref(node.parent), edges: node.edges, distance: node.distance, ...expectOf(node, node.edges) };
+    case 'chamfer': return {
+      ...at, kind: 'chamfer', target: ref(node.parent), edges: node.edges, distance: node.distance,
+      ...(node.distance2 !== undefined ? { distance2: node.distance2 } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.flip ? { flip: true } : {}),
+      ...expectOf(node, node.edges),
+    };
     case 'sheet-base': return { ...at, kind: 'sheet-base', sketch: id(node.sketch), thickness: node.thickness, bendRadius: node.bendRadius, ...sheetK(node), ...(node.reverse ? { reverse: true } : {}) };
     case 'sheet-corner-relief': return { ...at, kind: 'sheet-corner-relief', target: ref(node.parent), corner: node.edges[0], shape: node.shape, size: node.size };
     case 'sheet-flange': return { ...at, kind: 'sheet-flange', target: ref(node.parent), edge: node.edges[0], length: node.length, ...(node.angle !== undefined ? { angle: node.angle } : {}), ...(node.bendRadius !== undefined ? { bendRadius: node.bendRadius } : {}), ...(node.measure ? { measure: node.measure } : {}), ...(node.position ? { position: node.position } : {}), ...(node.offsets ? { offsets: node.offsets } : {}), ...(node.relief ? { relief: node.relief } : {}) };

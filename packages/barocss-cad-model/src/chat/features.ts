@@ -75,7 +75,7 @@ const SPECS: Record<string, Spec> = {
   'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left' },
   // (R9, D85: a mesh body simplified; its keep and bounds are values.)
   decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
-  chamfer: { parent: 'ref', edges: 'names1', distance: 'dim' },
+  chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
   fillet: { parent: 'ref', edges: 'names1', radius: 'dim', 'radii?': 'radii', 'section?': 'section' },
   'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text' },

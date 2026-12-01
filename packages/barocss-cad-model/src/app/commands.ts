@@ -801,19 +801,42 @@ const allCommands: Command[] = [
     build: buildFullRound,
   },
   {
-    id: 'chamfer', label: 'Chamfer', icon: 'cad-chamfer', hint: 'Cut the picked edges at 45° (a picked face: all its edges)', shortcut: 'C', group: 'modify', keywords: 'bevel edge',
+    id: 'chamfer', label: 'Chamfer', icon: 'cad-chamfer', hint: 'Bevel the picked edges — equal 45°, two distances, or distance & angle (a picked face: all its edges)', shortcut: 'C', group: 'modify', keywords: 'bevel edge chamfer asymmetric distance angle',
     available: ctx => {
       const sel = edgesOfOneBody(ctx);
       if (!sel) return no('Select edges of one body to chamfer (Shift-click for more), or a face for all its edges.');
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
-    fields: () => [{ key: 'distance', label: 'Distance', kind: 'mm', min: 0 }],
-    defaults: () => ({ distance: 2 }),
+    fields: (_ctx, values) => [
+      { key: 'profile', label: 'Type', kind: 'choice', options: [
+        { value: 'equal', label: 'Equal (45°)' },
+        { value: 'two-distance', label: 'Two distances' },
+        { value: 'distance-angle', label: 'Distance & angle' },
+      ] },
+      { key: 'distance', label: values?.profile === 'two-distance' ? 'Distance 1' : 'Distance', kind: 'mm', min: 0 },
+      { key: 'distance2', label: 'Distance 2', kind: 'mm', min: 0, when: v => v.profile === 'two-distance' },
+      { key: 'angle', label: 'Angle', kind: 'deg', min: 0, max: 90, when: v => v.profile === 'distance-angle' },
+      { key: 'flip', label: 'Direction', kind: 'choice', options: [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }], when: v => v.profile === 'two-distance' || v.profile === 'distance-angle' },
+    ],
+    defaults: () => ({ profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no' }),
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'distance', Number(v.distance), 'chamfer'),
     build: (ctx, v) => {
       const { body, edges } = edgesOfOneBody(ctx)!, why = ellipseSideRefusal(ctx, edges); if (why) throw refusal('VALUE', why);
-      return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance: Number(v.distance) });
+      const profile = v.profile === 'two-distance' || v.profile === 'distance-angle' ? v.profile : 'equal';
+      const distance = Number(v.distance);
+      if (!(Number.isFinite(distance) && distance > 0)) throw refusal('VALUE', 'Chamfer distance must be greater than 0 mm.');
+      if (profile === 'two-distance') {
+        const distance2 = Number(v.distance2);
+        if (!(Number.isFinite(distance2) && distance2 > 0)) throw refusal('VALUE', 'Chamfer distance 2 must be greater than 0 mm.');
+        return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, distance2, ...(v.flip === 'yes' ? { flip: true } : {}) });
+      }
+      if (profile === 'distance-angle') {
+        const angle = Number(v.angle);
+        if (!(Number.isFinite(angle) && angle > 0 && angle < 90)) throw refusal('VALUE', 'Chamfer angle must be strictly between 0° and 90°.');
+        return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, angle, ...(v.flip === 'yes' ? { flip: true } : {}) });
+      }
+      return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance });
     },
   },
   {

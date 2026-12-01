@@ -193,11 +193,12 @@ function parseNumericBoundsFromText(
       if (Number.isFinite(n)) measured = n;
     }
   } else if (family === 'chamfer') {
-    const raw = values?.d ?? values?.distance ?? (node?.kind === 'chamfer' ? (node as { distance?: unknown }).distance : undefined);
-    if (typeof raw === 'number' || (typeof raw === 'string' && raw !== '')) {
-      const n = Number(raw);
-      if (Number.isFinite(n)) measured = n;
-    }
+    const raw1 = values?.d ?? values?.distance ?? (node?.kind === 'chamfer' ? (node as { distance?: unknown }).distance : undefined);
+    const raw2 = values?.d2 ?? values?.distance2 ?? (node?.kind === 'chamfer' ? (node as { distance2?: unknown }).distance2 : undefined);
+    const n1 = typeof raw1 === 'number' || (typeof raw1 === 'string' && raw1 !== '') ? Number(raw1) : NaN;
+    const n2 = typeof raw2 === 'number' || (typeof raw2 === 'string' && raw2 !== '') ? Number(raw2) : NaN;
+    const picked = Number.isFinite(n2) && (!Number.isFinite(n1) || n2 > n1) ? n2 : n1;
+    if (Number.isFinite(picked)) measured = picked;
   } else if (family === 'draft') {
     const raw = values?.deg ?? values?.angle ?? (node?.kind === 'draft' ? (node as { angle?: unknown }).angle : undefined);
     if (typeof raw === 'number' || (typeof raw === 'string' && raw !== '')) {
@@ -586,6 +587,9 @@ export function applyDiagnosticSafeRepairToNode(node: ModelNode, repair: SafeLim
   }
   if (node.kind === 'chamfer' && (repair.fieldKey === 'd' || repair.fieldKey === 'distance')) {
     return { ...node, distance: repair.value };
+  }
+  if (node.kind === 'chamfer' && (repair.fieldKey === 'd2' || repair.fieldKey === 'distance2')) {
+    return { ...node, distance2: repair.value };
   }
   if (node.kind === 'draft' && (repair.fieldKey === 'deg' || repair.fieldKey === 'angle')) {
     return { ...node, angle: repair.value };

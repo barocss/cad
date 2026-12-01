@@ -9,6 +9,56 @@ import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js'
 
 type XY = [number, number];
 export type EdgeFinishKind = 'fillet' | 'chamfer';
+/** Optional asymmetric solid chamfer profile: either two distances (`distance2`) or distance + bevel angle (`angle` in degrees), with optional `flip`. */
+export interface ChamferProfile {
+  readonly distance2?: number;
+  readonly angle?: number;
+  readonly flip?: boolean;
+}
+const baseFaceName = (name: string | undefined) => (name ?? '').replace(/#\d+$/, '');
+/**
+ * Resolve the two chamfer leg lengths `[leg0, leg1]` along `(face0, face1)` for corner dihedral angle `alpha`
+ * (angle between inward face directions `w0` and `w1`). Canonical ordering uses the base face names (without `#k`)
+ * so multi-edge loops and split circular rims assign identical legs to the same face family; `flip` swaps them.
+ */
+export function chamferLegs(
+  faceName0: string | undefined,
+  faceName1: string | undefined,
+  alpha: number,
+  distance: number,
+  profile: ChamferProfile | undefined,
+  edgeName: string,
+): [number, number] {
+  if (!profile || (profile.distance2 === undefined && profile.angle === undefined)) return [distance, distance];
+  const dA = distance;
+  let dB: number;
+  if (profile.distance2 !== undefined) {
+    dB = profile.distance2;
+  } else {
+    const deg = profile.angle!;
+    const theta = deg * Math.PI / 180;
+    if (!(alpha + theta < Math.PI - 1e-6)) {
+      throw new BrepError(
+        'INPUT',
+        `PARAMETER: [CHAMFER_ANGLE_EXCEEDS_CORNER] edge ${edgeName}: chamfer angle ${+deg.toFixed(6)}° cannot meet the adjacent face across a ${+(alpha * 180 / Math.PI).toFixed(6)}° corner`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'CHAMFER_ANGLE_EXCEEDS_CORNER',
+          entityIds: [edgeName],
+          measured: deg,
+          limit: +Math.max(0, 180 - alpha * 180 / Math.PI).toFixed(6),
+          unit: 'deg',
+          recoveryHint: 'Use a smaller chamfer angle so the bevel intersects the second face.',
+        },
+      );
+    }
+    dB = distance * Math.sin(theta) / Math.sin(alpha + theta);
+  }
+  const naturalFirstIs0 = baseFaceName(faceName0) <= baseFaceName(faceName1);
+  const firstIs0 = profile.flip ? !naturalFirstIs0 : naturalFirstIs0;
+  return firstIs0 ? [dA, dB] : [dB, dA];
+}
 /** A face's geometry: a plane or cylinder (FaceGeometry), or another surface of revolution (its outward side `sign`). */
 export type Geo = FaceGeometry | { kind: 'revolution'; R: Revolution; sign: number };
 export interface Use { face: Brep['faces'][number]; geometry: Geo; sense: 'forward' | 'reversed' }
@@ -236,12 +286,13 @@ export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch:
  * and its faces leave along w1, w2: the corner between them and the fillet arc (or chamfer line),
  * grown by g outside that corner. Returns the profile and whether the edge is convex (`material`).
  */
-export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFinishKind, g: number, name: string): ProfileSegmentInput[] {
+export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFinishKind, g: number, name: string, size2?: number): ProfileSegmentInput[] {
   const c = Math.max(-1, Math.min(1, w1[0] * w2[0] + w1[1] * w2[1])), alpha = Math.acos(c);
   if (alpha > Math.PI - 1e-6) refuseFillet('TANGENT_FACES', `edge ${name}: its faces meet tangentially; there is no corner to finish`);
-  const t = kind === 'fillet' ? size / Math.tan(alpha / 2) : size;
+  const t1 = kind === 'fillet' ? size / Math.tan(alpha / 2) : size;
+  const t2 = kind === 'fillet' ? t1 : (size2 ?? size);
   const at = (p: XY, d: XY, k: number): XY => [p[0] + d[0] * k, p[1] + d[1] * k];
-  const T1 = at(X, w1, t), T2 = at(X, w2, t);
+  const T1 = at(X, w1, t1), T2 = at(X, w2, t2);
   const perp = (a: XY, b: XY): XY => { const d = a[0] * b[0] + a[1] * b[1], v: XY = [b[0] - d * a[0], b[1] - d * a[1]], l = Math.hypot(v[0], v[1]); return [-v[0] / l, -v[1] / l]; };
   const n1 = perp(w1, w2), n2 = perp(w2, w1);
   // The corner of the two grown sides: X + n1 g + s w1 = X + n2 g + s' w2.

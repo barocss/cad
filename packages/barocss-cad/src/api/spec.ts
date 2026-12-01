@@ -39,7 +39,7 @@ type BaseSpec =
   | { readonly command: 'revolve'; readonly sketch: SketchData; readonly values: { readonly axis: 'x' | 'y'; readonly deg: number } }
   | { readonly command: 'hole'; readonly face: string; readonly values: { readonly type: 'through' | 'blind'; readonly d: number; readonly x: number; readonly y: number; readonly depth?: number } }
   | { readonly command: 'fillet'; readonly edges: readonly string[]; readonly values: { readonly radius: number; readonly endRadius?: number } }
-  | { readonly command: 'chamfer'; readonly edges: readonly string[]; readonly values: { readonly distance: number } }
+  | { readonly command: 'chamfer'; readonly edges: readonly string[]; readonly values: { readonly distance: number; readonly distance2?: number; readonly angle?: number; readonly flip?: boolean } }
   | { readonly command: 'cylindrical-wrap'; readonly face: string; readonly values: { readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly height: number } }
   | { readonly command: 'shell'; readonly faces: readonly string[]; readonly values: { readonly t: number } }
   | { readonly command: BooleanCommand; readonly tool: string; readonly values: Record<string, never> }
@@ -81,8 +81,8 @@ export interface HoleOptions { d: Dim; x: Dim; y: Dim; type?: 'through' | 'blind
  * Studio 1e-9 boundary. Equal numeric radii use the constant path; only a varying endRadius can bind.
  */
 export interface FilletOptions { radius: Dim; endRadius?: Dim }
-/** `chamfer`: on the edges a selector picks, at 45°. */
-export interface ChamferOptions { distance: Dim }
+/** `chamfer`: on the edges a selector picks — equal 45° (`distance`), two distances (`distance2`), or distance + bevel angle (`angle` in (0, 90)°). */
+export interface ChamferOptions { distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
 /** A copied whole, untrimmed NURBS support, with no native identity or live source reference. */
 export interface RawNurbsSurface {
   readonly degreeU: number;
@@ -183,7 +183,24 @@ export function filletSpec(edges: readonly string[], o: Resolved<FilletOptions>,
 }
 
 export function chamferSpec(edges: readonly string[], o: Resolved<ChamferOptions>): FeatureSpec {
-  return { command: 'chamfer', edges: edgesOf(edges, 'chamfer'), values: { distance: positive('distance', o.distance) } };
+  const distance = positive('distance', o.distance);
+  if (o.distance2 !== undefined && o.angle !== undefined) throw refuse('VALUE', 'chamfer accepts distance2 or angle, not both');
+  const distance2 = o.distance2 !== undefined ? positive('distance2', o.distance2) : undefined;
+  let angle: number | undefined;
+  if (o.angle !== undefined) {
+    angle = finite('angle', o.angle);
+    if (!(angle > 0 && angle < 90)) throw refuse('VALUE', 'chamfer angle must be strictly between 0 and 90 degrees');
+  }
+  return {
+    command: 'chamfer',
+    edges: edgesOf(edges, 'chamfer'),
+    values: {
+      distance,
+      ...(distance2 !== undefined ? { distance2 } : {}),
+      ...(angle !== undefined ? { angle } : {}),
+      ...(o.flip ? { flip: true } : {}),
+    },
+  };
 }
 
 export function cylindricalWrapSpec(face: string, o: Resolved<CylindricalWrapOptions>): FeatureSpec {
