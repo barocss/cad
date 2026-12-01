@@ -36,6 +36,7 @@ const GROUPS = {
   ],
   assemblies: [
     'compact-fills.test.ts',
+    'assembly-scale.test.ts',
     'remaining-assemblies.test.ts',
     'worm-wheel-capacity.test.ts',
     'robot.test.ts',
