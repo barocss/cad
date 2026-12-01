@@ -93,13 +93,11 @@ function carried(G: WheelGeom, x: number, y: number, d: number, o: number[]): vo
 /** The flank's generated point from the hob's (ρ, σ) at plane c (pair frame, at θ 0), into o. */
 export function flankPoint(G: WheelGeom, sigma: number, c: number, rho: number, o: number[]): void {
   const d = contactShift(G, sigma, c, rho);
-  rackPoint(G, sigma, c, rho, R4); carried(G, R4[0], R4[1], d, o);
+  carried(G, R4[0], R4[1], d, o);
 }
-/** The hob's crest corner on side σ at plane c: (x, y). */
-function corner(G: WheelGeom, sigma: number, c: number, o: number[]): void { rackPoint(G, sigma, c, G.Rh, R4); o[0] = R4[0]; o[1] = R4[1]; }
 /** The trochoid of side σ's crest corner at plane c, its parameter t ∈ [0, 1] from the root (d = −x_K) to where it meets the flank (d at the corner's contact), into o. */
 export function filletPoint(G: WheelGeom, sigma: number, c: number, t: number, o: number[]): void {
-  corner(G, sigma, c, R4); const kx = R4[0], ky = R4[1], dK = contactShift(G, sigma, c, G.Rh);
+  const dK = contactShift(G, sigma, c, G.Rh), kx = R4[0], ky = R4[1];
   carried(G, kx, ky, -kx + (dK + kx) * t, o);
 }
 /** The radius of side σ's flank point (ρ) at plane c. */
@@ -108,13 +106,21 @@ function flankRadius(G: WheelGeom, sigma: number, c: number, rho: number): numbe
 /** The wheel's tip and root radii at plane c: the throat torus and the hob crest's. */
 export const tipRadius = (G: WheelGeom, c: number) => G.a - Math.sqrt(G.Rt * G.Rt - c * c);
 export const rootRadius = (G: WheelGeom, c: number) => G.a - Math.sqrt(G.Rh * G.Rh - c * c);
+const rhoAtTipCache = new WeakMap<WheelGeom, { pos: Map<number, number>; neg: Map<number, number> }>();
 /** The hob radius ρ whose flank point reaches the wheel's tip at plane c (bisection: the radius falls as ρ grows). */
 export function rhoAtTip(G: WheelGeom, sigma: number, c: number): number {
+  let pair = rhoAtTipCache.get(G);
+  if (!pair) { pair = { pos: new Map(), neg: new Map() }; rhoAtTipCache.set(G, pair); }
+  const map = sigma >= 0 ? pair.pos : pair.neg;
+  const cached = map.get(c);
+  if (cached !== undefined) return cached;
   const rt = tipRadius(G, c);
   let lo = Math.max(Math.abs(c) * 1.000001, G.w.rf * 0.5), hi = G.Rh;
   if (!(flankRadius(G, sigma, c, lo) > rt)) throw gearError('UNSUPPORTED_GEAR_KIND', `throated wheel: at ${c.toFixed(3)} mm from the mid-plane the hob's flank does not reach the wheel's tip`);
   for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (flankRadius(G, sigma, c, m) > rt) lo = m; else hi = m; }
-  return (lo + hi) / 2;
+  const res = (lo + hi) / 2;
+  map.set(c, res);
+  return res;
 }
 
 // ——— The fitted faces ———
@@ -133,20 +139,32 @@ interface WPiece { readonly name: string; readonly kind: 'fillet' | 'flank' | 't
 function pieceAt(G: WheelGeom, P: WPiece, u: number, c: number, o: number[]): void {
   const s = u <= 0 ? P.sA : u >= 1 ? P.sB : P.sA + (P.sB - P.sA) * u;
   if (P.kind === 'fillet') {
-    corner(G, P.sigma, c, R4); const kx = R4[0], ky = R4[1], dK = contactShift(G, P.sigma, c, G.Rh);
+    const dK = contactShift(G, P.sigma, c, G.Rh), kx = R4[0], ky = R4[1];
     carried(G, kx, ky, s >= 1 ? dK : -kx + (dK + kx) * s, T2);
   } else {
     // (At s 0 the corner itself, computed as the fillet's end computes it: the shared edge the same to the last bit.)
     const rho = s <= 0 ? G.Rh : G.Rh + (rhoAtTip(G, P.sigma, c) - G.Rh) * s, d = contactShift(G, P.sigma, c, rho);
-    rackPoint(G, P.sigma, c, rho, R4); carried(G, R4[0], R4[1], d, T2);
+    carried(G, R4[0], R4[1], d, T2);
   }
   const cs = Math.cos(P.rot), sn = Math.sin(P.rot);
   o[0] = cs * T2[0] - sn * T2[1]; o[1] = sn * T2[0] + cs * T2[1]; o[2] = c + G.b / 2;
 }
-const PA = [0, 0, 0], PB = [0, 0, 0];
+const PA = [0, 0, 0], PB = [0, 0, 0], Q1 = [0, 0, 0], Q2 = [0, 0, 0], Q3 = [0, 0, 0], Q4 = [0, 0, 0];
+/** ∂/∂u of a piece's point by central differences (one-sided at the ends of u), into du. */
+function pieceDu(G: WheelGeom, P: WPiece, u: number, c: number, du: number[]): void {
+  const hu = 1e-5, ua = Math.max(0, u - hu), ub = Math.min(1, u + hu);
+  pieceAt(G, P, ub, c, PB); pieceAt(G, P, ua, c, PA);
+  for (let k = 0; k < 3; k++) du[k] = (PB[k] - PA[k]) / (ub - ua);
+}
+/** ∂/∂c of a piece's point by central differences, into dc. */
+function pieceDc(G: WheelGeom, P: WPiece, u: number, c: number, dc: number[]): void {
+  const hc = 1e-5 * G.w.m;
+  pieceAt(G, P, u, c + hc, PB); pieceAt(G, P, u, c - hc, PA);
+  for (let k = 0; k < 3; k++) dc[k] = (PB[k] - PA[k]) / (2 * hc);
+}
 /** ∂/∂u, ∂/∂c and ∂²/∂u∂c of a piece's point by central differences (one-sided at the ends of u), into du, dc, duc. */
 function pieceDerivatives(G: WheelGeom, P: WPiece, u: number, c: number, du: number[], dc: number[], duc: number[]): void {
-  const hu = 1e-5, hc = 1e-5 * G.w.m, ua = Math.max(0, u - hu), ub = Math.min(1, u + hu), Q1 = [0, 0, 0], Q2 = [0, 0, 0], Q3 = [0, 0, 0], Q4 = [0, 0, 0];
+  const hu = 1e-5, hc = 1e-5 * G.w.m, ua = Math.max(0, u - hu), ub = Math.min(1, u + hu);
   pieceAt(G, P, ub, c, PB); pieceAt(G, P, ua, c, PA); for (let k = 0; k < 3; k++) du[k] = (PB[k] - PA[k]) / (ub - ua);
   pieceAt(G, P, u, c + hc, PB); pieceAt(G, P, u, c - hc, PA); for (let k = 0; k < 3; k++) dc[k] = (PB[k] - PA[k]) / (2 * hc);
   pieceAt(G, P, ub, c + hc, Q1); pieceAt(G, P, ua, c + hc, Q2); pieceAt(G, P, ub, c - hc, Q3); pieceAt(G, P, ua, c - hc, Q4);
@@ -154,10 +172,10 @@ function pieceDerivatives(G: WheelGeom, P: WPiece, u: number, c: number, du: num
 }
 /** A piece's curve along u at c (a cubic Hermite chain, n pieces): the face's level edge. */
 function levelCurve(G: WheelGeom, P: WPiece, c: number, n: number): Curve {
-  const pts: Point[] = [], f = [0, 0, 0], g = [0, 0, 0], du = [0, 0, 0], dc = [0, 0, 0], duc = [0, 0, 0], du2 = [0, 0, 0];
+  const pts: Point[] = [], f = [0, 0, 0], g = [0, 0, 0], du = [0, 0, 0], du2 = [0, 0, 0];
   for (let i = 0; i < n; i++) {
     const ua = i / n, ub = (i + 1) / n, h = (ub - ua) / 3;
-    pieceAt(G, P, ua, c, f); pieceDerivatives(G, P, ua, c, du, dc, duc); pieceAt(G, P, ub, c, g); pieceDerivatives(G, P, ub, c, du2, dc, duc);
+    pieceAt(G, P, ua, c, f); pieceDu(G, P, ua, c, du); pieceAt(G, P, ub, c, g); pieceDu(G, P, ub, c, du2);
     if (i === 0) pts.push([f[0], f[1], f[2]]);
     pts.push([f[0] + h * du[0], f[1] + h * du[1], f[2]], [g[0] - h * du2[0], g[1] - h * du2[1], g[2]], [g[0], g[1], g[2]]);
   }
@@ -165,10 +183,10 @@ function levelCurve(G: WheelGeom, P: WPiece, c: number, n: number): Curve {
 }
 /** A piece's curve along c at its u (a cubic Hermite chain over c0 … c1, n pieces): the edge between it and its neighbour. */
 function sideCurve(G: WheelGeom, P: WPiece, u: number, c0: number, c1: number, n: number): Curve {
-  const pts: Point[] = [], f = [0, 0, 0], g = [0, 0, 0], du = [0, 0, 0], dc = [0, 0, 0], dc2 = [0, 0, 0], duc = [0, 0, 0];
+  const pts: Point[] = [], f = [0, 0, 0], g = [0, 0, 0], dc = [0, 0, 0], dc2 = [0, 0, 0];
   for (let i = 0; i < n; i++) {
     const ca = c0 + (c1 - c0) * i / n, cb = c0 + (c1 - c0) * (i + 1) / n, h = (cb - ca) / 3;
-    pieceAt(G, P, u, ca, f); pieceDerivatives(G, P, u, ca, du, dc, duc); pieceAt(G, P, u, cb, g); pieceDerivatives(G, P, u, cb, du, dc2, duc);
+    pieceAt(G, P, u, ca, f); pieceDc(G, P, u, ca, dc); pieceAt(G, P, u, cb, g); pieceDc(G, P, u, cb, dc2);
     if (i === 0) pts.push([f[0], f[1], f[2]]);
     pts.push([f[0] + h * dc[0], f[1] + h * dc[1], f[2] + h * dc[2]], [g[0] - h * dc2[0], g[1] - h * dc2[1], g[2] - h * dc2[2]], [g[0], g[1], g[2]]);
   }
@@ -202,29 +220,62 @@ function pieceSurface(G: WheelGeom, P: WPiece, c0: number, c1: number, nu: numbe
 
 /** The piece's exact section at c as a dense polyline (its own run, 400 points), x y pairs (the wheel's frame). */
 function exactSection(G: WheelGeom, P: WPiece, c: number): Float64Array {
-  const o = [0, 0, 0], out = new Float64Array(2 * 401);
-  for (let i = 0; i <= 400; i++) { pieceAt(G, P, i / 400, c, o); out[2 * i] = o[0]; out[2 * i + 1] = o[1]; }
+  const out = new Float64Array(2 * 401);
+  const cs = Math.cos(P.rot), sn = Math.sin(P.rot), sA = P.sA, sSpan = P.sB - sA;
+  if (P.kind === 'fillet') {
+    const dK = contactShift(G, P.sigma, c, G.Rh), kx = R4[0], ky = R4[1];
+    for (let i = 0; i <= 400; i++) {
+      const s = i === 0 ? sA : i === 400 ? P.sB : sA + sSpan * (i / 400);
+      carried(G, kx, ky, s >= 1 ? dK : -kx + (dK + kx) * s, T2);
+      out[2 * i] = cs * T2[0] - sn * T2[1]; out[2 * i + 1] = sn * T2[0] + cs * T2[1];
+    }
+  } else {
+    const rhoTip = rhoAtTip(G, P.sigma, c), rhoSpan = rhoTip - G.Rh;
+    for (let i = 0; i <= 400; i++) {
+      const s = i === 0 ? sA : i === 400 ? P.sB : sA + sSpan * (i / 400);
+      const rho = s <= 0 ? G.Rh : G.Rh + rhoSpan * s, d = contactShift(G, P.sigma, c, rho);
+      carried(G, R4[0], R4[1], d, T2);
+      out[2 * i] = cs * T2[0] - sn * T2[1]; out[2 * i + 1] = sn * T2[0] + cs * T2[1];
+    }
+  }
   return out;
 }
+const _bezPt = [0, 0, 0];
 /** The fitted surface's largest distance from the exact section in the plane of each sample (z exact along it). */
 function surfaceDeviation(G: WheelGeom, P: WPiece, S: Surface, c0: number, c1: number, nu: number, nv: number): number {
   let worst = 0;
   for (let j = 0; j <= 4 * nv; j++) {
-    const v = j / (4 * nv), c = c0 + (c1 - c0) * v, X = exactSection(G, P, c);
+    const v = j / (4 * nv), c = c0 + (c1 - c0) * v, X = exactSection(G, P, c), nX = X.length;
     for (let i = 0; i <= 8 * nu; i++) {
-      const q = evalBezierSurface(S, i / (8 * nu), v, nu, nv);
-      let d = Infinity; for (let k = 0; k + 3 < X.length; k += 2) d = Math.min(d, pointSegment(q[0], q[1], X[k], X[k + 1], X[k + 2], X[k + 3]));
-      worst = Math.max(worst, d);
+      evalBezierSurfaceInto(S, i / (8 * nu), v, nu, nv, _bezPt);
+      const qx = _bezPt[0], qy = _bezPt[1];
+      let d = Infinity;
+      for (let k = 0; k + 3 < nX; k += 2) {
+        const e = pointSegment(qx, qy, X[k], X[k + 1], X[k + 2], X[k + 3]);
+        if (e < d) d = e;
+      }
+      if (d > worst) worst = d;
     }
   }
   return worst;
 }
-/** A bicubic Bézier-chain surface (non-rational) at (u, v) ∈ [0, 1]². */
-function evalBezierSurface(S: Surface, u: number, v: number, nu: number, nv: number): Point {
+/** A bicubic Bézier-chain surface (non-rational) at (u, v) ∈ [0, 1]², into out. */
+function evalBezierSurfaceInto(S: Surface, u: number, v: number, nu: number, nv: number, out: number[]): void {
   const iu = Math.min(nu - 1, Math.floor(u * nu)), iv = Math.min(nv - 1, Math.floor(v * nv)), s = u * nu - iu, t = v * nv - iv;
-  const bs = [(1 - s) ** 3, 3 * (1 - s) ** 2 * s, 3 * (1 - s) * s * s, s ** 3], bt = [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3], p: Point = [0, 0, 0];
-  for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) { const q = S.controlPoints[3 * iu + a][3 * iv + b], w = bs[a] * bt[b]; p[0] += w * q[0]; p[1] += w * q[1]; p[2] += w * q[2]; }
-  return p;
+  const oms = 1 - s, omt = 1 - t;
+  const bs0 = oms * oms * oms, bs1 = 3 * oms * oms * s, bs2 = 3 * oms * s * s, bs3 = s * s * s;
+  const bt0 = omt * omt * omt, bt1 = 3 * omt * omt * t, bt2 = 3 * omt * t * t, bt3 = t * t * t;
+  const cp = S.controlPoints, u0 = 3 * iu, v0 = 3 * iv;
+  let px = 0, py = 0, pz = 0;
+  for (let a = 0; a < 4; a++) {
+    const row = cp[u0 + a], bsa = a === 0 ? bs0 : a === 1 ? bs1 : a === 2 ? bs2 : bs3;
+    const q0 = row[v0], q1 = row[v0 + 1], q2 = row[v0 + 2], q3 = row[v0 + 3];
+    const w0 = bsa * bt0, w1 = bsa * bt1, w2 = bsa * bt2, w3 = bsa * bt3;
+    px += w0 * q0[0] + w1 * q1[0] + w2 * q2[0] + w3 * q3[0];
+    py += w0 * q0[1] + w1 * q1[1] + w2 * q2[1] + w3 * q3[1];
+    pz += w0 * q0[2] + w1 * q1[2] + w2 * q2[2] + w3 * q3[2];
+  }
+  out[0] = px; out[1] = py; out[2] = pz;
 }
 
 // ——— The tori ———
@@ -256,16 +307,26 @@ const MAX_ACROSS = 15, MAX_ALONG = 20, PER = 5;
 /** The fit of one kind (fillet or flank, its whole run): pieces across (from its level curves) and along (from its side curves), then the whole surface checked. */
 function fitKind(G: WheelGeom, kind: 'fillet' | 'flank', sigma: number, tol: number): { nu: number; nv: number; dev: number } {
   const P: WPiece = { name: '', kind, sigma, sA: 0, sB: 1, rot: 0 }, cs = [-G.b / 2, -G.b / 4, 0, G.b / 4, G.b / 2];
+  const sections = cs.map(c => exactSection(G, P, c));
   // Across: the level curves' distance from the exact section, in their planes.
   let nu = 1;
   for (; nu <= MAX_ACROSS; nu++) {
     let d = 0;
-    for (const c of cs) {
-      const L = levelCurve(G, P, c, nu), X = exactSection(G, P, c);
-      for (let i = 0; i < nu; i++) for (let k = 0; k <= 16; k++) {
-        const t = k / 16, u = 1 - t, A = L.controlPoints.slice(3 * i, 3 * i + 4), x = u * u * u * A[0][0] + 3 * u * u * t * A[1][0] + 3 * u * t * t * A[2][0] + t * t * t * A[3][0], y = u * u * u * A[0][1] + 3 * u * u * t * A[1][1] + 3 * u * t * t * A[2][1] + t * t * t * A[3][1];
-        let e = Infinity; for (let q = 0; q + 3 < X.length; q += 2) e = Math.min(e, pointSegment(x, y, X[q], X[q + 1], X[q + 2], X[q + 3]));
-        d = Math.max(d, e);
+    for (let ci = 0; ci < cs.length; ci++) {
+      const L = levelCurve(G, P, cs[ci], nu), cp = L.controlPoints, X = sections[ci], nX = X.length;
+      for (let i = 0; i < nu; i++) {
+        const a0 = cp[3 * i], a1 = cp[3 * i + 1], a2 = cp[3 * i + 2], a3 = cp[3 * i + 3];
+        for (let k = 0; k <= 16; k++) {
+          const t = k / 16, u = 1 - t, b0 = u * u * u, b1 = 3 * u * u * t, b2 = 3 * u * t * t, b3 = t * t * t;
+          const x = b0 * a0[0] + b1 * a1[0] + b2 * a2[0] + b3 * a3[0];
+          const y = b0 * a0[1] + b1 * a1[1] + b2 * a2[1] + b3 * a3[1];
+          let e = Infinity;
+          for (let q = 0; q + 3 < nX; q += 2) {
+            const dist = pointSegment(x, y, X[q], X[q + 1], X[q + 2], X[q + 3]);
+            if (dist < e) e = dist;
+          }
+          if (e > d) d = e;
+        }
       }
     }
     if (d <= tol / 2) break;
@@ -275,10 +336,18 @@ function fitKind(G: WheelGeom, kind: 'fillet' | 'flank', sigma: number, tol: num
   for (; nv <= MAX_ALONG; nv++) {
     let d = 0; const o = [0, 0, 0];
     for (const u of [0, 0.25, 0.5, 0.75, 1]) {
-      const C = sideCurve(G, P, u, -G.b / 2, G.b / 2, nv);
-      for (let i = 0; i < nv; i++) for (let k = 0; k <= 16; k++) {
-        const t = k / 16, w = 1 - t, A = C.controlPoints.slice(3 * i, 3 * i + 4), q = [0, 1, 2].map(m => w * w * w * A[0][m] + 3 * w * w * t * A[1][m] + 3 * w * t * t * A[2][m] + t * t * t * A[3][m]);
-        pieceAt(G, P, u, q[2] - G.b / 2, o); d = Math.max(d, Math.hypot(q[0] - o[0], q[1] - o[1]));
+      const C = sideCurve(G, P, u, -G.b / 2, G.b / 2, nv), cp = C.controlPoints;
+      for (let i = 0; i < nv; i++) {
+        const a0 = cp[3 * i], a1 = cp[3 * i + 1], a2 = cp[3 * i + 2], a3 = cp[3 * i + 3];
+        for (let k = 0; k <= 16; k++) {
+          const t = k / 16, w = 1 - t, b0 = w * w * w, b1 = 3 * w * w * t, b2 = 3 * w * t * t, b3 = t * t * t;
+          const qx = b0 * a0[0] + b1 * a1[0] + b2 * a2[0] + b3 * a3[0];
+          const qy = b0 * a0[1] + b1 * a1[1] + b2 * a2[1] + b3 * a3[1];
+          const qz = b0 * a0[2] + b1 * a1[2] + b2 * a2[2] + b3 * a3[2];
+          pieceAt(G, P, u, qz - G.b / 2, o);
+          const dist = Math.hypot(qx - o[0], qy - o[1]);
+          if (dist > d) d = dist;
+        }
       }
     }
     if (d <= tol / 2) break;
