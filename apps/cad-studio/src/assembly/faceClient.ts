@@ -118,7 +118,7 @@ export class FaceClient {
     if (this.disposed) return Promise.reject(new Error('FaceClient has been disposed.'));
     if (signal?.aborted) return Promise.reject(new Error('Face table request was cancelled.'));
 
-    const key = contentKey(doc);
+    const key = doc.direct?.objects?.length ? `${contentKey(doc)}\u0002${JSON.stringify(doc.direct)}` : contentKey(doc);
     const have = this.cache.get(key);
     if (have) {
       this.touchLru(key, have);
@@ -147,7 +147,7 @@ export class FaceClient {
       try {
         const worker = this.ensureWorker();
         // Copy, do not transfer: `doc` nodes and any embedded buffers remain owned by the main thread.
-        worker.postMessage({ id, doc: { ...doc, render: undefined, direct: undefined, instances: undefined } });
+        worker.postMessage({ id, doc: { ...doc, render: undefined, instances: undefined } });
       } catch (cause) {
         const entry = this.pending.get(id);
         if (entry) this.cleanupPending(id, entry);
@@ -161,7 +161,7 @@ export class FaceClient {
 
   /** Cancel any in-flight request matching `doc` without terminating the worker. */
   cancel(doc: StudioDoc): void {
-    const key = contentKey(doc);
+    const key = doc.direct?.objects?.length ? `${contentKey(doc)}\u0002${JSON.stringify(doc.direct)}` : contentKey(doc);
     for (const [id, entry] of [...this.pending.entries()]) {
       if (entry.key !== key) continue;
       this.cleanupPending(id, entry);

@@ -5,24 +5,27 @@
 // stands, two by the frame they span — and the positions they demand are linear in the move, solved for the
 // smallest move from where it stands. A mate that disagrees with the ones before it is refused with the
 // reason; nothing is fitted or iterated, so a solved assembly stays put when it is solved again.
-import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions } from './connectors';
+import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions } from './connectors';
 import { isRefusal, refusal } from '../engine/refusal';
 import type { PartInstance } from '../doc/types';
 import { hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
 import { dot, cross, add, sub, len } from '../engine/vec3';
 import { axisAngle, clean, DEG, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
+import { arcSegmentFromCircle, evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathProjection, type PathSample } from './pathCurve';
+export type { CurveSegment, PathProjection, PathSample };
 
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
 import type { Vec3 } from '../engine/vec3';
 export type { Vec3 };
-import type { Mate, MateKind, MateRef } from '../doc/domainTypes';
-export type { Mate, MateKind, MateRef } from '../doc/domainTypes';
+import type { Mate, MateKind, MateRef, PathOrientation } from '../doc/domainTypes';
+export type { Mate, MateKind, MateRef, PathOrientation } from '../doc/domainTypes';
 
 /**
  * A face's (or an edge's) exact geometry in its part's own coordinates. O24 (c): besides flat and round faces, a
  * sphere (its centre), a cone (its apex, the axis toward its base, the half-angle in radians), a straight edge (its
- * start, its direction, its length) and a circular edge (its centre, its normal, its radius; an arc's ends). A flat
- * face's `centre` is its area centroid; a round face's or a cone's `span` its extent along the axis from `point`.
+ * start, its direction, its length), a circular edge (its centre, its normal, its radius; an arc's ends), a general
+ * piecewise/NURBS curve, and a straight or circular-arc slot. A flat face's `centre` is its area centroid; a round
+ * face's, cone's or slot's `span` its extent along the axis from `point`.
  */
 export type MateFace =
   | { kind: 'plane'; point: Vec3; normal: Vec3; centre?: Vec3; /** Derived connector X for fastened only; never stored as a reference. */ x?: Vec3 }
@@ -30,15 +33,59 @@ export type MateFace =
   | { kind: 'sphere'; point: Vec3; radius: number; outer: boolean }
   | { kind: 'cone'; point: Vec3; axis: Vec3; half: number; outer: boolean; span?: [number, number] }
   | { kind: 'line'; point: Vec3; axis: Vec3; length: number }
-  | { kind: 'circle'; point: Vec3; axis: Vec3; radius: number; ends?: [Vec3, Vec3] };
+  | { kind: 'circle'; point: Vec3; axis: Vec3; radius: number; ends?: [Vec3, Vec3] }
+  | { kind: 'curve'; point: Vec3; segments: CurveSegment[]; closed?: boolean; length: number }
+  | {
+      kind: 'slot';
+      slotKind: 'straight' | 'arc';
+      point: Vec3;
+      end: Vec3;
+      axis: Vec3;
+      radius: number;
+      length: number;
+      center?: Vec3;
+      arcRadius?: number;
+      sweep?: number;
+      span?: [number, number];
+    };
 export type FaceTable = Record<string, MateFace>;
 
 export const BASE = 'base';
-export const KIND_LABEL: Record<MateKind, string> = { coincident: 'Coincident', concentric: 'Concentric', distance: 'Distance', angle: 'Angle', tangent: 'Tangent', lock: 'Lock', cam: 'Cam', fastened: 'Fastened', ball: 'Ball', universal: 'Universal', cylindrical: 'Cylindrical' };
+export const KIND_LABEL: Record<MateKind, string> = { coincident: 'Coincident', concentric: 'Concentric', distance: 'Distance', angle: 'Angle', tangent: 'Tangent', lock: 'Lock', cam: 'Cam', fastened: 'Fastened', ball: 'Ball', universal: 'Universal', cylindrical: 'Cylindrical', path: 'Path', slot: 'Slot' };
 export const mateLabel = (mate: Mate, index: number) => `${KIND_LABEL[mate.kind]} ${index + 1}`;
 
 /** A face or edge with an axis (a round face, a cone, a circular or straight edge): concentric reads its line. */
 const axial = (f: MateFace) => f.kind === 'cylinder' || f.kind === 'cone' || f.kind === 'circle' || f.kind === 'line';
+/** Whether a face/edge can serve as the fixed curve on part A of a Path Mate. */
+const isPathTarget = (f: MateFace) => f.kind === 'line' || f.kind === 'circle' || f.kind === 'curve' || f.kind === 'slot';
+/** Whether a face/edge can serve as the fixed straight or arc slot on part A of a Slot Mate. */
+const isSlotTarget = (f: MateFace) => f.kind === 'slot' || f.kind === 'line' || (f.kind === 'circle' && !!f.ends);
+
+/** Extract exact piecewise curve segments from a path- or slot-compatible `MateFace`. */
+export function mateCurveSegments(f: MateFace): CurveSegment[] | null {
+  if (f.kind === 'line') return [{ kind: 'line', start: [...f.point], end: add(f.point, mul(f.axis, f.length)) }];
+  if (f.kind === 'circle') return [arcSegmentFromCircle(f.point, f.axis, f.radius, f.ends)];
+  if (f.kind === 'curve') return f.segments;
+  if (f.kind === 'slot') {
+    if (f.slotKind === 'arc' && f.center && f.arcRadius !== undefined && f.sweep !== undefined) {
+      return [{ kind: 'arc', center: [...f.center], axis: unit(f.axis), radius: f.arcRadius, start: [...f.point], end: [...f.end], sweep: f.sweep }];
+    }
+    return [{ kind: 'line', start: [...f.point], end: [...f.end] }];
+  }
+  return null;
+}
+
+/** Exact total arc-length (mm) of a path- or slot-compatible `MateFace`, or null. */
+export function pathLengthOf(f: MateFace | undefined): number | null {
+  if (!f) return null;
+  if (f.kind === 'line' || f.kind === 'curve' || f.kind === 'slot') return f.length;
+  if (f.kind === 'circle') {
+    const segs = mateCurveSegments(f);
+    return segs ? segmentsLength(segs) : null;
+  }
+  return null;
+}
+
 /** Which mates a pair of faces admits. */
 export function kindsFor(a: MateFace, b: MateFace): MateKind[] {
   const out: MateKind[] = [];
@@ -48,11 +95,42 @@ export function kindsFor(a: MateFace, b: MateFace): MateKind[] {
   else if (axial(a) && axial(b) || a.kind === 'sphere' && b.kind === 'sphere') out.push('concentric');
   else if (a.kind === 'plane' && b.kind === 'line' || a.kind === 'line' && b.kind === 'plane') out.push('coincident');
   else if (a.kind === 'plane' && (b.kind === 'cylinder' || b.kind === 'sphere') || (a.kind === 'cylinder' || a.kind === 'sphere') && b.kind === 'plane') out.push('tangent');
-  if (b.kind === 'plane') out.push('cam');
+  if (b.kind === 'plane' && a.kind !== 'curve' && a.kind !== 'slot') out.push('cam');
+  if (isSlotTarget(a) && axial(b)) out.push('slot');
+  if (isPathTarget(a)) out.push('path');
   return out;
 }
 
 const axialFace = (f: MateFace): MateFace => f.kind === 'cone' || f.kind === 'circle' || f.kind === 'line' ? { kind: 'cylinder', point: f.point, axis: f.axis, radius: 0, outer: true } : f;
+
+function acrossDir(z: Vec3): Vec3 {
+  const p: Vec3 = Math.abs(z[0]) < 1 - 1e-12 ? [1, 0, 0] : [0, 1, 0];
+  return unit(sub(p, mul(z, dot(p, z))));
+}
+
+/** Resolve the moving part's reference frame for a Path Mate (uses explicit connector when set, else default frame). */
+function pathMovingFrame(ref: MateRef, face: MateFace): Extract<MateFace, { kind: 'plane' }> {
+  if (ref.at !== undefined) {
+    const frame = connectorOf(face, { at: ref.at, name: ref.face });
+    return { kind: 'plane', point: frame.point, normal: frame.normal, x: frame.x };
+  }
+  try {
+    const frame = connectorOf(face, { at: {}, name: ref.face });
+    return { kind: 'plane', point: frame.point, normal: frame.normal, x: frame.x };
+  } catch (e) {
+    if (isRefusal(e, 'CONNECTOR_UNAVAILABLE')) {
+      if (face.kind === 'plane') {
+        const z = unit(face.normal);
+        return { kind: 'plane', point: face.centre ?? face.point, normal: z, x: face.x ? unit(face.x) : acrossDir(z) };
+      }
+      if (face.kind === 'cylinder' || face.kind === 'cone') {
+        const z = unit(face.axis);
+        return { kind: 'plane', point: face.point, normal: z, x: acrossDir(z) };
+      }
+    }
+    throw e;
+  }
+}
 
 /**
  * A mate's two faces as the solver and the joint tree take them (O24 c): the kinds that read only a line become a
@@ -63,6 +141,7 @@ const axialFace = (f: MateFace): MateFace => f.kind === 'cone' || f.kind === 'ci
 export function solvedFaces(kind: MateKind, a: MateFace, b: MateFace): { as: MateKind; a: MateFace; b: MateFace } {
   if (kind === 'concentric') return { as: kind, a: axialFace(a), b: axialFace(b) };
   if (kind === 'coincident' && (a.kind === 'line' || b.kind === 'line')) return { as: a.kind === 'line' && b.kind === 'line' ? 'concentric' : 'tangent', a: axialFace(a), b: axialFace(b) };
+  if (kind === 'slot') return { as: kind, a, b: axialFace(b) };
   return { as: kind, a, b };
 }
 
@@ -72,7 +151,15 @@ export function mateFacesOf(mate: Mate, faces: { a: MateFace; b: MateFace }): Re
   validateBallOptions(mate.kind, mate);
   validateUniversalOptions(mate.kind, mate);
   validateCylindricalOptions(mate.kind, mate);
+  validatePathOptions(mate.kind, mate);
+  validateSlotOptions(mate.kind, mate);
   if ((mate.a.at || mate.b.at) && (mate.kind === 'cam' || mate.kind === 'lock')) throw refusal('CONNECTOR_KIND', 'Connectors support coincident, distance, angle, concentric and tangent mates.');
+  if (mate.a.at && (mate.kind === 'path' || mate.kind === 'slot')) throw refusal('CONNECTOR_KIND', `A ${mate.kind} mate reads the curve or slot geometry on part A directly; place a connector on part B instead.`);
+  if (mate.kind === 'path') return { as: 'path', a: faces.a, b: pathMovingFrame(mate.b, faces.b) };
+  if (mate.kind === 'slot') {
+    const bFace = mate.b.at !== undefined ? referenceFace(mate.b, faces.b, 'concentric', true) : axialFace(faces.b);
+    return { as: 'slot', a: faces.a, b: bFace };
+  }
   return solvedFaces(mate.kind, referenceFace(mate.a, faces.a, mate.kind), referenceFace(mate.b, faces.b, mate.kind, true));
 }
 function referenceFace(ref: MateRef, face: MateFace, kind: MateKind, moving = false): MateFace {
@@ -96,7 +183,30 @@ export function mateKindsOf(refs: { a: MateRef; b: MateRef }, faces: { a: MateFa
     const sf = mateFacesOf({ id: '', kind, a, b }, { a: fa, b: fb });
     if (kindsFor(sf.a, sf.b).includes(sf.as)) out.push(kind);
   }
+  if (a.at === undefined && isSlotTarget(fa)) out.push('slot');
+  if (a.at === undefined && isPathTarget(fa)) out.push('path');
   return out;
+}
+
+/** Project an instance's current pose onto a Path or Slot mate's world curve, returning clamped `(s, u, length)`. */
+export function projectInstanceOnPathOrSlot(
+  inst: PartInstance,
+  mate: Mate,
+  fixedLocal: MateFace,
+  movingLocal: MateFace,
+  fixedInst?: Pick<PartInstance, 'position' | 'rotation'> | null,
+): PathProjection | null {
+  if (mate.kind !== 'path' && mate.kind !== 'slot') return null;
+  const fixedPlacement = fixedInst
+    ? { R: rotationMatrix(fixedInst.rotation), t: [...fixedInst.position] as Vec3 }
+    : { R: IDENTITY, t: [0, 0, 0] as Vec3 };
+  const fixedWorld = placeFace(fixedLocal, fixedPlacement.R, fixedPlacement.t);
+  const segs = mateCurveSegments(fixedWorld);
+  if (!segs || !segs.length) return null;
+  const sf = mateFacesOf(mate, { a: fixedLocal, b: movingLocal });
+  const R = rotationMatrix(inst.rotation);
+  const worldPt = add(apply(R, sf.b.point), inst.position as Vec3);
+  return projectPointOntoSegments(segs, worldPt);
 }
 
 // ── Small exact vector and rotation helpers (row-major 3 × 3) ──
@@ -123,9 +233,12 @@ function turnOnto(from: Vec3, to: Vec3): Mat3 {
 
 /** A face moved by a placement (R, t). */
 function placeFace(f: MateFace, R: Mat3, t: Vec3): MateFace {
-  return f.kind === 'plane' ? { kind: 'plane', point: add(apply(R, f.point), t), normal: apply(R, f.normal), ...(f.x ? { x: apply(R, f.x) } : {}) }
-    : f.kind === 'sphere' ? { ...f, point: add(apply(R, f.point), t) }
-    : { ...f, point: add(apply(R, f.point), t), axis: apply(R, f.axis) };
+  if (f.kind === 'plane') return { kind: 'plane', point: add(apply(R, f.point), t), normal: apply(R, f.normal), ...(f.centre ? { centre: add(apply(R, f.centre), t) } : {}), ...(f.x ? { x: apply(R, f.x) } : {}) };
+  if (f.kind === 'sphere') return { ...f, point: add(apply(R, f.point), t) };
+  if (f.kind === 'circle') return { ...f, point: add(apply(R, f.point), t), axis: apply(R, f.axis), ...(f.ends ? { ends: [add(apply(R, f.ends[0]), t), add(apply(R, f.ends[1]), t)] as [Vec3, Vec3] } : {}) };
+  if (f.kind === 'curve') return { ...f, point: add(apply(R, f.point), t), segments: f.segments.map(seg => transformCurveSegment(seg, R, t)) };
+  if (f.kind === 'slot') return { ...f, point: add(apply(R, f.point), t), end: add(apply(R, f.end), t), axis: apply(R, f.axis), ...(f.center ? { center: add(apply(R, f.center), t) } : {}) };
+  return { ...f, point: add(apply(R, f.point), t), axis: apply(R, f.axis) };
 }
 
 export interface Problem { mate: string; reason: string }
@@ -156,6 +269,22 @@ export function mateRefusal(mate: Mate, fa: MateFace | undefined, fb: MateFace |
   let pair: ReturnType<typeof mateFacesOf>;
   try { pair = mateFacesOf(mate, { a: fa, b: fb }); } catch (e) { if (isRefusal(e)) return e.message; throw e; }
   if (mate.kind === 'fastened' || mate.kind === 'ball' || mate.kind === 'universal' || mate.kind === 'cylindrical') return null;
+  if (mate.kind === 'path') {
+    if (!isPathTarget(pair.a)) return 'Path mate needs a sketch curve, B-rep edge (line, arc, or spline), or slot on part A.';
+    const lenA = pathLengthOf(pair.a);
+    if (!(lenA !== null && lenA > 1e-7)) return 'Path curve must have positive length.';
+    return null;
+  }
+  if (mate.kind === 'slot') {
+    if (!isSlotTarget(pair.a)) return 'Slot mate needs a straight or arc slot (or bounded line/arc centerline) on part A.';
+    if (pair.b.kind !== 'cylinder') return 'Slot mate needs a cylindrical pin, axis, or connector on part B.';
+    const lenA = pathLengthOf(pair.a);
+    if (!(lenA !== null && lenA > 1e-7)) return 'Slot centerline must have positive length.';
+    if (pair.a.kind === 'slot' && pair.a.radius > 0 && pair.b.radius > pair.a.radius + POS_TOL) {
+      return `Pin radius (${fmtNum(pair.b.radius)} mm) exceeds slot half-width (${fmtNum(pair.a.radius)} mm).`;
+    }
+    return null;
+  }
   const kinds = kindsFor(pair.a, pair.b);
   if (!kinds.includes(pair.as)) return mate.kind === 'concentric' ? 'Concentric needs two round faces, cones or edges with an axis; or two spheres.'
     : mate.kind === 'tangent' ? 'Tangent needs a round face, and a flat or another round face; or a sphere and a flat face.' : mate.kind === 'cam' ? 'Cam needs a face of the cam (its lobe) and the follower\'s flat face.'
@@ -243,7 +372,8 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
             const R2 = matMul(placed.get(host(m.a.part))!.R, rotationMatrix(m.rel!.rotation)), t2 = add(apply(placed.get(host(m.a.part))!.R, m.rel!.position), placed.get(host(m.a.part))!.t);
             if (R2.some((v, k) => Math.abs(v - R[k]) > DIR_TOL) || len(sub(t2, t)) > POS_TOL) why = `it holds ${name(id)} somewhere else.`;
           } else {
-            const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedFace(m), placed.get(host(m.a.part))!.R, placed.get(host(m.a.part))!.t), moving: movingFace(m) }], label, name(id));
+            const refA = placed.get(host(m.a.part))!;
+            const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedFace(m), refA.R, refA.t), moving: movingFace(m), refR: refA.R }], label, name(id));
             const turn = degBetween((one.R[0] * R[0] + one.R[1] * R[1] + one.R[2] * R[2] + one.R[3] * R[3] + one.R[4] * R[4] + one.R[5] * R[5] + one.R[6] * R[6] + one.R[7] * R[7] + one.R[8] * R[8] - 1) / 2), off = len(sub(one.t, t));
             if (one.problems.length) why = one.problems[0].reason;
             else if (turn > 1e-6 || off > POS_TOL) why = `it holds ${name(id)} ${off > POS_TOL ? `${fmtNum(off)} mm` : ''}${off > POS_TOL && turn > 1e-6 ? ' and ' : ''}${turn > 1e-6 ? `${fmtNum(turn)}°` : ''} from where this mate puts it.`;
@@ -256,7 +386,7 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       const inst = carried(byId.get(id)!, host(own[0].a.part), placed.get(host(own[0].a.part))!, before);
       const r = solveOne(inst, own.map(m => {
         const ref = placed.get(host(m.a.part))!;
-        return { mate: m, fixed: placeFace(fixedFace(m), ref.R, ref.t), moving: movingFace(m) };
+        return { mate: m, fixed: placeFace(fixedFace(m), ref.R, ref.t), moving: movingFace(m), refR: ref.R };
       }), label, name(id));
       problems.push(...r.problems);
       placed.set(id, { R: r.R, t: r.t }); freedom[id] = r.freedom;
@@ -284,7 +414,19 @@ function carried(inst: PartInstance, ref: string, now: { R: Mat3; t: Vec3 }, bef
   return { ...inst, rotation: eulerOf(matMul(D, rotationMatrix(inst.rotation))), position: add(apply(D, sub(inst.position as Vec3, refWas.position as Vec3)), now.t) };
 }
 
-interface Term { mate: Mate; fixed: MateFace; moving: MateFace }
+interface Term {
+  mate: Mate;
+  fixed: MateFace;
+  moving: MateFace;
+  refR?: Mat3;
+  pathSample?: PathSample;
+  slotAxis?: Vec3;
+  slotSegments?: CurveSegment[];
+  slotSample?: PathSample;
+}
+
+const clamp01 = (v: number) => v <= 0 ? 0 : v >= 1 ? 1 : v;
+const clampRange = (v: number, lo: number, hi: number) => v <= lo ? lo : v >= hi ? hi : v;
 
 /** One instance placed by its mates (each to faces already placed), from where it stands. */
 function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string, partName: string): { R: Mat3; t: Vec3; problems: Problem[]; freedom: Freedom } {
@@ -293,6 +435,33 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   const dirs: { u: Vec3; v: Vec3; mate: Mate }[] = [], accepted: Term[] = [];
   let frame: Mat3 | null = null;
   const Rcur = rotationMatrix(inst.rotation);
+  const t0Init: Vec3 = [...inst.position] as Vec3;
+  // Precompute deterministic path frames and slot axes in world coordinates.
+  for (const term of terms) {
+    if (term.mate.kind === 'path') {
+      const segs = mateCurveSegments(term.fixed)!;
+      const totalLen = segmentsLength(segs);
+      const s = term.mate.pathDistance !== undefined
+        ? clampRange(term.mate.pathDistance, 0, totalLen)
+        : term.mate.pathRatio !== undefined
+          ? clamp01(term.mate.pathRatio) * totalLen
+          : projectPointOntoSegments(segs, add(apply(Rcur, term.moving.point), t0Init)).s;
+      const orient = term.mate.orientation ?? 'free';
+      const localUp: Vec3 = term.mate.upVector ?? [0, 0, 1];
+      const worldUp = term.refR ? apply(term.refR, localUp) : localUp;
+      term.pathSample = evaluatePathAtArcLength(segs, s, orient, worldUp, !!term.mate.flip);
+    } else if (term.mate.kind === 'slot') {
+      term.slotSegments = mateCurveSegments(term.fixed)!;
+      if (term.fixed.kind === 'slot' || term.fixed.kind === 'circle') {
+        term.slotAxis = unit(term.fixed.axis);
+      } else if (term.fixed.kind === 'line') {
+        const lineDir = unit(term.fixed.axis);
+        const curAxis = apply(Rcur, (term.moving as Cylinder).axis);
+        const perp = sub(curAxis, mul(lineDir, dot(curAxis, lineDir)));
+        term.slotAxis = len(perp) > 1e-6 ? unit(perp) : perpendiculars(lineDir)[0];
+      }
+    }
+  }
   // One explicit universal reuses the existing perpendicular-direction solve and three point rows.
   // Combining it with other mates needs a coupled solve/rank analysis outside this slice; locks are
   // checked separately at their captured pose by solveAssembly. Refuse instead of reporting false DoF.
@@ -311,16 +480,20 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   }
   // Mates with a set sense first; an axis either way round then takes the sense that fits them (or, when
   // both fit, the one nearer how the part stands).
-  const free = (t: Term) => t.mate.kind === 'concentric' && t.mate.flip === undefined || roundPair(t);
+  const free = (t: Term) => (t.mate.kind === 'concentric' || t.mate.kind === 'slot') && t.mate.flip === undefined || roundPair(t);
   // Angles, universals and flat-to-round tangents hold a direction at an angle to another, not onto it: they come after.
   const cone = (t: Term) => t.mate.kind === 'angle' || t.mate.kind === 'universal' || t.mate.kind === 'tangent' && !roundPair(t);
-  // (A sphere's mates hold its centre only: no direction.)
-  const turning = terms.filter(t => t.fixed.kind !== 'sphere' && t.moving.kind !== 'sphere');
+  // A path mate in `free` orientation constrains position only (no rotational direction).
+  const positionOnlyPath = (t: Term) => t.mate.kind === 'path' && (t.mate.orientation ?? 'free') === 'free';
+  // (A sphere's mates and free-orientation path mates hold position only: no direction.)
+  const turning = terms.filter(t => t.fixed.kind !== 'sphere' && t.moving.kind !== 'sphere' && !positionOnlyPath(t));
   const angles = turning.filter(cone);
   for (const term of [...turning.filter(t => !free(t) && !cone(t)), ...turning.filter(free)]) {
     const directions = term.mate.kind === 'fastened'
       ? [{ u: (term.moving as Plane).normal, v: mul((term.fixed as Plane).normal, term.mate.flip ? -1 : 1) }, { u: (term.moving as Plane).x!, v: (term.fixed as Plane).x! }]
-      : [directionOf(term)];
+      : term.mate.kind === 'path'
+        ? [{ u: (term.moving as Plane).x!, v: term.pathSample!.tangent }, { u: (term.moving as Plane).normal, v: term.pathSample!.normal }]
+        : [directionOf(term)];
     const count = dirs.length;
     const previousFrame: Mat3 | null = frame;
     let rejected = false;
@@ -445,10 +618,23 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   // 2. Position: each mate asks g·t = h along one direction (flat faces) or two (an axis); the move is the
   // smallest from where the part stands. A mate whose demand the earlier ones already fix differently is refused.
   // Restore authored order so earlier mates hold priority over later conflicting ones regardless of axis-sense sorting.
-  accepted.push(...terms.filter(t => t.fixed.kind === 'sphere' || t.moving.kind === 'sphere'));
+  accepted.push(...terms.filter(t => t.fixed.kind === 'sphere' || t.moving.kind === 'sphere' || positionOnlyPath(t)));
   const acceptedForPos = new Set(accepted);
   const ordered = terms.filter(t => acceptedForPos.has(t));
   const t0: Vec3 = [...inst.position] as Vec3;
+  // Resolve exact clamped slot centerline sample using solved rotation R.
+  for (const term of ordered) {
+    if (term.mate.kind === 'slot') {
+      const segs = term.slotSegments!;
+      const totalLen = segmentsLength(segs);
+      const s = term.mate.pathDistance !== undefined
+        ? clampRange(term.mate.pathDistance, 0, totalLen)
+        : term.mate.pathRatio !== undefined
+          ? clamp01(term.mate.pathRatio) * totalLen
+          : projectPointOntoSegments(segs, add(apply(R, term.moving.point), t0)).s;
+      term.slotSample = evaluatePathAtArcLength(segs, s, 'up-locked', term.slotAxis!);
+    }
+  }
   const basis: { q: Vec3; s: number }[] = [], refused: Term[] = [];
   for (const term of ordered) {
     const added: { q: Vec3; s: number }[] = [];
@@ -493,7 +679,25 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     const again = solveOne(inst, ordered.filter(x => !refused.includes(x)), label, partName);
     return { R: again.R, t: again.t, problems: [...problems, ...again.problems], freedom: again.freedom };
   }
-  return { R, t, problems, freedom: { turns, slides: Math.max(0, 3 - basis.length - roundHolds) } };
+  let slides = Math.max(0, 3 - basis.length - roundHolds);
+  // Path and Slot mates leave 1 sliding DoF along their curve/slot centerline unless other mates fix that tangent.
+  const travelTerm = ordered.find(x => (x.mate.kind === 'path' || x.mate.kind === 'slot') && !refused.includes(x));
+  if (travelTerm) {
+    const tangent = travelTerm.mate.kind === 'path' ? travelTerm.pathSample!.tangent : travelTerm.slotSample!.tangent;
+    const otherBasis: Vec3[] = [];
+    for (const other of ordered) {
+      if (other === travelTerm || refused.includes(other)) continue;
+      for (const { g } of rowsOf(other, R)) {
+        let gp = g;
+        for (const q of otherBasis) gp = sub(gp, mul(q, dot(gp, q)));
+        if (len(gp) > 1e-9) otherBasis.push(unit(gp));
+      }
+    }
+    let freeT = tangent;
+    for (const q of otherBasis) freeT = sub(freeT, mul(q, dot(freeT, q)));
+    if (len(freeT) > 1e-6) slides = Math.min(3, slides + 1);
+  }
+  return { R, t, problems, freedom: { turns, slides } };
 }
 
 /** How far a pair of round faces' axes must be apart (outside each other; inside a hole, or flipped: the difference). */
@@ -594,6 +798,7 @@ export const frameFace = (name: string) => name.startsWith('origin:') || name.st
 export const planesAligned = (m: Mate) => !!m.flip !== (frameFace(m.a.face) || frameFace(m.b.face));
 /** The direction a mate turns: flat faces opposed (flip: the same way), axes the same way (flip: reversed). */
 function directionOf(t: Term): { u: Vec3; v: Vec3 } {
+  if (t.mate.kind === 'slot') return { u: (t.moving as Cylinder).axis, v: mul(t.slotAxis!, t.mate.flip ? -1 : 1) };
   if (t.fixed.kind === 'plane' && t.moving.kind === 'plane') return { u: t.moving.normal, v: planesAligned(t.mate) ? t.fixed.normal : mul(t.fixed.normal, -1) };
   return { u: (t.moving as Cylinder).axis, v: mul((t.fixed as Cylinder).axis, t.mate.kind === 'concentric' && t.mate.flip ? -1 : 1) };
 }
@@ -603,6 +808,14 @@ const roundPair = (t: Term) => t.mate.kind === 'tangent' && t.fixed.kind === 'cy
 function rowsOf(term: Term, R: Mat3): { g: Vec3; h: number }[] {
   const f = term.fixed, m = term.moving;
   if (term.mate.kind === 'angle') return [];
+  if (term.mate.kind === 'path') {
+    const target = term.pathSample!.point;
+    return ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).map(e => ({ g: e, h: dot(e, target) - dot(e, apply(R, m.point)) }));
+  }
+  if (term.mate.kind === 'slot') {
+    const target = term.slotSample!.point;
+    return perpendiculars(term.slotAxis!).map(e => ({ g: e, h: dot(e, target) - dot(e, apply(R, m.point)) }));
+  }
   if (term.mate.kind === 'fastened' || term.mate.kind === 'universal') return ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).map(e => ({ g: e, h: dot(e, f.point) - dot(e, apply(R, m.point)) }));
   if (term.mate.kind === 'tangent') {
     // The axis a radius off the face: in front of it (flip: behind).

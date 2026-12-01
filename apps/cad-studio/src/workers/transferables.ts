@@ -1,4 +1,4 @@
-import type { FaceTable, MateFace } from '@barocss/cad-model/assembly/mates';
+import type { CurveSegment, FaceTable, MateFace } from '@barocss/cad-model/assembly/mates';
 import type { CylinderDisplayTier, DisplayMesh } from '@barocss/cad-model/engine/mesh';
 import type { LayerLoop, PrintLayer, SupportColumn } from '@barocss/cad-model/print/layers';
 import type { CamRemoval } from '../viewport/camDisplay';
@@ -169,9 +169,20 @@ const KIND_SPHERE = 2;
 const KIND_CONE = 3;
 const KIND_LINE = 4;
 const KIND_CIRCLE = 5;
+const KIND_CURVE = 6;
+const KIND_SLOT = 7;
 const FLAG_OUTER = 0x08;
 const FLAG_OPT1 = 0x10;
 const FLAG_OPT2 = 0x20;
+const SEG_LINE = 0;
+const SEG_ARC = 1;
+const SEG_NURBS = 2;
+
+function curveSegmentSize(seg: CurveSegment): number {
+  if (seg.kind === 'line') return 1 + 6;
+  if (seg.kind === 'arc') return 1 + 14;
+  return 1 + 3 + seg.controlPoints.length * 3 + seg.knots.length + seg.weights.length;
+}
 
 /**
  * Pack a FaceTable into fresh transferable TypedArrays (`meta` + `numbers`), leaving any worker-side
@@ -190,6 +201,15 @@ export function packFaceTable(table: FaceTable): { packed: PackedFaceTable; tran
       case 'cone': totalNumbers += 7 + (f.span ? 2 : 0); break;
       case 'line': totalNumbers += 7; break;
       case 'circle': totalNumbers += 7 + (f.ends ? 6 : 0); break;
+      case 'curve': {
+        totalNumbers += 5; // point (3) + length (1) + segmentCount (1)
+        for (const seg of f.segments) totalNumbers += curveSegmentSize(seg);
+        break;
+      }
+      case 'slot': {
+        totalNumbers += 11 + (f.slotKind === 'arc' ? 5 : 0) + (f.span ? 2 : 0);
+        break;
+      }
     }
   }
   const meta = new Uint8Array(count);
@@ -244,6 +264,51 @@ export function packFaceTable(table: FaceTable): { packed: PackedFaceTable; tran
           numbers[cursor++] = f.ends[0][0]; numbers[cursor++] = f.ends[0][1]; numbers[cursor++] = f.ends[0][2];
           numbers[cursor++] = f.ends[1][0]; numbers[cursor++] = f.ends[1][1]; numbers[cursor++] = f.ends[1][2];
         }
+        break;
+      }
+      case 'curve': {
+        meta[i] = KIND_CURVE | (f.closed ? FLAG_OPT1 : 0);
+        numbers[cursor++] = f.point[0]; numbers[cursor++] = f.point[1]; numbers[cursor++] = f.point[2];
+        numbers[cursor++] = f.length;
+        numbers[cursor++] = f.segments.length;
+        for (const seg of f.segments) {
+          if (seg.kind === 'line') {
+            numbers[cursor++] = SEG_LINE;
+            numbers[cursor++] = seg.start[0]; numbers[cursor++] = seg.start[1]; numbers[cursor++] = seg.start[2];
+            numbers[cursor++] = seg.end[0]; numbers[cursor++] = seg.end[1]; numbers[cursor++] = seg.end[2];
+          } else if (seg.kind === 'arc') {
+            numbers[cursor++] = SEG_ARC;
+            numbers[cursor++] = seg.center[0]; numbers[cursor++] = seg.center[1]; numbers[cursor++] = seg.center[2];
+            numbers[cursor++] = seg.axis[0]; numbers[cursor++] = seg.axis[1]; numbers[cursor++] = seg.axis[2];
+            numbers[cursor++] = seg.radius;
+            numbers[cursor++] = seg.start[0]; numbers[cursor++] = seg.start[1]; numbers[cursor++] = seg.start[2];
+            numbers[cursor++] = seg.end[0]; numbers[cursor++] = seg.end[1]; numbers[cursor++] = seg.end[2];
+            numbers[cursor++] = seg.sweep;
+          } else {
+            numbers[cursor++] = SEG_NURBS;
+            numbers[cursor++] = seg.degree;
+            numbers[cursor++] = seg.controlPoints.length;
+            numbers[cursor++] = seg.knots.length;
+            for (const p of seg.controlPoints) { numbers[cursor++] = p[0]; numbers[cursor++] = p[1]; numbers[cursor++] = p[2]; }
+            for (const k of seg.knots) numbers[cursor++] = k;
+            for (const w of seg.weights) numbers[cursor++] = w;
+          }
+        }
+        break;
+      }
+      case 'slot': {
+        meta[i] = KIND_SLOT | (f.slotKind === 'arc' ? FLAG_OPT1 : 0) | (f.span ? FLAG_OPT2 : 0);
+        numbers[cursor++] = f.point[0]; numbers[cursor++] = f.point[1]; numbers[cursor++] = f.point[2];
+        numbers[cursor++] = f.end[0]; numbers[cursor++] = f.end[1]; numbers[cursor++] = f.end[2];
+        numbers[cursor++] = f.axis[0]; numbers[cursor++] = f.axis[1]; numbers[cursor++] = f.axis[2];
+        numbers[cursor++] = f.radius;
+        numbers[cursor++] = f.length;
+        if (f.slotKind === 'arc') {
+          numbers[cursor++] = f.center![0]; numbers[cursor++] = f.center![1]; numbers[cursor++] = f.center![2];
+          numbers[cursor++] = f.arcRadius!;
+          numbers[cursor++] = f.sweep!;
+        }
+        if (f.span) { numbers[cursor++] = f.span[0]; numbers[cursor++] = f.span[1]; }
         break;
       }
     }
@@ -314,6 +379,66 @@ export function unpackFaceTable(packed: PackedFaceTable): FaceTable {
             [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
           ];
         }
+        face = entry;
+        break;
+      }
+      case KIND_CURVE: {
+        const point: [number, number, number] = [numbers[cursor++], numbers[cursor++], numbers[cursor++]];
+        const length = numbers[cursor++];
+        const segCount = numbers[cursor++];
+        const segments: CurveSegment[] = [];
+        for (let s = 0; s < segCount; s++) {
+          const tag = numbers[cursor++];
+          if (tag === SEG_LINE) {
+            segments.push({
+              kind: 'line',
+              start: [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
+              end: [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
+            });
+          } else if (tag === SEG_ARC) {
+            segments.push({
+              kind: 'arc',
+              center: [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
+              axis: [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
+              radius: numbers[cursor++],
+              start: [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
+              end: [numbers[cursor++], numbers[cursor++], numbers[cursor++]],
+              sweep: numbers[cursor++],
+            });
+          } else {
+            const degree = numbers[cursor++];
+            const cpCount = numbers[cursor++];
+            const knotCount = numbers[cursor++];
+            const controlPoints: [number, number, number][] = [];
+            for (let k = 0; k < cpCount; k++) controlPoints.push([numbers[cursor++], numbers[cursor++], numbers[cursor++]]);
+            const knots: number[] = [];
+            for (let k = 0; k < knotCount; k++) knots.push(numbers[cursor++]);
+            const weights: number[] = [];
+            for (let k = 0; k < cpCount; k++) weights.push(numbers[cursor++]);
+            segments.push({ kind: 'nurbs', degree, knots, controlPoints, weights });
+          }
+        }
+        face = { kind: 'curve', point, segments, ...(flags & FLAG_OPT1 ? { closed: true } : {}), length };
+        break;
+      }
+      case KIND_SLOT: {
+        const point: [number, number, number] = [numbers[cursor++], numbers[cursor++], numbers[cursor++]];
+        const end: [number, number, number] = [numbers[cursor++], numbers[cursor++], numbers[cursor++]];
+        const axis: [number, number, number] = [numbers[cursor++], numbers[cursor++], numbers[cursor++]];
+        const radius = numbers[cursor++];
+        const length = numbers[cursor++];
+        const isArc = !!(flags & FLAG_OPT1);
+        const entry: Extract<MateFace, { kind: 'slot' }> = {
+          kind: 'slot',
+          slotKind: isArc ? 'arc' : 'straight',
+          point, end, axis, radius, length,
+        };
+        if (isArc) {
+          entry.center = [numbers[cursor++], numbers[cursor++], numbers[cursor++]];
+          entry.arcRadius = numbers[cursor++];
+          entry.sweep = numbers[cursor++];
+        }
+        if (flags & FLAG_OPT2) entry.span = [numbers[cursor++], numbers[cursor++]];
         face = entry;
         break;
       }

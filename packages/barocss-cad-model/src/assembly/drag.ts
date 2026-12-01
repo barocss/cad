@@ -42,11 +42,27 @@ export function gizmoAxes(inst: PartInstance, freedom: Freedom | undefined): { m
   return { move: slides ? [0, 1, 2] : [], turn: turns ? [0, 1, 2] : [] };
 }
 
-export type InstanceDrag = { kind: 'move'; delta: Vec3 } | { kind: 'turn'; axis: Axis3; degrees: number; centre: Vec3 };
+export type InstanceDrag =
+  | { kind: 'move'; delta: Vec3 }
+  | { kind: 'turn'; axis: Axis3; degrees: number; centre: Vec3 }
+  | { kind: 'pose'; from: { position: Vec3; rotation: Vec3 }; to: { position: Vec3; rotation: Vec3 } };
+const transpose = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 /** The drag as a 4 × 4 column-major matrix on the instance's placed meshes (for the renderer's preview). */
 export function previewMatrix(drag: InstanceDrag): Float64Array {
   const m = new Float64Array(16); m[0] = m[5] = m[10] = m[15] = 1;
   if (drag.kind === 'move') { m[12] = drag.delta[0]; m[13] = drag.delta[1]; m[14] = drag.delta[2]; return m; }
+  if (drag.kind === 'pose') {
+    // Delta transform mapping placed points p_old = R0·q + t0 to p_new = R1·q + t1:
+    // p_new = (R1·R0^T)·p_old + (t1 - R1·R0^T·t0).
+    const R0 = rotationMatrix(drag.from.rotation), R1 = rotationMatrix(drag.to.rotation);
+    const dR = mul(R1, transpose(R0));
+    const Rt0 = apply(dR, drag.from.position);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) m[j * 4 + i] = dR[i * 3 + j];
+    m[12] = drag.to.position[0] - Rt0[0];
+    m[13] = drag.to.position[1] - Rt0[1];
+    m[14] = drag.to.position[2] - Rt0[2];
+    return m;
+  }
   const R = axisTurn(drag.axis, drag.degrees), c = drag.centre, t = apply(R, [-c[0], -c[1], -c[2]]);
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) m[j * 4 + i] = R[i * 3 + j];
   m[12] = t[0] + c[0]; m[13] = t[1] + c[1]; m[14] = t[2] + c[2];

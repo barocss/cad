@@ -6,7 +6,7 @@
 import { Location, refuse, type BodyQuery, type FaceQuery, type Vec3 } from '@barocss/cad/api';
 import type { StudioDoc } from '../doc/types';
 import { assemblyStepProblems, stepStateOf, stepsOf } from '../assembly/steps';
-import type { MateKind } from '../assembly/mates';
+import type { MateKind, PathOrientation } from '../assembly/mates';
 import type { PatternOrientation } from '../assembly/patterns';
 import type { FrameSettings } from '../robot/frames';
 import type { MeshData } from './core';
@@ -24,7 +24,15 @@ type XYZ = [number, number, number];
 /** A face a mate holds: on the base part (`'base'`) or a placed part (by the name it was added with), by a selector or its name. */
 export interface MateEnd { part: string; face: string | ((body: BodyQuery) => FaceQuery); body?: string }
 /** A mate's values: a distance's mm, an angle's degrees, `flip` as the studio's (api: assembly.add_mate). */
-export interface MateOptions { distance?: number; angle?: number; flip?: boolean }
+export interface MateOptions {
+  distance?: number;
+  angle?: number;
+  flip?: boolean;
+  pathDistance?: number;
+  pathRatio?: number;
+  orientation?: PathOrientation;
+  upVector?: Vec3;
+}
 /** A tool or sensor frame (O12) on a link — the base part or a placed part, by name — at a Location in that part's own coordinates. */
 export interface FrameOptions { link: string; at?: Location; kind?: 'tool' | 'sensor' }
 
@@ -137,7 +145,15 @@ export class Assembly {
     if (kind === 'distance' && !Number.isFinite(options.distance)) throw refuse('VALUE', 'a distance mate needs distance');
     if (kind === 'angle' && !Number.isFinite(options.angle)) throw refuse('VALUE', 'an angle mate needs angle (degrees)');
     const ea = this.#end(a), eb = this.#end(b);
-    return new Assembly(this.name, addMateDoc(this.#doc, kind, ea, eb, { distance: options.distance, angle: options.angle, flip: options.flip }).doc);
+    return new Assembly(this.name, addMateDoc(this.#doc, kind, ea, eb, {
+      ...(options.distance !== undefined ? { distance: options.distance } : {}),
+      ...(options.angle !== undefined ? { angle: options.angle } : {}),
+      ...(options.flip !== undefined ? { flip: options.flip } : {}),
+      ...(options.pathDistance !== undefined ? { pathDistance: options.pathDistance } : {}),
+      ...(options.pathRatio !== undefined ? { pathRatio: options.pathRatio } : {}),
+      ...(options.orientation !== undefined ? { orientation: options.orientation } : {}),
+      ...(options.upVector !== undefined ? { upVector: toVec(options.upVector) } : {}),
+    }).doc);
   }
 
   /**

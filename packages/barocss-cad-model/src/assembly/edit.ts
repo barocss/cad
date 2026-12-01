@@ -1,6 +1,6 @@
 import { assertRouteBundleDocument } from '../engine/routeBundle';
 import { fillPatternDocumentProblem } from '../engine/fillFeaturePattern';
-import { readConnector, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, withConnector, type Connector } from './connectors';
+import { readConnector, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, withConnector, type Connector } from './connectors';
 // R7.3c (api-conventions §3): the assembly's edits as core functions, verb(doc, options) → result — what the agent's
 // add_part, place_part, add_mate and edit_mate write, and set_frames' write. The tools (chat/assembly.ts,
 // chat/robot.ts) and the facade's assembly (api/assemblyCore.ts) call these. After a change the assembly is solved
@@ -13,7 +13,7 @@ import { curvePatternDocumentProblem } from '../engine/curveFeaturePattern';
 import { tableOf, tablesFor } from './faces';
 import { faceOriginOf, flatOf, hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
 import { bothFixedRefusal, drivenRefusal, expandPatterns, seedMateRefusal, unsettledProblems, unsettledRefusal } from './patterns';
-import { BASE, KIND_LABEL, mateKindsOf, mateFacesOf, lockRel, mateRefusal, solveAssembly, type Mate, type MateRef, type MateKind, type Vec3 } from './mates';
+import { BASE, KIND_LABEL, mateKindsOf, mateFacesOf, lockRel, mateRefusal, solveAssembly, type Mate, type MateRef, type MateKind, type PathOrientation, type Vec3 } from './mates';
 import { readRobot, type JointTree, type RobotSettings } from '../robot/joints';
 import type { FrameSettings } from '../robot/frames';
 
@@ -147,7 +147,18 @@ export function placePart(doc: StudioDoc, o: PlacePartOptions): Edited {
 /** A mate placed: the document, the mate as kept, and the freedom its moved part has left. */
 export interface Mated extends Edited { mate: Mate; freedom: ReturnType<typeof solveAssembly>['freedom'][string] }
 
-export interface AddMateOptions { kind: MateKind; a: MateRef; b: MateRef; distance?: number; angle?: number; flip?: boolean }
+export interface AddMateOptions {
+  kind: MateKind;
+  a: MateRef;
+  b: MateRef;
+  distance?: number;
+  angle?: number;
+  flip?: boolean;
+  pathDistance?: number;
+  pathRatio?: number;
+  orientation?: PathOrientation;
+  upVector?: Vec3;
+}
 /** add_mate: a mate between faces of two parts (b moves; a fixed b and a free a swap), checked and solved. */
 export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
   const instances = doc.instances ?? [], mates = doc.mates ?? [], kind = o.kind;
@@ -156,6 +167,8 @@ export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
   validateBallOptions(kind, o);
   validateUniversalOptions(kind, o);
   validateCylindricalOptions(kind, o);
+  validatePathOptions(kind, o);
+  validateSlotOptions(kind, o);
   let { a, b } = o;
   a = canonicalRef(doc, a); b = canonicalRef(doc, b);
   for (const r of [a, b]) checkPart(doc, r.part);
@@ -165,7 +178,10 @@ export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
   const fixed = (p: string) => p === BASE || !!instances.find(i => i.id === hostOf(p))?.grounded;
   if (fixed(b.part)) { if (fixed(a.part)) throw bothFixedRefusal(doc, hostOf(a.part), hostOf(b.part), 'MATE_BOTH_FIXED', 'Both parts are fixed (the base part and grounded parts never move): one of them must be free.'); [a, b] = [b, a]; }
   const mate: Mate = { id: nextMateId(doc), kind, a: { ...(kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical' ? a : {}), part: a.part, face: a.face, ...(a.at !== undefined ? { at: readConnector(a.at) } : {}) }, b: { ...(kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical' ? b : {}), part: b.part, face: b.face, ...(b.at !== undefined ? { at: readConnector(b.at) } : {}) },
-    ...(kind === 'distance' ? { distance: Number(o.distance) } : {}), ...(kind === 'angle' ? { angle: Number(o.angle) } : {}), ...(kind !== 'concentric' && o.flip ? { flip: true } : {}), ...(kind === 'concentric' && typeof o.flip === 'boolean' ? { flip: o.flip } : {}) };
+    ...(kind === 'distance' ? { distance: Number(o.distance) } : {}), ...(kind === 'angle' ? { angle: Number(o.angle) } : {}),
+    ...(kind === 'path' || kind === 'slot' ? { ...(o.pathDistance !== undefined ? { pathDistance: Number(o.pathDistance) } : {}), ...(o.pathRatio !== undefined ? { pathRatio: Number(o.pathRatio) } : {}) } : {}),
+    ...(kind === 'path' ? { ...(o.orientation !== undefined ? { orientation: o.orientation } : {}), ...(o.upVector !== undefined ? { upVector: [...o.upVector] as Vec3 } : {}) } : {}),
+    ...(kind !== 'concentric' && kind !== 'slot' && o.flip ? { flip: true } : {}), ...((kind === 'concentric' || kind === 'slot') && typeof o.flip === 'boolean' ? { flip: o.flip } : {}) };
   return mated(doc, mate, [...mates, mate]);
 }
 
@@ -195,8 +211,18 @@ export function lockPart(doc: StudioDoc, o: { part: string; to: string }): Mated
   return { ...solved, mate, freedom: r.freedom[b] };
 }
 
-export interface EditMateOptions { connectors?: { a?: Connector | null; b?: Connector | null }; id: string; distance?: number; angle?: number; flip?: boolean }
-/** edit_mate: a mate's distance, angle or flip changed (each left out: kept), checked and solved. */
+export interface EditMateOptions {
+  connectors?: { a?: Connector | null; b?: Connector | null };
+  id: string;
+  distance?: number;
+  angle?: number;
+  flip?: boolean;
+  pathDistance?: number | null;
+  pathRatio?: number | null;
+  orientation?: PathOrientation;
+  upVector?: Vec3 | null;
+}
+/** edit_mate: a mate's distance, angle, flip, or path/slot options changed (each left out: kept), checked and solved. */
 export function editMate(doc: StudioDoc, o: EditMateOptions): Mated {
   const mates = doc.mates ?? [], old = mates.find(m => m.id === o.id);
   if (!old) throw refusal('NO_MATE', `No mate "${o.id}"; mates: ${mates.map(m => m.id).join(', ') || 'none'}.`);
@@ -204,10 +230,23 @@ export function editMate(doc: StudioDoc, o: EditMateOptions): Mated {
   validateBallOptions(old.kind, o);
   validateUniversalOptions(old.kind, o);
   validateCylindricalOptions(old.kind, o);
+  validatePathOptions(old.kind, o);
+  validateSlotOptions(old.kind, o);
   if (o.connectors !== undefined && (!o.connectors || typeof o.connectors !== 'object' || Array.isArray(o.connectors) || Object.keys(o.connectors).some(k => k !== 'a' && k !== 'b'))) throw refusal('CONNECTOR_INVALID', 'connectors contains a and/or b; null removes a connector.');
   const mate: Mate = { ...old,
     ...(o.connectors?.a !== undefined ? { a: withConnector(old.a, o.connectors.a) } : {}),
-    ...(o.connectors?.b !== undefined ? { b: withConnector(old.b, o.connectors.b) } : {}), ...(o.distance !== undefined ? { distance: Number(o.distance) } : {}), ...(o.angle !== undefined ? { angle: Number(o.angle) } : {}), ...(typeof o.flip === 'boolean' ? { flip: o.flip } : {}) };
+    ...(o.connectors?.b !== undefined ? { b: withConnector(old.b, o.connectors.b) } : {}),
+    ...(o.distance !== undefined ? { distance: Number(o.distance) } : {}),
+    ...(o.angle !== undefined ? { angle: Number(o.angle) } : {}),
+    ...(typeof o.flip === 'boolean' ? { flip: o.flip } : {}),
+    ...(o.orientation !== undefined ? { orientation: o.orientation } : {}),
+  };
+  if (o.pathDistance === null) delete mate.pathDistance;
+  else if (o.pathDistance !== undefined) { mate.pathDistance = Number(o.pathDistance); delete mate.pathRatio; }
+  if (o.pathRatio === null) delete mate.pathRatio;
+  else if (o.pathRatio !== undefined) { mate.pathRatio = Number(o.pathRatio); delete mate.pathDistance; }
+  if (o.upVector === null) delete mate.upVector;
+  else if (o.upVector !== undefined) mate.upVector = [...o.upVector] as Vec3;
   return mated(doc, mate, mates.map(m => m.id === mate.id ? mate : m));
 }
 

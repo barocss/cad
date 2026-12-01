@@ -13,7 +13,10 @@ export interface Connector {
 
 export type MateKind =
   | 'coincident' | 'concentric' | 'distance' | 'angle' | 'tangent'
-  | 'lock' | 'cam' | 'fastened' | 'ball' | 'universal' | 'cylindrical';
+  | 'lock' | 'cam' | 'fastened' | 'ball' | 'universal' | 'cylindrical'
+  | 'path' | 'slot';
+
+export type PathOrientation = 'free' | 'tangent' | 'up-locked';
 
 export interface MateRef {
   part: string;
@@ -32,6 +35,14 @@ export interface Mate {
   angle?: number;
   flip?: boolean;
   rel?: { position: Vec3; rotation: Vec3 };
+  /** Path / Slot parameter: arc-length along the path or slot in mm (`s ∈ [0, L]`). */
+  pathDistance?: number;
+  /** Path / Slot parameter: normalized ratio along the path or slot (`u ∈ [0, 1]`). */
+  pathRatio?: number;
+  /** Path mate orientation mode: `free` (position only), `tangent` (RMF), or `up-locked` (tangent + up vector). */
+  orientation?: PathOrientation;
+  /** Up vector for `up-locked` Path Mate orientation, in part A's coordinates (default `[0, 0, 1]`). */
+  upVector?: Vec3;
 }
 
 // --- Robot settings ---
