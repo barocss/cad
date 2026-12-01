@@ -353,6 +353,9 @@ const periodic = (sd: SurfDef) => sd.kind === 'cylinder' || sd.kind === 'cone' |
 const sweptAt = (w: Swept, t: number): Point => w.kind === 'curve' ? evaluateCurve(w.c, t) : add(w.f.o, add(scale(w.f.x, w.a * Math.cos(t)), scale(w.f.y, w.b * Math.sin(t))));
 /** The swept curve as NURBS: a B-spline whole, a conic from angle t0 to t1. */
 const sweptCurve = (w: Swept, t0: number, t1: number): Curve => w.kind === 'curve' ? w.c : conicCurve({ kind: 'conic', f: w.f, a: w.a, b: w.b, t0, sweep: t1 - t0 }, 'w');
+const GOLDEN_INV = (Math.sqrt(5) - 1) / 2;
+const GOLDEN_COMP = 1 - GOLDEN_INV;
+
 /** The parameter of the swept curve's point nearest by `dist` (sampled, then refined by golden sections). */
 function nearestOn(w: Swept, dist: (x: Point) => number): number {
   const [t0, t1] = w.kind === 'curve' ? curveDomain(w.c) : [-Math.PI, Math.PI], N = 128;
@@ -360,7 +363,19 @@ function nearestOn(w: Swept, dist: (x: Point) => number): number {
   for (let k = 0; k <= N; k++) { const t = t0 + (t1 - t0) * k / N, e = dist(sweptAt(w, t)); if (e < d) { d = e; best = t; } }
   let lo = best - (t1 - t0) / N, hi = best + (t1 - t0) / N;
   if (w.kind === 'curve') { lo = Math.max(t0, lo); hi = Math.min(t1, hi); }
-  for (let it = 0; it < 80; it++) { const a = lo + (hi - lo) * 0.381966, b = lo + (hi - lo) * 0.618034; if (dist(sweptAt(w, a)) < dist(sweptAt(w, b))) hi = b; else lo = a; }
+  let a = lo + (hi - lo) * GOLDEN_COMP, b = lo + (hi - lo) * GOLDEN_INV;
+  let fa = dist(sweptAt(w, a)), fb = dist(sweptAt(w, b));
+  for (let it = 0; it < 80; it++) {
+    if (fa < fb) {
+      hi = b; b = a; fb = fa;
+      a = lo + (hi - lo) * GOLDEN_COMP;
+      fa = dist(sweptAt(w, a));
+    } else {
+      lo = a; a = b; fa = fb;
+      b = lo + (hi - lo) * GOLDEN_INV;
+      fb = dist(sweptAt(w, b));
+    }
+  }
   return (lo + hi) / 2;
 }
 /** Where a point of a surface swept by a curve lies: the curve's parameter there and the sweep's (height along d, or angle). */
@@ -615,7 +630,8 @@ function assertConeIdentityRepresentation(surface: Surface): void {
 // ---- import ------------------------------------------------------------------------------------------
 interface IEdge { id: string; geo: Geo; v: [string, string]; name?: string }
 interface IUse { edge: string; fwd: boolean }
-interface IFace { id: string; sd: SurfDef; same: boolean; loops: { outer: boolean; uses: IUse[] }[]; name?: string }
+interface ILoop { outer: boolean; uses: IUse[] }
+interface IFace { id: string; sd: SurfDef; same: boolean; loops: ILoop[]; name?: string }
 
 /** Reads the solids of a STEP file as one B-rep. */
 export function importStep(source: string, options: { readonly id?: string } = {}): Brep {
@@ -932,6 +948,23 @@ export function importStep(source: string, options: { readonly id?: string } = {
   const meshes = tessellatedBreps(data, id);
   if (!bodies.length) { if (meshes.length) return meshes.length === 1 ? meshes[0] : mergeBreps(meshes, { family: 'step', id }); refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file'); }
 
+  // Map each edge id to the live loops referencing it so splitEdge updates only affected loops in O(1) amortized time.
+  const edgeToLoops = new Map<string, Set<ILoop>>();
+  const indexLoop = (l: ILoop) => {
+    for (const us of l.uses) {
+      let set = edgeToLoops.get(us.edge);
+      if (!set) { set = new Set(); edgeToLoops.set(us.edge, set); }
+      set.add(l);
+    }
+  };
+  const unindexLoop = (l: ILoop) => {
+    for (const us of l.uses) {
+      const set = edgeToLoops.get(us.edge);
+      if (set) { set.delete(l); if (set.size === 0) edgeToLoops.delete(us.edge); }
+    }
+  };
+  for (const f of faces) for (const l of f.loops) indexLoop(l);
+
   // Splitting an edge at a fraction: a new vertex, two edges, every use replaced in loop order.
   let fresh = 0;
   const splitEdge = (eid: string, u: number): string => {
@@ -943,12 +976,30 @@ export function importStep(source: string, options: { readonly id?: string } = {
     const source = sourceCurves.get(eid);
     if (source) { sourceCurves.set(a.id, source); sourceCurves.set(b.id, source); sourceSenses.set(a.id, sourceSenses.get(eid)!); sourceSenses.set(b.id, sourceSenses.get(eid)!); }
     if (generatedEdges.has(eid)) { generatedEdges.add(a.id); generatedEdges.add(b.id); }
-    for (const f of faces) for (const l of f.loops) l.uses = l.uses.flatMap(us => us.edge !== eid ? [us] : us.fwd ? [{ edge: a.id, fwd: true }, { edge: b.id, fwd: true }] : [{ edge: b.id, fwd: false }, { edge: a.id, fwd: false }]);
+    const affected = edgeToLoops.get(eid);
+    if (affected) {
+      edgeToLoops.delete(eid);
+      const aLoops = new Set<ILoop>(), bLoops = new Set<ILoop>();
+      for (const l of affected) {
+        const nextUses: IUse[] = [];
+        for (const us of l.uses) {
+          if (us.edge !== eid) nextUses.push(us);
+          else if (us.fwd) nextUses.push({ edge: a.id, fwd: true }, { edge: b.id, fwd: true });
+          else nextUses.push({ edge: b.id, fwd: false }, { edge: a.id, fwd: false });
+        }
+        l.uses = nextUses;
+        aLoops.add(l);
+        bLoops.add(l);
+      }
+      edgeToLoops.set(a.id, aLoops);
+      edgeToLoops.set(b.id, bLoops);
+    }
     return vid;
   };
 
   // Seams: a face once round its axis is cut in two at the opposite angle.
-  for (const f of [...faces]) {
+  const faceReplacements = new Map<IFace, readonly [IFace, IFace]>();
+  for (const f of faces) {
     if (!periodic(f.sd)) continue;
     const li = f.loops.findIndex(l => { const ids = l.uses.map(u => u.edge); return ids.some((x, i) => ids.indexOf(x) !== i); });
     if (li < 0) continue;
@@ -1025,8 +1076,34 @@ export function importStep(source: string, options: { readonly id?: string } = {
       const relCut = wrap(cut - seamAngle), probe = [...C1a, ...C2b][0], aLow = probe ? wrap(natural(sd, geoAt(edges.get(probe.edge)!.geo, 0.5))[0] - seamAngle) < relCut : true;
       holes.forEach((h, k) => { const x = extents[k], mid = x.start + x.span / 2, low = wrap(mid - seamAngle) < relCut; (low === aLow ? A : B).loops.push({ outer: false, uses: h.uses }); });
     }
-    faces.splice(faces.indexOf(f), 1, A, B);
-    for (const b of bodies) for (const sh of b.shells) { const at = sh.faces.indexOf(f); if (at >= 0) sh.faces.splice(at, 1, A, B); }
+    for (const l of f.loops) unindexLoop(l);
+    for (const l of A.loops) indexLoop(l);
+    for (const l of B.loops) indexLoop(l);
+    faceReplacements.set(f, [A, B]);
+  }
+  if (faceReplacements.size > 0) {
+    const nextFaces: IFace[] = [];
+    for (const f of faces) {
+      const pair = faceReplacements.get(f);
+      if (pair) nextFaces.push(pair[0], pair[1]);
+      else nextFaces.push(f);
+    }
+    faces.length = 0;
+    for (const f of nextFaces) faces.push(f);
+    for (const b of bodies) {
+      for (const sh of b.shells) {
+        let changed = false;
+        for (const f of sh.faces) { if (faceReplacements.has(f)) { changed = true; break; } }
+        if (!changed) continue;
+        const nextShellFaces: IFace[] = [];
+        for (const f of sh.faces) {
+          const pair = faceReplacements.get(f);
+          if (pair) nextShellFaces.push(pair[0], pair[1]);
+          else nextShellFaces.push(f);
+        }
+        sh.faces = nextShellFaces;
+      }
+    }
   }
   // Closed edges (one vertex at both ends) are split in two.
   for (const e of [...edges.values()]) if (e.v[0] === e.v[1]) splitEdge(e.id, 0.5);
