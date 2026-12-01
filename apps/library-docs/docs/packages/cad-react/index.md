@@ -50,20 +50,4 @@ For the complete existing ModelNode inventory and the missing adapter backlog, r
 | `@barocss/cad-react/engine` | `ModelHost` |
 | `@barocss/cad-react/viewer` | `ExistingViewerHost` |
 
-All public type exports are listed with their contracts on the component, references and engine pages. The package exports no custom React hook. Examples use normal `React.useRef`, `React.useState` and effects; these are React APIs, not CAD geometry-query hooks.
-
-## Polygon checkpoint
-
-The Polygon producer adds ordered closed-profile inputs without manual native IDs. Read its [component contract](/packages/cad-react/components/polygon). D504 has 57 controlled tests, package/API types and lint passing, plus selected width-60/80 pentagon Worker/Viewer, independent native and exact returned-document Studio evidence. The full domain design in `packages/barocss-cad-react/design/` specifies proposed unexported sketch/entity/constraint, selection, datum, assembly, drawing, resource and view contracts; it does not claim all Model storage kinds are delivered.
-
-## Current evidence
-
-The original package App/Bracket checkpoint measures widths 80→100→80 with the real existing Worker/Viewer, exact returned-document/frame identity, a public Studio Open and independent native checks at both widths. Its 24 controlled tests and package/API types pass. Those results cover the original declared example, not arbitrary React programs or geometry.
-
-The Translate/Rotate extension has 34 controlled tests and package/API types/lint passing. Its selected W80 cardinal transform states and exact returned-document Studio Open have independent native evidence. The current desktop examples add a right inspector with working collapse/reopen, numeric controls, real readiness and Reset. Both Transform and Width examples have fresh UI evidence; [validation limits](/packages/cad-react/limits) distinguish those consumers from reused native proof. API acceptance and finite runtime states remain separate.
-
-The Revolve extension adds a sixth existing-operation adapter. Its 44 unique controlled tests, package/API types and lint pass. Selected actual rectangle/y-axis/omitted-origin states 90°/180°/360° and public Reset 90° pass with exact returned-document Studio Open. The [Revolve page](/packages/cad-react/components/revolve) and [support limits](/packages/cad-react/limits) state the finite geometry boundary. Final independent saved-data review passes 41014 saved checks plus five post-write 64-hex document checks, separate from 44 controlled tests.
-
-## D509 checkpoint
-
-The package has19 logical elements: the prior13 plus Loop, LineSegment, ArcSegment, Profile, Outer and Voids. The six new component contracts are listed in [components](/packages/cad-react/components). Current76 control evidence is PASS (65 unchanged reused+11 fresh), along with package/APItypes,lint and four semantic mutation controls. Selected native/currentViewer proof passes; Studio Open/F and current Worker binding pass, and fresh docs verification is NOT_RUN. This is not CAD completion. ProfileApp uses SegmentedProfiledPlate with all six new elements; its selected physical case is radius6→8→Reset6 in a 60×40×8 mm plate.
+All public type exports are listed with their contracts on the component, references and engine pages. The package also exposes `@barocss/cad-react/sdk` (`<CadViewport />`, `<CadDrawing />`) used by BaroCSS Review and embedded CAD experiences. Examples use standard React hooks (`useRef`, `useState`, `useEffect`).

@@ -29,24 +29,6 @@ free motion from initial conditions. This support gap is not a confirmed defect 
 
 The wider roadmap does not clear recorded manufacturing holds, missing material or stock inputs, or failed checks.
 
-## Candidate CAD input validation
-
-This candidate is not integrated into the product and has not been runtime-verified in this documentation work.
-It tightens input validation; it adds no supported geometry operations.
-
-- Selector `along` and `sortBy` accept only `x`, `y` or `z`. Face `facing` accepts only `+x`, `-x`, `+y`, `-y`,
-  `+z` or `-z`. Invalid values give `VALUE` rather than an accidental empty selection.
-- Selector `first(count)` and `last(count)` require a non-negative integer. Zero is allowed; negative, fractional
-  and non-finite counts give `VALUE`. This is separate from a pattern's copy count, which requires at least two.
-- `moved()` takes a `Location`. Its position and rotation use arrays of exactly three finite numbers, in mm and
-  degrees respectively. Scale pivots and split normals also require exactly three finite numeric components.
-  Malformed tuples give `VALUE`; the split normal must also have magnitude greater than `1e-9`.
-- The rotation command builder accepts only `x`, `y` or `z` and a finite angle in degrees. Invalid axes and angles
-  give `VALUE`.
-- Plane, Location, rectangle, circle and arc option inputs reject `null` with `VALUE`. `Location.of` defaults omitted
-  position or rotation to zero but rejects explicit `null`; `Location.at(undefined)` also gives `VALUE`.
-- Polygon point arrays cannot contain missing entries: sparse points give `VALUE` instead of being skipped.
-
 ## Sizes and rows
 
 - **No standards built in.** There are no built-in thread sizes, fastener catalogues, fit tables, bearings, casting

@@ -70,7 +70,7 @@ for (const f of shots) {
   if (bytes > SHOT_MAX) problems.push(`${link}: ${Math.round(bytes / 1024)} KB, over the 250 KB a shot`);
   if (!shown.has(link)) problems.push(`${link}: no page shows it`);
 }
-for (const script of ['agent-tools.mjs', 'refusals.mjs', 'api-inventory.mjs']) {
+for (const script of ['agent-tools.mjs', 'refusals.mjs', 'api-inventory.mjs', 'generate-llms.mjs']) {
   const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), script), '--check'], { encoding: 'utf8' });
   if (r.status !== 0) problems.push((r.stderr || r.stdout || `${script} --check failed`).trim());
 }
@@ -86,8 +86,19 @@ for (const name of readdirSync(modelSrc)) if (statSync(join(modelSrc, name)).isD
 // (UI labels: every bold span on the studio, agent and Getting started pages names something the studio shows, so it is
 // found in the studio's or the document model's sources, case aside and &amp; read as &. A span ending in . : or , is a
 // lead phrase, and a code span is code; scripts/labels-allow.json lists the rest that are not labels as written, and why.)
-const sourceText = ['apps/cad-studio/src', 'apps/cad-studio/server', 'packages/barocss-cad-model/src'].flatMap(d => filesUnder(resolve(docs, '../../..', d), n => /\.tsx?$/.test(n)))
+const sourceText = [
+  'apps/cad-studio/src',
+  'apps/cad-studio/server',
+  'apps/cad-viewer/src',
+  'apps/library-docs/docs/.vitepress/theme',
+  'packages/barocss-cad-model/src',
+].flatMap(d => filesUnder(resolve(docs, '../../..', d), n => /\.(?:tsx?|vue)$/.test(n)))
   .map(f => readFileSync(f, 'utf8')).join('\n').replace(/&amp;/g, '&').replace(/\\u2019/g, '’').toLowerCase();
+// (5-Workspace IA sync guard: studio/tour.md must name every workspace declared in workspaceIa.ts.)
+const iaSource = readFileSync(resolve(docs, '../../../apps/cad-studio/src/app/workspaceIa.ts'), 'utf8');
+const wsLabels = [...iaSource.matchAll(/\{\s*id:\s*'([^']+)',\s*label:\s*'([^']+)'/g)].map(m => m[2]).slice(0, 5);
+const tourPage = readFileSync(join(docs, 'studio/tour.md'), 'utf8');
+for (const ws of wsLabels) if (!tourPage.includes(`**${ws}**`)) problems.push(`studio/tour.md: workspace **${ws}** from workspaceIa.ts is missing`);
 const allowed = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'labels-allow.json'), 'utf8'));
 const allow = new Set([...Object.keys(allowed.emphasis), ...Object.keys(allowed.composed)]);
 const labelPages = [...pagesUnder(join(docs, 'studio')), ...pagesUnder(join(docs, 'agent')), join(docs, 'guide/getting-started.md')];

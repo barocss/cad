@@ -1,0 +1,1588 @@
+# BaroCSS CAD — AI Agent & MCP Tool Contract
+
+
+
+> 132 structured CAD actions for `cad-mcp`, `cad-cli`, Browser AI Runner, and WebMCP, plus autonomy guardrails (L1–L4) and typed refusal codes.
+
+
+
+---
+
+<!-- Route: /agent/ -->
+
+# Designing with the AI Copilot
+
+BaroCSS CAD's AI Copilot works directly on the live `.bcad` document using the exact same parametric modeling, drawing, DFM, and inspection commands you use in Studio. Every geometry edit is validated by the B-Rep kernel — never approximated meshes.
+
+## Three AI runtime modes (Provider-Agnostic)
+
+Switch runtimes directly from the Chat header without restarting Studio:
+
+1. **Browser AI Runner (BYOK).** Connect directly from the browser using your own Anthropic, OpenAI, or Gemini API key. Runs the full tool loop client-side with multimodal visual self-verification (`query.render`) — ideal for static web deployments.
+2. **Local CLI bridge (`pnpm chat`).** Run `cd apps/cad-studio && pnpm chat` (`127.0.0.1:52021`) to proxy turns through your signed-in local CLI without exposing credentials to the browser.
+3. **External Agent via MCP / WebMCP.** Connect Claude Code, Cursor, Windsurf, or browser-native **WebMCP** to all 132 CAD actions.
+
+## ⌘K 3D Spatial Pin & Floating Proposal Bar
+
+You do not need to type coordinates or feature IDs in a sidebar chat:
+
+1. Select any face, edge, or body in the 3D viewport and press <kbd>⌘K</kbd> (`Ctrl+K`).
+2. The **3D Spatial Pin** inline prompt anchors directly to the picked geometry, automatically injecting its persistent face/edge name and surrounding `StudioTurnContext` plus a live viewport capture.
+3. Describe the edit (for example, `"add 2 mm fillets around this pocket"` or `"mount four M5 holes 8 mm from the corners"`).
+4. Review structural edits right on the canvas in the **Floating Proposal Review Bar** with **Preview**, **Accept**, and **Reject**.
+
+Need multiple design directions at once? Open the [Generative Variant Explorer](/agent/variants) to evaluate parallel worker candidates with live parameter sliders.
+
+## What the agent can do
+
+- **Model & edit parametrically:** Run any Studio command, author full parametric scripts, place assembly parts and mates, edit 2D drawings, and manipulate SubD cages. See [Tools (132 actions)](/agent/tools).
+- **Inspect exact geometry & visuals:** Query feature trees, persistent face/edge names, exact distances, mass properties, interference, wall thickness, draft angles, DFM reports, and multi-angle `query.render` screenshots.
+- **Maintain the design brief:** Track user-stated vs. agent-assumed parameters and run hard/soft requirement checks automatically. User-stated values are never silently overwritten.
+- **Work from images & drawings:** Attach up to four PNG, JPEG, WebP, or GIF files per turn to trace profiles into solids or create confirmable draft features.
+- **Load verified Shop Rows:** Attach a JSON rows file and ask the agent to load it (see [Shop rows](/studio/rows)).
+
+## Guardrails & autonomy (L1–L4)
+
+- **People own shop standards:** The agent cannot fabricate or load its own fastener/casting tables (`[ROWS_NOT_FROM_PERSON]`).
+- **Explicit approval for high-impact edits:** At default autonomy (`L2`), single-feature parameter tweaks and initial empty-part builds apply directly (with instant **Undo**). Structural edits, assemblies, mates, drawings, robot settings, and locked parts always wait in a reviewable proposal. See [Proposals and autonomy](/agent/proposals).
+- **Concurrent editing:** Keep modeling while a turn runs — non-colliding changes merge automatically, while colliding edits surface cleanly as proposals.
+
+## Example turn flow
+
+These captures show the deterministic proposal lifecycle exercised against the real tool layer:
+
+1. *"A 60 × 40 plate, 8 thick."* On an empty part at `L2`, the initial build applies directly with an **Applied by the agent** toast and one-click **Undo**.
+
+   ![The first build applied directly, with the Applied by the agent toast](/shots/agent/turn-applied.jpg)
+
+2. *"Make it 10 thick, with an 8 mm hole in the middle."* Because this combines a dimension change with a new structural feature, `L2` refuses direct mutation and returns **P1** for visual preview and approval.
+
+   ![The chat column showing thinking, tool calls, the refused direct batch, and proposal P1](/shots/agent/proposals/refused-then-proposed.png)
+
+Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
+
+---
+
+<!-- Route: /agent/variants -->
+
+# Generative Variant Explorer and Visual Self-Verification
+
+BaroCSS CAD pairs its pure-TypeScript B-Rep worker pool with closed-loop multimodal inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
+
+## Generative Variant Explorer
+
+Instead of committing to a single AI guess, the **Generative Variant Explorer** evaluates multiple parametric and topological candidates in parallel across dedicated `@barocss/cad-worker` instances (`variantPool`):
+
+- **Parallel comparison cards:** View 3D previews of candidate designs side by side without blocking the main UI thread.
+- **Live parameter sliders:** Scrub exposed dimensions across variants and watch exact B-Rep volume, mass, and bounding boxes update in real time.
+- **Requirement & DFM scoring:** Compare each candidate against active design brief constraints before promoting one to the active document.
+- **Non-destructive promotion:** Accepting a variant writes a single undoable step into the feature history.
+
+## Visual self-verification and 1-click repair
+
+### Multimodal `query.render` loop
+
+In the Browser AI Runner, the agent does not stop after calling a modeling tool:
+
+1. After authoring or modifying geometry, the agent invokes `query.render` to capture multi-angle visual views of the evaluated B-Rep solid.
+2. The multimodal model inspects those renders alongside exact kernel telemetry (mass properties, bounds, interference, and requirement checks) to catch misplaced holes, inverted extrusions, or unintended intersections before presenting a proposal.
+
+### Design Health Pill & 3D error callout
+
+When a parametric edit invalidates a downstream feature (for example, an oversized fillet radius or a missing face reference):
+
+- The **Design Health** status pill in the top bar highlights the exact failure count and diagnostic category.
+- Clicking an issue focuses a **3D error callout** directly on the affected face or edge in the viewport.
+- Choose **1-click repair** to apply a deterministic fix (such as clamping a radius to geometric bounds) or hand the structured `KernelDiagnostic` payload straight to the AI Copilot for a guided proposal.
+
+See [AI Copilot & Spatial Pin](/agent/), [Proposals and autonomy](/agent/proposals), and [583 Refusal Codes](/reference/refusals).
+
+---
+
+<!-- Route: /agent/tools -->
+
+# Tools (v2 actions)
+
+The agent works through one tool contract, `barocss-cad-tools-v2`. The chat, [`cad-mcp`](/agent/cli) and
+[`cad-cli`](/agent/cli) all serve this list and nothing else. It has 13 tools:
+
+- `model`
+- `features`
+- `query`
+- `history`
+- `requirements`
+- `proposals`
+- `assembly`
+- `library`
+- `print`
+- `drawing`
+- `subd`
+- `image`
+- `describe`
+
+## How a call looks
+
+A call names a tool, and its arguments carry an `action`:
+
+```json
+{ "name": "query", "arguments": { "action": "measure", "a": "n1.top" } }
+```
+
+That is `query.measure`.
+
+- **One action.** A tool with a single action takes it without saying so: `model` with `{ "source": … }` runs a
+  script.
+- **The handlers.** Each action stands for one of the tool layer's handlers. The call goes through that handler's own
+  gates and gives its results and refusals.
+- **Naming faces and edges.** Faces and edges are named as the studio names them: `n1.top`, or an edge as two faces,
+  `n1.side0|n1.side1`. Selectors work too: `{"feature": 1, "role": "top"}`, `{"normal": [0, 0, 1], "pick": "max"}`.
+
+## `describe`
+
+The list a model reads each turn stays short, and `describe` gives the detail on request:
+
+| Ask | Returns |
+|---|---|
+| `{}` | Every tool's actions |
+| `{"tool"}` | That tool's actions |
+| `{"tool", "action"}` | The action's full description and arguments |
+| `{"command"}` | A command's selection and values |
+| `{"feature"}` | A feature kind's node JSON |
+
+New commands and feature kinds need no change to the list. The `features` tool names them, and `describe` gives their
+detail.
+
+For example, the agent mounts a motor with `features.command` and the command `mount`, on a picked face, after
+loading the person's mount rows with `features.load_rows` and the kind `mounts`. A mount adds features, so at L1 and L2
+it is proposed. See [Part features](/studio/features#machine-elements).
+
+## Results and refusals
+
+- **Data back.** A call returns JSON. A read gives what it read; a change says what it changed.
+- **Refusals.** A refused call leaves the part exactly as it was and says why, often with a code the agent can act on.
+  For example, `needs_proposal` at L2, or `needs_approval` for a change to the assembly, mates, the drawing, the robot
+  or a locked part.
+- **A command's refusal.** When the build behind `features.command` refuses, the call returns that refusal as its
+  error, as `<Label>: <refusal>`, and the part is left unchanged.
+- **Rows.** Rows the agent wrote itself are refused with `[ROWS_NOT_FROM_PERSON]`.
+- **All or nothing.** `features.batch` runs several calls all or nothing, and `dryRun` tries them without keeping
+  them. `model.run` runs a whole script the same way.
+
+### Use the result for the next call
+
+An accepted part edit returns `ok: true`, `did`, `feature_count`, `facts` and `change`. Use these fields to check what
+changed before making another edit. Body details depend on `response_format` and the result's size; an omitted face
+list does not mean the body has no faces. Read the part summary before using a face or edge name you have not seen.
+
+To work on the version you reviewed, pass the `revision` from `query.render` or `query.rebuild` as
+`expectedRevision` on `features.edit`, `features.command` or `features.delete`. Use the same part scope for both calls.
+
+### Chamfer a sketch corner
+
+Call `query.edit_fields` with the sketch's `index` and `includeSketchCorners: true`. Each
+`sketchCorners` entry gives a point in sketch mm and the two saved side IDs that meet there.
+Copy the read's `id` into `sketchChamfer.sketch` and its `revision` into `expectedRevision`.
+For example, use this as an operation in `proposals.propose` and approve it in Studio.
+
+```json
+{
+  "tool": "features",
+  "args": {
+    "action": "edit",
+    "index": 0,
+    "expectedRevision": "0123456789abcdef",
+    "sketchChamfer": { "sketch": "n0", "sides": ["e1", "e2"], "distance": 6 }
+  }
+}
+```
+
+The distance is the setback in mm along each of the two straight sides. This edit supports one
+independent material outline with saved side IDs and no holes. The edit is refused if the corner
+cannot fit, a constraint or binding would be lost, or the part revision has changed.
+
+For a corner whose sides have horizontal and vertical constraints or a shared perpendicular
+constraint, Chamfer uses the bevel length and its 135° joint angle to hold both setbacks through
+a later sketch point drag. You can inspect these constraints in Studio. This applies to convex
+and reflex corners, including eligible pairs in a grouped edit.
+
+To edit the setback of a saved constrained Chamfer in Studio, reopen the sketch, select the
+bevel edge, and choose **Edit Chamfer**. Enter the new setback in **Distance** and apply the preview.
+
+For an Agent edit, call `query.edit_fields` with `includeSketchCorners: true`. Read the saved
+bevel side ID and current setback from `sketchChamfers`. Use that side ID as `bevel` with the
+same sketch ID, feature index and revision. Stage the operation with `proposals.propose`
+and approve it in Studio.
+
+```json
+{ "sketchChamfer": { "sketch": "n0", "bevel": "e9", "distance": 8 } }
+```
+
+For a saved Chamfer on a standalone XY sketch with one straight extrusion, use the
+`modelReviewRevision` from `proposals.list` to request the four-view PNG with `query.render`.
+Pass the base `expectedRevision`, the proposal ID, and `expectedProposalRevision` as shown in
+the group workflow below. Read the changed setback and any retained bevels on a shared side in
+`chamferResize.faces`. Inspect those native wall faces using `candidate.reviewRevision` from that
+image as `expectedReviewRevision`. Approve the reviewed change in Studio.
+
+### Round a sketch corner
+
+For the same read and approval workflow, send `sketchRound` instead of `sketchChamfer`:
+
+```json
+{ "sketchRound": { "sketch": "n0", "sides": ["e1", "e2"], "radius": 6 } }
+```
+
+Include the sketch's `index` and `expectedRevision` as above. Round places a tangent circular arc
+between two straight sides. Its radius is editable in Studio after approval. The edit refuses a
+radius that cannot fit, makes contact with another edge, or would remove a saved constraint or binding.
+
+### Edit several sketch corners together
+
+Use `corners` in place of `sides` to send two or more pairs from the same `query.edit_fields` result.
+Keep its sketch ID, feature index and revision in the request. Use one radius or distance in mm for the
+whole edit.
+
+```json
+{ "sketchRound": { "sketch": "n0", "corners": [["e3", "e4"], ["e4", "e5"]], "radius": 6 } }
+```
+
+For a bevel, use `sketchChamfer` with `distance` and the same list of pairs. Stage the full edit as
+one operation in `proposals.propose` and approve it in Studio. Each pair must identify a distinct
+corner. If any pair fails or the edits consume a shared side, the sketch stays as it was.
+
+For visual review of a group on a standalone sketch with one straight extrusion, read the
+`modelReviewRevision` from `proposals.list`. Call `query.render` with the proposal ID, the base
+`expectedRevision` from `query.rebuild`, and that proposal pin as `expectedProposalRevision`.
+The response includes the four-view PNG, its `imageSha256`, the native body hash, and the new
+wall names and their input side pairs in `cornerBatch.faces`. Pass those names as `faces` to
+`query.inspect` with the same pins and the returned `candidate.reviewRevision` as
+`expectedReviewRevision`. Inspection returns the native plane or cylinder for each face.
+Both calls read the proposal on a copy. Approve the group in Studio after review.
+
+### Review a rectangular S-bend duct
+
+For one pending Exact Sweep from a standalone tagged XY rectangle with one centered rectangular
+opening and one visible Direct S-bend path, read the `modelReviewRevision` from `proposals.list`.
+Use the same `query.render` and `query.inspect` pins as for a sketch corner group. The render identifies
+the selected path and its revision in `rectangularDuct`. It also lists both open end-cap faces with their
+outer and inner edge IDs and the eight joined edge IDs. Use the cap face names and the image's
+`candidate.reviewRevision` to inspect the two native cap planes. Approve the reviewed proposal in Studio.
+
+If the model has changed, `EDIT_STALE`, `COMMAND_STALE` or `DELETE_STALE` returns the requested and current revisions.
+Review the current part before resubmitting. For delete, read the current feature tree to find the new index.
+In `features.batch`, the pin applies to the document at the operation's position.
+
+A part-tool refusal returns `ok: false` and `error`; fields such as `code`, `detail` and `kept` appear when the handler
+supplies them. Do not assume every tool result has the object API's `code`, `where` and `details` error fields.
+Use an available code to select the response, and read the error text for the input to change. For `needs_proposal`
+or `needs_approval`, use the proposal workflow. For an invalid selection or value, ask `describe` for the action's
+`input` schema or the command's `selection` and `values`, then correct that input. An unknown tool, action, command
+or feature request to `describe` returns `error` with the available names; use those names rather than guessing.
+
+These calls come from `samples/agent-mcp.test.mjs`, which runs them through `cad-mcp` on a 60 × 40 × 8 plate:
+
+```js
+// query.measure: a face by its name.
+    assert.deepEqual(await s.call('query', { action: 'measure', a: 'n1.top' }),
+      { isError: false, label: 'Planar face', area: 2400 });
+
+    // A new feature at autonomy L2 (the default): refused, the part unchanged.
+    const hole = await s.call('features', { action: 'command', command: 'hole', faces: ['n1.top'], values: { d: 8, x: 30, y: 20 } });
+    assert.equal(hole.isError, true);
+    assert.equal(hole.code, 'needs_proposal');
+    assert.equal(hole.kept, 'the part is unchanged');
+
+    // A call the part can't answer: refused with the reason.
+    assert.deepEqual(await s.call('features', { action: 'delete', index: 9 }),
+      { isError: true, ok: false, error: 'There is no feature 9 (features 0–1).' });
+```
+
+At autonomy L3 the same hole applies, and `cad-mcp` saves the file at once:
+
+```js
+const hole = await s.call('features', { action: 'command', command: 'hole', faces: ['n1.top'], values: { d: 8, x: 30, y: 20 } });
+    assert.equal(hole.isError, false);
+```
+
+## Review a proposal's drawing
+
+Read the working sheet with `drawing.dimensions`. For printed diameter and radius annotations, pass
+`include_callouts: true` to get the visible text and the drawing source printed in the title block.
+
+To review an open proposal, read its ID and `proposalRevision` with `proposals.list`. Call `drawing.dimensions`
+again with the same `sheet` and a `review` object. Pass the ID as `proposal`, the working sheet's revision as
+`expectedRevision`, and the proposal revision as `expectedProposalRevision`.
+
+The result contains the working sheet at the top level and the replayed sheet in `candidate`. Both include their
+own source, revision, dimensions and printable callouts. Omit `include_callouts` or set it to `true` during review.
+If a proposal reorders the sheets, the candidate reports
+the new number of the selected sheet. A removed sheet or a stale proposal returns a refusal. The comparison
+leaves the working file and the proposal decision unchanged.
+
+## The per-turn budget
+
+Everything a model reads every turn is held to 25,000 characters at most: the tool list as MCP lists it, and the
+system prompt. A test fails if it grows past that, so the detail stays behind `describe`.
+
+## Every action
+
+These tables are generated from the contract's source (`chat/groups.ts`), and the docs check fails if they fall
+behind it.
+
+<!-- Generated by scripts/agent-tools.mjs from cad-model chat/groups.ts. Do not edit by hand. -->
+
+### `model`: Model (script)
+
+Builds or changes the part with a script, all or nothing (the language is below).
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `model.run` | `run_script` | source, dryRun? |
+
+### `features`: Features
+
+Edit features. Use face and edge names ("n1.top", "n1.side0|n1.side1") or selectors ({"feature":1,"role":"top"}, {"normal":[0,0,1],"pick":"max"}, {"between":[face,face]}).
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `features.command` | `run_command` | command, values?, faces?, edges?, bodies?, point?, expectedRevision? |
+| `features.add` | `add_features` | features: [node] — raw feature nodes (sketches, extrudes, revolves, sweeps, lofts, …) |
+| `features.edit` | `edit_feature` | index, values? \| feature?, expectedRevision? — detachToDistance:true fixes Extrude length; Box corner proposal: absolute X or match to a second vertex (see describe) |
+| `features.parameters` | `set_parameters` | add?, set?, rename?, bind?, remove? — named parameters; bind a feature's value to one |
+| `features.load_rows` | `load_rows` | kind, file, part?, feature? — rows from the person’s conversation file |
+| `features.delete` | `delete_feature` | index, expectedRevision? |
+| `features.material` | `set_material` | material, bodies?, part? — what bodies are made of |
+| `features.stock` | `set_stock` | file?, remove?, allowance? — the shop's stock list and the allowance |
+| `features.frame_stock` | `set_frame_stock` | file?, remove?, kerf? — the shop's stock lengths for frames and the saw's kerf |
+| `features.frame_sections` | `set_frame_sections` | file?, remove? — your section library: rows a frame names by {kind: "library", id} |
+| `features.welds` | `set_welds` | welds?, remove?, beadOwnership? — joint welds and ownership policy |
+| `features.casting` | `set_casting` | machined?, allowance?, shrink?, gate? — casting faces, allowances and gate |
+| `features.batch` | `apply_ops` | ops: [{tool, args, opId?}], dryRun? — several calls all or nothing |
+
+### `query`: Query
+
+Reads the part without changing it.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `query.summary` | `get_part_summary` | body?, page? — features and persistent geometry names |
+| `query.inspect` | `inspect` | faces?, edges?, curve?, surface?, guidedFill? — native detail and review pins |
+| `query.measure` | `measure` | a, b? — a face or edge, or the distance and angle between two |
+| `query.mass` | `mass_properties` | bodies? — describe for full area |
+| `query.interference` | `interference` | bodies? — overlap and clearance |
+| `query.section` | `section` | axis, at |
+| `query.native_joints` | `list_native_joints` | body |
+| `query.edge_continuity` | `measure_edge_continuity` | body, edgeId, expectedRevision, curvature? |
+| `query.edge_curvature` | `measure_edge_curvature` | body, edgeId, expectedRevision |
+| `query.wall` | `wall_thickness` | body?, below? |
+| `query.draft` | `draft` | body?, pull?, draftMin? |
+| `query.stability` | `check_stability` | datumZ?, minMarginMm?, gravity?, includeInstances? — tipping stability |
+| `query.drop_settle` | `simulate_drop_settle` | datumZ?, dropHeightMm?, durationSec?, body? — gravity drop settle |
+| `query.fit_clearance` | `fit_clearance` | hole?, shaft?, hole_class?, shaft_class?, size? — hole–shaft fit limits |
+| `query.edit_fields` | `list_feature_edit_fields` | index — edit fields and revision |
+| `query.rebuild` | `rebuild_report` | feature timings, kernel calls and mate loops |
+| `query.welds` | `weld_list` | — frame weld joints and seams |
+| `query.cutlist` | `cut_list` | csv? — frame cut list and stock nesting (FR4a, FRb) |
+| `query.bom` | `output_bom` | expectedRevision? — BOM files |
+| `query.purchase_csv` | `output_purchase_csv` | withMade?, expectedRevision? |
+| `query.clearance` | `output_clearance` | near?, expectedRevision? — current assembly map |
+| `query.cam` | `output_cam_package` | part?, toolDiameter?, expectedRevision? — NOT FOR PRODUCTION |
+| `query.render` | `render_views` | highlight?, section?, labels?, explode?, diff?, expectedRevision?, proposal?, expectedProposalRevision? |
+| `query.select` | `select` | faces?, edges?, bodies? — shows them selected in the studio |
+| `query.manufacturability` | `check_printability` | direction?, finish?, sides? — DFM report (print, mould, machining, casting) |
+
+### `history`: History
+
+Checkpoints, versions and branches.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `history.checkpoint` | `checkpoint` | name |
+| `history.restore` | `restore` | name |
+| `history.best` | `restore_best` | — |
+| `history.diff` | `diff` | from?, to? |
+| `history.version` | `make_version` | name? |
+| `history.versions` | `list_versions` | — |
+| `history.restore_version` | `restore_version` | id |
+| `history.compare` | `compare_versions` | from?, to? |
+| `history.approval_evidence` | `approved_requirement_evidence` | from, to, part, later? |
+| `history.branch` | `make_branch` | name |
+| `history.switch` | `switch_branch` | branch |
+| `history.merge` | `merge_branch` | from, resolve? |
+
+### `requirements`: Requirements
+
+The brief (the part's intent), the locked reference bodies it must fit (datums, keep-outs), and the checks the kernel runs.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `requirements.set` | `set_requirements` | requirements: [{id, source, hard?, check}], replace? |
+| `requirements.check` | `check_spec` | validate? or pinned Thicken wall requirement |
+| `requirements.evidence` | `output_requirement_evidence` | part?, expectedRevision? — pinned report |
+| `requirements.plan_tasks` | `inspect_local_task_plan` | occurrences, expectedRevision? |
+| `requirements.brief` | `set_brief` | fields — authored design intent |
+| `requirements.gaps` | `get_brief` | — the brief, its gaps and what it applies |
+| `requirements.references` | `get_references` | — the locked reference bodies, their faces, datums and keep-outs |
+| `requirements.reference` | `add_reference` | name, step \| mesh, at? — a locked reference body |
+| `requirements.datum` | `add_datum` | reference + face + kind \| reference + vertex \| kind + origin + normal \| direction |
+| `requirements.keepout` | `add_keepout` | box \| cylinder \| around + offset, clearance? |
+| `requirements.drafts` | `get_drafts` | — features from an image or drawing and their dimensions to confirm |
+| `requirements.drawing` | `import_drawing` | dxf, name?, plane? — a DXF profile as a sketch draft |
+| `requirements.unref` | `delete_reference_item` | id — a datum or keep-out |
+| `requirements.keepouts` | `check_keepouts` | keepout?, body? — clear, violated or undecided, the chord tolerance stated |
+| `requirements.ask` | `ask_user` | questions: [{id, text, kind, options?, unit?, blocks: {field} \| {requirement}}] — only what blocks, ≤ 5, ≤ 2 batches |
+
+### `proposals`: Proposals
+
+A change tried on a copy for the user to accept; the part stays as it is.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `proposals.propose` | `propose` | title, ops (as features.batch), plan?, requirements? |
+| `proposals.accept` | `accept_proposal` | id, leave_out? |
+| `proposals.list` | `list_proposals` | all? |
+
+### `assembly`: Assembly
+
+Parts placed and mated with the base part; changes to it are proposed. A part tool with "part" builds that part.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `assembly.add_step` | `add_assembly_step` | name, parts: exact occurrence IDs — propose for user approval |
+| `assembly.bundle` | `output_bundle` | baseline?, expectedRevision? — approved current evidence files |
+| `assembly.get` | `get_assembly` | faces_of?, include_steps?, step_index?, step_presentation? — saved assembly steps |
+| `assembly.add_part` | `add_part` | name, copy_of?, position?, rotation?, grounded? |
+| `assembly.place` | `place_part` | part, position?, rotation?, name?, grounded?, hidden?, joints?, looks? |
+| `assembly.delete_part` | `delete_part` | part |
+| `assembly.add_mate` | `add_mate` | kind, a, b, distance?, angle?, flip? — a/b {part,face,at?} |
+| `assembly.edit_mate` | `edit_mate` | id, distance?, angle?, flip?, connectors? |
+| `assembly.lock` | `lock_part` | part, to — fixed to it where they stand |
+| `assembly.pattern` | `pattern_part` | seed, kind: linear \| circular, count, spacing?, direction? \| angle?, axis?, origin?, orientation?, skip? — the part repeated; copies driven by it |
+| `assembly.edit_pattern` | `edit_pattern` | id, count?, skip?, spacing?, direction? \| angle?, axis?, origin?, orientation? |
+| `assembly.delete_pattern` | `delete_pattern` | id |
+| `assembly.cut` | `cut_parts` | id?, profile, at, dir, depth, parts |
+| `assembly.delete_mate` | `delete_mate` | id |
+| `assembly.inputs` | `set_inputs` | inputs: {name: {type, default, bindings, unit?, min?, max?, choices?} \| null} |
+| `assembly.variants` | `set_variants` | variants?: {name: {input: value} \| null}, active? |
+| `assembly.insert` | `insert_part` | library, part, variant?, params?, name?, position?, rotation? |
+| `assembly.snap` | `snap_part` | a, b, offset? |
+| `assembly.joints` | `get_joints` | — links and joints from the base |
+| `assembly.frames` | `set_frames` | frames: {name: {link, position?, rotation?, kind?} \| null} — tool and sensor frames |
+| `assembly.pose` | `forward_kinematics` | values: {joint key: degrees \| mm} — where each part is |
+| `assembly.set_pose` | `set_pose` | values: {joint key: degrees \| mm} — shown there, nothing stored |
+| `assembly.waypoint` | `set_waypoint` | motion, values?, at?, remove?, limits? — a stored motion's waypoints (degrees, mm) |
+| `assembly.check_path` | `check_path` | motion — a stored motion checked for contact along its timing |
+| `assembly.play` | `play_motion` | motion, samples? — a stored motion's poses over time |
+| `assembly.inertia` | `link_inertia` | — each link's mass, centre of mass and inertia (MMGS, link frame) |
+| `assembly.urdf` | `export_urdf` | name? — the robot as URDF, checked |
+| `assembly.mjcf` | `export_mjcf` | name? — the robot as a MuJoCo MJCF model, checked |
+| `assembly.sweep` | `sweep_path` | to, from? — a joint move checked for collisions, certified |
+| `assembly.motion_clearance` | `check_motion_clearance` | to, from?, steps?, minClearanceMm? — FK clearance & face IDs |
+| `assembly.gravity` | `gravity_torques` | values?, g? — the static torque each joint holds |
+| `assembly.move` | `motion_torques` | to, profile, limits, from?, joint_limits? — a move's peak and RMS torques |
+| `assembly.size` | `size_actuators` | to, profile, limits, from?, joint_limits?, dwell?, serviceLife?, stopDeceleration?, coupled?, motors?, reducers? — motor and reducer sizing |
+| `assembly.set_joints` | `set_joints` | base?, joints?: {key: {lower?, upper?, effort?, velocity?} \| null} |
+
+### `library`: Library
+
+Standard and team parts.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `library.standards` | `standards_lookup` | table?, row?, field? — a standards-derived value and its source |
+| `library.list` | `list_library` | library? |
+| `library.add` | `add_library` | library — a library document |
+| `library.add_part` | `add_library_part` | library, part, face, point, variant?, params?, x_direction?, context? |
+
+### `print`: 3D print
+
+Printability on an FDM printer (check: as query.manufacturability).
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `print.layers` | `output_print_layers` | part?, layers?, layerHeight?, direction?, overhangLimit?, expectedRevision? |
+| `print.check` | `check_printability` | direction? (an alias, kept for agents that know it) |
+| `print.orient` | `orient_for_print` | apply? |
+
+### `drawing`: Drawing
+
+The part's 2D drawing; a drawing change is always the user's, so make it as ops of proposals.propose.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `drawing.issues` | `drawing_issues` | include_targets? — opaque dimension IDs and view for this snapshot only |
+| `drawing.tolerances` | `tolerance_suggestions` | mode? |
+| `drawing.dimensions` | `get_drawing_dimensions` | sheet?, include_diameters?, include_radii?, include_callouts?, include_svg?, review? |
+| `drawing.stack` | `calculate_drawing_tolerance_stack` | sheet?, expectedRevision from dimensions, terms: [{id, sign: 1 or -1}] |
+| `drawing.auto` | `auto_dimension` | layout? |
+| `drawing.fix` | `fix_drawing` | codes? |
+| `drawing.accept` | `accept_tolerances` | ids?, mode? |
+| `drawing.set` | `set_drawing` | drawing scope, sheet, views, units, annotations and tables; describe gives the fields; propose changes |
+
+### `subd`: SubD
+
+Edit a SubD cage by feature index.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `subd.cage` | `subd_cage` | index |
+| `subd.select` | `subd_select` | index, what, normal?, withinAngle?, box?, edge?, limit?, seedFaces?, cageRevision? |
+| `subd.move` | `subd_move` | index, delta, vertices?, edges?, faces? |
+| `subd.scale` | `subd_scale` | index, cageRevision, factor, vertices?, edges?, faces? |
+| `subd.rotate` | `subd_rotate` | index, cageRevision, axis, degrees, pivotVertex?, vertices?, edges?, faces? |
+| `subd.extrude` | `subd_extrude` | index, faces? \| edges?, offset? \| distance? |
+| `subd.insert_loop` | `subd_insert_loop` | index, edge, t? |
+| `subd.bridge` | `subd_bridge` | index, edges |
+| `subd.fill` | `subd_fill` | index, edges |
+| `subd.weld` | `subd_weld` | index, vertices, tolerance? |
+| `subd.crease` | `subd_crease` | index, edges? \| faces?, on? |
+| `subd.delete` | `subd_delete` | index, faces |
+
+### `image`: Image
+
+A traced picture (a character, logo, icon) as solids.
+
+| Action | Handler | Arguments and notes |
+|---|---|---|
+| `image.layers` | `get_image_layers` | image? |
+| `image.measure_pair` | `measure_photo_pair` | frontImage, sideImage, reference, parts |
+| `image.propose_pair` | `propose_photo_pair` | frontImage, sideImage, reference, parts, traceRevision |
+| `image.extrude` | `extrude_image_layer` | width, height, image?, layer?, base?, orientation?, at?, y? |
+| `image.inflate` | `inflate_image_layer` | width, depth, image?, layer?, mode?, body_depth?, orientation?, at?, y? |
+
+---
+
+<!-- Route: /agent/cli -->
+
+# cad-mcp and cad-cli
+
+The studio's tools also run outside the browser:
+
+- **`cad-mcp`** serves them to any MCP client, such as Claude Code or Claude Desktop, on a `.bcad` file of its own.
+- **`cad-cli`** runs scripts and checks from a shell.
+
+Both use the same tool layer as the studio's chat, with the same gates and the same proposals, and the same tool
+contract (see [Tools](/agent/tools)). Both work on local files only.
+
+## cad-mcp: the tools over MCP
+
+```bash
+node apps/cad-studio/scripts/cad-mcp.mjs --doc part.bcad [--autonomy 1|2|3|4] [--libraries dir]
+```
+
+- **`--doc`** is the part the tools work on, a `.bcad` (or `.json`) file. A file that doesn't exist yet starts as an
+  empty part and is written on the first change.
+- **`--autonomy`** works as in the studio: the default is 2. See [Proposals and autonomy](/agent/proposals).
+- **`--libraries`** is a folder of team library files (`.json`) the library tools can insert from.
+
+In an MCP client's configuration:
+
+```json
+{ "command": "node", "args": ["<repo>/apps/cad-studio/scripts/cad-mcp.mjs", "--doc", "/absolute/path/part.bcad"] }
+```
+
+- **Talking to it.** It speaks MCP over stdio, and stdout carries only the protocol. It builds itself from the
+  TypeScript sources when it starts.
+- **Saving.** Each change is saved at once, and atomically: a temporary file is renamed over the part.
+- **Proposals.** They are kept in the file. Open it in the studio to preview and accept them.
+
+A session from `samples/agent-mcp.test.mjs`:
+
+```js
+// query.measure: a face by its name.
+    assert.deepEqual(await s.call('query', { action: 'measure', a: 'n1.top' }),
+      { isError: false, label: 'Planar face', area: 2400 });
+
+    // A new feature at autonomy L2 (the default): refused, the part unchanged.
+    const hole = await s.call('features', { action: 'command', command: 'hole', faces: ['n1.top'], values: { d: 8, x: 30, y: 20 } });
+    assert.equal(hole.isError, true);
+    assert.equal(hole.code, 'needs_proposal');
+    assert.equal(hole.kept, 'the part is unchanged');
+
+    // A call the part can't answer: refused with the reason.
+    assert.deepEqual(await s.call('features', { action: 'delete', index: 9 }),
+      { isError: true, ok: false, error: 'There is no feature 9 (features 0–1).' });
+```
+
+### Read requirement evidence for a saved revision
+
+Call the `requirements` tool with `{"action":"evidence"}` to read the base part. Pass `part` for an exact
+top-level occurrence ID. The checks use the selected part's local coordinates and apply its occurrence
+material overrides.
+
+The response contains `requirement-evidence.json` with its byte count and SHA-256. The file keeps authored
+source and confirmation data separate from the check result and its freshness. Use the returned
+`revision` as `expectedRevision` in a later call to require the same authored inputs. A mismatch refuses
+the report. The evidence revision includes the full authored inputs except the document's proposal and design
+history logs. The report also gives the standard `documentRevision`. The file's SHA-256 verifies the report
+bytes. A current pass requires a matching evidence revision, an `ok` result with a `pass` verdict, and
+`current` freshness.
+
+The local MCP server reads its document when the session starts. Start a fresh session on the saved file
+after Studio makes a change. Open proposals stay separate from the measurements in this report.
+
+## cad-cli: scripts and checks
+
+```bash
+node apps/cad-studio/scripts/cad-cli.mjs <command> …
+```
+
+Or `pnpm cli <command> …` from `apps/cad-studio`. Commands print JSON results; help, usage errors and some
+failures are plain text. Read stdout, stderr and the exit code together. The exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | Refused or failed: the output says why |
+| 2 | A usage error |
+| 3 | A hard requirement fails (`run --check`, `check`) |
+
+### Running a script
+
+```bash
+cad-cli run <script | -> [-o part.bcad] [--doc base.bcad] [--step part.step] [--stl part.stl] [--check] [--dry-run]
+```
+
+- **What it runs.** A `model.run` script, on `base.bcad` or an empty part. `-` reads the script from stdin.
+- **What it writes.** It writes what you ask for. `--stl` writes one file per body when there are several, and a
+  `.source.json` record beside them.
+- **Checks.** `--check` runs the part's requirements.
+- **Dry runs.** `--dry-run` writes nothing.
+- **Refusals.** A line the tools refuse is reported as `file:line:col`, with the refusal.
+
+`--doc` supplies the starting document; `-o` selects the document to write. Use a different output path to keep
+the input file. Outputs are written before `--check` reports a failed requirement, so exit 3 does not mean that
+nothing was written. A later export or write failure can also leave earlier output files in place.
+
+Before retrying, read the refusal and inspect the output paths. Correct the input or options, then use a fresh
+output path if you need to preserve the first result. `--dry-run` checks the script without writing its outputs;
+it does not prove that a later file export will succeed.
+
+From `samples/cli.test.mjs`:
+
+```js
+// plate.cad.js: a plate, and a hard requirement that it is 80 mm long.
+  const script = `box({w: 80, d: 40, h: 8})
+requirements([{id: "R1", source: "80 long", hard: true,
+  check: {op: "==", query: {fn: "bbox", axis: "x"}, value: 80, tol: 0.1}}])`;
+```
+
+```js
+// cad-cli run plate.cad.js -o plate.bcad --step plate.step --check
+  const run = await cli(['run', join(dir, 'plate.cad.js'), '-o', join(dir, 'plate.bcad'), '--step', join(dir, 'plate.step'), '--check']);
+  assert.equal(run.code, 0);
+  assert.equal(run.json.checks.summary.hard_failing, 0);
+
+  // cad-cli check plate.bcad: the saved part's requirements again.
+  assert.equal((await cli(['check', join(dir, 'plate.bcad')])).code, 0);
+
+  // The same requirement on a 90 mm plate fails: exit 3.
+  const wide = await cli(['run', '-', '-o', join(dir, 'wide.bcad'), '--check'], script.replace('w: 80', 'w: 90'));
+  assert.equal(wide.code, 3);
+
+  // A line the tools refuse: exit 1, where it is, and nothing written.
+  const bad = await cli(['run', '-', '-o', join(dir, 'bad.bcad')], 'box({w: 5, d: 5, h: 5, q: 2})');
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /<stdin>:1:\d+: \[REFUSED\] Box has no value "q"/);
+```
+
+### Create a rectangle with two driving lengths
+
+The existing `feature()` call accepts a straight rectangle with two driving lengths on the default XY plane.
+The same node works with `features.add` over MCP. The native file keeps both lengths when you open the sketch
+in Studio.
+
+```js
+const plate = feature({
+  kind: "sketch",
+  profile: "rectangle",
+  min: [0, 0],
+  max: [20, 10],
+  outline: {
+    points: [[0, 0], [20, 0], [20, 10], [0, 10]],
+    lengths: { "0": 20, "1": 10 },
+    hv: { h: [0, 2], v: [1, 3] }
+  }
+});
+feature({ kind: "extrude", sketch: plate, height: 6 });
+```
+
+Give the four corners counter-clockwise from `min`. Edges 0 and 1 carry the width and depth in millimetres.
+The lengths must agree with the numeric bounds at the existing solver tolerance. Optional `sideTags.outer`
+contains four distinct side IDs of 1 to 32 letters, digits, underscores or hyphens. Names reserved for locked
+references, such as `ref0`, are refused. This input form covers one rectangle. Add a separate Hole feature for a cut.
+
+### The other commands
+
+| Command | What it does | Exits 1 when |
+|---|---|---|
+| `check part.bcad` | Runs a saved part's requirements (exit 3 when a hard one fails) | It can't be read |
+| `replay part.bcad` | Reads a saved part as the studio opens it, evaluates it afresh, prints its facts and requirement verdicts | It doesn't read |
+| `urdf part.bcad -o folder [--name robot]` | Writes the assembly as URDF (`robot.urdf`, `meshes/*.stl`), checked against the URDF spec | Refused |
+| `mjcf part.bcad -o folder [--name robot]` | Writes it as MuJoCo MJCF (`robot.xml`, `meshes/*.stl`), checked | Refused |
+| `robot-check part.bcad duty.json` | Every margin of the robot against its duty: the actuators, the joints' ranges and ratings, the sweep, the model's consistency | A margin is 0 or less, or anything is unknown |
+| `robot-size part.bcad duty.json -o sized.bcad` | Sizes the robot one change a round (an actuator, a rating or a slower profile) until every margin is above 0. Writes `sized.bcad` and `sized.duty.json`, and prints the trace | It stops: `BRIEF_INFEASIBLE` or `NOT_CONVERGED` |
+| `stock part.bcad -o folder [--list stock.json] [--allowance mm]` | The smallest block or bar on your stock list that a part is machined from (`stock.json`, `stock.step`) | None is loaded, or none fits |
+| `nest part.bcad -o folder [--list lengths.json] [--kerf mm]` | Nests a frame's cut list into your stock lengths (`nesting.json`, `nesting.csv`) | Refused, or a piece is left over |
+| `mould part.bcad -o folder [--margin mm]` | A moulded part's two halves, cut at a flat parting plane (`mould.step`, `mould.json`) | It can't be built, with the code |
+| `pattern part.bcad -o folder` | A sand-cast part's pattern: the machining allowance and the shrinkage from your casting rules (`pattern.step`, `pattern.json`) | It can't be made, with the code |
+| `mould-quote part.bcad -o package.zip [--quantity n]` | The injection-moulding quote package: STEP, the manufacturability report and the request | Anything is still open |
+| `cam-preview part.bcad -o folder [--tool mm]` | `NOT FOR PRODUCTION`: a 2.5D preview of the pockets' contours and the holes' drill points, as JSON and SVG. No G-code, feeds, speeds or collision check | Refused |
+| `bundle write part.bcad -o folder [--baseline id]` | The export bundle: the document, its approved BOM baseline, materials with sources, the analysis results with their freshness, and a manifest of digests | It isn't complete |
+| `bundle verify folder` | Reads a bundle back from its files alone and checks every digest and pin | It is incomplete, changed or stale |
+
+`team` and `board` run the scripted team and candidate-board scenarios. `cad-cli help` prints the full usage.
+
+## Review a pending worker candidate
+
+For a local run named `run` with a pending task named `base`, export the review receipt. Pass that exact file to the renderer. Choose paths outside the run directory for the output files.
+
+```sh
+node apps/cad-studio/scripts/cad-cli.mjs task-run review run base base.bcad-candidate
+node apps/cad-studio/scripts/cad-cli.mjs task-run render-candidate run base --review base.bcad-candidate > views.json
+```
+
+On success, `views.json` contains four views of the proposed occurrence in its local coordinates, the face legend, and its verified dimensions and checks. Decode `image.data` as base64 and compare the SHA-256 of the PNG bytes with `imageSha256`. Match `runId`, `taskId`, `attemptId` and `candidateDigest` to the current review before displaying the result. Two attempts can produce identical geometry and PNG bytes.
+
+A retired receipt produces a nonzero exit status. Read the current run status before requesting another review. The command leaves the accepted document and the approval decision intact. In Studio, open a pending candidate from the local run to request the same four views.
+
+## Using another agent
+
+Any agent that speaks MCP can drive a part through `cad-mcp`:
+
+- **What it reads.** It gets the same 13 tools and the same refusals. `describe` gives the detail on request.
+- **What waits for you.** Changes that need your approval, or that go past its autonomy, wait in the file as
+  proposals.
+- **Rows.** Rows an agent wrote itself are refused, as in the chat.
+
+The tool list it reads is the one the studio's chat reads. There is no separate, older list.
+
+Use the `describe` tool to discover an action's arguments, a modeling command's values or a feature
+kind's document fields before sending a change. This is tool discovery, not a separate `cad-cli describe`
+command. After an MCP failure, read its returned error and inspect the current document before retrying:
+earlier successful calls have already been saved.
+
+---
+
+<!-- Route: /agent/proposals -->
+
+# Proposals and autonomy
+
+The agent changes your part in one of two ways:
+
+- **Directly**, as you would. The change goes in the history, and one **Undo** takes it back.
+- **As a proposal**: a change worked out on a copy of the part. The part stays as it is until the proposal is
+  accepted.
+
+The **autonomy level** decides which way a change goes.
+
+## Autonomy levels
+
+**Autonomy**, at the top of the chat, sets the level for the next turn. The studio remembers it in this browser.
+The default is **L2**.
+
+| Level | The agent changes the part directly | The agent accepts its own proposals |
+|---|---|---|
+| **L1** · Propose only | Never: every change is a proposal | No |
+| **L2** · Values (default) | Value edits only, and the first build of an empty part | No |
+| **L3** | Yes | Low or medium risk ones that change no hard requirement |
+| **L4** | Yes | Any that breaks no hard requirement |
+
+At **L2**, a turn's changes apply directly in two cases:
+
+- **The first build.** The turn starts on an empty part.
+- **A value edit.** The turn edits the values of one feature, or the values of parameters, and every hard requirement
+  that passed when the turn began still passes.
+
+Anything more is refused, with the reason, and the agent proposes it instead. For example:
+
+- adding, deleting or moving features;
+- changing two features in one turn;
+- changing what a feature is built on, its kind or its options;
+- adding or removing parameters;
+- leaving a hard requirement failing.
+
+What counts as a value: numbers, or a value bound to a parameter. Moving a SubD cage's vertices is a value edit, but
+changing its faces or creases isn't.
+
+When a change applies directly, a toast says **Applied by the agent**, with **Undo**.
+
+![The agent's first build of an empty part, applied directly: the toast says Applied by the agent](/shots/agent/turn-applied.jpg)
+
+### Always yours
+
+At any level, some changes are always proposals that only you can accept:
+
+- the assembly: parts placed or removed;
+- mates;
+- the drawing;
+- the robot's settings;
+- a part locked to its source file.
+
+## The proposal card
+
+A proposal waits in the chat column, over the conversation, under **Proposals**, with a count of the open ones. While
+one is open, the column shows it, whether the chat is open or not. Its card shows:
+
+- **Its id and title**, for example `P1 Thicker, with a hole`. Ids are never reused.
+- **Its risk**, as a badge:
+  - **high** if it changes a hard requirement, breaks a reference or deletes a feature;
+  - **medium** if it touches more than three features, moves one or changes parameters;
+  - **low** otherwise.
+- **A summary** of the change, and the agent's plan when it gave one.
+
+The card's buttons:
+
+- **Preview** shows the result in the viewport, with the change in volume. **Before** and **After** flip between the
+  part as it is and as it would be.
+- **Keep** checkboxes: when the proposal has several features, untick the ones to leave out. **Accept** then reads
+  **Accept 2 of 3**, for example. A deleted feature can't be left out.
+- **Accept** applies it. **Reject** keeps it, marked rejected.
+
+**Show decided proposals** brings back the accepted and rejected ones, each with who decided it.
+
+The chat also links each proposal under the call that made it, with its risk, its status, and **Reject** and **Accept**
+while it is open. Deciding there decides the same proposal. A stale one is rebased from the Proposals list.
+
+These shots come from scripted turns streamed in the browser (see [the example turn](/agent/#an-example-turn)): no model
+ran. The proposal itself was made by the real tool layer.
+
+![The chat column: the proposal at its top, and in the turn the refused batch, the propose call and P1 linked under it](/shots/agent/proposals/refused-then-proposed.png)
+
+![The proposal previewed: the hole and the thicker plate shown before it is accepted, its card at the top of the chat column](/shots/agent/proposals/preview.jpg)
+
+![The proposal card: its risk, summary, the features to keep, Reject and Accept](/shots/agent/proposals/card.png)
+
+### Propose a Loft with two guides
+
+Use `query.summary` to find the two sketch indices. Call `describe` with `{"feature":"loft"}` for the allowed guide geometry.
+For example, two 10 × 6 mm rectangles on the same default XY sketch plane can form the sections at Z 0 and Z 12 below.
+Pass this payload to `proposals`.
+
+```json
+{
+  "action": "propose",
+  "title": "Loft two rectangular sections",
+  "ops": [{
+    "tool": "features",
+    "args": { "action": "add", "features": [{
+      "kind": "loft",
+      "sections": [{ "sketch": 0, "z": 0 }, { "sketch": 1, "z": 12 }],
+      "guides": [
+        { "kind": "quadratic-bezier", "controlPoints": [[0, 0, 0], [2, 0, 6], [0, 0, 12]] },
+        { "kind": "quadratic-bezier", "controlPoints": [[10, 0, 0], [14, 0, 6], [10, 0, 12]] }
+      ]
+    }] }
+  }]
+}
+```
+
+Open the part in Studio. Use **Preview** to inspect the volume change, then **Accept** to apply the Loft.
+Open the Loft in History to change either guide's middle X or Y. Save the part before reading it again with `query.summary`.
+
+## When the part changed meanwhile
+
+- **Stale proposals.** A proposal is made against the part as it was. If the part has changed since, the card says
+  **stale**, and **Accept** becomes **Rebase & preview**. That makes the change again on the part as it is now, and
+  shows it before you accept. The rebased card says **rebased**.
+- **An agent accepting a rebased proposal.** At L3 and L4, an agent can't accept a rebased proposal whose risk rose or
+  that changes a hard requirement. You decide.
+- **Edits made during a turn.** If you edit the part while the agent is still working, your edits are kept. The
+  agent's changes are merged onto them one by one. A change that collides with yours isn't applied: such changes wait
+  together as one proposal, each with its reason. For example, it changes a feature you changed, or uses one you
+  deleted. The rest apply.
+
+## The design history
+
+Each prompt, change, acceptance and rejection is kept in the part's **Design history**, in the **Browser**, with who made
+it. It is saved with the part, chat messages included. **Save a copy without it** writes a copy to share.
+
+---
+
+<!-- Route: /agent/ai-ready -->
+
+# AI-Ready Documentation (`/llms.txt`)
+
+BaroCSS CAD documentation is structured for both human engineers and AI coding agents (Claude Code, Cursor, Windsurf, Codex, and custom MCP clients). Every public page ships a one-click **Copy for AI** toolbar, and deterministic LLM context files are generated automatically from the live workspace sources.
+
+## Machine-readable endpoints
+
+| Endpoint | Purpose | Best used for |
+| --- | --- | --- |
+| [`/llms.txt`](/llms.txt) | Compact documentation router & package map | Initial agent discovery and low-token routing |
+| [`/llms-sdk.txt`](/llms-sdk.txt) | TypeScript & React CAD SDK index + verified sample code | Writing `@barocss/cad`, `cad-model`, `cad-react/sdk`, `gpu`, and `viewer` code |
+| [`/llms-mcp.txt`](/llms-mcp.txt) | Complete 132-action MCP tool contract & autonomy/refusal guide | Directing `cad-mcp`, `cad-cli`, or Browser WebMCP agents |
+| [`/llms-full.txt`](/llms-full.txt) | Full consolidated Markdown documentation corpus | Long-context reasoning across Studio, kernel, and verification contracts |
+
+All four files are generated deterministically by `apps/library-docs/scripts/generate-llms.mjs` and verified in CI by `pnpm --filter @barocss/library-docs check:docs`.
+
+## Connect your coding agent in 1 command
+
+## Using the Copy-for-AI toolbar
+
+Every documentation page includes an **AI-Ready Docs** bar above the article title:
+
+- **Copy Page:** Copies the page title, canonical URL, and clean text to your clipboard.
+- **Copy for AI:** Wraps the page content in an agent-ready instruction header referencing exact APIs and refusal contracts.
+- **`/llms.txt` & `/llms-mcp.txt`:** Direct links to raw text indexes suitable for `@url` mentions in Cursor, Claude Code, or automated retrieval pipelines.
+
+---
+
+<!-- Route: /reference/refusals -->
+
+# Refusal codes
+
+When BaroCSS CAD can't do something correctly, it refuses and says why. A refusal leaves the part as it was. This
+page lists the codes refusals carry.
+
+## How a refusal looks
+
+- **In the kernel**, a `CadPartError` with a `code`, the `feature` it comes from, and a message.
+  - When the message starts with a specific code in brackets, such as `[RADIUS_EXCEEDS_FACE]`, that is the `code`.
+    Otherwise the `code` is the refusal's category.
+  - The category is always in `details.category`.
+- **In the document model and the agent's tools**, a message that starts with a code in brackets, such as
+  `[FASTENER_SIZE_ROW] no row for M6 — load your fastener sizes …`.
+  - An operation throws a `BarocssError` (from `@barocss/cad/api`) with that `code`, and the message is
+    `[CODE] ` followed by the words.
+  - A row validator returns a list of problems, each `{ code, message }`, rather than throwing.
+- **In `@barocss/gpu`**, every error class is gpu's own `BarocssError` of the same shape: an upper-snake `code`, such as
+  `INPUT`, `BUDGET`, `WEBGPU_UNAVAILABLE` or `DEVICE_LOST`, and a message that starts with it in brackets. A code
+  belongs to its class, not to the package: `INPUT` is the code of many classes. So gpu's codes aren't in the tables
+  below.
+- **In a tool result**, `isError: true` with the message, and sometimes a `code` field the agent acts on:
+  - `needs_proposal`: the change goes past the autonomy level, so the agent should propose it;
+  - `needs_approval`: the change is the person's to make (the assembly, mates, the drawing, the robot or a locked
+    part).
+
+  See [Proposals and autonomy](/agent/proposals).
+- **Merge conflicts.** When the agent's changes are merged onto your own edits, the ones that collide wait in a
+  proposal, each with a `TURN_…` reason. For example, `TURN_SAME_NODE` means it changes a feature you changed.
+
+## The kernel's categories
+
+| Category | What it means | For example |
+|---|---|---|
+| `FORMAT` | The input isn't a part document it can read | `a part document of at most 4 MiB is required` |
+| `INPUT` | A field is missing or malformed | — |
+| `PARAMETER` | A value is out of range, or doesn't fit the geometry | `[RADIUS_EXCEEDS_FACE] edge a.side0\|a.top: fillet 50 mm is too large for walls of 10 and 10 mm` |
+| `REFERENCE` | A feature, output or named face it refers to isn't there, or is ambiguous | an extrude of a sketch id that doesn't exist |
+| `SELECTION` | A selection doesn't exist or doesn't apply | `no edge named a.side9\|a.top; edges: …` |
+| `CAPABILITY` | A case the kernel doesn't support yet | `… on a body mixing mesh and other faces is not supported yet` |
+| `GEOMETRY` | The result can't be built as a valid body | a face that can't be triangulated |
+
+The `PARAMETER`, `REFERENCE` and `SELECTION` examples are from this site's samples
+(`samples/cad-robust.test.mjs`, `samples/cad-part.test.mjs`).
+
+## Declared codes and literal messages
+
+These tables are generated from the sources by `scripts/refusals.mjs`, and the docs check fails if they fall behind.
+For each code they give its declaration or the folders that raise it, with a literal message when available.
+The kernel list also includes `CAD_ERROR_CODES`; a declared code without a literal example shows `—`.
+For a message, `…` stands for a value filled in
+when it is raised. A code raised in several places has more messages than the one shown.
+
+<!-- Generated by scripts/refusals.mjs from the sources. Do not edit by hand. -->
+
+### The kernel (`@barocss/cad`)
+
+| Code | Declared or raised in | For example |
+|---|---|---|
+| `[AFFINE]` | `core/error-codes.ts (declared)` | — |
+| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
+| `[ARC]` | `core/error-codes.ts (declared)` | — |
+| `[ARC_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a curved end corner requires a two-member mitre |
+| `[ARITHMETIC]` | `core/error-codes.ts (declared)` | — |
+| `[ASSOCIATION]` | `core/error-codes.ts (declared)` | — |
+| `[AXIS]` | `core/error-codes.ts (declared)` | — |
+| `[BAD_ENTITY]` | `core/error-codes.ts (declared)` | — |
+| `[BAD_NAME]` | `core/error-codes.ts (declared)` | — |
+| `[BAD_TEXT]` | `core/error-codes.ts (declared)` | — |
+| `[BAND]` | `core/error-codes.ts (declared)` | — |
+| `[BAND_CHAIN]` | `core/error-codes.ts (declared)` | — |
+| `[BAND_DEGENERATE]` | `core/error-codes.ts (declared)` | — |
+| `[BAND_EDGE_LOST]` | `core/error-codes.ts (declared)` | — |
+| `[BAND_OBLIQUE]` | `core/error-codes.ts (declared)` | — |
+| `[BAND_PROFILE]` | `core/error-codes.ts (declared)`, `part` | band thickening waits on exact thicken (#2258) |
+| `[BAND_TOUCH]` | `core/error-codes.ts (declared)` | — |
+| `[BASIS]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_ANGLE]` | `core/error-codes.ts (declared)`, `part` | … meets its face at …° from square: fillets on oblique ends are not modelled yet |
+| `[BEAD_KIND]` | `core/error-codes.ts (declared)`, `part` | … is mitred: a mitre takes a groove weld (its seam only), not a fillet |
+| `[BEAD_SEAM_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `part` | … is trimmed to an envelope or a body: its complete seam is not one plane's loop |
+| `[BEAD_SHARED_UNSUPPORTED]` | `core/error-codes.ts (declared)`, `part` | overlap failed without a proved boundary component: … |
+| `[BEAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | …: a leg of … mm does not fit its … (a concave round or the bore's rounds under the leg) |
+| `[BELT_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
+| `[BEND_ANGLE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path point … is in line with its neighbours: no bend there |
+| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path points … and … coincide |
+| `[BEND_NOT_CYLINDRICAL]` | `core/error-codes.ts (declared)` | — |
+| `[BEND_RADIUS]` | `core/error-codes.ts (declared)`, `part` | an authored corner conflicts with a consumed bend point |
+| `[BEND_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
+| `[BEND_TABLE_MISS]` | `core/error-codes.ts (declared)`, `part` | …: … |
+| `[BINDING]` | `core/error-codes.ts (declared)` | — |
+| `[BLOCK_CYCLE]` | `core/error-codes.ts (declared)` | — |
+| `[BODY]` | `core/error-codes.ts (declared)` | — |
+| `[BOOLEAN]` | `core/error-codes.ts (declared)` | — |
+| `[BORE_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
+| `[BOUNDARY]` | `core/error-codes.ts (declared)` | — |
+| `[BRANCH]` | `core/error-codes.ts (declared)` | — |
+| `[BREP_EULER]` | `core/error-codes.ts (declared)` | — |
+| `[BUDGET]` | `core/error-codes.ts (declared)` | — |
+| `[BUTT_NOT_ON_A_FACE]` | `core/error-codes.ts (declared)`, `part` | … at an edge of its section, not a face (turn one, or mitre) |
+| `[BUTT_ON_CURVED_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a butt cannot use a curved member as a planar face |
+| `[BUTT_ON_OPEN_SIDE]` | `core/error-codes.ts (declared)`, `part` | …: its end spans … to … mm along the through member's section …, but the side …… of that section has material only at …: a gap would be left (trim it to the … |
+| `[CAM_UNDERCUT]` | `core/error-codes.ts (declared)` | — |
+| `[CAP]` | `core/error-codes.ts (declared)` | — |
+| `[CAPABILITY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: boundary binding proof unavailable: … |
+| `[CAP_END]` | `core/error-codes.ts (declared)`, `part` | member …'s … is cut by a …: a cap sits on a square end |
+| `[CHART]` | `core/error-codes.ts (declared)` | — |
+| `[CLOSURE]` | `core/error-codes.ts (declared)` | — |
+| `[CODEC]` | `core/error-codes.ts (declared)` | — |
+| `[COILS_OVERLAP]` | `core/error-codes.ts (declared)` | — |
+| `[COLLAPSE]` | `core/error-codes.ts (declared)` | — |
+| `[COMPILATION]` | `core/error-codes.ts (declared)` | — |
+| `[CONDITION]` | `core/error-codes.ts (declared)` | — |
+| `[CONDITIONING]` | `core/error-codes.ts (declared)` | — |
+| `[CONE_TOP_CHAMFER_SCOPE]` | `blend`, `core/error-codes.ts (declared)` | edge …: only a convex full-circle small-cap rim of one solid conical frustum is supported |
+| `[CONE_TOP_CHAMFER_SIZE]` | `blend`, `core/error-codes.ts (declared)` | edge …: the distance must stay strictly inside both faces and away from the axis |
+| `[CONFLICT]` | `core/error-codes.ts (declared)` | — |
+| `[CONNECTED]` | `core/error-codes.ts (declared)` | — |
+| `[CONNECTOR_FIT]` | `core/error-codes.ts (declared)` | — |
+| `[CONNECTOR_PLACEMENT]` | `core/error-codes.ts (declared)` | — |
+| `[CONSTRUCTION]` | `core/error-codes.ts (declared)` | — |
+| `[CONTACT]` | `core/error-codes.ts (declared)` | — |
+| `[CONTACT_LEAVES_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[CONTINUITY]` | `core/error-codes.ts (declared)` | — |
+| `[CONVEXITY]` | `core/error-codes.ts (declared)` | — |
+| `[CORNER_ANGLE]` | `core/error-codes.ts (declared)`, `part` | point …: member … runs along member … |
+| `[CORNER_NOT_A_JOINT]` | `core/error-codes.ts (declared)`, `part` | point …: no member ends there |
+| `[CORNER_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the relief at … meets more than the plate's corner |
+| `[CORNER_NOT_SQUARE]` | `core/error-codes.ts (declared)`, `part` | the corner … is …°: corner reliefs are made at square corners yet |
+| `[COVERAGE]` | `core/error-codes.ts (declared)` | — |
+| `[CROSSING]` | `core/error-codes.ts (declared)` | — |
+| `[CURVED_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
+| `[CUT]` | `core/error-codes.ts (declared)` | — |
+| `[CUT_ACROSS_BEND]` | `core/error-codes.ts (declared)` | — |
+| `[CUT_LIST]` | `core/error-codes.ts (declared)` | — |
+| `[CYCLE]` | `core/error-codes.ts (declared)` | — |
+| `[DEGENERATE]` | `core/error-codes.ts (declared)` | — |
+| `[DEGENERATE_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
+| `[DEGREE]` | `core/error-codes.ts (declared)` | — |
+| `[DENSITY]` | `core/error-codes.ts (declared)`, `frame-sheet` | a density above 0 g/cm³ is needed (…) |
+| `[DEPENDENCY]` | `core/error-codes.ts (declared)` | — |
+| `[DERIVATIVE]` | `core/error-codes.ts (declared)` | — |
+| `[DIMENSION]` | `core/error-codes.ts (declared)` | — |
+| `[DIRECTORY]` | `core/error-codes.ts (declared)` | — |
+| `[DISTANCE]` | `core/error-codes.ts (declared)` | — |
+| `[DIVISION_ZERO]` | `core/error-codes.ts (declared)` | — |
+| `[DOMAIN]` | `core/error-codes.ts (declared)` | — |
+| `[DUPLICATE]` | `core/error-codes.ts (declared)` | — |
+| `[DUPLICATE_NAME]` | `core/error-codes.ts (declared)` | — |
+| `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)`, `part` | … is not straight: a flange goes on a straight edge |
+| `[EMBEDDING]` | `core/error-codes.ts (declared)` | — |
+| `[EXPRESSION]` | `core/error-codes.ts (declared)` | — |
+| `[EXTRUSION]` | `core/error-codes.ts (declared)` | — |
+| `[FACE]` | `core/error-codes.ts (declared)` | — |
+| `[FACE_FILLET_FACE]` | `core/error-codes.ts (declared)`, `part` | … is not a planar face (a face fillet takes planes and cylinders: two planes, a plane and a cylinder across or along its axis, or two parallel cylinders) |
+| `[FACE_FILLET_FACES]` | `core/error-codes.ts (declared)`, `part` | … crosses the line where its plane meets the other's |
+| `[FACE_FILLET_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the round between … and … would … … mm³ (… expected)… |
+| `[FACE_FILLET_PARALLEL]` | `core/error-codes.ts (declared)`, `part` | … and … are parallel: their planes do not meet |
+| `[FACE_FILLET_RADIUS]` | `core/error-codes.ts (declared)`, `part` | a … mm round would not meet … tangentially: the face stops before … mm from the corner |
+| `[FACE_THREAD_FACE]` | `core/error-codes.ts (declared)`, `part` | … is not a cylindrical face |
+| `[FACE_THREAD_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the wall round … is thinner than the thread needs (… mm past the hole) |
+| `[FACE_THREAD_RELIEF]` | `core/error-codes.ts (declared)`, `part` | the thread on … ends at a shoulder or inside the face: it needs a relief groove (relief > 0) |
+| `[FACE_THREAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | the thread's length … is longer than the face (…) |
+| `[FIELD]` | `core/error-codes.ts (declared)` | — |
+| `[FILE]` | `core/error-codes.ts (declared)` | — |
+| `[FILL_RANGE]` | `core/error-codes.ts (declared)` | — |
+| `[FINISH_EDGES_LIMIT]` | `core/error-codes.ts (declared)`, `part` | a … takes at most … edges: this one lists … |
+| `[FIT_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[FIT_PAIR]` | `core/error-codes.ts (declared)` | — |
+| `[FIT_TABLE]` | `core/error-codes.ts (declared)` | — |
+| `[FIT_TABLE_MISS]` | `core/error-codes.ts (declared)` | — |
+| `[FLANGES_COLLIDE]` | `core/error-codes.ts (declared)`, `part` | the flange on … or its cut into the plate meets the sheet's other bends or flanges: keep it at least its setback (… mm) from them |
+| `[FLAT_OVERLAPS]` | `core/error-codes.ts (declared)` | — |
+| `[FORMAT]` | `core/error-codes.ts (declared)` | — |
+| `[FRAME]` | `core/error-codes.ts (declared)` | — |
+| `[FULL_ROUND_FACE]` | `core/error-codes.ts (declared)`, `part` | … is not a planar face facing +Z |
+| `[FULL_ROUND_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the full round of … needs its sides open … mm down from it: material stands beside it |
+| `[FUNCTION_ARGUMENT]` | `core/error-codes.ts (declared)` | — |
+| `[FUNCTION_CAPTURE]` | `core/error-codes.ts (declared)` | — |
+| `[FUNCTION_RECURSION]` | `core/error-codes.ts (declared)` | — |
+| `[FUNCTION_REFERENCE]` | `core/error-codes.ts (declared)` | — |
+| `[FUNCTION_TYPE]` | `core/error-codes.ts (declared)` | — |
+| `[GAP_SIZE]` | `core/error-codes.ts (declared)`, `part` | gaps on curved frames are not supported |
+| `[GEOMETRY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: geometry: … |
+| `[GLAND_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
+| `[GLOBAL]` | `core/error-codes.ts (declared)` | — |
+| `[GRAPH]` | `core/error-codes.ts (declared)` | — |
+| `[GROOVE_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
+| `[GUSSET_FIT]` | `core/error-codes.ts (declared)`, `part` | member … meets the gusset at an edge of its section, not a face (turn the member a quarter, or leave the gusset out) |
+| `[HIERARCHY]` | `core/error-codes.ts (declared)` | — |
+| `[HOLE_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
+| `[IDEAL_MODEL]` | `core/error-codes.ts (declared)` | — |
+| `[IDENTITY]` | `core/error-codes.ts (declared)` | — |
+| `[INCIDENCE]` | `core/error-codes.ts (declared)` | — |
+| `[INPUT]` | `core/error-codes.ts (declared)` | — |
+| `[INSERTION]` | `core/error-codes.ts (declared)` | — |
+| `[INTERVAL]` | `core/error-codes.ts (declared)` | — |
+| `[INVALID_DOCUMENT]` | `core/error-codes.ts (declared)` | — |
+| `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `part` | … |
+| `[INVOLUTE_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
+| `[ISO]` | `core/error-codes.ts (declared)` | — |
+| `[JSON]` | `core/error-codes.ts (declared)` | — |
+| `[KEYSEAT_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
+| `[KEY_FIT]` | `core/error-codes.ts (declared)` | — |
+| `[KIND]` | `core/error-codes.ts (declared)` | — |
+| `[KNOTS]` | `core/error-codes.ts (declared)` | — |
+| `[LEG_OVERLAP]` | `core/error-codes.ts (declared)` | — |
+| `[LIMIT]` | `core/error-codes.ts (declared)` | — |
+| `[LOCAL]` | `core/error-codes.ts (declared)` | — |
+| `[LOCALITY]` | `core/error-codes.ts (declared)` | — |
+| `[LOFT]` | `core/error-codes.ts (declared)` | — |
+| `[MASS]` | `core/error-codes.ts (declared)` | — |
+| `[MATERIAL]` | `core/error-codes.ts (declared)` | — |
+| `[MATE_INCOMPATIBLE]` | `core/error-codes.ts (declared)`, `part` | … is straight: a worm's wheel is helical, at the worm's lead angle |
+| `[MATRIX]` | `core/error-codes.ts (declared)` | — |
+| `[MEMBERS_CLASH]` | `core/error-codes.ts (declared)`, `part` | members … and … both run through point … |
+| `[MEMBER_DUPLICATE]` | `core/error-codes.ts (declared)`, `part` | segments … and … join the same two points |
+| `[MESH]` | `core/error-codes.ts (declared)` | — |
+| `[MESH_BREP]` | `core/error-codes.ts (declared)`, `mesh` | … |
+| `[MESH_WALL_THIN]` | `core/error-codes.ts (declared)`, `mesh` | the offset comes … mm from the mesh at (…), more than 1 % thinner than the wall … mm: the mesh is too coarse there for its offset |
+| `[METRIC]` | `core/error-codes.ts (declared)` | — |
+| `[MITRE_SECTIONS_DIFFER]` | `core/error-codes.ts (declared)`, `part` | point …: members … and … would not meet face to face on the mitre (different sections, or turned differently); give a butt |
+| `[NATIVE]` | `core/error-codes.ts (declared)` | — |
+| `[NATIVE_CAPACITY]` | `core/error-codes.ts (declared)` | — |
+| `[NESTING]` | `core/error-codes.ts (declared)` | — |
+| `[NONCONVERGENCE]` | `core/error-codes.ts (declared)` | — |
+| `[NON_NORMAL_CUT]` | `core/error-codes.ts (declared)` | — |
+| `[NORMAL]` | `core/error-codes.ts (declared)` | — |
+| `[NOTCH_CUTTER]` | `core/error-codes.ts (declared)`, `part` | notch cutters on curved frames are not supported |
+| `[NOT_ANALYTIC_PAIR]` | `core/error-codes.ts (declared)` | — |
+| `[NOT_A_MEMBER]` | `core/error-codes.ts (declared)`, `frame-sheet` | … is not a frame member |
+| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `part` | the target is not sheet metal. Select a body with a retained sheet report. |
+| `[NOT_FINITE]` | `core/error-codes.ts (declared)` | — |
+| `[NUMBER]` | `core/error-codes.ts (declared)` | — |
+| `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
+| `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
+| `[OBSTRUCTED_ABOVE]` | `core/error-codes.ts (declared)`, `part` | material … mm above … over the hole at (…, …): a blind hole from that face would cut it |
+| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `mesh` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
+| `[OPENING_AT_A_VERTEX]` | `blend`, `core/error-codes.ts (declared)` | the … … times round the vertex at (…): the wall's ends would touch there; … |
+| `[OPEN_SWEEP_BREP]` | `brep`, `core/error-codes.ts (declared)` | The two fitted walls do not share an exact section at the rail knot. |
+| `[OPEN_SWEEP_CLEARANCE]` | `brep`, `core/error-codes.ts (declared)` | Mixed sweep coefficients cannot preserve the certified affine chart. |
+| `[OPEN_SWEEP_PROFILE]` | `brep`, `core/error-codes.ts (declared)` | … needs one square with straight sides. |
+| `[OPEN_SWEEP_RAIL]` | `brep`, `core/error-codes.ts (declared)` | Fitted closed sweep needs matching velocity and acceleration at every rail join, including the seam. |
+| `[ORIENTATION]` | `core/error-codes.ts (declared)` | — |
+| `[OWNED]` | `core/error-codes.ts (declared)` | — |
+| `[OWNERSHIP]` | `core/error-codes.ts (declared)` | — |
+| `[PAIR]` | `core/error-codes.ts (declared)` | — |
+| `[PARAMETER]` | `core/error-codes.ts (declared)` | — |
+| `[PARENT]` | `core/error-codes.ts (declared)` | — |
+| `[PARTITION]` | `core/error-codes.ts (declared)` | — |
+| `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
+| `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
+| `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
+| `[POSE]` | `core/error-codes.ts (declared)` | — |
+| `[PRISMATIC_SOLID]` | `core/error-codes.ts (declared)`, `features` | … |
+| `[PROFILE]` | `core/error-codes.ts (declared)` | — |
+| `[PROFILE_BUDGET_EXCEEDED]` | `core/error-codes.ts (declared)` | — |
+| `[QUERY]` | `core/error-codes.ts (declared)` | — |
+| `[R12_NEEDS_TOLERANCE]` | `core/error-codes.ts (declared)` | — |
+| `[R12_UNSUPPORTED]` | `core/error-codes.ts (declared)` | — |
+| `[RADIUS_EXCEEDS_CURVATURE]` | `core/error-codes.ts (declared)` | — |
+| `[RADIUS_EXCEEDS_FACE]` | `core/error-codes.ts (declared)`, `part` | edge …: … … mm is too large for walls of … and … mm |
+| `[RANGE]` | `core/error-codes.ts (declared)` | — |
+| `[RECIPE]` | `core/error-codes.ts (declared)` | — |
+| `[RECORD]` | `core/error-codes.ts (declared)` | — |
+| `[REFERENCE]` | `core/error-codes.ts (declared)` | — |
+| `[REFERENCE_MOVED]` | `core/error-codes.ts (declared)`, `part` | … … … is no longer the … it named (was at …, now at ……) |
+| `[REGION]` | `core/error-codes.ts (declared)` | — |
+| `[REGULARITY]` | `core/error-codes.ts (declared)` | — |
+| `[RELIEF_REQUIRED]` | `core/error-codes.ts (declared)`, `part` | a … relief needs its … (mm): the kernel takes no default |
+| `[REPRESENTABILITY]` | `core/error-codes.ts (declared)` | — |
+| `[REQUEST]` | `core/error-codes.ts (declared)` | — |
+| `[REVISION]` | `core/error-codes.ts (declared)` | — |
+| `[RIM_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
+| `[RING_FIT]` | `core/error-codes.ts (declared)` | — |
+| `[ROOT_TRANSITION_UNVALIDATED]` | `core/error-codes.ts (declared)` | — |
+| `[RULED]` | `core/error-codes.ts (declared)` | — |
+| `[SEAT_ABUTMENT]` | `core/error-codes.ts (declared)` | — |
+| `[SEAT_FIT]` | `core/error-codes.ts (declared)` | — |
+| `[SECTION]` | `core/error-codes.ts (declared)` | — |
+| `[SECTION_DIMENSIONS]` | `core/error-codes.ts (declared)`, `frame-sheet` | … |
+| `[SECTION_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
+| `[SECTION_TABLE_MISS]` | `core/error-codes.ts (declared)`, `part` | …: … |
+| `[SEGMENT_ZERO_LENGTH]` | `core/error-codes.ts (declared)`, `part` | a member runs from its start to its end: they are … mm apart |
+| `[SELECTION]` | `core/error-codes.ts (declared)` | — |
+| `[SELF_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
+| `[SEW]` | `brep`, `core/error-codes.ts (declared)` | … |
+| `[SHAFT_STEPS]` | `core/error-codes.ts (declared)` | — |
+| `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | the sheet's section meets itself: … and … near (…, …) |
+| `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)`, `part` | the flange on … and its reliefs leave the sheet in … pieces: move it, or its neighbour, further from the corner |
+| `[SHELL]` | `core/error-codes.ts (declared)` | — |
+| `[SHELL_DISCONNECTED]` | `core/error-codes.ts (declared)`, `part` | Four-opening per-face Shell would leave two opposite retained walls disconnected. |
+| `[SHELL_FACE_KIND]` | `blend`, `core/error-codes.ts (declared)` | face … is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet |
+| `[SHELL_MESH_NOT_CLOSED]` | `core/error-codes.ts (declared)`, `mesh` | the mesh is not closed and wound one way at its edge (…) to (…): repair it first |
+| `[SHELL_NOT_CLOSED]` | `blend`, `core/error-codes.ts (declared)`, `part` | a wall of … mm cannot be closed on this body: … |
+| `[SHELL_OPENING_NOT_PLANAR]` | `blend`, `core/error-codes.ts (declared)` | the opened face … lies beside a smooth region and is not a plane: opening there is not supported yet |
+| `[SHELL_PLANE_NOT_BOUNDING]` | `blend`, `core/error-codes.ts (declared)` | face … is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet |
+| `[SHELL_REGIONS_SHARP]` | `blend`, `core/error-codes.ts (declared)` | faces … and … of two smooth regions meet at a sharp edge (at …): shelling there is not supported yet |
+| `[SHELL_VARIABLE_RADIUS]` | `core/error-codes.ts (declared)`, `part` | … varies its radius along a curved edge (…): its hollow's radius along the chain is not the outer one's less the wall; not supported yet |
+| `[SHELL_WALL_UNION]` | `blend`, `core/error-codes.ts (declared)` | the wall's … slabs do not join in any order tried: … |
+| `[SKELETON_OVERLAP]` | `core/error-codes.ts (declared)`, `part` | segments … and … lie on one line and share … mm of it |
+| `[SLAB]` | `core/error-codes.ts (declared)` | — |
+| `[SOLID]` | `core/error-codes.ts (declared)` | — |
+| `[SOLID_MASS]` | `brep`, `core/error-codes.ts (declared)` | … |
+| `[SOLVER]` | `core/error-codes.ts (declared)` | — |
+| `[SOURCE]` | `core/error-codes.ts (declared)` | — |
+| `[SPAN]` | `core/error-codes.ts (declared)` | — |
+| `[SQUEEZE_RANGE]` | `core/error-codes.ts (declared)` | — |
+| `[STAGNATION]` | `core/error-codes.ts (declared)` | — |
+| `[STALE]` | `core/error-codes.ts (declared)` | — |
+| `[STATIONS]` | `core/error-codes.ts (declared)` | — |
+| `[STL_FLOAT32_COLLAPSE]` | `core/error-codes.ts (declared)` | — |
+| `[STL_FLOAT32_RANGE]` | `core/error-codes.ts (declared)` | — |
+| `[STRETCH_RANGE]` | `core/error-codes.ts (declared)` | — |
+| `[STRUCTURE]` | `core/error-codes.ts (declared)` | — |
+| `[SUPPORT]` | `core/error-codes.ts (declared)` | — |
+| `[SURFACE_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
+| `[SWEEP_BINORMAL]` | `brep`, `core/error-codes.ts (declared)`, `part` | Binormal needs nonzero curvature along the entire rail, including each join. |
+| `[SWEEP_FIXED_FRAME]` | `brep`, `core/error-codes.ts (declared)`, `part` | The fixed direction needs three finite components and nonzero length. |
+| `[SWEEP_FRENET]` | `brep`, `core/error-codes.ts (declared)`, `part` | Frenet needs nonzero curvature along the entire rail, including each join. |
+| `[SWEEP_GUIDE]` | `brep`, `core/error-codes.ts (declared)`, `part` | The closed guide needs matching velocity and acceleration at each join. |
+| `[SWEEP_SECTION_LAW]` | `brep`, `core/error-codes.ts (declared)`, `part` | Twist and scale need a fitted closed cubic rail. |
+| `[SWEEP_SELF_INTERSECTS]` | `brep`, `core/error-codes.ts (declared)` | The initial section crosses the rail curvature center. |
+| `[SYNTAX]` | `core/error-codes.ts (declared)` | — |
+| `[TANGENCY]` | `core/error-codes.ts (declared)` | — |
+| `[TANGENT_FACES]` | `core/error-codes.ts (declared)` | — |
+| `[TARGET]` | `core/error-codes.ts (declared)` | — |
+| `[TEXT_TOO_LONG]` | `core/error-codes.ts (declared)` | — |
+| `[TOOTH_FORM]` | `core/error-codes.ts (declared)` | — |
+| `[TOO_FEW]` | `core/error-codes.ts (declared)` | — |
+| `[TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
+| `[TRANSLATION]` | `core/error-codes.ts (declared)` | — |
+| `[TRIANGULATION]` | `core/error-codes.ts (declared)` | — |
+| `[TRIM]` | `core/error-codes.ts (declared)` | — |
+| `[TRIMMING_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
+| `[TRIM_EMPTY]` | `core/error-codes.ts (declared)`, `part` | member …: the plane lies at or past its other end |
+| `[TRIM_LEAVES_PIECES]` | `core/error-codes.ts (declared)`, `part` | cut at its corners, member … is in … pieces |
+| `[TRIM_MISSES]` | `core/error-codes.ts (declared)`, `part` | member … does not reach the body it is trimmed to |
+| `[TRIM_PARALLEL]` | `core/error-codes.ts (declared)`, `part` | member … runs along the plane it is trimmed to |
+| `[TROCHOID_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
+| `[TYPE]` | `core/error-codes.ts (declared)` | — |
+| `[UNCERTAINTY]` | `core/error-codes.ts (declared)` | — |
+| `[UNDERCUT]` | `core/error-codes.ts (declared)` | — |
+| `[UNIT]` | `core/error-codes.ts (declared)` | — |
+| `[UNKNOWN_BLOCK]` | `core/error-codes.ts (declared)` | — |
+| `[UNKNOWN_LAYER]` | `core/error-codes.ts (declared)` | — |
+| `[UNKNOWN_LINETYPE]` | `core/error-codes.ts (declared)` | — |
+| `[UNKNOWN_STYLE]` | `core/error-codes.ts (declared)` | — |
+| `[UNRESOLVED]` | `core/error-codes.ts (declared)` | — |
+| `[UNSUPPORTED]` | `core/error-codes.ts (declared)` | — |
+| `[UNSUPPORTED_GEAR_KIND]` | `core/error-codes.ts (declared)` | — |
+| `[UNSUPPORTED_PROFILE_SHIFT]` | `core/error-codes.ts (declared)` | — |
+| `[UNSUPPORTED_SPRING_KIND]` | `core/error-codes.ts (declared)` | — |
+| `[UNSUPPORTED_TOOTH_FORM]` | `core/error-codes.ts (declared)` | — |
+| `[UV]` | `core/error-codes.ts (declared)` | — |
+| `[VALUE]` | `core/error-codes.ts (declared)` | — |
+| `[VERSION]` | `core/error-codes.ts (declared)` | — |
+| `[VERTEX_BLEND_UNSUPPORTED]` | `blend`, `core/error-codes.ts (declared)` | … finished edges meet at (…), the two ways round; blending more than three there is not supported yet |
+| `[VOLUME]` | `core/error-codes.ts (declared)` | — |
+| `[WALL_NEAR_RADIUS]` | `blend`, `core/error-codes.ts (declared)` | a wall of … mm on … (radius … mm) leaves a core … mm across its offset: make the wall the radius or more (all wall) or at least 0.01 mm less |
+| `[WALL_TOO_THIN]` | `blend`, `core/error-codes.ts (declared)`, `mesh` | the wall of … mm inside face … comes … mm from face …: the body is thinner than twice the wall there |
+| `[WEIGHTS]` | `core/error-codes.ts (declared)` | — |
+| `[WIDTH]` | `core/error-codes.ts (declared)` | — |
+| `[WORK]` | `core/error-codes.ts (declared)` | — |
+| `[XY_AFFINE_SKETCH_PRISM]` | `core/error-codes.ts (declared)` | — |
+
+### The document model (`@barocss/cad-model`)
+
+| Code | Declared or raised in | For example |
+|---|---|---|
+| `[ACTUATOR_INPUT]` | `robot` | unit "…" is not known (…) |
+| `[ALIGN_PICK]` | `app` | Pick the face of the body to move. |
+| `[ALIGN_TURN]` | `app` | The faces must face along X, Y or Z for the body to be turned onto it: turn it first (Rotate). |
+| `[APPROVAL_IS_THE_USERS]` | `team` | …: only the user moves a baseline |
+| `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
+| `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
+| `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Replace inset source: … |
+| `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
+| `[BAD_VALUE]` | `chat`, `engine` | … is a size above 0 mm |
+| `[BAD_VALUES]` | `chat`, `print`, `robot` | a wall t > 0, a voxel 0 < h ≤ t/2 and a drain Ø > 0 (t …, h …, drain …) |
+| `[BASELINE_FROZEN]` | `team` | … is …: it is never changed; draft a new baseline with … as its parent |
+| `[BEAD_ACCOUNTING_INCOMPLETE]` | `frames` | no complete welded-part quantity: … |
+| `[BEAD_SHARED_CONTEXT]` | `chat/part`, `frames` | frames.beadOwnership: expected {version:1, policy:"equal-length"} or null to remove it |
+| `[BEARING_HOUSING_CYCLE]` | `engine` | … |
+| `[BEARING_HOUSING_EVALUATION]` | `assembly`, `bom` | … |
+| `[BEARING_HOUSING_POSE]` | `engine` | … must be a finite rigid pose |
+| `[BEARING_HOUSING_REFERENCE]` | `app`, `chat`, `engine` | invalid Housing choice |
+| `[BEARING_HOUSING_SCOPE]` | `engine` | no immediate owner occurrence … |
+| `[BEARING_ROW_UNKNOWN]` | `engine` | a bearing names the row "…", which the document's bearing rows do not hold (rows: …) |
+| `[BEND_TABLE]` | `chat` | … |
+| `[BOM_EVALUATION]` | `bom` | … (…): … |
+| `[BOM_INVALID]` | `team` | … |
+| `[BOOLEAN_REFUSED]` | `print` | a cavity (… triangles) could not be taken from the part even simplified to h/10: …; a coarser h makes a smaller cavity mesh |
+| `[BOUND]` | `chat` | a sketch point is bound to a parameter: change the parameter instead |
+| `[BRANCH_EXISTS]` | `versions` | a branch is already named “…” |
+| `[BRANCH_FLIP]` | `robot` | … at … rad closes on the other branch: not the one the linkage was assembled in |
+| `[BRANCH_NAME]` | `versions` | a branch's name is 1 to 63 letters, digits, spaces and . _ / - (starting with a letter or digit), got … |
+| `[BRANCH_UNKNOWN]` | `versions` | there is no branch “…” (branches: …) |
+| `[BRANCH_UNSAVED]` | `versions` | the document has changes since the last version of “…”: make a version first, or discard them |
+| `[CAM_IN_LOOP]` | `robot` | … follows a cam (…) and moves a closed loop: a loop through a cam is not closed yet |
+| `[CAM_PROFILE_UNSUPPORTED]` | `robot` | …: ….… is a flat face neither along the cam's axis nor across it: no lift is read from it |
+| `[CAM_UNSUPPORTED]` | `robot` | … follows a cam (…): motion torques through a cam are not worked out yet |
+| `[CAP_PICK]` | `app` | … |
+| `[CASTING_ALLOWANCE]` | `api`, `chat/part` | allowance is mm a machined face, 0 to 100: …. |
+| `[CASTING_FACE]` | `api`, `casting`, `chat/part` | machined is a list of face names ("n1.top"). |
+| `[CASTING_GATE]` | `api`, `chat/part` | gate is a point [x, y, z] (mm) on the part, where the metal comes in. |
+| `[CASTING_RULE_ROW]` | `engine` | no … rules loaded — load your casting rules (samples/rows/casting-rules.json is an example) |
+| `[CASTING_SHRINK]` | `api`, `chat/part` | shrink is a ratio (mm/mm), 0 to 0.1 (0.013 is 1.3 %): …. |
+| `[CONFIRM_IS_THE_USERS]` | `chat/part` | …: only the user confirms a requirement, in the studio; leave "confirmed" and "said" out. |
+| `[CONNECTOR_EDIT_KEEPOUT]` | `app` | the saved keep-out is missing, modified or ambiguous. Recreate the connector instead. |
+| `[CONNECTOR_INVALID]` | `assembly` | A connector is an object with point, offset, turn and flip. |
+| `[CONNECTOR_KIND]` | `assembly` | A cam or lock mate cannot carry connectors. |
+| `[CONNECTOR_POINT]` | `assembly` | Point … is not available on …. |
+| `[CONNECTOR_ROW_UNKNOWN]` | `engine` | an opening names the connector row "…", which the document's connector rows do not hold (rows: …) |
+| `[CONNECTOR_UNAVAILABLE]` | `assembly` | This face has no computed area centre. |
+| `[CONTAINER_DAMAGED]` | `engine` | the file is cut short |
+| `[CONTAINER_NEWER]` | `engine` | this file was saved by a newer cad-studio (container version …; this one reads …) |
+| `[CURVED_BODY]` | `print` | the part has … curved face… and …: a mesh cavity in a curved body needs the kernel's mixed facet–analytic Booleans (F3) |
+| `[DATUM_FIT]` | `chat` | … is not flat: its vertices are up to … mm off the best plane (at most … mm) |
+| `[DEAD_POINT]` | `robot` | at … the loop reaches a dead point (its passive joints lose a degree of freedom): past it the linkage would change branch |
+| `[DECIDED]` | `team` | … is already … |
+| `[DECIMATE_KEEP]` | `app` | Keep between 1 and 99% of the triangles. |
+| `[DIRECTION_NOT_AXIS]` | `print` | the print direction (…) is not along X, Y or Z |
+| `[DIRECT_DEGREE]` | `engine` | The curve is already degree 5, the highest raised to. |
+| `[DIRECT_ID]` | `engine` | No free id prefix. |
+| `[DIRECT_INTERSECT]` | `engine` | These surfaces cannot be intersected: …. |
+| `[DIRECT_KNOT]` | `engine` | That knot cannot come out without moving the curve more than … mm (or it has none inside). |
+| `[DIRECT_LOFT]` | `engine` | Loft through 2 to 15 curves. |
+| `[DIRECT_LOOP]` | `engine` | Pick four curves that meet end to end in a loop. |
+| `[DIRECT_PICK]` | `app`, `engine` | Select one solid cut result, not a direct curve or surface. |
+| `[DIRECT_PLANE]` | `engine` | The curve lies in the plane … = …: it does not cross it. |
+| `[DIRECT_RANGE]` | `engine` | Original domain endpoint bits must agree, including every clamp slot. |
+| `[DIRECT_SOURCE]` | `engine` | This CAD source has no curves or surfaces. |
+| `[DIRECT_VALUE]` | `engine` | Bridge: continuity must be G0 or G1. |
+| `[DRAFT_ANGLE]` | `app` | A draft angle is not 0 and below 45° in size. |
+| `[DRAFT_PICK]` | `app` | … |
+| `[DRAIN_NO_ROOM]` | `print` | a drain of Ø… at (…) does not fit inside the part's bottom |
+| `[DRAWING_DETAIL_LETTER]` | `drawing` | Detail … has a section's letter: letters are unique among sections and details. |
+| `[DRAWING_DETAIL_PARENT]` | `drawing` | Detail … enlarges section …, which the drawing does not have. |
+| `[DRAWING_DETAIL_REFERENCES]` | `drawing` | A changed or removed detail has dimensions or geometric controls. Keep its view, centre and radius, or remove those annotations first. |
+| `[DRAWING_OPTIONS]` | `chat`, `drawing`, `engine` | Unknown drawing setting …. |
+| `[DRAWING_SCOPE]` | `drawing`, `engine` | Selected drawing body must be explicitly defined. |
+| `[DRAWING_SCOPE_AUTO]` | `chat` | automatic component dimensions belong to a part drawing; assembly annotations and BOM are retained |
+| `[DRAWING_SCOPE_REFERENCES]` | `drawing` | this sheet has manual model references; keep its scope or remove those references explicitly before changing scope |
+| `[DRAWING_SECTION_REFERENCES]` | `drawing` | A new section cannot use a letter still named by an annotation, detail or sheet. Choose another letter or remove the old reference first. |
+| `[DRIVE_ROW_UNKNOWN]` | `engine` | a … names the drive row "…", which the document's drive rows do not hold (rows: …) |
+| `[DRIVE_WHEELS]` | `engine` | a belt runs on two sprockets or pulleys: feature … is … |
+| `[DWG_NOT_READ]` | `sketch` | this is a DWG file (AutoCAD …), and the studio reads DXF, not DWG. … |
+| `[DXF_EMPTY]` | `sketch` | no profile geometry (… entities…) |
+| `[DXF_MALFORMED]` | `sketch` | a … bulge has coincident endpoints |
+| `[DXF_NESTED]` | `sketch` | a loop inside a hole (at (…, …) mm): an island in a hole is a sketch of its own |
+| `[DXF_OPEN]` | `sketch` | the profile has ambiguous connections at (…, …) mm: more than one endpoint could join there |
+| `[DXF_UNSUPPORTED]` | `sketch` | a … off the XY plane (group … is …, expected …) |
+| `[FACE_DISTANCE]` | `app` | The owned native cap has no loop profile. |
+| `[FACE_FILLET_PICK]` | `app` | … |
+| `[FASTENER_GRIP]` | `app` | Give the joint its grip: the thickness the bolt clamps (mm). |
+| `[FASTENER_HOLE_FIT]` | `app` | Ø… is too small for M…: clearance Ø…+, tap drill Ø…. Choose a fitting size or place the fastener away from this hole. |
+| `[FASTENER_LENGTH]` | `app` | … … come …–… mm long (…). |
+| `[FASTENER_POSITION]` | `app` | Give the fastener a position (X, Y and Z in mm). |
+| `[FASTENER_ROW]` | `engine` | a fastener row is an object { id, kind, size, lengthMM (a screw or bolt), source \| estimate: true } |
+| `[FASTENER_SIZE_ROW]` | `app`, `engine` | no fastener sizes loaded — load your fastener sizes (samples/rows/fastener-sizes.json is an example) |
+| `[FEATURE_DELETED_EDITED]` | `versions` | the … … was deleted on one branch and changed on the other |
+| `[FEATURE_EDITED_BOTH]` | `versions` | the … … was changed on both branches |
+| `[FILLET_CHAIN]` | `app` | An interior radius needs one original straight edge. |
+| `[FIT_FACE]` | `chat/part`, `engine` | … carries no tolerance class: give hole_class / shaft_class, or set the face's class first. |
+| `[FIT_TABLE]` | `engine` | … |
+| `[FRAME_KERF]` | `chat/part` | kerf is mm, 0 to 20. |
+| `[FRAME_LINK_MISSING]` | `chat`, `robot` | frame …: "link" is the part it is on ("base" or a part id) |
+| `[FRAME_LINK_STALE]` | `robot` | frame …: … is not a link of the robot as it stands (not joined to the base link). Mate it, put the frame on a link, or remove it (set_frames {"…": null}) |
+| `[FRAME_MEMBER]` | `app` | Give the member a start and an end apart. |
+| `[FRAME_NAME]` | `assembly`, `chat`, `robot` | no frame … to remove (frames: …) |
+| `[FRAME_NOTCH]` | `app` | Give the notch an existing joint point number. |
+| `[FRAME_PART_IN_USE]` | `frames` | … holds the sketch… … that … follow…: give those frames their own points, or delete them, first. |
+| `[FRAME_POSE]` | `chat`, `robot` | frame …: {link, position?, rotation?, kind?} |
+| `[FRAME_SECTION_IN_USE]` | `frames` | …: give those another section first. |
+| `[FRAME_SECTION_PICK]` | `app` | Pick a row of your section library. |
+| `[FRAME_SECTION_ROW]` | `frames` | two rows with one id. |
+| `[FRAME_SECTION_UNKNOWN]` | `chat`, `engine`, `frames` | no row "…" in the section library (rows: …) |
+| `[FRAME_SKELETON_IN_USE]` | `chat`, `frames` | feature … (a …) is followed by …: give those frames their own points, or delete them, first. |
+| `[FRAME_SKELETON_PICK]` | `app` | Pick straight edges (of a layout box or sketch) for the skeleton, or choose a preset. |
+| `[FRAME_STOCK_ROW]` | `chat` | row …: an id and a source (where the length comes from: your shop, a page) are needed. |
+| `[FRAME_VALUE]` | `app` | … must be a finite number. |
+| `[FULL_ROUND_PICK]` | `app` | … |
+| `[GEAR_PICK]` | `app` | Select one spur gear or internal gear to mesh with. |
+| `[GONE]` | `chat` | …'s features are no longer in the part |
+| `[GRID_TOO_FINE]` | `print` | … nodes at h … mm, over …: take h ≥ … mm |
+| `[GUSSET_PICK]` | `app` | … |
+| `[HARNESS_RAW_PROVENANCE_UNAVAILABLE]` | `robot` | Project the original harness result before cloning or serializing it. |
+| `[HOLE_PATTERN]` | `app` | Count must be a whole number from 2 to 64. Choose One hole for a single hole. |
+| `[HOLE_SIZE]` | `app` | The counterbore must be wider than the hole. |
+| `[ID_CLASH]` | `versions` | both branches added a different … item “…” |
+| `[IGES_EXPORT]` | `engine` | There are no visible curves or surfaces to export. |
+| `[IGES_READ]` | `engine` | This IGES file cannot be read (…): only untransformed NURBS curves and surfaces (entities 126 and 128) in mm, at most 16, are read so far. … |
+| `[INPUT_CHOICE]` | `assembly` | …: … is not one of its choices |
+| `[INPUT_CONFLICT]` | `assembly` | … is driven by … and …: one input a target |
+| `[INPUT_DEFAULT]` | `assembly` | …: the master is the default variant |
+| `[INPUT_NAME]` | `assembly`, `chat` | variant …: no input … |
+| `[INPUT_RANGE]` | `assembly` | … = …: true or false |
+| `[INPUT_TARGET]` | `assembly` | …: … is driven by pattern …; bind … instead of an occurrence |
+| `[INPUT_TYPE]` | `assembly`, `chat` | … (…) cannot drive … |
+| `[ITEM_DELETED_EDITED]` | `versions` | … “…” was deleted on one branch and changed on the other |
+| `[JOINT_LIMIT]` | `robot` | waypoint …: … = … is outside its limits … to … |
+| `[JOINT_MIMIC]` | `robot` | … follows another joint: give its leader |
+| `[JOINT_UNKNOWN]` | `robot` | waypoint …: no moving joint … (joints: …) |
+| `[LIBRARY_ID]` | `library` | … is a built-in library: give yours another id |
+| `[LIBRARY_UNKNOWN]` | `library` | No library … (libraries: …) |
+| `[LIMIT]` | `engine` | Align: the native feature limit was reached. |
+| `[LIMITS_BAD]` | `api`, `robot` | motion limits are a record of joint rate settings |
+| `[LIMITS_MISSING]` | `robot` | joint … has no … limits above 0 |
+| `[LOFT_SECTIONS]` | `app` | A two-guide loft needs two or three ruled sections. |
+| `[LOOP_MATE_UNSUPPORTED]` | `robot` | … (… between ….… and ….…) closes a loop, and no loop closure holds that mate yet: concentric round faces, edges, cones or spheres, coincident, distance or … |
+| `[LOOP_OPEN]` | `api`, `robot` | the robot has a closed loop (…); facade sweep/CCD does not yet check its closed motion |
+| `[LOOP_PASSIVE]` | `robot` | the loop… … degree… of freedom: give … of …, and the rest are solved (… given) |
+| `[MATERIAL_UNKNOWN]` | `chat/part` | "…" is not a material here; materials: …. |
+| `[MATE_FACES]` | `assembly` | …… |
+| `[MATE_FACE_UNKNOWN]` | `assembly` | … |
+| `[MATE_KIND]` | `assembly` | "kind" is one of …. |
+| `[MATE_SAME_PART]` | `assembly` | Both faces are on the same part; mate faces of two different parts. |
+| `[MATE_UNMET]` | `assembly` | Mate … (… to …) would leave pattern … unsettled: … |
+| `[MERGE_DANGLING]` | `versions` | … uses …, which the other branch deleted: keep …, or drop what uses it |
+| `[MERGE_MISSING]` | `chat` | The merged part names …, which it does not have. |
+| `[MERGE_NO_BASE]` | `versions` | “…” and “…” share no version |
+| `[MERGE_ORDER]` | `versions` | … would use n…, which comes after it in the merged tree: merge these branches by hand |
+| `[MERGE_SAME]` | `versions` | “…” is the branch being worked on |
+| `[MERGE_SUPERSEDED]` | `chat` | The evaluation was superseded while the chat turn was merged. |
+| `[MERGE_UP_TO_DATE]` | `versions` | “…” already has everything on “…” |
+| `[MESH_NOT_LOADED]` | `engine` | the mesh data …… is not loaded: it cannot be saved |
+| `[MODEL_READ]` | `robot` | …: … numbers expected, got "…" |
+| `[MOTION_UNKNOWN]` | `robot` | no motion … (motions: …) |
+| `[MOUNT_FACE]` | `app` | select the flat face the mount goes on |
+| `[MOUNT_RANGE]` | `app`, `engine` | mount row …: its bearing …'s bore Ø… is not its shaft Ø… |
+| `[MOUNT_ROW]` | `app`, `engine` | mount row … names bearing row …, not loaded — load your bearing rows |
+| `[NOTHING_TO_HOLLOW]` | `print` | no point of the part is deeper than the wall (… mm): it is thinner than … mm everywhere |
+| `[NOT_HOLLOW]` | `print` | the lattice fills a part hollowed by Hollow for printing (its exact shell): hollow the part first |
+| `[NOT_NEEDED]` | `print` | the part (… mm) fits … as it is |
+| `[NOT_ONE_LOOP]` | `robot` | a planar loop has three moving joints round it besides its pin; this one has … |
+| `[NOT_PLANAR]` | `robot` | … is not a turn about the pin's axis direction |
+| `[NOT_READ]` | `chat`, `engine` | … could not be read: … |
+| `[NO_BASELINE]` | `team` | no baseline …; baselines: … |
+| `[NO_BODY]` | `engine` | There are no visible root or placed bodies to export. |
+| `[NO_CHANGE]` | `app`, `team` | It is already there. |
+| `[NO_CLOSURE]` | `robot` | … at … rad: the loop does not close (its pin … mm apart after … steps) |
+| `[NO_CUT]` | `assembly` | No cut "…"; cuts: …. |
+| `[NO_DRAFT]` | `chat` | no draft dimension …; … |
+| `[NO_ECR]` | `team` | no ECR …; ECRs: … |
+| `[NO_FEATURE]` | `engine` | no feature … (features 0–…) |
+| `[NO_FRAME]` | `robot` | no frame … on the tree (frames: …) |
+| `[NO_JOINTS]` | `robot` | nothing moves link … |
+| `[NO_LATTICE]` | `print` | no lattice is left in the cavity at L …, k … |
+| `[NO_LINK]` | `robot` | no link … on the tree |
+| `[NO_MATE]` | `assembly` | No mate "…"; mates: …. |
+| `[NO_PART]` | `assembly`, `team` | No part "…"; parts: …. |
+| `[NO_PATTERN]` | `assembly` | No pattern "…"; patterns: …. |
+| `[NO_PIN]` | `robot` | the loop … has no concentric mate to close on |
+| `[NO_PRINTER]` | `print` | choose a printer first: the split is for its build volume |
+| `[NO_RANGE]` | `robot` | slide … has no limits: its range is not known |
+| `[NO_REFERENCE]` | `chat` | … has no face …; its faces: … |
+| `[NO_ROOM]` | `print` | the part could not be cut |
+| `[NO_ROW]` | `standards` | … … has no field …; fields: … |
+| `[NO_RUN]` | `team` | … is not a run for … … |
+| `[NO_STEP]` | `assembly` | No step "…"; steps: …. |
+| `[NO_TABLE]` | `standards` | no table …; tables: … |
+| `[ONE_BODY]` | `app`, `print` | Select one cut result to repeat. |
+| `[ORING_ROW_UNKNOWN]` | `engine` | a gland names the O-ring row "…", which the document's O-ring rows do not hold (rows: …) |
+| `[OUTPUT_BUNDLE_INCOMPLETE]` | `chat` | … |
+| `[OUTPUT_BUNDLE_INVALID]` | `chat` | … |
+| `[OUTPUT_EVALUATION]` | `chat` | The selected part has no successfully evaluated bodies. |
+| `[OUTPUT_FAILED]` | `chat` | … |
+| `[OUTPUT_INPUT]` | `chat` | … |
+| `[OUTPUT_STALE]` | `chat`, `chat/part` | Expected document revision …, current …. |
+| `[PARAMETER_EXISTS]` | `engine` | there is a parameter … already; set its value instead |
+| `[PARAMETER_NAME]` | `engine` | a parameter's name starts with a letter and has letters, digits and _ (up to 32), not … |
+| `[PARAMETER_UNBINDABLE]` | `engine`, `sketch` | feature …'s … can't take a parameter (its values that can are …) |
+| `[PARAMETER_UNKNOWN]` | `app`, `engine`, `sketch` | no parameter …; the parameters are … |
+| `[PART_MATED]` | `assembly` | … mate… move …; delete … first, or fix the other part. |
+| `[PATH_TOO_SHORT]` | `robot` | a path needs at least two waypoints |
+| `[PATTERN_DRIVEN]` | `assembly` | … is occurrence … of pattern …, driven by its seed …: … |
+| `[PATTERN_REFERENCED]` | `assembly` | … would remove …, and …: change that first. |
+| `[PATTERN_VALUE]` | `assembly`, `engine` | Pattern of …: orientation must be rotate or keep for a circular pattern. |
+| `[PRIMITIVE_SIZE]` | `app` | The tube radius must be smaller than the ring radius. |
+| `[PRINT_PREVIEW_INPUT]` | `engine` | …: … |
+| `[REFERENCE_LOCKED]` | `chat` | … is a reference: the user removes it, in the studio. |
+| `[REFUSED]` | `sketch` | Driven sketch: the edit changes a hole, region or side identity/order |
+| `[RESULT_NOT_OK]` | `team` | … cites …, which is ……: not a result to approve on |
+| `[RING_ROW]` | `engine` | a ring row is an object { id, shaftDiameterMM, grooveDiameterMM, grooveWidthMM, source \| estimate: true } |
+| `[RING_ROW_UNKNOWN]` | `engine` | a retaining ring names the row "…", which the document's ring rows do not hold (rows: …) |
+| `[ROWS_INPUT]` | `chat` | feature is only for a bend table. |
+| `[ROWS_KIND]` | `chat` | Use a row kind from describe features.load_rows. |
+| `[ROWS_NOT_FROM_PERSON]` | `engine` | Load a JSON file attached or pasted by the person in this conversation. Agent-written rows and suppliedBy claims are not accepted. |
+| `[ROW_FILES]` | `engine` | Invalid row-file conversation. |
+| `[ROW_IN_USE]` | `engine` | … … … |
+| `[ROW_UNKNOWN]` | `engine` | no … … to remove (…: …) |
+| `[SECTION_TABLE]` | `frames` | … |
+| `[SHEET_PICK]` | `app` | Select a sheet-metal body for Reflected body only. |
+| `[SHEET_VALUE]` | `app`, `engine` | Give the sheet a thickness and a bend radius above 0. |
+| `[SHELL_DISCONNECTED]` | `app` | … |
+| `[SHOP_ROWS_FLATTEN_SCOPE]` | `engine` | nested part … references distinct … row …; flattening must retain its row context |
+| `[SHOP_ROW_INHERITED_REMOVE]` | `engine` | cannot remove inherited ….… rows … from this part; change the parent rows |
+| `[SHRINK_POROSITY]` | `casting` | … hot spot… not fed from the gate through sections at least as thick (Chvorinov: they freeze last, cut off): … — feed … (a riser, a gate there) or make the … |
+| `[SKETCH3D_CONFLICT]` | `frames` | the skeleton's constraints cannot all hold: …. …Change or remove one of them. |
+| `[SKETCH3D_INPUT]` | `chat`, `frames` | skeleton.… |
+| `[SKETCH3D_PARAMETER]` | `frames` | constraint … (…) is bound to the parameter …, which the document does not have (parameters: …) |
+| `[SKETCH_PARAMETER]` | `sketch` | The sketch uses the parameter “…”, which has no value. |
+| `[SOURCE_NOT_SAID]` | `chat/part` | …: "…" is not in what the user wrote this conversation; quote their words exactly, or say it is assumed. |
+| `[SPLIT_PLANE]` | `app` | Give the plane a direction: its normal must not be zero. |
+| `[STALE_BASELINE]` | `team` | … was drafted on another state: … changed since; draft it again |
+| `[STALE_ECR]` | `team` | … was opened on the interfaces at …; they are at …: open it again on them |
+| `[STALE_RESULT]` | `team` | … cites …: its freshness cannot be read without evaluating the part |
+| `[STATED_KEPT]` | `chat/part` | … was … ("…"): an assumption does not … it. |
+| `[STOCK_ALLOWANCE]` | `chat/part` | allowance is mm a face, 0 to 100. |
+| `[STOCK_ROW]` | `chat` | row …: an id and a source (where the size comes from: your shop, a page) are needed. |
+| `[SWEEP_PATH]` | `app` | … |
+| `[TEXT_RELIEF_PICK]` | `app` | … |
+| `[THREAD_PICK]` | `app` | … |
+| `[TOO_BIG_TWO_WAYS]` | `print` | no split along one axis makes …'s pieces: the part (… mm) is too big two ways |
+| `[TRIM_CURVE]` | `engine` | The curve does not close: trim by a closed curve (a loop). |
+| `[UNDRAINED]` | `print` | the lattice leaves empty regions undrained after … drains: take a larger cell or a finer voxel |
+| `[UNKNOWN_ARGUMENT]` | `chat` | … takes no …: its arguments are ….… |
+| `[VALUE]` | `api`, `app`, `assembly`, `chat/part`, `doc`, `engine`, `io`, `robot`, `sketch` | …: a joint's value is a number (degrees, or mm for a slide), not … |
+| `[VARIANT_UNKNOWN]` | `assembly`, `chat` | no variant … (variants: …) |
+| `[VERSION_INPUT]` | `versions` | the time a version is made is an ISO 8601 text (got …) |
+| `[VERSION_KEY_COLLISION]` | `versions` | two different documents have the content key …: the version is not kept |
+| `[VERSION_LOG]` | `engine`, `versions` | the raw snapshot does not match its canonical content key |
+| `[VERSION_NAME]` | `versions` | a version's name is 1 to … characters |
+| `[VERSION_NOT_LOADED]` | `versions` | the document of version … is not with this turn: it comes with the next one |
+| `[VERSION_NO_CHANGE]` | `versions` | the document is the same as the branch's last version… |
+| `[VERSION_UNKNOWN]` | `versions` | there is no version “…” |
+| `[VIEWS_DONT_FIT]` | `drawing` | No automatic layout fits the selected views. Search: …. |
+| `[WELD_FIELD]` | `chat/part` | weld … (…): no field "…" (joint, kind, size, allRound, inner, notes). |
+| `[WELD_JOINT_UNKNOWN]` | `chat/part` | weld …: no joint "…" (joints: …). Use weld_list's ids. |
+| `[WELD_NO_JOINTS]` | `chat/part` | the part has no weld joints: frame members meeting at a corner, a butt or a face. |
+| `[XML_MALFORMED]` | `robot` | XML at …: … |
+| `[ZIP_LIMIT]` | `io` | zip: … entries (at most 65 535 without ZIP64) |
+
+### The studio
+
+| Code | Declared or raised in | For example |
+|---|---|---|
+| `[BAD_REFERENCE]` | `app` | The source features changed. Reopen their shared layout. |
+| `[BEARING_EDIT_SCOPE]` | `app` | … |
+| `[DIRECT_PICK]` | `app` | Choose two different quadratic Bézier guides. |
+| `[FILLET_CHAIN]` | `state` | An interior radius needs one original straight edge. |
+| `[HOLE_PATTERN]` | `app` | Copies must be a whole number from 1 to 64. |
+| `[LOOP_OPEN]` | `state` | the closed motion needs its current document and joint tree |
+| `[STORAGE_CHANGED]` | `storage` | … changed on the cloud server since it was read… |
+| `[STORAGE_DENIED]` | `storage` | cloud access denied while …… |
+| `[STORAGE_MISSING]` | `storage` | … was not found on the cloud server… |
+| `[STORAGE_PATH]` | `storage` | cloud store requires a non-empty baseUrl |
+| `[STORAGE_UNAVAILABLE]` | `storage` | cloud storage error … while …… |
+| `[VALUE]` | `app`, `state` | Path cut pattern: each quadratic middle point must be the exact endpoint midpoint. |
+
+### The studio's servers
+
+| Code | Declared or raised in | For example |
+|---|---|---|
+| `[STORAGE_BUSY]` | `.` | A cad-mcp save lock is present for this file. Retry when the other save has finished. |
+| `[STORAGE_CHANGED]` | `.` | … |
+| `[STORAGE_UNAVAILABLE]` | `.` | Open the model at its direct path to save it. |

@@ -66,27 +66,6 @@ with `VALUE`; they are not silently ignored. Connector settings and mate-level o
 A solved universal placement does not yet provide a robot joint. Its two-axis robot decomposition is unsupported,
 so it cannot be used as a supported robot motion or export. See [Robots](/studio/robots) for motion limits.
 
-#### Candidate Universal robot decomposition
-
-A candidate represents a single explicit Universal mate as two rotations, with axis keys `#0` for connector
-`a.Z` and `#1` for connector `b.X`. Its intermediate carrier is a logical link, not an assembly body or a mass row.
-This candidate is not integrated into the product and has not been verified by execution; the product limit above
-still applies. It uses per-axis limits and ratings and refuses pair-level settings, grounded endpoints, closed or
-coupled loops, and combinations with other mates. See
-[Candidate Universal robot joints](/studio/robots#candidate-universal-robot-joints).
-
-#### Candidate Cylindrical mate
-
-This candidate is not integrated into the product and has not been verified by execution. It aligns two connector
-Z axes in the same direction, leaving one rotation and one slide along that axis. It does not require the two
-connector origins to coincide along Z. Connector offsets use mm and turns use degrees, as described below.
-Omitted `at` selects the default connector. The saved mate keeps kind `cylindrical` and its persistent references;
-the derived concentric solve does not store its internal axis-sense flag on that mate.
-
-Mate-level `distance`, `angle`, `pitch`, `ratio`, `rel`, `limits` and `flip` are refused with `VALUE`.
-A connector's own flip remains separate. Combining it with another non-lock, non-cam mate on the moving part
-needs an unsupported coupled solve and is reported as unmet. Robot decomposition and robot export remain unsupported.
-
 ### Connector settings
 
 For a mate kind that supports connectors, each reference can store connector settings in `at`.

@@ -36,7 +36,7 @@ Supply dense finite coordinate tuples. These components are profile producers, n
 
 ## Polygon
 
-[Polygon](/packages/cad-react/components/polygon) accepts a readonly array of 3..1024 ordered dense finite coordinate pairs and optional `ProfileRef`. It produces one closed profile through existing polygon sketch storage. `PolygonProps` is exported. Native validity and refusal remain authoritative; no points are repaired, removed or resampled. D504 tests and the selected width-60/80 pentagon native/Worker/Viewer and returned-document Studio flow pass. This does not qualify arbitrary outlines or Polygon-based Revolve.
+[Polygon](/packages/cad-react/components/polygon) accepts a readonly array of 3..1024 ordered dense finite coordinate pairs and optional `ProfileRef`. It produces one closed profile through existing polygon sketch storage. `PolygonProps` is exported. Native validity and refusal remain authoritative; no points are repaired, removed or resampled.
 
 ## Extrude
 
@@ -105,9 +105,9 @@ The inner Rotate lowers before the outer Translate. No matrix or trigonometry is
 
 Normal function components, props, hooks, Fragments and keyed arrays can compose these components within synchronous admission. React keys and mounted identities preserve supported feature identity; remounting creates new identity. No component has a public native-ID prop. Internal Suspense/Offscreen/async behavior is outside admission, including when a wrapper hides it.
 
-## D509 profile composition
+## Profile composition
 
-D509 implements Loop, LineSegment, ArcSegment, Profile, Outer and Voids. The existing thirteen logical elements remain; the package now has nineteen. The 76 source-checkpoint controls (65 reused with unchanged inputs and 11 newly run), package/API types, lint and four semantic mutation controls pass. The selected all-six SegmentedProfiledPlate passes four original Viewer states and native proof. Returned-document Studio Open/F and the separate compound-metadata consumer pass at their saved source checkpoints. Current-source Studio continuation and fresh documentation verification are recorded separately from geometry evidence.
+`Loop`, `LineSegment`, `ArcSegment`, `Profile`, `Outer`, and `Voids` compose multi-segment closed profiles with optional inner cutouts.
 
 | Component | Input and role |
 | --- | --- |
@@ -118,8 +118,8 @@ D509 implements Loop, LineSegment, ArcSegment, Profile, Outer and Voids. The exi
 | [Outer](/packages/cad-react/components/outer) | Exactly one single-loop child or profile reference |
 | [Voids](/packages/cad-react/components/voids) | 1..64 single-loop children or dense profile references |
 
-Profile and Loop produce typed profile data. Outer/Voids and LineSegment/ArcSegment are structural descriptors, not independent native features. Composite Profile emits its own consumed sketch without emitting orphan sketches for its sources. Extrude.profile and optional same-Part refs remain valid. Circle sources convert through the existing exact loop helper; no sampled approximation. Extrude admits explicit holes in its existing native bounds. Revolve uses one outer with holes, no additional regions; its geometry admission differs and new holed Revolve physical proof is NOT_RUN. Sweep/Loft, Regions, arbitrary planes, face inputs and constraints remain unexported. Part is one logical Model output and can contain multiple native pieces; no connected-solid guard is added.
+`Profile` and `Loop` produce typed profile data; `Outer`/`Voids` and `LineSegment`/`ArcSegment` are structural descriptors rather than independent native features. Composite `Profile` emits one consumed sketch cleanly, `Circle` converts via exact loops, and `Extrude` admits explicit voids within native bounds.
 
 ## Hole
 
-[Hole](/packages/cad-react/components/hole) cuts an existing solid with numeric center/radius and optional axis, side and flat-bottom depth. Supply one solid child or SolidRef. Omitted depth requests a through hole. Native geometry and refusal remain authoritative. This component does not expose face selection, pointed drilling, threads or patterns. Its new physical/Chrome qualification is NOT_RUN.
+[Hole](/packages/cad-react/components/hole) cuts an existing solid with numeric center/radius and optional axis, side and flat-bottom depth. Supply one solid child or `SolidRef`. Omitted depth requests a through hole. Native geometry and refusal remain authoritative. This component does not expose face selection, pointed drilling, threads or patterns.

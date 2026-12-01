@@ -1,0 +1,17 @@
+import type { Theme } from 'vitepress';
+import DefaultTheme from 'vitepress/theme';
+import Layout from './Layout.vue';
+import CopyForAiBar from './CopyForAiBar.vue';
+import McpSetupTabs from './McpSetupTabs.vue';
+import HomeShowcase from './HomeShowcase.vue';
+import './custom.css';
+
+export default {
+  extends: DefaultTheme,
+  Layout,
+  enhanceApp({ app }) {
+    app.component('CopyForAiBar', CopyForAiBar);
+    app.component('McpSetupTabs', McpSetupTabs);
+    app.component('HomeShowcase', HomeShowcase);
+  },
+} satisfies Theme;

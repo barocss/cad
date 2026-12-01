@@ -41,27 +41,6 @@ Some joints follow another instead of moving on their own:
 **Base link** chooses which link stays put. Angles are in degrees and lengths in millimetres in the card; exports
 write metres and radians.
 
-### Candidate Universal robot joints
-
-This candidate is not integrated into the product and has not been runtime-verified in this documentation work.
-The current joint support described above remains unchanged.
-
-The candidate represents one explicit Universal mate as two rotations about the connector axes. The pair's joint
-keys end in `#0` for connector A's Z axis and `#1` for connector B's X axis. These keys keep their meaning when
-the robot base changes. The axes come from the solved connector frames, including their local settings, rather
-than from fixed world directions. Changing the base can reverse their order and signs without renaming the keys.
-Set limits and ratings on each axis key in `doc.robot.joints`; pair-level settings are refused. Stored and public
-turn limits use degrees, velocity uses deg/s, and effort uses N·mm. The tree converts them to solver units.
-
-The two rotations use an intermediate logical carrier with `part: null`. It is not an assembly body or a BOM or
-mass row. The candidate feeds this chain into the existing forward-kinematics and generic export paths.
-
-It refuses a Universal combined with other mates on the same pair, a grounded endpoint, or a closed or coupled
-loop. Missing connector geometry, invalid axes, separated origins or axes that are not perpendicular also prevent
-the decomposition. Unsupported decomposition reports `MOTION_UNSUPPORTED`; an unresolved or unmet mate can
-instead report `MATE_PROBLEM` before decomposition. The explicit Cylindrical mate candidate still has no robot
-decomposition in this candidate; its assembly freedom does not establish robot or export support.
-
 ## Moving it
 
 ![The Joints card of a two-link arm: each joint with its slider](/shots/studio/robots/joints.jpg)

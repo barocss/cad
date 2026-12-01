@@ -1,69 +1,50 @@
 # Studio
 
-Studio is the visual app for building parts, placing them in assemblies, preparing drawings and making images.
-It edits the CAD Model document and shows the result in the viewport. Start with a task below, then use the
-linked pages for the individual controls.
+BaroCSS CAD Studio is the browser application for parametric B-Rep modeling, AI-assisted design, kinematic assemblies, 2D engineering drawings, DFM inspection, and WebGPU rendering.
 
-If you have not opened the app, follow [Getting started](/guide/getting-started). The
-[studio tour](/studio/tour) explains the workspace, selection, commands and keys.
+Start with the [60-Second Quickstart](/guide/getting-started) or read the [Tour & 5-Workspace IA](/studio/tour) for shortcuts and layout details.
 
-![The Studio layout from the tour: viewport in the centre, chat at the left and the document dock at the right](/shots/studio/tour/layout.jpg)
+![BaroCSS CAD Studio viewport with a parametric part and inspector dock](/shots/home/studio.jpg)
 
-## Choose a task
+## Five task-intent workspaces
 
-| Task | Start here | What you produce |
+Studio organizes every CAD task into five focused workspaces in the top bar, paired with a clean 3-panel layout (`Tree` / `Specs` / `Versions` on the left, viewport in the centre, inspector on the right):
+
+| Workspace | Purpose | Start here |
 | --- | --- | --- |
-| Build or change one part | [Modeling](/studio/modeling) | Sketches, solid features and editable dimensions |
-| Place parts and control their movement | [Assemblies and robots](/studio/assembly-workflows) | Instances, placements, mates and supported motion settings |
-| Describe a part for production | [Drawings and manufacturing](/studio/drawing-workflows) | Drawing views, dimensions, BOMs and process reports |
-| Inspect the model or make an image | [Display and rendering](/studio/display-workflows) | Section views, analysis displays and rendered images |
-| Save, exchange or revise work | [Files and projects](/studio/file-workflows) | Editable documents, exchange files and project versions |
+| **Design** | Sketch, extrude, fillet, parameters, Quick-Fit sliders & SubD | [Modeling](/studio/modeling) |
+| **Assemble** | Place parts, mates, interference clearance & kinematic robots | [Assemblies and robots](/studio/assembly-workflows) |
+| **Draw** | Exact 2D HLR sheets, 6-flyout tools, auto-dimensions & GD&T | [Drawings and manufacturing](/studio/drawing-workflows) |
+| **Manufacture** | Consolidated `Print`, `Sheet`, `Frame`, `Mould` & `CAM` (Beta) checks, BOM & Shop Rows | [Manufacturing](/studio/manufacturing) |
+| **Render** | Real-time WebGPU PBR materials, lighting, cameras & turntable stills | [Display and rendering](/studio/display-workflows) |
 
-The left menu follows these tasks. Each group has an overview and links to its detailed pages. You can open a
-group without leaving the current page.
+### Opt-in Domain Packs
 
-## Follow one design
+Specialized vertical toolsets stay out of the way until you enable them in **Domain Packs**:
 
-For a part that will go into an assembly, use this sequence:
+- **Robotics & URDF** — joint trees, gravity holding torques, path sweep checks, and URDF/MJCF/SDF/USD export.
+- **Structural Frames & Welds** — 3D sketches, structural members, gussets, end caps, and cut lists.
+- **Mould** — parting line, core/cavity halves, and draft checks (WebGPU).
+- **SubD** — subdivision cage editing lowered to exact B-splines.
+- **Developer** — kernel diagnostics, raw `.bcad` inspection, and agent trace tools.
 
-1. Make its geometry. Create a sketch or start with a solid primitive, then add the required features.
-2. Give important dimensions parameter names. Check the part after changing a parameter or configuration.
-3. Save the editable part. Insert it as an instance when another document needs it.
-4. Position the instances and add the supported mates. Check the remaining movement before making a motion path.
-5. Prepare views and dimensions in the drawing workspace. Read the BOM or process report for the current design.
-6. Export the required exchange files. Keep the editable document and its versions separately.
+## Companion workflows
 
-For a single part, you can go directly from modeling to drawing, inspection or export. You do not need to make
-an assembly first.
+- **Quick-Fit & Casual Studio:** Tune exposed parameters with live sliders and shareable `?mode=quickfit` URLs — see [Quick-Fit & Casual Studio](/studio/quick-fit).
+- **BaroCSS Review:** Share read-only `.bcad` models, Before/After 3D diffs, and 2D HLR drawings with reviewers — see [BaroCSS Review](/studio/review).
+- **AI Copilot & Variant Explorer:** Prompt directly on 3D faces with `⌘K` Spatial Pin or compare parallel worker variants — see [AI Copilot](/agent/) and [Generative Variant Explorer](/agent/variants).
+- **Files, versions & branches:** Keep immutable snapshots, compare 3D diffs, and resolve branch merges — see [Files and projects](/studio/file-workflows).
 
-## Check an edit before the next task
+## Deterministic editing & Design Health
 
-A command can show a preview before it changes the document. Apply the command to keep the edit, or cancel it
-to keep the previous document. A refusal gives a reason; it is not a successful edit.
+Every command previews before mutating the document. The **Design Health** indicator in the top bar surfaces broken features or failed requirements immediately, and clicking an issue highlights the exact 3D entity with 1-click deterministic or AI-assisted repair.
 
-The shape can update before its mass properties arrive. The inspector shows `…` while those values are pending.
-Wait for the values you need. Do not read a pending value as zero. See the [layout and inspector](/studio/tour#the-layout).
+Mass properties calculate asynchronously after fast display-mesh updates; the inspector shows `…` until exact B-Rep integration finishes (never `0` or stale numbers). For complete capability boundaries and typed refusal guarantees, see [Verification](/reference/verification) and [Limits](/reference/limits).
 
-For information tied to an earlier design, read the source or status shown with that information. A saved image,
-export or historical calculation does not become a new result when you change the model. The detailed task pages
-explain the relevant update and file rules.
+## Use Studio alongside the SDKs
 
-## Use Studio with the APIs
-
-Choose the entry point that matches your work:
-
-- [CAD](/packages/cad/) explains the geometry kernel and its modeling operations.
-- [CAD Model](/packages/cad-model/) explains the editable document, evaluation and higher-level data.
-- [GPU](/packages/gpu/) explains the rendering SDK and its scene inputs.
-- [Object API](/packages/api) shows the code facades over these packages.
-- [Viewer](/packages/viewer/) explains the separate review SDK.
-
-These pages describe different interfaces. A code option is not automatically a Studio control. A review file is
-not automatically an editable Studio document. Use the task pages to find the controls and files that Studio supports.
-
-## Know the result's limits
-
-An image shows the displayed result. It does not establish geometric accuracy or manufacturing suitability.
-A process report uses the materials, rows and rules supplied to it. Check its issues and sources before using its
-numbers. [Limits](/reference/limits) gathers the supported scope, and
-[How it is verified](/reference/verification) explains the available checks.
+- [@barocss/cad](/packages/cad/) — pure-TypeScript B-Rep & NURBS kernel.
+- [@barocss/cad-model](/packages/cad-model/) — editable `.bcad` document model, assemblies, drawings & manufacturing.
+- [@barocss/cad-react](/packages/cad-react/) — declarative JSX CAD DSL and React `<CadViewport />` / `<CadDrawing />` SDK.
+- [@barocss/gpu](/packages/gpu/) & [@barocss/viewer](/packages/viewer/) — WebGPU renderer and embeddable review SDK.
+- [Object API](/packages/api) — immutable fluent TypeScript facades over the kernel and document model.
