@@ -69,7 +69,7 @@ const SPECS: Record<string, Spec> = {
   sew: { names: 'any', surfaces: 'any', 'tolerance?': 'num' },
   thicken: { name: 'text', surface: 'any', thickness: 'dim', 'side?': 'enum:normal|reverse|both', 'mode?': 'enum:sampled|exact-planar|exact-cylinder' },
   shell: { parent: 'ref', thickness: 'dim', open: 'names', 'join?': 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
-  draft: { parent: 'ref', faces: 'names1', angle: 'num', 'pull?': 'enum:x|y|z|-x|-y|-z', 'neutral?': 'dim', 'hingeEdge?': 'text' },
+  draft: { parent: 'ref', faces: 'names1', angle: 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
   'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
   'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
   'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left' },
@@ -296,6 +296,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       return FilletSectionSchema.safeParse(v).success ? null : '{"kind": "conic", "rho": 0–1 exclusive} or {"kind": "g2", "tension"?: 0–1 exclusive}';
     }
     case 'vec3': return NonZeroVec3Schema.safeParse(v).success ? null : 'three numbers [x, y, z], not all 0';
+    case 'draft-pull': return (typeof v === 'string' && ['x', 'y', 'z', '-x', '-y', '-z'].includes(v)) || NonZeroVec3Schema.safeParse(v).success ? null : 'x, y, z, -x, -y, -z, or three numbers [x, y, z], not all 0';
     case 'points3': return Array.isArray(v) && v.length >= 2 && v.length <= 1024 && v.every(p => Array.isArray(p) && p.length === 3 && p.every(dim)) ? null : '2 to 1024 [x, y, z] points';
     case 'frame-segments': {
       const index = (x: unknown) => Number.isInteger(x) && (x as number) >= 0;

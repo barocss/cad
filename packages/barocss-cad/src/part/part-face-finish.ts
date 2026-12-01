@@ -13,6 +13,7 @@ import type { CadPartDim, CadPartFeature, Part, Result, Solid } from './part-typ
 import type { Tools } from './part-model.js';
 import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
 import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
+import { draftPlanarWallGroup } from '../features/planar-group-draft.js';
 import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
 import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { pivotPrismWall } from '../features/prism-wall-offset.js';
@@ -335,14 +336,30 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         }
       }
       const neutral = f.neutral === undefined ? undefined : dim(f.neutral as CadPartDim, 'neutral');
-      const pull = f.pull === undefined ? 'z' : f.pull as unknown;
-      if (pull !== 'x' && pull !== 'y' && pull !== 'z' && pull !== '-x' && pull !== '-y' && pull !== '-z') fail('INPUT', 'pull must be x, y or z (a positive coordinate axis), or -x, -y or -z');
-      const circularStock = hinge === undefined && originalCircularDraftStock(f.target, target[0], t);
-      const annularStock = hinge === undefined && !circularStock && originalAnnularDraftStock(f.target, target[0], t);
-      const placedAnnularStock = hinge === undefined && !circularStock && !annularStock && names.length === 4 && originalPlacedXYAnnularDraftStock(f.target, target[0], t);
-      const cardinalCircle = hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
+      const rawPull = f.pull === undefined ? 'z' : f.pull as unknown;
+      const isCardinalPull = rawPull === 'x' || rawPull === 'y' || rawPull === 'z' || rawPull === '-x' || rawPull === '-y' || rawPull === '-z';
+      let vectorPull: Point | undefined;
+      if (!isCardinalPull) {
+        if (Array.isArray(rawPull) && rawPull.length === 3 && rawPull.every(v => typeof v === 'number' && Number.isFinite(v))) {
+          const mag = Math.hypot(rawPull[0], rawPull[1], rawPull[2]);
+          if (mag > 1e-12) vectorPull = [rawPull[0] / mag, rawPull[1] / mag, rawPull[2] / mag];
+        }
+        if (!vectorPull) fail('INPUT', 'pull must be x, y or z (a positive coordinate axis), -x, -y or -z, or a nonzero [dx, dy, dz] vector');
+        if (hinge !== undefined) fail('INPUT', 'Draft about an edge needs one edge name, one face name and an explicit pull from the edge.');
+      }
+      const pull = (isCardinalPull ? rawPull : 'z') as 'x' | 'y' | 'z' | '-x' | '-y' | '-z';
+      const circularStock = !vectorPull && hinge === undefined && originalCircularDraftStock(f.target, target[0], t);
+      const annularStock = !vectorPull && hinge === undefined && !circularStock && originalAnnularDraftStock(f.target, target[0], t);
+      const placedAnnularStock = !vectorPull && hinge === undefined && !circularStock && !annularStock && names.length === 4 && originalPlacedXYAnnularDraftStock(f.target, target[0], t);
+      const cardinalCircle = !vectorPull && hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
       return () => {
         if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)');
+        if (vectorPull) {
+          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const drafted = draftPlanarWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail);
+          if (drafted) return one({ kind: 'brep', brep: drafted });
+          return fail('CAPABILITY', 'Arbitrary-pull Draft requires planar side faces square to the pull on a straight prism.');
+        }
         if (annularStock || placedAnnularStock) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
           const both = names.length === 4, outer = !both && names.every(name => original.faces.some(face => {
@@ -419,6 +436,31 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           if (corner) {
             const result: Solid = { kind: 'brep', brep: corner };
             return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
+          }
+        }
+        // Surface-turning planar wall group solver for adjacent planar walls, holed prisms,
+        // N-sided/rotated upright polygons and interior neutral planes beyond box/hexagon fast paths.
+        if (new Set(names).size === names.length && zN >= box.min[2] - 1e-6 && zN < box.max[2] - 1e-6) {
+          const worldBrep = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const worldCoedges = new Map(worldBrep.coedges.map(c => [c.id, c]));
+          const worldLoops = new Map(worldBrep.loops.map(l => [l.id, l]));
+          const resolvedFaces = names.map(name => worldBrep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name));
+          const allPlanar = resolvedFaces.every(face => face !== undefined && faceGeometry(face).kind === 'plane');
+          if (allPlanar) {
+            const edgeSets = resolvedFaces.map(face => new Set(face!.loops.flatMap(lid => worldLoops.get(lid)!.coedges.map(cid => worldCoedges.get(cid)!.edge))));
+            let hasAdjacent = false;
+            for (let i = 0; i < edgeSets.length && !hasAdjacent; i++) {
+              for (let j = i + 1; j < edgeSets.length && !hasAdjacent; j++) {
+                if ([...edgeSets[i]].some(eid => edgeSets[j].has(eid))) hasAdjacent = true;
+              }
+            }
+            if (hasAdjacent) {
+              const pullVec: Point = pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
+                : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
+                  : pull === '-z' ? [0, 0, -1] : [0, 0, 1];
+              const drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
+              if (drafted) return one({ kind: 'brep', brep: drafted });
+            }
           }
         }
         const brep = brepOf(toZ ? { solid: localSolid } : target[0], at), R = len(sub(box.max, box.min)) + 2;

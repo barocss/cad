@@ -134,7 +134,11 @@ test('drafted extrusions: sloping planes and cones, exact volumes, upright names
     assert.ok(b.faces.some(f => f.name === 'e.top') && b.faces.some(f => f.name === 'e.bottom') && b.faces.some(f => f.name.startsWith('e.side')));
   }
   assert.throws(() => draftedExtrusion({ profile: rect(0, 0, 4, 4), z0: 0, z1: 10, draft: 20, tag: 'e' }), /closes a straight wall/);
-  assert.throws(() => draftedExtrusion({ profile: [{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [10, 0], center: [10, 5], direction: 'ccw' }, { kind: 'line', start: [10, 10] }], z0: 0, z1: 5, draft: 3, tag: 'e' }), /not tangent/);
+  // Non-tangent line-arc joint (3-segment D-like loop) is now supported with exact parabolic seam:
+  const nonTangentLineArc = draftedExtrusion({ profile: [{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [10, 0], center: [10, 5], direction: 'ccw' }, { kind: 'line', start: [10, 10] }], z0: 0, z1: 5, draft: 3, tag: 'e' });
+  assert.equal(checkBrep(nonTangentLineArc, { strict: true }).valid, true);
+  // Non-tangent arc-arc joint remains refused:
+  assert.throws(() => draftedExtrusion({ profile: [{ kind: 'arc', start: [0, -5], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [0, 5], center: [-3, 0], direction: 'ccw' }], z0: 0, z1: 5, draft: 3, tag: 'e' }), /not tangent/);
 });
 
 test('extrude with draft in the part model: up and down, then holes and fillets on it', () => {

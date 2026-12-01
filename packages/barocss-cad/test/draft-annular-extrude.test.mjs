@@ -144,7 +144,7 @@ test('annular Extrude Draft owns helpful angle, joint contact and axis refusals 
   assert.throws(() => evaluateCadPart(far), error => error.code === 'GEOMETRY' && error.feature === 'n1' && /modeling range/.test(error.message));
 });
 
-test('zero annular Draft is byte identical and older loop, placement, downward and binding boundaries remain', () => {
+test('zero annular Draft is byte identical and general holed drafted extrusions now qualify cleanly', () => {
   const explicitZero = doc(0), absent = doc(0); delete absent.features[1].draft;
   assert.deepEqual(evaluateCadPart(explicitZero).outputs[0].brep, evaluateCadPart(absent).outputs[0].brep);
   for (const change of [
@@ -159,9 +159,13 @@ test('zero annular Draft is byte identical and older loop, placement, downward a
     source => { source.features[0].holes = [10, 18].map(x => [{ kind: 'arc', start: [x + 2, 9], center: [x, 9], direction: 'ccw' }]); },
   ]) {
     const source = doc(); change(source); const before = structuredClone(source);
-    assert.throws(() => evaluateCadPart(source), error => error.code === 'CAPABILITY' && /one loop \(no regions or holes\)/.test(error.message)); assert.deepEqual(source, before);
+    const out = evaluateCadPart(source).outputs[0];
+    assert.deepEqual(source, before);
+    assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
     const zero = structuredClone(source); zero.features[1].draft = 0; assert.equal(checkBrep(evaluateCadPart(zero).outputs[0].brep, { strict: true }).valid, true, 'zero path keeps its incumbent inputs');
   }
+  const multiRegion = doc(); multiRegion.features[0].regions = [[[40, 0], [50, 0], [50, 10], [40, 10]].map(start => ({ kind: 'line', start }))];
+  assert.throws(() => evaluateCadPart(multiRegion), error => error.code === 'CAPABILITY' && /one loop/.test(error.message));
   const indexed = doc(); indexed.features[1].sketch = 'n0/0'; assert.throws(() => evaluateCadPart(indexed), error => error.code === 'REFERENCE');
   const rect = doc(50, 3, 1); rect.features[0] = { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 80] };
   assert.equal(checkBrep(evaluateCadPart(rect).outputs[0].brep, { strict: true }).valid, true, 'existing nonannular Extrude keeps its wider angle range');

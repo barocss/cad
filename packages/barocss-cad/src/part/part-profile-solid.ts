@@ -77,13 +77,26 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           return one({ kind: 'brep', brep });
         };
       }
-      if (regions?.length || holes?.length) fail('CAPABILITY', 'a drafted extrude takes one loop (no regions or holes) yet');
+      if (regions?.length) fail('CAPABILITY', 'a drafted extrude takes one loop (holes allowed, no separate regions) yet');
       // Built upwards from the sketch plane, then turned over for a downward extrude (the walls lean
       // away from the sketch plane either way).
       return placed(frame, () => {
         let brep: Brep;
-        try { brep = draftedExtrusion({ profile: outer, z0: 0, z1: Math.abs(h), draft: draft as number, tag: at, id: at, ...(tags ? { sideTags: tags.outer } : {}) }); }
-        catch (cause) { if (cause instanceof BrepError) fail(/not supported yet/.test(cause.message) ? 'CAPABILITY' : 'PARAMETER', cause.message.replace(/^B-rep: drafted extrusion: /, ''), kernelDiagnosticOf(cause)); throw cause; }
+        try {
+          brep = draftedExtrusion({
+            profile: outer,
+            ...(holes?.length ? { holes } : {}),
+            z0: 0,
+            z1: Math.abs(h),
+            draft: draft as number,
+            tag: at,
+            id: at,
+            ...(tags ? { sideTags: tags.outer, ...(tags.holes?.length ? { holeTags: tags.holes } : {}) } : {}),
+          });
+        } catch (cause) {
+          if (cause instanceof BrepError) fail(/not supported yet/.test(cause.message) ? 'CAPABILITY' : 'PARAMETER', cause.message.replace(/^B-rep: drafted extrusion: /, ''), kernelDiagnosticOf(cause));
+          throw cause;
+        }
         return one({ kind: 'brep', brep: transformBrep(brep!, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, h > 0 ? 1 : -1], offset: [0, 0, from] }) });
       });
     }

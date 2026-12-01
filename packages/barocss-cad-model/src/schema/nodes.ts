@@ -235,7 +235,7 @@ export const DraftNodeSchema = NodeExtrasSchema.extend({
   parent: BodyRefSchema,
   faces: z.array(z.string().min(1)).min(1),
   angle: FiniteNumberSchema,
-  pull: SignedAxisSchema.optional(),
+  pull: z.union([SignedAxisSchema, NonZeroVec3Schema]).optional(),
   neutral: DimSchema.optional(),
   hingeEdge: z.string().min(1).optional(),
 });

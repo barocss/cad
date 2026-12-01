@@ -267,7 +267,13 @@ test('Agent Draft treats a supplied neutral coordinate as fixed and preserves ex
   const shown = await previewProposal(pending.state, pending.state.doc.proposals![0].id, evaluate);
   assert.ok('doc' in shown);
   assert.deepEqual(shown.doc.nodes, implicit.state.doc.nodes);
-  for (const values of [{ ...authored, neutral: 'invalid' }, { ...authored, neutralMode: 'auto' }]) {
+  const autoMode = await run({ ...authored, neutralMode: 'auto' });
+  assert.ok(!autoMode.isError, autoMode.content);
+  const autoNode = autoMode.state.doc.nodes.at(-1);
+  assert.ok(autoNode?.kind === 'draft' && autoNode.neutral === undefined);
+  const expectedAuto = 1100 * 40 - 30 * slope * 40 ** 2 + slope ** 2 * 40 ** 3 / 6;
+  assert.ok(Math.abs(volume(autoMode.state.doc) - expectedAuto) < 1e-7);
+  for (const values of [{ ...authored, neutral: 'invalid' }, { ...authored, neutral: 45 }]) {
     const refused = await run(values);
     assert.ok(refused.isError);
     assert.equal(refused.state, base);

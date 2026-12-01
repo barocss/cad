@@ -295,8 +295,11 @@ test('four consecutive hexagon walls Draft about an interior neutral with the or
     assert.throws(() => evaluateCadPart(threeHexagonWalls({ faces, ...options })),
       error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
   }
-  const disconnected = threeHexagonWalls({ faces: ['n1.side0', 'n1.side1', 'n1.side3', 'n1.side4'] });
-  assert.throws(() => evaluateCadPart(disconnected), error => error.code === 'SELECTION' && /neutral plane/.test(error.message));
+  // Two separate adjacent planar pairs succeed when they do not collapse the intervening wall, and refuse collapse with DRAFT_TOPOLOGY_CHANGE:
+  const twoPairsValid = threeHexagonWalls({ faces: ['n1.side0', 'n1.side1', 'n1.side3', 'n1.side4'], angle: 5 });
+  assert.equal(checkBrep(evaluateCadPart(twoPairsValid).outputs[0].brep, { strict: true }).valid, true);
+  const twoPairsCollapsed = threeHexagonWalls({ faces: ['n1.side0', 'n1.side1', 'n1.side3', 'n1.side4'], angle: 10 });
+  assert.throws(() => evaluateCadPart(twoPairsCollapsed), error => error.code === 'GEOMETRY' && /collapse or cross/.test(error.message));
 });
 
 test('five consecutive hexagon walls keep the sixth support and four native compound corners', () => {
@@ -428,12 +431,16 @@ test('adjacent Draft refuses a collapsed box, unsupported neutral planes and non
   assert.throws(() => evaluateCadPart(collapsed), e => e.code === 'GEOMETRY' && /closes a box wall/.test(e.message));
   assert.deepEqual(collapsed, before);
   assert.throws(() => evaluateCadPart(cornerDocument({ neutral: -2 })), e => e.code === 'CAPABILITY' && /neutral plane at the start/.test(e.message));
-  assert.throws(() => evaluateCadPart(cornerDocument({ faces: ['n1.side[e1]', right, back, 'n1.side[e4]'] })), e => e.code === 'CAPABILITY' && /meet along an edge/.test(e.message));
+  // Four box sides at body-end neutral and holed-box adjacent walls now succeed via surface-turning Draft:
+  const fourAtBase = evaluateCadPart(cornerDocument({ faces: ['n1.side[e1]', right, back, 'n1.side[e4]'] })).outputs[0];
+  assert.equal(checkBrep(fourAtBase.brep, { strict: true }).valid, true);
   assert.throws(() => evaluateCadPart(cornerDocument({ faces: [right, right, back] })), e => e.code === 'CAPABILITY' && /meet along an edge/.test(e.message));
   assert.throws(() => evaluateCadPart(cornerDocument({ faces: [right, back, 'n1.top'] })), e => e.code === 'CAPABILITY' && /square to the pull/.test(e.message));
   const holed = cornerDocument({ target: 'h' });
   holed.features.splice(2, 0, { id: 'h', kind: 'hole', target: 'n1', center: [20, 15], radius: 2 });
-  assert.throws(() => evaluateCadPart(holed), e => e.code === 'CAPABILITY' && /meet along an edge/.test(e.message));
+  const holedOut = evaluateCadPart(holed).outputs[0];
+  assert.equal(checkBrep(holedOut.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(holedOut.brep, { strict: true }).topology[0].genus, 1);
 });
 
 test('adjacent box Draft turns both caps around an interior neutral with unchanged shared incidence', () => {
@@ -725,19 +732,24 @@ test('four-side Draft refuses opposing X or Y collapse at either end and end-coo
   }
 });
 
-test('four-side native Draft preserves the omitted or noninterior neutral and unsupported-source refusals', () => {
+test('four-side native Draft preserves out-of-range neutral, duplicate/cap refusals, and admits body-end and holed prisms', () => {
   const rejects = input => {
     const before = structuredClone(input);
     assert.throws(() => evaluateCadPart(input), error => ['CAPABILITY', 'SELECTION'].includes(error.code));
     assert.deepEqual(input, before);
   };
   for (const pull of ['z', '-z']) {
-    const automatic = fourSideBox(10, pull); delete automatic.features.at(-1).neutral; rejects(automatic);
-    for (const neutral of [-1, 0, 40, 41]) rejects(fourSideBox(10, pull, neutral));
+    const automatic = fourSideBox(10, pull); delete automatic.features.at(-1).neutral;
+    assert.equal(checkBrep(evaluateCadPart(automatic).outputs[0].brep, { strict: true }).valid, true);
+    const atEnd = pull === 'z' ? 40 : 0;
+    for (const neutral of [-1, atEnd, 41]) rejects(fourSideBox(10, pull, neutral));
   }
   const duplicate = fourSideBox(); duplicate.features.at(-1).faces = [front, right, back, right]; rejects(duplicate);
   const cap = fourSideBox(); cap.features.at(-1).faces = [front, right, back, 'n1.top']; rejects(cap);
   const holed = fourSideBox();
   holed.features.splice(2, 0, { id: 'h', kind: 'hole', target: 'n1', center: [20, 15], radius: 2 });
-  holed.features.at(-1).target = 'h'; rejects(holed);
+  holed.features.at(-1).target = 'h';
+  const holedOut = evaluateCadPart(holed).outputs[0];
+  assert.equal(checkBrep(holedOut.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(holedOut.brep, { strict: true }).topology[0].genus, 1);
 });

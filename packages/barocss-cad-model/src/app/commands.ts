@@ -57,7 +57,20 @@ import { printerProfile, processProfile } from '../doc/materials';
 import { featureId } from '../doc/ids';
 import { coded, refusal } from '../engine/refusal';
 import { mirrorReplacementPlane } from '../engine/mirrorReplacement';
-import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, draftPulls, originalCylinderDraftSelection, readDraftPull, type DraftPull } from './draftInputs';
+import {
+  decodeDraftPullValue,
+  draftBodyEnd,
+  draftInputs,
+  draftNeutral,
+  draftNeutralDefault,
+  draftNeutralStep,
+  draftPulls,
+  draftPullUnit,
+  encodeDraftPullVector,
+  originalCylinderDraftSelection,
+  type DraftPullValue,
+  type DraftPullVector,
+} from './draftInputs';
 import { splitPlaneHandle } from './splitPlaneHandle';
 import { holeCircleCentreProblem, holeRowSpacingProblem } from './holePatternInput';
 
@@ -362,14 +375,64 @@ function splitPlaneOfPick(ctx: Ctx, pick: FaceSel | undefined): Values | null {
   return { ...face.nativeAxisPlane, planeFace: face.nativePlaneName };
 }
 
-/** The side faces picked for a draft (one body, flat, square to Z), and the extrusion they all are the sides of, if so. */
-function draftOf(ctx: Ctx, pull: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' = 'z', legacy = true): { body: BodyResult; faces: string[]; extrude: number | null } | string {
+/** Infer a tilted pull direction when selected planar faces are perpendicular to a non-cardinal axis. */
+function inferredTiltedPull(ctx: Ctx): DraftPullVector | undefined {
+  const picks = ctx.selection.faces;
+  if (!picks.length || picks.some(f => f.body !== picks[0].body)) return undefined;
+  const body = ctx.bodies[picks[0].body];
+  if (!body) return undefined;
+  const faces = picks.map(f => body.mesh.faces[f.face]);
+  if (faces.some(f => !f || f.kind !== 'plane')) return undefined;
+  const perpToAll = (u: readonly [number, number, number]) =>
+    faces.every(f => Math.abs(f.normal[0] * u[0] + f.normal[1] * u[1] + f.normal[2] * u[2]) <= 1e-6);
+  // Check the originating sketch's tilted plane normal first.
+  const top = refOf(body).node;
+  const node = ctx.doc.nodes[top];
+  if (node?.kind === 'extrude') {
+    const sk = ctx.doc.nodes[node.sketch];
+    if (sk?.kind === 'sketch' && sk.plane) {
+      const n = sk.plane.normal, mag = Math.hypot(n[0], n[1], n[2]);
+      if (mag > 1e-12) {
+        const u: [number, number, number] = [n[0] / mag, n[1] / mag, n[2] / mag];
+        if (perpToAll(u)) return u;
+      }
+    }
+  }
+  // Otherwise derive a shared pull from two non-parallel picked planar faces.
+  for (let i = 0; i < faces.length; i++) {
+    for (let j = i + 1; j < faces.length; j++) {
+      const a = faces[i].normal, b = faces[j].normal;
+      const cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2], cz = a[0] * b[1] - a[1] * b[0];
+      const mag = Math.hypot(cx, cy, cz);
+      if (mag <= 1e-6) continue;
+      let u: [number, number, number] = [cx / mag, cy / mag, cz / mag];
+      const k = Math.abs(u[2]) >= Math.abs(u[1]) && Math.abs(u[2]) >= Math.abs(u[0]) ? 2 : Math.abs(u[1]) >= Math.abs(u[0]) ? 1 : 0;
+      if (u[k] < 0) u = [-u[0], -u[1], -u[2]];
+      if (perpToAll(u)) return u;
+    }
+  }
+  return undefined;
+}
+
+/** The side faces picked for a draft (one body, flat, square to pull), and the extrusion they all are the sides of, if so. */
+function draftOf(ctx: Ctx, pull: DraftPullValue = 'z', legacy = true): { body: BodyResult; faces: string[]; extrude: number | null } | string {
   const picks = ctx.selection.faces; if (!picks.length) return 'Pick side faces of one body to draft (Shift-click for more).';
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
   const body = ctx.bodies[picks[0].body]; if (!body) return 'Pick side faces of one body to draft (Shift-click for more).';
-  const cylinder = originalCylinderDraftSelection(ctx, pull);
-  if (cylinder) return { body, faces: cylinder.faces, extrude: null };
-  const faces = picks.map(f => body.mesh.faces[f.face]), axis = 'xyz'.indexOf(pull.slice(-1));
+  if (typeof pull === 'string') {
+    const cylinder = originalCylinderDraftSelection(ctx, pull);
+    if (cylinder) return { body, faces: cylinder.faces, extrude: null };
+  }
+  const faces = picks.map(f => body.mesh.faces[f.face]);
+  if (typeof pull !== 'string') {
+    const u = draftPullUnit(pull);
+    if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[0] * u[0] + f.normal[1] * u[1] + f.normal[2] * u[2]) > 1e-6)) {
+      return 'A draft takes flat side faces, square to the pull direction.';
+    }
+    const names = faces.flatMap(f => f.name.split('+'));
+    return { body, faces: names, extrude: null };
+  }
+  const axis = 'xyz'.indexOf(pull.slice(-1));
   if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[axis]) > 1e-6)) return `A draft takes flat side faces, square to ${pull.toUpperCase()} (the pull).`;
   const names = faces.flatMap(f => f.name.split('+'));
   // Every side of the extrusion that is the body (nothing after it): that extrusion's own draft.
@@ -379,12 +442,15 @@ function draftOf(ctx: Ctx, pull: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' = 'z', leg
 }
 
 const draftEnds = new WeakMap<StudioDoc, Map<string, number | undefined>>();
-function selectedDraftEnd(ctx: Ctx, pull: DraftPull): number | undefined {
-  const cylinder = originalCylinderDraftSelection(ctx, pull);
-  if (cylinder) return cylinder.end;
+function selectedDraftEnd(ctx: Ctx, pull: DraftPullValue): number | undefined {
+  if (typeof pull === 'string') {
+    const cylinder = originalCylinderDraftSelection(ctx, pull);
+    if (cylinder) return cylinder.end;
+  }
   const body = ctx.bodies[ctx.selection.faces[0]?.body];
   if (!body) return undefined;
-  const key = body.key + '/' + pull, entries = draftEnds.get(ctx.doc) ?? new Map<string, number | undefined>();
+  const pullKey = typeof pull === 'string' ? pull : pull.join(',');
+  const key = body.key + '/' + pullKey, entries = draftEnds.get(ctx.doc) ?? new Map<string, number | undefined>();
   if (!entries.has(key)) entries.set(key, draftBodyEnd(ctx.doc, body.key, pull));
   draftEnds.set(ctx.doc, entries);
   return entries.get(key);
@@ -392,15 +458,17 @@ function selectedDraftEnd(ctx: Ctx, pull: DraftPull): number | undefined {
 
 /** The real draft builder shared by the legacy Z command and explicit public draft options. */
 export function buildDraft(ctx: Ctx, v: Values): StudioDoc {
-  const pull = v.pull === undefined ? 'z' : v.pull;
-  if (pull !== 'x' && pull !== 'y' && pull !== 'z' && pull !== '-x' && pull !== '-y' && pull !== '-z') throw refusal('VALUE', 'Draft pull is x, y, z, -x, -y or -z.');
+  const pull = v.pull === undefined ? 'z' : decodeDraftPullValue(v.pull);
+  if (!pull) throw refusal('VALUE', 'Draft pull is x, y, z, -x, -y, -z, or a nonzero [dx, dy, dz] vector.');
   const hasNeutral = v.neutral !== undefined, neutral = hasNeutral ? Number(v.neutral) : undefined;
   if (hasNeutral && (!Number.isFinite(neutral) || Math.abs(neutral!) > 10000)) throw refusal('VALUE', 'Draft neutral must be a finite coordinate within ±10000 mm.');
   const d = draftOf(ctx, pull, v.pull === undefined && !hasNeutral); if (typeof d === 'string') throw refusal('DRAFT_PICK', d);
   const deg = Number(v.deg); if (!(Number.isFinite(deg) && deg !== 0 && Math.abs(deg) < 45)) throw refusal('DRAFT_ANGLE', 'A draft angle is not 0 and below 45° in size.');
   if (d.extrude !== null) return { ...ctx.doc, nodes: ctx.doc.nodes.map((n, i) => i === d.extrude && n.kind === 'extrude' ? { ...n, draft: deg } : n) };
+  const storedPull: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' | [number, number, number] =
+    typeof pull === 'string' ? pull : [pull[0], pull[1], pull[2]];
   return withNode(ctx.doc, { kind: 'draft', parent: refOf(d.body), faces: d.faces, angle: deg,
-    ...(v.pull !== undefined ? { pull } : {}), ...(hasNeutral ? { neutral: neutral! } : {}) });
+    ...(v.pull !== undefined ? { pull: storedPull } : {}), ...(hasNeutral ? { neutral: neutral! } : {}) });
 }
 
 /** The two faces picked for a face fillet (one body): two flat ones not parallel, or any with a curved one (the kernel takes them or says why not). By name, or why not. */
@@ -658,19 +726,31 @@ const allCommands: Command[] = [
   },
   {
     id: 'draft', label: 'Draft', icon: 'cad-draft', hint: 'Taper the picked side faces for a pull along an axis (+Z unless you choose another): each turns about the body\'s end facing away from the pull (every side of an extrusion, pulled along +Z: its own draft)', group: 'modify', keywords: 'taper draft angle mould mold release pull',
-    // (A face square to some pull axis can be drafted; +Z, the default, keeps the extrusion's own draft and the old node.)
-    available: ctx => { const d = draftOf(ctx); return typeof d !== 'string' || draftPulls.some(p => typeof draftOf(ctx, p, false) !== 'string') ? ok : no(d); },
-    fields: draftInputs,
-    defaults: ctx => ({ deg: 5, pull: draftPulls.find(p => typeof draftOf(ctx, p, false) !== 'string') ?? 'z', neutralMode: 'auto' }),
+    // (A face square to some pull axis or tilted plane normal can be drafted; +Z keeps the extrusion's own draft and legacy node.)
+    available: ctx => {
+      const d = draftOf(ctx);
+      return typeof d !== 'string' || draftPulls.some(p => typeof draftOf(ctx, p, false) !== 'string') || inferredTiltedPull(ctx) !== undefined ? ok : no(d);
+    },
+    fields: ctx => {
+      const cardinal = draftPulls.some(p => typeof draftOf(ctx, p, false) !== 'string');
+      return draftInputs(cardinal ? undefined : inferredTiltedPull(ctx));
+    },
+    defaults: ctx => {
+      const cardinal = draftPulls.find(p => typeof draftOf(ctx, p, false) !== 'string');
+      if (cardinal) return { deg: 5, pull: cardinal, neutralMode: 'auto' };
+      const tilted = inferredTiltedPull(ctx);
+      return { deg: 5, pull: tilted ? encodeDraftPullVector(tilted) : 'z', neutralMode: 'auto' };
+    },
     derive: (ctx, values, changed) => draftNeutralDefault(values, changed, pull => selectedDraftEnd(ctx, pull)),
     steps: (ctx, v) => {
-      const pull = readDraftPull(v.pull), d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
+      const pull = decodeDraftPullValue(v.pull) ?? 'z';
+      const d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
       if (typeof d === 'string') return [{ label: 'Faces', text: d, done: false }];
       if (d.extrude !== null) return [{ label: 'Faces', text: "Every side of the extrusion", done: true }];
       return [{ label: 'Faces', text: d.faces.join(', '), done: true }, draftNeutralStep(v, axis => selectedDraftEnd(ctx, axis))];
     },
     handles: (ctx, v) => {
-      const pull = readDraftPull(v.pull), d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
+      const pull = decodeDraftPullValue(v.pull) ?? 'z', d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
       if (typeof d === 'string') return [];
       const pick = ctx.selection.faces[0], face = pick ? d.body.mesh.faces[pick.face] : undefined;
       if (!face) return [];
@@ -679,8 +759,9 @@ const allCommands: Command[] = [
       return [{ key: 'deg', at, dir: [n[0], n[1], n[2]], scale: 0.5, step: 1, min: -45, max: 45, unit: '°' }];
     },
     build: (ctx, v) => {
-      const pull = readDraftPull(v.pull), neutral = draftNeutral(v);
-      return buildDraft(ctx, { deg: v.deg, ...(pull !== 'z' ? { pull } : {}), ...(neutral !== undefined ? { neutral } : {}) });
+      const pull = decodeDraftPullValue(v.pull) ?? 'z', neutral = draftNeutral(v);
+      const pullValue: string = typeof pull === 'string' ? pull : encodeDraftPullVector(pull);
+      return buildDraft(ctx, { deg: v.deg, ...(pull !== 'z' ? { pull: pullValue } : {}), ...(neutral !== undefined ? { neutral } : {}) });
     },
   },
   {

@@ -1,6 +1,17 @@
 import type { Command, Values } from './commands';
 import { followDraftCornerFillet } from './draftCornerFinish';
-import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, isDraftPull, type DraftPull } from './draftInputs';
+import {
+  decodeDraftPullValue,
+  draftBodyEnd,
+  draftInputs,
+  draftNeutral,
+  draftNeutralDefault,
+  draftNeutralStep,
+  encodeDraftPullVector,
+  isDraftPull,
+  isDraftPullVector,
+  type DraftPullValue,
+} from './draftInputs';
 import { prefixDoc } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
@@ -89,40 +100,48 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
   if (!node || node.hingeEdge !== undefined) return null;
   const pull = node.pull ?? 'z', storedNeutral = node.neutral;
   const coordinate = typeof storedNeutral === 'number' ? storedNeutral : storedNeutral && doc.parameters[storedNeutral.parameter];
-  if (!isDraftPull(pull) || storedNeutral !== undefined && !Number.isFinite(coordinate)) return null;
+  const validPull = isDraftPull(pull) || isDraftPullVector(pull);
+  if (!validPull || storedNeutral !== undefined && !Number.isFinite(coordinate)) return null;
+  const customPull = isDraftPullVector(pull) ? pull : undefined;
+  const encodedPull: string = customPull ? encodeDraftPullVector(customPull) : (pull as string);
   let prefix: StudioDoc | undefined;
-  const ends = new Map<DraftPull, number | undefined>();
-  const automatic = (axis: DraftPull) => {
-    if (!ends.has(axis)) {
+  const ends = new Map<string, number | undefined>();
+  const automatic = (axis: DraftPullValue) => {
+    const cacheKey = typeof axis === 'string' ? axis : axis.join(',');
+    if (!ends.has(cacheKey)) {
       const key = bodyKeyFor(doc.nodes, node.parent.node, node.parent.side);
       let end: number | undefined;
       try { end = draftBodyEnd(prefix ??= prefixDoc(doc, index), key, axis, node); } catch { /* Historical prefix cannot be evaluated. */ }
-      ends.set(axis, end);
+      ends.set(cacheKey, end);
     }
-    return ends.get(axis);
+    return ends.get(cacheKey);
   };
   const defaults = (): Values => ({
-    deg: node.angle, pull, neutralMode: storedNeutral === undefined ? 'auto' : 'fixed',
+    deg: node.angle, pull: encodedPull, neutralMode: storedNeutral === undefined ? 'auto' : 'fixed',
     ...(coordinate === undefined ? {} : { neutral: coordinate }),
   });
   return {
     id: DRAFT_EDIT, label: 'Edit Draft', icon: 'cad-draft', group: 'modify',
     available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Draft in History again.' },
-    fields: draftInputs, defaults,
+    fields: () => draftInputs(customPull), defaults,
     derive: (_ctx, values, changed) => draftNeutralDefault(values, changed, automatic),
     steps: (_ctx, values) => [{ label: 'Faces', text: node.faces.join(', '), done: true }, draftNeutralStep(values, automatic)],
     build: (ctx, values) => {
       if (ctx.doc !== doc) throw refusal('BAD_REFERENCE', 'Open the current Draft in History again.');
-      const { deg, pull: selected } = values;
-      if (!isDraftPull(selected)) throw refusal('VALUE', 'Choose a signed Draft pull axis.');
+      const { deg } = values;
+      const selected = decodeDraftPullValue(values.pull);
+      if (!selected) throw refusal('VALUE', 'Choose a signed Draft pull axis or direction.');
       if (typeof deg !== 'number' || !Number.isFinite(deg) || deg === 0 || Math.abs(deg) >= 45)
         throw refusal('DRAFT_ANGLE', 'Draft angle must be nonzero and below 45° in size.');
       const neutral = draftNeutral(values);
-      if (deg === node.angle && selected === pull && neutral === coordinate) return doc;
+      const samePull = typeof selected !== 'string' && typeof pull !== 'string'
+        ? selected.every((v, k) => v === pull[k])
+        : selected === pull;
+      if (deg === node.angle && samePull && neutral === coordinate) return doc;
       const next = { ...node, angle: deg };
-      if (selected !== pull) {
+      if (!samePull) {
         if (selected === 'z') delete next.pull;
-        else next.pull = selected;
+        else next.pull = typeof selected === 'string' ? selected : [selected[0], selected[1], selected[2]];
       }
       if (neutral === undefined) delete next.neutral;
       else if (neutral !== coordinate) next.neutral = neutral;

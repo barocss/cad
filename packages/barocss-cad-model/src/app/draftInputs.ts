@@ -7,9 +7,39 @@ import { refusal } from '../engine/refusal';
 
 const pulls = ['z', '-z', 'x', '-x', 'y', '-y'] as const;
 export type DraftPull = typeof pulls[number];
+export type DraftPullVector = readonly [number, number, number];
+export type DraftPullValue = DraftPull | DraftPullVector;
 export const draftLabel = (pull: DraftPull): string =>
   (pull.startsWith('-') ? '−' : '+') + pull.slice(-1).toUpperCase();
 export const isDraftPull = (value: unknown): value is DraftPull => pulls.some(pull => pull === value);
+export const isDraftPullVector = (value: unknown): value is DraftPullVector =>
+  Array.isArray(value) && value.length === 3
+  && value.every(v => typeof v === 'number' && Number.isFinite(v))
+  && Math.hypot(value[0], value[1], value[2]) > 1e-12;
+export const encodeDraftPullVector = (v: DraftPullVector): string => `vec:${v[0]},${v[1]},${v[2]}`;
+export function decodeDraftPullValue(value: unknown): DraftPullValue | undefined {
+  if (isDraftPull(value)) return value;
+  if (isDraftPullVector(value)) return [value[0], value[1], value[2]];
+  if (typeof value === 'string' && value.startsWith('vec:')) {
+    const parts = value.slice(4).split(',').map(Number);
+    if (isDraftPullVector(parts)) return [parts[0], parts[1], parts[2]];
+  }
+  return undefined;
+}
+export function draftPullUnit(pull: DraftPullValue): [number, number, number] {
+  if (typeof pull !== 'string') {
+    const mag = Math.hypot(pull[0], pull[1], pull[2]);
+    return [pull[0] / mag, pull[1] / mag, pull[2] / mag];
+  }
+  if (pull === 'x') return [1, 0, 0];
+  if (pull === '-x') return [-1, 0, 0];
+  if (pull === 'y') return [0, 1, 0];
+  if (pull === '-y') return [0, -1, 0];
+  if (pull === '-z') return [0, 0, -1];
+  return [0, 0, 1];
+}
+export const formatDraftPullVector = (v: DraftPullVector): string =>
+  `[${v.map(n => +n.toPrecision(4)).join(', ')}]`;
 export const readDraftPull = (value: unknown): DraftPull => isDraftPull(value) ? value : 'z';
 export const draftPulls = pulls;
 
@@ -75,9 +105,12 @@ export function originalCylinderDraftSelection(ctx: Ctx, pull: DraftPull): { fac
   return { faces: faces.sort(), end: draftEnd(pull, bottom.at, top.at) };
 }
 
-export const draftInputs = (): Field[] => [
+export const draftInputs = (customPull?: DraftPullVector): Field[] => [
   { key: 'deg', label: 'Angle', kind: 'deg', min: -45, max: 45, step: 1 },
-  { key: 'pull', label: 'Pull', kind: 'choice', options: pulls.map(pull => ({ value: pull, label: draftLabel(pull) })) },
+  { key: 'pull', label: 'Pull', kind: 'choice', options: [
+    ...(customPull ? [{ value: encodeDraftPullVector(customPull), label: `Axis ${formatDraftPullVector(customPull)}` }] : []),
+    ...pulls.map(pull => ({ value: pull, label: draftLabel(pull) })),
+  ] },
   { key: 'neutralMode', label: 'Neutral plane', kind: 'choice', options: [
     { value: 'auto', label: 'Body end' }, { value: 'fixed', label: 'Fixed coordinate' },
   ] },
@@ -93,20 +126,21 @@ export function draftNeutral(values: Values): number | undefined {
   return neutral;
 }
 
-export function draftNeutralStep(values: Values, automatic: (pull: DraftPull) => number | undefined) {
-  const pull = readDraftPull(values.pull), axis = pull.slice(-1).toUpperCase();
+export function draftNeutralStep(values: Values, automatic: (pull: DraftPullValue) => number | undefined) {
+  const pull = decodeDraftPullValue(values.pull) ?? 'z';
+  const axis = typeof pull === 'string' ? pull.slice(-1).toUpperCase() : 'Pull';
   let neutral: number | undefined;
   try { neutral = draftNeutral(values); } catch { /* The input is still being edited. */ }
   const fromBody = values.neutralMode !== 'fixed';
   if (fromBody) neutral = automatic(pull);
   return { label: 'Neutral', text: neutral === undefined ? axis + (fromBody
-    ? (pull.startsWith('-') ? ' maximum of original body' : ' minimum of original body')
+    ? (typeof pull === 'string' && pull.startsWith('-') ? ' maximum of original body' : ' minimum of original body')
     : ' world coordinate') : `${axis} = ${neutral} mm`, done: neutral !== undefined || fromBody };
 }
 
-export function draftNeutralDefault(values: Values, changed: readonly string[], automatic: (pull: DraftPull) => number | undefined): Values {
+export function draftNeutralDefault(values: Values, changed: readonly string[], automatic: (pull: DraftPullValue) => number | undefined): Values {
   if (values.neutralMode !== 'fixed' || !changed.includes('neutralMode')) return values;
-  return { ...values, neutral: automatic(readDraftPull(values.pull)) ?? '' };
+  return { ...values, neutral: automatic(decodeDraftPullValue(values.pull) ?? 'z') ?? '' };
 }
 
 interface SavedDraftWall { parent: BodyRef; faces: readonly string[] }
@@ -137,10 +171,21 @@ function cylinderDraftBodyEnd(doc: StudioDoc, target: Brep, wall: SavedDraftWall
 }
 
 /** Exact end of straight stock, or the authored cap of a saved complete cylindrical wall. */
-export function draftBodyEnd(doc: StudioDoc, key: string, pull: DraftPull, wall?: SavedDraftWall): number | undefined {
+export function draftBodyEnd(doc: StudioDoc, key: string, pull: DraftPullValue, wall?: SavedDraftWall): number | undefined {
   try {
     const target = partBreps(doc).find(output => output.key === key)?.brep;
     if (!target || target.faces.some(face => face.surface.kind === 'facets')) return undefined;
+    if (typeof pull !== 'string') {
+      const u = draftPullUnit(pull);
+      let coordinate = Infinity;
+      const include = (point: readonly number[]) => {
+        const s = point[0] * u[0] + point[1] * u[1] + point[2] * u[2];
+        if (s < coordinate) coordinate = s;
+      };
+      for (const vertex of target.vertices) include(vertex.point);
+      for (const edge of target.edges) for (const point of edge.curve.controlPoints) include(point);
+      return Number.isFinite(coordinate) ? coordinate : undefined;
+    }
     const axis = 'xyz'.indexOf(pull.slice(-1)), max = pull.startsWith('-');
     if (target.edges.some(edge => edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2))
       return wall && cylinderDraftBodyEnd(doc, target, wall, pull, axis);
