@@ -141,30 +141,84 @@ function expectedThen(f: CadPartFeature & Record<string, unknown>, t: Tools, exp
 const OBSTRUCTION_MM = 1e-3;
 /** Unit vectors of the two coordinates a hole's `center` is in, for axis k: z → (x, y), x → (y, z), y → (x, z). */
 const HOLE_PLANE_AXES: readonly (readonly [number, number])[] = [[1, 2], [0, 2], [0, 1]];
+/** Normalise a direction vector and snap components within rounding of 0 or ±1 so cardinal axes stay exact. */
+function snapUnit(v: Point): Point {
+  const u = unit(v);
+  return u.map(c => Math.abs(c) < 1e-12 ? 0 : Math.abs(Math.abs(c) - 1) < 1e-12 ? Math.sign(c) : c) as Point;
+}
 /**
- * The free space above a hole's face along its axis (D148b): rays from the face's plane, out along its normal, from the
- * hole's centre and 16 points on its rim and 8 at half its radius, against the body's tessellation (K2's tree); the
- * least hit, or Infinity when nothing is above.
+ * The free space above a hole's planar face along its outward normal (D148b): rays from the face's plane, out along
+ * `dir`, from the hole's centre and 16 points on its rim and 8 at half its radius, against the body's tessellation
+ * (K2's tree); the least hit, or Infinity when nothing is above.
  */
-function clearanceAbove(brep: Brep, k: number, dir: 1 | -1, face: number, c: XY, r: number): number {
+function clearanceAboveFrame(brep: Brep, origin: Point, uAxis: Point, vAxis: Point, dir: Point, c: XY, r: number): number {
   if (profiling) profiling.tessellations++;
-  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), bvh = triangleBvh(mesh.positions, mesh.indices), [a, b] = HOLE_PLANE_AXES[k];
-  const o: Point = [0, 0, 0], d: Point = [0, 0, 0]; d[k] = dir;
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), bvh = triangleBvh(mesh.positions, mesh.indices);
   let least = Infinity;
   for (let s = 0; s < 25; s++) {
     const rad = s === 0 ? 0 : s <= 16 ? r : r / 2, ang = s === 0 ? 0 : s <= 16 ? 2 * Math.PI * (s - 1) / 16 : 2 * Math.PI * (s - 17) / 8;
-    o[a] = c[0] + rad * Math.cos(ang); o[b] = c[1] + rad * Math.sin(ang); o[k] = face;
-    least = Math.min(least, rayHit(bvh, o, d, 1e-9));
+    const u = c[0] + rad * Math.cos(ang), v = c[1] + rad * Math.sin(ang);
+    const o: Point = [
+      origin[0] + uAxis[0] * u + vAxis[0] * v,
+      origin[1] + uAxis[1] * u + vAxis[1] * v,
+      origin[2] + uAxis[2] * u + vAxis[2] * v,
+    ];
+    least = Math.min(least, rayHit(bvh, o, dir, 1e-9));
   }
   return least;
 }
-/** A named planar face of a body square to coordinate axis k: its plane's coordinate and the side its outward normal faces (D148). */
-function holeFace(brep: Brep, name: string, k: number, fail: (code: CadPartErrorCode, detail: string) => never): { at: number; side: 'min' | 'max' } {
-  const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
-  if (!face) return fail('REFERENCE', `no face ${name} on the target`);
-  const g = faceGeometry(face);
-  if (g.kind !== 'plane' || Math.abs(Math.abs(g.n[k]) - 1) > 1e-9) return fail('SELECTION', `${name} is not a flat face square to the hole's axis`);
-  return { at: g.o[k], side: g.n[k] > 0 ? 'max' : 'min' };
+function clearanceAbove(brep: Brep, k: number, dir: 1 | -1, face: number, c: XY, r: number): number {
+  const [a, b] = HOLE_PLANE_AXES[k];
+  const origin: Point = [0, 0, 0], uAxis: Point = [0, 0, 0], vAxis: Point = [0, 0, 0], n: Point = [0, 0, 0];
+  origin[k] = face; uAxis[a] = 1; vAxis[b] = 1; n[k] = dir;
+  return clearanceAboveFrame(brep, origin, uAxis, vAxis, n, c, r);
+}
+type HoleStart =
+  | { readonly kind: 'cardinal'; readonly axis: CadPartAxis; readonly k: number; readonly at: number; readonly side: 'min' | 'max' }
+  | { readonly kind: 'oblique'; readonly origin: Point; readonly uAxis: Point; readonly vAxis: Point; readonly normal: Point; readonly planeDist: number };
+/**
+ * Resolve a named planar face of a body for a hole (D148, #1168).
+ * When `explicitAxis` is provided, the face must be planar and square to that coordinate axis.
+ * When `explicitAxis` is omitted, the drilling direction is derived from the face's outward normal:
+ * cardinal normals (±X, ±Y, ±Z) resolve to the corresponding coordinate axis and side; arbitrary oblique
+ * planar faces resolve to a canonical right-handed plane frame (horizontal uAxis, up-slope vAxis, outward normal).
+ */
+function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartAxis | null, fail: (code: CadPartErrorCode, detail: string) => never): HoleStart {
+  const exact = brep.faces.filter(x => x.name === name);
+  const matched = exact.length ? exact : brep.faces.filter(x => (x.name ?? '').split('#')[0] === name);
+  if (!matched.length) return fail('REFERENCE', `no face ${name} on the target`);
+  let baseOrigin: Point | null = null, baseNormal: Point | null = null;
+  for (const face of matched) {
+    const g = faceGeometry(face);
+    if (g.kind !== 'plane') {
+      return fail('SELECTION', explicitAxis !== null ? `${name} is not a flat face square to the hole's axis` : `${name} is not a flat face`);
+    }
+    if (!g.o.every(Number.isFinite) || !g.n.every(Number.isFinite) || !(len(g.n) > 1e-12)) {
+      return fail('SELECTION', `${name} does not have a valid planar normal`);
+    }
+    const n = snapUnit(g.n);
+    if (!baseNormal || !baseOrigin) {
+      baseNormal = n; baseOrigin = g.o;
+    } else if (dot(n, baseNormal) < 1 - 1e-6 || Math.abs(dot(sub(g.o, baseOrigin), baseNormal)) > 1e-5) {
+      return fail('SELECTION', `${name} is ambiguous: matched faces do not share one plane`);
+    }
+  }
+  const n = baseNormal!, o = baseOrigin!;
+  if (explicitAxis !== null) {
+    const k = 'xyz'.indexOf(explicitAxis);
+    if (Math.abs(Math.abs(n[k]) - 1) > 1e-9) return fail('SELECTION', `${name} is not a flat face square to the hole's axis`);
+    return { kind: 'cardinal', axis: explicitAxis, k, at: o[k], side: n[k] > 0 ? 'max' : 'min' };
+  }
+  const k = [0, 1, 2].find(i => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
+  if (k !== undefined) {
+    return { kind: 'cardinal', axis: (['x', 'y', 'z'] as const)[k], k, at: o[k], side: n[k] > 0 ? 'max' : 'min' };
+  }
+  const h = Math.hypot(n[0], n[1]);
+  const uAxis = snapUnit([-n[1] / h, n[0] / h, 0]);
+  const vAxis = snapUnit(cross(n, uAxis));
+  const planeDist = dot(o, n);
+  const origin: Point = [n[0] * planeDist, n[1] * planeDist, n[2] * planeDist];
+  return { kind: 'oblique', origin, uAxis, vAxis, normal: n, planeDist };
 }
 function bounds(s: Solid): { min: Point; max: Point } {
   const min: Point = [Infinity, Infinity, Infinity], max: Point = [-Infinity, -Infinity, -Infinity];
@@ -889,7 +943,8 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'blind-drill-hole': return blindDrillHoleOperation(f, t, { brepOf, boolean, bounds, clearanceAbove });
     case 'hole': {
       const target = solids(f.target, 'target'), c = xy(f.center as CadPartPoint2, 'center'), r = dim(f.radius as CadPartDim, 'radius', true);
-      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true), axis = f.axis === undefined ? 'z' : axisOf(f.axis);
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const explicitAxis = f.axis === undefined ? null : axisOf(f.axis);
       const named = f.face === undefined ? null : f.face;
       if (named !== null && (typeof named !== 'string' || !named)) fail('INPUT', 'face must be a face name');
       const given = f.side;
@@ -899,14 +954,61 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       if (csk !== null && depth !== null && !(depth > csk / 2 - r))
         fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the 90° countersink depth (${csk / 2 - r} mm)`);
       return () => carrySheet(many(target.map(p => {
+        const box = bounds(p.solid);
+        // (The face drilled into: when `face` is named and `axis` is omitted, derive the drilling direction from the
+        // face's outward normal — cardinal ±X/±Y/±Z or any oblique planar face (#1168). From a named face the tool
+        // reaches past it by 1 % of the depth, at most 1 mm, and at most half the free space above the face over the
+        // hole (D148b: a lip or an overhang there stays whole); from the extreme, 1 mm as before.)
+        const start = named === null ? null : resolveHoleFace(brepOf(p, at), named, explicitAxis, fail);
+        if (start?.kind === 'oblique') {
+          if (given !== undefined) fail('INPUT', `side ${given} cannot be used with oblique face ${named}, which drills inward along its normal`);
+          const { origin, uAxis, vAxis, normal, planeDist } = start;
+          let loRel = Infinity, hiRel = -Infinity;
+          for (let i = 0; i < 8; i++) {
+            const corner: Point = [i & 1 ? box.max[0] : box.min[0], i & 2 ? box.max[1] : box.min[1], i & 4 ? box.max[2] : box.min[2]];
+            const proj = dot(corner, normal) - planeDist;
+            if (proj < loRel) loRel = proj;
+            if (proj > hiRel) hiRel = proj;
+          }
+          let over = 1, freeAbove: number | null = null;
+          if (depth !== null) {
+            let free = clearanceAboveFrame(brepOf(p, at), origin, uAxis, vAxis, normal, c, r);
+            if (csk !== null) free = Math.min(free, clearanceAboveFrame(brepOf(p, at), origin, uAxis, vAxis, normal, c, csk / 2));
+            if (free < OBSTRUCTION_MM) fail('GEOMETRY', `[OBSTRUCTED_ABOVE] material ${+free.toPrecision(3)} mm above ${named} over the hole at (${c[0]}, ${c[1]}): a blind hole from that face would cut it`);
+            freeAbove = free;
+            over = Math.min(1, 0.01 * depth, free / 2);
+          }
+          const [h0, h1] = depth === null ? [loRel - 1, hiRel + 1] : [-depth, over];
+          const cylinder = prismaticFromProfile({ outer: [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }], height: h1 - h0, from: h0, tag: at });
+          const frameMatrix: BrepAffine['matrix'] = [
+            uAxis[0], vAxis[0], normal[0],
+            uAxis[1], vAxis[1], normal[1],
+            uAxis[2], vAxis[2], normal[2],
+          ];
+          const tool: Solid = { kind: 'brep', brep: transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: frameMatrix, offset: origin }) };
+          const out = boolean(p.solid, tool, 'difference', at);
+          const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
+          if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) normal to ${named} misses the target`);
+          if (csk === null) return out;
+          // 90° countersink cone aligned to the oblique face: cone local (x, y, z) -> (uAxis, -normal, vAxis), det = +1.
+          const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = R - r;
+          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+          const coneMatrix: BrepAffine['matrix'] = [
+            uAxis[0], -normal[0], vAxis[0],
+            uAxis[1], -normal[1], vAxis[1],
+            uAxis[2], -normal[2], vAxis[2],
+          ];
+          const coneOffset: Point = [
+            origin[0] + uAxis[0] * c[0] + vAxis[0] * c[1],
+            origin[1] + uAxis[1] * c[0] + vAxis[1] * c[1],
+            origin[2] + uAxis[2] * c[0] + vAxis[2] * c[1],
+          ];
+          const placedCone = transformBrep(cone, { matrix: coneMatrix, offset: coneOffset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
+          return boolean(out, { kind: 'brep', brep: placedCone }, 'difference', at);
+        }
         // The tool: a cylinder along local z over [h0, h1], centred at local (c1, c2), turned onto the axis
         // by a cyclic permutation (x: local x, y, z → world y, z, x; y: → world z, x, y).
-        const box = bounds(p.solid), k = 'xyz'.indexOf(axis), hi = box.max[k], lo = box.min[k];
-        // (The face drilled into: the named planar face's plane, its outward normal along ±axis the side; else the
-        // target's extreme on `side`. From a named face the tool reaches past it by 1 % of the depth, at most 1 mm, and at
-        // most half the free space above the face over the hole (D148b: a lip or an overhang there stays whole); from the
-        // extreme, 1 mm as before.)
-        const start = named === null ? null : holeFace(brepOf(p, at), named, k, fail);
+        const axis = start ? start.axis : explicitAxis ?? 'z', k = start ? start.k : 'xyz'.indexOf(axis), hi = box.max[k], lo = box.min[k];
         const side = start ? start.side : given ?? 'max';
         if (start && given !== undefined && given !== start.side) fail('INPUT', `side ${given} does not match ${named}, which faces ${start.side === 'max' ? '+' : '-'}${axis}`);
         const face = start ? start.at : side === 'max' ? hi : lo;

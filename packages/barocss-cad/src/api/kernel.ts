@@ -56,12 +56,15 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
     }
     case 'hole': {
       // (As the studio's hole command writes it: the axis and side from the face's normal — Z and the far side left
-      // out — and the face it goes into by name, D148.)
+      // out — and the face it goes into by name, D148; oblique planar faces omit axis/side so the kernel derives them.)
       const on = output(doc, body!), face = selectionOf(on).faces().list().find(f => f.name === spec.face);
-      if (!face) throw refuse('FACE_NOT_FLAT', `no flat face ${spec.face} on the body`);
+      if (!face || face.kind !== 'plane') throw refuse('FACE_NOT_FLAT', `no flat face ${spec.face} on the body`);
       const k = [0, 1, 2].find(i => Math.abs(Math.abs(face.normal[i]) - 1) < 1e-6);
-      if (k === undefined) throw refuse('FACE_NOT_FLAT', `a hole goes into a face facing ±X, ±Y or ±Z; ${face.name} does not`);
-      const axis = AXES[k], side = face.normal[k] > 0 ? 'max' : 'min', { d, x, y, depth } = spec.values;
+      const { d, x, y, depth } = spec.values;
+      if (k === undefined) {
+        return [{ id: nextId(doc, 'hole'), kind: 'hole', target: on.id, center: [x, y], radius: d / 2, face: face.name, ...(depth !== undefined ? { depth } : {}) }];
+      }
+      const axis = AXES[k], side = face.normal[k] > 0 ? 'max' : 'min';
       return [{ id: nextId(doc, 'hole'), kind: 'hole', target: on.id, center: [x, y], radius: d / 2, ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: face.name, ...(depth !== undefined ? { depth } : {}) }];
     }
     case 'fillet': {

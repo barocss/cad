@@ -34,7 +34,7 @@ test('D148: the face is a name, so a parameter edit moves the hole with it; refu
   const doc = h => D([...stepped(h), { id: 'h', kind: 'hole', target: 'u', center: [10, 10], radius: 3, depth: 6, face: 'b.top' }]);
   for (const h of [8, 10, 15]) { const base = volume(D(stepped(h))), v = volume(doc(h)); assert.ok(Math.abs(base - v - Math.PI * 9 * 6) <= 1e-9 * base, `block ${h}`); }
   assert.equal(code(D([...stepped(), { id: 'h', kind: 'hole', target: 'u', center: [10, 10], radius: 3, depth: 6, face: 'b.nope' }])), 'REFERENCE');
-  assert.equal(code(D([...stepped(), { id: 'h', kind: 'hole', target: 'u', center: [10, 10], radius: 3, depth: 6, face: 'b.side0' }])), 'SELECTION');
+  assert.equal(code(D([...stepped(), { id: 'h', kind: 'hole', target: 'u', axis: 'z', center: [10, 10], radius: 3, depth: 6, face: 'b.side0' }])), 'SELECTION');
   assert.equal(code(D([...stepped(), { id: 'h', kind: 'hole', target: 'u', center: [10, 10], radius: 3, depth: 6, face: 'b.top', side: 'min' }])), 'INPUT');
 });
 
