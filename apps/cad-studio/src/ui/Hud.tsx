@@ -43,6 +43,8 @@ import { LinearSpanSpacing } from './LinearSpanSpacing';
 import { sweepPathFeedback } from '../app/sweepPathFeedback';
 import { loftTwoGuideFeedback } from '../app/loftTwoGuideFeedback';
 import { loftGuideFeedback } from '../app/loftGuideFeedback';
+import { ContactStopHudRow } from './ContactStopControl';
+import type { ContactStopController } from '../viewport/useContactStopController';
 
 /** The HUD's field box: 26 px, the studio's mono type, the accent ring when focused. */
 const FIELD = 'h-[26px]! w-full px-1.5! text-xs! font-medium [font-family:var(--mono)] bg-[var(--bg)] focus-visible:ring-1 focus-visible:ring-primary';
@@ -64,11 +66,12 @@ interface Props {
   onApplySafeRepair?(repair: SafeLimitRepair, resolved: ResolvedFeatureDiagnostic): void;
   onAskAiRepair?(resolved: ResolvedFeatureDiagnostic): void;
   onFocusDiagnosticEntity?(entity: ResolvedDiagnosticEntity, resolved: ResolvedFeatureDiagnostic): void;
+  contactStop?: ContactStopController;
 }
 
 /** The floating command HUD: few fields, keyboard-first, with the kernel’s answer inline. (G12f: its fields, choices and
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
-export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity }: Props) {
+export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
   const active = useStoreValue(store);
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
@@ -303,6 +306,7 @@ export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApp
           const { type, d, depth, cd, ch, csd } = defaults;
           return onHoleOptions(active, { type, d, depth, cd, ch, csd });
         }} /> : null}
+      {active.cmd.id === 'move' && contactStop && <ContactStopHudRow controller={contactStop} />}
       {active.cmd.id === 'fill-feature-pattern' && <FillPatternHints />}
       {active.cmd.id === PLACE_ON_FACE && placeOnFaceActions && (
         <div className="hud-steps" role="group" aria-label="Place on face quick controls">

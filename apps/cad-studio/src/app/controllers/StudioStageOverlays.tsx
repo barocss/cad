@@ -57,7 +57,7 @@ export function StudioStageOverlays({
     sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
     mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
-    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, robotMotion,
+    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
     toggleSuppress, reorder, deleteNode,
@@ -265,7 +265,7 @@ export function StudioStageOverlays({
           vertexMove: sectionVertex.controls,
         }}
         analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
-        picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection }}
+        picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, setSelection }}
         explodeStore={robotMotion.explodeStore}
       />
 

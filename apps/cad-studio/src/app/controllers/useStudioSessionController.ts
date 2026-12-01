@@ -22,6 +22,7 @@ import { pickPlacedPart } from '../../assembly/groundSelection';
 import { hostsOf, singleTop, viewportInstanceSelection } from '../../assembly/nestedSelection';
 import { useAssembly } from '../../assembly/useAssembly';
 import { useInstanceGizmo } from '../../assembly/useInstanceGizmo';
+import { useContactStopController } from '../../viewport/useContactStopController';
 import { isLocalTaskRunHost, retiresTaskRunReview } from '../../chat/taskRunOffer';
 import { useAiRuntime } from '../../chat/useAiRuntime';
 import { useApprovalEvidenceAttachment } from '../../chat/useApprovalEvidenceAttachment';
@@ -643,6 +644,7 @@ export function useStudioSessionController() {
     source: { docNow, openIntent, workerSessionNow, workerSession, opening: () => project.opening() },
     available: !bomOpen && !libraryOpen && !paramsOpen && !variantsOpen && !rebuildOpen && !rendering && !drawing && !sketch && !active,
   });
+  const contactStop = useContactStopController();
   const selectedTopId = singleTop(instanceSel);
   const instanceGizmoSession = useMemo(() => ({}), [docGeneration, workerSession]);
   const instanceGizmoOpen = openIntent.current;
@@ -655,6 +657,7 @@ export function useStudioSessionController() {
       && workerSessionNow.current === workerSession && !project.opening(),
     commit: commitInstances,
     commitAssembly,
+    contactStop,
   });
   const [previewInstances, setPreviewInstances] = useState<readonly PartInstance[] | null>(null);
   const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances, previewInstances);
@@ -1421,6 +1424,7 @@ export function useStudioSessionController() {
     },
     command: { active, ctx, setActive, handleDrag, previewFor, readActive: activeStore.get },
     drag: { bodyDrag, setBodyDrag },
+    contactStop,
     lifecycle: { previewBodies, retirePreview: commandPreview.retire, clearApply: commandApply.clearApply },
   });
   sectionBoxRef.current = sectionBox;
@@ -1869,7 +1873,7 @@ export function useStudioSessionController() {
     rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen, versionsOpen, cutListView, setCutListView,
     help, setHelp, palette, setPalette, historyOpen, setHistoryOpen, failingOnly, setFailingOnly,
     decidedShown, setDecidedShown, browserOpen, toggleBrowser, theme, setTheme,
-    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, material, setMaterial,
+    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, material, setMaterial,
     // Command, sketch, notices
     active, activeStore, setActive, sketch, setSketch, sketchGeneration, sketchModeButton,
     previewBodies, setPreviewBodies, cutDraft, historyMenu, setHistoryMenu,

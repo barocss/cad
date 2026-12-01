@@ -13,6 +13,7 @@ import { moveBodyIndex, moveVertexPair } from '@barocss/cad-model/app/moveComman
 import { rotateBodyIndex } from '@barocss/cad-model/app/rotateCommand';
 import type { Active } from '../app/commandState';
 import type { FeatureHandle, ScalarHandleDraft, TransformGizmo } from './gizmo';
+import type { ContactStopController } from './useContactStopController';
 import { alignMove, previewMatrix } from '@barocss/cad-model/assembly/drag';
 type BodyDrag = { matrix: Float64Array; settling: boolean } | null;
 interface CommandGizmoOptions {
@@ -22,10 +23,11 @@ interface CommandGizmoOptions {
   historyFillet?: { receipt?: HistoryFilletReceipt; eligible: boolean; pending?: Exclude<FeatureHandle['historyFilletProofPending'], true> };
   splitSource?: { evidence: Ctx['splitSourceBounds']; canStart(evidence: Ctx['splitSourceBounds']): boolean };
   drag: { bodyDrag: BodyDrag; setBodyDrag: Dispatch<SetStateAction<BodyDrag>> };
+  contactStop?: ContactStopController;
   retireScalarDraft(): void;
 }
 /** Command gizmos and dimension handles share the original drag refs and central command store. */
-export function useCommandGizmos({ model, command, context, drag, splitSource, historyFillet, retireScalarDraft }: CommandGizmoOptions) {
+export function useCommandGizmos({ model, command, context, drag, splitSource, historyFillet, contactStop, retireScalarDraft }: CommandGizmoOptions) {
   const { doc, evaluated, bodies, selection, marker, editNode } = model;
   const { active, readActive, ctx, setActive, handleDrag, previewFor } = command;
   const { sketch, rendering, drawing, measure, assemblyDraft, instanceCount, snapStep } = context;
@@ -49,11 +51,19 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       const point = moveVertexPair(active.ctx)?.[0].at ?? [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
       return { origin: [point[0] + v[0], point[1] + v[1], point[2] + v[2]], move: [0, 1, 2],
         onMove: (delta, done) => {
-          const from = begin(), raw: Vec3 = [Number(from.x) + delta[0], Number(from.y) + delta[1], Number(from.z) + delta[2]];
+          const from = begin();
+          const startOffset: Vec3 = [Number(from.x), Number(from.y), Number(from.z)];
+          const raw: Vec3 = [startOffset[0] + delta[0], startOffset[1] + delta[1], startOffset[2] + delta[2]];
           // Lined up with the other bodies' sides and middles when it comes close (2 % of its size, at least 1 mm).
-          const size = Math.max(...[0, 1, 2].map(k => max[k] - min[k])), others = bodies.filter((_, i) => i !== cmdBody).map(b => b.mesh.bounds);
-          const next = alignMove({ min, max }, others, raw, delta.map(v => v !== 0), Math.max(1, size * 0.02)).move;
+          const size = Math.max(...[0, 1, 2].map(k => max[k] - min[k]));
+          const otherBodies = bodies.filter((_, i) => i !== cmdBody);
+          const others = otherBodies.map(b => b.mesh.bounds);
+          const aligned = alignMove({ min, max }, others, raw, delta.map(v => v !== 0), Math.max(1, size * 0.02)).move;
+          const next = contactStop
+            ? contactStop.resolveMove({ moving: bodies[cmdBody], obstacles: otherBodies, startOffset, targetOffset: aligned })
+            : aligned;
           show({ x: next[0], y: next[1], z: next[2] }, previewMatrix({ kind: 'move', delta: next }), done);
+          return [next[0] - startOffset[0], next[1] - startOffset[1], next[2] - startOffset[2]];
         } };
     }
     if (active.cmd.id === 'scale') {
@@ -176,6 +186,6 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       } }];
   }) : [];
   const settleDrag = () => { if (bodyDrag?.settling && active && previewFor.current === JSON.stringify(active.values)) setBodyDrag(null); };
-  const resetDrag = () => { setBodyDrag(null); dragFrom.current = null; handleDrag.current = null; };
+  const resetDrag = () => { setBodyDrag(null); dragFrom.current = null; handleDrag.current = null; contactStop?.clearFeedback(); };
   return { gizmo, handles, cmdBody, settleDrag, resetDrag };
 }

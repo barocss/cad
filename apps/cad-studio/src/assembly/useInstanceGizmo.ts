@@ -5,6 +5,7 @@ import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { TransformGizmo } from '../viewport/gizmo';
+import type { ContactStopController } from '../viewport/useContactStopController';
 
 type Gesture = { owner: string; pointerId: number };
 type Preview = { id: string; key: string; drag: InstanceDrag } & (
@@ -24,13 +25,14 @@ interface Options {
   sourceCurrent(): boolean;
   commit(instances: PartInstance[]): boolean;
   commitAssembly?: (instances: PartInstance[], mates: Mate[]) => boolean;
+  contactStop?: ContactStopController;
 }
 
 let instanceGizmoSession = 0;
 
 // Preview a selected occurrence in world axes (or smoothly along its Path/Slot mate). A release commits through the normal assembly edit.
 export function useInstanceGizmo({
-  doc, selectedId, enabled, bodies, instanceBodies, freedom, tableFor, documentSession, open, sourceCurrent, commit, commitAssembly,
+  doc, selectedId, enabled, bodies, instanceBodies, freedom, tableFor, documentSession, open, sourceCurrent, commit, commitAssembly, contactStop,
 }: Options) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const gestureNow = useRef<Gesture | null>(null);
@@ -180,13 +182,18 @@ export function useInstanceGizmo({
     onMove: (raw, done, pointerId) => {
       const gesture = held(pointerId);
       if (!gesture) return;
-      const others = [
-        ...bodies.map(body => body.mesh.bounds),
-        ...[...instanceBodies].filter(([id]) => id !== selected.id).flatMap(([, part]) => part.bodies.map(body => body.mesh.bounds)),
+      const otherBodies = [
+        ...bodies,
+        ...[...instanceBodies].filter(([id]) => id !== selected.id).flatMap(([, part]) => part.bodies),
       ];
+      const others = otherBodies.map(body => body.mesh.bounds);
       const tolerance = Math.max(1, Math.max(...max.map((value, axis) => value - min[axis])) * 0.02);
-      const delta = alignMove({ min, max }, others, raw, raw.map(value => value !== 0), tolerance).move;
+      const aligned = alignMove({ min, max }, others, raw, raw.map(value => value !== 0), tolerance).move;
+      const delta = contactStop
+        ? contactStop.resolveMove({ moving: entry.bodies, obstacles: otherBodies, startOffset: [0, 0, 0], targetOffset: aligned })
+        : aligned;
       place(gesture, { kind: 'move', delta }, done);
+      return delta;
     },
     onTurn: (axis, degrees, done) => {
       const gesture = held();

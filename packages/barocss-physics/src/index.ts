@@ -6,3 +6,6 @@ export type { CapsuleQueryBoxV1, CapsuleQuerySceneV1, CapsuleSweepInputV1, Capsu
 
 export { createUprightCapsuleController } from './character-controller.js';
 export type { CapsuleControllerConfigV1, CapsuleControllerStepV1, CapsuleControllerStateV1, CapsuleControllerSupportV1, CapsuleControllerAssistV1, UprightCapsuleController } from './character-controller.js';
+
+export { buildContactStopBvh, getCachedContactStopBvh, minDistanceBetweenBvhs, querySweptContact } from './contact-stop.js';
+export type { BvhDistanceResult, ContactStopBvh, ContactStopMesh, SweptContactHit, SweptContactQueryInput, Vec3Tuple } from './contact-stop.js';

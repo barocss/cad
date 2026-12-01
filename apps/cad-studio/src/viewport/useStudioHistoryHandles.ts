@@ -7,7 +7,7 @@ import { useCommandGizmos } from './useCommandGizmos';
 type GizmoOptions = Parameters<typeof useCommandGizmos>[0];
 type SplitOptions = Parameters<typeof useSplitSourceBounds>[0];
 type FilletOptions = Parameters<typeof useHistoryFilletRadius>[0];
-interface Options extends Pick<GizmoOptions, 'model' | 'context' | 'drag'> {
+interface Options extends Pick<GizmoOptions, 'model' | 'context' | 'drag' | 'contactStop'> {
   command: GizmoOptions['command'] & { readActive: NonNullable<GizmoOptions['command']['readActive']> };
   source: Pick<SplitOptions['source'], 'commandDoc' | 'variant' | 'fresh' | 'busy' | 'instances' | 'inPlace'> &
     Pick<FilletOptions, 'worker' | 'open' | 'scope'> & {
@@ -21,7 +21,7 @@ interface Options extends Pick<GizmoOptions, 'model' | 'context' | 'drag'> {
 }
 
 /** Read original History geometry before offering a handle, and retire drags when their source changes. */
-export function useStudioHistoryHandles({ model, command, source, context, drag, enabled, ownership, lifecycle }: Options) {
+export function useStudioHistoryHandles({ model, command, source, context, drag, contactStop, enabled, ownership, lifecycle }: Options) {
   const { doc, evaluated, bodies, marker, editNode } = model;
   const { active, readActive, setActive } = command;
   const { commandDoc, engine, worker, open, variant, fresh, busy, instances, inPlace, scope, nextRevision } = source;
@@ -46,7 +46,7 @@ export function useStudioHistoryHandles({ model, command, source, context, drag,
     setActive(current => current === running ? null : current);
   });
   const gizmos = useCommandGizmos({
-    model, command, context, drag, historyFillet,
+    model, command, context, drag, contactStop, historyFillet,
     retireScalarDraft: () => { lifecycle.retirePreview(); lifecycle.clearApply(); },
     splitSource: { evidence: splitSource, canStart: evidence => {
       const running = readActive();
