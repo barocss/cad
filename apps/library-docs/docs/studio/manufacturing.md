@@ -82,6 +82,10 @@ slicer.
 Writing a 3MF file does not run or pass the manufacturability report. Check the report separately before sending
 the file to the slicer; exported bodies and orientation do not certify the print settings or machine program.
 
+## CNC skipped operations and tool refusal diagnostics
+
+In the CAM preview, any machining operation that cannot reach a pocket, exceeds flute length, or violates tool clearance is surfaced explicitly with its skipped reason rather than silently omitted from the toolpath. Stock and overcut overlays render with depth-bias separation so coplanar inspection faces stay crisp while orbiting.
+
 ## Quote package
 
 **Quote package** in the library panel downloads the part as STEP, its manufacturability report and the request

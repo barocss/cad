@@ -168,6 +168,13 @@ opens; a copied output alone does not carry that provider.
 
 ![Editing a reopened cylindrical wrap in Studio at 1024 by 768 pixels](/shots/studio/cylindrical-wrap.png)
 
+### Qualified solid profiles, draft, loft and split boundaries
+
+- Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
+- Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces.
+- Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains.
+- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume across both resulting halves.
+
 ## Patterns and Booleans
 
 - **Linear pattern** (<kbd>P</kbd>), **Circular pattern** and **Mirror** (<kbd>M</kbd>) copy a body in a row, round

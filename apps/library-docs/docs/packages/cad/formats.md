@@ -61,6 +61,9 @@ export function prepareDxf(drawing: DxfDocument) {
   A face that goes once round its axis is cut along a new edge. Other offset bases, nested offsets, unsupported boundary curves and singular cylinder offsets are refused by name.
   A non-positive resulting cylinder radius is not repaired. `stepMeshes(text)` reads a file of AP242 tessellated meshes only.
 
+- **Multi-level STEP assemblies.** STEP import and export preserve multi-level assembly definitions, shared part instances, and rigid placement transforms across round-trips rather than flattening every occurrence into unlinked bodies.
+- **Zero-RegExp Part 21 parsing.** STEP real/point formatting and Part 21 token parsing run on a dedicated scanner with zero RegExp backtracking overhead for large assemblies.
+
 <<< @/../samples/cad-formats.test.mjs#step
 
 With `each: true`, the `import` feature makes each solid in the file its own part (`id/k`), in file order.
@@ -80,6 +83,9 @@ In the studio, IGES is for curves and surfaces you edit directly, not solids. Se
   triangles as a faceted body.
 
 STL carries triangles only: no units, colours, names or exact curves.
+
+- **Unit scaling and malformed refusal.** Binary and ASCII STL readers support explicit unit scaling (`mm`, `cm`, `m`, `in`) and refuse truncated buffers, non-finite coordinates, or malformed headers with typed diagnostics instead of silently dropping triangles.
+- **Approximation disclosure.** Exporting a curved B-rep to STL approximates exact analytic/NURBS faces as triangles; Studio surfaces triangle count and chordal approximation metadata alongside the export.
 
 Omitting `segmentsPerQuarter` from `exportStl` uses 16.
 This dimensionless tessellation setting is not a millimetre tolerance or a guarantee of geometric error.
