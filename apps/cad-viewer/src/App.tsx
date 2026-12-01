@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
-import { CadViewport } from '@barocss/cad-react/sdk';
 import type { Viewer, ViewerGeometryRef, ViewerState } from '@barocss/viewer';
 import { createViewerController } from '../controller.js';
 import { Button } from './components/ui/button';
@@ -20,6 +19,7 @@ import { DocumentInspector } from './DocumentInspector';
 import type { DocumentInspection } from './DocumentInspector';
 import type { GeometryInspection } from './GeometryMetrics';
 import { ReviewPanel } from './review/ReviewPanel';
+import { ReviewViewport } from './review/ReviewViewport';
 import {
   createSampleReviewDocument,
   evaluateParameterPreview,
@@ -699,12 +699,12 @@ export function App() {
                 : 'CAD model. Drag to orbit, Shift-drag to pan, and scroll to zoom.'} />
             {studioReview && activeStudioEvaluation && (
               <div className="review-viewport-host" data-review-viewport="active">
-                <CadViewport
-                  meshes={activeStudioEvaluation.displayMeshes}
-                  background={[0.026, 0.033, 0.045]}
-                  mmToSceneUnit={0.02}
-                  interactive={true}
-                  onError={error => setStudioStatus({ text: `3D preview: ${error.message}`, error: false })}
+                <ReviewViewport
+                  displayMeshes={activeStudioEvaluation.displayMeshes}
+                  projectionItems={activeStudioEvaluation.projectionItems}
+                  label={studioReview.label}
+                  onStatus={text => setStudioStatus({ text, error: false })}
+                  onDrawingEntitySelect={setDrawingSelection}
                 />
                 {(hasParamOverrides || (previewMode === 'after' && selectedProposalId)) && (
                   <div className="review-viewport-banner" role="status">
@@ -742,11 +742,29 @@ export function App() {
                 <svg className="empty-document-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M9 4h10l5 5v19H9V4Z" /><path d="M19 4v6h5M13 16h7m-7 5h7" /></svg>
                 <h2>{model.startupState === 'starting' ? 'Starting Viewer…' : model.startupState === 'failed'
                   ? model.startupFailure : 'No CAD file open'}</h2>
+                {model.startupState === 'failed' && (
+                  <p className="empty-fallback-note">
+                    3D WebGPU rendering is unavailable in this browser, but <code>.bcad</code> reviews, proposal diffs,
+                    Quick-Fit sliders, and approval evidence work in interactive 2D HLR mode.
+                  </p>
+                )}
                 <div className="flex flex-wrap justify-center gap-2">
-                  {model.startupState === 'available' && <Button id="empty-open" className="button-primary" variant="default" size="sm" disabled={!canOpen} onClick={openDocumentPicker}>
-                    Open CAD / .bcad<Icon name="arrow" />
-                  </Button>}
-                  <Button id="empty-open-review" variant="outline" size="sm" onClick={openReviewSample}>
+                  {model.startupState === 'available' ? (
+                    <Button id="empty-open" className="button-primary" variant="default" size="sm" disabled={!canOpen} onClick={openDocumentPicker}>
+                      Open CAD / .bcad<Icon name="arrow" />
+                    </Button>
+                  ) : model.startupState === 'failed' ? (
+                    <Button id="empty-open-bcad" variant="outline" size="sm" onClick={openDocumentPicker}>
+                      Open .bcad file
+                    </Button>
+                  ) : null}
+                  <Button
+                    id="empty-open-review"
+                    className={model.startupState === 'failed' ? 'button-primary' : undefined}
+                    variant={model.startupState === 'failed' ? 'default' : 'outline'}
+                    size="sm"
+                    onClick={openReviewSample}
+                  >
                     Open .bcad review sample
                   </Button>
                 </div>

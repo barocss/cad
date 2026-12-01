@@ -415,3 +415,54 @@ test('DrawingPreviewPanel wires #928 semantic SVG hit callbacks for interactive 
   assert.equal(domEnv.container.querySelector('[data-drawing-hit="selected"]'), null);
   assert.equal(selections.at(-1), null);
 });
+
+test('ReviewViewport falls back to interactive 2D HLR projection when WebGPU is unavailable', async t => {
+  const domEnv = setupDom(t);
+  const mod = await loadModule(t, 'apps/cad-viewer/src/review/studioReview.ts');
+  const { ReviewViewport } = await loadModule(t, 'apps/cad-viewer/src/review/ReviewViewport.tsx');
+
+  const review = await mod.loadStudioReviewBundle(JSON.stringify(mod.createSampleReviewDocument()), 'plate.bcad');
+  const statusMessages = [];
+  const selections = [];
+
+  await domEnv.render(
+    React.createElement(ReviewViewport, {
+      displayMeshes: review.evaluation.displayMeshes,
+      projectionItems: review.evaluation.projectionItems,
+      label: 'Mounting Plate',
+      createViewer: async () => {
+        throw new Error('[NO_ADAPTER] No WebGPU adapter');
+      },
+      onStatus: msg => statusMessages.push(msg),
+      onDrawingEntitySelect: sel => selections.push(sel),
+    }),
+  );
+
+  // Flush async createViewer rejection microtask
+  await React.act(async () => {
+    await Promise.resolve();
+  });
+
+  const fallbackRoot = domEnv.container.querySelector('[data-review-viewport-mode="2d-hlr-fallback"]');
+  assert.ok(fallbackRoot, 'expected 2D HLR fallback viewport to mount after WebGPU adapter error');
+  assert.match(fallbackRoot.textContent ?? '', /2D HLR Preview/);
+  assert.ok(statusMessages.some(m => m.includes('NO_ADAPTER')));
+
+  const svg = fallbackRoot.querySelector('svg');
+  assert.ok(svg, 'expected projected 2D HLR SVG in fallback viewport');
+
+  const edgeEl = svg.querySelector('[data-edge]');
+  assert.ok(edgeEl, 'expected interactive semantic edge in 2D fallback SVG');
+  await React.act(async () => {
+    edgeEl.dispatchEvent(new domEnv.dom.window.MouseEvent('click', { bubbles: true }));
+  });
+  assert.equal(selections.length, 1);
+  assert.ok(selections[0].edge);
+
+  // Switch to 4-View projection inside fallback controls
+  const fourViewBtn = [...fallbackRoot.querySelectorAll('button')].find(b => b.textContent?.trim() === '4-View');
+  assert.ok(fourViewBtn);
+  await React.act(async () => fourViewBtn.click());
+  assert.equal(fourViewBtn.getAttribute('aria-pressed'), 'true');
+  assert.ok(fallbackRoot.querySelector('svg'), 'expected 4-view SVG to render after switching view mode');
+});

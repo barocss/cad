@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue';
+import { withBase } from 'vitepress';
 import apiResults from '../components/api-result-scenes.json';
 import McpSetupTabs from './McpSetupTabs.vue';
+import StudioEmbed from './StudioEmbed.vue';
 
 const BooleanMeshView = defineAsyncComponent(() => import('../components/BooleanMeshView.vue'));
 
@@ -63,7 +65,7 @@ const WORKSPACES = [
     id: 'Design',
     label: 'Design',
     tagline: 'Parametric B-Rep sketching, solid features, Quick-Fit sliders & SubD',
-    shot: '/shots/studio/features/holes-on-a-circle.jpg',
+    shot: '/shots/home/studio.jpg',
     link: '/studio/modeling',
     bullets: [
       'Exact analytic & NURBS B-Rep kernel in pure TypeScript — zero WASM startup',
@@ -144,13 +146,16 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <strong>BaroCSS Review</strong>, and instant STEP, 2D Drawing, and URDF/MJCF export.
           </p>
           <div class="bc-hero-actions">
-            <a class="bc-btn bc-btn-primary" href="/guide/getting-started">
-              Launch Studio in 60s →
+            <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">
+              Launch Studio →
             </a>
-            <a class="bc-btn bc-btn-secondary" href="#workspaces">
-              Explore 5 Workspaces
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/guide/getting-started')">
+              60s Quickstart
             </a>
-            <a class="bc-btn bc-btn-ghost" href="/llms.txt" target="_blank" rel="noopener">
+            <a class="bc-btn bc-btn-secondary" href="#quickfit-live">
+              Try Live Quick-Fit
+            </a>
+            <a class="bc-btn bc-btn-ghost" :href="withBase('/llms.txt')" target="_blank" rel="noopener">
               /llms.txt
             </a>
           </div>
@@ -285,8 +290,32 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
       </div>
     </section>
 
+    <!-- 3B. LIVE INTERACTIVE QUICK-FIT WORKBENCH -->
+    <section id="quickfit-live" class="bc-section bc-section-alt">
+      <div class="bc-wrap">
+        <div class="bc-sec-head bc-sec-head-row">
+          <div>
+            <span class="bc-kicker">Zero-Install Live CAD</span>
+            <h2>Edit real B-Rep parameters right here — no account, no WASM wait.</h2>
+            <p>
+              Switch between NEMA-17 Bracket, Sensor Enclosure, and Cable Adapter, scrub live parameter sliders,
+              and export STEP, 3MF, or STL directly from your browser.
+            </p>
+          </div>
+          <div class="bc-ws-links">
+            <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">
+              Open Full 5-Workspace Studio →
+            </a>
+          </div>
+        </div>
+        <ClientOnly>
+          <StudioEmbed preset="nema17" chrome="minimal" height="480px" />
+        </ClientOnly>
+      </div>
+    </section>
+
     <!-- 4. 5-WORKSPACE INTERACTIVE SWITCHER -->
-    <section id="workspaces" class="bc-section bc-section-alt">
+    <section id="workspaces" class="bc-section">
       <div class="bc-wrap">
         <div class="bc-sec-head">
           <span class="bc-kicker">5-Workspace IA + Domain Packs</span>
@@ -313,7 +342,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
 
         <div class="bc-ws-panel">
           <div class="bc-ws-visual">
-            <img :src="activeWorkspace.shot" :alt="`${activeWorkspace.label} workspace preview`" />
+            <img :src="withBase(activeWorkspace.shot)" :alt="`${activeWorkspace.label} workspace preview`" />
           </div>
           <div class="bc-ws-info">
             <div class="bc-card-tag">{{ activeWorkspace.label }} Workspace</div>
@@ -322,10 +351,10 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
               <li v-for="b in activeWorkspace.bullets" :key="b">{{ b }}</li>
             </ul>
             <div class="bc-ws-links">
-              <a class="bc-btn bc-btn-primary" :href="activeWorkspace.link">
+              <a class="bc-btn bc-btn-primary" :href="withBase(activeWorkspace.link)">
                 Read {{ activeWorkspace.label }} Guide →
               </a>
-              <a class="bc-btn bc-btn-secondary" href="/studio/quick-fit">
+              <a class="bc-btn bc-btn-secondary" :href="withBase('/studio/quick-fit')">
                 Quick-Fit Mode
               </a>
             </div>
@@ -335,7 +364,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
     </section>
 
     <!-- 5. BAROCSS REVIEW & 3D DIFF -->
-    <section class="bc-section">
+    <section class="bc-section bc-section-alt">
       <div class="bc-wrap bc-split">
         <div>
           <span class="bc-kicker">BaroCSS Review &amp; Version Diff</span>
@@ -353,19 +382,20 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <span>Non-Mutating Quick-Fit Preview</span>
           </div>
           <div class="bc-ws-links">
-            <a class="bc-btn bc-btn-primary" href="/studio/review">Explore BaroCSS Review →</a>
-            <a class="bc-btn bc-btn-secondary" href="/studio/projects">Versions &amp; Branches</a>
+            <a class="bc-btn bc-btn-primary" :href="withBase('/review/')">Open Live BaroCSS Review →</a>
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/studio/review')">Review Guide</a>
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/studio/projects')">Versions &amp; Branches</a>
           </div>
         </div>
         <div class="bc-media-card">
-          <img src="/shots/studio/projects/compare.jpg" alt="3D version comparison showing added material in green" />
+          <img :src="withBase('/shots/studio/projects/compare.jpg')" alt="3D version comparison showing added material in green" />
           <div class="bc-media-caption">3D diff overlay: added solid material in green, removed in red, with exact feature delta list.</div>
         </div>
       </div>
     </section>
 
     <!-- 6. DUAL TRACK: ROBOTICS & DEVELOPERS / AI AGENTS -->
-    <section class="bc-section bc-section-alt">
+    <section class="bc-section">
       <div class="bc-wrap bc-grid-2">
         <div class="bc-track-card">
           <span class="bc-kicker">Robotics &amp; Sim2Real</span>
@@ -375,8 +405,8 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             torques, sweep collision paths, and export <strong>URDF, MJCF, SDF, and USD</strong> with revision-pinned
             <code>.source.json</code> records.
           </p>
-          <img class="bc-track-img" src="/shots/studio/robots/arm-6r-motion.jpg" alt="6-DOF robot arm with live joint sliders and gravity torque" />
-          <a class="bc-card-link" href="/studio/robots">Read Robotics &amp; Export Guide →</a>
+          <img class="bc-track-img" :src="withBase('/shots/studio/robots/arm-6r-motion.jpg')" alt="6-DOF robot arm with live joint sliders and gravity torque" />
+          <a class="bc-card-link" :href="withBase('/studio/robots')">Read Robotics &amp; Export Guide →</a>
         </div>
 
         <div class="bc-track-card">
@@ -398,7 +428,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
     </section>
 
     <!-- 7. KERNEL ENGINEERING DEEP DIVE (77 INTERACTIVE VISUALIZERS) -->
-    <section class="bc-section">
+    <section class="bc-section bc-section-alt">
       <div class="bc-wrap">
         <div class="bc-sec-head">
           <span class="bc-kicker">Kernel Engineering Deep Dive</span>
@@ -409,19 +439,19 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           </p>
         </div>
         <div class="bc-grid-3">
-          <a class="bc-card" href="/how/boolean">
+          <a class="bc-card" :href="withBase('/how/boolean')">
             <div class="bc-card-tag">6 Interactive Figures</div>
             <h3>Booleans of Curved Solids</h3>
             <p>Surface-surface intersection marching, 2D face-domain arrangements, ray classification, and topological stitching.</p>
             <span class="bc-card-link">Open Interactive Walkthrough →</span>
           </a>
-          <a class="bc-card" href="/how/fillets">
+          <a class="bc-card" :href="withBase('/how/fillets')">
             <div class="bc-card-tag">Rolling-Ball Solver</div>
             <h3>Variable &amp; Rolling-Ball Fillets</h3>
             <p>Spine Newton iterations, contact curve tracing, corner trim intersections, and exact blend surface construction.</p>
             <span class="bc-card-link">Open Fillet Deep Dive →</span>
           </a>
-          <a class="bc-card" href="/how/hidden-lines">
+          <a class="bc-card" :href="withBase('/how/hidden-lines')">
             <div class="bc-card-tag">2D Engineering HLR</div>
             <h3>Hidden Lines &amp; Exact NURBS</h3>
             <p>Analytic silhouette extraction, visibility intervals, and exact projection powering Studio drawings and <code>cad-projection</code>.</p>
@@ -444,10 +474,10 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           </p>
         </div>
         <div class="bc-cred-links">
-          <a class="bc-btn bc-btn-primary" href="/guide/getting-started">Start Designing →</a>
-          <a class="bc-btn bc-btn-secondary" href="/reference/verification">Verification Contracts</a>
-          <a class="bc-btn bc-btn-secondary" href="/reference/refusals">583 Refusal Codes</a>
-          <a class="bc-btn bc-btn-ghost" href="/reference/limits">Capability Boundaries</a>
+          <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">Launch Studio →</a>
+          <a class="bc-btn bc-btn-secondary" :href="withBase('/reference/verification')">Verification Contracts</a>
+          <a class="bc-btn bc-btn-secondary" :href="withBase('/reference/refusals')">583 Refusal Codes</a>
+          <a class="bc-btn bc-btn-ghost" :href="withBase('/reference/limits')">Capability Boundaries</a>
         </div>
       </div>
     </section>
@@ -780,6 +810,17 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
 .bc-sec-head {
   max-width: 720px;
   margin-bottom: 36px;
+}
+.bc-sec-head-row {
+  max-width: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+.bc-sec-head-row > div:first-child {
+  max-width: 700px;
 }
 .bc-kicker {
   display: inline-block;

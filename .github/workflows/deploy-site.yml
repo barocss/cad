@@ -1,0 +1,59 @@
+name: Deploy Unified CAD Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/library-docs/**'
+      - 'apps/cad-studio/**'
+      - 'apps/cad-viewer/**'
+      - 'packages/**'
+      - 'scripts/build-static-site.mjs'
+      - '.github/workflows/deploy-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: actions/configure-pages@v5
+        id: pages
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:library
+      - name: Build unified static site (Docs + /app/ Studio + /review/ BaroCSS Review)
+        env:
+          SITE_BASE: ${{ steps.pages.outputs.base_path }}/
+        run: pnpm build:site
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

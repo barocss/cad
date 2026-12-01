@@ -4,7 +4,7 @@
 //   /app/     -> apps/cad-studio   (5-Workspace CAD Studio + Quick-Fit ?embed=1)
 //   /review/  -> apps/cad-viewer   (BaroCSS Review static bundle)
 // Usage:
-//   node scripts/build-static-site.mjs [--out dist-site] [--skip-build]
+//   node scripts/build-static-site.mjs [--out dist-site] [--base /] [--skip-build]
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -12,6 +12,13 @@ import { resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '..');
 const outIdx = process.argv.indexOf('--out');
 const outDir = resolve(repo, outIdx >= 0 && process.argv[outIdx + 1] ? process.argv[outIdx + 1] : 'dist-site');
+const baseIdx = process.argv.indexOf('--base');
+const rawBase = baseIdx >= 0 && process.argv[baseIdx + 1]
+  ? process.argv[baseIdx + 1]
+  : (process.env.SITE_BASE || '/');
+const siteBase = !rawBase || rawBase.trim() === '/'
+  ? '/'
+  : `/${rawBase.trim().replace(/^\/+|\/+$/g, '')}/`;
 const skipBuild = process.argv.includes('--skip-build');
 
 function run(cmd, args, env = {}) {
@@ -27,8 +34,12 @@ function run(cmd, args, env = {}) {
 
 if (!skipBuild) {
   run('pnpm', ['--filter', '@barocss/library-docs', 'generate:llms']);
-  run('pnpm', ['--filter', '@barocss/library-docs', 'build']);
-  run('pnpm', ['--filter', '@barocss/cad-studio-app', 'build'], { VITE_BASE: '/app/' });
+  run('pnpm', ['--filter', '@barocss/library-docs', 'build'], {
+    VITEPRESS_BASE: siteBase,
+    VITE_STUDIO_URL: `${siteBase}app`,
+    VITE_REVIEW_URL: `${siteBase}review`,
+  });
+  run('pnpm', ['--filter', '@barocss/cad-studio-app', 'build'], { VITE_BASE: `${siteBase}app/` });
   run('pnpm', ['--filter', '@barocss/cad-viewer-app', 'build']);
 }
 
