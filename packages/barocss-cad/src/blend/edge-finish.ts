@@ -46,7 +46,7 @@ import type { Point, Surface } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import {
-  chamferLegs, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
+  chamferLegs, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
   type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
 } from './edge-finish-reach.js';
 
@@ -235,7 +235,7 @@ function finishTopology(body: Brep) {
   // Tangent chains: at a vertex, an edge sharing a face and leaving in the opposite direction continues it; a
   // curved edge also continues across a seam between halves of its faces (R10.1: a revolve's rim, whose halves
   // share no face) when the faces there have the same normals.
-  const normalsAt = (e: Brep['edges'][number], x: Point) => (usesOf.get(e.id) ?? []).map(u => normalOf(u.geometry, x));
+  const normalsAt = (e: Brep['edges'][number], x: Point) => (usesOf.get(e.id) ?? []).map(u => normalOf(u.geometry, x) ?? sheetNormal(u.face, x));
   const sameSection = (e: Brep['edges'][number], o: Brep['edges'][number], x: Point) => {
     if (e.curve.degree === 1 || o.curve.degree === 1) return false;
     const a = normalsAt(e, x), b = normalsAt(o, x);
@@ -432,7 +432,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   const trims = new Map<string, number[]>();
   if (kind === 'fillet' && !options.radii && !(options.shape && options.shape.kind !== 'circular')) for (const [v, incident] of atVertex) {
     const here = incident.filter(e => chain.has(e.id) && !skip.has(e.id));
-    if (here.length !== 3 || !here.every(e => e.curve.degree === 1 && e.curve.controlPoints.length === 2)) continue;
+    if (here.length !== 3 || !here.every(e => isStraightCurve(e.curve))) continue;
     const fids = [...new Set(here.flatMap(facesOf))];
     if (fids.length !== 3 || !fids.every(f => geom(f).kind === 'plane')) continue;
     const V = body.vertices.find(x => x.id === v)!.point;
@@ -474,7 +474,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // R10.2a (D89): a closed loop of the chain with an edge no closed form finishes gets one rolling-ball tool.
   for (const comp of components([...chain.values()].filter(e => !skip.has(e.id)), (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)) || cornerOf.has(`${e.id}|${o.id}`))) {
     for (const e of comp) if ((usesOf.get(e.id) ?? []).length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
-    const straightOf = (e: Brep['edges'][number]) => e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+    const straightOf = (e: Brep['edges'][number]) => isStraightCurve(e.curve);
     // (A chain rolling round an edge at a corner is the rolling ball's whole, whatever its edges' own classes.)
     const rolls = comp.some(e => comp.some(o => cornerOf.has(`${e.id}|${o.id}`)));
     const general = (options.general || rolls || comp.some(e => options.generalEdges?.includes(e.id))) && kind === 'fillet' && (closedLoop(comp) || openChain(comp)) ? comp : comp.filter(e => !(straightOf(e) && usesOf.get(e.id)!.every(u => u.geometry.kind === 'plane')) && pairOf(e, usesOf.get(e.id)!, straightOf(e), kind, tol, true) === 'general');
@@ -591,7 +591,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // concave (a concave one adds material, so every boundary of the face bounds it). Where the binding limit is a
     // smooth edge onto another surface (a round already made), a fillet is the rolling ball's (R10.4a, D97); a
     // chamfer has none, and is refused.
-    if (kind === 'chamfer' && e.curve.degree === 1 && e.curve.controlPoints.length === 2 && uses.every(u => u.geometry.kind === 'plane')) {
+    if (kind === 'chamfer' && isStraightCurve(e.curve) && uses.every(u => u.geometry.kind === 'plane')) {
       const [E0, E1] = ends(e), sides = intoFaces(e, uses, E0.x, E0.out), convex = convexAt(sides);
       const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
       const backs = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, options.chamfer, e.name ?? e.id);
@@ -664,7 +664,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // Stopped at an oblique end face — a concave finish where the body ends, a convex one at a wall — a square stop
     // would leave a wedge (added beyond the end, or left unrounded): it runs past and is cut by that face's plane.
     // (Straight tools: their sections are the same along the edge, so a cut at the plane is the fillet's own end there.)
-    const curve = e.curve, straight = curve.degree === 1 && curve.controlPoints.length === 2, pair = pairOf(e, uses, straight, kind, tol);
+    const curve = e.curve, straight = isStraightCurve(curve), pair = pairOf(e, uses, straight, kind, tol);
     const clipAt = [0, 1].map(i => (pair === 'planes' || pair === 'translational') && !sharedCorner[i] && !continues(e, i === 0 ? E0 : E1).some(o => chain.has(o.id)) && endPlanes[i] && endKind[i] === (convex ? 'wall' : 'ends') ? endPlanes[i] : null);
     const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;

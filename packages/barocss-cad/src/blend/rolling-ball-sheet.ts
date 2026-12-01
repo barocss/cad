@@ -6,7 +6,8 @@ type XY = [number, number];
 /** A face's surface, ready to evaluate: clamped to its domain, its outward side `sense`. */
 /** `pu`, `pv`: the surface closes on itself that way (a full turn): there the parameter wraps round its seam. */
 export interface Sheet { readonly S: Surface; readonly at: (u: number, v: number) => Point; readonly atInto?: (u: number, v: number, out: Float64Array | number[]) => void; readonly d1Into?: (u: number, v: number, out: Float64Array | number[]) => boolean; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly sense: number; readonly hu: number; readonly hv: number; readonly pu: boolean; readonly pv: boolean; /** Original proven carrier normal, when supplied by the narrow quarter-Sweep path. */ readonly normalAt?: (point: Point) => Point | undefined }
-const _rbD1 = new Float64Array(9), _rbP0 = new Float64Array(3), _rbP1 = new Float64Array(3), _rbP2 = new Float64Array(3);
+const _rbD1 = new Float64Array(9), _rbNormD1 = new Float64Array(9), _rbNormOut = new Float64Array(3), _rbP0 = new Float64Array(3), _rbP1 = new Float64Array(3), _rbP2 = new Float64Array(3);
+const _rbCornerNudges: readonly number[] = [1e-3, 1e-2, 5e-2, 1e-1];
 const _offA = new Float64Array(3), _offB = new Float64Array(3), _offP = new Float64Array(3), _offM = new Float64Array(3);
 const _stA = new Float64Array(20), _stStep = new Float64Array(4);
 
@@ -85,6 +86,43 @@ function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
   }
 }
 export function pointOn(s: Sheet, u: number, v: number): Point { return s.at(clampU(s, u), clampV(s, v)); }
+function sheetNormalComponentsInto(s: Sheet, uu: number, vv: number, outPoint: Float64Array, outNormal: Float64Array): void {
+  sheetD1Into(s, uu, vv, outPoint);
+  let sux = outPoint[3], suy = outPoint[4], suz = outPoint[5];
+  let svx = outPoint[6], svy = outPoint[7], svz = outPoint[8];
+  let nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
+  const u2 = sux * sux + suy * suy + suz * suz;
+  const v2 = svx * svx + svy * svy + svz * svz;
+  let n2 = nx * nx + ny * ny + nz * nz;
+  if (!(n2 > 1e-12 * u2 * v2 && n2 > 1e-40)) {
+    // At singular SubD crease corners (collinear du, dv), finite differences vanish or flip sign;
+    // step slightly inward to read the interior limit normal while preserving outPoint[0..2].
+    const dirU = uu > (s.u0 + s.u1) * 0.5 ? -1 : 1;
+    const dirV = vv > (s.v0 + s.v1) * 0.5 ? -1 : 1;
+    const spanU = s.u1 - s.u0, spanV = s.v1 - s.v0;
+    for (let i = 0; i < _rbCornerNudges.length; i++) {
+      const k = _rbCornerNudges[i];
+      const nu = clampU(s, uu + dirU * k * spanU);
+      const nv = clampV(s, vv + dirV * k * spanV);
+      sheetD1Into(s, nu, nv, _rbNormD1);
+      sux = _rbNormD1[3]; suy = _rbNormD1[4]; suz = _rbNormD1[5];
+      svx = _rbNormD1[6]; svy = _rbNormD1[7]; svz = _rbNormD1[8];
+      const cnx = suy * svz - suz * svy, cny = suz * svx - sux * svz, cnz = sux * svy - suy * svx;
+      const cu2 = sux * sux + suy * suy + suz * suz;
+      const cv2 = svx * svx + svy * svy + svz * svz;
+      const cn2 = cnx * cnx + cny * cny + cnz * cnz;
+      if (cn2 > 1e-12 * cu2 * cv2 && cn2 > 1e-40) {
+        nx = cnx; ny = cny; nz = cnz; n2 = cn2;
+        break;
+      }
+    }
+  }
+  const l = Math.sqrt(n2) || 1, ss = s.sense;
+  outNormal[0] = (nx / l) * ss;
+  outNormal[1] = (ny / l) * ss;
+  outNormal[2] = (nz / l) * ss;
+}
+
 /** The outward unit normal. */
 export function normalOn(s: Sheet, u: number, v: number): Point {
   const uu = clampU(s, u), vv = clampV(s, v);
@@ -92,12 +130,8 @@ export function normalOn(s: Sheet, u: number, v: number): Point {
     const own = s.normalAt(s.at(uu, vv));
     if (own) return own;
   }
-  sheetD1Into(s, uu, vv, _rbD1);
-  const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
-  const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
-  const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
-  const l = Math.hypot(nx, ny, nz) || 1, ss = s.sense;
-  return [(nx / l) * ss, (ny / l) * ss, (nz / l) * ss];
+  sheetNormalComponentsInto(s, uu, vv, _rbD1, _rbNormOut);
+  return [_rbNormOut[0], _rbNormOut[1], _rbNormOut[2]];
 }
 const _invertGridCache = new WeakMap<Sheet, Float64Array>();
 function invertSeedGrid(s: Sheet): Float64Array {
@@ -151,8 +185,14 @@ export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
     const r1 = sux * ex + suy * ey + suz * ez;
     const r2 = svx * ex + svy * ey + svz * ez;
     const det = g11 * g22 - g12 * g12;
-    if (!(Math.abs(det) > 0)) break;
-    const du = (g22 * r1 - g12 * r2) / det, dv = (g11 * r2 - g12 * r1) / det;
+    let du: number, dv: number;
+    if (Math.abs(det) > 1e-12 * g11 * g22 && Math.abs(det) > 1e-300) {
+      du = (g22 * r1 - g12 * r2) / det; dv = (g11 * r2 - g12 * r1) / det;
+    } else if (g11 >= g22 && g11 > 1e-300) {
+      du = r1 / g11; dv = 0;
+    } else if (g22 > 1e-300) {
+      du = 0; dv = r2 / g22;
+    } else break;
     u = clampU(s, u + du); v = clampV(s, v + dv);
     if (Math.abs(du) <= tolU && Math.abs(dv) <= tolV) break;
   }
@@ -168,12 +208,8 @@ function offsetPointInto(s: Sheet, sigma: number, r: number, u: number, v: numbe
     const p = s.at(uu, vv), own = s.normalAt(p);
     if (own) { out[0] = p[0] + own[0] * sr; out[1] = p[1] + own[1] * sr; out[2] = p[2] + own[2] * sr; return; }
   }
-  sheetD1Into(s, uu, vv, _rbD1);
-  const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
-  const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
-  const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
-  const l = Math.hypot(nx, ny, nz) || 1, ss = s.sense;
-  out[0] = _rbD1[0] + ((nx / l) * ss) * sr; out[1] = _rbD1[1] + ((ny / l) * ss) * sr; out[2] = _rbD1[2] + ((nz / l) * ss) * sr;
+  sheetNormalComponentsInto(s, uu, vv, _rbD1, _rbNormOut);
+  out[0] = _rbD1[0] + _rbNormOut[0] * sr; out[1] = _rbD1[1] + _rbNormOut[1] * sr; out[2] = _rbD1[2] + _rbNormOut[2] * sr;
 }
 /** The ball's offset point from a face's (u, v): S + σ r n. */
 export function offsetPoint(s: Sheet, sigma: number, r: number, u: number, v: number): Point {

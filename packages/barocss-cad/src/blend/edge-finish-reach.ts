@@ -1,7 +1,9 @@
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { surfaceOf } from '../brep/analytic-surface.js';
 import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { linearToleranceMM } from '../numeric-policy.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -79,9 +81,37 @@ export function meridianNormal(R: Revolution, x: Point): Point {
   return add(scale(er, m[0]), scale(R.a, m[1]));
 }
 /** A face's geometry, with surfaces of revolution other than planes and cylinders recognised (R10.1). */
+export function isStraightCurve(curve: Curve): boolean {
+  const p = curve.controlPoints;
+  if (curve.degree === 1 && p.length === 2) return true;
+  if (p.length < 2) return false;
+  const a = p[0], b = p[p.length - 1];
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const len2 = dx * dx + dy * dy + dz * dz;
+  if (!(len2 > 1e-24)) return false;
+  const L = Math.sqrt(len2), invLen = 1 / L;
+  const ux = dx * invLen, uy = dy * invLen, uz = dz * invLen;
+  const maxPerp = 1e-7 * L, maxPerpSq = maxPerp * maxPerp;
+  let prevS = 0;
+  for (let i = 1; i < p.length; i++) {
+    const q = p[i];
+    const qx = q[0] - a[0], qy = q[1] - a[1], qz = q[2] - a[2];
+    const s = qx * ux + qy * uy + qz * uz;
+    if (s < -maxPerp || s > L + maxPerp || s < prevS - maxPerp) return false;
+    prevS = s;
+    const cx = qy * uz - qz * uy, cy = qz * ux - qx * uz, cz = qx * uy - qy * ux;
+    if (cx * cx + cy * cy + cz * cz > maxPerpSq) return false;
+  }
+  return true;
+}
+
 export function geoOf(face: Brep['faces'][number], scaleMM: number): Geo {
   const g = faceGeometry(face, scaleMM), S = face.surface;
   if (g.kind !== 'other' || S.kind !== 'surface') return g;
+  if (S.degreeU >= 2 && S.degreeV >= 2) {
+    const surf = surfaceOf(face, linearToleranceMM(scaleMM) * 10, true);
+    if (surf.kind === 'plane') return { kind: 'plane', o: surf.o, n: surf.n };
+  }
   const R = revolutionOf(S, scaleMM);
   if (!R) return g;
   // Which side is out: the parametric normal at the patch's middle (∂u × ∂v, turned by the face's sense).
@@ -445,8 +475,9 @@ function faceRings2D(
       const c = coedgeById.get(cid);
       const e = c ? edgeById.get(c.edge) : undefined;
       if (!c || !e) continue;
-      if (e.curve.degree === 1 && e.curve.controlPoints.length === 2) {
-        const pt = c.sense === 'forward' ? e.curve.controlPoints[0] : e.curve.controlPoints[1];
+      if (isStraightCurve(e.curve)) {
+        const pts3 = e.curve.controlPoints;
+        const pt = c.sense === 'forward' ? pts3[0] : pts3[pts3.length - 1];
         pts.push(to2(pt));
       } else {
         const [t0, t1] = curveDomain(e.curve);

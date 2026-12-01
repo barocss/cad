@@ -28,6 +28,7 @@
 // R e^{iφ(R)}, a cubic Hermite fit along the cone distance (exact at its knots, its deviation measured), as a helical
 // gear's twist.
 import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { gearError, arcCurve, reversed, safeId, segmentsCross, orient, pointSegment, bezierKnots, type GearDiagnostic } from './gear.js';
 import { cross as cross3, dot as dot3 } from '../core/vec3.js';
@@ -436,7 +437,7 @@ export function bevelGear(spec: BevelGearSpec, options: { readonly id?: string }
   const loops = (uses: string[], up: boolean) => up ? uses.map(edge => ({ edge, sense: 'forward' as const })) : [...uses].reverse().map(edge => ({ edge, sense: 'reversed' as const }));
   faces.push({ id: `${id}_heel`, name: `${id}.heel`, surface: stereoSphere(`${id}_sh`, g.Re, a, false), sense: 'forward', loops: [{ kind: 'outer', uses: loops(outer.heel, true) }, ...(hole ? [{ kind: 'inner' as const, uses: loops(hole.heel, true) }] : [])] });
   faces.push({ id: `${id}_toe`, name: `${id}.toe`, surface: stereoSphere(`${id}_st`, g.Ri, a, true), sense: 'forward', loops: [{ kind: 'outer', uses: loops(outer.toe, false) }, ...(hole ? [{ kind: 'inner' as const, uses: loops(hole.toe, false) }] : [])] });
-  const brep = buildBrep({ source: { family: 'gear', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
+  const brep = assignBrepEdgeNames(buildBrep({ source: { family: 'gear', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] }));
   const deg = (x: number) => x * 180 / Math.PI, diagnostics: GearDiagnostic[] = [];
   diagnostics.push({ code: 'ROOT_TRANSITION_UNVALIDATED', severity: 'warning', message: meridian ? 'the flanks meet the root cone by meridian faces from the base cone: a schematic root, not the one the generating tool cuts' : 'the flanks meet the root cone at a corner: a schematic root, not the one the generating tool cuts' });
   if (T) diagnostics.push({ code: 'IDEAL_MODEL', severity: 'warning', message: 'an ideal spiral bevel gear (line contact): the conjugate of its mate on every sphere about the apex, not a face-milled or face-hobbed tooth — no crowning, no machine settings' });

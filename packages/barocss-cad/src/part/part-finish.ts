@@ -8,7 +8,7 @@ import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-so
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { faceReach, finishBrepEdges, guardTangentEdges, type ChamferProfile } from '../blend/edge-finish.js';
-import { chamferLegs } from '../blend/edge-finish-reach.js';
+import { chamferLegs, geoOf, isStraightCurve } from '../blend/edge-finish-reach.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
 import { brepOf, profiling, planarBoolean, planarBrep } from './part-runtime.js';
@@ -161,7 +161,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   for (const name of names) {
     const e = byName.get(name);
     if (!e) fail('SELECTION', `no edge named ${name}; edges: ${brep.edges.slice(0, 12).map(x => x.name).join(', ')}${brep.edges.length > 12 ? ', …' : ''}`);
-    const p = e!.curve.controlPoints, a = p[0], b = p[p.length - 1], straight = e!.curve.degree === 1 && p.length === 2;
+    const p = e!.curve.controlPoints, a = p[0], b = p[p.length - 1], straight = isStraightCurve(e!.curve);
     const tol = 1e-9 * Math.max(1, ...a.map(Math.abs), ...b.map(Math.abs));
     // (A variable radius: every edge the rolling ball's, D100.)
     if (radii || shape) { general.push(name); continue; }
@@ -323,11 +323,11 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
   const uses = source.coedges.filter(c => c.edge === edge.id);
   if (uses.length !== 2) fail('SELECTION', `edge ${edge.name} does not join exactly two faces`);
   const faceOf = (loopId: string) => source.faces.find(f => f.loops.includes(loopId))!;
-  const P = edge.curve.controlPoints[0], Q = edge.curve.controlPoints[1], e = unit(sub(Q, P));
+  const pts = edge.curve.controlPoints, P = pts[0], Q = pts[pts.length - 1], e = unit(sub(Q, P));
   const sides = uses.map(c => {
-    const f = faceOf(c.loop), s = f.surface;
-    if (s.kind !== 'surface' || !(s.degreeU === 1 && s.degreeV === 1)) fail('CAPABILITY', `edge ${edge.name}: chamfers along horizontal edges need planar faces`);
-    const [[p00, p01], [p10]] = s.controlPoints as Point[][], n0 = cross(sub(p10, p00), sub(p01, p00)), n = unit(f.sense === 'forward' ? n0 : [-n0[0], -n0[1], -n0[2]]);
+    const f = faceOf(c.loop), g = geoOf(f, 1);
+    if (g.kind !== 'plane') fail('CAPABILITY', `edge ${edge.name}: chamfers along horizontal edges need planar faces`);
+    const n = unit(g.n);
     const dir: Point = c.sense === 'forward' ? e : [-e[0], -e[1], -e[2]];
     return { n, w: unit(cross(n, dir)), name: f.name }; // w: into the face, perpendicular to the edge
   });
@@ -378,9 +378,9 @@ function endPlaneOf(source: Brep, edge: Brep['edges'][number], k: 0 | 1): { o: P
   const p = edge.curve.controlPoints, e = unit(sub(p[p.length - 1], p[0])), tol = 1e-9 * Math.max(1, ...p.flat().map(Math.abs));
   let plane: { o: Point; n: Point } | null = null;
   for (const id of at) {
-    const face = source.faces.find(x => x.id === id)!, s = face.surface;
-    if (s.kind !== 'surface' || !(s.degreeU === 1 && s.degreeV === 1 && s.controlPoints.length === 2 && s.controlPoints[0].length === 2)) return null;
-    const [[p00, p01], [p10]] = s.controlPoints as Point[][], n0 = unit(cross(sub(p10, p00), sub(p01, p00))), n = face.sense === 'forward' ? n0 : scale(n0, -1);
+    const face = source.faces.find(x => x.id === id)!, g = geoOf(face, 1);
+    if (g.kind !== 'plane') return null;
+    const p00 = g.o, n = unit(g.n);
     if (!plane) plane = { o: p00, n };
     else if (len(sub(n, plane.n)) > 1e-9 || Math.abs(dot(sub(p00, plane.o), plane.n)) > tol) return null;
   }
