@@ -177,7 +177,7 @@ test('a planar wall measures the normal separation of the two exact skins for ev
       assert.equal(refused.status, 'unknown');
       assert.equal(refused.measured, undefined);
     }
-    const radial = { ...check, query: { fn: 'radial_wall' as const, a: 'n0.normal', b: 'n0.reverse' } };
+    const radial: Requirement['check'] = { ...check, query: { fn: 'radial_wall' as const, a: 'n0.normal', b: 'n0.reverse' } };
     assert.equal((await runCheck(doc, native.bodies, evaluate, radial)).status, 'unknown');
     const moved = withNode(doc, { kind: 'translate', parent: { node: 0, side: 'solid' }, offset: [10, 5, 1] });
     const translated = await evaluate(moved);

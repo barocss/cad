@@ -579,7 +579,8 @@ test('D579: changing the requirement scope starts a new ranking and refuses stal
   assert.equal(refused.isError, true, refused.content);
   assert.equal(refused.state, updated.state);
   assert.equal(refused.state.doc.parameters.W, 20);
-  assert.equal(refused.state.doc.requirements?.[0].check.value, 400);
+  const keptCheck = refused.state.doc.requirements?.[0].check;
+  assert.ok(keptCheck && !('kind' in keptCheck) && keptCheck.value === 400);
 
   const fresh = await checkBox(refused.state);
   assert.equal(fresh.report.policy.tool_calls, checked.report.policy.tool_calls + 2);

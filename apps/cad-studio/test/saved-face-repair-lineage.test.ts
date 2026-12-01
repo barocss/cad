@@ -123,7 +123,9 @@ test('refuse unrelated saves, rejected proposals, and reuse of an old decision o
   rejected.proposals!.at(-1)!.status = 'rejected';
   const savedRejection = makeVersion(broken.log, rejected, at(3));
   const changed = structuredClone(repaired);
-  changed.instances![0].doc.instances![0].doc.requirements![0].check.value = 15;
+  const changedCheck = changed.instances![0].doc.instances![0].doc.requirements![0].check;
+  assert.ok(!('kind' in changedCheck));
+  changedCheck.value = 15;
   const savedCriterion = makeVersion(broken.log, changed, at(3));
 
   // Even matching decision pins cannot make a changed tolerance part of the face replacement.

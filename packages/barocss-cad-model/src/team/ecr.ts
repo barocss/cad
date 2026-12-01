@@ -53,7 +53,7 @@ export function interfaceChanges(a: Interfaces, b: Interfaces): EcrChange[] {
 export function impactOf(doc: StudioDoc, changes: readonly EcrChange[], open: readonly PartPatch[], leases: ReadonlyMap<string, Lease>): EcrImpact {
   const all = (doc.instances ?? []).map(i => i.id), parts = uniq(changes.flatMap(c => (c.parts.includes('*') ? all : c.parts)));
   const ids = new Set(changes.filter(c => c.item.startsWith('datum ') || c.item.startsWith('keep-out ')).map(c => c.item.split(' ').pop()!));
-  const requirements = uniq((doc.requirements ?? []).filter(r => { const q = r.check.query as { fn: string; keepout?: string; datum?: string }; return (q.fn === 'keepout' && ids.has(q.keepout!)) || (q.fn === 'datum_distance' && ids.has(q.datum!)); }).map(r => r.id));
+  const requirements = uniq((doc.requirements ?? []).filter(r => { if ('kind' in r.check) return false; const q = r.check.query as { fn: string; keepout?: string; datum?: string }; return (q.fn === 'keepout' && ids.has(q.keepout!)) || (q.fn === 'datum_distance' && ids.has(q.datum!)); }).map(r => r.id));
   const base = interfacesRevision(doc);
   return { parts, requirements, openPatches: uniq(open.filter(p => parts.includes(p.part) && p.contract === base).map(p => p.id)), leases: uniq([...leases.values()].filter(l => parts.includes(l.part)).map(l => `${l.part}:${l.holder}`)) };
 }

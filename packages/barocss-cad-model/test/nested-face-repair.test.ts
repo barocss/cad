@@ -83,7 +83,9 @@ test('generic tools and agent deciders cannot apply the Studio repair, and stale
   if ('error' in preview) assert.fail(preview.error);
   assert.equal(preview.doc.instances![1], sibling);
   const expected = plate('west2');
-  const query = expected.requirements![0].check.query;
+  const expectedCheck = expected.requirements![0].check;
+  assert.ok(!('kind' in expectedCheck));
+  const query = expectedCheck.query;
   assert.equal(query.fn, 'distance_between');
   if (query.fn === 'distance_between') query.a = newFace;
   assert.deepEqual(preview.doc.instances![0].doc.instances![0].doc, expected);

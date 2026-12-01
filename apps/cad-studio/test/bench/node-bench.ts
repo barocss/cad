@@ -78,7 +78,7 @@ function printedPlate(width: number): StudioDoc {
   const plate = holePlate(width), first = evaluateDoc(plate, 1);
   let doc: StudioDoc = { ...plate, process: 'fdm', printer: 'fdm-256', print: { direction: [0, 0, 1] } };
   if (first.ok) doc = withLook(doc, first.bodies[0], { material: 'abs' });
-  const q = (id: string, query: Requirement['check']['query'], op: '<=' | '>=', value: number): Requirement => ({ id, source: id, hard: false, basis: 'stated', check: { op, query, value } } as Requirement);
+  const q = (id: string, query: import('@barocss/cad-model/engine/schema/spec').Query, op: '<=' | '>=', value: number): Requirement => ({ id, source: id, hard: false, basis: 'stated', check: { op, query, value } } as Requirement);
   return { ...doc, requirements: [q('R1', { fn: 'bbox', axis: 'x' }, '<=', 200), q('R2', { fn: 'volume' }, '>=', 1), q('R3', { fn: 'mass' }, '<=', 500), q('R4', { fn: 'min_wall' }, '>=', 0.8),
     q('R5', { fn: 'overhang_area' }, '<=', 1e6), q('R6', { fn: 'print_rule', rule: 'wall' }, '>=', 0.8), q('R7', { fn: 'print_rule', rule: 'tip' }, '<=', 10), q('R8', { fn: 'print_rule', rule: 'overhang' }, '<=', 1e6)] };
 }

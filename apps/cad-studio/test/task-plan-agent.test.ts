@@ -59,7 +59,9 @@ test('D617 blocked plans expose the affected occurrence and never synthesize its
 
 test('D617 refuses stale or malformed revision pins and invalid scope arguments', async () => {
   const doc = fixtureDoc(), previous = digestOf(doc);
-  doc.instances![1].doc.requirements![0].check.value = 5;
+  const reqCheck = doc.instances![1].doc.requirements![0].check;
+  assert.ok(!('kind' in reqCheck));
+  reqCheck.value = 5;
   const state: ChatState = { doc, bodies: [] }, revision = digestOf(doc);
   const stale = await dispatchTool(state, 'requirements', { ...call, expectedRevision: previous }, noEvaluation);
   assert.equal(stale.isError, true);

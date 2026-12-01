@@ -249,6 +249,9 @@ importers:
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection
+      '@barocss/physics':
+        specifier: workspace:*
+        version: link:../barocss-physics
       zod:
         specifier: 4.6.5
         version: 4.6.5

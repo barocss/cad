@@ -275,6 +275,7 @@ export function computeSafeParameterBounds(
 
   // 3. Tighten safe bounds from Hard/Soft requirements (`StudioDoc.requirements`).
   for (const req of doc.requirements ?? []) {
+    if ('kind' in req.check) continue;
     const { query, op, value: reqVal, min: reqMin, max: reqMax, tol } = req.check;
     const matchesWall = (query.fn === 'min_wall' || query.fn === 'radial_wall' || query.fn === 'planar_wall') && isWallParam(lower);
     const matchesX = query.fn === 'bbox' && query.axis === 'x' && /(width|length|x)/i.test(lower);

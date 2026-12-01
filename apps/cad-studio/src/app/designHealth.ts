@@ -9,8 +9,15 @@ import type { Outcome, Requirement } from '@barocss/cad-model/engine/schema/spec
 import type { InterferenceReport } from './checkInterference';
 
 export type HealthStatus = 'ok' | 'warn' | 'fail' | 'idle';
-export type HealthItemCategory = 'spec' | 'interference' | 'dfm' | 'evaluation' | 'reference' | 'assembly';
+export type HealthItemCategory = 'spec' | 'interference' | 'dfm' | 'evaluation' | 'reference' | 'assembly' | 'stability';
 export type HealthItemSeverity = 'fail' | 'warn';
+
+export interface StabilityHealthInput {
+  readonly status: 'stable' | 'marginal' | 'tipping';
+  readonly marginMm: number;
+  readonly totalMassKg?: number;
+  readonly bodyIds?: readonly string[];
+}
 
 export interface HealthCheckItem {
   id: string;
@@ -41,6 +48,7 @@ export interface DesignHealthInput {
   modelUnavailable?: boolean;
   refProblems?: readonly RefProblem[];
   assemblyProblems?: readonly AssemblyProblem[];
+  stability?: StabilityHealthInput | null;
 }
 
 export interface DesignHealthCounts {
@@ -53,6 +61,7 @@ export interface DesignHealthCounts {
   printWarnings: number;
   refProblems: number;
   assemblyProblems: number;
+  stabilityIssues: number;
   evaluationFailed: number;
   failTotal: number;
   warnTotal: number;
@@ -70,6 +79,18 @@ function formatVolumeMm3(volume: number): string {
   if (!Number.isFinite(volume)) return String(volume);
   const rounded = Math.round(volume * 10) / 10;
   return rounded === 0 && volume > 0 ? `${volume.toPrecision(2)} mm³` : `${rounded} mm³`;
+}
+
+function formatMarginMm(marginMm: number): string {
+  if (!Number.isFinite(marginMm)) return String(marginMm);
+  const abs = Math.abs(marginMm);
+  const rounded = Math.round(abs * 10) / 10;
+  return rounded === 0 && abs > 0 ? abs.toPrecision(2) : String(rounded);
+}
+
+function formatMassKg(massKg: number): string {
+  if (!Number.isFinite(massKg)) return String(massKg);
+  return massKg < 0.1 ? `${Math.round(massKg * 1000 * 10) / 10} g` : `${Math.round(massKg * 1000) / 1000} kg`;
 }
 
 function bodyLabelFor(doc: DesignHealthInput['doc'], bodies: readonly BodyResult[], key: string): { index: number; name: string } {
@@ -273,6 +294,40 @@ export function computeDesignHealth(input: DesignHealthInput): DesignHealthRepor
     });
   });
 
+  // 7. Static tipping stability
+  let stabilityIssues = 0;
+  const stability = input.stability ?? null;
+  if (stability && (stability.status === 'tipping' || stability.status === 'marginal')) {
+    stabilityIssues = 1;
+    const entities = stability.bodyIds?.length ? [...stability.bodyIds] : undefined;
+    const bodyIndices = entities
+      ? entities.map(key => bodies.findIndex(body => body.key === key)).filter(idx => idx >= 0)
+      : [];
+    const marginText = formatMarginMm(stability.marginMm);
+    const massSuffix = stability.totalMassKg !== undefined ? ` (total mass ${formatMassKg(stability.totalMassKg)})` : '';
+    if (stability.status === 'tipping') {
+      failItems.push({
+        id: 'stability:tipping',
+        category: 'stability',
+        severity: 'fail',
+        label: `Tipping risk: CoM outside support by ${marginText} mm`,
+        detail: `Center of mass projects ${marginText} mm outside the support footprint${massSuffix}. Widen the base or shift mass over the support.`,
+        entities,
+        bodyIndices: bodyIndices.length ? bodyIndices : undefined,
+      });
+    } else {
+      warnItems.push({
+        id: 'stability:marginal',
+        category: 'stability',
+        severity: 'warn',
+        label: `Low tipping margin: ${marginText} mm`,
+        detail: `Center of mass is within ${marginText} mm of the support polygon edge${massSuffix}. Consider widening the base or centering mass.`,
+        entities,
+        bodyIndices: bodyIndices.length ? bodyIndices : undefined,
+      });
+    }
+  }
+
   const items = [...failItems, ...warnItems];
   const failTotal = failItems.length;
   const warnTotal = warnItems.length;
@@ -320,6 +375,7 @@ export function computeDesignHealth(input: DesignHealthInput): DesignHealthRepor
       printWarnings: printWarnings.length,
       refProblems: refProblems.length,
       assemblyProblems: assemblyProblems.length,
+      stabilityIssues,
       evaluationFailed,
       failTotal,
       warnTotal,
@@ -336,6 +392,7 @@ const CATEGORY_TAG: Record<HealthItemCategory, string> = {
   evaluation: 'EVALUATION',
   reference: 'REFERENCE',
   assembly: 'ASSEMBLY',
+  stability: 'STABILITY',
 };
 
 function formatPromptItem(item: HealthCheckItem): string {
@@ -346,10 +403,13 @@ function formatPromptItem(item: HealthCheckItem): string {
 /** Build a concise, structured AI repair prompt for a single check or all active health issues. */
 export function buildDesignHealthFixPrompt(report: DesignHealthReport, item?: HealthCheckItem): string {
   if (item) {
+    const guidance = item.category === 'stability'
+      ? 'Inspect the center of mass and support footprint with query.stability, widen the base or rebalance mass over the support, and verify query.stability passes.'
+      : 'Inspect the affected geometry, propose or apply the minimal parametric fix, and verify the check passes.';
     return [
       'Fix this design health issue in the current model:',
       `- ${formatPromptItem(item)}`,
-      'Inspect the affected geometry, propose or apply the minimal parametric fix, and verify the check passes.',
+      guidance,
     ].join('\n');
   }
   if (!report.items.length) {

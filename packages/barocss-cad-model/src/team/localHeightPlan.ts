@@ -1,7 +1,7 @@
 import { isEditableBox } from '../app/editCommand';
 import { holeDiameterRequirementMm, meets } from '../chat/spec';
 import type { StudioDoc } from '../doc/types';
-import type { Predicate } from '../engine/schema/spec';
+import type { Predicate, RequirementCheck } from '../engine/schema/spec';
 import { compileTaskPlan, taskAxis, taskDimensionEdit, taskHeightParameter, taskTarget, type RectangleFootprint, type TaskPlan, type TaskPlanRequest } from './taskPlan';
 
 interface LocalHeightIssue {
@@ -25,8 +25,9 @@ export type LocalTaskTarget = ScalarTaskTarget | FootprintTaskTarget;
 type LocalHeightInspection = { error: LocalHeightIssue }
   | { request: TaskPlanRequest; plan: TaskPlan; targets: LocalTaskTarget[]; issues: LocalHeightIssue[] };
 
-const isDiameter = (check: Predicate) => check?.query?.fn === 'hole_diameter';
-const isExtent = (check: Predicate, axis: 'x' | 'y' | 'z' | undefined) => check?.query?.fn === 'bbox' && check.query.axis === axis
+const isDiameter = (check: RequirementCheck): check is Predicate => !('kind' in check) && check?.query?.fn === 'hole_diameter';
+const isExtent = (check: RequirementCheck, axis: 'x' | 'y' | 'z' | undefined): check is Predicate =>
+  !('kind' in check) && check?.query?.fn === 'bbox' && check.query.axis === axis
   && check.query.body === undefined && check.unit === 'mm';
 
 export const isLocalTaskCount = (count: number) => count === 1 || count === 2 || count === 3;
@@ -65,7 +66,7 @@ export function inspectLocalHeightPlan(doc: StudioDoc, occurrences: readonly str
       const diameter = checks.filter(req => isDiameter(req.check));
       const currentDiameter = hole?.kind === 'hole' && typeof hole.radius === 'number' ? 2 * hole.radius : undefined;
       const useDiameter = diameter.length > 0 && ((!widthChanges && !depthChanges && !heightChanges)
-        || diameter.some(req => holeDiameterRequirementMm(req.check)?.diameterMm !== currentDiameter));
+        || diameter.some(req => isDiameter(req.check) && holeDiameterRequirementMm(req.check)?.diameterMm !== currentDiameter));
       const useWidth = !useDiameter && !depthOnlyFailure && widthChanges && !heightChanges;
       const useDepth = !useDiameter && (depthOnlyFailure || (!useWidth && depthChanges && !heightChanges));
       const feature = useDiameter ? hole : footprint || useWidth || useDepth ? sketch : extrusion;
@@ -98,9 +99,9 @@ export function inspectLocalHeightPlan(doc: StudioDoc, occurrences: readonly str
     const current = taskTarget(doc, task);
     if ('error' in current) return blocked(current.error.code, current.error.message);
     if (dimension === 'footprint') {
-      const width = task.checks.find(req => req.hard && req.check.op === '==' && isExtent(req.check, 'x'));
-      const depth = task.checks.find(req => req.hard && req.check.op === '==' && isExtent(req.check, 'y'));
-      if (!width || !depth || width.basis !== 'stated' || depth.basis !== 'stated' || !width.source.trim() || !depth.source.trim()
+      const width = task.checks.find(req => req.hard && isExtent(req.check, 'x') && req.check.op === '==');
+      const depth = task.checks.find(req => req.hard && isExtent(req.check, 'y') && req.check.op === '==');
+      if (!width || !depth || !isExtent(width.check, 'x') || !isExtent(depth.check, 'y') || width.basis !== 'stated' || depth.basis !== 'stated' || !width.source.trim() || !depth.source.trim()
           || typeof width.check.value !== 'number' || typeof depth.check.value !== 'number' || typeof current.value === 'number')
         return blocked('MISSING_REQUIRED_CHECK', `${task.id} needs stated positive exact width and depth requirements in mm.`);
       const footprintMm = { widthMm: width.check.value, depthMm: depth.check.value };
@@ -109,8 +110,8 @@ export function inspectLocalHeightPlan(doc: StudioDoc, occurrences: readonly str
       return [{ id: task.id, currentFootprintMm: current.value, footprintMm,
         widthRequirementId: width.id, depthRequirementId: depth.id, widthToleranceMm: width.check.tol ?? 0, depthToleranceMm: depth.check.tol ?? 0 }];
     }
-    const hardAxis = task.checks.filter(req => req.hard && (dimension === 'diameter' ? isDiameter(req.check)
-      : isExtent(req.check, taskAxis(dimension))));
+    const hardAxis = task.checks.flatMap(req => req.hard && (dimension === 'diameter' ? isDiameter(req.check)
+      : isExtent(req.check, taskAxis(dimension))) ? [{ ...req, check: req.check as Predicate }] : []);
     const exact = hardAxis.filter(req => req.check.op === '==');
     const target = exact[0];
     const diameter = dimension === 'diameter' && target ? holeDiameterRequirementMm(target.check) : undefined;

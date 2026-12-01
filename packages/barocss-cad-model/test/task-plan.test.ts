@@ -85,15 +85,19 @@ test('D584 admitted tasks pin detached, immutable requirement evidence', () => {
   assert.notEqual(plan.tasks[0].inputDigest, plan.tasks[1].inputDigest);
   assert.deepEqual(plan.tasks[0].checks, [heightCheck('base-height', 8), assumed]);
   assert.deepEqual(plan.tasks[1].checks, [heightCheck('lid-height', 12)]);
+  const firstPlanCheck = plan.tasks[0].checks[0].check;
+  assert.ok(!('kind' in firstPlanCheck));
   for (const value of [plan, plan.identity, plan.tasks, plan.tasks[0], plan.tasks[0].dependsOn, plan.tasks[0].checks,
-    plan.tasks[0].checks[0], plan.tasks[0].checks[0].check, plan.tasks[0].checks[0].check.query, plan.tasks[0].blockers]) {
+    plan.tasks[0].checks[0], firstPlanCheck, firstPlanCheck.query, plan.tasks[0].blockers]) {
     assert.ok(Object.isFrozen(value));
   }
   const originalRevision = plan.specRevision;
   input.identity.documentId = 'other';
-  doc.instances![0].doc.requirements![0].check.value = 9;
+  const docFirstCheck = doc.instances![0].doc.requirements![0].check;
+  assert.ok(!('kind' in docFirstCheck));
+  docFirstCheck.value = 9;
   assert.deepEqual(plan.identity, identity);
-  assert.equal(plan.tasks[0].checks[0].check.value, 8);
+  assert.equal(firstPlanCheck.value, 8);
   assert.equal(plan.specRevision, originalRevision);
   assert.notEqual(admitted(doc, request()).specRevision, originalRevision);
   assert.equal(isTaskPlan(structuredClone(plan)), false);

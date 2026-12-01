@@ -23,7 +23,7 @@ import { table as sharedBeadTable } from './helpers/shared-bead-scene';
 // failed, is not supported or did not converge never reads as 0 or as a pass.
 
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
-const req = (id: string, query: Requirement['check']['query'], op: Requirement['check']['op'], value: number, tol = 0): Requirement => ({ id, source: id, hard: true, basis: 'stated', check: { op, query, value, tol } });
+const req = (id: string, query: import('../src/engine/schema/spec').Predicate['query'], op: import('../src/engine/schema/spec').Predicate['op'], value: number, tol = 0): Requirement => ({ id, source: id, hard: true, basis: 'stated', check: { op, query, value, tol } });
 async function bodiesOf(doc: StudioDoc) { const e = await evaluate(doc); assert.ok(e.ok); return e.bodies; }
 
 /** A 40 × 20 × 5 plate, aluminium, FDM, a keep-out 10 mm above it, three requirements (a size, a mass, a face distance). */

@@ -18,7 +18,8 @@ export function isFaceDiagnosisSelection(value: unknown): value is FaceDiagnosis
 }
 
 function namedFaces(requirement: Requirement): string[] {
-  const query = requirement.check?.query;
+  if (!requirement.check || 'kind' in requirement.check) return [];
+  const query = requirement.check.query;
   if (query?.fn === 'distance_between') return [query.a, query.b].filter(namedFace);
   return query?.fn === 'radius' || query?.fn === 'hole_diameter' ? [query.face].filter(namedFace) : [];
 }

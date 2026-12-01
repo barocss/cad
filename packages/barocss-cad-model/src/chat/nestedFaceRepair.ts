@@ -47,6 +47,7 @@ export function identifyNestedFaceRepair(approved: StudioDoc, doc: StudioDoc, ev
   const [from, to] = edits[0].map(tag => `${a.id}.side[${tag}]`);
   const row = rowOf(evidence, requirement);
   if (!row?.requirement || !isCurrentRequirement(row, part, source.evidenceRevision) || row.result.verdict !== 'pass') return null;
+  if ('kind' in row.requirement.check) return null;
   const query = row.requirement.check.query;
   if (query.fn !== 'distance_between' || ![query.a, query.b].includes(from) || !tagged.test(from) || !tagged.test(to)) return null;
   return { part, revision: requirementEvidenceRevision(doc), requirement, criterion: digestOf(row.requirement), from, to, source };
@@ -73,7 +74,7 @@ function repairCriterion(scope: Scope, repair: NestedFaceRepair) {
   const reqs = scope.leaf.doc.requirements ?? [];
   const rows = reqs.filter(req => req.id === repair.requirement);
   const [requirement] = rows;
-  if (rows.length !== 1 || digestOf(requirement) !== repair.criterion) return null;
+  if (rows.length !== 1 || digestOf(requirement) !== repair.criterion || 'kind' in requirement.check) return null;
   const query = requirement.check.query, { from, to } = repair;
   if (query.fn !== 'distance_between' || (query.a === from) === (query.b === from) || query.a === to || query.b === to) return null;
   const selected = { ...query, [query.a === from ? 'a' : 'b']: to };
@@ -128,6 +129,7 @@ export const replayNestedFaceRepair: PartRun = async (state, tool, args, evaluat
   const row = rowOf(evidence, repair.requirement), newSig = row?.result.fingerprint.faces?.[to];
   if (!row || !isCurrentRequirement(row, part, evidence.revision) || row.result.verdict !== 'pass' || row.result.number !== old.result.number ||
     canonical(oldSig) !== canonical(newSig)) return fail(state, refusal);
-  const did = `${part} ${requirement.id}: ${from} → ${to} · ${row.result.number} ${requirement.check.unit ?? ''} Pass`.trim();
+  const unit = 'kind' in requirement.check ? 'mm' : (requirement.check.unit ?? '');
+  const did = `${part} ${requirement.id}: ${from} → ${to} · ${row.result.number} ${unit} Pass`.trim();
   return { state: { ...state, doc: next.doc }, content: json({ ok: true, did }), isError: false, changed: true, summary: did };
 };

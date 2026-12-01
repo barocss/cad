@@ -99,7 +99,7 @@ test('ask_user on the question fixtures (conformance/a6/questions): accepted or 
     }
     for (const [id, want] of Object.entries((c.expect.requirements ?? {}) as Record<string, { basis: string; confirmed: boolean; value: number }>)) {
       const r = s.doc.requirements!.find(x => x.id === id)!;
-      assert.ok(r.basis === want.basis && !!r.confirmed === want.confirmed && r.check.value === want.value, `${c.case} ${id}: ${JSON.stringify(r)}`);
+      assert.ok(r.basis === want.basis && !!r.confirmed === want.confirmed && !('kind' in r.check) && r.check.value === want.value, `${c.case} ${id}: ${JSON.stringify(r)}`);
     }
     if (c.expect.doc_process !== undefined) {
       // (The studio applies a stated process as A6.1 does: the get_brief view of it.)

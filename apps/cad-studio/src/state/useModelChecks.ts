@@ -82,13 +82,14 @@ export function useModelChecks({ model, worker, onNotice: setToast }: ModelCheck
       void checkSpec(requirementInput, bodies, d => engine.part(d, nextRevision(), 'check')).then(r => {
         if (!live) return;
         const passed = new Set<string>(), broke: string[] = [];
-        for (const { id, hard, check: { query } } of requirementInput.requirements ?? []) {
+        for (const { id, hard, check } of requirementInput.requirements ?? []) {
           const status = r.outcomes.get(id)?.status;
           if (status === 'pass') passed.add(id);
           else if (specPassed.current.has(id)) {
             if (status === 'fail' && hard) broke.push(id);
             // Deferred mass is an interim result. Keep the previous pass until this scope settles.
-            if (status === 'unknown' && (query.fn === 'volume' || query.fn === 'mass')
+            const query = !('kind' in check) ? check.query : undefined;
+            if (status === 'unknown' && query && (query.fn === 'volume' || query.fn === 'mass')
               && bodies.some(b => (!query.body || b.key === query.body) && b.volume === null && b.massRef !== undefined)) passed.add(id);
           }
         }

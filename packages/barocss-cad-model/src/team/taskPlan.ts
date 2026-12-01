@@ -258,8 +258,8 @@ export function taskDimensionEdit(doc: StudioDoc, task: BoundTask, target: Exclu
     if (node.kind !== 'hole' || !hole || radius === hole.radius || 2 * radius !== value
       || !boreFits(shape, hole.x, hole.y, radius))
       return error('TASK_VALUE', 'The requested diameter must keep the through hole wholly inside the rectangle.');
-    const check = task.checks.find(req => req.hard && req.check.query.fn === 'hole_diameter');
-    if (!check || !meetsHoleDiameterMm(value, check.check)?.ok)
+    const check = task.checks.find(req => req.hard && !('kind' in req.check) && req.check.query.fn === 'hole_diameter');
+    if (!check || 'kind' in check.check || !meetsHoleDiameterMm(value, check.check)?.ok)
       return error('TASK_REQUIRED_CHECK', 'The requested diameter must satisfy the bound hole diameter requirement.');
     const local = { ...instance.doc, nodes: instance.doc.nodes.map((n, at) => at === index ? { ...node, radius } : n) };
     return { local, doc: { ...doc, instances: doc.instances!.map(part => part.id === instance.id ? { ...part, doc: local } : part) },
@@ -279,7 +279,7 @@ function editRectangleExtents(doc: StudioDoc, task: BoundTask, target: TaskTarge
     if (!positive(extent) || extent === shape[field] || origin + extent !== endpoint
         || Math.abs(extent - value) > task.verification.relativeTolerance * Math.max(1, value))
       return error('TASK_VALUE', `The requested ${field} cannot be represented by this rectangle.`);
-    const outsideTolerance = task.checks.find(req => req.hard && req.check.query.fn === 'bbox'
+    const outsideTolerance = task.checks.find(req => req.hard && !('kind' in req.check) && req.check.query.fn === 'bbox'
       && req.check.query.axis === taskAxis(field) && !meets(extent, req.check).ok);
     if (outsideTolerance) return error('TASK_REQUIRED_CHECK', `The authored ${field} does not satisfy ${outsideTolerance.id}.`);
     max[coordinate] = endpoint;
@@ -327,7 +327,7 @@ function protectedChecksPass(doc: StudioDoc, id: string): boolean {
   const bounds = { x: target.shape.width, y: target.shape.depth, z: target.height };
   return checks.every(req => {
     const check = req.check;
-    if (checkRequirement(req) || req.basis !== 'stated' || !req.source.trim() || (check.tol ?? 0) < 0) return false;
+    if ('kind' in check || checkRequirement(req) || req.basis !== 'stated' || !req.source.trim() || (check.tol ?? 0) < 0) return false;
     if (diameterCheckMatches(check, target)) return meetsHoleDiameterMm(2 * target.shape.hole!.radius, check)?.ok === true;
     return check.query.fn === 'bbox' && check.query.body === undefined && check.unit === 'mm'
       && (!target.shape.circle || check.query.axis === 'z')
@@ -416,6 +416,10 @@ function readTask(doc: StudioDoc, request: TaskRequest): Omit<BoundTask, 'inputD
     const invalid = checkRequirement(req);
     if (invalid) return error('BAD_REQUIREMENT', invalid);
     const p = req.check;
+    if ('kind' in p) {
+      if (req.hard) return error('UNSUPPORTED_CHECK', `${req.id} must check a part bounding-box axis in mm.`);
+      continue;
+    }
     if (req.hard && p.query.fn === 'hole_diameter') {
       if (!diameterCheckMatches(p, target) || p.op !== '==' || (p.unit !== 'mm' && p.unit !== 'in') || !positive(p.value))
         return error('UNSUPPORTED_CHECK', `${req.id} must check the stable cylindrical wall of the native Hole with a positive exact diameter in mm or in.`);

@@ -1,7 +1,7 @@
 // The v2 `requirements` group's handlers (R3, moved verbatim from chat/tools.ts's runPartTool): the part's
 // requirements, set from the brief, and the spec checked against them.
 import { saidIn } from '../brief';
-import { checkRequirement, checkSpec, expectedOf, newPolicy, runCheck, updatePolicy, validateSuite } from '../spec';
+import { checkNameOf, checkRequirement, checkSpec, expectedOf, newPolicy, runCheck, updatePolicy, validateSuite } from '../spec';
 import type { Requirement } from '../../engine/schema/spec';
 import { inspectLocalHeightPlan, isLocalTaskCount } from '../../team/localHeightPlan';
 import { digestOf, requirementEvidenceRevision } from '../../util/digest';
@@ -31,7 +31,7 @@ async function setRequirementsTool(state: ChatState, args: Record<string, unknow
   const marked = given.map(r => ((r.basis ?? 'stated') === 'stated' ? { ...r, said: state.turns ? 'verified' as const : 'unverified' as const } : r));
   const kept = args.replace === true ? [] : (state.doc.requirements ?? []).filter(r => !ids.includes(r.id));
   const doc = { ...state.doc, requirements: [...kept, ...marked] };
-  return { state: { ...state, doc }, content: json({ ok: true, requirements: doc.requirements.map(r => ({ id: r.id, hard: r.hard, check: `${r.check.query.fn} ${expectedOf(r.check)}` })) }), isError: false, changed: true, summary: `${list.length} requirement${list.length === 1 ? '' : 's'} set` };
+  return { state: { ...state, doc }, content: json({ ok: true, requirements: doc.requirements.map(r => ({ id: r.id, hard: r.hard, check: `${checkNameOf(r.check)} ${expectedOf(r.check)}` })) }), isError: false, changed: true, summary: `${list.length} requirement${list.length === 1 ? '' : 's'} set` };
 }
 async function checkCandidateWall(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, dispatch: PartRun): Promise<ToolOutcome> {
   const { requirement, expectedDirectRevision } = args;
@@ -46,7 +46,7 @@ async function checkCandidateWall(state: ChatState, args: Record<string, unknown
   if ('refusal' in replay) return replay.refusal;
   const { candidate, preview, pending } = replay;
   const matches = (preview.doc.requirements ?? []).filter(r => r.id === requirement);
-  if (!pending.requirements?.includes(requirement) || matches.length !== 1 || !isThickenWallQuery(matches[0].check.query.fn))
+  if (!pending.requirements?.includes(requirement) || matches.length !== 1 || 'kind' in matches[0].check || !isThickenWallQuery(matches[0].check.query.fn))
     return fail(state, 'Choose a radial_wall or planar_wall requirement named by this proposal.', { code: 'DIRECT_CHECK_REQUIREMENT' });
   const { check } = matches[0], result = await runCheck(preview.doc, preview.bodies, evaluate, check);
   return { state, content: json({

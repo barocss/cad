@@ -10,7 +10,7 @@ import { cylinderPart, emptyDoc, featureLabel, rectanglePart, withNode, type Stu
 import { evaluatePart } from '../src/engine/evaluate';
 import { bindParameter, withParameters } from '../src/engine/parameters';
 import type { Question } from '../src/engine/schema/questions';
-import type { Requirement } from '../src/engine/schema/spec';
+import type { Predicate, Requirement } from '../src/engine/schema/spec';
 import { decideEcr, openEcr, userToken } from '../src/team/ecr';
 import { taskDrawingCandidate, taskDrawingImpact } from '../src/team/taskDrawing';
 import { interfacesRevision, readInterfaces } from '../src/team/interfaces';
@@ -26,7 +26,8 @@ const identity = { projectId: 'bench', documentId: 'housing' };
 const policyRevision = 'user-proposal-v1';
 const at = '2026-11-10T00:00:00.000Z';
 const stated = <T,>(value: T, source: string) => ({ value, source, basis: 'stated' as const, said: 'verified' as const });
-const height = (id: string, value: number, basis: Requirement['basis'] = 'stated'): Requirement => ({
+const pred = (c: Requirement['check']): Predicate => { assert.ok(!('kind' in c)); return c; };
+const height = (id: string, value: number, basis: Requirement['basis'] = 'stated'): Requirement & { check: Predicate } => ({
   id, source: `${id} thickness ${value} mm`, hard: true, basis, said: 'verified',
   check: { query: { fn: 'bbox', axis: 'z' }, op: '==', value, tol: 0.001, unit: 'mm' },
 });
@@ -158,14 +159,14 @@ for (const [field, axis, coordinate, title, target] of [
   assert.ok(shiftedSketch.kind === 'sketch' && shiftedSketch.profile === 'rectangle');
   shiftedSketch.min[coordinate] = 1e9;
   shiftedSketch.max[coordinate] = 1e9 + current;
-  shifted.instances![0].doc.requirements![0].check.value = 1e-10;
+  pred(shifted.instances![0].doc.requirements![0].check).value = 1e-10;
   const unrepresentable = inspectLocalHeightPlan(shifted, ['p1', 'p2'], identity);
   assert.ok(!('error' in unrepresentable));
   assert.equal(unrepresentable.issues[0]?.code, 'TASK_VALUE');
   shiftedSketch.min[coordinate] = 1e8;
   shiftedSketch.max[coordinate] = 1e8 + current;
-  shifted.instances![0].doc.requirements![0].check.value = 1.1;
-  shifted.instances![0].doc.requirements![0].check.tol = 0;
+  pred(shifted.instances![0].doc.requirements![0].check).value = 1.1;
+  pred(shifted.instances![0].doc.requirements![0].check).tol = 0;
   const outsideTolerance = inspectLocalHeightPlan(shifted, ['p1', 'p2'], identity);
   assert.ok(!('error' in outsideTolerance));
   assert.equal(outsideTolerance.issues[0]?.code, 'TASK_REQUIRED_CHECK');
@@ -197,8 +198,8 @@ test('D777 automatic depth planning preserves in-tolerance width and height', ()
   assert.deepEqual(inspection.targets, [{ id: 'p1', requirementId: 'depth', currentDepthMm: 10, depthMm: 14, toleranceMm: 0.001 }]);
   assert.deepEqual(inspection.plan.protectedOccurrences, ['p2']);
 
-  base.doc.requirements![1].check.value = 21;
-  base.doc.requirements![2].check.value = 6;
+  pred(base.doc.requirements![1].check).value = 21;
+  pred(base.doc.requirements![2].check).value = 6;
   refuses(inspectLocalHeightPlan(doc, ['p1'], identity), 'CONFLICTING_REQUIREMENT');
 });
 
@@ -265,14 +266,14 @@ test('D779 admits one rectangle footprint and edits both extents before native p
     assert.ok(shiftedSketch.kind === 'sketch' && shiftedSketch.profile === 'rectangle');
     shiftedSketch.min[axis] = 1e8;
     shiftedSketch.max[axis] = 1e8 + [20, 10][axis];
-    part.requirements![axis].check.value = 1.1;
-    part.requirements![axis].check.tol = 0;
+    pred(part.requirements![axis].check).value = 1.1;
+    pred(part.requirements![axis].check).tol = 0;
     const precision = inspectLocalHeightPlan(shifted, ['p1'], identity);
     assert.ok(!('error' in precision));
     assert.equal(precision.issues[0]?.code, 'TASK_REQUIRED_CHECK');
   }
   const huge = structuredClone(doc);
-  huge.instances![0].doc.requirements!.slice(0, 2).forEach(req => { req.check.value = 1e155; });
+  huge.instances![0].doc.requirements!.slice(0, 2).forEach(req => { pred(req.check).value = 1e155; });
   const overflow = inspectLocalHeightPlan(huge, ['p1'], identity);
   assert.ok(!('error' in overflow));
   assert.equal(overflow.issues[0]?.code, 'TASK_VALUE');
@@ -361,7 +362,7 @@ test('D780 Box footprint approval preserves the editable command and exact check
   assert.deepEqual(removedHole.state.doc.nodes, base.doc.nodes);
 
   const small = structuredClone(doc);
-  small.instances![0].doc.requirements![0].check.value = 0.5;
+  pred(small.instances![0].doc.requirements![0].check).value = 0.5;
   const refused = inspectLocalHeightPlan(small, ['p1'], identity);
   assert.ok(!('error' in refused));
   assert.equal(refused.issues[0]?.code, 'TASK_VALUE');
@@ -424,7 +425,7 @@ for (const axis of ['width', 'depth'] as const) test(`D781 retains the Box after
     if (retained) assert.equal(editCommand(1, accepted.nodes)?.label, 'Edit Box');
     else {
       const revised = structuredClone(result.doc);
-      revised.instances![0].doc.requirements![0].check.value = 2;
+      pred(revised.instances![0].doc.requirements![0].check).value = 2;
       const repaired = inspectLocalHeightPlan(revised, ['p1'], identity);
       assert.ok(!('error' in repaired), JSON.stringify(repaired));
       assert.deepEqual(repaired.issues, []);
@@ -433,7 +434,7 @@ for (const axis of ['width', 'depth'] as const) test(`D781 retains the Box after
   }
 
   const small = structuredClone(doc);
-  small.instances![0].doc.requirements![0].check.value = 0.5;
+  pred(small.instances![0].doc.requirements![0].check).value = 0.5;
   const refused = inspectLocalHeightPlan(small, ['p1'], identity);
   assert.ok(!('error' in refused));
   assert.equal(refused.issues[0]?.code, 'TASK_VALUE');

@@ -58,7 +58,7 @@ test('a signed exact upper-cap Offset can be approved with a current radial wall
     assert.equal(result.status, 'pass');
     assert.ok(typeof result.measured === 'number' && Math.abs(result.measured - 2) < 1e-10);
     assert.deepEqual(result.entities, ['n0.normal', 'n0.reverse']);
-    const reversed = { ...check, query: { fn: 'radial_wall' as const, a: 'n0.reverse', b: 'n0.normal' } };
+    const reversed: typeof check = { ...check, query: { fn: 'radial_wall' as const, a: 'n0.reverse', b: 'n0.normal' } };
     assert.deepEqual((await runCheck(applied, approved.state.bodies, evaluate, reversed)).entities, result.entities);
     const [output] = partBreps(applied);
     assert.equal(Math.max(...output.brep.vertices.map(vertex => vertex.point[2])), 12 + distance);

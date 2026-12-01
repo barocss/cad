@@ -1,4 +1,5 @@
 import { useCallback, useMemo, type RefObject } from 'react';
+import { evaluateDocStability } from '@barocss/cad-model/app';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -156,6 +157,22 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     });
   };
 
+  const liveStability = useMemo(() => {
+    if (!fresh || busy || !bodies.length || modelUnavailable) return null;
+    try {
+      const res = evaluateDocStability(doc, bodies, { includeInstances: false });
+      if (!res) return null;
+      return {
+        status: res.status,
+        marginMm: res.marginMm,
+        totalMassKg: res.totalMassKg,
+        bodyIds: res.bodyIds,
+      };
+    } catch {
+      return null;
+    }
+  }, [doc, bodies, fresh, busy, modelUnavailable]);
+
   const designHealth = useMemo(() => computeDesignHealth({
     doc,
     spec,
@@ -167,7 +184,8 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     modelUnavailable,
     refProblems,
     assemblyProblems,
-  }), [doc, spec, specRunning, specStale, fresh, interferenceResult, bodies, printWarnings, modelUnavailable, refProblems, assemblyProblems]);
+    stability: liveStability,
+  }), [doc, spec, specRunning, specStale, fresh, interferenceResult, bodies, printWarnings, modelUnavailable, refProblems, assemblyProblems, liveStability]);
 
   const selectHealthEntities = useCallback((item: HealthCheckItem) => {
     setInstanceSel([]);

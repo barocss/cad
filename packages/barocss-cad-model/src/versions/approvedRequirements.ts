@@ -120,7 +120,7 @@ export function summarizeApprovalEvidence(before: RequirementEvidence, after: Re
     const previous = old.requirement!;
     const change: RequirementChange = { id: previous.id, kind: requirement ? 'changed' : 'withdrawn' };
     if (isCurrentRequirement(old, before.part, before.revision) && old.result.verdict === 'fail') {
-      change.priorFailure = { measured: old.result.number, unit: previous.check.unit, expected: expectedOf(previous.check) };
+      change.priorFailure = { measured: old.result.number, unit: 'kind' in previous.check ? 'mm' : previous.check.unit, expected: expectedOf(previous.check) };
     }
     if (requirement) change.criterion = expectedOf(requirement.check);
     changed.push(change);
@@ -135,7 +135,7 @@ export function summarizeApprovalEvidence(before: RequirementEvidence, after: Re
     if (canonical(old.requirement) !== canonical(requirement)) { noteChange(old, requirement); continue; }
     if (after && isCurrentRequirement(old, before.part, before.revision) && isCurrentRequirement(next, after.part, after.revision) &&
         old.result.verdict === 'fail' && next.result.verdict === 'pass') {
-      recoveries.push({ id: requirement.id, from: old.result.number, to: next.result.number, unit: requirement.check.unit });
+      recoveries.push({ id: requirement.id, from: old.result.number, to: next.result.number, unit: 'kind' in requirement.check ? 'mm' : requirement.check.unit });
     }
   }
   for (const old of oldRows.values()) noteChange(old);

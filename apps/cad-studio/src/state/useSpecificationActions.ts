@@ -17,7 +17,7 @@ export function useSpecificationActions({ doc, bodies, commit, engine, revision,
   /** An assumed (or ambiguous) requirement's value set by the user, and confirmed: stated from now on, with who and when. */
   const setRequirement = (id: string, value: number) => {
     if (!Number.isFinite(value)) return;
-    commit({ ...doc, requirements: doc.requirements!.map(q => q.id !== id ? q : { ...q, basis: 'stated' as const, confirmed: { by: 'user', at: new Date().toISOString() }, check: q.check.op === 'between' ? q.check : { ...q.check, value } }) }, false);
+    commit({ ...doc, requirements: doc.requirements!.map(q => q.id !== id ? q : { ...q, basis: 'stated' as const, confirmed: { by: 'user', at: new Date().toISOString() }, check: 'kind' in q.check ? { ...q.check, minMarginMm: value } : q.check.op === 'between' ? q.check : { ...q.check, value } }) }, false);
   };
   /** The user's answers to the agent's questions, or all its assumptions accepted (A6.2): written as the user's, and
    * sent to the chat as their message. */
