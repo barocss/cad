@@ -29,8 +29,8 @@ export function applyMat3(m: Mat3, v: readonly number[]): [number, number, numbe
 
 function cleanDeg(deg: number): number {
   const nearest = Math.round(deg);
-  const v = Math.abs(deg - nearest) < 1e-7 ? nearest : deg;
-  return Math.abs(v) < 1e-9 ? 0 : v;
+  const v = Math.abs(deg - nearest) < 1e-12 ? nearest : deg;
+  return Math.abs(v) < 1e-12 ? 0 : v;
 }
 
 /**
@@ -39,28 +39,34 @@ function cleanDeg(deg: number): number {
  * and pure single-axis rotations.
  */
 export function rotationMatrixToSteps(m: Mat3): { axis: 'x' | 'y' | 'z'; angle: number }[] {
-  if (m[0] > 1 - 1e-12 && m[4] > 1 - 1e-12 && m[8] > 1 - 1e-12) return [];
-  if (Math.abs(m[0] - 1) < 1e-10 && Math.abs(m[1]) < 1e-10 && Math.abs(m[2]) < 1e-10) {
+  if (
+    m[0] > 1 - 1e-12 && m[4] > 1 - 1e-12 && m[8] > 1 - 1e-12
+    && Math.abs(m[1]) < 1e-14 && Math.abs(m[2]) < 1e-14
+    && Math.abs(m[3]) < 1e-14 && Math.abs(m[5]) < 1e-14
+    && Math.abs(m[6]) < 1e-14 && Math.abs(m[7]) < 1e-14
+  ) return [];
+  if (Math.abs(m[0] - 1) < 1e-12 && Math.abs(m[1]) < 1e-14 && Math.abs(m[2]) < 1e-14) {
     const a = cleanDeg(Math.atan2(m[7], m[4]) / DEG);
     return a ? [{ axis: 'x', angle: a }] : [];
   }
-  if (Math.abs(m[4] - 1) < 1e-10 && Math.abs(m[3]) < 1e-10 && Math.abs(m[5]) < 1e-10) {
+  if (Math.abs(m[4] - 1) < 1e-12 && Math.abs(m[3]) < 1e-14 && Math.abs(m[5]) < 1e-14) {
     const a = cleanDeg(Math.atan2(m[2], m[0]) / DEG);
     return a ? [{ axis: 'y', angle: a }] : [];
   }
-  if (Math.abs(m[8] - 1) < 1e-10 && Math.abs(m[6]) < 1e-10 && Math.abs(m[7]) < 1e-10) {
+  if (Math.abs(m[8] - 1) < 1e-12 && Math.abs(m[6]) < 1e-14 && Math.abs(m[7]) < 1e-14) {
     const a = cleanDeg(Math.atan2(m[3], m[0]) / DEG);
     return a ? [{ axis: 'z', angle: a }] : [];
   }
   const sy = Math.max(-1, Math.min(1, -m[6]));
+  const cy = Math.hypot(m[7], m[8]);
   let rx: number, ry: number, rz: number;
-  if (Math.abs(sy) > 1 - 1e-12) {
+  if (cy < 1e-12) {
     rx = 0;
     ry = sy > 0 ? 90 : -90;
     rz = cleanDeg(Math.atan2(-m[1], m[4]) / DEG);
   } else {
     rx = cleanDeg(Math.atan2(m[7], m[8]) / DEG);
-    ry = cleanDeg(Math.atan2(sy, Math.hypot(m[7], m[8])) / DEG);
+    ry = cleanDeg(Math.atan2(sy, cy) / DEG);
     rz = cleanDeg(Math.atan2(m[3], m[0]) / DEG);
   }
   const steps: { axis: 'x' | 'y' | 'z'; angle: number }[] = [];

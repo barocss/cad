@@ -13,7 +13,8 @@ import { toPartDocument } from '../src/engine/part';
 import { boundsOf } from '../src/engine/bounds';
 import { applyTurn, awaitingSnapTarget, composeAlignRotation, edgeAnchorPoint, snapTargetEndpoints, turnAbout, turnOnto } from '../src/app/alignCommand';
 import { measureBetween } from '../src/app/measure';
-import { dot, len, sub } from '../src/engine/vec3';
+import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps } from '../src/util/rotation';
+import { cross, dot, len, sub, unit } from '../src/engine/vec3';
 
 const blank: Ctx = { doc: emptyDoc(), bodies: [], selection: { faces: [], edges: [], bodies: [] } };
 const make = (id: string, doc: StudioDoc, v: Values) => { const c = commands.find(x => x.id === id)!; return c.build!({ ...blank, doc }, { ...c.defaults!({ ...blank, doc }), ...v }); };
@@ -790,4 +791,252 @@ test('Multi-Target Point-to-Point Copy creates exact copies at multiple vertices
   const reopenedBodies = bodiesOf(reopened.doc);
   assert.equal(reopenedBodies.length, 5);
   assert.deepEqual(round(reopenedBodies[4].mesh.bounds.min), [90, 50, 10]);
+});
+
+function facePlaneMetrics(
+  targetBody: BodyResult,
+  targetFaceIdx: number,
+  sourceBody: BodyResult,
+  expectedSourceNormal: readonly [number, number, number],
+) {
+  const tf = targetBody.mesh.faces[targetFaceIdx];
+  const tn = tf.exact?.kind === 'plane' ? tf.exact.n : tf.normal;
+  const to = tf.exact?.kind === 'plane' ? tf.exact.o : tf.centroid;
+  const sfIdx = sourceBody.mesh.faces.findIndex(f => {
+    const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+    return n !== null && dot(n, expectedSourceNormal) > 0.9999;
+  });
+  assert.ok(sfIdx >= 0, 'aligned source face not found');
+  const sf = sourceBody.mesh.faces[sfIdx];
+  const sn = sf.exact?.kind === 'plane' ? sf.exact.n : sf.normal;
+  const P = sourceBody.mesh.positions, F = sourceBody.mesh.faceOfVertex, I = sourceBody.mesh.indices;
+  const seen = new Set<number>();
+  const vertices: { y: number; dist: number; point: [number, number, number] }[] = [];
+  for (let i = 0; i < I.length; i++) {
+    const vi = I[i];
+    if (F[vi] !== sfIdx || seen.has(vi)) continue;
+    seen.add(vi);
+    const point: [number, number, number] = [P[3 * vi], P[3 * vi + 1], P[3 * vi + 2]];
+    vertices.push({ y: point[1], dist: dot(sub(point, to), tn), point });
+  }
+  assert.ok(vertices.length >= 4, 'source face should expose corner vertices');
+  let lowEnd = vertices[0], highEnd = vertices[0];
+  for (const v of vertices) {
+    if (v.y < lowEnd.y) lowEnd = v;
+    if (v.y > highEnd.y) highEnd = v;
+  }
+  assert.ok(len(sub(highEnd.point, lowEnd.point)) > 4000, 'ends must span the long 6000 mm face');
+  const maxAbsDist = Math.max(...vertices.map(v => Math.abs(v.dist)));
+  return { tn, sn, lowEndDist: lowEnd.dist, highEndDist: highEnd.dist, maxAbsDist, vertexCount: vertices.length };
+}
+
+async function assertFlushAgreementAcrossPreviewApplyReopen(
+  alignedDoc: StudioDoc,
+  targetFaceIdx: number,
+  expectedNormalSign: -1 | 1,
+  label: string,
+) {
+  const prevRes = evaluatePreview(alignedDoc, 2);
+  assert.ok(prevRes.ok, prevRes.ok ? '' : `${label} preview failed: ${prevRes.error.title}`);
+  const applyRes = evaluateDoc(alignedDoc, 3);
+  assert.ok(applyRes.ok, applyRes.ok ? '' : `${label} apply failed: ${applyRes.error.title}`);
+  const reopened = await readStudioFile(encodeStudioFile(alignedDoc));
+  assert.ok(!('error' in reopened), 'error' in reopened ? reopened.error : '');
+  const reopenRes = evaluateDoc(reopened.doc, 4);
+  assert.ok(reopenRes.ok, reopenRes.ok ? '' : `${label} reopen failed: ${reopenRes.error.title}`);
+
+  const results = [
+    ['preview', prevRes.bodies],
+    ['apply', applyRes.bodies],
+    ['reopen', reopenRes.bodies],
+  ] as const;
+
+  const summaries = results.map(([stage, bs]) => {
+    const tf = bs[0].mesh.faces[targetFaceIdx];
+    const tn = tf.exact?.kind === 'plane' ? tf.exact.n : tf.normal;
+    const expectedSrcNormal: [number, number, number] = [
+      tn[0] * expectedNormalSign,
+      tn[1] * expectedNormalSign,
+      tn[2] * expectedNormalSign,
+    ];
+    const m = facePlaneMetrics(bs[0], targetFaceIdx, bs[1], expectedSrcNormal);
+    assert.ok(
+      Math.abs(dot(m.sn, tn) - expectedNormalSign) < 1e-12,
+      `${label} (${stage}): normal dot mismatch ${dot(m.sn, tn)} vs ${expectedNormalSign}`,
+    );
+    assert.ok(
+      Math.abs(m.lowEndDist) < 1e-5 && Math.abs(m.highEndDist) < 1e-5 && m.maxAbsDist < 1e-5,
+      `${label} (${stage}): end plane distances too large low=${m.lowEndDist} high=${m.highEndDist} max=${m.maxAbsDist}`,
+    );
+    return { stage, m, bounds: bs[1].mesh.bounds };
+  });
+
+  const base = summaries[0];
+  for (const { stage, m, bounds } of summaries.slice(1)) {
+    near(m.lowEndDist, base.m.lowEndDist, 1e-9);
+    near(m.highEndDist, base.m.highEndDist, 1e-9);
+    near(m.maxAbsDist, base.m.maxAbsDist, 1e-9);
+    for (let k = 0; k < 3; k++) {
+      near(bounds.min[k], base.bounds.min[k], 1e-7);
+      near(bounds.max[k], base.bounds.max[k], 1e-7);
+    }
+    void stage;
+  }
+}
+
+test('turnOnto and rotationMatrixToSteps preserve sub-0.003 deg near-parallel and near-antiparallel tilts without losing exact cardinal/oblique behavior', () => {
+  // Exact cardinal and ordinary oblique checks remain unchanged
+  assert.equal(turnOnto([0, 0, 1], [0, 0, 1]), 'none');
+  assert.deepEqual(turnOnto([1, 0, 0], [0, 0, -1]), { axis: 1, deg: 90 });
+  assert.deepEqual(turnOnto([0, 0, 1], [0, 0, -1]), { axis: 0, deg: 180 });
+  const exactObliqueAnti = turnOnto([0.6, 0.8, 0], [-0.6, -0.8, 0]);
+  assert.ok(exactObliqueAnti && exactObliqueAnti !== 'none' && 'deg' in exactObliqueAnti);
+  near(exactObliqueAnti.deg, 180, 1e-9);
+
+  // Near-parallel tilts on both sides of the old ~0.00256° (dot = 1 - 1e-9) and 1e-6 axial thresholds
+  const cardinalFrom: [number, number, number] = [0, 0, -1];
+  const obliqueFrom = unit([0.6, 0.8, 0.3]);
+  const obliqueAxis = unit(cross(obliqueFrom, [1, 0, 0]));
+  for (const deg of [0.00005, -0.00005, 0.002, -0.002, 0.003, -0.003, 0.03, -0.03]) {
+    // Cardinal -> near-parallel
+    const toCard = applyMat3(axisAngle([1, 0, 0], deg * DEG), cardinalFrom);
+    const tCard = turnOnto(cardinalFrom, toCard);
+    assert.ok(tCard && tCard !== 'none' && 'steps' in tCard && tCard.steps.length >= 1, `expected rotation for deg=${deg}`);
+    assert.ok(len(sub(applyTurn(cardinalFrom, tCard), toCard)) < 1e-12);
+    const cCard = composeAlignRotation(cardinalFrom, toCard, toCard, 0);
+    assert.ok(cCard && cCard.steps.length >= 1);
+    assert.ok(len(sub(applyMat3(cCard.matrix, cardinalFrom), toCard)) < 1e-12);
+
+    // Oblique -> near-parallel
+    const toObl = applyMat3(axisAngle(obliqueAxis, deg * DEG), obliqueFrom);
+    const tObl = turnOnto(obliqueFrom, toObl);
+    assert.ok(tObl && tObl !== 'none' && 'steps' in tObl && tObl.steps.length >= 1, `expected oblique rotation for deg=${deg}`);
+    assert.ok(len(sub(applyTurn(obliqueFrom, tObl), toObl)) < 1e-12);
+
+    // Near-antiparallel (180° + deg) from both cardinal and oblique directions
+    const toCardAnti = applyMat3(axisAngle([1, 0, 0], (180 + deg) * DEG), cardinalFrom);
+    const tCardAnti = turnOnto(cardinalFrom, toCardAnti);
+    assert.ok(tCardAnti && tCardAnti !== 'none' && 'steps' in tCardAnti && tCardAnti.steps.length >= 1);
+    assert.ok(len(sub(applyTurn(cardinalFrom, tCardAnti), toCardAnti)) < 1e-12);
+    assert.ok(Math.abs(tCardAnti.deg - 180) > 1e-6, `near-antiparallel deg=${180 + deg} must preserve tilt`);
+
+    const toOblAnti = applyMat3(axisAngle(obliqueAxis, (180 + deg) * DEG), obliqueFrom);
+    const tOblAnti = turnOnto(obliqueFrom, toOblAnti);
+    assert.ok(tOblAnti && tOblAnti !== 'none' && 'steps' in tOblAnti && tOblAnti.steps.length >= 1);
+    assert.ok(len(sub(applyTurn(obliqueFrom, tOblAnti), toOblAnti)) < 1e-12);
+  }
+
+  // rotationMatrixToSteps must preserve sub-0.0001° rotations while keeping true identity empty
+  assert.deepEqual(rotationMatrixToSteps(IDENTITY_MAT3), []);
+  for (const tinyDeg of [0.00001, 0.00005, -0.00005, 0.002]) {
+    const m = axisAngle([1, 0, 0], tinyDeg * DEG);
+    const steps = rotationMatrixToSteps(m);
+    assert.equal(steps.length, 1);
+    near(steps[0].angle, tinyDeg, 1e-11);
+    const rebuilt = steps.reduce((acc, s) => matMul(axisAngle([1, 0, 0], s.angle * DEG), acc), IDENTITY_MAT3);
+    assert.ok(len(sub(applyMat3(rebuilt, [0, 0, -1]), applyMat3(m, [0, 0, -1]))) < 1e-12);
+  }
+});
+
+test('Face Align Flush onto 6000 mm tilted target preserves ±0.002°/±0.003°/±0.03° near-parallel tilts with < 1e-5 mm end plane distance across preview, Apply, and .bcad reopen', async () => {
+  for (const deg of [0, 0.00005, -0.00005, 0.002, -0.002, 0.003, -0.003, 0.03, -0.03]) {
+    let doc = make('box', emptyDoc(), { w: 100, d: 6000, h: 20, x: 0, y: 0, z: 0 });
+    if (deg !== 0) {
+      doc = withNode(doc, { kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'x', angle: deg, pivot: [50, 3000, 20] });
+    }
+    doc = make('box', doc, { w: 40, d: 6000, h: 10, x: 200, y: 0, z: 40 });
+    const bodies = bodiesOf(doc);
+    const targetTop = bodies[0].mesh.faces.findIndex(f => {
+      const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+      return n !== null && n[2] > 0.9;
+    });
+    const srcBottom = faceAt(bodies[1], [0, 0, -1]);
+    assert.ok(targetTop >= 0 && srcBottom >= 0);
+
+    const ctx: Ctx = { doc, bodies, selection: { faces: [{ body: 1, face: srcBottom }, { body: 0, face: targetTop }], edges: [], bodies: [] } };
+    const aligned = align.build!(ctx, { ...align.defaults!(ctx), orientation: 'flush', align: 'centre', gap: 0, spinDeg: 0 });
+    const added = aligned.nodes.slice(doc.nodes.length);
+    if (deg === 0) {
+      assert.equal(added.length, 1);
+      assert.equal(added[0].kind, 'align');
+    } else {
+      assert.ok(added.some(n => n.kind === 'rotate'), `deg=${deg} must emit a rotate node`);
+    }
+    await assertFlushAgreementAcrossPreviewApplyReopen(aligned, targetTop, -1, `near-parallel(${deg}°)`);
+
+    if (Math.abs(deg) === 0.002) {
+      const pickCtx: Ctx = { doc, bodies, selection: { faces: [{ body: 1, face: srcBottom }], edges: [], bodies: [] } };
+      const picked = align.onPick!(pickCtx, align.defaults!(pickCtx), { face: { body: 0, face: targetTop }, edge: null }) as Values;
+      assert.ok(!('error' in picked));
+      const pickAligned = align.build!(pickCtx, { ...picked, orientation: 'flush', align: 'centre', gap: 0, spinDeg: 0 });
+      await assertFlushAgreementAcrossPreviewApplyReopen(pickAligned, targetTop, -1, `near-parallel-onPick(${deg}°)`);
+    }
+  }
+});
+
+test('Face Align Flush handles near-antiparallel targets (±0.002°, ±0.003°, ±0.03°, and oblique rotated targets) with < 1e-5 mm end plane distance across preview, Apply, and .bcad reopen', async () => {
+  // 1) Target box rotated 180° + delta around X: its originally-top face points near [0, 0, -1];
+  //    source bottom [0, 0, -1] requires a ~180° Flush turn that preserves the residual delta tilt.
+  for (const delta of [0, 0.00005, -0.00005, 0.002, -0.002, 0.003, -0.003, 0.03, -0.03]) {
+    let doc = make('box', emptyDoc(), { w: 100, d: 6000, h: 20, x: 0, y: 0, z: 0 });
+    doc = withNode(doc, { kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'x', angle: 180 + delta, pivot: [50, 3000, 10] });
+    doc = make('box', doc, { w: 40, d: 6000, h: 10, x: 200, y: 0, z: 40 });
+    const bodies = bodiesOf(doc);
+    const targetFace = bodies[0].mesh.faces.findIndex(f => {
+      const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+      return n !== null && n[2] < -0.9;
+    });
+    const srcBottom = faceAt(bodies[1], [0, 0, -1]);
+    assert.ok(targetFace >= 0 && srcBottom >= 0);
+
+    const ctx: Ctx = { doc, bodies, selection: { faces: [{ body: 1, face: srcBottom }, { body: 0, face: targetFace }], edges: [], bodies: [] } };
+    const aligned = align.build!(ctx, { ...align.defaults!(ctx), orientation: 'flush', align: 'centre', gap: 0, spinDeg: 0 });
+    const added = aligned.nodes.slice(doc.nodes.length);
+    if (delta !== 0) {
+      const rot = added.find(n => n.kind === 'rotate');
+      assert.ok(rot && rot.kind === 'rotate', `near-antiparallel delta=${delta} must emit rotate`);
+      assert.ok(Math.abs(Math.abs(rot.angle) - 180) > 1e-6, `near-antiparallel delta=${delta} must not snap to exact 180°`);
+    }
+    await assertFlushAgreementAcrossPreviewApplyReopen(aligned, targetFace, -1, `near-antiparallel(${180 + delta}°)`);
+  }
+
+  // 2) Oblique 37° yaw + 180° ± 0.002°/0.003° tilt (forces arbitrary 3D path without nativeAlignFace)
+  for (const delta of [0, 0.002, -0.002, 0.003, -0.003]) {
+    let doc = make('box', emptyDoc(), { w: 100, d: 6000, h: 20, x: 0, y: 0, z: 0 });
+    doc = withNode(doc, { kind: 'rotate', parent: { node: doc.nodes.length - 1, side: 'solid' }, axis: 'z', angle: 37, pivot: [50, 3000, 10] });
+    doc = withNode(doc, { kind: 'rotate', parent: { node: doc.nodes.length - 1, side: 'solid' }, axis: 'x', angle: 180 + delta, pivot: [50, 3000, 10] });
+    doc = make('box', doc, { w: 40, d: 6000, h: 10, x: 200, y: 0, z: 40 });
+    doc = withNode(doc, { kind: 'rotate', parent: { node: doc.nodes.length - 1, side: 'solid' }, axis: 'z', angle: 37, pivot: [220, 3000, 45] });
+    const bodies = bodiesOf(doc);
+    const targetFace = bodies[0].mesh.faces.findIndex(f => {
+      const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+      return n !== null && n[2] < -0.9;
+    });
+    const srcBottom = faceAt(bodies[1], [0, 0, -1]);
+    assert.ok(targetFace >= 0 && srcBottom >= 0);
+
+    const ctx: Ctx = { doc, bodies, selection: { faces: [{ body: 1, face: srcBottom }, { body: 0, face: targetFace }], edges: [], bodies: [] } };
+    const aligned = align.build!(ctx, { ...align.defaults!(ctx), orientation: 'flush', align: 'touch', gap: 0, spinDeg: 0 });
+    await assertFlushAgreementAcrossPreviewApplyReopen(aligned, targetFace, -1, `oblique-antiparallel(${delta}°)`);
+  }
+
+  // 3) Top-to-top Flush onto a ±0.002°/±0.003°/±0.03° tilted target (want = -targetTop is near-antiparallel to sourceTop +Z)
+  for (const delta of [0, 0.002, -0.002, 0.003, -0.003, 0.03, -0.03]) {
+    let doc = make('box', emptyDoc(), { w: 100, d: 6000, h: 20, x: 0, y: 0, z: 0 });
+    if (delta !== 0) {
+      doc = withNode(doc, { kind: 'rotate', parent: { node: doc.nodes.length - 1, side: 'solid' }, axis: 'x', angle: delta, pivot: [50, 3000, 20] });
+    }
+    doc = make('box', doc, { w: 40, d: 6000, h: 10, x: 200, y: 0, z: 40 });
+    const bodies = bodiesOf(doc);
+    const targetTop = bodies[0].mesh.faces.findIndex(f => {
+      const n = f.exact?.kind === 'plane' ? f.exact.n : f.kind === 'plane' ? f.normal : null;
+      return n !== null && n[2] > 0.9;
+    });
+    const srcTop = faceAt(bodies[1], [0, 0, 1]);
+    assert.ok(targetTop >= 0 && srcTop >= 0);
+
+    const ctx: Ctx = { doc, bodies, selection: { faces: [{ body: 1, face: srcTop }, { body: 0, face: targetTop }], edges: [], bodies: [] } };
+    const aligned = align.build!(ctx, { ...align.defaults!(ctx), orientation: 'flush', align: 'centre', gap: 0, spinDeg: 0 });
+    await assertFlushAgreementAcrossPreviewApplyReopen(aligned, targetTop, -1, `top-to-top-antiparallel(${delta}°)`);
+  }
 });
