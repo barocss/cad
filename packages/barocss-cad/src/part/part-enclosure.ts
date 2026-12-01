@@ -18,7 +18,7 @@ import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded
 import { booleanPrismatic } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { Tools } from './part-model.js';
-import type { CadPartDim, CadPartFeature, CadPartPoint2, Frame, Part, Result, Solid } from './part-types.js';
+import type { CadPartDim, CadPartFeature, CadPartPoint2, Frame, Part, PatternStep, Result, Solid } from './part-types.js';
 
 export interface EnclosureHelpers {
   readonly brepOf: (part: Part, id: string) => Brep;
@@ -26,8 +26,6 @@ export interface EnclosureHelpers {
   readonly empty: (s: Solid) => boolean;
   readonly exactVolume: (s: Solid) => number;
 }
-
-const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
 
 function verifyStrictSolid(
   solid: Solid,
@@ -143,10 +141,13 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           fail,
         );
         let result: Solid;
+        let patternSteps: PatternStep[];
         if (tools.upright && source.solid.kind === 'upright') {
           let prism = booleanPrismatic(source.solid.solid, tools.upright.additive, 'union');
+          patternSteps = [{ op: 'union', solid: { kind: 'upright', solid: tools.upright.additive } }];
           if (tools.upright.hole) {
             prism = booleanPrismatic(prism, tools.upright.hole, 'difference');
+            patternSteps.push({ op: 'difference', solid: { kind: 'upright', solid: tools.upright.hole } });
           }
           result = { kind: 'upright', solid: prism };
         } else {
@@ -161,13 +162,16 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           if (gen.hole && holeInsideBoss) {
             bossUnit = boolean(bossUnit, { kind: 'brep', brep: gen.hole }, 'difference', `${at}_hole`);
           }
+          patternSteps = [{ op: 'union', solid: bossUnit }];
           let acc: Solid = boolean(source.solid, bossUnit, 'union', `${at}_boss`);
           if (gen.hole && !holeInsideBoss) {
-            acc = boolean(acc, { kind: 'brep', brep: gen.hole }, 'difference', `${at}_hole`);
+            const holeSolid: Solid = { kind: 'brep', brep: gen.hole };
+            acc = boolean(acc, holeSolid, 'difference', `${at}_hole`);
+            patternSteps.push({ op: 'difference', solid: holeSolid });
           }
           result = acc;
         }
-        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'mounting-boss', fail));
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'mounting-boss', fail), patternSteps }] };
       };
     }
 
@@ -200,12 +204,15 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           fail,
         );
         let result: Solid;
+        let toolSolid: Solid;
         if (tool.upright && source.solid.kind === 'upright') {
+          toolSolid = { kind: 'upright', solid: tool.upright };
           result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tool.upright, tool.operation) };
         } else {
-          result = boolean(source.solid, { kind: 'brep', brep: tool.general! }, tool.operation, at);
+          toolSolid = { kind: 'brep', brep: tool.general! };
+          result = boolean(source.solid, toolSolid, tool.operation, at);
         }
-        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'lip-groove', fail));
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'lip-groove', fail), patternSteps: [{ op: tool.operation, solid: toolSolid }] }] };
       };
     }
 
@@ -252,8 +259,9 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           at,
           fail,
         );
-        const result = boolean(source.solid, { kind: 'brep', brep: hookBrep }, 'union', at);
-        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-fit', fail));
+        const hookSolid: Solid = { kind: 'brep', brep: hookBrep };
+        const result = boolean(source.solid, hookSolid, 'union', at);
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-fit', fail), patternSteps: [{ op: 'union', solid: hookSolid }] }] };
       };
     }
 
@@ -314,17 +322,23 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           fail,
         );
         let result: Solid;
+        let patternSteps: PatternStep[];
         if (tools.upright && source.solid.kind === 'upright') {
+          const cutterSolid: Solid = { kind: 'upright', solid: tools.upright };
           result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') };
+          patternSteps = [{ op: 'difference', solid: cutterSolid }];
         } else {
           let acc: Solid = source.solid;
           const cutters = tools.general!;
+          patternSteps = [];
           for (let i = 0; i < cutters.length; i++) {
-            acc = boolean(acc, { kind: 'brep', brep: cutters[i] }, 'difference', `${at}_c${i}`);
+            const cutterSolid: Solid = { kind: 'brep', brep: cutters[i] };
+            acc = boolean(acc, cutterSolid, 'difference', `${at}_c${i}`);
+            patternSteps.push({ op: 'difference', solid: cutterSolid });
           }
           result = acc;
         }
-        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'vent', fail));
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps }] };
       };
     }
 

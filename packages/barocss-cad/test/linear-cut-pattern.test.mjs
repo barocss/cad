@@ -101,7 +101,7 @@ test('linear feature pattern: stale, non-cut and invalid references refuse witho
   coreRefused(splitSeed, 'REFERENCE', /one nonempty solid/);
   for (const target of ['base', 'seedPosition', 'toolSketch']) {
     const doc = document(); doc.features.at(-1).target = target;
-    coreRefused(doc, 'REFERENCE', /direct difference result/);
+    coreRefused(doc, 'REFERENCE', /difference, union, hole/);
   }
   const moved = seedDocument(); moved.features.push({ id: 'moved', kind: 'translate', target: 'seed', offset: [0, 0, 1] }, pattern());
   const movedBefore = structuredClone(moved);

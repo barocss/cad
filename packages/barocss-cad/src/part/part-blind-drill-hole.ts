@@ -225,6 +225,13 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
         }
       }
     }
-    return { kind: 'solid', parts: [{ solid: result }] };
+    return {
+      kind: 'solid',
+      parts: [{
+        solid: result,
+        patternSteps: [{ op: 'difference', solid: { kind: 'brep', brep: placed } }],
+        holeAxis: { origin: [center[0], center[1], zTop], dir: [0, 0, -1] },
+      }],
+    };
   };
 }

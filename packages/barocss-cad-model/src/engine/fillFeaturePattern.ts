@@ -1,7 +1,6 @@
 import { fillFeaturePatternSpec, type FillFeaturePatternRegion } from '@barocss/cad/api';
-import { leafBodies } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
-import { rectangularFeaturePatternSourceProblem } from '../doc/validate';
+import { featurePatternTargetProblem, rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { refusal } from './refusal';
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -104,11 +103,9 @@ export function fillFeaturePatternProblem(node: Record<string, unknown>, nodes: 
     if (Object.keys(node).some(k => !allowed.has(k))) return fail('unknown feature field.');
     // Use the same strict finite-binary64 polygon and anchor admission as the public facade.
     fillFeaturePatternSpec({ region: node.region, anchor: node.anchor, spacing: dimension(node.spacing, parameters), count: node.count, spacing2: dimension(node.spacing2, parameters), count2: node.count2 } as Parameters<typeof fillFeaturePatternSpec>[0]);
-    const parent = node.parent;
-    if (!record(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !Number.isSafeInteger(parent.node) || parent.side !== 'solid') return '[BAD_REFERENCE] Fill cut pattern needs one solid difference reference.';
-    const source = nodes[parent.node as number];
-    if (source?.kind !== 'difference' || source.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return '[BAD_REFERENCE] Fill cut pattern needs a current unsuppressed difference body.';
-    return rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes, 'Fill cut pattern');
+    const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Fill cut pattern');
+    if (parentProblem) return parentProblem;
+    return rectangularFeaturePatternSourceProblem(node.source, node.parent as unknown as BodyRef, nodes, 'Fill cut pattern');
   } catch (error) { return error instanceof Error ? error.message : String(error); }
 }
 

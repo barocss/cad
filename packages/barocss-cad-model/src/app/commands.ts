@@ -54,7 +54,7 @@ import { duplicateBody } from '../chat/features';
 import { HOLE_PLANE, type Axis, type BodyRef, type FilletSection, type HolePattern, type ModelNode, type StudioDoc } from '../doc/types';
 import { leafBodies, withNode } from '../doc/graph';
 import { planeText } from '../doc/labels';
-import { rectangularFeaturePatternSourceProblem } from '../doc/validate';
+import { isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import type { BodyResult, ProjectedCurveResult } from '../engine/evaluate';
 import { circularFilletPair, closedCircularFilletPair } from './circularFilletPair';
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
@@ -208,14 +208,14 @@ const ok = { ok: true } as const;
 const no = (reason: string) => ({ ok: false as const, reason });
 const r1 = (v: number) => Math.round(v);
 
-/** A cut pattern follows the active difference producer, never an older body or direct geometry. */
+/** A feature pattern follows the active cut, hole, union boss, or detail producer, never an older body or direct geometry. */
 function linearCutProblem(ctx: Ctx) {
-  if (ctx.direct?.length) return refusal('DIRECT_PICK', 'Select one solid cut result, not a direct curve or surface.');
+  if (ctx.direct?.length) return refusal('DIRECT_PICK', 'Select one solid feature result, not a direct curve or surface.');
   const body = oneBody(ctx);
-  if (!body) return refusal('ONE_BODY', 'Select one cut result to repeat.');
+  if (!body) return refusal('ONE_BODY', 'Select one feature result to repeat.');
   const parent = refOf(body), node = ctx.doc.nodes[parent.node];
-  if (parent.side !== 'solid' || node?.kind !== 'difference' || node.suppressed || !leafBodies(ctx.doc.nodes).some(r => r.node === parent.node && r.side === parent.side))
-    return refusal('BAD_REFERENCE', 'Select the current result of an unsuppressed subtract feature.');
+  if (parent.side !== 'solid' || !node || !isFeaturePatternTargetKind(node.kind) || node.suppressed || !leafBodies(ctx.doc.nodes).some(r => r.node === parent.node && r.side === parent.side))
+    return refusal('BAD_REFERENCE', 'Select the current result of an unsuppressed cut, hole, union boss, or detail feature.');
   return null;
 }
 

@@ -1419,7 +1419,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[DIRECT_KNOT]` | `engine` | That knot cannot come out without moving the curve more than … mm (or it has none inside). |
 | `[DIRECT_LOFT]` | `engine` | Loft through 2 to 15 curves. |
 | `[DIRECT_LOOP]` | `engine` | Pick four curves that meet end to end in a loop. |
-| `[DIRECT_PICK]` | `app`, `engine` | Select one solid cut result, not a direct curve or surface. |
+| `[DIRECT_PICK]` | `app`, `engine` | Select one solid feature result, not a direct curve or surface. |
 | `[DIRECT_PLANE]` | `engine` | The curve lies in the plane … = …: it does not cross it. |
 | `[DIRECT_RANGE]` | `engine` | Original domain endpoint bits must agree, including every clamp slot. |
 | `[DIRECT_SOURCE]` | `engine` | This CAD source has no curves or surfaces. |
@@ -1553,7 +1553,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[NO_RUN]` | `team` | … is not a run for … … |
 | `[NO_STEP]` | `assembly` | No step "…"; steps: …. |
 | `[NO_TABLE]` | `standards` | no table …; tables: … |
-| `[ONE_BODY]` | `app`, `print` | Select one cut result to repeat. |
+| `[ONE_BODY]` | `app`, `print` | Select one feature result to repeat. |
 | `[ORING_ROW_UNKNOWN]` | `engine` | a gland names the O-ring row "…", which the document's O-ring rows do not hold (rows: …) |
 | `[OUTPUT_BUNDLE_INCOMPLETE]` | `chat` | … |
 | `[OUTPUT_BUNDLE_INVALID]` | `chat` | … |
