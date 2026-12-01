@@ -69,7 +69,7 @@ test('public draft: invalid calls and a rejected neutral edit preserve accepted 
   const saved = accepted.doc, expected = nominal(accepted, 11600).volume;
   for (const [options, code] of [
     [{ angle: 0, pull: 'x' }, 'DRAFT_ANGLE'], [{ angle: 45, pull: 'x' }, 'DRAFT_ANGLE'], [{ angle: NaN }, 'VALUE'],
-    [{ angle, pull: 'X' }, 'VALUE'], [{ angle, pull: null }, 'VALUE'], [{ angle, pull: [1, 0, 0] }, 'VALUE'],
+    [{ angle, pull: 'X' }, 'VALUE'], [{ angle, pull: null }, 'VALUE'], [{ angle, pull: [0, 0, 0] }, 'VALUE'], [{ angle, pull: [1, 2] }, 'VALUE'],
     [{ angle: param('N'), pull: 'x' }, 'VALUE'], [{ angle, pull: 'x', neutral: Infinity }, 'VALUE'],
     [{ angle, pull: 'x', neutral: 10001 }, 'VALUE'], [{ angle, pull: 'x', neutral: param('Missing') }, 'PARAMETER_UNKNOWN'],
   ] as const) {

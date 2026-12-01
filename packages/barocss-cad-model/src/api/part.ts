@@ -47,7 +47,7 @@ const libraryMaterial = (id: string) => {
 };
 
 /** Public draft lengths are world mm; only the explicit neutral coordinate may bind to a parameter. */
-export interface StudioDraftOptions { readonly angle: number; readonly pull?: 'x' | 'y' | 'z' | '-x' | '-y' | '-z'; readonly neutral?: Dim }
+export interface StudioDraftOptions { readonly angle: number; readonly pull?: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' | readonly [number, number, number]; readonly neutral?: Dim }
 
 /** Face fillet options: the round's radius (world mm). */
 export interface StudioFaceFilletOptions { readonly radius: number }
@@ -237,7 +237,11 @@ export class StudioPart extends Part<StudioDoc> {
     let copied: StudioDraftOptions;
     try { copied = structuredClone(options); } catch { throw refuse('VALUE', 'draft options must be plain copied values'); }
     if (typeof copied.angle !== 'number' || !Number.isFinite(copied.angle)) throw refuse('VALUE', 'draft angle must be a finite number of degrees');
-    if (copied.pull !== undefined && !['x', 'y', 'z', '-x', '-y', '-z'].includes(copied.pull)) throw refuse('VALUE', 'draft pull is x, y, z, -x, -y or -z');
+    const validPull = copied.pull === undefined
+      || (typeof copied.pull === 'string' && ['x', 'y', 'z', '-x', '-y', '-z'].includes(copied.pull))
+      || (Array.isArray(copied.pull) && copied.pull.length === 3 && copied.pull.every(v => typeof v === 'number' && Number.isFinite(v))
+        && Math.hypot(copied.pull[0], copied.pull[1], copied.pull[2]) > 1e-12);
+    if (!validPull) throw refuse('VALUE', 'draft pull is x, y, z, -x, -y, -z, or a nonzero [dx, dy, dz] vector');
     const doc = this.document, before = bodiesOf(doc), target = this.target(), body = before.find(b => b.key === target);
     if (!body) throw refuse('NO_BODY', 'draft needs one selected body');
     if (typeof faces !== 'function') throw refuse('VALUE', 'draft takes a face selector');
@@ -245,7 +249,12 @@ export class StudioPart extends Part<StudioDoc> {
     if (!picked.count) throw refuse('SELECTION_EMPTY', 'the selector picked no face to draft');
     const { selection, unknown } = resolveNames([body], { faces: picked.names() });
     if (unknown.length) throw refuse('SELECTION_UNKNOWN', `no face named ${unknown.join(', ')} on the selected body`);
-    const values: Values = { deg: copied.angle, ...(copied.pull !== undefined ? { pull: copied.pull } : {}) };
+    const pullEncoded: string | undefined = copied.pull === undefined ? undefined
+      : typeof copied.pull === 'string' ? copied.pull : `vec:${copied.pull[0]},${copied.pull[1]},${copied.pull[2]}`;
+    const values: Values = {
+      deg: copied.angle,
+      ...(pullEncoded !== undefined ? { pull: pullEncoded } : {}),
+    };
     let parameter: string | undefined;
     if (copied.neutral !== undefined) {
       const value = copied.neutral;

@@ -768,7 +768,7 @@ test('draft: X and Y pull survive save and load with the same geometry and mass'
 
 test('draft: unsupported pull encodings retain a typed INPUT refusal', () => {
   const box = [rect('s', 0, 0, 20, 20), extrude('e', 's', 10)];
-  for (const pull of [null, 'X', '+x', 'w', [1, 0, 0], 0]) {
+  for (const pull of [null, 'X', '+x', 'w', [0, 0, 0], [1, 2], [NaN, 0, 1], 0]) {
     refused(D([...box, { id: 'd', kind: 'draft', target: 'e', faces: ['e.side0'], angle: 10, pull }]), 'INPUT', /pull must be x, y or z/);
   }
 });
@@ -894,7 +894,7 @@ test('draft: positive and default pull documents retain their values through the
 
 test('draft: negative pulls preserve typed input, face, mesh and world neutral refusals', () => {
   for (const c of negativeDraftCases) {
-    for (const pull of [null, 'X', '+x', '-X', '-w', 'w', [1, 0, 0], 0]) refused(D([...negativeDraftBox(), negativeDraftFeature(c, { pull })]), 'INPUT', /pull must be x, y or z/);
+    for (const pull of [null, 'X', '+x', '-X', '-w', 'w', [0, 0, 0], [1, 0], 0]) refused(D([...negativeDraftBox(), negativeDraftFeature(c, { pull })]), 'INPUT', /pull must be x, y or z/);
     refused(D([...negativeDraftBox(), negativeDraftFeature(c, { faces: [c.normalFace] })]), 'CAPABILITY', /square to the pull/);
     refused(D([...negativeDraftBox(), negativeDraftFeature(c, { neutral: c.neutral - 1 })]), 'SELECTION', new RegExp(`neutral plane ${c.positive} = ${c.neutral - 1}`));
   }
