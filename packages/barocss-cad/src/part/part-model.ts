@@ -29,6 +29,7 @@ import { priorCutRectangle, type PriorRectangularCut } from './part-prior-rectan
 import type { PriorCircularCut, PriorCircularPattern } from './part-prior-circular-cut.js';
 import { blindDrillHoleOperation } from './part-blind-drill-hole.js';
 import { prismaticDetailOperation } from './part-prismatic-detail.js';
+import { enclosureOperation } from './part-enclosure.js';
 import { profileSolidOperation } from './part-profile-solid.js';
 import { faceFinishOperation } from './part-face-finish.js';
 import type { RotatedPivotStock } from './part-rotated-polygon-draft.js';
@@ -763,6 +764,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       };
     }
     case 'rib': case 'profile-relief': case 'rectangular-relief': return prismaticDetailOperation(f, t, PRISMATIC_DETAIL_HELPERS);
+    case 'mounting-boss': case 'lip-groove': case 'snap-fit': case 'vent': return enclosureOperation(f, t, ENCLOSURE_HELPERS);
     case 'cylindrical-wrap': {
       const target = solids(f.target, 'target'), selected = f.faces, rectangle = f.rectangle as { u?: unknown; v?: unknown } | undefined;
       if (target.length !== 1) fail('REFERENCE', 'cylindrical wrap target must be one nonempty solid');
@@ -1300,6 +1302,9 @@ const TRANSFORM_HELPERS = Object.freeze({ boolean, affine, rotation, moveAll, br
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
 const PRISMATIC_DETAIL_HELPERS = Object.freeze({ CadPartLimits, lineOnly, brepOf, boxSolid, boolean, empty, exactVolume });
+
+// Captured only after this module's constants initialize; original functions retain their shared runtime state.
+const ENCLOSURE_HELPERS = Object.freeze({ brepOf, boolean, empty, exactVolume });
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
 const PROFILE_SOLID_HELPERS = Object.freeze({ isRecord, CadPartLimits, placed, sweepBrep, guideInFrame });

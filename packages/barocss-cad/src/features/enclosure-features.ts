@@ -1,0 +1,1231 @@
+// Injection-molded enclosure DFM feature geometry builders (#1195):
+//   1. Mounting Boss (stand-off cylinder/frustum with pilot hole, optional draft, radial stiffening ribs)
+//   2. Lip & Groove (stepped mating rim flange / rabbet groove along an open shelled rim)
+//   3. Snap-Fit Hook (tapered cantilever latch with undercut, entry ramp, and retention ledge)
+//   4. Vent / Grill (linear slot, honeycomb hex, and radial concentric-arc cutout patterns)
+//
+// All builders emit exact PrismaticSolid or strict manifold Brep geometry suitable for
+// checkBrep({ strict: true }), STEP/STL export, and downstream shell/fillet operations.
+import {
+  checkBrep,
+  type Brep,
+  type BrepFace,
+} from '../brep/brep-core.js';
+import {
+  booleanCurveRegions,
+  curveTolerance,
+  pointInPolygon,
+  regionArea,
+  regionInteriorPoint,
+  sampleRing,
+  segReverse,
+  type CurveRegion2,
+  type CurveSegment2,
+  type XY,
+} from '../brep/curved-arrangement.js';
+import { faceGeometry } from '../brep/analytic-boolean.js';
+import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { curveDomain, curveEvaluator } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
+import { CadNumericPolicy } from '../numeric-policy.js';
+import type { Point } from '../types.js';
+import { draftedExtrusion } from './drafted-extrusion.js';
+import { type ProfileSegmentInput } from './extruded-profile-solid.js';
+import {
+  booleanPrismatic,
+  brepFromPrismatic,
+  prismaticFromProfile,
+  type PrismaticSolid,
+} from './prismatic-solid.js';
+import { erodeSection, growSection } from './section-offset.js';
+
+export type VentPattern = 'linear' | 'honeycomb' | 'radial';
+export type LipGrooveSide = 'outer' | 'inner';
+export type LipGrooveMode = 'lip' | 'groove';
+
+export interface EnclosureFaceFrame {
+  /** Point on the planar face (for cardinal faces: [0,0,z], [x,0,0], or [0,y,0]). */
+  readonly origin: Point;
+  /** Outward unit normal of the face. */
+  readonly normal: Point;
+  /** User 2D u-axis in the face plane. */
+  readonly uAxis: Point;
+  /** User 2D v-axis in the face plane. */
+  readonly vAxis: Point;
+  /** Right-handed placement basis: basisX = uAxis, basisY = cross(normal, uAxis), basisZ = normal. */
+  readonly basisX: Point;
+  readonly basisY: Point;
+  /** +1 if vAxis aligns with basisY, -1 if opposite (e.g. -Z face where user (x, y) is world (x, y)). */
+  readonly vSign: 1 | -1;
+  readonly cardinalAxis: 'x' | 'y' | 'z' | null;
+  readonly cardinalSign: 1 | -1 | 0;
+  readonly faces: readonly BrepFace[];
+}
+
+export type EnclosureFail = (code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY', detail: string) => never;
+
+const TAU = 2 * Math.PI;
+const EPS = 1e-9;
+
+function snapUnit(v: Point): Point {
+  const u = unit(v);
+  return u.map(c => (Math.abs(c) < 1e-12 ? 0 : Math.abs(Math.abs(c) - 1) < 1e-12 ? Math.sign(c) : c)) as Point;
+}
+
+/** Map face-local user coordinates (u, v, w) to 3D world point. */
+export function frameToWorld(frame: EnclosureFaceFrame, u: number, v: number, w = 0): Point {
+  return [
+    frame.origin[0] + frame.uAxis[0] * u + frame.vAxis[0] * v + frame.normal[0] * w,
+    frame.origin[1] + frame.uAxis[1] * u + frame.vAxis[1] * v + frame.normal[1] * w,
+    frame.origin[2] + frame.uAxis[2] * u + frame.vAxis[2] * v + frame.normal[2] * w,
+  ];
+}
+
+/** Map 3D world point onto face-local user coordinates (u, v). */
+export function worldToFrame2D(frame: EnclosureFaceFrame, p: Point): XY {
+  const d = sub(p, frame.origin);
+  return [dot(d, frame.uAxis), dot(d, frame.vAxis)];
+}
+
+/** Right-handed affine transform from local (x, y, z) to world space on `frame` centered at user `(u0, v0)`. */
+export function frameAffine(frame: EnclosureFaceFrame, u0 = 0, v0 = 0, angleRad = 0): BrepAffine {
+  const c = Math.cos(angleRad), s = Math.sin(angleRad);
+  const bx = add(scale(frame.basisX, c), scale(frame.basisY, s));
+  const by = add(scale(frame.basisX, -s), scale(frame.basisY, c));
+  const bz = frame.normal;
+  const o = frameToWorld(frame, u0, v0, 0);
+  return {
+    matrix: [bx[0], by[0], bz[0], bx[1], by[1], bz[1], bx[2], by[2], bz[2]],
+    offset: o,
+  };
+}
+
+/** Resolve one named planar face (or coplanar split fragments sharing one base name) on a solid B-rep. */
+export function resolveEnclosureFaceFrame(brep: Brep, faceName: string, fail: EnclosureFail): EnclosureFaceFrame {
+  const exact = brep.faces.filter(f => f.name === faceName);
+  const matched = exact.length ? exact : brep.faces.filter(f => (f.name ?? '').split('#')[0] === faceName);
+  if (!matched.length) fail('REFERENCE', `no face named "${faceName}" on the target solid`);
+
+  let baseOrigin: Point | null = null;
+  let baseNormal: Point | null = null;
+  for (const face of matched) {
+    const g = faceGeometry(face);
+    if (g.kind !== 'plane') fail('SELECTION', `face "${faceName}" is not planar`);
+    if (!g.o.every(Number.isFinite) || !g.n.every(Number.isFinite) || !(len(g.n) > 1e-12)) {
+      fail('SELECTION', `face "${faceName}" does not have a valid planar normal`);
+    }
+    const n = snapUnit(g.n);
+    if (!baseNormal || !baseOrigin) {
+      baseNormal = n;
+      baseOrigin = g.o;
+    } else if (dot(n, baseNormal) < 1 - 1e-6 || Math.abs(dot(sub(g.o, baseOrigin), baseNormal)) > 1e-5) {
+      fail('SELECTION', `face "${faceName}" matches non-coplanar faces`);
+    }
+  }
+  const n = baseNormal!;
+  const o = baseOrigin!;
+  const k = [0, 1, 2].find(i => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
+  if (k === 2) {
+    const sign = (n[2] > 0 ? 1 : -1) as 1 | -1;
+    const uAxis: Point = [1, 0, 0];
+    const vAxis: Point = [0, 1, 0];
+    const basisY = snapUnit(cross(n, uAxis));
+    return {
+      origin: [0, 0, o[2]],
+      normal: n,
+      uAxis,
+      vAxis,
+      basisX: uAxis,
+      basisY,
+      vSign: dot(vAxis, basisY) >= 0 ? 1 : -1,
+      cardinalAxis: 'z',
+      cardinalSign: sign,
+      faces: matched,
+    };
+  }
+  if (k === 0) {
+    const sign = (n[0] > 0 ? 1 : -1) as 1 | -1;
+    const uAxis: Point = [0, 1, 0];
+    const vAxis: Point = [0, 0, 1];
+    const basisY = snapUnit(cross(n, uAxis));
+    return {
+      origin: [o[0], 0, 0],
+      normal: n,
+      uAxis,
+      vAxis,
+      basisX: uAxis,
+      basisY,
+      vSign: dot(vAxis, basisY) >= 0 ? 1 : -1,
+      cardinalAxis: 'x',
+      cardinalSign: sign,
+      faces: matched,
+    };
+  }
+  if (k === 1) {
+    const sign = (n[1] > 0 ? 1 : -1) as 1 | -1;
+    const uAxis: Point = [1, 0, 0];
+    const vAxis: Point = [0, 0, 1];
+    const basisY = snapUnit(cross(n, uAxis));
+    return {
+      origin: [0, o[1], 0],
+      normal: n,
+      uAxis,
+      vAxis,
+      basisX: uAxis,
+      basisY,
+      vSign: dot(vAxis, basisY) >= 0 ? 1 : -1,
+      cardinalAxis: 'y',
+      cardinalSign: sign,
+      faces: matched,
+    };
+  }
+  // General oblique planar face.
+  const h = Math.hypot(n[0], n[1]);
+  const uAxis = h > 1e-9 ? snapUnit([-n[1] / h, n[0] / h, 0]) : ([1, 0, 0] as Point);
+  const vAxis = snapUnit(cross(n, uAxis));
+  const d = dot(o, n);
+  return {
+    origin: [n[0] * d, n[1] * d, n[2] * d],
+    normal: n,
+    uAxis,
+    vAxis,
+    basisX: uAxis,
+    basisY: vAxis,
+    vSign: 1,
+    cardinalAxis: null,
+    cardinalSign: 0,
+    faces: matched,
+  };
+}
+
+/** Measure local wall thickness directly behind a point on a planar face by BVH raycasting inward. */
+export function measureWallThickness(brep: Brep, point3D: Point, normal: Point, probes: readonly Point[] = []): number {
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 });
+  const bvh = triangleBvh(mesh.positions, mesh.indices);
+  const inward = scale(normal, -1);
+  const offset = 1e-3;
+  const pts = [point3D, ...probes];
+  let best = Infinity;
+  for (const p of pts) {
+    const origin = add(p, scale(inward, offset));
+    const hit = rayHit(bvh, origin, inward, 1e-6);
+    if (Number.isFinite(hit) && hit > 1e-6) {
+      best = Math.min(best, hit + offset);
+    }
+  }
+  return best;
+}
+
+/** Fit an exact circle through 3 non-collinear 2D points, returning null if collinear. */
+function circleFrom3Points(a: XY, b: XY, c: XY): { center: XY; radius: number } | null {
+  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  if (Math.abs(d) < 1e-12) return null;
+  const a2 = a[0] * a[0] + a[1] * a[1];
+  const b2 = b[0] * b[0] + b[1] * b[1];
+  const c2 = c[0] * c[0] + c[1] * c[1];
+  const ux = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
+  const uy = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
+  const r = Math.hypot(a[0] - ux, a[1] - uy);
+  if (!Number.isFinite(r) || r < 1e-9) return null;
+  return { center: [ux, uy], radius: r };
+}
+
+/** Convert one planar face's boundary loops into exact 2D line+arc rings in `(u, v)` coordinates. */
+export function extractFaceLoops2D(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+): { outer: CurveSegment2[][]; inner: CurveSegment2[][] } {
+  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
+  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
+  const outer: CurveSegment2[][] = [];
+  const inner: CurveSegment2[][] = [];
+
+  for (const face of frame.faces) {
+    for (const loopId of face.loops) {
+      const loop = loopsById.get(loopId);
+      if (!loop || !loop.coedges.length) continue;
+      const segs: CurveSegment2[] = [];
+      for (const cid of loop.coedges) {
+        const co = coedgesById.get(cid);
+        const edge = co && edgesById.get(co.edge);
+        if (!co || !edge) continue;
+        const curve = edge.curve;
+        const forward = co.sense === 'forward';
+        if (curve.degree === 1 && curve.controlPoints.length === 2) {
+          const p0 = worldToFrame2D(frame, forward ? curve.controlPoints[0] : curve.controlPoints[1]);
+          const p1 = worldToFrame2D(frame, forward ? curve.controlPoints[1] : curve.controlPoints[0]);
+          if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-9) {
+            segs.push({ kind: 'line', a: p0, b: p1 });
+          }
+        } else {
+          const [t0, t1] = curveDomain(curve);
+          const evalC = curveEvaluator(curve);
+          const sample = (s: number): XY => {
+            const t = forward ? t0 + (t1 - t0) * s : t1 - (t1 - t0) * s;
+            return worldToFrame2D(frame, evalC(t));
+          };
+          const p0 = sample(0), pMid = sample(0.5), p1 = sample(1);
+          const fitted = circleFrom3Points(p0, pMid, p1);
+          let isArc = false;
+          if (fitted) {
+            isArc = true;
+            for (const s of [0.15, 0.35, 0.65, 0.85]) {
+              const q = sample(s);
+              if (Math.abs(Math.hypot(q[0] - fitted.center[0], q[1] - fitted.center[1]) - fitted.radius) > 1e-4 * Math.max(1, fitted.radius)) {
+                isArc = false;
+                break;
+              }
+            }
+          }
+          if (isArc && fitted) {
+            const a0 = Math.atan2(p0[1] - fitted.center[1], p0[0] - fitted.center[0]);
+            const aMid = Math.atan2(pMid[1] - fitted.center[1], pMid[0] - fitted.center[0]);
+            const a1 = Math.atan2(p1[1] - fitted.center[1], p1[0] - fitted.center[0]);
+            const closedFull = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 1e-6 * Math.max(1, fitted.radius);
+            let sweep: number;
+            if (closedFull) {
+              // Determine CCW vs CW from sample(0.25)
+              const pQ = sample(0.25);
+              const crossZ = (pQ[0] - p0[0]) * (pMid[1] - p0[1]) - (pQ[1] - p0[1]) * (pMid[0] - p0[0]);
+              sweep = crossZ >= 0 ? TAU : -TAU;
+            } else {
+              // Compute signed angular sweep passing through aMid.
+              let d1 = aMid - a0;
+              while (d1 <= -Math.PI) d1 += TAU;
+              while (d1 > Math.PI) d1 -= TAU;
+              let d2 = a1 - aMid;
+              while (d2 <= -Math.PI) d2 += TAU;
+              while (d2 > Math.PI) d2 -= TAU;
+              sweep = d1 + d2;
+            }
+            if (Math.abs(sweep) > 1e-9) {
+              segs.push({ kind: 'arc', c: fitted.center, r: fitted.radius, t0: a0, sweep });
+            }
+          } else {
+            // General curve fallback: polyline approximation.
+            const steps = 16;
+            let prev = p0;
+            for (let i = 1; i <= steps; i++) {
+              const cur = sample(i / steps);
+              if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) > 1e-9) {
+                segs.push({ kind: 'line', a: prev, b: cur });
+              }
+              prev = cur;
+            }
+          }
+        }
+      }
+      if (!segs.length) continue;
+      if (loop.kind === 'outer') outer.push(segs);
+      else inner.push(segs);
+    }
+  }
+  return { outer, inner };
+}
+
+/** Signed area of a 2D line+arc ring (>0 for CCW, <0 for CW). */
+function ringSignedArea(ring: readonly CurveSegment2[]): number {
+  const pts = sampleRing(ring, Math.PI / 32);
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area / 2;
+}
+
+/** Ensure a ring is oriented CCW (positive signed area). */
+function ensureCCW(ring: readonly CurveSegment2[]): CurveSegment2[] {
+  return ringSignedArea(ring) >= 0 ? [...ring] : [...ring].reverse().map(segReverse);
+}
+
+/**
+ * Exact mitered/concentric offset of a closed CCW line+arc ring by `distance` (+outward, -inward).
+ * Returns null if corners cannot be cleanly mitered (caller then uses erodeSection/growSection).
+ */
+function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number, tag: string): CurveSegment2[] | null {
+  if (Math.abs(distance) < 1e-9) return ringCCW.map(s => ({ ...s, tag }));
+  // Single full circle fast path.
+  if (ringCCW.length === 1 && ringCCW[0].kind === 'arc' && Math.abs(ringCCW[0].sweep) >= TAU - 1e-6) {
+    const a = ringCCW[0];
+    const r = a.r + distance;
+    if (!(r > 1e-4)) return null;
+    return [{ kind: 'arc', c: a.c, r, t0: a.t0, sweep: a.sweep, tag }];
+  }
+  // All-arc circle split into pieces on same center & radius.
+  if (ringCCW.every(s => s.kind === 'arc')) {
+    const first = ringCCW[0] as Extract<CurveSegment2, { kind: 'arc' }>;
+    const concentric = ringCCW.every(s => s.kind === 'arc'
+      && Math.hypot(s.c[0] - first.c[0], s.c[1] - first.c[1]) < 1e-6
+      && Math.abs(s.r - first.r) < 1e-6);
+    if (concentric) {
+      const r = first.r + distance;
+      if (!(r > 1e-4)) return null;
+      return [{ kind: 'arc', c: first.c, r, t0: 0, sweep: TAU, tag }];
+    }
+  }
+
+  // Merge consecutive collinear line segments before mitering.
+  const simplified: CurveSegment2[] = [];
+  for (const s of ringCCW) {
+    const prev = simplified[simplified.length - 1];
+    if (prev && prev.kind === 'line' && s.kind === 'line') {
+      const d1x = prev.b[0] - prev.a[0], d1y = prev.b[1] - prev.a[1], l1 = Math.hypot(d1x, d1y);
+      const d2x = s.b[0] - s.a[0], d2y = s.b[1] - s.a[1], l2 = Math.hypot(d2x, d2y);
+      if (l1 > 1e-9 && l2 > 1e-9) {
+        const cr = (d1x * d2y - d1y * d2x) / (l1 * l2);
+        const dp = (d1x * d2x + d1y * d2y) / (l1 * l2);
+        if (Math.abs(cr) < 1e-7 && dp > 0) {
+          simplified[simplified.length - 1] = { kind: 'line', a: prev.a, b: s.b };
+          continue;
+        }
+      }
+    }
+    simplified.push(s);
+  }
+  if (simplified.length > 1) {
+    const first = simplified[0], last = simplified[simplified.length - 1];
+    if (first.kind === 'line' && last.kind === 'line') {
+      const d1x = last.b[0] - last.a[0], d1y = last.b[1] - last.a[1], l1 = Math.hypot(d1x, d1y);
+      const d2x = first.b[0] - first.a[0], d2y = first.b[1] - first.a[1], l2 = Math.hypot(d2x, d2y);
+      if (l1 > 1e-9 && l2 > 1e-9 && Math.abs((d1x * d2y - d1y * d2x) / (l1 * l2)) < 1e-7 && (d1x * d2x + d1y * d2y) > 0) {
+        simplified[0] = { kind: 'line', a: last.a, b: first.b };
+        simplified.pop();
+      }
+    }
+  }
+
+  const n = simplified.length;
+  if (n < 2) return null;
+
+  // Outward unit normal for a CCW ring: to the RIGHT of the segment direction.
+  const outNormal = (s: CurveSegment2, at: 'start' | 'end'): XY | null => {
+    if (s.kind === 'line') {
+      const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], l = Math.hypot(dx, dy);
+      if (!(l > 1e-9)) return null;
+      return [dy / l, -dx / l];
+    }
+    if (s.kind === 'arc') {
+      const ang = at === 'start' ? s.t0 : s.t0 + s.sweep;
+      const radial: XY = [Math.cos(ang), Math.sin(ang)];
+      return s.sweep >= 0 ? radial : [-radial[0], -radial[1]];
+    }
+    return null;
+  };
+  const tangent = (s: CurveSegment2, at: 'start' | 'end'): XY | null => {
+    const nm = outNormal(s, at);
+    return nm ? [-nm[1], nm[0]] : null;
+  };
+  const segPoint = (s: CurveSegment2, at: 'start' | 'end'): XY => {
+    if (s.kind === 'line') return at === 'start' ? s.a : s.b;
+    if (s.kind === 'arc') {
+      const ang = at === 'start' ? s.t0 : s.t0 + s.sweep;
+      return [s.c[0] + s.r * Math.cos(ang), s.c[1] + s.r * Math.sin(ang)];
+    }
+    return at === 'start' ? s.f(s.t0) : s.f(s.t1);
+  };
+
+  const corners: XY[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = simplified[(i - 1 + n) % n];
+    const curr = simplified[i];
+    const v = segPoint(curr, 'start');
+    const ta = tangent(prev, 'end'), tb = tangent(curr, 'start');
+    const na = outNormal(prev, 'end'), nb = outNormal(curr, 'start');
+    if (!ta || !tb || !na || !nb) return null;
+    const cr = ta[0] * tb[1] - ta[1] * tb[0];
+    const dp = ta[0] * tb[0] + ta[1] * tb[1];
+    if (Math.abs(cr) < 1e-6 && dp > 0) {
+      // Tangent joint (e.g. rounded rectangle line-arc join).
+      corners.push([v[0] + nb[0] * distance, v[1] + nb[1] * distance]);
+    } else if (prev.kind === 'line' && curr.kind === 'line') {
+      if (Math.abs(cr) < 1e-7) return null;
+      const pa: XY = [v[0] + na[0] * distance, v[1] + na[1] * distance];
+      const pb: XY = [v[0] + nb[0] * distance, v[1] + nb[1] * distance];
+      const tParam = ((pb[0] - pa[0]) * tb[1] - (pb[1] - pa[1]) * tb[0]) / cr;
+      const corner: XY = [pa[0] + ta[0] * tParam, pa[1] + ta[1] * tParam];
+      // Reject extreme spikes.
+      if (Math.hypot(corner[0] - v[0], corner[1] - v[1]) > 10 * Math.abs(distance) + 1) return null;
+      corners.push(corner);
+    } else {
+      return null;
+    }
+  }
+
+  const out: CurveSegment2[] = [];
+  for (let i = 0; i < n; i++) {
+    const s = simplified[i];
+    const p0 = corners[i], p1 = corners[(i + 1) % n];
+    if (s.kind === 'line') {
+      const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+      const origDx = s.b[0] - s.a[0], origDy = s.b[1] - s.a[1];
+      if (dx * origDx + dy * origDy <= 1e-9) return null;
+      out.push({ kind: 'line', a: p0, b: p1, tag });
+    } else if (s.kind === 'arc') {
+      const r = s.r + (s.sweep >= 0 ? distance : -distance);
+      if (!(r > 1e-4)) return null;
+      out.push({ kind: 'arc', c: s.c, r, t0: s.t0, sweep: s.sweep, tag });
+    } else {
+      return null;
+    }
+  }
+  return ringSignedArea(out) > 1e-6 ? out : null;
+}
+
+const ringsOf = (regions: readonly CurveRegion2[]) => regions.flatMap(r => [r.outer, ...r.holes]);
+
+/** Build a closed circle profile for prismaticFromProfile / draftedExtrusion. */
+function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
+  return [
+    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
+    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
+  ];
+}
+
+/** Build a closed CCW rotated rectangle profile in XY. */
+function rotatedRectProfile(
+  cx: number,
+  cy: number,
+  dir: XY,
+  alongMin: number,
+  alongMax: number,
+  halfThick: number,
+): ProfileSegmentInput[] {
+  const perp: XY = [-dir[1], dir[0]];
+  const pt = (a: number, b: number): XY => [cx + dir[0] * a + perp[0] * b, cy + dir[1] * a + perp[1] * b];
+  return [
+    { kind: 'line', start: pt(alongMin, -halfThick) },
+    { kind: 'line', start: pt(alongMax, -halfThick) },
+    { kind: 'line', start: pt(alongMax, halfThick) },
+    { kind: 'line', start: pt(alongMin, halfThick) },
+  ];
+}
+
+/** Build a CCW CurveSegment2[] ring from polygon vertices. */
+function polyRing(pts: readonly XY[], tag?: string): CurveSegment2[] {
+  const out: CurveSegment2[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) {
+      out.push(tag === undefined ? { kind: 'line', a, b } : { kind: 'line', a, b, tag });
+    }
+  }
+  return out;
+}
+
+/** Build a CCW CurveSegment2[] circle ring. */
+function circleRing(center: XY, radius: number, tag?: string): CurveSegment2[] {
+  return [tag === undefined
+    ? { kind: 'arc', c: center, r: radius, t0: 0, sweep: TAU }
+    : { kind: 'arc', c: center, r: radius, t0: 0, sweep: TAU, tag }];
+}
+
+/** Build a PrismaticSolid from arbitrary 2D CurveRegion2[] across [z0, z1] with cap tags. */
+function prismaticFromRegions(regions: readonly CurveRegion2[], z0: number, z1: number, tag: string): PrismaticSolid {
+  const tagged = regions.map(r => ({
+    outer: r.outer.map((s, i) => ({ ...s, tag: s.tag || `${tag}.side${i}` })),
+    holes: r.holes.map((h, hi) => h.map((s, si) => ({ ...s, tag: s.tag || `${tag}.hole${hi}.side${si}` }))),
+  }));
+  const lo = Math.min(z0, z1), hi = Math.max(z0, z1);
+  return {
+    kind: 'prismatic-solid',
+    slabs: [{ z0: lo, z1: hi, regions: tagged }],
+    caps: [
+      { z: lo, regions: tagged, tag: `${tag}.bottom` },
+      { z: hi, regions: tagged, tag: `${tag}.top` },
+    ],
+  };
+}
+
+/** Re-tag all segments of a CurveRegion2 array with a given tag prefix. */
+function retagRegions(regions: readonly CurveRegion2[], tag: string): CurveRegion2[] {
+  return regions.map((r, ri) => ({
+    outer: r.outer.map((s, si) => ({ ...s, tag: `${tag}.r${ri}.side${si}` })),
+    holes: r.holes.map((h, hi) => h.map((s, si) => ({ ...s, tag: `${tag}.r${ri}.hole${hi}.side${si}` }))),
+  }));
+}
+
+/** Map a 2D user-coordinate CurveSegment2 ring to local right-handed frame coordinates (handles vSign = -1). */
+function ringToLocalFrame(ring: readonly CurveSegment2[], vSign: 1 | -1): CurveSegment2[] {
+  if (vSign === 1) return [...ring];
+  const mapped: CurveSegment2[] = ring.map(s => {
+    if (s.kind === 'line') return { ...s, a: [s.a[0], -s.a[1]], b: [s.b[0], -s.b[1]] };
+    if (s.kind === 'arc') return { ...s, c: [s.c[0], -s.c[1]], t0: -s.t0, sweep: -s.sweep };
+    return s;
+  });
+  // Reflection reverses orientation; reverse back so material stays on the left.
+  return mapped.reverse().map(segReverse);
+}
+
+function regionsToLocalFrame(regions: readonly CurveRegion2[], vSign: 1 | -1): CurveRegion2[] {
+  if (vSign === 1) return [...regions];
+  return regions.map(r => ({
+    outer: ringToLocalFrame(r.outer, -1),
+    holes: r.holes.map(h => ringToLocalFrame(h, -1)),
+  }));
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 1. Mounting Boss
+// ----------------------------------------------------------------------------------------------------
+
+export interface MountingBossParams {
+  readonly center: XY;
+  readonly outerDiameter: number;
+  readonly height: number;
+  readonly holeDiameter: number;
+  readonly holeDepth: number;
+  readonly draftDeg: number;
+  readonly ribCount: number;
+  readonly ribThickness: number;
+  readonly ribHeight: number;
+  readonly ribLength: number;
+  readonly ribAngleDeg: number;
+}
+
+export interface MountingBossBuildResult {
+  /** Fast upright prismatic boss+ribs and optional hole cutter when target is upright on ±Z with 0° draft. */
+  readonly upright?: {
+    readonly additive: PrismaticSolid;
+    readonly hole: PrismaticSolid | null;
+  };
+  /** General world-placed B-rep solids (boss, ribs, optional hole cutter). */
+  readonly general?: {
+    readonly boss: Brep;
+    readonly ribs: readonly Brep[];
+    readonly hole: Brep | null;
+  };
+}
+
+export function buildMountingBossTools(
+  brep: Brep,
+  targetIsUpright: boolean,
+  frame: EnclosureFaceFrame,
+  params: MountingBossParams,
+  at: string,
+  fail: EnclosureFail,
+): MountingBossBuildResult {
+  const {
+    center, outerDiameter, height, holeDiameter, holeDepth, draftDeg,
+    ribCount, ribThickness, ribHeight, ribLength, ribAngleDeg,
+  } = params;
+  const outerRadius = outerDiameter / 2;
+  const holeRadius = holeDiameter / 2;
+  const draftRad = (draftDeg * Math.PI) / 180;
+  const topOuterRadius = outerRadius - height * Math.tan(draftRad);
+
+  if (!(outerRadius >= 0.2)) fail('PARAMETER', 'mounting boss outerDiameter must be at least 0.4 mm');
+  if (!(height >= 0.1)) fail('PARAMETER', 'mounting boss height must be at least 0.1 mm');
+  if (!(draftDeg >= 0 && draftDeg < 30)) fail('PARAMETER', 'mounting boss draftDeg must be between 0 and 30 degrees');
+  if (!(topOuterRadius >= 0.15)) fail('PARAMETER', 'mounting boss draftDeg collapses the boss top before reaching height');
+  if (holeDiameter < 0) fail('PARAMETER', 'mounting boss holeDiameter must be non-negative');
+  if (holeDiameter > 0) {
+    if (!(holeRadius <= topOuterRadius - 0.1)) {
+      fail('PARAMETER', `mounting boss holeDiameter (${holeDiameter} mm) leaves less than 0.1 mm wall at the top (top OD ${(2 * topOuterRadius).toFixed(2)} mm)`);
+    }
+    if (!(holeDepth >= 0.1)) fail('PARAMETER', 'mounting boss holeDepth must be at least 0.1 mm when holeDiameter > 0');
+  }
+  if (!Number.isInteger(ribCount) || ribCount < 0 || ribCount > 12) {
+    fail('PARAMETER', 'mounting boss ribCount must be an integer between 0 and 12');
+  }
+  if (ribCount > 0) {
+    if (!(ribThickness >= 0.1 && ribThickness < outerDiameter)) {
+      fail('PARAMETER', 'mounting boss ribThickness must be positive and narrower than outerDiameter');
+    }
+    if (!(ribHeight >= 0.1 && ribHeight <= height + EPS)) {
+      fail('PARAMETER', 'mounting boss ribHeight must be positive and at most boss height');
+    }
+    if (!(ribLength >= 0.1)) fail('PARAMETER', 'mounting boss ribLength must be at least 0.1 mm');
+  }
+
+  // Fast & exact upright prismatic path (0° draft on ±Z face of upright target).
+  if (targetIsUpright && frame.cardinalAxis === 'z' && draftDeg === 0) {
+    const z0 = frame.origin[2];
+    const sign = frame.cardinalSign;
+    const zLo = sign > 0 ? z0 : z0 - height;
+    let additive = prismaticFromProfile({
+      outer: circleProfile(center, outerRadius),
+      from: zLo,
+      height,
+      tag: `${at}.boss`,
+    });
+    if (ribCount > 0) {
+      const zRibLo = sign > 0 ? z0 : z0 - ribHeight;
+      const baseAngle = (ribAngleDeg * Math.PI) / 180;
+      for (let k = 0; k < ribCount; k++) {
+        const theta = baseAngle + (TAU * k) / ribCount;
+        const dir: XY = [Math.cos(theta), Math.sin(theta)];
+        const ribPrism = prismaticFromProfile({
+          outer: rotatedRectProfile(center[0], center[1], dir, 0, outerRadius + ribLength, ribThickness / 2),
+          from: zRibLo,
+          height: ribHeight,
+          tag: `${at}.rib${k}`,
+        });
+        additive = booleanPrismatic(additive, ribPrism, 'union');
+      }
+    }
+    let hole: PrismaticSolid | null = null;
+    if (holeDiameter > 0) {
+      const over = 0.5;
+      const hLo = sign > 0 ? z0 + height - holeDepth : z0 - height - over;
+      hole = prismaticFromProfile({
+        outer: circleProfile(center, holeRadius),
+        from: hLo,
+        height: holeDepth + over,
+        tag: `${at}.hole`,
+      });
+    }
+    return { upright: { additive, hole } };
+  }
+
+  // General B-rep path (drafted boss, non-Z planar face, or general B-rep target).
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const wallT = measureWallThickness(brep, center3D, frame.normal);
+  const embed = Number.isFinite(wallT) && wallT > 0.15 ? Math.min(0.4, wallT * 0.35) : 0.25;
+  const placement = frameAffine(frame, center[0], center[1], 0);
+
+  let localBoss: Brep;
+  if (draftDeg > 0) {
+    const baseR = outerRadius + embed * Math.tan(draftRad);
+    localBoss = draftedExtrusion({
+      profile: circleProfile([0, 0], baseR),
+      z0: -embed,
+      z1: height,
+      draft: draftDeg,
+      tag: `${at}.boss`,
+      id: `${at}_boss`,
+    });
+  } else {
+    const prism = prismaticFromProfile({
+      outer: circleProfile([0, 0], outerRadius),
+      from: -embed,
+      height: height + embed,
+      tag: `${at}.boss`,
+    });
+    localBoss = brepFromPrismatic(prism, { id: `${at}_boss` });
+  }
+  const boss = transformBrep(localBoss, placement);
+
+  const ribs: Brep[] = [];
+  if (ribCount > 0) {
+    const baseAngle = (ribAngleDeg * Math.PI) / 180;
+    const ribTopR = outerRadius - ribHeight * Math.tan(draftRad);
+    // Keep ribs starting inside the boss core (away from exact cone apex/axis singularity, yet overlapping solidly).
+    const rStart = Math.max(0.05, Math.min(ribTopR * 0.35, holeRadius > 0 ? holeRadius * 0.5 : outerRadius * 0.25));
+    const ribEmbed = Math.min(embed, ribHeight * 0.5);
+    for (let k = 0; k < ribCount; k++) {
+      const theta = (baseAngle + (TAU * k) / ribCount) * frame.vSign;
+      const dir: XY = [Math.cos(theta), Math.sin(theta)];
+      const localRibPrism = prismaticFromProfile({
+        outer: rotatedRectProfile(0, 0, dir, rStart, outerRadius + ribLength, ribThickness / 2),
+        from: -ribEmbed,
+        height: ribHeight + ribEmbed,
+        tag: `${at}.rib${k}`,
+      });
+      const localRib = brepFromPrismatic(localRibPrism, { id: `${at}_rib${k}` });
+      ribs.push(transformBrep(localRib, placement));
+    }
+  }
+
+  let hole: Brep | null = null;
+  if (holeDiameter > 0) {
+    const over = 0.5;
+    const localHolePrism = prismaticFromProfile({
+      outer: circleProfile([0, 0], holeRadius),
+      from: height - holeDepth,
+      height: holeDepth + over,
+      tag: `${at}.hole`,
+    });
+    hole = transformBrep(brepFromPrismatic(localHolePrism, { id: `${at}_hole` }), placement);
+  }
+
+  return { general: { boss, ribs, hole } };
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 2. Lip & Groove
+// ----------------------------------------------------------------------------------------------------
+
+export interface LipGrooveParams {
+  readonly lipHeight: number;
+  readonly lipThickness: number;
+  readonly clearance: number;
+  readonly side: LipGrooveSide;
+  readonly mode: LipGrooveMode;
+}
+
+export interface LipGrooveBuildResult {
+  readonly operation: 'union' | 'difference';
+  readonly upright?: PrismaticSolid;
+  readonly general?: Brep;
+}
+
+export function buildLipGrooveTool(
+  brep: Brep,
+  targetIsUpright: boolean,
+  frame: EnclosureFaceFrame,
+  params: LipGrooveParams,
+  at: string,
+  fail: EnclosureFail,
+): LipGrooveBuildResult {
+  const { lipHeight, lipThickness, clearance, side, mode } = params;
+  if (!(lipHeight >= 0.1)) fail('PARAMETER', 'lip-groove lipHeight must be at least 0.1 mm');
+  if (!(lipThickness >= 0.1)) fail('PARAMETER', 'lip-groove lipThickness must be at least 0.1 mm');
+  if (!(clearance >= 0)) fail('PARAMETER', 'lip-groove clearance must be non-negative');
+
+  const effectiveWidth = mode === 'lip' ? lipThickness - clearance : lipThickness + clearance;
+  if (!(effectiveWidth >= 0.05)) {
+    fail('PARAMETER', `lip-groove clearance (${clearance} mm) must be smaller than lipThickness (${lipThickness} mm)`);
+  }
+
+  const loops = extractFaceLoops2D(brep, frame);
+  if (!loops.outer.length || !loops.inner.length) {
+    fail('SELECTION', 'lip-groove requires an open shelled rim face with both an outer perimeter and an inner cavity loop');
+  }
+  const outerCCW = loops.outer.map(ensureCCW);
+  const innerCCW = loops.inner.map(ensureCCW);
+  const tol = curveTolerance([...outerCCW, ...innerCCW]);
+
+  const rimRegions = booleanCurveRegions(outerCCW, innerCCW, 'difference', tol);
+  const rimArea = rimRegions.reduce((acc, r) => acc + regionArea(r), 0);
+  if (!rimRegions.length || !(rimArea > 1e-4)) {
+    fail('GEOMETRY', 'lip-groove could not extract a non-degenerate rim region from the selected face');
+  }
+
+  let rawBand: CurveRegion2[];
+  if (side === 'outer') {
+    const erodedRings: (readonly CurveSegment2[])[] = [];
+    for (const o of outerCCW) {
+      const sharp = trySharpOffsetRing(o, -effectiveWidth, `${at}.step`);
+      if (sharp) {
+        erodedRings.push(sharp);
+      } else {
+        const eroded = erodeSection([{ outer: o, holes: [] }], effectiveWidth, () => false, () => `${at}.step`, tol);
+        erodedRings.push(...ringsOf(eroded));
+      }
+    }
+    rawBand = erodedRings.length
+      ? booleanCurveRegions(outerCCW, erodedRings, 'difference', tol)
+      : rimRegions;
+  } else {
+    const grownRings: (readonly CurveSegment2[])[] = [];
+    for (const inn of innerCCW) {
+      const sharp = trySharpOffsetRing(inn, effectiveWidth, `${at}.step`);
+      if (sharp) {
+        grownRings.push(sharp);
+      } else {
+        const grown = growSection([{ outer: inn, holes: [] }], effectiveWidth, tol);
+        grownRings.push(...ringsOf(grown));
+      }
+    }
+    rawBand = booleanCurveRegions(grownRings, innerCCW, 'difference', tol);
+  }
+
+  const bandRegions = retagRegions(
+    booleanCurveRegions(ringsOf(rawBand), ringsOf(rimRegions), 'intersection', tol),
+    `${at}.${mode}`,
+  );
+  const bandArea = bandRegions.reduce((acc, r) => acc + regionArea(r), 0);
+  if (!bandRegions.length || !(bandArea > 1e-4)) {
+    fail('PARAMETER', 'lip-groove dimensions produced an empty mating flange on the selected rim');
+  }
+  if (bandArea >= rimArea * 0.995) {
+    fail('PARAMETER', 'lip-groove thickness (with clearance) exceeds the rim wall thickness and leaves no mating step');
+  }
+
+  const operation: 'union' | 'difference' = mode === 'lip' ? 'union' : 'difference';
+
+  if (targetIsUpright && frame.cardinalAxis === 'z') {
+    const zRim = frame.origin[2];
+    const sign = frame.cardinalSign;
+    if (mode === 'lip') {
+      const z0 = sign > 0 ? zRim : zRim - lipHeight;
+      const z1 = sign > 0 ? zRim + lipHeight : zRim;
+      return { operation, upright: prismaticFromRegions(bandRegions, z0, z1, `${at}.lip`) };
+    }
+    const over = 0.5;
+    const z0 = sign > 0 ? zRim - lipHeight : zRim - over;
+    const z1 = sign > 0 ? zRim + over : zRim + lipHeight;
+    return { operation, upright: prismaticFromRegions(bandRegions, z0, z1, `${at}.groove`) };
+  }
+
+  // General / non-Z B-rep path.
+  const localRegions = regionsToLocalFrame(bandRegions, frame.vSign);
+  const placement = frameAffine(frame, 0, 0, 0);
+  let localPrism: PrismaticSolid;
+  if (mode === 'lip') {
+    // Embed slightly into rim wall so analytic/polyhedral union has positive volume overlap.
+    const samplePt = regionInteriorPoint(bandRegions[0]);
+    const wallT = samplePt ? measureWallThickness(brep, frameToWorld(frame, samplePt[0], samplePt[1], 0), frame.normal) : Infinity;
+    const embed = Number.isFinite(wallT) && wallT > 0.2 ? Math.min(0.4, wallT * 0.3, lipHeight * 0.5) : Math.min(0.3, lipHeight * 0.5);
+    localPrism = prismaticFromRegions(localRegions, -embed, lipHeight, `${at}.lip`);
+  } else {
+    localPrism = prismaticFromRegions(localRegions, -lipHeight, 0.5, `${at}.groove`);
+  }
+  const localBrep = brepFromPrismatic(localPrism, { id: `${at}_${mode}` });
+  return { operation, general: transformBrep(localBrep, placement) };
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 3. Snap-Fit Hook
+// ----------------------------------------------------------------------------------------------------
+
+export interface SnapFitParams {
+  readonly position: XY;
+  readonly directionDeg: number;
+  readonly baseThickness: number;
+  readonly tipThickness: number;
+  readonly beamLength: number;
+  readonly width: number;
+  readonly hookUndercut: number;
+  readonly entryAngleDeg: number;
+  readonly retentionAngleDeg: number;
+}
+
+export function buildSnapFitTool(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: SnapFitParams,
+  at: string,
+  fail: EnclosureFail,
+): Brep {
+  const {
+    position, directionDeg, baseThickness, tipThickness, beamLength, width,
+    hookUndercut, entryAngleDeg, retentionAngleDeg,
+  } = params;
+
+  if (!(baseThickness >= 0.2)) fail('PARAMETER', 'snap-fit baseThickness must be at least 0.2 mm');
+  if (!(tipThickness >= 0.15)) fail('PARAMETER', 'snap-fit tipThickness must be at least 0.15 mm');
+  if (!(beamLength >= 0.5)) fail('PARAMETER', 'snap-fit beamLength must be at least 0.5 mm');
+  if (!(width >= 0.3)) fail('PARAMETER', 'snap-fit width must be at least 0.3 mm');
+  if (!(hookUndercut >= 0.1)) fail('PARAMETER', 'snap-fit hookUndercut must be at least 0.1 mm');
+  if (!(entryAngleDeg >= 5 && entryAngleDeg <= 85)) fail('PARAMETER', 'snap-fit entryAngleDeg must be between 5 and 85 degrees');
+  if (!(retentionAngleDeg >= 15 && retentionAngleDeg <= 90)) fail('PARAMETER', 'snap-fit retentionAngleDeg must be between 15 and 90 degrees');
+
+  const pos3D = frameToWorld(frame, position[0], position[1], 0);
+  const wallT = measureWallThickness(brep, pos3D, frame.normal);
+  const embed = Number.isFinite(wallT) && wallT > 0.2 ? Math.min(0.5, wallT * 0.35) : 0.3;
+
+  // Build 2D cantilever side-profile in (x, z) centered on the root thickness at x = 0.
+  const xBack = -baseThickness / 2;
+  const xRootFront = baseThickness / 2;
+  const xNeckFront = xBack + tipThickness;
+  const xBarb = xNeckFront + hookUndercut;
+
+  const dzRet = retentionAngleDeg >= 89.99 ? 0 : hookUndercut / Math.tan((retentionAngleDeg * Math.PI) / 180);
+  const barbFlat = Math.min(0.35, Math.max(0.1, tipThickness * 0.25));
+  const dzEntry = hookUndercut / Math.tan((entryAngleDeg * Math.PI) / 180);
+
+  const zRetStart = beamLength;
+  const zBarbLo = zRetStart + dzRet;
+  const zBarbHi = zBarbLo + barbFlat;
+  const zTop = zBarbHi + dzEntry;
+
+  const profilePts: XY[] = [
+    [xBack, -embed],
+    [xRootFront, -embed],
+  ];
+  // Add root surface knee only if beam tapers (avoids redundant collinear edge when baseThickness === tipThickness).
+  if (Math.abs(xRootFront - xNeckFront) > 1e-6) {
+    profilePts.push([xRootFront, 0]);
+  }
+  profilePts.push(
+    [xNeckFront, zRetStart],
+    [xBarb, zBarbLo],
+    [xBarb, zBarbHi],
+    [xNeckFront, zTop],
+    [xBack, zTop],
+  );
+
+  const profile: ProfileSegmentInput[] = profilePts.map(p => ({ kind: 'line', start: p }));
+  const prism = prismaticFromProfile({
+    outer: profile,
+    from: -width / 2,
+    height: width,
+    tag: `${at}.snap`,
+  });
+  const prismBrep = brepFromPrismatic(prism, { id: `${at}_snap_raw` });
+
+  // Map prism (X=overhang, Y=beamAxis, Z=width) -> local frame (X=overhang, Y=-width, Z=beamAxis), det = +1.
+  const localHook = transformBrep(prismBrep, {
+    matrix: [1, 0, 0, 0, 0, -1, 0, 1, 0],
+    offset: [0, 0, 0],
+  });
+
+  // Rotate about face normal by directionDeg and translate to position on face.
+  const angleRad = ((directionDeg * Math.PI) / 180) * frame.vSign;
+  const placement = frameAffine(frame, position[0], position[1], angleRad);
+  const placed = transformBrep(localHook, placement);
+  const check = checkBrep(placed, { strict: true });
+  if (!check.valid) fail('GEOMETRY', `snap-fit hook geometry is invalid: ${check.issues[0]}`);
+  return placed;
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 4. Vent / Grill
+// ----------------------------------------------------------------------------------------------------
+
+export interface VentParams {
+  readonly boundaryRing: readonly CurveSegment2[];
+  readonly pattern: VentPattern;
+  readonly rimWidth: number;
+  readonly sparWidth: number;
+  readonly slotWidth: number;
+  readonly depth: number | null;
+  readonly angleDeg: number;
+  readonly spokeCount: number;
+}
+
+export interface VentBuildResult {
+  readonly upright?: PrismaticSolid;
+  readonly general?: readonly Brep[];
+}
+
+function rotatePoint2D(p: XY, c: XY, cosA: number, sinA: number): XY {
+  const dx = p[0] - c[0], dy = p[1] - c[1];
+  return [c[0] + dx * cosA - dy * sinA, c[1] + dx * sinA + dy * cosA];
+}
+
+function regionsBounds2D(regions: readonly CurveRegion2[]): { minX: number; minY: number; maxX: number; maxY: number } {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const r of regions) {
+    for (const p of sampleRing(r.outer, Math.PI / 32)) {
+      if (p[0] < minX) minX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] > maxY) maxY = p[1];
+    }
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function pointInsideRegions2D(p: XY, regions: readonly CurveRegion2[]): boolean {
+  for (const r of regions) {
+    const outerPoly = sampleRing(r.outer, Math.PI / 24);
+    if (!pointInPolygon(p, outerPoly)) continue;
+    let inHole = false;
+    for (const h of r.holes) {
+      if (pointInPolygon(p, sampleRing(h, Math.PI / 24))) {
+        inHole = true;
+        break;
+      }
+    }
+    if (!inHole) return true;
+  }
+  return false;
+}
+
+export function buildVentBoundaryRing(
+  kind: 'rectangle' | 'circle',
+  center: XY,
+  width: number,
+  height: number,
+): CurveSegment2[] {
+  if (kind === 'circle') {
+    return circleRing(center, width / 2);
+  }
+  const hw = width / 2, hh = height / 2;
+  return polyRing([
+    [center[0] - hw, center[1] - hh],
+    [center[0] + hw, center[1] - hh],
+    [center[0] + hw, center[1] + hh],
+    [center[0] - hw, center[1] + hh],
+  ]);
+}
+
+export function buildVentCutoutTools(
+  brep: Brep,
+  targetIsUpright: boolean,
+  frame: EnclosureFaceFrame,
+  params: VentParams,
+  at: string,
+  fail: EnclosureFail,
+): VentBuildResult {
+  const { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount } = params;
+  if (!(rimWidth >= 0)) fail('PARAMETER', 'vent rimWidth must be non-negative');
+  if (!(sparWidth >= 0.2)) fail('PARAMETER', 'vent sparWidth must be at least 0.2 mm');
+  if (!(slotWidth >= 0.3)) fail('PARAMETER', 'vent slotWidth must be at least 0.3 mm');
+  if (depth !== null && !(depth >= 0.1)) fail('PARAMETER', 'vent depth must be at least 0.1 mm when specified');
+  if (pattern === 'radial' && (!Number.isInteger(spokeCount) || spokeCount < 3 || spokeCount > 16)) {
+    fail('PARAMETER', 'radial vent spokeCount must be an integer between 3 and 16');
+  }
+
+  const boundaryCCW = ensureCCW(boundaryRing);
+  const tol = curveTolerance([boundaryCCW]);
+  const baseRegions = booleanCurveRegions([boundaryCCW], [], 'union', tol);
+  if (!baseRegions.length) fail('PARAMETER', 'vent boundary must enclose positive area');
+
+  // Erode boundary inward by rimWidth.
+  let innerRegions: CurveRegion2[];
+  if (rimWidth > 1e-6) {
+    const sharp = trySharpOffsetRing(boundaryCCW, -rimWidth, `${at}.rim`);
+    if (sharp) {
+      innerRegions = booleanCurveRegions([sharp], [], 'union', tol);
+    } else {
+      innerRegions = erodeSection(baseRegions, rimWidth, () => false, () => `${at}.rim`, tol);
+    }
+  } else {
+    innerRegions = baseRegions;
+  }
+  if (!innerRegions.length || innerRegions.reduce((a, r) => a + regionArea(r), 0) < 0.1) {
+    fail('PARAMETER', 'vent rimWidth is too large for the vent boundary and leaves no opening area');
+  }
+
+  const bbox = regionsBounds2D(innerRegions);
+  const cx = (bbox.minX + bbox.maxX) / 2;
+  const cy = (bbox.minY + bbox.maxY) / 2;
+  const spanX = bbox.maxX - bbox.minX;
+  const spanY = bbox.maxY - bbox.minY;
+  const diag = Math.hypot(spanX, spanY);
+  const angleRad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(angleRad), sinA = Math.sin(angleRad);
+  const center: XY = [cx, cy];
+
+  let cutoutRegions: CurveRegion2[] = [];
+
+  if (pattern === 'linear') {
+    const pitch = slotWidth + sparWidth;
+    const halfSpan = diag / 2 + pitch;
+    const countHalf = Math.min(48, Math.ceil(halfSpan / pitch));
+    const slotRings: CurveSegment2[][] = [];
+    for (let k = -countHalf; k <= countHalf; k++) {
+      const yMid = cy + k * pitch;
+      const y0 = yMid - slotWidth / 2;
+      const y1 = yMid + slotWidth / 2;
+      const pts: XY[] = [
+        rotatePoint2D([cx - halfSpan, y0], center, cosA, sinA),
+        rotatePoint2D([cx + halfSpan, y0], center, cosA, sinA),
+        rotatePoint2D([cx + halfSpan, y1], center, cosA, sinA),
+        rotatePoint2D([cx - halfSpan, y1], center, cosA, sinA),
+      ];
+      slotRings.push(polyRing(pts));
+    }
+    let clipped = booleanCurveRegions(slotRings, ringsOf(innerRegions), 'intersection', tol);
+    // Add a central cross-spar for wide linear vents so long thin ribs stay supported.
+    if (spanX >= Math.max(4 * slotWidth, 24) && sparWidth > 0) {
+      const sx0 = cx - sparWidth / 2, sx1 = cx + sparWidth / 2;
+      const sparPts: XY[] = [
+        rotatePoint2D([sx0, cy - halfSpan], center, cosA, sinA),
+        rotatePoint2D([sx1, cy - halfSpan], center, cosA, sinA),
+        rotatePoint2D([sx1, cy + halfSpan], center, cosA, sinA),
+        rotatePoint2D([sx0, cy + halfSpan], center, cosA, sinA),
+      ];
+      clipped = booleanCurveRegions(ringsOf(clipped), [polyRing(sparPts)], 'difference', tol);
+    }
+    cutoutRegions = clipped;
+  } else if (pattern === 'honeycomb') {
+    const pitch = slotWidth + sparWidth;
+    const hexR = slotWidth / Math.sqrt(3); // circumradius for flat-to-flat = slotWidth
+    const dx = pitch;
+    const dy = (pitch * Math.sqrt(3)) / 2;
+    const cols = Math.min(32, Math.ceil(diag / (2 * dx)) + 2);
+    const rows = Math.min(32, Math.ceil(diag / (2 * dy)) + 2);
+    const wholeHexRings: CurveSegment2[][] = [];
+    const allHexRings: CurveSegment2[][] = [];
+
+    for (let row = -rows; row <= rows; row++) {
+      const xShift = (Math.abs(row) % 2) * (dx / 2);
+      for (let col = -cols; col <= cols; col++) {
+        const hx = cx + col * dx + xShift;
+        const hy = cy + row * dy;
+        const hCenter = rotatePoint2D([hx, hy], center, cosA, sinA);
+        const verts: XY[] = [];
+        for (let v = 0; v < 6; v++) {
+          // Pointy-top hexagon: flat-to-flat along X equals slotWidth.
+          const a = (Math.PI / 6) + (v * Math.PI) / 3;
+          const local: XY = [hx + hexR * Math.cos(a), hy + hexR * Math.sin(a)];
+          verts.push(rotatePoint2D(local, center, cosA, sinA));
+        }
+        const ring = polyRing(verts);
+        allHexRings.push(ring);
+        if (pointInsideRegions2D(hCenter, innerRegions) && verts.every(v => pointInsideRegions2D(v, innerRegions))) {
+          wholeHexRings.push(ring);
+        }
+      }
+    }
+    if (wholeHexRings.length > 0) {
+      cutoutRegions = booleanCurveRegions(wholeHexRings, [], 'union', tol);
+    } else {
+      // Fallback: clip hexagons against innerRegions when boundary is tight.
+      const clipped = booleanCurveRegions(allHexRings, ringsOf(innerRegions), 'intersection', tol);
+      cutoutRegions = clipped.filter(r => regionArea(r) >= 0.2 * slotWidth * slotWidth);
+    }
+  } else {
+    // Radial concentric circular-arc slots separated by radial spars.
+    const pitch = slotWidth + sparWidth;
+    const rStart = Math.max(sparWidth, slotWidth * 0.6);
+    const rMax = diag / 2 + pitch;
+    const ringCount = Math.min(24, Math.floor((rMax - rStart) / pitch) + 1);
+    let annuli: CurveRegion2[] = [];
+    for (let k = 0; k < ringCount; k++) {
+      const rIn = rStart + k * pitch;
+      const rOut = rIn + slotWidth;
+      const ann = booleanCurveRegions([circleRing(center, rOut)], [circleRing(center, rIn)], 'difference', tol);
+      annuli = annuli.length ? booleanCurveRegions(ringsOf(annuli), ringsOf(ann), 'union', tol) : ann;
+    }
+    // Subtract radial spars emanating from center.
+    const spokeRings: CurveSegment2[][] = [];
+    const spokeLen = rMax + 2;
+    for (let j = 0; j < spokeCount; j++) {
+      const a = angleRad + (TAU * j) / spokeCount;
+      const dir: XY = [Math.cos(a), Math.sin(a)];
+      const perp: XY = [-dir[1], dir[0]];
+      const hw = sparWidth / 2;
+      const pt = (s: number, t: number): XY => [cx + dir[0] * s + perp[0] * t, cy + dir[1] * s + perp[1] * t];
+      spokeRings.push(polyRing([pt(0, -hw), pt(spokeLen, -hw), pt(spokeLen, hw), pt(0, hw)]));
+    }
+    const withoutSpokes = annuli.length
+      ? booleanCurveRegions(ringsOf(annuli), spokeRings, 'difference', tol)
+      : [];
+    cutoutRegions = withoutSpokes.length
+      ? booleanCurveRegions(ringsOf(withoutSpokes), ringsOf(innerRegions), 'intersection', tol)
+      : [];
+  }
+
+  // Filter out microscopic slivers that could degrade downstream Booleans.
+  const minArea = Math.max(1e-3, 0.05 * slotWidth * slotWidth);
+  cutoutRegions = retagRegions(cutoutRegions.filter(r => regionArea(r) >= minArea), `${at}.vent`);
+  if (!cutoutRegions.length) {
+    fail('PARAMETER', `vent (${pattern}) produced no openings inside the boundary with rimWidth=${rimWidth}, sparWidth=${sparWidth}, slotWidth=${slotWidth}`);
+  }
+
+  // Probe local wall thickness across sample cutout interiors when depth is omitted (through local wall).
+  let cutDepth: number;
+  if (depth !== null) {
+    cutDepth = depth;
+  } else {
+    const probes: Point[] = [];
+    for (const r of cutoutRegions.slice(0, 8)) {
+      const pt = regionInteriorPoint(r);
+      if (pt) probes.push(frameToWorld(frame, pt[0], pt[1], 0));
+    }
+    const wallT = measureWallThickness(brep, frameToWorld(frame, cx, cy, 0), frame.normal, probes);
+    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+      fail('GEOMETRY', 'vent could not determine local wall thickness; specify an explicit cut depth');
+    }
+    cutDepth = wallT + 0.25;
+  }
+
+  const over = 0.25;
+
+  if (targetIsUpright && frame.cardinalAxis === 'z') {
+    const zFace = frame.origin[2];
+    const sign = frame.cardinalSign;
+    const z0 = sign > 0 ? zFace - cutDepth : zFace - over;
+    const z1 = sign > 0 ? zFace + over : zFace + cutDepth;
+    return { upright: prismaticFromRegions(cutoutRegions, z0, z1, `${at}.vent`) };
+  }
+
+  // General / non-Z B-rep path: emit one single-body Brep cutter per cutout opening.
+  const localRegions = regionsToLocalFrame(cutoutRegions, frame.vSign);
+  const placement = frameAffine(frame, 0, 0, 0);
+  const cutters: Brep[] = localRegions.map((region, idx) => {
+    const prism = prismaticFromRegions([region], -cutDepth, over, `${at}.vent${idx}`);
+    const localBrep = brepFromPrismatic(prism, { id: `${at}_vent_${idx}` });
+    return transformBrep(localBrep, placement);
+  });
+  return { general: cutters };
+}

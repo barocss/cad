@@ -72,6 +72,7 @@ export function parentsOf(node: ModelNode): number[] {
     case 'frame': return [...(node.follows && followsIndex(node.follows) !== null ? [followsIndex(node.follows)!] : []), ...[node.section, ...(node.overrides ?? []).map(o => o.section)].flatMap(sec => sec?.kind === 'sketch' ? [sec.sketch] : [])];
     case 'union': case 'intersect': return [node.left.node, node.right.node];
     case 'difference': return [node.parent.node, node.tool.node];
+    case 'vent': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
     default: return [node.parent.node];
   }
 }

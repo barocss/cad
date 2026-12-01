@@ -142,6 +142,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return `Rib · ${sign === 1 ? 'Top' : 'Bottom'} ${name} · ${fmt(x1 - x0)} × ${fmt(y1 - y0)} × ${fmt(height)} mm`;
     }
     case 'rectangular-relief': return node.mode === 'emboss' ? 'Rectangular emboss' : 'Rectangular engrave';
+    case 'mounting-boss': return `Mounting boss Ø${n(node.outerDiameter)} × ${n(node.height)}${node.ribCount ? ` · ${node.ribCount} ribs` : ''}`;
+    case 'lip-groove': return `${node.mode === 'groove' ? 'Groove' : 'Lip'} ${n(node.lipHeight)} × ${n(node.lipThickness)} (${node.side ?? 'inner'})`;
+    case 'snap-fit': return `Snap-fit ${n(node.beamLength)} × ${n(node.width)} · ${n(node.hookUndercut)}`;
+    case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;
     case 'mirror': return `${node.keep === false ? 'Reflect' : 'Mirror'} ${node.plane.toUpperCase()}`;

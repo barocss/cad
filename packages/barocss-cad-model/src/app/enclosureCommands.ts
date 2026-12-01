@@ -1,0 +1,325 @@
+// Interactive Studio commands for injection-molded enclosure DFM features (#1195):
+// Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
+import { withNode } from '../doc/graph';
+import type { LipGrooveNode, MountingBossNode, SnapFitNode, VentNode } from '../doc/nodeTypes';
+import type { DisplayFace, Vec3 } from '../engine/mesh';
+import { refusal } from '../engine/refusal';
+import { cross, dot } from '../engine/vec3';
+import { refOf } from './bodyRef';
+import type { Command, Ctx, Field, Values } from './commands';
+import { pickedSketches } from './profiles';
+
+interface SelectedPlanarFace {
+  readonly body: Ctx['bodies'][number];
+  readonly face: DisplayFace;
+  readonly faceName: string;
+  readonly uv: [number, number];
+}
+
+const rHalf = (v: number) => Math.round(v * 2) / 2;
+
+function projectWorldToFaceUV(point: Vec3, normal: Vec3): [number, number] {
+  const ax = Math.abs(normal[0]), ay = Math.abs(normal[1]), az = Math.abs(normal[2]);
+  if (az >= 1 - 1e-6) return [point[0], point[1]];
+  if (ax >= 1 - 1e-6) return [point[1], point[2]];
+  if (ay >= 1 - 1e-6) return [point[0], point[2]];
+  const h = Math.hypot(normal[0], normal[1]);
+  const uAxis: Vec3 = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
+  const vAxis = cross(normal, uAxis);
+  return [dot(point, uAxis), dot(point, vAxis)];
+}
+
+function selectedPlanarFace(ctx: Ctx): SelectedPlanarFace | null {
+  if (ctx.selection.faces.length !== 1 || ctx.selection.edges.length > 0 || ctx.direct?.length) return null;
+  const sel = ctx.selection.faces[0];
+  const body = ctx.bodies[sel.body];
+  const face = body?.mesh.faces[sel.face];
+  if (!body || !face || face.kind !== 'plane') return null;
+  const faceName = face.name.split('+')[0];
+  if (!faceName) return null;
+  const anchor = ctx.pick ?? face.centroid;
+  const [u, v] = projectWorldToFaceUV(anchor, face.normal);
+  return { body, face, faceName, uv: [rHalf(u), rHalf(v)] };
+}
+
+const ok = { ok: true } as const;
+const no = (reason: string) => ({ ok: false as const, reason });
+
+export const mountingBossCommand: Command = {
+  id: 'mounting-boss',
+  label: 'Mounting Boss',
+  icon: 'cad-cylinder',
+  group: 'create',
+  keywords: 'boss standoff screw mount enclosure injection dfm rib pilot hole',
+  hint: 'Add a parametric screw mounting boss with pilot hole, optional draft, and radial stiffening ribs on a planar face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to place the mounting boss on.'),
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      outerDiameter: 10,
+      height: 14,
+      holeDiameter: 3.5,
+      holeDepth: 11,
+      draft: 1.5,
+      ribCount: 4,
+      ribThickness: 1.6,
+      ribHeight: 9,
+      ribLength: 5,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: (_ctx, values): Field[] => {
+    const ribs = Number(values?.ribCount ?? 0) > 0;
+    const hole = Number(values?.holeDiameter ?? 0) > 0;
+    return [
+      { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 0.4 },
+      { key: 'height', label: 'Height', kind: 'mm', min: 0.1 },
+      { key: 'holeDiameter', label: 'Pilot hole Ø', kind: 'mm', min: 0 },
+      { key: 'holeDepth', label: 'Hole depth', kind: 'mm', min: 0.1, when: () => hole },
+      { key: 'draft', label: 'Draft angle', kind: 'deg', min: 0, max: 25, step: 0.5 },
+      { key: 'ribCount', label: 'Radial ribs', kind: 'count', min: 0, max: 12 },
+      { key: 'ribThickness', label: 'Rib thickness', kind: 'mm', min: 0.1, when: () => ribs },
+      { key: 'ribHeight', label: 'Rib height', kind: 'mm', min: 0.1, when: () => ribs },
+      { key: 'ribLength', label: 'Rib length', kind: 'mm', min: 0.1, when: () => ribs },
+      { key: 'x', label: 'Centre U', kind: 'mm' },
+      { key: 'y', label: 'Centre V', kind: 'mm' },
+    ];
+  },
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to place the mounting boss on.');
+    const outerDiameter = Number(v.outerDiameter);
+    const height = Number(v.height);
+    const holeDiameter = Number(v.holeDiameter ?? 0);
+    const holeDepth = Number(v.holeDepth ?? height);
+    const draft = Number(v.draft ?? 0);
+    const ribCount = Math.round(Number(v.ribCount ?? 0));
+    const ribThickness = Number(v.ribThickness ?? 1.6);
+    const ribHeight = Number(v.ribHeight ?? height * 0.75);
+    const ribLength = Number(v.ribLength ?? outerDiameter * 0.5);
+    const x = Number(v.x), y = Number(v.y);
+    const node: MountingBossNode = {
+      kind: 'mounting-boss',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      outerDiameter,
+      height,
+      ...(holeDiameter > 0 ? { holeDiameter, holeDepth } : {}),
+      ...(draft > 0 ? { draft } : {}),
+      ...(ribCount > 0 ? { ribCount, ribThickness, ribHeight, ribLength } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const lipGrooveCommand: Command = {
+  id: 'lip-groove',
+  label: 'Lip & Groove',
+  icon: 'cad-shell',
+  group: 'modify',
+  keywords: 'lip groove rim flange mating shell enclosure housing step rabbet dfm',
+  hint: 'Create a stepped mating lip or rabbet groove around the open rim of a shelled enclosure half',
+  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select the open rim face of a shelled enclosure body.'),
+  defaults: (): Values => ({
+    mode: 'lip',
+    side: 'inner',
+    lipHeight: 2.5,
+    lipThickness: 1.5,
+    clearance: 0.15,
+  }),
+  fields: (): Field[] => [
+    { key: 'mode', label: 'Type', kind: 'choice', options: [{ value: 'lip', label: 'Lip (raised)' }, { value: 'groove', label: 'Groove (recessed)' }] },
+    { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'inner', label: 'Inner wall' }, { value: 'outer', label: 'Outer wall' }] },
+    { key: 'lipHeight', label: 'Lip height', kind: 'mm', min: 0.1, step: 0.5 },
+    { key: 'lipThickness', label: 'Lip thickness', kind: 'mm', min: 0.1, step: 0.1 },
+    { key: 'clearance', label: 'Clearance', kind: 'mm', min: 0, step: 0.05 },
+  ],
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Rim face', text: picked.faceName, done: true }] : [];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select the open rim face of a shelled enclosure body.');
+    const side = v.side === 'outer' ? 'outer' : 'inner';
+    const mode = v.mode === 'groove' ? 'groove' : 'lip';
+    const node: LipGrooveNode = {
+      kind: 'lip-groove',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      lipHeight: Number(v.lipHeight),
+      lipThickness: Number(v.lipThickness),
+      clearance: Number(v.clearance ?? 0),
+      side,
+      mode,
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const snapFitCommand: Command = {
+  id: 'snap-fit',
+  label: 'Snap-Fit Hook',
+  icon: 'cad-extrude',
+  group: 'create',
+  keywords: 'snap fit hook cantilever latch clip enclosure injection dfm undercut',
+  hint: 'Add a tapered cantilever snap-fit latch with hook undercut, entry ramp, and retention angle',
+  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to mount the snap-fit hook on.'),
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      beamLength: 10,
+      width: 8,
+      baseThickness: 2.2,
+      tipThickness: 1.3,
+      hookUndercut: 1.4,
+      entryAngle: 30,
+      retentionAngle: 85,
+      direction: 0,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: (): Field[] => [
+    { key: 'beamLength', label: 'Beam length', kind: 'mm', min: 0.5 },
+    { key: 'width', label: 'Width', kind: 'mm', min: 0.3 },
+    { key: 'baseThickness', label: 'Base thickness', kind: 'mm', min: 0.2, step: 0.1 },
+    { key: 'tipThickness', label: 'Tip thickness', kind: 'mm', min: 0.15, step: 0.1 },
+    { key: 'hookUndercut', label: 'Hook undercut', kind: 'mm', min: 0.1, step: 0.1 },
+    { key: 'entryAngle', label: 'Entry angle', kind: 'deg', min: 5, max: 85 },
+    { key: 'retentionAngle', label: 'Retention angle', kind: 'deg', min: 15, max: 90 },
+    { key: 'direction', label: 'Hook direction', kind: 'deg', min: -180, max: 360, step: 15 },
+    { key: 'x', label: 'Position U', kind: 'mm' },
+    { key: 'y', label: 'Position V', kind: 'mm' },
+  ],
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to mount the snap-fit hook on.');
+    const node: SnapFitNode = {
+      kind: 'snap-fit',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      position: [Number(v.x), Number(v.y)],
+      direction: Number(v.direction ?? 0),
+      baseThickness: Number(v.baseThickness),
+      tipThickness: Number(v.tipThickness),
+      beamLength: Number(v.beamLength),
+      width: Number(v.width),
+      hookUndercut: Number(v.hookUndercut),
+      entryAngle: Number(v.entryAngle ?? 30),
+      retentionAngle: Number(v.retentionAngle ?? 85),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const ventCommand: Command = {
+  id: 'vent',
+  label: 'Vent / Grill',
+  icon: 'cad-pattern-linear',
+  group: 'modify',
+  keywords: 'vent grill cooling slot honeycomb radial perforation airflow enclosure dfm',
+  hint: 'Cut a parametric linear, honeycomb, or radial cooling vent pattern into a planar wall',
+  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to cut the vent grill into.'),
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      pattern: 'linear',
+      boundary: 'rectangle',
+      width: 40,
+      height: 24,
+      rimWidth: 2,
+      sparWidth: 2,
+      slotWidth: 3,
+      spokeCount: 6,
+      angle: 0,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: (ctx, values): Field[] => {
+    const hasSketch = pickedSketches(ctx.doc.nodes, ctx.selection.sketches).length === 1;
+    const pattern = String(values?.pattern ?? 'linear');
+    const boundary = String(values?.boundary ?? 'rectangle');
+    return [
+      {
+        key: 'pattern',
+        label: 'Pattern',
+        kind: 'choice',
+        options: [
+          { value: 'linear', label: 'Linear slots' },
+          { value: 'honeycomb', label: 'Honeycomb' },
+          { value: 'radial', label: 'Radial rings' },
+        ],
+      },
+      {
+        key: 'boundary',
+        label: 'Boundary',
+        kind: 'choice',
+        options: [{ value: 'rectangle', label: 'Rectangle' }, { value: 'circle', label: 'Circle' }],
+        when: () => !hasSketch,
+      },
+      { key: 'width', label: boundary === 'circle' ? 'Diameter' : 'Width', kind: 'mm', min: 2, when: () => !hasSketch },
+      { key: 'height', label: 'Height', kind: 'mm', min: 2, when: () => !hasSketch && boundary === 'rectangle' },
+      { key: 'rimWidth', label: 'Rim width', kind: 'mm', min: 0, step: 0.5 },
+      { key: 'sparWidth', label: 'Spar width', kind: 'mm', min: 0.2, step: 0.2 },
+      { key: 'slotWidth', label: 'Slot width', kind: 'mm', min: 0.3, step: 0.2 },
+      { key: 'spokeCount', label: 'Radial spars', kind: 'count', min: 3, max: 16, when: () => pattern === 'radial' },
+      { key: 'angle', label: 'Pattern angle', kind: 'deg', min: -180, max: 180, step: 15 },
+      { key: 'x', label: 'Centre U', kind: 'mm', when: () => !hasSketch },
+      { key: 'y', label: 'Centre V', kind: 'mm', when: () => !hasSketch },
+    ];
+  },
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    const sketches = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
+    return [
+      ...(picked ? [{ label: 'Face', text: picked.faceName, done: true }] : []),
+      ...(sketches.length === 1 ? [{ label: 'Outline', text: `Sketch ${sketches[0] + 1}`, done: true }] : []),
+    ];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to cut the vent grill into.');
+    const sketches = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
+    const pattern = v.pattern === 'honeycomb' || v.pattern === 'radial' ? v.pattern : 'linear';
+    const boundary = v.boundary === 'circle' ? 'circle' : 'rectangle';
+    const node: VentNode = {
+      kind: 'vent',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      ...(sketches.length === 1
+        ? { sketch: sketches[0] }
+        : {
+          boundary,
+          center: [Number(v.x), Number(v.y)],
+          width: Number(v.width),
+          ...(boundary === 'rectangle' ? { height: Number(v.height) } : {}),
+        }),
+      pattern,
+      rimWidth: Number(v.rimWidth ?? 2),
+      sparWidth: Number(v.sparWidth),
+      slotWidth: Number(v.slotWidth),
+      ...(Number(v.angle ?? 0) !== 0 ? { angle: Number(v.angle) } : {}),
+      ...(pattern === 'radial' ? { spokeCount: Math.round(Number(v.spokeCount ?? 6)) } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const enclosureCommands: Command[] = [
+  mountingBossCommand,
+  lipGrooveCommand,
+  snapFitCommand,
+  ventCommand,
+];

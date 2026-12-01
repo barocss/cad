@@ -388,6 +388,67 @@ export const FrameMemberNodeSchema = NodeExtrasSchema.extend({
   up: NonZeroVec3Schema.optional(),
 });
 
+export const MountingBossNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('mounting-boss'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  outerDiameter: DimSchema,
+  height: DimSchema,
+  holeDiameter: DimSchema.optional(),
+  holeDepth: DimSchema.optional(),
+  draft: FiniteNumberSchema.optional(),
+  ribCount: NonNegativeIntSchema.optional(),
+  ribThickness: DimSchema.optional(),
+  ribHeight: DimSchema.optional(),
+  ribLength: DimSchema.optional(),
+  ribAngle: FiniteNumberSchema.optional(),
+});
+
+export const LipGrooveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('lip-groove'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  lipHeight: DimSchema,
+  lipThickness: DimSchema,
+  clearance: DimSchema.optional(),
+  side: z.enum(['outer', 'inner']).optional(),
+  mode: z.enum(['lip', 'groove']).optional(),
+});
+
+export const SnapFitNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('snap-fit'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  position: Dim2Schema,
+  direction: FiniteNumberSchema.optional(),
+  baseThickness: DimSchema,
+  tipThickness: DimSchema,
+  beamLength: DimSchema,
+  width: DimSchema,
+  hookUndercut: DimSchema,
+  entryAngle: FiniteNumberSchema.optional(),
+  retentionAngle: FiniteNumberSchema.optional(),
+});
+
+export const VentNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('vent'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  sketch: NonNegativeIntSchema.optional(),
+  boundary: z.enum(['rectangle', 'circle']).optional(),
+  center: Dim2Schema.optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  pattern: z.enum(['linear', 'honeycomb', 'radial']),
+  rimWidth: DimSchema.optional(),
+  sparWidth: DimSchema,
+  slotWidth: DimSchema,
+  depth: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  spokeCount: NonNegativeIntSchema.optional(),
+});
+
 /** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
 export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ExtrudeNodeSchema,
@@ -413,6 +474,10 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SplitNodeSchema,
   RibNodeSchema,
   RectangularReliefNodeSchema,
+  MountingBossNodeSchema,
+  LipGrooveNodeSchema,
+  SnapFitNodeSchema,
+  VentNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
   ReplaceFaceNodeSchema,

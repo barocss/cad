@@ -72,6 +72,22 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     selection: 'Pass one exact original top or bottom native face name in faces and expectedRevision from query.rebuild for the same base part. Use proposals.propose to stage the attached Rib for Studio review.',
     values: { length: 'positive X length in mm', width: 'positive Y width in mm', height: 'positive outward protrusion in mm', x: 'world X centre in mm', y: 'world Y centre in mm' },
   },
+  'mounting-boss': {
+    selection: 'faces: [one planar face on a solid body]',
+    values: { outerDiameter: 'outer diameter in mm', height: 'boss height in mm', holeDiameter: 'pilot hole diameter in mm (0 for solid)', holeDepth: 'pilot hole depth in mm', draft: 'draft angle in degrees (0–25)', ribCount: 'radial stiffening rib count (0–12)', ribThickness: 'rib wall thickness in mm', ribHeight: 'rib height in mm', ribLength: 'rib radial length beyond outer radius in mm', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
+  },
+  'lip-groove': {
+    selection: 'faces: [one open planar rim face of a shelled enclosure body]',
+    values: { mode: 'lip | groove', side: 'inner | outer', lipHeight: 'lip height or groove depth in mm', lipThickness: 'radial flange thickness in mm', clearance: 'mating radial clearance in mm' },
+  },
+  'snap-fit': {
+    selection: 'faces: [one planar mounting face on a solid body]',
+    values: { beamLength: 'cantilever beam length in mm', width: 'beam width in mm', baseThickness: 'root thickness in mm', tipThickness: 'neck thickness at tip in mm', hookUndercut: 'hook barb undercut overhang in mm', entryAngle: 'lead-in ramp angle in degrees (5–85)', retentionAngle: 'retention ledge angle in degrees (15–90)', direction: 'hook overhang angle in face plane in degrees', x: 'face-plane U position in mm', y: 'face-plane V position in mm' },
+  },
+  vent: {
+    selection: 'faces: [one planar wall face on a solid body] (optionally with one boundary sketch)',
+    values: { pattern: 'linear | honeycomb | radial', boundary: 'rectangle | circle', width: 'boundary width or circle diameter in mm', height: 'boundary height in mm', rimWidth: 'solid outer rim width in mm', sparWidth: 'solid rib/spar width in mm', slotWidth: 'opening slot/cell width in mm', spokeCount: 'radial spoke count (3–16, radial only)', angle: 'pattern rotation angle in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
+  },
   'ruled-turn': {
     selection: 'Use features.command with values.sketch and expectedRevision from query.rebuild. Requires one standalone rectangle.',
     values: { sketch: 'stable sketch ID from query.summary', height: 'positive height in mm', angle: 'signed degrees from −450 to +450' },

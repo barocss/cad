@@ -64,9 +64,11 @@ export function prepareStudioFeatureCommand({ launch, evaluated, viewport, initi
   prepareFillet, join }: StudioFeatureEntry): Active {
   const { command: cmd, ctx, doc, selection } = launch;
   // Turn a head-on profile to show the direction of the pull.
-  if (cmd === ATTACHED_RIB || cmd === LINKED_INSET_EXTRUDE || ['extrude', 'revolve', 'pipe', 'loft'].includes(cmd.id)) {
+  if (cmd === ATTACHED_RIB || cmd === LINKED_INSET_EXTRUDE || ['extrude', 'revolve', 'pipe', 'loft', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent'].includes(cmd.id)) {
     const [i] = pickedSketches(evaluated.nodes, selection.sketches), face = cmd.id === 'extrude' ? extrudeProfile(ctx) : null;
+    const pickedFace = selection.faces.length === 1 ? ctx.bodies[selection.faces[0].body]?.mesh.faces[selection.faces[0].face] : null;
     const normal = cmd === ATTACHED_RIB ? ribAttachment(ctx)?.attachment.d
+      : ['mounting-boss', 'lip-groove', 'snap-fit', 'vent'].includes(cmd.id) ? pickedFace?.normal ?? null
       : face ? planeOf(face.node).normal : i !== undefined ? planeOf(evaluated.nodes[i] as SketchNode).normal : null;
     const camera = viewport.current?.camera;
     if (normal && camera) {

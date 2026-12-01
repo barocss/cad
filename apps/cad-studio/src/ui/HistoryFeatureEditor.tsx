@@ -79,7 +79,7 @@ export function HistoryFeatureEditor({ model, owner, commands, inset, editor, wo
     insetRelinkProblem={inset.problem} onRelinkInset={inset.relink}
     onDelete={doc.nodes[1]?.kind === 'rounded-rectangle-inset' ? undefined : editor.onDelete}
     onEditSketch={(() => {
-      const n = doc.nodes[editNode], s = n?.kind === 'sketch' || n?.kind === 'driven-sketch' ? editNode : n && 'sketch' in n ? n.sketch : null;
+      const n = doc.nodes[editNode], s = n?.kind === 'sketch' || n?.kind === 'driven-sketch' ? editNode : n && 'sketch' in n && typeof n.sketch === 'number' ? n.sketch : null;
       if (s === null || (doc.nodes[s]?.kind !== 'sketch' && doc.nodes[s]?.kind !== 'driven-sketch')) return undefined;
       return () => {
         if (doc.nodes[s]?.kind === 'driven-sketch') { setToast({ title: 'Cannot edit sketch', hint: 'Unbind the line length before editing this sketch.', detail: '' }); return; }

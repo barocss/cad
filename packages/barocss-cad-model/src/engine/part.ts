@@ -175,6 +175,53 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     // (B2: both sides' targets are read, not consumed; the stored signatures of both sides' names go as the kernel's `expect`.)
     case 'band-surface': return { ...at, kind: 'band-surface', a: { target: ref(node.a.parent), edges: [...node.a.edges] }, b: { target: ref(node.b.parent), edges: [...node.b.edges] }, ...(node.flip ? { flip: true } : {}), ...expectOf(node, [...node.a.edges, ...node.b.edges]) };
     case 'rectangular-relief': return { ...at, kind: 'rectangular-relief', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max), depth: structuredClone(node.depth), mode: node.mode };
+    case 'mounting-boss': return {
+      ...at, kind: 'mounting-boss', target: ref(node.parent), face: node.face,
+      center: structuredClone(node.center), outerDiameter: structuredClone(node.outerDiameter), height: structuredClone(node.height),
+      ...(node.holeDiameter !== undefined ? { holeDiameter: structuredClone(node.holeDiameter) } : {}),
+      ...(node.holeDepth !== undefined ? { holeDepth: structuredClone(node.holeDepth) } : {}),
+      ...(node.draft !== undefined ? { draft: node.draft } : {}),
+      ...(node.ribCount !== undefined ? { ribCount: node.ribCount } : {}),
+      ...(node.ribThickness !== undefined ? { ribThickness: structuredClone(node.ribThickness) } : {}),
+      ...(node.ribHeight !== undefined ? { ribHeight: structuredClone(node.ribHeight) } : {}),
+      ...(node.ribLength !== undefined ? { ribLength: structuredClone(node.ribLength) } : {}),
+      ...(node.ribAngle !== undefined ? { ribAngle: node.ribAngle } : {}),
+      ...expectOf(node, [node.face]),
+    };
+    case 'lip-groove': return {
+      ...at, kind: 'lip-groove', target: ref(node.parent), face: node.face,
+      lipHeight: structuredClone(node.lipHeight), lipThickness: structuredClone(node.lipThickness),
+      ...(node.clearance !== undefined ? { clearance: structuredClone(node.clearance) } : {}),
+      ...(node.side !== undefined ? { side: node.side } : {}),
+      ...(node.mode !== undefined ? { mode: node.mode } : {}),
+      ...expectOf(node, [node.face]),
+    };
+    case 'snap-fit': return {
+      ...at, kind: 'snap-fit', target: ref(node.parent), face: node.face,
+      position: structuredClone(node.position),
+      ...(node.direction !== undefined ? { direction: node.direction } : {}),
+      baseThickness: structuredClone(node.baseThickness), tipThickness: structuredClone(node.tipThickness),
+      beamLength: structuredClone(node.beamLength), width: structuredClone(node.width),
+      hookUndercut: structuredClone(node.hookUndercut),
+      ...(node.entryAngle !== undefined ? { entryAngle: node.entryAngle } : {}),
+      ...(node.retentionAngle !== undefined ? { retentionAngle: node.retentionAngle } : {}),
+      ...expectOf(node, [node.face]),
+    };
+    case 'vent': return {
+      ...at, kind: 'vent', target: ref(node.parent), face: node.face,
+      ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+      ...(node.boundary !== undefined ? { boundary: node.boundary } : {}),
+      ...(node.center !== undefined ? { center: structuredClone(node.center) } : {}),
+      ...(node.width !== undefined ? { width: structuredClone(node.width) } : {}),
+      ...(node.height !== undefined ? { height: structuredClone(node.height) } : {}),
+      pattern: node.pattern,
+      ...(node.rimWidth !== undefined ? { rimWidth: structuredClone(node.rimWidth) } : {}),
+      sparWidth: structuredClone(node.sparWidth), slotWidth: structuredClone(node.slotWidth),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.spokeCount !== undefined ? { spokeCount: node.spokeCount } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'blind-drill-hole': {
       const problem = blindDrillHoleFieldsProblem(node);
       if (problem) throw refusal('VALUE', problem);

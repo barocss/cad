@@ -1,0 +1,334 @@
+// Part evaluator operation dispatcher for injection-molded enclosure DFM features (#1195):
+// mounting-boss, lip-groove, snap-fit, and vent.
+import { checkBrep, type Brep } from '../brep/brep-core.js';
+import type { CurveSegment2 } from '../brep/curved-arrangement.js';
+import {
+  buildLipGrooveTool,
+  buildMountingBossTools,
+  buildSnapFitTool,
+  buildVentBoundaryRing,
+  buildVentCutoutTools,
+  resolveEnclosureFaceFrame,
+  worldToFrame2D,
+  type LipGrooveMode,
+  type LipGrooveSide,
+  type VentPattern,
+} from '../features/enclosure-features.js';
+import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { booleanPrismatic } from '../features/prismatic-solid.js';
+import type { Point } from '../types.js';
+import type { Tools } from './part-model.js';
+import type { CadPartDim, CadPartFeature, CadPartPoint2, Frame, Part, Result, Solid } from './part-types.js';
+
+export interface EnclosureHelpers {
+  readonly brepOf: (part: Part, id: string) => Brep;
+  readonly boolean: (a: Solid, b: Solid, op: 'union' | 'difference' | 'intersection', at: string, edgeFitTolerance?: number) => Solid;
+  readonly empty: (s: Solid) => boolean;
+  readonly exactVolume: (s: Solid) => number;
+}
+
+const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
+
+function verifyStrictSolid(
+  solid: Solid,
+  brepOf: EnclosureHelpers['brepOf'],
+  empty: EnclosureHelpers['empty'],
+  exactVolume: EnclosureHelpers['exactVolume'],
+  at: string,
+  label: string,
+  fail: Tools['fail'],
+): Solid {
+  if (empty(solid)) fail('GEOMETRY', `${label} produced an empty solid`);
+  const brep = brepOf({ solid }, at);
+  const report = checkBrep(brep, { strict: true });
+  const vol = exactVolume(solid);
+  if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || !(Number.isFinite(vol) && vol > 0)) {
+    fail('GEOMETRY', `${label} did not produce one strict manifold solid${report.issues.length ? `: ${report.issues[0]}` : ''}`);
+  }
+  return solid;
+}
+
+function sketchOuterToFaceRing(
+  outer: readonly ProfileSegmentInput[],
+  sketchFrame: Frame | undefined,
+  faceFrame: ReturnType<typeof resolveEnclosureFaceFrame>,
+  fail: Tools['fail'],
+): CurveSegment2[] {
+  const built = buildProfileLoop(outer, { maximumSegments: 1024 });
+  const map2D = (p: readonly [number, number]): [number, number] => {
+    if (!sketchFrame) return [p[0], p[1]];
+    const m = sketchFrame.m, o = sketchFrame.o;
+    const world: Point = [
+      m[0] * p[0] + m[1] * p[1] + o[0],
+      m[3] * p[0] + m[4] * p[1] + o[1],
+      m[6] * p[0] + m[7] * p[1] + o[2],
+    ];
+    return worldToFrame2D(faceFrame, world);
+  };
+  const segs: CurveSegment2[] = [];
+  for (const s of built.segments) {
+    if (s.kind === 'line') {
+      segs.push({ kind: 'line', a: map2D(s.start), b: map2D(s.end) });
+    } else {
+      const c = map2D(s.center);
+      const p0 = map2D(s.start);
+      const r = Math.hypot(p0[0] - c[0], p0[1] - c[1]);
+      if (!(r > 1e-6)) fail('GEOMETRY', 'vent sketch arc degenerated on target face');
+      const a0 = Math.atan2(p0[1] - c[1], p0[0] - c[0]);
+      // Preserve arc orientation after projection onto face frame.
+      const midAng = s.startAngle + s.sweep / 2;
+      const pMid = map2D([s.center[0] + s.radius * Math.cos(midAng), s.center[1] + s.radius * Math.sin(midAng)]);
+      const aMid = Math.atan2(pMid[1] - c[1], pMid[0] - c[0]);
+      let d = aMid - a0;
+      while (d <= -Math.PI) d += 2 * Math.PI;
+      while (d > Math.PI) d -= 2 * Math.PI;
+      const sign = d >= 0 ? 1 : -1;
+      segs.push({ kind: 'arc', c, r, t0: a0, sweep: sign * Math.abs(s.sweep) });
+    }
+  }
+  return segs;
+}
+
+/** Resolve inputs and return the deferred evaluation thunk for enclosure DFM feature kinds. */
+export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: EnclosureHelpers): () => Result {
+  const { dim, xy, solids, ref, fail, at } = t;
+  const { brepOf, boolean, empty, exactVolume } = k;
+
+  switch (f.kind) {
+    case 'mounting-boss': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'mounting-boss target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'mounting-boss requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const holeDiameter = f.holeDiameter === undefined ? 0 : dim(f.holeDiameter as CadPartDim, 'holeDiameter');
+      const holeDepth = f.holeDepth === undefined ? (holeDiameter > 0 ? height : 0) : dim(f.holeDepth as CadPartDim, 'holeDepth', holeDiameter > 0);
+      const draftDeg = f.draft === undefined ? 0 : Number(f.draft);
+      if (!Number.isFinite(draftDeg)) fail('PARAMETER', 'mounting-boss draft must be a finite number');
+      const ribCount = f.ribCount === undefined ? 0 : Number(f.ribCount);
+      if (!Number.isInteger(ribCount)) fail('PARAMETER', 'mounting-boss ribCount must be an integer');
+      const ribThickness = f.ribThickness === undefined ? Math.max(0.8, outerDiameter * 0.18) : dim(f.ribThickness as CadPartDim, 'ribThickness', ribCount > 0);
+      const ribHeight = f.ribHeight === undefined ? height * 0.75 : dim(f.ribHeight as CadPartDim, 'ribHeight', ribCount > 0);
+      const ribLength = f.ribLength === undefined ? outerDiameter * 0.5 : dim(f.ribLength as CadPartDim, 'ribLength', ribCount > 0);
+      const ribAngleDeg = f.ribAngle === undefined ? 0 : Number(f.ribAngle);
+      if (!Number.isFinite(ribAngleDeg)) fail('PARAMETER', 'mounting-boss ribAngle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'mounting-boss target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const tools = buildMountingBossTools(
+          brep,
+          source.solid.kind === 'upright',
+          frame,
+          {
+            center,
+            outerDiameter,
+            height,
+            holeDiameter,
+            holeDepth,
+            draftDeg,
+            ribCount,
+            ribThickness,
+            ribHeight,
+            ribLength,
+            ribAngleDeg,
+          },
+          at,
+          fail,
+        );
+        let result: Solid;
+        if (tools.upright && source.solid.kind === 'upright') {
+          let prism = booleanPrismatic(source.solid.solid, tools.upright.additive, 'union');
+          if (tools.upright.hole) {
+            prism = booleanPrismatic(prism, tools.upright.hole, 'difference');
+          }
+          result = { kind: 'upright', solid: prism };
+        } else {
+          const gen = tools.general!;
+          // Assemble boss + radial ribs (+ pilot hole when contained inside boss height) before unioning onto target
+          // so complex enclosures pay only a single Boolean against the full target solid.
+          let bossUnit: Solid = { kind: 'brep', brep: gen.boss };
+          for (let i = 0; i < gen.ribs.length; i++) {
+            bossUnit = boolean(bossUnit, { kind: 'brep', brep: gen.ribs[i] }, 'union', `${at}_rib${i}`);
+          }
+          const holeInsideBoss = gen.hole !== null && holeDepth <= height - 0.1;
+          if (gen.hole && holeInsideBoss) {
+            bossUnit = boolean(bossUnit, { kind: 'brep', brep: gen.hole }, 'difference', `${at}_hole`);
+          }
+          let acc: Solid = boolean(source.solid, bossUnit, 'union', `${at}_boss`);
+          if (gen.hole && !holeInsideBoss) {
+            acc = boolean(acc, { kind: 'brep', brep: gen.hole }, 'difference', `${at}_hole`);
+          }
+          result = acc;
+        }
+        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'mounting-boss', fail));
+      };
+    }
+
+    case 'lip-groove': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'lip-groove target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'lip-groove requires a planar rim face name');
+      const lipHeight = dim(f.lipHeight as CadPartDim, 'lipHeight', true);
+      const lipThickness = dim(f.lipThickness as CadPartDim, 'lipThickness', true);
+      const clearance = f.clearance === undefined ? 0 : dim(f.clearance as CadPartDim, 'clearance');
+      const side = (f.side ?? 'inner') as LipGrooveSide;
+      if (side !== 'outer' && side !== 'inner') fail('INPUT', 'lip-groove side must be "outer" or "inner"');
+      const mode = (f.mode ?? 'lip') as LipGrooveMode;
+      if (mode !== 'lip' && mode !== 'groove') fail('INPUT', 'lip-groove mode must be "lip" or "groove"');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'lip-groove target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const tool = buildLipGrooveTool(
+          brep,
+          source.solid.kind === 'upright',
+          frame,
+          { lipHeight, lipThickness, clearance, side, mode },
+          at,
+          fail,
+        );
+        let result: Solid;
+        if (tool.upright && source.solid.kind === 'upright') {
+          result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tool.upright, tool.operation) };
+        } else {
+          result = boolean(source.solid, { kind: 'brep', brep: tool.general! }, tool.operation, at);
+        }
+        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'lip-groove', fail));
+      };
+    }
+
+    case 'snap-fit': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'snap-fit target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'snap-fit requires a planar face name');
+      const position = xy(f.position as CadPartPoint2, 'position');
+      const directionDeg = f.direction === undefined ? 0 : Number(f.direction);
+      if (!Number.isFinite(directionDeg)) fail('PARAMETER', 'snap-fit direction must be a finite number');
+      const baseThickness = dim(f.baseThickness as CadPartDim, 'baseThickness', true);
+      const tipThickness = dim(f.tipThickness as CadPartDim, 'tipThickness', true);
+      const beamLength = dim(f.beamLength as CadPartDim, 'beamLength', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const hookUndercut = dim(f.hookUndercut as CadPartDim, 'hookUndercut', true);
+      const entryAngleDeg = f.entryAngle === undefined ? 30 : Number(f.entryAngle);
+      const retentionAngleDeg = f.retentionAngle === undefined ? 85 : Number(f.retentionAngle);
+      if (!Number.isFinite(entryAngleDeg) || !Number.isFinite(retentionAngleDeg)) {
+        fail('PARAMETER', 'snap-fit entryAngle and retentionAngle must be finite numbers');
+      }
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'snap-fit target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const hookBrep = buildSnapFitTool(
+          brep,
+          frame,
+          {
+            position,
+            directionDeg,
+            baseThickness,
+            tipThickness,
+            beamLength,
+            width,
+            hookUndercut,
+            entryAngleDeg,
+            retentionAngleDeg,
+          },
+          at,
+          fail,
+        );
+        const result = boolean(source.solid, { kind: 'brep', brep: hookBrep }, 'union', at);
+        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-fit', fail));
+      };
+    }
+
+    case 'vent': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'vent target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'vent requires a planar face name');
+      const pattern = f.pattern as VentPattern;
+      if (pattern !== 'linear' && pattern !== 'honeycomb' && pattern !== 'radial') {
+        fail('INPUT', 'vent pattern must be "linear", "honeycomb", or "radial"');
+      }
+      const rimWidth = f.rimWidth === undefined ? 1.5 : dim(f.rimWidth as CadPartDim, 'rimWidth');
+      const sparWidth = dim(f.sparWidth as CadPartDim, 'sparWidth', true);
+      const slotWidth = dim(f.slotWidth as CadPartDim, 'slotWidth', true);
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'vent angle must be a finite number');
+      const spokeCount = f.spokeCount === undefined ? 6 : Number(f.spokeCount);
+      if (!Number.isInteger(spokeCount)) fail('PARAMETER', 'vent spokeCount must be an integer');
+
+      let sketchRef: Extract<Result, { kind: 'sketch' }> | null = null;
+      let explicitBoundary: { kind: 'rectangle' | 'circle'; center: [number, number]; width: number; height: number } | null = null;
+      if (f.sketch !== undefined) {
+        const looked = ref(f.sketch, 'vent sketch').result;
+        if (looked.kind !== 'sketch') return fail('REFERENCE', 'vent sketch must reference a sketch feature');
+        sketchRef = looked;
+      } else {
+        const boundaryKind = (f.boundary ?? (pattern === 'radial' && f.height === undefined ? 'circle' : 'rectangle')) as 'rectangle' | 'circle';
+        if (boundaryKind !== 'rectangle' && boundaryKind !== 'circle') {
+          fail('INPUT', 'vent boundary must be "rectangle" or "circle"');
+        }
+        const center = xy(f.center as CadPartPoint2, 'center');
+        const width = dim(f.width as CadPartDim, 'width', true);
+        const height = boundaryKind === 'circle'
+          ? width
+          : dim((f.height ?? f.width) as CadPartDim, 'height', true);
+        explicitBoundary = { kind: boundaryKind, center, width, height };
+      }
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'vent target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const boundaryRing = sketchRef
+          ? sketchOuterToFaceRing(sketchRef.outer, sketchRef.frame, frame, fail)
+          : buildVentBoundaryRing(explicitBoundary!.kind, explicitBoundary!.center, explicitBoundary!.width, explicitBoundary!.height);
+
+        const tools = buildVentCutoutTools(
+          brep,
+          source.solid.kind === 'upright',
+          frame,
+          { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount },
+          at,
+          fail,
+        );
+        let result: Solid;
+        if (tools.upright && source.solid.kind === 'upright') {
+          result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') };
+        } else {
+          let acc: Solid = source.solid;
+          const cutters = tools.general!;
+          for (let i = 0; i < cutters.length; i++) {
+            acc = boolean(acc, { kind: 'brep', brep: cutters[i] }, 'difference', `${at}_c${i}`);
+          }
+          result = acc;
+        }
+        return one(verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'vent', fail));
+      };
+    }
+
+    default:
+      return fail('INPUT', `unknown enclosure feature kind ${String(f.kind)}`);
+  }
+}

@@ -100,6 +100,65 @@ export type OffsetFaceNode = { kind: 'offset-face'; parent: BodyRef; faces: [str
 export type ReplaceFaceNode = { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef };
 export type DeleteFaceNode = { kind: 'delete-face'; parent: BodyRef; faces: [string] };
 
+/** Injection-molded enclosure DFM feature nodes (#1195). */
+export interface MountingBossNode {
+  kind: 'mounting-boss';
+  parent: BodyRef;
+  face: string;
+  center: [Dim, Dim];
+  outerDiameter: Dim;
+  height: Dim;
+  holeDiameter?: Dim;
+  holeDepth?: Dim;
+  draft?: number;
+  ribCount?: number;
+  ribThickness?: Dim;
+  ribHeight?: Dim;
+  ribLength?: Dim;
+  ribAngle?: number;
+}
+export interface LipGrooveNode {
+  kind: 'lip-groove';
+  parent: BodyRef;
+  face: string;
+  lipHeight: Dim;
+  lipThickness: Dim;
+  clearance?: Dim;
+  side?: 'outer' | 'inner';
+  mode?: 'lip' | 'groove';
+}
+export interface SnapFitNode {
+  kind: 'snap-fit';
+  parent: BodyRef;
+  face: string;
+  position: [Dim, Dim];
+  direction?: number;
+  baseThickness: Dim;
+  tipThickness: Dim;
+  beamLength: Dim;
+  width: Dim;
+  hookUndercut: Dim;
+  entryAngle?: number;
+  retentionAngle?: number;
+}
+export interface VentNode {
+  kind: 'vent';
+  parent: BodyRef;
+  face: string;
+  sketch?: number;
+  boundary?: 'rectangle' | 'circle';
+  center?: [Dim, Dim];
+  width?: Dim;
+  height?: Dim;
+  pattern: 'linear' | 'honeycomb' | 'radial';
+  rimWidth?: Dim;
+  sparWidth: Dim;
+  slotWidth: Dim;
+  depth?: Dim;
+  angle?: number;
+  spokeCount?: number;
+}
+
 /** A sheet's K (R12.4, D120): one K-factor, or a bend table (the shop's, loaded from a file) giving each bend's. */
 export type SheetK = { kFactor: number; bendTable?: undefined } | { bendTable: BendTable; kFactor?: undefined };
 export type LoopSegment = { kind: 'line'; start: [Dim, Dim] } | { kind: 'arc'; start: [Dim, Dim]; center: [Dim, Dim]; direction: 'ccw' | 'cw' };
@@ -247,6 +306,7 @@ export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
   | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }
   | FaceEndExtrudeNode
