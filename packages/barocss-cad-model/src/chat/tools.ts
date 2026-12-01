@@ -21,7 +21,7 @@ import { runStandardsTool, STANDARDS_TOOL_NAMES } from '../standards/provenance'
 import { datumPlane, readReferences, REFERENCE_TOOL_NAMES, referenceNameIn, runReferenceTool } from './references';
 import { ASSEMBLY_TOOL_NAMES, runAssemblyTool } from './assembly';
 import { solveDoc } from '../assembly/edit';
-import { validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions } from '../assembly/connectors';
+import { validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions } from '../assembly/connectors';
 import { resolveNames, type NameSelection } from './names';
 import { approvalOf } from './proposals';
 import { nestedParameterEdit, nestedParameterPart } from './nestedParameterProposal';
@@ -256,7 +256,26 @@ async function runToolUnchecked(state: ChatState, name: string, input: unknown, 
   // O24(d): refuse explicit connector joints' forbidden raw fields before the generic unknown-argument gate.
   if (name === 'add_mate' || name === 'edit_mate') {
     const kind = name === 'add_mate' ? args.kind : state.doc.mates?.find(m => m.id === String(args.id))?.kind;
-    try { validateFastenedOptions(kind, args); validateBallOptions(kind, args); validateUniversalOptions(kind, args); validateCylindricalOptions(kind, args); validatePathOptions(kind, args); validateSlotOptions(kind, args); } catch (e) { if (isRefusal(e, 'VALUE')) return fail(state, e.message); throw e; }
+    const req = name === 'add_mate';
+    try {
+      validateFastenedOptions(kind, args);
+      validateBallOptions(kind, args);
+      validateUniversalOptions(kind, args);
+      validateCylindricalOptions(kind, args);
+      validatePathOptions(kind, args);
+      validateSlotOptions(kind, args);
+      validateGearOptions(kind, args, req);
+      validateRackPinionOptions(kind, args, req);
+      validateScrewOptions(kind, args, req);
+    } catch (e) { if (isRefusal(e, 'VALUE')) return fail(state, e.message); throw e; }
+    if (typeof kind === 'string' && kind !== 'gear' && kind !== 'rack-pinion' && kind !== 'screw') {
+      const linkOnly = ['ratio', 'teethA', 'teethB', 'reverse', 'pitchRadius', 'pitchMmPerRev', 'hand', 'driveAngle', 'driveDistance'];
+      const bad = Object.keys(args).filter(k => linkOnly.includes(k));
+      if (bad.length) {
+        const msg = unknownArguments(name, { __unknown__: 1 }) ?? `[UNKNOWN_ARGUMENT] ${name} takes no "__unknown__".`;
+        return fail(state, msg.replace('"__unknown__"', bad.map(k => `"${k}"`).join(', ')));
+      }
+    }
   }
   const unknown = unknownArguments(name, args);
   if (unknown) return fail(state, unknown);

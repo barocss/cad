@@ -1,7 +1,7 @@
 import { MAX_STEP_NAME, addAssemblyStep, stepsOf, stepStateOf, assemblyStepProblems } from '../assembly/steps';
 import { readStepPresentation, stepPresentationInput } from './assemblyStepPresentation';
 import { resolveShopTree } from '../engine/shopRows';
-import { readConnector, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, type Connector } from '../assembly/connectors';
+import { readConnector, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions, type Connector } from '../assembly/connectors';
 // Chat tools for assemblies: parts as instances (each its own feature tree, built with the part tools
 // by passing `part`), their placement and grounding, and mates solved by the studio's own solver
 // (src/assembly/mates.ts) with its exact refusals. The assembly is re-solved after every change, as the
@@ -14,7 +14,7 @@ import type { PartInstance, StudioDoc } from '../doc/types';
 import { placeBody, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { tableOf, tablesFor, withDatums } from '../assembly/faces';
 import { hostOf, nestedParts, occurrenceProblem, splitPart } from '../engine/occurrences';
-import { BASE, KIND_LABEL, mateLabel, type FaceTable, type MateFace, type MateKind, type PathOrientation, type Vec3 } from '../assembly/mates';
+import { BASE, KIND_LABEL, mateLabel, type FaceTable, type MateFace, type MateKind, type PathOrientation, type ScrewHand, type Vec3 } from '../assembly/mates';
 import { placementOf, rotationMatrix } from '../engine/placement';
 import type { ToolDefinition } from './api';
 import { addDocLibrary, addLibraryPartToBody, libraries, libraryInstance, registerDocLibraries, snapByInterfaces } from '../library/libraries';
@@ -155,7 +155,16 @@ async function describe(doc: StudioDoc, base: BodyResult[], evaluate: Evaluate, 
       ...(m.pathRatio !== undefined ? { pathRatio: m.pathRatio } : {}),
       ...(m.orientation !== undefined ? { orientation: m.orientation } : {}),
       ...(m.upVector !== undefined ? { upVector: m.upVector } : {}),
-      ...(m.flip || ((m.kind === 'concentric' || m.kind === 'slot') && m.flip === false) ? { flip: m.flip } : {}),
+      ...(m.ratio !== undefined ? { ratio: m.ratio } : {}),
+      ...(m.teethA !== undefined ? { teethA: m.teethA } : {}),
+      ...(m.teethB !== undefined ? { teethB: m.teethB } : {}),
+      ...(m.reverse !== undefined ? { reverse: m.reverse } : {}),
+      ...(m.pitchRadius !== undefined ? { pitchRadius: m.pitchRadius } : {}),
+      ...(m.pitchMmPerRev !== undefined ? { pitchMmPerRev: m.pitchMmPerRev } : {}),
+      ...(m.hand !== undefined ? { hand: m.hand } : {}),
+      ...(m.driveAngle !== undefined ? { driveAngle: m.driveAngle } : {}),
+      ...(m.driveDistance !== undefined ? { driveDistance: m.driveDistance } : {}),
+      ...(m.flip || ((m.kind === 'concentric' || m.kind === 'slot' || m.kind === 'screw') && m.flip === false) ? { flip: m.flip } : {}),
     })),
     ...(solved.length ? { problems: solved } : {}),
     ...(detail ? {} : { note: 'mateable faces of one part: get_assembly {"faces_of": part id or "base"}' }),
@@ -294,12 +303,17 @@ export async function runAssemblyTool(state: State, name: string, args: Record<s
     case 'add_mate': case 'edit_mate': {
       let r: Mated;
       try {
-        validateFastenedOptions(name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind, args);
-        validateBallOptions(name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind, args);
-        validateUniversalOptions(name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind, args);
-        validateCylindricalOptions(name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind, args);
-        validatePathOptions(name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind, args);
-        validateSlotOptions(name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind, args);
+        const targetKind = name === 'add_mate' ? args.kind : mates.find(m => m.id === String(args.id))?.kind;
+        const req = name === 'add_mate';
+        validateFastenedOptions(targetKind, args);
+        validateBallOptions(targetKind, args);
+        validateUniversalOptions(targetKind, args);
+        validateCylindricalOptions(targetKind, args);
+        validatePathOptions(targetKind, args);
+        validateSlotOptions(targetKind, args);
+        validateGearOptions(targetKind, args, req);
+        validateRackPinionOptions(targetKind, args, req);
+        validateScrewOptions(targetKind, args, req);
         if (name === 'add_mate') {
           const ref = (v: unknown) => isObj(v) && typeof v.part === 'string' && typeof v.face === 'string' ? { part: v.part, face: v.face, ...(v.at !== undefined ? { at: readConnector(v.at) } : {}) } : null;
           const a = ref(args.a), b = ref(args.b);
@@ -312,7 +326,16 @@ export async function runAssemblyTool(state: State, name: string, args: Record<s
             ...(args.pathRatio !== undefined ? { pathRatio: Number(args.pathRatio) } : {}),
             ...(args.orientation !== undefined ? { orientation: String(args.orientation) as PathOrientation } : {}),
             ...(args.upVector !== undefined ? { upVector: args.upVector as Vec3 } : {}),
-            ...(typeof args.flip === 'boolean' ? { flip: args.flip } : args.flip && String(args.kind) !== 'concentric' && String(args.kind) !== 'slot' ? { flip: true } : {}),
+            ...(args.ratio !== undefined ? { ratio: Number(args.ratio) } : {}),
+            ...(args.teethA !== undefined ? { teethA: Number(args.teethA) } : {}),
+            ...(args.teethB !== undefined ? { teethB: Number(args.teethB) } : {}),
+            ...(typeof args.reverse === 'boolean' ? { reverse: args.reverse } : {}),
+            ...(args.pitchRadius !== undefined ? { pitchRadius: Number(args.pitchRadius) } : {}),
+            ...(args.pitchMmPerRev !== undefined ? { pitchMmPerRev: Number(args.pitchMmPerRev) } : {}),
+            ...(args.hand !== undefined ? { hand: String(args.hand) as ScrewHand } : {}),
+            ...(args.driveAngle !== undefined ? { driveAngle: Number(args.driveAngle) } : {}),
+            ...(args.driveDistance !== undefined ? { driveDistance: Number(args.driveDistance) } : {}),
+            ...(typeof args.flip === 'boolean' ? { flip: args.flip } : args.flip && String(args.kind) !== 'concentric' && String(args.kind) !== 'slot' && String(args.kind) !== 'screw' ? { flip: true } : {}),
           });
         } else r = editMate(doc, {
           id: String(args.id),
@@ -323,6 +346,15 @@ export async function runAssemblyTool(state: State, name: string, args: Record<s
           ...(args.pathRatio !== undefined ? { pathRatio: args.pathRatio === null ? null : Number(args.pathRatio) } : {}),
           ...(args.orientation !== undefined ? { orientation: String(args.orientation) as PathOrientation } : {}),
           ...(args.upVector !== undefined ? { upVector: args.upVector === null ? null : args.upVector as Vec3 } : {}),
+          ...(args.ratio !== undefined ? { ratio: Number(args.ratio) } : {}),
+          ...(args.teethA !== undefined ? { teethA: Number(args.teethA) } : {}),
+          ...(args.teethB !== undefined ? { teethB: Number(args.teethB) } : {}),
+          ...(typeof args.reverse === 'boolean' ? { reverse: args.reverse } : {}),
+          ...(args.pitchRadius !== undefined ? { pitchRadius: Number(args.pitchRadius) } : {}),
+          ...(args.pitchMmPerRev !== undefined ? { pitchMmPerRev: Number(args.pitchMmPerRev) } : {}),
+          ...(args.hand !== undefined ? { hand: String(args.hand) as ScrewHand } : {}),
+          ...(args.driveAngle !== undefined ? { driveAngle: args.driveAngle === null ? null : Number(args.driveAngle) } : {}),
+          ...(args.driveDistance !== undefined ? { driveDistance: args.driveDistance === null ? null : Number(args.driveDistance) } : {}),
           ...(typeof args.flip === 'boolean' ? { flip: args.flip } : {}),
         });
       } catch (e) {
@@ -520,8 +552,8 @@ export const ASSEMBLY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'add_mate',
-    description: 'Places a part by its faces, solved exactly by the studio\'s mate solver; a mate that conflicts with the others is refused with the reason. "a" stays, "b" moves (swapped when b\'s part is fixed). Kinds: cylindrical (connector Z axes align; one turn and one axial slide; no mate scalars/flip/limits; robot motion uses a 1R1P chain through a logical intermediate link: #0 axial slide in mm, #1 axial turn in public degrees/core radians; reversing the parent reverses step order and both axis signs, keeping semantic keys and the solved home axial offset/twist; pair-key settings are refused as MOTION_UNSUPPORTED, while per-axis settings use existing limits/ratings checks; coupled mates and closed loops are unsupported), universal (connector origins coincide; a.Z perpendicular to b.X; two turns; no mate scalars/flip/limits; robot motion uses a two-axis 2R chain through a logical intermediate link; coupled mates and closed loops are unsupported), ball (connector origins coincide, three turns remain free; no mate flip/distance/angle/limits/pitch/ratio/rel), fastened (aligns both connector origins, Z and X; no remaining motion; flip reverses Z about X; no distance/angle/limits/pitch/ratio/rel), coincident (a straight edge on a flat face, two straight edges on one line, or two flat faces flush, facing each other; flip: facing the same way; with an origin plane the default is the same way and flip opposes them), distance (the same, `distance` mm apart), angle (two flat faces `angle` degrees apart), concentric (round faces, cones, straight or circular edges on one axis; two spheres at one centre; flip true/false sets the axis sense), tangent (a round face touching a flat or another round face, or a sphere touching a flat face), cam (a: a face of the cam part, b: its follower\'s flat face, seated on the lobe — no hold on b, whose own mates make it slide; get_joints couples its slide to the cam\'s turn by the lobe\'s lift, or to a sliding a\'s slide: a pushed valve). Faces are persistent names (from get_assembly faces_of, or part results), or a part\'s origin planes origin:xy / origin:xz / origin:yz, or the base part\'s datums datum:<id> (add_datum: a plane flat, an axis round). A reference may carry at: {point?, offset?, turn?, flip?}: select centre/start/mid/end/apex, flip local Z, turn in degrees about that Z, then offset in the resulting frame (mm). Missing centres/spans and unsupported points are refused. Connectors act as planes for coincident/distance/angle and zero-radius axes for concentric/tangent; they keep those mates\' free motions. Fastened retains full frames; omitted at uses default connectors for fastened/ball/universal/cylindrical. Lock keeps the current relative placement. The result says what the moved part can still do (free turns and slides).',
-    input_schema: { type: 'object', properties: { kind: { type: 'string', enum: Object.keys(KIND_LABEL) }, a: ref, b: ref, distance: { type: 'number' }, angle: { type: 'number' }, flip: { type: 'boolean' }, pathDistance: { type: 'number' }, pathRatio: { type: 'number' }, orientation: { type: 'string', enum: ['free', 'tangent', 'up-locked'] }, upVector: xyz }, required: ['kind', 'a', 'b'], additionalProperties: false },
+    description: 'Places a part by its faces, solved exactly by the studio\'s mate solver; a mate that conflicts with the others is refused with the reason. "a" stays, "b" moves (swapped when b\'s part is fixed, except gear and rack-pinion which keep pinion/rack or gear order). Kinds: gear (couples two rotary axes by ratio = teethA / teethB and optional reverse internal mesh, optional driveAngle deg), rack-pinion (couples pinion rotary axis a with pitchRadius mm to rack linear slide b by Δx = ±R·Δθ, optional reverse, driveAngle deg or driveDistance mm), screw (coaxial helical coupling of rotary and axial slide by pitchMmPerRev mm/rev and hand right/left, optional flip and driveAngle/driveDistance), cylindrical (connector Z axes align; one turn and one axial slide; no mate scalars/flip/limits; robot motion uses a 1R1P chain through a logical intermediate link: #0 axial slide in mm, #1 axial turn in public degrees/core radians; reversing the parent reverses step order and both axis signs, keeping semantic keys and the solved home axial offset/twist; pair-key settings are refused as MOTION_UNSUPPORTED, while per-axis settings use existing limits/ratings checks; coupled mates and closed loops are unsupported), universal (connector origins coincide; a.Z perpendicular to b.X; two turns; no mate scalars/flip/limits; robot motion uses a two-axis 2R chain through a logical intermediate link; coupled mates and closed loops are unsupported), ball (connector origins coincide, three turns remain free; no mate flip/distance/angle/limits/pitch/ratio/rel), fastened (aligns both connector origins, Z and X; no remaining motion; flip reverses Z about X; no distance/angle/limits/pitch/ratio/rel), coincident (a straight edge on a flat face, two straight edges on one line, or two flat faces flush, facing each other; flip: facing the same way; with an origin plane the default is the same way and flip opposes them), distance (the same, `distance` mm apart), angle (two flat faces `angle` degrees apart), concentric (round faces, cones, straight or circular edges on one axis; two spheres at one centre; flip true/false sets the axis sense), tangent (a round face touching a flat or another round face, or a sphere touching a flat face), cam (a: a face of the cam part, b: its follower\'s flat face, seated on the lobe — no hold on b, whose own mates make it slide; get_joints couples its slide to the cam\'s turn by the lobe\'s lift, or to a sliding a\'s slide: a pushed valve). Faces are persistent names (from get_assembly faces_of, or part results), or a part\'s origin planes origin:xy / origin:xz / origin:yz, or the base part\'s datums datum:<id> (add_datum: a plane flat, an axis round). A reference may carry at: {point?, offset?, turn?, flip?}: select centre/start/mid/end/apex, flip local Z, turn in degrees about that Z, then offset in the resulting frame (mm). Missing centres/spans and unsupported points are refused. Connectors act as planes for coincident/distance/angle and zero-radius axes for concentric/tangent; they keep those mates\' free motions. Fastened retains full frames; omitted at uses default connectors for fastened/ball/universal/cylindrical. Lock keeps the current relative placement. The result says what the moved part can still do (free turns and slides).',
+    input_schema: { type: 'object', properties: { kind: { type: 'string', enum: Object.keys(KIND_LABEL) }, a: ref, b: ref, distance: { type: 'number' }, angle: { type: 'number' }, flip: { type: 'boolean' }, pathDistance: { type: 'number' }, pathRatio: { type: 'number' }, orientation: { type: 'string', enum: ['free', 'tangent', 'up-locked'] }, upVector: xyz, ratio: { type: 'number' }, teethA: { type: 'number' }, teethB: { type: 'number' }, reverse: { type: 'boolean' }, pitchRadius: { type: 'number' }, pitchMmPerRev: { type: 'number' }, hand: { type: 'string', enum: ['right', 'left'] }, driveAngle: { type: 'number' }, driveDistance: { type: 'number' } }, required: ['kind', 'a', 'b'], additionalProperties: false },
   },
   {
     name: 'lock_part',
@@ -530,8 +562,8 @@ export const ASSEMBLY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'edit_mate',
-    description: 'Changes a mate\'s distance, angle, flip, path/slot parameter (pathDistance mm, pathRatio 0..1, orientation, upVector) or connectors {a?, b?} (null removes one), re-solving; refused (unchanged) when it cannot be met.',
-    input_schema: { type: 'object', properties: { id: { type: 'string' }, connectors: { type: 'object', properties: { a: { anyOf: [connector, { type: 'null' }] }, b: { anyOf: [connector, { type: 'null' }] } }, additionalProperties: false }, distance: { type: 'number' }, angle: { type: 'number' }, flip: { type: 'boolean' }, pathDistance: { anyOf: [{ type: 'number' }, { type: 'null' }] }, pathRatio: { anyOf: [{ type: 'number' }, { type: 'null' }] }, orientation: { type: 'string', enum: ['free', 'tangent', 'up-locked'] }, upVector: { anyOf: [xyz, { type: 'null' }] } }, required: ['id'], additionalProperties: false },
+    description: 'Changes a mate\'s distance, angle, flip, path/slot parameter (pathDistance mm, pathRatio 0..1, orientation, upVector), mechanical motion link parameter (ratio, teethA, teethB, reverse, pitchRadius, pitchMmPerRev, hand, driveAngle deg, driveDistance mm) or connectors {a?, b?} (null removes one), re-solving; refused (unchanged) when it cannot be met.',
+    input_schema: { type: 'object', properties: { id: { type: 'string' }, connectors: { type: 'object', properties: { a: { anyOf: [connector, { type: 'null' }] }, b: { anyOf: [connector, { type: 'null' }] } }, additionalProperties: false }, distance: { type: 'number' }, angle: { type: 'number' }, flip: { type: 'boolean' }, pathDistance: { anyOf: [{ type: 'number' }, { type: 'null' }] }, pathRatio: { anyOf: [{ type: 'number' }, { type: 'null' }] }, orientation: { type: 'string', enum: ['free', 'tangent', 'up-locked'] }, upVector: { anyOf: [xyz, { type: 'null' }] }, ratio: { type: 'number' }, teethA: { type: 'number' }, teethB: { type: 'number' }, reverse: { type: 'boolean' }, pitchRadius: { type: 'number' }, pitchMmPerRev: { type: 'number' }, hand: { type: 'string', enum: ['right', 'left'] }, driveAngle: { anyOf: [{ type: 'number' }, { type: 'null' }] }, driveDistance: { anyOf: [{ type: 'number' }, { type: 'null' }] } }, required: ['id'], additionalProperties: false },
   },
   {
     name: 'list_library',

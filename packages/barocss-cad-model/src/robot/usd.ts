@@ -11,7 +11,7 @@
 //   - what UsdPhysics has no attribute for — a gear coupling, effort and velocity limits — kept as `barocss:` custom
 //     attributes, said in the notes; a loop's pin (RM8) a PhysicsSphericalJoint excluded from the articulation.
 import { symmetricEigen3 } from '@barocss/cad';
-import type { JointTree } from './joints';
+import { mimicInSI, type JointTree } from './joints';
 import { type Mat3, type V3 } from './inertia';
 import { frameExportNames, namer, num, robotParts, type UrdfPart, type UrdfRefusal } from './urdf';
 import { quatOf, type MjcfClosure } from './mjcf';
@@ -92,7 +92,8 @@ export function exportUsd(tree: JointTree, partOf: (part: string) => UrdfPart | 
     const kv = j.type === 'prismatic' ? 1e-3 : 1;
     if (l?.effort !== undefined) { out.push(`        custom double barocss:effort = ${num(l.effort)}`); custom = true; }
     if (l?.velocity !== undefined) { out.push(`        custom double barocss:velocity = ${num(l.velocity * kv)}`); custom = true; }
-    if (j.mimic) { out.push(`        custom string barocss:mimicJoint = "${names.joints[j.mimic.joint]}"`, `        custom double barocss:mimicMultiplier = ${num(j.mimic.multiplier)}`, `        custom double barocss:mimicOffset = ${num(j.mimic.offset * kv)}`); custom = true; }
+    const mm = mimicInSI(j, tree);
+    if (mm) { out.push(`        custom string barocss:mimicJoint = "${names.joints[j.mimic!.joint]}"`, `        custom double barocss:mimicMultiplier = ${num(mm.multiplier)}`, `        custom double barocss:mimicOffset = ${num(mm.offset)}`); custom = true; }
     out.push('    }');
   }
   for (const c of closures) {

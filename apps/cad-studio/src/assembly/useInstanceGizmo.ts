@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { alignMove, gizmoAxes, movedInstance, previewMatrix, turnedInstance, type InstanceDrag } from '@barocss/cad-model/assembly/drag';
-import { BASE, projectInstanceOnPathOrSlot, solveAssembly, type FaceTable, type Freedom, type Mate } from '@barocss/cad-model/assembly/mates';
+import { BASE, projectInstanceOnPathOrSlot, solveAssembly, solveMechanicalLinkDrag, type FaceTable, type Freedom, type Mate } from '@barocss/cad-model/assembly/mates';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -8,7 +8,7 @@ import type { TransformGizmo } from '../viewport/gizmo';
 import type { ContactStopController } from '../viewport/useContactStopController';
 
 type Gesture = { owner: string; pointerId: number };
-type Preview = { id: string; key: string; drag: InstanceDrag } & (
+type Preview = { id: string; key: string; drag: InstanceDrag; coupledTransforms?: ReadonlyMap<string, Float64Array> | null } & (
   { settling: false; gesture: Gesture } | { settling: true; documentSession: object; accepted: PartInstance }
 );
 
@@ -73,7 +73,7 @@ export function useInstanceGizmo({
   const instancePreview = useMemo(() => instDrag
     ? { id: instDrag.id, matrix: previewMatrix(instDrag.drag) } : null, [instDrag]);
 
-  if (!owner || !selected || !axes || !entry) return { instDrag, instancePreview, gizmo: null };
+  if (!owner || !selected || !axes || !entry) return { instDrag, instancePreview, coupledTransforms: null, gizmo: null };
 
   const bounds = entry.bodies.map(body => body.mesh.bounds);
   const min = [0, 1, 2].map(axis => Math.min(...bounds.map(box => box.min[axis])));
@@ -151,6 +151,53 @@ export function useInstanceGizmo({
         return;
       }
     }
+    const hasLinkMates = (doc.mates ?? []).some(
+      m => (m.kind === 'gear' || m.kind === 'rack-pinion' || m.kind === 'screw')
+        && (hostPart(m.a.part) === selected.id || hostPart(m.b.part) === selected.id),
+    );
+    if (hasLinkMates && tableFor && (drag.kind === 'move' || drag.kind === 'turn')) {
+      const candidate = drag.kind === 'move' ? movedInstance(selected, drag.delta) : turnedInstance(selected, drag.axis, drag.degrees, drag.centre);
+      const constrained = solveMechanicalLinkDrag({
+        instances: doc.instances ?? [],
+        mates: doc.mates ?? [],
+        draggedId: selected.id,
+        candidatePose: { position: candidate.position, rotation: candidate.rotation },
+        tables: tableFor,
+      });
+      if (constrained) {
+        const solvedSel = constrained.instances.find(i => i.id === selected.id) ?? candidate;
+        const poseDrag: InstanceDrag = {
+          kind: 'pose',
+          from: { position: [...selected.position] as Vec3, rotation: [...selected.rotation] as Vec3 },
+          to: { position: [...solvedSel.position] as Vec3, rotation: [...solvedSel.rotation] as Vec3 },
+        };
+        const coupled = new Map<string, Float64Array>();
+        for (const other of constrained.instances) {
+          if (other.id === selected.id) continue;
+          const orig = (doc.instances ?? []).find(i => i.id === other.id);
+          if (!orig) continue;
+          if (orig.position.some((v, k) => v !== other.position[k]) || orig.rotation.some((v, k) => v !== other.rotation[k])) {
+            coupled.set(other.id, previewMatrix({
+              kind: 'pose',
+              from: { position: [...orig.position] as Vec3, rotation: [...orig.rotation] as Vec3 },
+              to: { position: [...other.position] as Vec3, rotation: [...other.rotation] as Vec3 },
+            }));
+          }
+        }
+        const coupledTransforms = coupled.size ? coupled : null;
+        if (!done) {
+          setPreview({ id: selected.id, key: entry.key, drag: poseDrag, coupledTransforms, settling: false, gesture });
+          return;
+        }
+        cancel(gesture);
+        if (drag.kind === 'move' ? drag.delta.every(value => value === 0) : drag.degrees === 0) return;
+        const ok = commitAssembly ? commitAssembly(constrained.instances, constrained.mates) : commit(constrained.instances);
+        if (ok) {
+          setPreview({ id: selected.id, key: entry.key, drag: poseDrag, coupledTransforms, settling: true, documentSession, accepted: solvedSel });
+        }
+        return;
+      }
+    }
     const placement = { id: selected.id, key: entry.key, drag };
     if (!done) {
       setPreview({ ...placement, settling: false, gesture });
@@ -201,5 +248,5 @@ export function useInstanceGizmo({
       place(gesture, { kind: 'turn', axis, degrees, centre }, done);
     },
   };
-  return { instDrag, instancePreview, gizmo };
+  return { instDrag, instancePreview, coupledTransforms: instDrag?.coupledTransforms ?? null, gizmo };
 }

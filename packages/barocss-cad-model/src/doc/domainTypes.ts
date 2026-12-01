@@ -14,9 +14,11 @@ export interface Connector {
 export type MateKind =
   | 'coincident' | 'concentric' | 'distance' | 'angle' | 'tangent'
   | 'lock' | 'cam' | 'fastened' | 'ball' | 'universal' | 'cylindrical'
-  | 'path' | 'slot';
+  | 'path' | 'slot'
+  | 'gear' | 'rack-pinion' | 'screw';
 
 export type PathOrientation = 'free' | 'tangent' | 'up-locked';
+export type ScrewHand = 'right' | 'left';
 
 export interface MateRef {
   part: string;
@@ -43,6 +45,26 @@ export interface Mate {
   orientation?: PathOrientation;
   /** Up vector for `up-locked` Path Mate orientation, in part A's coordinates (default `[0, 0, 1]`). */
   upVector?: Vec3;
+  /** Gear mate ratio (`teethA / teethB`, positive finite number). */
+  ratio?: number;
+  /** Optional gear A tooth count. */
+  teethA?: number;
+  /** Optional gear B tooth count. */
+  teethB?: number;
+  /** Gear / Rack-and-Pinion direction flag (`true` = internal gear same-spin / reversed rack travel). */
+  reverse?: boolean;
+  /** Rack-and-Pinion pitch radius `R` in mm (`Δx = ±R · Δθ`). */
+  pitchRadius?: number;
+  /** Screw mate pitch in mm per revolution (`Δz = ±(pitchMmPerRev / 2π) · Δθ`). */
+  pitchMmPerRev?: number;
+  /** Screw mate thread handedness (`'right'` default or `'left'`). */
+  hand?: ScrewHand;
+  /** Driven angle on part A (deg) for mechanical motion link / screw driving; unbounded for multi-turn state. */
+  driveAngle?: number;
+  /** Driven linear displacement (mm) on rack (rack-pinion) or axial bolt translation (screw). */
+  driveDistance?: number;
+  /** Captured reference offsets `{ a, b }` when the link mate was created so phase offsets & multi-turn roundtrip cleanly. */
+  home?: { a: number; b: number };
 }
 
 // --- Robot settings ---

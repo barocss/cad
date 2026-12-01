@@ -6,7 +6,7 @@ import { nextMateId } from '../assembly/mateIds';
 import { BarocssError, bracketedCode, type Vec3 } from '@barocss/cad/api';
 import { emptyDoc, type StudioDoc } from '../doc/types';
 import { placedDoc } from '../engine/placedDoc';
-import { BASE, lockRel, solveAssembly, type Mate, type MateKind, type PathOrientation } from '../assembly/mates';
+import { BASE, lockRel, solveAssembly, type Mate, type MateKind, type PathOrientation, type ScrewHand } from '../assembly/mates';
 import { tablesFor } from '../assembly/faces';
 import { variantOf } from '../assembly/variability';
 import { runVariabilityTool } from '../chat/variability';
@@ -52,7 +52,7 @@ export function setPartLookDoc(doc: StudioDoc, id: string, body: string, patch: 
 export { instanceLooksListing as partLooksOf };
 
 /** add_mate (addMate): a mate between faces of two parts (b moves; a fixed b and a free a swap), checked, solved, or refused. */
-export function addMateDoc(doc: StudioDoc, kind: MateKind, a: { part: string; face: string }, b: { part: string; face: string }, o: { distance?: number; angle?: number; flip?: boolean; pathDistance?: number; pathRatio?: number; orientation?: PathOrientation; upVector?: XYZ }): { doc: StudioDoc; id: string } {
+export function addMateDoc(doc: StudioDoc, kind: MateKind, a: { part: string; face: string }, b: { part: string; face: string }, o: { distance?: number; angle?: number; flip?: boolean; pathDistance?: number; pathRatio?: number; orientation?: PathOrientation; upVector?: XYZ; ratio?: number; teethA?: number; teethB?: number; reverse?: boolean; pitchRadius?: number; pitchMmPerRev?: number; hand?: ScrewHand; driveAngle?: number; driveDistance?: number }): { doc: StudioDoc; id: string } {
   const r = addMate(doc, { kind, a, b, ...o });
   return { doc: r.doc, id: r.mate.id };
 }

@@ -119,7 +119,7 @@ function StudioShell() {
       ref={viewport}
       onProjectionChange={setOrtho}
       onRecoveryNotice={next => setToast(current => viewportRecoveryToast(current, next))}
-      poses={{ poseStore: robotMotion.poseStore, explodeStore: robotMotion.explodeStore, jointTree: robotMotion.jointTree, bodies: drawnBodies, instancesPlaced: viewportPlacements, cpuInstanceSection: c.cpuInstanceSection, extraInstanceTransforms: placeOnFace.instanceTransforms }}
+      poses={{ poseStore: robotMotion.poseStore, explodeStore: robotMotion.explodeStore, jointTree: robotMotion.jointTree, bodies: drawnBodies, instancesPlaced: viewportPlacements, cpuInstanceSection: c.cpuInstanceSection, extraInstanceTransforms: c.coupledInstanceTransforms?.size && placeOnFace.instanceTransforms?.size ? new Map([...c.coupledInstanceTransforms, ...placeOnFace.instanceTransforms]) : (c.coupledInstanceTransforms ?? placeOnFace.instanceTransforms ?? null) }}
       liveSection={sectionLiveView}
       display={viewDisplay.viewport}
       onBackend={setViewBackend}

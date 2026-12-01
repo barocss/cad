@@ -652,7 +652,7 @@ export function useStudioSessionController() {
   const selectedTopId = singleTop(instanceSel);
   const instanceGizmoSession = useMemo(() => ({}), [docGeneration, workerSession]);
   const instanceGizmoOpen = openIntent.current;
-  const { instDrag, instancePreview: dragPreview, gizmo: instGizmo } = useInstanceGizmo({
+  const { instDrag, instancePreview: dragPreview, coupledTransforms: coupledInstanceTransforms, gizmo: instGizmo } = useInstanceGizmo({
     doc, selectedId: selectedTopId, bodies, instanceBodies, freedom: assembly.freedom, tableFor: assembly.tableFor,
     enabled: !active && !sketch && !rendering && !drawing && !measure && !assembly.draft && !exploded
       && (!selectedTopId || !stepsDisp?.hidden.has(selectedTopId)),
@@ -2071,7 +2071,7 @@ export function useStudioSessionController() {
     variants, rebuildStore, parameterActions,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
-    nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, cpuInstanceSection, instGizmo,
+    nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
     routePanelOpen, setRoutePanelOpen, routeAvailable, routeContext, routeViewDoc, routePhase,

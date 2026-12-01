@@ -9,7 +9,7 @@
 //   - a loop (RM8): a graph is allowed in SDF, so its pin is a `ball` joint between its two links, at the pin.
 // What SDF cannot hold is refused by robotParts, as for URDF.
 import { encodeBinaryStl } from '@barocss/cad';
-import type { JointTree } from './joints';
+import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { esc, frameExportNames, namer, num, nums, robotParts, rpyOf, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
 import type { MjcfClosure } from './mjcf';
@@ -55,7 +55,8 @@ export function exportSdf(tree: JointTree, partOf: (part: string) => UrdfPart | 
       const limit = j.type === 'continuous'
         ? `<limit>${l?.effort !== undefined ? `<effort>${num(l.effort)}</effort>` : ''}${l?.velocity !== undefined ? `<velocity>${num(l.velocity)}</velocity>` : ''}</limit>`
         : `<limit><lower>${num(l!.lower! * k)}</lower><upper>${num(l!.upper! * k)}</upper><effort>${num(l!.effort!)}</effort><velocity>${num(l!.velocity! * k)}</velocity></limit>`;
-      const mimic = j.mimic ? `<mimic joint="${names.joints[j.mimic.joint]}"><multiplier>${num(j.mimic.multiplier)}</multiplier><offset>${num(j.mimic.offset * k)}</offset><reference>0</reference></mimic>` : '';
+      const mm = mimicInSI(j, tree);
+      const mimic = mm ? `<mimic joint="${names.joints[j.mimic!.joint]}"><multiplier>${num(mm.multiplier)}</multiplier><offset>${num(mm.offset)}</offset><reference>0</reference></mimic>` : '';
       out.push(`      <axis><xyz>${nums(axis)}</xyz>${limit}${mimic}</axis>`);
     }
     out.push('    </joint>');

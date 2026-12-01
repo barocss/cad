@@ -3,7 +3,7 @@ import { withConnector, type Connector } from '@barocss/cad-model/assembly/conne
 import { useEffect, useRef, useState } from 'react';
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import { fmt } from '@barocss/cad-model/engine/doc';
-import { BASE, KIND_LABEL, mateKindsOf, mateLabel, pathLengthOf, projectInstanceOnPathOrSlot, type FaceTable, type Mate, type MateKind, type MateRef, type PathOrientation, type Vec3 } from '@barocss/cad-model/assembly/mates';
+import { BASE, KIND_LABEL, mateKindsOf, mateLabel, pathLengthOf, projectInstanceOnPathOrSlot, type FaceTable, type Mate, type MateKind, type MateRef, type PathOrientation, type ScrewHand, type Vec3 } from '@barocss/cad-model/assembly/mates';
 import type { Assembly } from '../assembly/useAssembly';
 import { Icon } from './atoms';
 import { CONTROL, FIELD, TICK } from './panelStyles';
@@ -67,19 +67,57 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
       {instance && !draft && <div className="kv" aria-label="Freedom">{instances.find(i => i.id === instance)?.name ?? instance} <b>{freedomText(instance)}</b></div>}
       {draft && <div ref={draftPanel} className="mate-draft" style={{ display: 'grid', gap: 6, marginBottom: 8 }}>
         <label className={FIELD}><span>Type</span>
-          <NativeSelect className={CONTROL} aria-label="Mate type" value={draft.kind} onChange={e => assembly.setDraft({ kind: e.target.value as MateKind | 'auto', ...(e.target.value === 'ball' || e.target.value === 'universal' || e.target.value === 'cylindrical' ? { flip: false } : {}) })}>
+          <NativeSelect className={CONTROL} aria-label="Mate type" value={draft.kind} onChange={e => {
+            const nextKind = e.target.value as MateKind | 'auto';
+            assembly.setDraft({
+              kind: nextKind,
+              ...(nextKind === 'ball' || nextKind === 'universal' || nextKind === 'cylindrical' || nextKind === 'gear' || nextKind === 'rack-pinion' ? { flip: false } : {}),
+            });
+          }}>
             <option value="auto">Auto</option>
             {(Object.keys(KIND_LABEL) as MateKind[]).filter(k => k !== 'lock').map(k => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
           </NativeSelect></label>
         {draft.kind === 'distance' && <NumberField label="Distance" value={draft.distance} onCommit={v => assembly.setDraft({ distance: v })} />}
         {draft.kind === 'angle' && <NumberField label="Angle" unit="°" value={draft.angle} onCommit={v => assembly.setDraft({ angle: v })} />}
+        {draft.kind === 'gear' && (
+          <>
+            <NumberField label="Ratio" unit="" value={draft.ratio ?? 1} onCommit={v => assembly.setDraft({ ratio: v, teethA: undefined, teethB: undefined })} />
+            <NumberField label="Teeth A" unit="T" value={draft.teethA ?? 20} onCommit={v => {
+              const tb = draft.teethB ?? 20;
+              assembly.setDraft({ teethA: v, teethB: tb, ratio: tb > 0 ? v / tb : 1 });
+            }} />
+            <NumberField label="Teeth B" unit="T" value={draft.teethB ?? 20} onCommit={v => {
+              const ta = draft.teethA ?? 20;
+              assembly.setDraft({ teethA: ta, teethB: v, ratio: v > 0 ? ta / v : 1 });
+            }} />
+            <label className="field check-row"><span>Reverse</span>
+              <input type="checkbox" className={TICK} aria-label="Draft gear reverse" checked={!!draft.reverse} onChange={e => assembly.setDraft({ reverse: e.target.checked })} /></label>
+          </>
+        )}
+        {draft.kind === 'rack-pinion' && (
+          <>
+            <NumberField label="Pitch radius" unit="mm" value={draft.pitchRadius ?? 20} onCommit={v => assembly.setDraft({ pitchRadius: v })} />
+            <label className="field check-row"><span>Reverse</span>
+              <input type="checkbox" className={TICK} aria-label="Draft rack-pinion reverse" checked={!!draft.reverse} onChange={e => assembly.setDraft({ reverse: e.target.checked })} /></label>
+          </>
+        )}
+        {draft.kind === 'screw' && (
+          <>
+            <NumberField label="Pitch" unit="mm/rev" value={draft.pitchMmPerRev ?? 2} onCommit={v => assembly.setDraft({ pitchMmPerRev: v })} />
+            <label className={FIELD}><span>Hand</span>
+              <NativeSelect className={CONTROL} aria-label="Draft screw hand" value={draft.hand ?? 'right'} onChange={e => assembly.setDraft({ hand: e.target.value as ScrewHand })}>
+                <option value="right">Right-hand</option>
+                <option value="left">Left-hand</option>
+              </NativeSelect></label>
+          </>
+        )}
         {draft.kind === 'path' && <label className={FIELD}><span>Orientation</span>
           <NativeSelect className={CONTROL} aria-label="Draft path orientation" value={draft.orientation ?? 'tangent'} onChange={e => assembly.setDraft({ orientation: e.target.value as PathOrientation })}>
             <option value="free">Free (position only)</option>
             <option value="tangent">Tangent (RMF)</option>
             <option value="up-locked">Up-locked (tangent + up)</option>
           </NativeSelect></label>}
-        {draft.kind !== 'concentric' && draft.kind !== 'slot' && draft.kind !== 'ball' && draft.kind !== 'universal' && draft.kind !== 'cylindrical' && <label className="field check-row"><span>Flip</span>
+        {draft.kind !== 'concentric' && draft.kind !== 'slot' && draft.kind !== 'ball' && draft.kind !== 'universal' && draft.kind !== 'cylindrical' && draft.kind !== 'gear' && draft.kind !== 'rack-pinion' && <label className="field check-row"><span>Flip</span>
           <input type="checkbox" className={TICK} aria-label="Mate flip" checked={draft.flip} onChange={e => assembly.setDraft({ flip: e.target.checked })} /></label>}
         <div className="kv">1 · Stays <b>{draft.picks[0] ? refText(draft.picks[0].ref) : 'click a face'}</b></div>
         <div className="kv">2 · Moves <b>{draft.picks[1] ? refText(draft.picks[1].ref) : draft.picks[0] ? 'click a face on another part' : '—'}</b></div>
@@ -88,6 +126,9 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
         {draft.kind === 'cylindrical' && <div className="empty" aria-label="Cylindrical axes">1 free turn and 1 free slide along aligned connector Z axes.</div>}
         {draft.kind === 'path' && <div className="empty" aria-label="Path mate help">Pick a curve, edge, or slot on the fixed part, then a reference on the moving part. Scrub u/s in the inspector or drag in the viewport.</div>}
         {draft.kind === 'slot' && <div className="empty" aria-label="Slot mate help">Pick a straight or arc slot on the fixed part, then a cylindrical pin or axis on the moving part. Travel clamps at both slot ends.</div>}
+        {draft.kind === 'gear' && <div className="empty" aria-label="Gear mate help">Pick rotary axes on Gear A and Gear B. Ratio = teethA / teethB; Reverse switches between external (opposite) and internal (same) spin.</div>}
+        {draft.kind === 'rack-pinion' && <div className="empty" aria-label="Rack-and-pinion mate help">Pick the pinion rotary axis (1), then the rack linear direction (2). Moves rack by Δx = ±R · Δθ.</div>}
+        {draft.kind === 'screw' && <div className="empty" aria-label="Screw mate help">Pick two coaxial cylindrical axes. Couples rotation and axial travel by pitchMmPerRev and thread handedness.</div>}
         <PlanePicker instances={instances} onPick={assembly.pickFace} />
         <ReferencePicker instances={instances} tableFor={tableFor} onPick={assembly.pickFace} />
         <details>
@@ -109,10 +150,29 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
       )}
       {mates.map((m, i) => {
         const p = problemOf(m.id);
+        const gearRatio = m.kind === 'gear' ? (m.ratio ?? (m.teethA && m.teethB ? m.teethA / m.teethB : 1)) : 1;
+        const summary = m.kind === 'distance' ? ` · ${fmt(m.distance ?? 0)} mm`
+          : m.kind === 'angle' ? ` · ${fmt(m.angle ?? 0)}°`
+          : (m.kind === 'path' || m.kind === 'slot') ? (m.pathDistance !== undefined ? ` · s=${fmt(Math.round(m.pathDistance * 100) / 100)} mm` : m.pathRatio !== undefined ? ` · u=${Math.round(m.pathRatio * 1000) / 1000}` : ' · free')
+          : m.kind === 'gear' ? ` · ${fmt(Math.round(gearRatio * 1000) / 1000)}:1${m.reverse ? ' rev' : ''}${m.driveAngle !== undefined ? ` · ${fmt(Math.round(m.driveAngle * 100) / 100)}°` : ''}`
+          : m.kind === 'rack-pinion' ? ` · R=${fmt(m.pitchRadius ?? 0)} mm${m.reverse ? ' rev' : ''}${m.driveDistance !== undefined ? ` · ${fmt(Math.round(m.driveDistance * 100) / 100)} mm` : m.driveAngle !== undefined ? ` · ${fmt(Math.round(m.driveAngle * 100) / 100)}°` : ''}`
+          : m.kind === 'screw' ? ` · P=${fmt(m.pitchMmPerRev ?? 0)} mm ${m.hand === 'left' ? 'LH' : 'RH'}${m.driveAngle !== undefined ? ` · ${fmt(Math.round(m.driveAngle * 100) / 100)}°` : m.driveDistance !== undefined ? ` · ${fmt(Math.round(m.driveDistance * 100) / 100)} mm` : ''}`
+          : '';
         return <button key={m.id} className={'ol mate' + (sel?.id === m.id ? ' sel' : '')} style={p ? { color: 'var(--warn)' } : undefined}
           title={p ? p.reason : `${refText(m.a)} → ${refText(m.b)}`} onClick={() => assembly.select(sel?.id === m.id ? null : m.id)}>
-          <Icon name={p ? 'link_off' : m.kind === 'concentric' ? 'radio_button_checked' : m.kind === 'distance' ? 'straighten' : m.kind === 'angle' ? 'square_foot' : m.kind === 'tangent' ? 'radio_button_unchecked' : m.kind === 'lock' ? 'lock' : m.kind === 'path' ? 'timeline' : m.kind === 'slot' ? 'linear_scale' : 'link'} small />
-          {mateLabel(m, i)}{m.kind === 'distance' ? ` · ${fmt(m.distance ?? 0)} mm` : m.kind === 'angle' ? ` · ${fmt(m.angle ?? 0)}°` : (m.kind === 'path' || m.kind === 'slot') ? (m.pathDistance !== undefined ? ` · s=${fmt(Math.round(m.pathDistance * 100) / 100)} mm` : m.pathRatio !== undefined ? ` · u=${Math.round(m.pathRatio * 1000) / 1000}` : ' · free') : ''}<span className="muted"> · {partName(m.b.part)}</span></button>;
+          <Icon name={p ? 'link_off'
+            : m.kind === 'concentric' ? 'radio_button_checked'
+            : m.kind === 'distance' ? 'straighten'
+            : m.kind === 'angle' ? 'square_foot'
+            : m.kind === 'tangent' ? 'radio_button_unchecked'
+            : m.kind === 'lock' ? 'lock'
+            : m.kind === 'path' ? 'polyline'
+            : m.kind === 'slot' ? 'conversion_path'
+            : m.kind === 'gear' ? 'settings'
+            : m.kind === 'rack-pinion' ? 'swap_horiz'
+            : m.kind === 'screw' ? 'refresh'
+            : 'link'} small />
+          {mateLabel(m, i)}{summary}<span className="muted"> · {partName(m.b.part)}</span></button>;
       })}
       {sel && <MateEditor key={sel.id} mate={sel} instances={instances} problem={problemOf(sel.id)?.reason} tableFor={tableFor} refText={refText}
         onEdit={patch => { const why = assembly.edit(sel.id, patch); if (why) onRefused(why); }} onDelete={() => assembly.remove(sel.id)} />}
@@ -129,7 +189,7 @@ function MateEditor({ mate, instances, problem, tableFor, refText, onEdit, onDel
   const fa = tableFor(mate.a.part)?.[mate.a.face], fb = tableFor(mate.b.part)?.[mate.b.face];
   let kinds: MateKind[] = [mate.kind];
   if (fa && fb) { try { kinds = mateKindsOf({ a: mate.a, b: mate.b }, { a: fa, b: fb }); } catch { /* Keep the selected kind visible for an invalid saved connector. */ } }
-  if (mate.kind !== 'lock' && mate.kind !== 'cam') kinds = [...kinds, ...(['fastened', 'ball', 'universal', 'cylindrical'] as const).filter(k => !kinds.includes(k))];
+  if (mate.kind !== 'lock' && mate.kind !== 'cam') kinds = [...kinds, ...(['fastened', 'ball', 'universal', 'cylindrical', 'gear', 'rack-pinion', 'screw'] as const).filter(k => !kinds.includes(k))];
   if (!kinds.includes(mate.kind)) kinds = [mate.kind, ...kinds];
   const isPathOrSlot = mate.kind === 'path' || mate.kind === 'slot';
   const totalLen = isPathOrSlot ? (pathLengthOf(fa) ?? 0) : 0;
@@ -147,6 +207,21 @@ function MateEditor({ mate, instances, problem, tableFor, refText, onEdit, onDel
   }
   const liveU = totalLen > 1e-9 ? Math.max(0, Math.min(1, liveS / totalLen)) : 0;
   const kindWord = mate.kind === 'path' ? 'Path' : 'Slot';
+  const gearRatio = mate.ratio ?? (mate.teethA && mate.teethB ? mate.teethA / mate.teethB : 1);
+  const gearDeg = mate.driveAngle ?? 0;
+  const gearB = (mate.reverse ? 1 : -1) * gearRatio * gearDeg;
+  const gearMin = Math.min(-360, Math.floor((gearDeg - 180) / 90) * 90);
+  const gearMax = Math.max(360, Math.ceil((gearDeg + 180) / 90) * 90);
+  const rackR = mate.pitchRadius ?? 20;
+  const rackSign = mate.reverse ? -1 : 1;
+  const rackMode: 'angle' | 'distance' | 'free' = mate.driveDistance !== undefined ? 'distance' : mate.driveAngle !== undefined ? 'angle' : 'free';
+  const rackDeg = mate.driveAngle !== undefined ? mate.driveAngle : mate.driveDistance !== undefined ? (mate.driveDistance / (rackSign * rackR)) * (180 / Math.PI) : 0;
+  const rackDist = mate.driveDistance !== undefined ? mate.driveDistance : rackSign * rackR * rackDeg * (Math.PI / 180);
+  const screwPitch = mate.pitchMmPerRev ?? 2;
+  const screwLead = ((mate.hand === 'left' ? -1 : 1) * screwPitch) / (2 * Math.PI);
+  const screwMode: 'angle' | 'distance' | 'free' = mate.driveDistance !== undefined ? 'distance' : mate.driveAngle !== undefined ? 'angle' : 'free';
+  const screwDeg = mate.driveAngle !== undefined ? mate.driveAngle : mate.driveDistance !== undefined ? (mate.driveDistance / screwLead) * (180 / Math.PI) : 0;
+  const screwDist = mate.driveDistance !== undefined ? mate.driveDistance : screwLead * screwDeg * (Math.PI / 180);
   return (
     <div className="mate-edit" style={{ display: 'grid', gap: 6, marginTop: 8 }}>
       <div className="kv">Stays <b>{refText(mate.a)}</b></div>
@@ -159,6 +234,9 @@ function MateEditor({ mate, instances, problem, tableFor, refText, onEdit, onDel
           if (kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical') { onEdit({ kind }); return; }
           if (kind === 'path') { onEdit({ kind, orientation: mate.orientation ?? 'tangent', pathRatio: mate.pathRatio ?? 0.5 }); return; }
           if (kind === 'slot') { onEdit({ kind, pathRatio: mate.pathRatio ?? 0.5 }); return; }
+          if (kind === 'gear') { onEdit({ kind, ratio: mate.ratio ?? 1 }); return; }
+          if (kind === 'rack-pinion') { onEdit({ kind, pitchRadius: mate.pitchRadius ?? 20 }); return; }
+          if (kind === 'screw') { onEdit({ kind, pitchMmPerRev: mate.pitchMmPerRev ?? 2, hand: mate.hand ?? 'right' }); return; }
           onEdit({ kind, distance: kind === 'distance' ? mate.distance ?? 0 : undefined, angle: kind === 'angle' ? mate.angle ?? 90 : undefined, ...(kind === 'concentric' ? { flip: undefined } : {}) });
         }}>{kinds.map(k => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}</NativeSelect></label>
       {mate.kind === 'distance' && <NumberField label="Distance" value={mate.distance ?? 0} onCommit={v => onEdit({ distance: v })} />}
@@ -229,9 +307,145 @@ function MateEditor({ mate, instances, problem, tableFor, refText, onEdit, onDel
           </div>
         </div>
       )}
+      {mate.kind === 'gear' && (
+        <div className="grid gap-1.5" aria-label="Gear link controls">
+          <NumberField label="Ratio" unit="" value={Math.round(gearRatio * 10000) / 10000} onCommit={v => onEdit({ ratio: v })} />
+          {mate.teethA !== undefined && mate.teethB !== undefined && (
+            <>
+              <NumberField label="Teeth A" unit="T" value={mate.teethA} onCommit={v => onEdit({ teethA: v, teethB: mate.teethB })} />
+              <NumberField label="Teeth B" unit="T" value={mate.teethB} onCommit={v => onEdit({ teethA: mate.teethA, teethB: v })} />
+            </>
+          )}
+          <label className="field check-row"><span>Reverse (internal)</span>
+            <input type="checkbox" className={TICK} aria-label="Gear reverse" checked={!!mate.reverse} onChange={e => onEdit({ reverse: e.target.checked })} /></label>
+          <label className="grid gap-1" style={{ fontSize: 11 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Drive θ</span>
+              <b aria-label="Gear readout">A = {fmt(Math.round(gearDeg * 100) / 100)}° · B = {fmt(Math.round(gearB * 100) / 100)}°</b>
+            </div>
+            <input
+              type="range"
+              aria-label="Gear drive angle slider"
+              min={gearMin}
+              max={gearMax}
+              step={1}
+              value={gearDeg}
+              onChange={e => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) onEdit({ driveAngle: Math.round(v * 100) / 100 });
+              }}
+              style={{ width: '100%', accentColor: 'var(--accent, #2563eb)' }}
+            />
+          </label>
+          <NumberField label="Drive angle" unit="°" value={Math.round(gearDeg * 1000) / 1000} onCommit={v => onEdit({ driveAngle: v })} />
+          {mate.driveAngle !== undefined && (
+            <div className="flex flex-wrap gap-1">
+              <Button variant="ghost" onClick={() => onEdit({ driveAngle: 0 })}>Reset 0°</Button>
+              <Button variant="ghost" onClick={() => onEdit({ driveAngle: undefined })}>Release</Button>
+            </div>
+          )}
+          <div className="empty" aria-label="Gear freedom">
+            {mate.reverse ? 'Internal mesh (same spin direction)' : 'External mesh (opposite spin direction)'} with ratio {fmt(Math.round(gearRatio * 10000) / 10000)}:1.
+          </div>
+        </div>
+      )}
+      {mate.kind === 'rack-pinion' && (
+        <div className="grid gap-1.5" aria-label="Rack-pinion link controls">
+          <NumberField label="Pitch radius" unit="mm" value={rackR} onCommit={v => onEdit({ pitchRadius: v })} />
+          <label className="field check-row"><span>Reverse</span>
+            <input type="checkbox" className={TICK} aria-label="Rack-pinion reverse" checked={!!mate.reverse} onChange={e => onEdit({ reverse: e.target.checked })} /></label>
+          <label className={FIELD}><span>Drive</span>
+            <NativeSelect className={CONTROL} aria-label="Rack-pinion parameter mode" value={rackMode} onChange={e => {
+              const mode = e.target.value as 'angle' | 'distance' | 'free';
+              if (mode === 'angle') onEdit({ driveAngle: Math.round(rackDeg * 100) / 100 });
+              else if (mode === 'distance') onEdit({ driveDistance: Math.round(rackDist * 1000) / 1000 });
+              else onEdit({ driveAngle: undefined, driveDistance: undefined });
+            }}>
+              <option value="angle">Pinion angle θ (°)</option>
+              <option value="distance">Rack travel x (mm)</option>
+              <option value="free">Free drag (viewport)</option>
+            </NativeSelect></label>
+          <label className="grid gap-1" style={{ fontSize: 11 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>{rackMode === 'distance' ? 'Rack travel x' : 'Pinion angle θ'}</span>
+              <b aria-label="Rack-pinion readout">θ = {fmt(Math.round(rackDeg * 100) / 100)}° · Δx = {fmt(Math.round(rackDist * 1000) / 1000)} mm</b>
+            </div>
+            <input
+              type="range"
+              aria-label="Rack-pinion drive slider"
+              min={rackMode === 'distance' ? Math.min(-200, Math.floor(rackDist - 50)) : Math.min(-720, Math.floor((rackDeg - 180) / 90) * 90)}
+              max={rackMode === 'distance' ? Math.max(200, Math.ceil(rackDist + 50)) : Math.max(720, Math.ceil((rackDeg + 180) / 90) * 90)}
+              step={rackMode === 'distance' ? 0.5 : 1}
+              value={rackMode === 'distance' ? rackDist : rackDeg}
+              onChange={e => {
+                const v = Number(e.target.value);
+                if (!Number.isFinite(v)) return;
+                if (rackMode === 'distance') onEdit({ driveDistance: Math.round(v * 1000) / 1000 });
+                else onEdit({ driveAngle: Math.round(v * 100) / 100 });
+              }}
+              style={{ width: '100%', accentColor: 'var(--accent, #2563eb)' }}
+            />
+          </label>
+          {rackMode === 'distance'
+            ? <NumberField label="Rack travel" unit="mm" value={Math.round(rackDist * 1000) / 1000} onCommit={v => onEdit({ driveDistance: v })} />
+            : <NumberField label="Pinion angle" unit="°" value={Math.round(rackDeg * 1000) / 1000} onCommit={v => onEdit({ driveAngle: v })} />}
+          <div className="empty" aria-label="Rack-pinion freedom">
+            Couples pinion rotation and rack travel by Δx = {mate.reverse ? '−' : '+'}R · Δθ (R = {fmt(rackR)} mm).
+          </div>
+        </div>
+      )}
+      {mate.kind === 'screw' && (
+        <div className="grid gap-1.5" aria-label="Screw link controls">
+          <NumberField label="Pitch" unit="mm/rev" value={screwPitch} onCommit={v => onEdit({ pitchMmPerRev: v })} />
+          <label className={FIELD}><span>Hand</span>
+            <NativeSelect className={CONTROL} aria-label="Screw hand" value={mate.hand ?? 'right'} onChange={e => onEdit({ hand: e.target.value as ScrewHand })}>
+              <option value="right">Right-hand</option>
+              <option value="left">Left-hand</option>
+            </NativeSelect></label>
+          <label className={FIELD}><span>Drive</span>
+            <NativeSelect className={CONTROL} aria-label="Screw parameter mode" value={screwMode} onChange={e => {
+              const mode = e.target.value as 'angle' | 'distance' | 'free';
+              if (mode === 'angle') onEdit({ driveAngle: Math.round(screwDeg * 100) / 100 });
+              else if (mode === 'distance') onEdit({ driveDistance: Math.round(screwDist * 1000) / 1000 });
+              else onEdit({ driveAngle: undefined, driveDistance: undefined });
+            }}>
+              <option value="angle">Rotation θ (°)</option>
+              <option value="distance">Axial travel z (mm)</option>
+              <option value="free">Free drag (viewport)</option>
+            </NativeSelect></label>
+          <label className="grid gap-1" style={{ fontSize: 11 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>{screwMode === 'distance' ? 'Axial travel z' : 'Rotation θ'}</span>
+              <b aria-label="Screw readout">θ = {fmt(Math.round(screwDeg * 100) / 100)}° · Δz = {fmt(Math.round(screwDist * 1000) / 1000)} mm</b>
+            </div>
+            <input
+              type="range"
+              aria-label="Screw drive slider"
+              min={screwMode === 'distance' ? Math.min(-50, Math.floor(screwDist - 10)) : Math.min(-720, Math.floor((screwDeg - 180) / 90) * 90)}
+              max={screwMode === 'distance' ? Math.max(50, Math.ceil(screwDist + 10)) : Math.max(720, Math.ceil((screwDeg + 180) / 90) * 90)}
+              step={screwMode === 'distance' ? 0.1 : 1}
+              value={screwMode === 'distance' ? screwDist : screwDeg}
+              onChange={e => {
+                const v = Number(e.target.value);
+                if (!Number.isFinite(v)) return;
+                if (screwMode === 'distance') onEdit({ driveDistance: Math.round(v * 1000) / 1000 });
+                else onEdit({ driveAngle: Math.round(v * 100) / 100 });
+              }}
+              style={{ width: '100%', accentColor: 'var(--accent, #2563eb)' }}
+            />
+          </label>
+          {screwMode === 'distance'
+            ? <NumberField label="Axial travel" unit="mm" value={Math.round(screwDist * 1000) / 1000} onCommit={v => onEdit({ driveDistance: v })} />
+            : <NumberField label="Rotation" unit="°" value={Math.round(screwDeg * 1000) / 1000} onCommit={v => onEdit({ driveAngle: v })} />}
+          <div className="empty" aria-label="Screw freedom">
+            Helical coupling: 1 turn = {mate.hand === 'left' ? '−' : '+'}{fmt(screwPitch)} mm/rev ({mate.hand === 'left' ? 'left-hand' : 'right-hand'}).
+          </div>
+        </div>
+      )}
       {mate.kind === 'fastened' && <div className="empty" aria-label="Fastened freedom">0 DoF: the connector origins, Z and X stay aligned.</div>}
       {mate.kind === 'cylindrical' ? <div className="empty" aria-label="Cylindrical freedom">1 free turn and 1 free slide along aligned connector Z axes. Mate connector limits are unavailable. Robot motion uses one axial slide and one rotation with a logical intermediate link. Coupled mates and closed loops are unsupported.</div> : mate.kind === 'universal' ? <div className="empty" aria-label="Universal freedom">2 free turns: Stays Z is perpendicular to Moves X. Origins coincide. Mate connector limits are unavailable. Robot motion uses two rotation axes and a logical intermediate link. Coupled mates and closed loops are unsupported.</div> : mate.kind === 'ball' ? <div className="empty" aria-label="Ball freedom">3 free turns: only the connector origins coincide.</div> : mate.kind === 'lock' ? <div className="empty">Moves with {refText(mate.a)} as one piece, where it stood when locked.</div>
-        : (mate.kind === 'concentric' || mate.kind === 'slot')
+        : (mate.kind === 'gear' || mate.kind === 'rack-pinion') ? null
+        : (mate.kind === 'concentric' || mate.kind === 'slot' || mate.kind === 'screw')
         ? <label className={FIELD}><span>Axes</span>
           <NativeSelect className={CONTROL} aria-label="Mate axes" value={mate.flip === undefined ? 'either' : mate.flip ? 'reversed' : 'same'}
             onChange={e => onEdit({ flip: e.target.value === 'either' ? undefined : e.target.value === 'reversed' })}>
