@@ -218,6 +218,61 @@ const CASES: readonly ModelingCase[] = [
       ],
     }),
   },
+  {
+    id: 'convert-mesh-to-cad-prism',
+    authoredKinds: ['convert-mesh-to-cad'],
+    expectOutputs: 1,
+    document: () => ({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        {
+          id: 'c0',
+          kind: 'convert-mesh-to-cad',
+          positions: [
+            0, 0, 0, 20, 0, 0, 20, 15, 0, 0, 15, 0,
+            0, 0, 10, 20, 0, 10, 20, 15, 10, 0, 15, 10,
+          ],
+          indices: [
+            0, 2, 1, 0, 3, 2,
+            4, 5, 6, 4, 6, 7,
+            0, 1, 5, 0, 5, 4,
+            1, 2, 6, 1, 6, 5,
+            2, 3, 7, 2, 7, 6,
+            3, 0, 4, 3, 4, 7,
+          ],
+        },
+      ],
+    }),
+  },
+  {
+    id: 'fit-mesh-section-extrude',
+    authoredKinds: ['fit-mesh-section'],
+    expectOutputs: 1,
+    document: () => ({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        {
+          id: 's0',
+          kind: 'fit-mesh-section',
+          positions: [
+            0, 0, 0, 24, 0, 0, 24, 16, 0, 0, 16, 0,
+            0, 0, 12, 24, 0, 12, 24, 16, 12, 0, 16, 12,
+          ],
+          indices: [
+            0, 2, 1, 0, 3, 2,
+            4, 5, 6, 4, 6, 7,
+            0, 1, 5, 0, 5, 4,
+            1, 2, 6, 1, 6, 5,
+            2, 3, 7, 2, 7, 6,
+            3, 0, 4, 3, 4, 7,
+          ],
+          plane: 'xy',
+          offset: 6,
+        },
+        { id: 'e0', kind: 'extrude', sketch: 's0', height: 10 },
+      ],
+    }),
+  },
 ];
 
 for (const entry of CASES) {

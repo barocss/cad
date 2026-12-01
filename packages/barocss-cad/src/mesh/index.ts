@@ -11,3 +11,13 @@ export { triangleBvh, rayHit, nearestDistance2, pointTriangleDistance2, closestP
 export { meshClearance, type MeshClearance, type MeshClearanceOptions } from './mesh-clearance.js';
 export { voxelInsideFlags, voxelDepth, marchingTetrahedra, voxelNode, VOXEL_CORNERS, VOXEL_TETRAHEDRA, type VoxelField, type VoxelPoint } from './voxel-field.js';
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh-repair.js';
+export {
+  convertMeshToCad,
+  type MeshToCadInput, type ConvertMeshToCadOptions, type RecognizedPrimitiveKind,
+  type RecognizedFaceReport, type MeshToCadReport, type MeshToCadResult,
+} from './mesh-to-cad.js';
+export {
+  fitCurvesToMeshSection,
+  type MeshSectionPlaneSpec, type MeshSectionPlaneInput, type NumericCadPartSketchPlane,
+  type FitMeshSectionOptions, type MeshSectionFittedLoop, type MeshSectionRegion, type MeshSectionFitResult,
+} from './mesh-section-fit.js';

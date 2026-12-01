@@ -39,6 +39,7 @@ import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { validateCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
+import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
 
 import { SIDE_TAG, type SideTags } from '../document/side-names.js';
 
@@ -532,6 +533,81 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
           evaluated.push(at);
         }
         remember(key, inputs, result);
+      } else if (f.kind === 'fit-mesh-section') {
+        const hasTarget = f.target !== undefined;
+        const hasArrays = f.positions !== undefined || f.indices !== undefined;
+        if (hasTarget === hasArrays) fail('INPUT', 'fit-mesh-section requires either target OR positions/indices');
+        if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'fit-mesh-section cannot specify both plane and planeRef');
+        let sectionMesh: { positions: ArrayLike<number>; indices?: ArrayLike<number> | null };
+        if (hasTarget) {
+          const targetRef = ref(f.target, 'target');
+          if (targetRef.result.kind !== 'solid') fail('REFERENCE', `target: ${targetRef.id} is not a solid`);
+          const solidResult = targetRef.result as Extract<Result, { kind: 'solid' }>;
+          const picked = targetRef.part === null ? solidResult.parts : [solidResult.parts[targetRef.part]];
+          if (picked.length !== 1 || empty(picked[0].solid)) fail('REFERENCE', 'fit-mesh-section expects one nonempty target part');
+          const s = picked[0].solid;
+          if (s.kind === 'brep' && s.brep.faces.every(isFacetFace)) {
+            const tri = facetTriangles(s.brep);
+            sectionMesh = { positions: tri.positions, indices: tri.indices };
+          } else {
+            const m = tessellateBrep(brepOf(picked[0], at));
+            sectionMesh = { positions: m.positions, indices: m.indices };
+          }
+        } else {
+          const P = f.positions as unknown, I = f.indices as unknown;
+          if (!meshArrayOk(P, 'positions')) fail('INPUT', 'positions must be x, y, z numbers within ±10000 mm');
+          const nv = (P as ArrayLike<number>).length / 3;
+          if (I !== undefined && !meshArrayOk(I, 'indices', nv)) fail('INPUT', `indices must be three vertex numbers a triangle, at most ${CadPartLimits.meshTriangles} triangles`);
+          sectionMesh = { positions: P as ArrayLike<number>, ...(I !== undefined ? { indices: I as ArrayLike<number> } : {}) };
+        }
+        let planeInput: MeshSectionPlaneInput | undefined;
+        if (f.planeRef !== undefined) {
+          const planeOwner = ref(f.planeRef, 'planeRef');
+          if (planeOwner.part !== null || planeOwner.result.kind !== 'plane') fail('REFERENCE', `planeRef: ${String(f.planeRef)} is not a construction plane`);
+          const pr = planeOwner.result as Extract<Result, { kind: 'plane' }>;
+          planeInput = { origin: pr.frame.o, normal: pr.plane.normal, xAxis: pr.plane.xAxis };
+        } else if (f.plane !== undefined) {
+          const rp = f.plane;
+          if (rp === 'xy' || rp === 'xz' || rp === 'yz') planeInput = rp;
+          else if (isRecord(rp)) {
+            planeInput = {
+              origin: xyz(rp.origin as CadPartPoint3, 'plane origin'),
+              normal: xyz(rp.normal as CadPartPoint3, 'plane normal'),
+              xAxis: xyz(rp.xAxis as CadPartPoint3, 'plane xAxis'),
+            };
+          } else fail('INPUT', 'plane must be xy, xz, yz, or { origin, normal, xAxis }');
+        }
+        const offsetVal = f.offset === undefined ? 0 : dim(f.offset as CadPartDim, 'offset', false);
+        try {
+          const fitted = fitCurvesToMeshSection(sectionMesh, {
+            ...(planeInput ? { plane: planeInput } : {}),
+            offset: offsetVal,
+            ...(typeof f.lineTolerance === 'number' ? { lineToleranceMM: f.lineTolerance } : {}),
+            ...(typeof f.arcTolerance === 'number' ? { arcToleranceMM: f.arcTolerance } : {}),
+            ...(typeof f.minCircleVertices === 'number' ? { minCircleVertices: f.minCircleVertices } : {}),
+          });
+          const p = fitted.plane;
+          const isDefaultXY = Math.hypot(p.origin[0] as number, p.origin[1] as number, p.origin[2] as number) <= 1e-12
+            && Math.abs((p.normal[2] as number) - 1) <= 1e-12 && Math.abs((p.xAxis[0] as number) - 1) <= 1e-12;
+          const frame = isDefaultXY ? undefined : frameOf(p, xyz, fail);
+          const circleLoop = fitted.sketch.profile === 'circle'
+            ? { center: fitted.sketch.center as [number, number], radius: fitted.sketch.radius }
+            : undefined;
+          const res: Result = {
+            kind: 'sketch',
+            outer: fitted.outer,
+            ...(fitted.holes.length ? { holes: fitted.holes } : {}),
+            ...(frame ? { frame } : {}),
+            ...(circleLoop ? { authoredCircle: circleLoop } : {}),
+          };
+          const inputs = deps.map(d => results.get(d)!);
+          const key = `fit-mesh-section:${featureMemoKey(at, f, doc, pendingMemos)}`;
+          result = lookup(key, inputs) ?? res;
+          remember(key, inputs, result);
+        } catch (cause) {
+          if (isMeshBrepError(cause)) fail('GEOMETRY', cause.message);
+          throw cause;
+        }
       } else if (f.kind === 'sketch') {
         const cached = f.planeRef === undefined && admittedFrozen.has(f) ? lookupSketchMemo(f, doc.parameters) : undefined;
         if (cached) { result = lookup(cached.key, []) ?? cached.sketch; remember(cached.key, [], result); } else {
@@ -1251,7 +1327,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
     case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': return sheetOperation(f, t, HELPERS);
     case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
-    case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': return meshOperation(f, t, HELPERS);
+    case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
       const target = solids(f.target, 'target'), face = f.face, given = f.curves as unknown, projRef = f.projectedCurve as unknown, names = f.names as unknown;
@@ -1456,7 +1532,7 @@ function makeOutput(id: string, source: CadPartFeature, part: Part): CadPartOutp
   const output: CadPartOutput = Object.freeze({
     id, feature: source.id, representation: representation(part.solid), brep, bodyCount: brep.bodies.length,
     ...(brep.lineage ? { lineage: brep.lineage } : {}),
-    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {})
+    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.recognition ? { recognition: part.recognition } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {})
   });
   outputState.set(output, { part, flats: new Map() });
   return output;

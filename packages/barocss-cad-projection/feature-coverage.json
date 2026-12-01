@@ -77,6 +77,8 @@
     "thread": "test/remaining-assemblies.test.ts",
     "separate": "test/remaining-modeling.test.ts",
     "decimate": "test/operation-matrix.test.ts",
+    "convert-mesh-to-cad": "test/remaining-modeling.test.ts",
+    "fit-mesh-section": "test/remaining-modeling.test.ts",
     "sheet-base": "test/operation-matrix.test.ts",
     "sheet-contour": "test/operation-matrix.test.ts",
     "frame": "test/operation-matrix.test.ts",

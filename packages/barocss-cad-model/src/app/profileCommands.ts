@@ -30,7 +30,7 @@ import { lookKey, rootOf } from './lookKey';
 import { refusal } from '../engine/refusal';
 import { captureExtrudeRegion, resolveExtrudeRegion } from '../engine/regionExtrude';
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
-import { currentPocketSketch } from '../engine/part';
+import { currentPocketSketch, resolveFitMeshSectionSketch } from '../engine/part';
 import { throughCutPlane, throughCutSide } from '../engine/throughCut';
 import { extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick';
 import { captureOffsetPlane, offsetFields, offsetPlaneStep, pickOffsetPlane, resetOffsetPlane } from './offsetPlanePick';
@@ -40,8 +40,15 @@ const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const
 export function oneProfile(ctx: Ctx): { index: number; node: SketchNode } | null {
   const [i, ...rest] = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
   if (i === undefined || rest.length) return null;
-  const node = ctx.doc.nodes[i] as SketchNode;
-  try { return { index: i, node: node.pocketFloor ? currentPocketSketch(ctx.doc, i) : node }; }
+  const raw = ctx.doc.nodes[i];
+  try {
+    const node = raw.kind === 'fit-mesh-section'
+      ? resolveFitMeshSectionSketch(ctx.doc, i)
+      : raw.kind === 'sketch' && raw.pocketFloor
+        ? currentPocketSketch(ctx.doc, i)
+        : raw as SketchNode;
+    return { index: i, node };
+  }
   catch { return null; }
 }
 const needProfile = (ctx: Ctx) => oneProfile(ctx) ? ok : no('Finish a sketch first, or pick one sketch (in the viewport or the History).');

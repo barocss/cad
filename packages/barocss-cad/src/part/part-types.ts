@@ -13,6 +13,7 @@ import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
 import type { SubdSummary } from '../features/subd.js';
 import type { CadBandReport } from '../features/band-surface.js';
 import type { DecimateReport } from '../mesh/mesh-decimate.js';
+import type { MeshToCadReport } from '../mesh/mesh-to-cad.js';
 import type { FilletReport } from '../blend/rolling-ball.js';
 import type { SideTags } from '../document/side-names.js';
 import type { SpurRackReport, SpurRackSpec } from '../machine/gear-rack.js';
@@ -228,6 +229,36 @@ export type CadPartFeature = Base & (
    * assumed. `groups`: per triangle, the repair fill patch it belongs to (≥ 0, its own faces `….fill<k>.region<f>`) or −1.
    */
   | { readonly kind: 'mesh'; readonly positions: readonly number[] | Float64Array | Float32Array; readonly indices: readonly number[] | Uint32Array; readonly representation?: 'facets' | 'planar'; readonly each?: boolean; readonly open?: boolean; readonly groups?: readonly number[] | Int32Array }
+  /**
+   * Convert a closed triangle mesh (either an upstream `target` body or inline `positions`/`indices`)
+   * into an editable analytic B-rep solid with recognized planes, cylinders, cones, and spheres.
+   */
+  | {
+      readonly kind: 'convert-mesh-to-cad';
+      readonly target?: string;
+      readonly positions?: readonly number[] | Float64Array | Float32Array;
+      readonly indices?: readonly number[] | Uint32Array;
+      readonly planarAngle?: number;
+      readonly smoothAngle?: number;
+      readonly residualTolerance?: number;
+      readonly keepUnrecognizedFacets?: boolean;
+    }
+  /**
+   * Slice a triangle mesh or solid with a plane and fit closed 2D sketch lines, arcs, and circles
+   * usable immediately by downstream `extrude` and `revolve` features.
+   */
+  | {
+      readonly kind: 'fit-mesh-section';
+      readonly target?: string;
+      readonly positions?: readonly number[] | Float64Array | Float32Array;
+      readonly indices?: readonly number[] | Uint32Array;
+      readonly plane?: 'xy' | 'xz' | 'yz' | CadPartSketchPlane;
+      readonly planeRef?: string;
+      readonly offset?: CadPartDim;
+      readonly lineTolerance?: number;
+      readonly arcTolerance?: number;
+      readonly minCircleVertices?: number;
+    }
   /**
    * A modelled ISO metric thread (faceted helix, one solid with no Boolean): a rod of `length` below
    * `seat` on the axis through `center`; with `hex`, a hex head bolt (head above the seat), or with
@@ -732,6 +763,8 @@ export interface CadPartOutput {
   readonly band?: CadBandReport;
   /** A decimated mesh's report: triangles before and after, why it stopped, the measured distance both ways (R9, D85). */
   readonly decimate?: DecimateReport;
+  /** Recognition summary when converted from a triangle mesh into analytic B-rep faces. */
+  readonly recognition?: MeshToCadReport;
   /** A general fillet's reports (R10.2, D89), one a rolling-ball tool: its stations, patches and measured deviations. */
   readonly fillet?: readonly FilletReport[];
   /** Native edge-filleting targets on the original body, including tangent continuation. */
@@ -810,6 +843,7 @@ export interface Part {
   /** A band surface's report (B2). */
   readonly band?: CadBandReport;
   readonly decimate?: DecimateReport;
+  readonly recognition?: MeshToCadReport;
   readonly fillet?: readonly FilletReport[];
   readonly filletTargets?: readonly string[];
   readonly chamferTargets?: readonly string[];

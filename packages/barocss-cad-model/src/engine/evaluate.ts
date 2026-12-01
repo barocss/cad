@@ -41,7 +41,7 @@ import { evaluationKey } from './evalMemo';
 import { fastenerLinkNotes } from './fastenerLinks';
 import { fastenerSizesOf } from './fastenerSizeRows';
 import { revisionOf } from '../util/revision';
-import { beadNotes, bearingNotes, bevelGearNotes, bevelMeshNotes, camNotes, connectorNotes, decimateNotes, driveNotes, endCapNotes, gearNotes, glandNotes, gussetNotes, internalGearNotes, memberNotes, meshNotes, rackMeshNotes, rackNotes, shaftNotes, shaftPartNotes, sheetOf, springNotes, staleOf, subdNotes, wormMeshNotes, wormNotes, wormWheelNotes } from './bodyNotes';
+import { beadNotes, bearingNotes, bevelGearNotes, bevelMeshNotes, camNotes, connectorNotes, decimateNotes, driveNotes, endCapNotes, gearNotes, glandNotes, gussetNotes, internalGearNotes, memberNotes, meshNotes, rackMeshNotes, rackNotes, recognitionNotes, shaftNotes, shaftPartNotes, sheetOf, springNotes, staleOf, subdNotes, wormMeshNotes, wormNotes, wormWheelNotes } from './bodyNotes';
 import { circularPatternOverlapDiagnostic } from './circularPatternSpan';
 import { refusal } from './refusal';
 import { stableNames } from './occurrences';
@@ -303,6 +303,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     ...(o.rack ? [...rackNotes(o.rack), ...rackMeshNotes(o.rackPlacement)] : []),
     ...(o.subd && o.subd.caps ? subdNotes(o.subd) : []),
     ...(o.decimate ? decimateNotes(o.decimate) : []),
+    ...(o.recognition ? recognitionNotes(o.recognition) : []),
     ...(node?.kind === 'circular-pattern' ? (() => { const diag = circularPatternOverlapDiagnostic(node); return diag ? [{ text: diag.text, warning: true }] : []; })() : []),
     ...(sheet?.notes ?? []),
     ...(o.member ? memberNotes(o.member, lib ?? node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),

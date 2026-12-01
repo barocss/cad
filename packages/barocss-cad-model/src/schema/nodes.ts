@@ -470,6 +470,26 @@ export const SnapFitNodeSchema = NodeExtrasSchema.extend({
   retentionAngle: FiniteNumberSchema.optional(),
 });
 
+export const ConvertMeshToCadNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('convert-mesh-to-cad'),
+  parent: BodyRefSchema,
+  planarAngle: PositiveNumberSchema.max(45).optional(),
+  smoothAngle: PositiveNumberSchema.max(179).optional(),
+  residualTolerance: PositiveNumberSchema.optional(),
+  keepUnrecognizedFacets: z.boolean().optional(),
+});
+
+export const FitMeshSectionNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('fit-mesh-section'),
+  target: BodyRefSchema,
+  plane: z.union([z.literal('xy'), z.literal('xz'), z.literal('yz'), DocPlaneSchema]).optional(),
+  planeRef: NonNegativeIntSchema.optional(),
+  offset: DimSchema.optional(),
+  lineTolerance: PositiveNumberSchema.optional(),
+  arcTolerance: PositiveNumberSchema.optional(),
+  minCircleVertices: NonNegativeIntSchema.optional(),
+});
+
 export const VentNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('vent'),
   parent: BodyRefSchema,
@@ -528,6 +548,8 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   DogboneNodeSchema,
   SkeletonNodeSchema,
   FrameMemberNodeSchema,
+  ConvertMeshToCadNodeSchema,
+  FitMeshSectionNodeSchema,
 ]);
 
 const RawNurbsCurveSchema = z.object({
