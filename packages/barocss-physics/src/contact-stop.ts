@@ -330,6 +330,97 @@ export function getCachedContactStopBvh(mesh: ContactStopMesh | ContactStopBvh):
   return buildContactStopBvh(mesh);
 }
 
+// Pre-allocated scratch containers (const object/typed-array refs avoid V8 module context-slot overhead;
+// safe because all exported queries are synchronous and non-reentrant).
+const scratchRange = new Float64Array(2);
+const scratchBasis = new Float64Array(6);
+
+interface MutableDistResult {
+  distance: number;
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  nx: number; ny: number; nz: number;
+  triB: number;
+  faceB: number;
+}
+
+function makeMutableDistResult(): MutableDistResult {
+  return { distance: Infinity, ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, nx: 0, ny: 0, nz: 0, triB: -1, faceB: -1 };
+}
+
+const distResTmp = makeMutableDistResult();
+const distResHi = makeMutableDistResult();
+const distResLo = makeMutableDistResult();
+const distOutA: Vec3Tuple = [0, 0, 0];
+const distOutB: Vec3Tuple = [0, 0, 0];
+const distBestA: Vec3Tuple = [0, 0, 0];
+const distBestB: Vec3Tuple = [0, 0, 0];
+const hintPair = new Int32Array(2);
+
+function makeSweptTriBest(): SweptTriBest {
+  return { t: 0, px: 0, py: 0, pz: 0, nx: 0, ny: 0, nz: 0, hitKey: null, hitFace: -1, tieCount: 0, tieSumX: 0, tieSumY: 0, tieSumZ: 0 };
+}
+
+function resetSweptTriBest(b: SweptTriBest, maxT: number): void {
+  b.t = maxT;
+  b.px = 0; b.py = 0; b.pz = 0;
+  b.nx = 0; b.ny = 0; b.nz = 0;
+  b.hitKey = null;
+  b.hitFace = -1;
+  b.tieCount = 0;
+  b.tieSumX = 0; b.tieSumY = 0; b.tieSumZ = 0;
+}
+
+const scratchBest = makeSweptTriBest();
+const scratchZeroBest = makeSweptTriBest();
+const scratchPairBest = makeSweptTriBest();
+const scratchMovingBvhs: ContactStopBvh[] = [];
+const scratchObstacleBvhs: ContactStopBvh[] = [];
+
+const candBuf = {
+  cap: 32,
+  mv: new Array<ContactStopBvh | null>(32).fill(null),
+  ob: new Array<ContactStopBvh | null>(32).fill(null),
+  enterT: new Float64Array(32),
+  zeroT: new Float64Array(32),
+  order: new Int32Array(32),
+};
+
+function growCand(needed: number): void {
+  let cap = candBuf.cap;
+  while (cap < needed) cap *= 2;
+  const newMv = new Array<ContactStopBvh | null>(cap).fill(null);
+  const newOb = new Array<ContactStopBvh | null>(cap).fill(null);
+  for (let i = 0; i < candBuf.cap; i++) {
+    newMv[i] = candBuf.mv[i];
+    newOb[i] = candBuf.ob[i];
+  }
+  const nt = new Float64Array(cap); nt.set(candBuf.enterT);
+  const nz = new Float64Array(cap); nz.set(candBuf.zeroT);
+  const no = new Int32Array(cap); no.set(candBuf.order);
+  candBuf.cap = cap;
+  candBuf.mv = newMv;
+  candBuf.ob = newOb;
+  candBuf.enterT = nt;
+  candBuf.zeroT = nz;
+  candBuf.order = no;
+}
+
+const advBuf = { cap: 64, stack: new Float64Array(64) };
+function growAdvStack(): void {
+  advBuf.cap *= 2;
+  const ns = new Float64Array(advBuf.cap);
+  ns.set(advBuf.stack);
+  advBuf.stack = ns;
+}
+
+const penBuf = { cap: 256, a: new Int32Array(256), b: new Int32Array(256), hit: [0, 0, 0] as Vec3Tuple };
+function growPenStack(): void {
+  penBuf.cap *= 2;
+  const na = new Int32Array(penBuf.cap); na.set(penBuf.a); penBuf.a = na;
+  const nb = new Int32Array(penBuf.cap); nb.set(penBuf.b); penBuf.b = nb;
+}
+
 /**
  * Exact entry time >= 0 for moving AABB A (shifted by offsetA) along unit dir against static AABB B (inflated by pad).
  * Returns Infinity if they never overlap within [0, maxT].
@@ -348,56 +439,10 @@ function sweptAabbEnter(
   maxT: number,
   pad: number,
 ): number {
-  let tEnter = -Infinity;
-  let tExit = Infinity;
-
-  const lx = boxB[offB] - pad - (boxA[offA + 3] + ox);
-  const ux = boxB[offB + 3] + pad - (boxA[offA] + ox);
-  if (dx === 0) {
-    if (0 < lx || 0 > ux) return Infinity;
-  } else {
-    const inv = 1 / dx;
-    const t0 = lx * inv;
-    const t1 = ux * inv;
-    const lo = t0 < t1 ? t0 : t1;
-    const hi = t0 > t1 ? t0 : t1;
-    if (lo > tEnter) tEnter = lo;
-    if (hi < tExit) tExit = hi;
-  }
-
-  const ly = boxB[offB + 1] - pad - (boxA[offA + 4] + oy);
-  const uy = boxB[offB + 4] + pad - (boxA[offA + 1] + oy);
-  if (dy === 0) {
-    if (0 < ly || 0 > uy) return Infinity;
-  } else {
-    const inv = 1 / dy;
-    const t0 = ly * inv;
-    const t1 = uy * inv;
-    const lo = t0 < t1 ? t0 : t1;
-    const hi = t0 > t1 ? t0 : t1;
-    if (lo > tEnter) tEnter = lo;
-    if (hi < tExit) tExit = hi;
-  }
-
-  const lz = boxB[offB + 2] - pad - (boxA[offA + 5] + oz);
-  const uz = boxB[offB + 5] + pad - (boxA[offA + 2] + oz);
-  if (dz === 0) {
-    if (0 < lz || 0 > uz) return Infinity;
-  } else {
-    const inv = 1 / dz;
-    const t0 = lz * inv;
-    const t1 = uz * inv;
-    const lo = t0 < t1 ? t0 : t1;
-    const hi = t0 > t1 ? t0 : t1;
-    if (lo > tEnter) tEnter = lo;
-    if (hi < tExit) tExit = hi;
-  }
-
-  if (tEnter > tExit + 1e-9 || tExit < -1e-9 || tEnter > maxT + 1e-9) return Infinity;
-  return tEnter > 0 ? tEnter : 0;
+  return sweptAabbRange(boxA, offA, ox, oy, oz, boxB, offB, dx, dy, dz, maxT, pad) ? scratchRange[0] : Infinity;
 }
 
-/** Return [tEnter, tExit] clipped to [0, maxT], or null if disjoint. */
+/** Write [tEnter, tExit] clipped to [0, maxT] into scratchRange, or return false if disjoint. */
 function sweptAabbRange(
   boxA: Float64Array,
   offA: number,
@@ -411,36 +456,60 @@ function sweptAabbRange(
   dz: number,
   maxT: number,
   pad: number,
-): [number, number] | null {
+): boolean {
   let tEnter = -Infinity;
   let tExit = Infinity;
 
-  const axes: [number, number, number][] = [
-    [boxB[offB] - pad - (boxA[offA + 3] + ox), boxB[offB + 3] + pad - (boxA[offA] + ox), dx],
-    [boxB[offB + 1] - pad - (boxA[offA + 4] + oy), boxB[offB + 4] + pad - (boxA[offA + 1] + oy), dy],
-    [boxB[offB + 2] - pad - (boxA[offA + 5] + oz), boxB[offB + 5] + pad - (boxA[offA + 2] + oz), dz],
-  ];
-
-  for (let k = 0; k < 3; k++) {
-    const loB = axes[k][0], hiB = axes[k][1], d = axes[k][2];
-    if (d === 0) {
-      if (0 < loB || 0 > hiB) return null;
-    } else {
-      const inv = 1 / d;
-      const t0 = loB * inv;
-      const t1 = hiB * inv;
-      const lo = t0 < t1 ? t0 : t1;
-      const hi = t0 > t1 ? t0 : t1;
-      if (lo > tEnter) tEnter = lo;
-      if (hi < tExit) tExit = hi;
-    }
+  const lx = boxB[offB] - pad - (boxA[offA + 3] + ox);
+  const ux = boxB[offB + 3] + pad - (boxA[offA] + ox);
+  if (dx === 0) {
+    if (0 < lx || 0 > ux) return false;
+  } else {
+    const inv = 1 / dx;
+    const t0 = lx * inv;
+    const t1 = ux * inv;
+    const lo = t0 < t1 ? t0 : t1;
+    const hi = t0 > t1 ? t0 : t1;
+    if (lo > tEnter) tEnter = lo;
+    if (hi < tExit) tExit = hi;
   }
-  if (tEnter > tExit + 1e-9 || tExit < -1e-9 || tEnter > maxT + 1e-9) return null;
-  return [Math.max(0, tEnter), Math.min(maxT, tExit)];
+
+  const ly = boxB[offB + 1] - pad - (boxA[offA + 4] + oy);
+  const uy = boxB[offB + 4] + pad - (boxA[offA + 1] + oy);
+  if (dy === 0) {
+    if (0 < ly || 0 > uy) return false;
+  } else {
+    const inv = 1 / dy;
+    const t0 = ly * inv;
+    const t1 = uy * inv;
+    const lo = t0 < t1 ? t0 : t1;
+    const hi = t0 > t1 ? t0 : t1;
+    if (lo > tEnter) tEnter = lo;
+    if (hi < tExit) tExit = hi;
+  }
+
+  const lz = boxB[offB + 2] - pad - (boxA[offA + 5] + oz);
+  const uz = boxB[offB + 5] + pad - (boxA[offA + 2] + oz);
+  if (dz === 0) {
+    if (0 < lz || 0 > uz) return false;
+  } else {
+    const inv = 1 / dz;
+    const t0 = lz * inv;
+    const t1 = uz * inv;
+    const lo = t0 < t1 ? t0 : t1;
+    const hi = t0 > t1 ? t0 : t1;
+    if (lo > tEnter) tEnter = lo;
+    if (hi < tExit) tExit = hi;
+  }
+
+  if (tEnter > tExit + 1e-9 || tExit < -1e-9 || tEnter > maxT + 1e-9) return false;
+  scratchRange[0] = tEnter > 0 ? tEnter : 0;
+  scratchRange[1] = tExit < maxT ? tExit : maxT;
+  return true;
 }
 
-/** Build an orthonormal basis (u, v) perpendicular to unit vector d. */
-function perpBasis(dx: number, dy: number, dz: number): [number, number, number, number, number, number] {
+/** Build an orthonormal basis (u, v) perpendicular to unit vector d into scratchBasis. */
+function computePerpBasis(dx: number, dy: number, dz: number): void {
   let ux: number, uy: number, uz: number;
   if (Math.abs(dx) < 0.9) {
     // cross([1,0,0], d) = [0, -dz, dy]
@@ -449,13 +518,31 @@ function perpBasis(dx: number, dy: number, dz: number): [number, number, number,
     // cross([0,1,0], d) = [dz, 0, -dx]
     ux = dz; uy = 0; uz = -dx;
   }
-  const uLen = Math.hypot(ux, uy, uz);
+  const uLen = Math.sqrt(ux * ux + uy * uy + uz * uz);
   ux /= uLen; uy /= uLen; uz /= uLen;
+  scratchBasis[0] = ux; scratchBasis[1] = uy; scratchBasis[2] = uz;
   // v = cross(d, u)
-  const vx = dy * uz - dz * uy;
-  const vy = dz * ux - dx * uz;
-  const vz = dx * uy - dy * ux;
-  return [ux, uy, uz, vx, vy, vz];
+  scratchBasis[3] = dy * uz - dz * uy;
+  scratchBasis[4] = dz * ux - dx * uz;
+  scratchBasis[5] = dx * uy - dy * ux;
+}
+
+function sep2D(
+  nx: number, ny: number,
+  au0: number, av0: number, au1: number, av1: number, au2: number, av2: number,
+  bu0: number, bv0: number, bu1: number, bv1: number, bu2: number, bv2: number,
+): boolean {
+  const len = Math.sqrt(nx * nx + ny * ny);
+  if (len < 1e-12) return false;
+  const inv = 1 / len;
+  const ux = nx * inv, uy = ny * inv;
+  const pa0 = au0 * ux + av0 * uy, pa1 = au1 * ux + av1 * uy, pa2 = au2 * ux + av2 * uy;
+  const pb0 = bu0 * ux + bv0 * uy, pb1 = bu1 * ux + bv1 * uy, pb2 = bu2 * ux + bv2 * uy;
+  const aLo = pa0 < pa1 ? (pa0 < pa2 ? pa0 : pa2) : (pa1 < pa2 ? pa1 : pa2);
+  const aHi = pa0 > pa1 ? (pa0 > pa2 ? pa0 : pa2) : (pa1 > pa2 ? pa1 : pa2);
+  const bLo = pb0 < pb1 ? (pb0 < pb2 ? pb0 : pb2) : (pb1 < pb2 ? pb1 : pb2);
+  const bHi = pb0 > pb1 ? (pb0 > pb2 ? pb0 : pb2) : (pb1 > pb2 ? pb1 : pb2);
+  return aHi <= bLo + EPS_GRAZE_2D || bHi <= aLo + EPS_GRAZE_2D;
 }
 
 /**
@@ -481,26 +568,12 @@ function projectedTrianglesStrictlyOverlap(
   if (aMaxV <= bMinV + EPS_GRAZE_2D || bMaxV <= aMinV + EPS_GRAZE_2D) return false;
 
   // Test the 6 edge normals of the two 2D triangles
-  const sep = (nx: number, ny: number): boolean => {
-    const len = Math.hypot(nx, ny);
-    if (len < 1e-12) return false;
-    const inv = 1 / len;
-    const ux = nx * inv, uy = ny * inv;
-    const pa0 = au0 * ux + av0 * uy, pa1 = au1 * ux + av1 * uy, pa2 = au2 * ux + av2 * uy;
-    const pb0 = bu0 * ux + bv0 * uy, pb1 = bu1 * ux + bv1 * uy, pb2 = bu2 * ux + bv2 * uy;
-    const aLo = pa0 < pa1 ? (pa0 < pa2 ? pa0 : pa2) : (pa1 < pa2 ? pa1 : pa2);
-    const aHi = pa0 > pa1 ? (pa0 > pa2 ? pa0 : pa2) : (pa1 > pa2 ? pa1 : pa2);
-    const bLo = pb0 < pb1 ? (pb0 < pb2 ? pb0 : pb2) : (pb1 < pb2 ? pb1 : pb2);
-    const bHi = pb0 > pb1 ? (pb0 > pb2 ? pb0 : pb2) : (pb1 > pb2 ? pb1 : pb2);
-    return aHi <= bLo + EPS_GRAZE_2D || bHi <= aLo + EPS_GRAZE_2D;
-  };
-
-  if (sep(av1 - av0, -(au1 - au0))) return false;
-  if (sep(av2 - av1, -(au2 - au1))) return false;
-  if (sep(av0 - av2, -(au0 - au2))) return false;
-  if (sep(bv1 - bv0, -(bu1 - bu0))) return false;
-  if (sep(bv2 - bv1, -(bu2 - bu1))) return false;
-  if (sep(bv0 - bv2, -(bu0 - bu2))) return false;
+  if (sep2D(av1 - av0, -(au1 - au0), au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) return false;
+  if (sep2D(av2 - av1, -(au2 - au1), au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) return false;
+  if (sep2D(av0 - av2, -(au0 - au2), au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) return false;
+  if (sep2D(bv1 - bv0, -(bu1 - bu0), au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) return false;
+  if (sep2D(bv2 - bv1, -(bu2 - bu1), au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) return false;
+  if (sep2D(bv0 - bv2, -(bu0 - bu2), au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) return false;
   return true;
 }
 
@@ -563,6 +636,95 @@ function recordSweptHit(
   }
 }
 
+function testVertexAFaceB(
+  px: number, py: number, pz: number,
+  bx0: number, by0: number, bz0: number,
+  bx1: number, by1: number, bz1: number,
+  bx2: number, by2: number, bz2: number,
+  nbx: number, nby: number, nbz: number,
+  dx: number, dy: number, dz: number,
+  invDotB: number,
+  keyB: string, faceB: number, best: SweptTriBest,
+): void {
+  const tRaw = ((bx0 - px) * nbx + (by0 - py) * nby + (bz0 - pz) * nbz) * invDotB;
+  if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+  const t = tRaw < 0 ? 0 : tRaw;
+  const hx = px + t * dx, hy = py + t * dy, hz = pz + t * dz;
+  if (pointInTriangleOnPlane(hx, hy, hz, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2)) {
+    recordSweptHit(best, t, hx, hy, hz, nbx, nby, nbz, keyB, faceB);
+  }
+}
+
+function testVertexBFaceA(
+  qx: number, qy: number, qz: number,
+  ax0: number, ay0: number, az0: number,
+  ax1: number, ay1: number, az1: number,
+  ax2: number, ay2: number, az2: number,
+  nax: number, nay: number, naz: number,
+  dx: number, dy: number, dz: number,
+  invDotA: number,
+  keyB: string, faceB: number, best: SweptTriBest,
+): void {
+  const tRaw = ((qx - ax0) * nax + (qy - ay0) * nay + (qz - az0) * naz) * invDotA;
+  if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+  const t = tRaw < 0 ? 0 : tRaw;
+  const hx = qx - t * dx, hy = qy - t * dy, hz = qz - t * dz;
+  if (pointInTriangleOnPlane(hx, hy, hz, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2)) {
+    // Contact point in world coordinates on obstacle B is q; normal opposing motion is -n_A.
+    recordSweptHit(best, t, qx, qy, qz, -nax, -nay, -naz, keyB, faceB);
+  }
+}
+
+function testSweptEdgeEdge(
+  p0x: number, p0y: number, p0z: number,
+  p1x: number, p1y: number, p1z: number,
+  q0x: number, q0y: number, q0z: number,
+  q1x: number, q1y: number, q1z: number,
+  dx: number, dy: number, dz: number,
+  keyB: string, faceB: number, best: SweptTriBest,
+): void {
+  const eax = p1x - p0x, eay = p1y - p0y, eaz = p1z - p0z;
+  const ebx = q1x - q0x, eby = q1y - q0y, ebz = q1z - q0z;
+  // c = eA x eB
+  const cx = eay * ebz - eaz * eby;
+  const cy = eaz * ebx - eax * ebz;
+  const cz = eax * eby - eay * ebx;
+  const cLen = Math.sqrt(cx * cx + cy * cy + cz * cz);
+  if (cLen < 1e-12) return;
+  const det = dx * cx + dy * cy + dz * cz;
+  if (Math.abs(det) < 1e-12 * cLen) return;
+
+  // Solve u*eA - v*eB + t*d = r, where r = q0 - p0
+  // det([eA, -eB, d]) = -dot(d, eA x eB) = -det
+  const rx = q0x - p0x, ry = q0y - p0y, rz = q0z - p0z;
+  const invDet = 1 / det;
+  // t = dot(r, eA x eB) / dot(d, eA x eB)
+  const tRaw = (rx * cx + ry * cy + rz * cz) * invDet;
+  if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+
+  // u = dot(r, (-eB) x d) / (-det) = dot(r, eB x d) / det
+  const bdX = eby * dz - ebz * dy;
+  const bdY = ebz * dx - ebx * dz;
+  const bdZ = ebx * dy - eby * dx;
+  const u = (rx * bdX + ry * bdY + rz * bdZ) * invDet;
+  if (u < -EPS_BARY || u > 1 + EPS_BARY) return;
+
+  // v = dot(eA, r x d) / (-det) = dot(r, eA x d) / det
+  const adX = eay * dz - eaz * dy;
+  const adY = eaz * dx - eax * dz;
+  const adZ = eax * dy - eay * dx;
+  const v = (rx * adX + ry * adY + rz * adZ) * invDet;
+  if (v < -EPS_BARY || v > 1 + EPS_BARY) return;
+
+  const t = tRaw < 0 ? 0 : tRaw;
+  const vc = v < 0 ? 0 : v > 1 ? 1 : v;
+  const hx = q0x + vc * ebx;
+  const hy = q0y + vc * eby;
+  const hz = q0z + vc * ebz;
+  const sign = det > 0 ? -1 / cLen : 1 / cLen;
+  recordSweptHit(best, t, hx, hy, hz, cx * sign, cy * sign, cz * sign, keyB, faceB);
+}
+
 /**
  * Exact swept contact between moving triangle A (shifted by offset) along unit dir d
  * and static triangle B. Tests vertexA-vs-faceB, vertexB-vs-faceA, and edgeA-vs-edgeB.
@@ -601,94 +763,28 @@ function sweptTriangleTriangle(
 
   // Case 1: Vertex of A hits Face B (ray a_i + t * d intersects plane of B inside triangle B)
   const invDotB = 1 / dotB;
-  const testVertexA = (px: number, py: number, pz: number): void => {
-    const tRaw = ((bx0 - px) * nbx + (by0 - py) * nby + (bz0 - pz) * nbz) * invDotB;
-    if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
-    const t = tRaw < 0 ? 0 : tRaw;
-    const hx = px + t * dx, hy = py + t * dy, hz = pz + t * dz;
-    if (pointInTriangleOnPlane(hx, hy, hz, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2)) {
-      recordSweptHit(best, t, hx, hy, hz, nbx, nby, nbz, keyB, faceB);
-    }
-  };
-  testVertexA(ax0, ay0, az0);
-  testVertexA(ax1, ay1, az1);
-  testVertexA(ax2, ay2, az2);
+  testVertexAFaceB(ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, dx, dy, dz, invDotB, keyB, faceB, best);
+  testVertexAFaceB(ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, dx, dy, dz, invDotB, keyB, faceB, best);
+  testVertexAFaceB(ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, dx, dy, dz, invDotB, keyB, faceB, best);
 
   // Case 2: Vertex of B hits Face A (ray b_j - t * d intersects plane of A inside triangle A)
   const invDotA = 1 / dotA;
-  const testVertexB = (qx: number, qy: number, qz: number): void => {
-    const tRaw = ((qx - ax0) * nax + (qy - ay0) * nay + (qz - az0) * naz) * invDotA;
-    if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
-    const t = tRaw < 0 ? 0 : tRaw;
-    const hx = qx - t * dx, hy = qy - t * dy, hz = qz - t * dz;
-    if (pointInTriangleOnPlane(hx, hy, hz, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2)) {
-      // Contact point in world coordinates on obstacle B is q; normal opposing motion is -n_A (or n_B if sharper).
-      recordSweptHit(best, t, qx, qy, qz, -nax, -nay, -naz, keyB, faceB);
-    }
-  };
-  testVertexB(bx0, by0, bz0);
-  testVertexB(bx1, by1, bz1);
-  testVertexB(bx2, by2, bz2);
+  testVertexBFaceA(bx0, by0, bz0, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, dx, dy, dz, invDotA, keyB, faceB, best);
+  testVertexBFaceA(bx1, by1, bz1, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, dx, dy, dz, invDotA, keyB, faceB, best);
+  testVertexBFaceA(bx2, by2, bz2, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, dx, dy, dz, invDotA, keyB, faceB, best);
 
   // Case 3: Edge of A sweeps into Edge of B: p0 + u*eA + t*d = q0 + v*eB
-  const testEdgeEdge = (
-    p0x: number, p0y: number, p0z: number,
-    p1x: number, p1y: number, p1z: number,
-    q0x: number, q0y: number, q0z: number,
-    q1x: number, q1y: number, q1z: number,
-  ): void => {
-    const eax = p1x - p0x, eay = p1y - p0y, eaz = p1z - p0z;
-    const ebx = q1x - q0x, eby = q1y - q0y, ebz = q1z - q0z;
-    // c = eA x eB
-    const cx = eay * ebz - eaz * eby;
-    const cy = eaz * ebx - eax * ebz;
-    const cz = eax * eby - eay * ebx;
-    const cLen = Math.hypot(cx, cy, cz);
-    if (cLen < 1e-12) return;
-    const det = dx * cx + dy * cy + dz * cz;
-    if (Math.abs(det) < 1e-12 * cLen) return;
+  testSweptEdgeEdge(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, dx, dy, dz, keyB, faceB, best);
+  testSweptEdgeEdge(ax0, ay0, az0, ax1, ay1, az1, bx1, by1, bz1, bx2, by2, bz2, dx, dy, dz, keyB, faceB, best);
+  testSweptEdgeEdge(ax0, ay0, az0, ax1, ay1, az1, bx2, by2, bz2, bx0, by0, bz0, dx, dy, dz, keyB, faceB, best);
 
-    // Solve u*eA - v*eB + t*d = r, where r = q0 - p0
-    // det([eA, -eB, d]) = -dot(d, eA x eB) = -det
-    const rx = q0x - p0x, ry = q0y - p0y, rz = q0z - p0z;
-    // t = dot(r, eA x eB) / dot(d, eA x eB)
-    const tRaw = (rx * cx + ry * cy + rz * cz) / det;
-    if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+  testSweptEdgeEdge(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, dx, dy, dz, keyB, faceB, best);
+  testSweptEdgeEdge(ax1, ay1, az1, ax2, ay2, az2, bx1, by1, bz1, bx2, by2, bz2, dx, dy, dz, keyB, faceB, best);
+  testSweptEdgeEdge(ax1, ay1, az1, ax2, ay2, az2, bx2, by2, bz2, bx0, by0, bz0, dx, dy, dz, keyB, faceB, best);
 
-    // u = dot(r, (-eB) x d) / (-det) = dot(r, eB x d) / det
-    const bdX = eby * dz - ebz * dy;
-    const bdY = ebz * dx - ebx * dz;
-    const bdZ = ebx * dy - eby * dx;
-    const u = (rx * bdX + ry * bdY + rz * bdZ) / det;
-    if (u < -EPS_BARY || u > 1 + EPS_BARY) return;
-
-    // v = dot(eA, r x d) / (-det) = dot(r, eA x d) / det
-    const adX = eay * dz - eaz * dy;
-    const adY = eaz * dx - eax * dz;
-    const adZ = eax * dy - eay * dx;
-    const v = (rx * adX + ry * adY + rz * adZ) / det;
-    if (v < -EPS_BARY || v > 1 + EPS_BARY) return;
-
-    const t = tRaw < 0 ? 0 : tRaw;
-    const vc = v < 0 ? 0 : v > 1 ? 1 : v;
-    const hx = q0x + vc * ebx;
-    const hy = q0y + vc * eby;
-    const hz = q0z + vc * ebz;
-    const sign = det > 0 ? -1 / cLen : 1 / cLen;
-    recordSweptHit(best, t, hx, hy, hz, cx * sign, cy * sign, cz * sign, keyB, faceB);
-  };
-
-  testEdgeEdge(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1);
-  testEdgeEdge(ax0, ay0, az0, ax1, ay1, az1, bx1, by1, bz1, bx2, by2, bz2);
-  testEdgeEdge(ax0, ay0, az0, ax1, ay1, az1, bx2, by2, bz2, bx0, by0, bz0);
-
-  testEdgeEdge(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1);
-  testEdgeEdge(ax1, ay1, az1, ax2, ay2, az2, bx1, by1, bz1, bx2, by2, bz2);
-  testEdgeEdge(ax1, ay1, az1, ax2, ay2, az2, bx2, by2, bz2, bx0, by0, bz0);
-
-  testEdgeEdge(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1);
-  testEdgeEdge(ax2, ay2, az2, ax0, ay0, az0, bx1, by1, bz1, bx2, by2, bz2);
-  testEdgeEdge(ax2, ay2, az2, ax0, ay0, az0, bx2, by2, bz2, bx0, by0, bz0);
+  testSweptEdgeEdge(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, dx, dy, dz, keyB, faceB, best);
+  testSweptEdgeEdge(ax2, ay2, az2, ax0, ay0, az0, bx1, by1, bz1, bx2, by2, bz2, dx, dy, dz, keyB, faceB, best);
+  testSweptEdgeEdge(ax2, ay2, az2, ax0, ay0, az0, bx2, by2, bz2, bx0, by0, bz0, dx, dy, dz, keyB, faceB, best);
 }
 
 /** Check if segment (p0 -> p1) strictly pierces triangle (b0, b1, b2) transversely. */
@@ -814,14 +910,15 @@ function detectInitialPenetration(
 
   const PA = a.positions, IA = a.indices, NA = a.triNormals, TBA = a.triBoxes;
   const PB = b.positions, IB = b.indices, NB = b.triNormals, TBB = b.triBoxes;
-  const hitPt: Vec3Tuple = [0, 0, 0];
 
-  const stackA: number[] = [0];
-  const stackB: number[] = [0];
+  let stackTop = 1;
+  penBuf.a[0] = 0;
+  penBuf.b[0] = 0;
 
-  while (stackA.length > 0) {
-    const na = stackA.pop()!;
-    const nb = stackB.pop()!;
+  while (stackTop > 0) {
+    --stackTop;
+    const na = penBuf.a[stackTop];
+    const nb = penBuf.b[stackTop];
     if (!aabbStrictOverlap(a.box, 6 * na, ox, oy, oz, b.box, 6 * nb)) continue;
 
     const la = a.left[na];
@@ -848,29 +945,30 @@ function detectInitialPenetration(
           const nbx = NB[3 * tb], nby = NB[3 * tb + 1], nbz = NB[3 * tb + 2];
 
           const pierced =
-            segmentStrictlyPiercesTriangle(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, hitPt) ||
-            segmentStrictlyPiercesTriangle(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, hitPt) ||
-            segmentStrictlyPiercesTriangle(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, hitPt) ||
-            segmentStrictlyPiercesTriangle(bx0, by0, bz0, bx1, by1, bz1, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, hitPt) ||
-            segmentStrictlyPiercesTriangle(bx1, by1, bz1, bx2, by2, bz2, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, hitPt) ||
-            segmentStrictlyPiercesTriangle(bx2, by2, bz2, bx0, by0, bz0, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, hitPt);
+            segmentStrictlyPiercesTriangle(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, penBuf.hit) ||
+            segmentStrictlyPiercesTriangle(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, penBuf.hit) ||
+            segmentStrictlyPiercesTriangle(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, penBuf.hit) ||
+            segmentStrictlyPiercesTriangle(bx0, by0, bz0, bx1, by1, bz1, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, penBuf.hit) ||
+            segmentStrictlyPiercesTriangle(bx1, by1, bz1, bx2, by2, bz2, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, penBuf.hit) ||
+            segmentStrictlyPiercesTriangle(bx2, by2, bz2, bx0, by0, bz0, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, penBuf.hit);
 
           if (pierced) {
             const dotB = dx * nbx + dy * nby + dz * nbz;
             const normal: Vec3Tuple = dotB <= 0 ? [nbx, nby, nbz] : [-dx, -dy, -dz];
-            return { point: [hitPt[0], hitPt[1], hitPt[2]], normal, faceB: b.triFaces[tb] };
+            return { point: [penBuf.hit[0], penBuf.hit[1], penBuf.hit[2]], normal, faceB: b.triFaces[tb] };
           }
         }
       }
       continue;
     }
 
+    if (stackTop + 2 >= penBuf.cap) growPenStack();
     if (la < 0) {
-      stackA.push(na, na);
-      stackB.push(lb, lb + 1);
+      penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb; stackTop++;
+      penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb + 1; stackTop++;
     } else if (lb < 0) {
-      stackA.push(la, la + 1);
-      stackB.push(nb, nb);
+      penBuf.a[stackTop] = la; penBuf.b[stackTop] = nb; stackTop++;
+      penBuf.a[stackTop] = la + 1; penBuf.b[stackTop] = nb; stackTop++;
     } else {
       const volA =
         (a.box[6 * na + 3] - a.box[6 * na]) +
@@ -881,11 +979,11 @@ function detectInitialPenetration(
         (b.box[6 * nb + 4] - b.box[6 * nb + 1]) +
         (b.box[6 * nb + 5] - b.box[6 * nb + 2]);
       if (volA >= volB) {
-        stackA.push(la, la + 1);
-        stackB.push(nb, nb);
+        penBuf.a[stackTop] = la; penBuf.b[stackTop] = nb; stackTop++;
+        penBuf.a[stackTop] = la + 1; penBuf.b[stackTop] = nb; stackTop++;
       } else {
-        stackA.push(na, na);
-        stackB.push(lb, lb + 1);
+        penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb; stackTop++;
+        penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb + 1; stackTop++;
       }
     }
   }
@@ -1042,9 +1140,15 @@ function aabbDistSq(
   boxA: Float64Array, offA: number, ox: number, oy: number, oz: number,
   boxB: Float64Array, offB: number,
 ): number {
-  const dx = Math.max(boxB[offB] - (boxA[offA + 3] + ox), 0, (boxA[offA] + ox) - boxB[offB + 3]);
-  const dy = Math.max(boxB[offB + 1] - (boxA[offA + 4] + oy), 0, (boxA[offA + 1] + oy) - boxB[offB + 4]);
-  const dz = Math.max(boxB[offB + 2] - (boxA[offA + 5] + oz), 0, (boxA[offA + 2] + oz) - boxB[offB + 5]);
+  const ax0 = boxA[offA] + ox, ax1 = boxA[offA + 3] + ox;
+  const bx0 = boxB[offB], bx1 = boxB[offB + 3];
+  const dx = bx0 > ax1 ? bx0 - ax1 : ax0 > bx1 ? ax0 - bx1 : 0;
+  const ay0 = boxA[offA + 1] + oy, ay1 = boxA[offA + 4] + oy;
+  const by0 = boxB[offB + 1], by1 = boxB[offB + 4];
+  const dy = by0 > ay1 ? by0 - ay1 : ay0 > by1 ? ay0 - by1 : 0;
+  const az0 = boxA[offA + 2] + oz, az1 = boxA[offA + 5] + oz;
+  const bz0 = boxB[offB + 2], bz1 = boxB[offB + 5];
+  const dz = bz0 > az1 ? bz0 - az1 : az0 > bz1 ? az0 - bz1 : 0;
   return dx * dx + dy * dy + dz * dz;
 }
 
@@ -1165,32 +1269,6 @@ function closestSegmentSegment(
 const tmpPtA: Vec3Tuple = [0, 0, 0];
 const tmpPtB: Vec3Tuple = [0, 0, 0];
 
-function segAabbDistSq(
-  p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number,
-  p2x: number, p2y: number, p2z: number, q2x: number, q2y: number, q2z: number,
-): number {
-  const aMinX = p1x < q1x ? p1x : q1x, aMaxX = p1x > q1x ? p1x : q1x;
-  const bMinX = p2x < q2x ? p2x : q2x, bMaxX = p2x > q2x ? p2x : q2x;
-  const dx = bMinX > aMaxX ? bMinX - aMaxX : aMinX > bMaxX ? aMinX - bMaxX : 0;
-  const aMinY = p1y < q1y ? p1y : q1y, aMaxY = p1y > q1y ? p1y : q1y;
-  const bMinY = p2y < q2y ? p2y : q2y, bMaxY = p2y > q2y ? p2y : q2y;
-  const dy = bMinY > aMaxY ? bMinY - aMaxY : aMinY > bMaxY ? aMinY - bMaxY : 0;
-  const aMinZ = p1z < q1z ? p1z : q1z, aMaxZ = p1z > q1z ? p1z : q1z;
-  const bMinZ = p2z < q2z ? p2z : q2z, bMaxZ = p2z > q2z ? p2z : q2z;
-  const dz = bMinZ > aMaxZ ? bMinZ - aMaxZ : aMinZ > bMaxZ ? aMinZ - bMaxZ : 0;
-  return dx * dx + dy * dy + dz * dz;
-}
-
-function pointAabbDistSq(
-  px: number, py: number, pz: number,
-  box: Float64Array, off: number, ox: number, oy: number, oz: number,
-): number {
-  const dx = px < box[off] + ox ? box[off] + ox - px : px > box[off + 3] + ox ? px - (box[off + 3] + ox) : 0;
-  const dy = py < box[off + 1] + oy ? box[off + 1] + oy - py : py > box[off + 4] + oy ? py - (box[off + 4] + oy) : 0;
-  const dz = pz < box[off + 2] + oz ? box[off + 2] + oz - pz : pz > box[off + 5] + oz ? pz - (box[off + 5] + oz) : 0;
-  return dx * dx + dy * dy + dz * dz;
-}
-
 function triTriDistSq(
   ax0: number, ay0: number, az0: number,
   ax1: number, ay1: number, az1: number,
@@ -1207,71 +1285,164 @@ function triTriDistSq(
   let best = limitD2;
   let d2: number;
 
+  const bMinX = boxB[offB], bMinY = boxB[offB + 1], bMinZ = boxB[offB + 2];
+  const bMaxX = boxB[offB + 3], bMaxY = boxB[offB + 4], bMaxZ = boxB[offB + 5];
+
   // 3 vertices of A vs triangle B (guarded by point-vs-AABB distance)
-  if (pointAabbDistSq(ax0, ay0, az0, boxB, offB, 0, 0, 0) < best) {
+  let dx = ax0 < bMinX ? bMinX - ax0 : ax0 > bMaxX ? ax0 - bMaxX : 0;
+  let dy = ay0 < bMinY ? bMinY - ay0 : ay0 > bMaxY ? ay0 - bMaxY : 0;
+  let dz = az0 < bMinZ ? bMinZ - az0 : az0 > bMaxZ ? az0 - bMaxZ : 0;
+  if (dx * dx + dy * dy + dz * dz < best) {
     d2 = closestPointOnTri(ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, tmpPtB);
     if (d2 < best) { best = d2; outA[0] = ax0; outA[1] = ay0; outA[2] = az0; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
   }
-  if (pointAabbDistSq(ax1, ay1, az1, boxB, offB, 0, 0, 0) < best) {
+  dx = ax1 < bMinX ? bMinX - ax1 : ax1 > bMaxX ? ax1 - bMaxX : 0;
+  dy = ay1 < bMinY ? bMinY - ay1 : ay1 > bMaxY ? ay1 - bMaxY : 0;
+  dz = az1 < bMinZ ? bMinZ - az1 : az1 > bMaxZ ? az1 - bMaxZ : 0;
+  if (dx * dx + dy * dy + dz * dz < best) {
     d2 = closestPointOnTri(ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, tmpPtB);
     if (d2 < best) { best = d2; outA[0] = ax1; outA[1] = ay1; outA[2] = az1; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
   }
-  if (pointAabbDistSq(ax2, ay2, az2, boxB, offB, 0, 0, 0) < best) {
+  dx = ax2 < bMinX ? bMinX - ax2 : ax2 > bMaxX ? ax2 - bMaxX : 0;
+  dy = ay2 < bMinY ? bMinY - ay2 : ay2 > bMaxY ? ay2 - bMaxY : 0;
+  dz = az2 < bMinZ ? bMinZ - az2 : az2 > bMaxZ ? az2 - bMaxZ : 0;
+  if (dx * dx + dy * dy + dz * dz < best) {
     d2 = closestPointOnTri(ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, tmpPtB);
     if (d2 < best) { best = d2; outA[0] = ax2; outA[1] = ay2; outA[2] = az2; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
   }
 
   // 3 vertices of B vs triangle A
-  if (pointAabbDistSq(bx0, by0, bz0, boxA, offA, ox, oy, oz) < best) {
+  const aMinX = boxA[offA] + ox, aMinY = boxA[offA + 1] + oy, aMinZ = boxA[offA + 2] + oz;
+  const aMaxX = boxA[offA + 3] + ox, aMaxY = boxA[offA + 4] + oy, aMaxZ = boxA[offA + 5] + oz;
+
+  dx = bx0 < aMinX ? aMinX - bx0 : bx0 > aMaxX ? bx0 - aMaxX : 0;
+  dy = by0 < aMinY ? aMinY - by0 : by0 > aMaxY ? by0 - aMaxY : 0;
+  dz = bz0 < aMinZ ? aMinZ - bz0 : bz0 > aMaxZ ? bz0 - aMaxZ : 0;
+  if (dx * dx + dy * dy + dz * dz < best) {
     d2 = closestPointOnTri(bx0, by0, bz0, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, tmpPtA);
     if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = bx0; outB[1] = by0; outB[2] = bz0; }
   }
-  if (pointAabbDistSq(bx1, by1, bz1, boxA, offA, ox, oy, oz) < best) {
+  dx = bx1 < aMinX ? aMinX - bx1 : bx1 > aMaxX ? bx1 - aMaxX : 0;
+  dy = by1 < aMinY ? aMinY - by1 : by1 > aMaxY ? by1 - aMaxY : 0;
+  dz = bz1 < aMinZ ? aMinZ - bz1 : bz1 > aMaxZ ? bz1 - aMaxZ : 0;
+  if (dx * dx + dy * dy + dz * dz < best) {
     d2 = closestPointOnTri(bx1, by1, bz1, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, tmpPtA);
     if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = bx1; outB[1] = by1; outB[2] = bz1; }
   }
-  if (pointAabbDistSq(bx2, by2, bz2, boxA, offA, ox, oy, oz) < best) {
+  dx = bx2 < aMinX ? aMinX - bx2 : bx2 > aMaxX ? bx2 - aMaxX : 0;
+  dy = by2 < aMinY ? aMinY - by2 : by2 > aMaxY ? by2 - aMaxY : 0;
+  dz = bz2 < aMinZ ? aMinZ - bz2 : bz2 > aMaxZ ? bz2 - aMaxZ : 0;
+  if (dx * dx + dy * dy + dz * dz < best) {
     d2 = closestPointOnTri(bx2, by2, bz2, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, tmpPtA);
     if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = bx2; outB[1] = by2; outB[2] = bz2; }
   }
   if (best === 0) return 0;
 
-  // 9 edge-edge pairs (each guarded by segment-AABB distance)
-  if (segAabbDistSq(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1) < best) {
-    d2 = closestSegmentSegment(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+  // Guard each edge of A against triangle B's full AABB before testing the 3 edges of B.
+  const e01x0 = ax0 < ax1 ? ax0 : ax1, e01x1 = ax0 > ax1 ? ax0 : ax1;
+  const e01y0 = ay0 < ay1 ? ay0 : ay1, e01y1 = ay0 > ay1 ? ay0 : ay1;
+  const e01z0 = az0 < az1 ? az0 : az1, e01z1 = az0 > az1 ? az0 : az1;
+  dx = bMinX > e01x1 ? bMinX - e01x1 : e01x0 > bMaxX ? e01x0 - bMaxX : 0;
+  dy = bMinY > e01y1 ? bMinY - e01y1 : e01y0 > bMaxY ? e01y0 - bMaxY : 0;
+  dz = bMinZ > e01z1 ? bMinZ - e01z1 : e01z0 > bMaxZ ? e01z0 - bMaxZ : 0;
+  const t01 = dx * dx + dy * dy + dz * dz < best;
+
+  const e12x0 = ax1 < ax2 ? ax1 : ax2, e12x1 = ax1 > ax2 ? ax1 : ax2;
+  const e12y0 = ay1 < ay2 ? ay1 : ay2, e12y1 = ay1 > ay2 ? ay1 : ay2;
+  const e12z0 = az1 < az2 ? az1 : az2, e12z1 = az1 > az2 ? az1 : az2;
+  dx = bMinX > e12x1 ? bMinX - e12x1 : e12x0 > bMaxX ? e12x0 - bMaxX : 0;
+  dy = bMinY > e12y1 ? bMinY - e12y1 : e12y0 > bMaxY ? e12y0 - bMaxY : 0;
+  dz = bMinZ > e12z1 ? bMinZ - e12z1 : e12z0 > bMaxZ ? e12z0 - bMaxZ : 0;
+  const t12 = dx * dx + dy * dy + dz * dz < best;
+
+  const e20x0 = ax2 < ax0 ? ax2 : ax0, e20x1 = ax2 > ax0 ? ax2 : ax0;
+  const e20y0 = ay2 < ay0 ? ay2 : ay0, e20y1 = ay2 > ay0 ? ay2 : ay0;
+  const e20z0 = az2 < az0 ? az2 : az0, e20z1 = az2 > az0 ? az2 : az0;
+  dx = bMinX > e20x1 ? bMinX - e20x1 : e20x0 > bMaxX ? e20x0 - bMaxX : 0;
+  dy = bMinY > e20y1 ? bMinY - e20y1 : e20y0 > bMaxY ? e20y0 - bMaxY : 0;
+  dz = bMinZ > e20z1 ? bMinZ - e20z1 : e20z0 > bMaxZ ? e20z0 - bMaxZ : 0;
+  const t20 = dx * dx + dy * dy + dz * dz < best;
+
+  if (!t01 && !t12 && !t20) return best;
+
+  const f01x0 = bx0 < bx1 ? bx0 : bx1, f01x1 = bx0 > bx1 ? bx0 : bx1;
+  const f01y0 = by0 < by1 ? by0 : by1, f01y1 = by0 > by1 ? by0 : by1;
+  const f01z0 = bz0 < bz1 ? bz0 : bz1, f01z1 = bz0 > bz1 ? bz0 : bz1;
+  const f12x0 = bx1 < bx2 ? bx1 : bx2, f12x1 = bx1 > bx2 ? bx1 : bx2;
+  const f12y0 = by1 < by2 ? by1 : by2, f12y1 = by1 > by2 ? by1 : by2;
+  const f12z0 = bz1 < bz2 ? bz1 : bz2, f12z1 = bz1 > bz2 ? bz1 : bz2;
+  const f20x0 = bx2 < bx0 ? bx2 : bx0, f20x1 = bx2 > bx0 ? bx2 : bx0;
+  const f20y0 = by2 < by0 ? by2 : by0, f20y1 = by2 > by0 ? by2 : by0;
+  const f20z0 = bz2 < bz0 ? bz2 : bz0, f20z1 = bz2 > bz0 ? bz2 : bz0;
+
+  if (t01) {
+    dx = f01x0 > e01x1 ? f01x0 - e01x1 : e01x0 > f01x1 ? e01x0 - f01x1 : 0;
+    dy = f01y0 > e01y1 ? f01y0 - e01y1 : e01y0 > f01y1 ? e01y0 - f01y1 : 0;
+    dz = f01z0 > e01z1 ? f01z0 - e01z1 : e01z0 > f01z1 ? e01z0 - f01z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
+    dx = f12x0 > e01x1 ? f12x0 - e01x1 : e01x0 > f12x1 ? e01x0 - f12x1 : 0;
+    dy = f12y0 > e01y1 ? f12y0 - e01y1 : e01y0 > f12y1 ? e01y0 - f12y1 : 0;
+    dz = f12z0 > e01z1 ? f12z0 - e01z1 : e01z0 > f12z1 ? e01z0 - f12z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax0, ay0, az0, ax1, ay1, az1, bx1, by1, bz1, bx2, by2, bz2, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
+    dx = f20x0 > e01x1 ? f20x0 - e01x1 : e01x0 > f20x1 ? e01x0 - f20x1 : 0;
+    dy = f20y0 > e01y1 ? f20y0 - e01y1 : e01y0 > f20y1 ? e01y0 - f20y1 : 0;
+    dz = f20z0 > e01z1 ? f20z0 - e01z1 : e01z0 > f20z1 ? e01z0 - f20z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax0, ay0, az0, ax1, ay1, az1, bx2, by2, bz2, bx0, by0, bz0, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
   }
-  if (segAabbDistSq(ax0, ay0, az0, ax1, ay1, az1, bx1, by1, bz1, bx2, by2, bz2) < best) {
-    d2 = closestSegmentSegment(ax0, ay0, az0, ax1, ay1, az1, bx1, by1, bz1, bx2, by2, bz2, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+  if (t12) {
+    dx = f01x0 > e12x1 ? f01x0 - e12x1 : e12x0 > f01x1 ? e12x0 - f01x1 : 0;
+    dy = f01y0 > e12y1 ? f01y0 - e12y1 : e12y0 > f01y1 ? e12y0 - f01y1 : 0;
+    dz = f01z0 > e12z1 ? f01z0 - e12z1 : e12z0 > f01z1 ? e12z0 - f01z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
+    dx = f12x0 > e12x1 ? f12x0 - e12x1 : e12x0 > f12x1 ? e12x0 - f12x1 : 0;
+    dy = f12y0 > e12y1 ? f12y0 - e12y1 : e12y0 > f12y1 ? e12y0 - f12y1 : 0;
+    dz = f12z0 > e12z1 ? f12z0 - e12z1 : e12z0 > f12z1 ? e12z0 - f12z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax1, ay1, az1, ax2, ay2, az2, bx1, by1, bz1, bx2, by2, bz2, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
+    dx = f20x0 > e12x1 ? f20x0 - e12x1 : e12x0 > f20x1 ? e12x0 - f20x1 : 0;
+    dy = f20y0 > e12y1 ? f20y0 - e12y1 : e12y0 > f20y1 ? e12y0 - f20y1 : 0;
+    dz = f20z0 > e12z1 ? f20z0 - e12z1 : e12z0 > f20z1 ? e12z0 - f20z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax1, ay1, az1, ax2, ay2, az2, bx2, by2, bz2, bx0, by0, bz0, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
   }
-  if (segAabbDistSq(ax0, ay0, az0, ax1, ay1, az1, bx2, by2, bz2, bx0, by0, bz0) < best) {
-    d2 = closestSegmentSegment(ax0, ay0, az0, ax1, ay1, az1, bx2, by2, bz2, bx0, by0, bz0, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
-  }
-  if (segAabbDistSq(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1) < best) {
-    d2 = closestSegmentSegment(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
-  }
-  if (segAabbDistSq(ax1, ay1, az1, ax2, ay2, az2, bx1, by1, bz1, bx2, by2, bz2) < best) {
-    d2 = closestSegmentSegment(ax1, ay1, az1, ax2, ay2, az2, bx1, by1, bz1, bx2, by2, bz2, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
-  }
-  if (segAabbDistSq(ax1, ay1, az1, ax2, ay2, az2, bx2, by2, bz2, bx0, by0, bz0) < best) {
-    d2 = closestSegmentSegment(ax1, ay1, az1, ax2, ay2, az2, bx2, by2, bz2, bx0, by0, bz0, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
-  }
-  if (segAabbDistSq(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1) < best) {
-    d2 = closestSegmentSegment(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
-  }
-  if (segAabbDistSq(ax2, ay2, az2, ax0, ay0, az0, bx1, by1, bz1, bx2, by2, bz2) < best) {
-    d2 = closestSegmentSegment(ax2, ay2, az2, ax0, ay0, az0, bx1, by1, bz1, bx2, by2, bz2, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
-  }
-  if (segAabbDistSq(ax2, ay2, az2, ax0, ay0, az0, bx2, by2, bz2, bx0, by0, bz0) < best) {
-    d2 = closestSegmentSegment(ax2, ay2, az2, ax0, ay0, az0, bx2, by2, bz2, bx0, by0, bz0, tmpPtA, tmpPtB);
-    if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+  if (t20) {
+    dx = f01x0 > e20x1 ? f01x0 - e20x1 : e20x0 > f01x1 ? e20x0 - f01x1 : 0;
+    dy = f01y0 > e20y1 ? f01y0 - e20y1 : e20y0 > f01y1 ? e20y0 - f01y1 : 0;
+    dz = f01z0 > e20z1 ? f01z0 - e20z1 : e20z0 > f01z1 ? e20z0 - f01z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
+    dx = f12x0 > e20x1 ? f12x0 - e20x1 : e20x0 > f12x1 ? e20x0 - f12x1 : 0;
+    dy = f12y0 > e20y1 ? f12y0 - e20y1 : e20y0 > f12y1 ? e20y0 - f12y1 : 0;
+    dz = f12z0 > e20z1 ? f12z0 - e20z1 : e20z0 > f12z1 ? e20z0 - f12z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax2, ay2, az2, ax0, ay0, az0, bx1, by1, bz1, bx2, by2, bz2, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
+    dx = f20x0 > e20x1 ? f20x0 - e20x1 : e20x0 > f20x1 ? e20x0 - f20x1 : 0;
+    dy = f20y0 > e20y1 ? f20y0 - e20y1 : e20y0 > f20y1 ? e20y0 - f20y1 : 0;
+    dz = f20z0 > e20z1 ? f20z0 - e20z1 : e20z0 > f20z1 ? e20z0 - f20z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < best) {
+      d2 = closestSegmentSegment(ax2, ay2, az2, ax0, ay0, az0, bx2, by2, bz2, bx0, by0, bz0, tmpPtA, tmpPtB);
+      if (d2 < best) { best = d2; outA[0] = tmpPtA[0]; outA[1] = tmpPtA[1]; outA[2] = tmpPtA[2]; outB[0] = tmpPtB[0]; outB[1] = tmpPtB[1]; outB[2] = tmpPtB[2]; }
+    }
   }
   return best;
 }
@@ -1295,12 +1466,45 @@ export function minDistanceBetweenBvhs(
   b: ContactStopBvh,
   upperBound = Infinity,
 ): BvhDistanceResult {
-  return minDistanceBetweenBvhsInternal(a, offsetA, b, upperBound, -1, false, 0, 0, 0, -1, -1);
+  minDistanceBetweenBvhsInternal(
+    a, offsetA[0], offsetA[1], offsetA[2], b,
+    upperBound, -1, false, 0, 0, 0, -1, -1, distResTmp,
+  );
+  return {
+    distance: distResTmp.distance,
+    pointA: [distResTmp.ax, distResTmp.ay, distResTmp.az],
+    pointB: [distResTmp.bx, distResTmp.by, distResTmp.bz],
+    normalB: [distResTmp.nx, distResTmp.ny, distResTmp.nz],
+    triB: distResTmp.triB,
+    faceB: distResTmp.faceB,
+  };
+}
+
+function finalizeDistResult(b: ContactStopBvh, bestD2: number, bestTriB: number, out: MutableDistResult): void {
+  out.distance = Math.sqrt(bestD2);
+  out.ax = distBestA[0]; out.ay = distBestA[1]; out.az = distBestA[2];
+  out.bx = distBestB[0]; out.by = distBestB[1]; out.bz = distBestB[2];
+  let nx = distBestA[0] - distBestB[0];
+  let ny = distBestA[1] - distBestB[1];
+  let nz = distBestA[2] - distBestB[2];
+  const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (nLen > EPS_LEN) {
+    const inv = 1 / nLen;
+    nx *= inv; ny *= inv; nz *= inv;
+  } else {
+    const tb3 = 3 * bestTriB;
+    nx = b.triNormals[tb3];
+    ny = b.triNormals[tb3 + 1];
+    nz = b.triNormals[tb3 + 2];
+  }
+  out.nx = nx; out.ny = ny; out.nz = nz;
+  out.triB = bestTriB;
+  out.faceB = b.triFaces[bestTriB];
 }
 
 function minDistanceBetweenBvhsInternal(
   a: ContactStopBvh,
-  offsetA: readonly [number, number, number],
+  ox: number, oy: number, oz: number,
   b: ContactStopBvh,
   upperBound: number,
   stopBelow: number,
@@ -1310,12 +1514,8 @@ function minDistanceBetweenBvhsInternal(
   dirZ: number,
   hintTriA: number,
   hintTriB: number,
-): BvhDistanceResult {
-  const ox = offsetA[0], oy = offsetA[1], oz = offsetA[2];
-  const outA: Vec3Tuple = [0, 0, 0];
-  const outB: Vec3Tuple = [0, 0, 0];
-  const bestA: Vec3Tuple = [0, 0, 0];
-  const bestB: Vec3Tuple = [0, 0, 0];
+  out: MutableDistResult,
+): void {
   let bestD2 = upperBound === Infinity ? Infinity : upperBound * upperBound;
   const stopBelow2 = stopBelow > 0 ? stopBelow * stopBelow : -1;
   let bestTriA = -1;
@@ -1323,13 +1523,19 @@ function minDistanceBetweenBvhsInternal(
 
   if (a.triangleCount === 0 || b.triangleCount === 0) {
     lastDistTriA = -1; lastDistTriB = -1;
-    return { distance: Infinity, pointA: bestA, pointB: bestB, normalB: [0, 0, 0], triB: -1, faceB: -1 };
+    out.distance = Infinity; out.ax = 0; out.ay = 0; out.az = 0;
+    out.bx = 0; out.by = 0; out.bz = 0; out.nx = 0; out.ny = 0; out.nz = 0;
+    out.triB = -1; out.faceB = -1;
+    return;
   }
 
   const rootD2 = aabbDistSq(a.box, 0, ox, oy, oz, b.box, 0);
   if (rootD2 >= bestD2) {
     lastDistTriA = -1; lastDistTriB = -1;
-    return { distance: upperBound, pointA: bestA, pointB: bestB, normalB: [0, 0, 0], triB: -1, faceB: -1 };
+    out.distance = upperBound; out.ax = 0; out.ay = 0; out.az = 0;
+    out.bx = 0; out.by = 0; out.bz = 0; out.nx = 0; out.ny = 0; out.nz = 0;
+    out.triB = -1; out.faceB = -1;
+    return;
   }
 
   const PA = a.positions, IA = a.indices, NA = a.triNormals, TBA = a.triBoxes;
@@ -1349,23 +1555,19 @@ function minDistanceBetweenBvhsInternal(
         PB[b2], PB[b2 + 1], PB[b2 + 2],
         TBA, 6 * hintTriA, ox, oy, oz,
         TBB, 6 * hintTriB,
-        outA, outB,
+        distOutA, distOutB,
         bestD2,
       );
       if (hd2 < bestD2) {
         bestD2 = hd2;
-        bestA[0] = outA[0]; bestA[1] = outA[1]; bestA[2] = outA[2];
-        bestB[0] = outB[0]; bestB[1] = outB[1]; bestB[2] = outB[2];
+        distBestA[0] = distOutA[0]; distBestA[1] = distOutA[1]; distBestA[2] = distOutA[2];
+        distBestB[0] = distOutB[0]; distBestB[1] = distOutB[1]; distBestB[2] = distOutB[2];
         bestTriA = hintTriA;
         bestTriB = hintTriB;
         if (bestD2 === 0 || (stopBelow2 > 0 && bestD2 <= stopBelow2)) {
           lastDistTriA = bestTriA; lastDistTriB = bestTriB;
-          const dist = Math.sqrt(bestD2);
-          let nx = bestA[0] - bestB[0], ny = bestA[1] - bestB[1], nz = bestA[2] - bestB[2];
-          const nLen = Math.hypot(nx, ny, nz);
-          if (nLen > EPS_LEN) { nx /= nLen; ny /= nLen; nz /= nLen; }
-          else { nx = b.triNormals[3 * bestTriB]; ny = b.triNormals[3 * bestTriB + 1]; nz = b.triNormals[3 * bestTriB + 2]; }
-          return { distance: dist, pointA: bestA, pointB: bestB, normalB: [nx, ny, nz], triB: bestTriB, faceB: b.triFaces[bestTriB] };
+          finalizeDistResult(b, bestD2, bestTriB, out);
+          return;
         }
       }
     }
@@ -1407,23 +1609,19 @@ function minDistanceBetweenBvhsInternal(
             PB[b2], PB[b2 + 1], PB[b2 + 2],
             TBA, 6 * ta, ox, oy, oz,
             TBB, 6 * tb,
-            outA, outB,
+            distOutA, distOutB,
             bestD2,
           );
           if (d2 < bestD2) {
             bestD2 = d2;
-            bestA[0] = outA[0]; bestA[1] = outA[1]; bestA[2] = outA[2];
-            bestB[0] = outB[0]; bestB[1] = outB[1]; bestB[2] = outB[2];
+            distBestA[0] = distOutA[0]; distBestA[1] = distOutA[1]; distBestA[2] = distOutA[2];
+            distBestB[0] = distOutB[0]; distBestB[1] = distOutB[1]; distBestB[2] = distOutB[2];
             bestTriA = ta;
             bestTriB = tb;
             if (bestD2 === 0 || (stopBelow2 > 0 && bestD2 <= stopBelow2)) {
               lastDistTriA = bestTriA; lastDistTriB = bestTriB;
-              const dist = Math.sqrt(bestD2);
-              let nx = bestA[0] - bestB[0], ny = bestA[1] - bestB[1], nz = bestA[2] - bestB[2];
-              const nLen = Math.hypot(nx, ny, nz);
-              if (nLen > EPS_LEN) { nx /= nLen; ny /= nLen; nz /= nLen; }
-              else { nx = b.triNormals[3 * tb]; ny = b.triNormals[3 * tb + 1]; nz = b.triNormals[3 * tb + 2]; }
-              return { distance: dist, pointA: bestA, pointB: bestB, normalB: [nx, ny, nz], triB: tb, faceB: b.triFaces[tb] };
+              finalizeDistResult(b, bestD2, bestTriB, out);
+              return;
             }
           }
         }
@@ -1455,21 +1653,93 @@ function minDistanceBetweenBvhsInternal(
   lastDistTriA = bestTriA;
   lastDistTriB = bestTriB;
   if (bestTriB < 0) {
-    return { distance: upperBound, pointA: bestA, pointB: bestB, normalB: [0, 0, 0], triB: -1, faceB: -1 };
+    out.distance = upperBound; out.ax = 0; out.ay = 0; out.az = 0;
+    out.bx = 0; out.by = 0; out.bz = 0; out.nx = 0; out.ny = 0; out.nz = 0;
+    out.triB = -1; out.faceB = -1;
+    return;
   }
-  const dist = Math.sqrt(bestD2);
-  let nx = bestA[0] - bestB[0];
-  let ny = bestA[1] - bestB[1];
-  let nz = bestA[2] - bestB[2];
-  const nLen = Math.hypot(nx, ny, nz);
-  if (nLen > EPS_LEN) {
-    nx /= nLen; ny /= nLen; nz /= nLen;
-  } else {
-    nx = b.triNormals[3 * bestTriB];
-    ny = b.triNormals[3 * bestTriB + 1];
-    nz = b.triNormals[3 * bestTriB + 2];
+  finalizeDistResult(b, bestD2, bestTriB, out);
+}
+
+function evalClearanceDist(
+  a: ContactStopBvh,
+  ox: number, oy: number, oz: number,
+  b: ContactStopBvh,
+  dx: number, dy: number, dz: number,
+  t: number,
+  cap: number,
+  out: MutableDistResult,
+): void {
+  minDistanceBetweenBvhsInternal(
+    a, ox + t * dx, oy + t * dy, oz + t * dz, b,
+    cap, -1, true, dx, dy, dz, hintPair[0], hintPair[1], out,
+  );
+  if (lastDistTriA >= 0 && lastDistTriB >= 0) {
+    hintPair[0] = lastDistTriA;
+    hintPair[1] = lastDistTriB;
   }
-  return { distance: dist, pointA: bestA, pointB: bestB, normalB: [nx, ny, nz], triB: bestTriB, faceB: b.triFaces[bestTriB] };
+}
+
+/** Safeguarded secant + stall-bisection solver (preserves superlinear convergence near endpoints). */
+function solveClearanceRoot(
+  a: ContactStopBvh,
+  ox: number, oy: number, oz: number,
+  b: ContactStopBvh,
+  dx: number, dy: number, dz: number,
+  clearanceMm: number,
+  loInit: number,
+  dLoInit: number,
+  hiInit: number,
+  hiInitFromResHi: boolean,
+  best: SweptTriBest,
+): void {
+  let lo = loInit;
+  let dLo = dLoInit;
+  let hi = hiInit;
+  let hiRes = hiInitFromResHi ? distResHi : distResLo;
+  let curTmp = hiRes === distResHi ? distResLo : distResHi;
+  let dHi = hiRes.distance;
+  let loStall = 0;
+  let hiStall = 0;
+
+  for (let iter = 0; iter < 12 && hi - lo > 3e-4; iter++) {
+    const span = hi - lo;
+    let mid = 0.5 * (lo + hi);
+    // Secant interpolation when both endpoints have finite true distances bracketing clearanceMm
+    if (loStall < 2 && hiStall < 2 && dLo > clearanceMm && dHi < clearanceMm && Number.isFinite(dLo) && dLo < clearanceMm + 8) {
+      const secant = lo + ((dLo - clearanceMm) / (dLo - dHi)) * span;
+      const pad = span * 0.005 < 1e-5 ? span * 0.005 : 1e-5;
+      mid = secant < lo + pad ? lo + pad : secant > hi - pad ? hi - pad : secant;
+    }
+    evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, mid, clearanceMm + (span < 2 ? span : 2) + 1e-3, curTmp);
+    if (curTmp.triB >= 0 && Math.abs(curTmp.distance - clearanceMm) <= 2e-4) {
+      hi = mid;
+      hiRes = curTmp;
+      break;
+    }
+    if (curTmp.triB >= 0 && curTmp.distance < clearanceMm) {
+      hi = mid;
+      dHi = curTmp.distance;
+      const oldHi = hiRes;
+      hiRes = curTmp;
+      curTmp = oldHi;
+      hiStall = 0;
+      loStall++;
+    } else {
+      lo = mid;
+      dLo = curTmp.triB >= 0 ? curTmp.distance : Infinity;
+      loStall = 0;
+      hiStall++;
+    }
+  }
+  if (hiRes.triB >= 0) {
+    recordSweptHit(
+      best, hi,
+      hiRes.bx, hiRes.by, hiRes.bz,
+      hiRes.nx, hiRes.ny, hiRes.nz,
+      b.key, hiRes.faceB,
+    );
+  }
 }
 
 /**
@@ -1485,134 +1755,82 @@ function advanceToClearance(
   ox: number, oy: number, oz: number,
   b: ContactStopBvh,
   dx: number, dy: number, dz: number,
-  ux: number, uy: number, uz: number,
-  vx: number, vy: number, vz: number,
   maxT: number,
   clearanceMm: number,
   best: SweptTriBest,
   knownZeroT: number,
 ): void {
-  const upperLimit = Math.min(maxT, best.t);
-  const range = sweptAabbRange(a.box, 0, ox, oy, oz, b.box, 0, dx, dy, dz, upperLimit, clearanceMm + 1e-4);
-  if (!range) return;
+  const upperLimit = maxT < best.t ? maxT : best.t;
+  if (!sweptAabbRange(a.box, 0, ox, oy, oz, b.box, 0, dx, dy, dz, upperLimit, clearanceMm + 1e-4)) return;
+  const r0T = scratchRange[0];
+  const r1T = scratchRange[1];
 
-  let hintA = -1;
-  let hintB = -1;
-  const evalDist = (t: number, cap: number, stopBelow = -1): BvhDistanceResult => {
-    const res = minDistanceBetweenBvhsInternal(a, [ox + t * dx, oy + t * dy, oz + t * dz], b, cap, stopBelow, true, dx, dy, dz, hintA, hintB);
-    if (lastDistTriA >= 0 && lastDistTriB >= 0) {
-      hintA = lastDistTriA;
-      hintB = lastDistTriB;
-    }
-    return res;
-  };
+  hintPair[0] = -1;
+  hintPair[1] = -1;
 
   // If already within clearance at t = 0, block only when approaching b.
-  if (range[0] === 0) {
-    const r0 = evalDist(0, clearanceMm + 1e-4);
-    if (r0.triB >= 0 && r0.distance <= clearanceMm + EPS_CLEARANCE_TOL) {
-      const approach = dx * r0.normalB[0] + dy * r0.normalB[1] + dz * r0.normalB[2];
+  if (r0T === 0) {
+    evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, 0, clearanceMm + 1e-4, distResTmp);
+    if (distResTmp.triB >= 0 && distResTmp.distance <= clearanceMm + EPS_CLEARANCE_TOL) {
+      const approach = dx * distResTmp.nx + dy * distResTmp.ny + dz * distResTmp.nz;
       if (approach < -EPS_DIR) {
         recordSweptHit(
           best, 0,
-          r0.pointB[0], r0.pointB[1], r0.pointB[2],
-          r0.normalB[0], r0.normalB[1], r0.normalB[2],
-          b.key, r0.faceB,
+          distResTmp.bx, distResTmp.by, distResTmp.bz,
+          distResTmp.nx, distResTmp.ny, distResTmp.nz,
+          b.key, distResTmp.faceB,
         );
       }
       return;
     }
   }
 
-  // Safeguarded Secant / Newton + bisection solver: converges in 2–4 calls on curved surfaces and 1–2 on planes.
-  const solveRoot = (loInit: number, dLoInit: number, hiInit: number, hiResInit: BvhDistanceResult): void => {
-    let lo = loInit;
-    let dLo = dLoInit;
-    let hi = hiInit;
-    let hiRes = hiResInit;
-    let dHi = hiRes.distance;
-    let exactAtHi = true;
-
-    for (let iter = 0; iter < 12 && hi - lo > 3e-4; iter++) {
-      let mid = 0.5 * (lo + hi);
-      // Secant interpolation when both endpoints have finite true distances bracketing clearanceMm
-      if (dLo > clearanceMm && dHi < clearanceMm && Number.isFinite(dLo) && dLo < clearanceMm + 8) {
-        const secant = lo + ((dLo - clearanceMm) / (dLo - dHi)) * (hi - lo);
-        const pad = 0.1 * (hi - lo);
-        mid = secant < lo + pad ? lo + pad : secant > hi - pad ? hi - pad : secant;
-      }
-      const res = evalDist(mid, clearanceMm + Math.min(hi - lo, 2) + 1e-3);
-      if (res.triB >= 0 && Math.abs(res.distance - clearanceMm) <= 2e-4) {
-        hi = mid;
-        hiRes = res;
-        exactAtHi = true;
-        break;
-      }
-      if (res.triB >= 0 && res.distance < clearanceMm) {
-        hi = mid;
-        hiRes = res;
-        dHi = res.distance;
-        exactAtHi = true;
-      } else {
-        lo = mid;
-        dLo = res.triB >= 0 ? res.distance : Infinity;
-      }
-    }
-    const chosen = exactAtHi ? hiRes : evalDist(hi, clearanceMm + 1e-2);
-    if (chosen.triB >= 0) {
-      recordSweptHit(
-        best, hi,
-        chosen.pointB[0], chosen.pointB[1], chosen.pointB[2],
-        chosen.normalB[0], chosen.normalB[1], chosen.normalB[2],
-        b.key, chosen.faceB,
-      );
-    }
-  };
-
-  const zeroT = knownZeroT;
-
-  if (zeroT <= upperLimit) {
-    const tHi = Math.max(range[0], Math.min(upperLimit, zeroT - clearanceMm));
-    const resHi = evalDist(tHi, clearanceMm + 1e-3);
-    if (resHi.triB >= 0 && Math.abs(resHi.distance - clearanceMm) <= 2e-4) {
+  if (knownZeroT <= upperLimit) {
+    const tHi = Math.max(r0T, Math.min(upperLimit, knownZeroT - clearanceMm));
+    evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, tHi, clearanceMm + 1e-3, distResHi);
+    if (distResHi.triB >= 0 && Math.abs(distResHi.distance - clearanceMm) <= 2e-4) {
       recordSweptHit(
         best, tHi,
-        resHi.pointB[0], resHi.pointB[1], resHi.pointB[2],
-        resHi.normalB[0], resHi.normalB[1], resHi.normalB[2],
-        b.key, resHi.faceB,
+        distResHi.bx, distResHi.by, distResHi.bz,
+        distResHi.nx, distResHi.ny, distResHi.nz,
+        b.key, distResHi.faceB,
       );
       return;
     }
-    if (resHi.triB >= 0 && resHi.distance < clearanceMm) {
+    if (distResHi.triB >= 0 && distResHi.distance < clearanceMm) {
       // Newton jump using surface normal slope; converges in 1–2 evaluations on planes, ramps, and cylinders.
-      const approach = -(dx * resHi.normalB[0] + dy * resHi.normalB[1] + dz * resHi.normalB[2]);
+      const approach = -(dx * distResHi.nx + dy * distResHi.ny + dz * distResHi.nz);
       if (approach > 0.15) {
-        const guess = Math.max(range[0], tHi - (clearanceMm - resHi.distance) / approach);
-        const rGuess = evalDist(guess, clearanceMm + Math.min(tHi - guess, 2) + 1e-3);
-        if (rGuess.triB >= 0 && Math.abs(rGuess.distance - clearanceMm) <= 2e-4) {
+        const guess = Math.max(r0T, tHi - (clearanceMm - distResHi.distance) / approach);
+        evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, guess, clearanceMm + Math.min(tHi - guess, 2) + 1e-3, distResLo);
+        if (distResLo.triB >= 0 && Math.abs(distResLo.distance - clearanceMm) <= 2e-4) {
           recordSweptHit(
             best, guess,
-            rGuess.pointB[0], rGuess.pointB[1], rGuess.pointB[2],
-            rGuess.normalB[0], rGuess.normalB[1], rGuess.normalB[2],
-            b.key, rGuess.faceB,
+            distResLo.bx, distResLo.by, distResLo.bz,
+            distResLo.nx, distResLo.ny, distResLo.nz,
+            b.key, distResLo.faceB,
           );
           return;
         }
-        if (rGuess.triB >= 0 && rGuess.distance > clearanceMm) {
-          solveRoot(guess, rGuess.distance, tHi, resHi);
+        if (distResLo.triB >= 0 && distResLo.distance > clearanceMm) {
+          solveClearanceRoot(a, ox, oy, oz, b, dx, dy, dz, clearanceMm, guess, distResLo.distance, tHi, true, best);
           return;
         }
-        if (rGuess.triB >= 0 && rGuess.distance < clearanceMm) {
-          const loCand = Math.max(range[0], guess - Math.max((clearanceMm - rGuess.distance) * 3, 1));
-          const rLo = evalDist(loCand, clearanceMm + 2);
-          solveRoot(rLo.triB >= 0 && rLo.distance <= clearanceMm ? range[0] : loCand, rLo.distance, guess, rGuess);
+        if (distResLo.triB >= 0 && distResLo.distance < clearanceMm) {
+          const loCand = Math.max(r0T, guess - Math.max((clearanceMm - distResLo.distance) * 3, 1));
+          evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, loCand, clearanceMm + 2, distResTmp);
+          solveClearanceRoot(
+            a, ox, oy, oz, b, dx, dy, dz, clearanceMm,
+            distResTmp.triB >= 0 && distResTmp.distance <= clearanceMm ? r0T : loCand,
+            distResTmp.distance, guess, false, best,
+          );
           return;
         }
       }
-      const loCand = Math.max(range[0], tHi - Math.max(clearanceMm * 3, 2));
-      const resLo = evalDist(loCand, clearanceMm + 2);
-      const lo = resLo.triB >= 0 && resLo.distance <= clearanceMm ? range[0] : loCand;
-      solveRoot(lo, resLo.distance, tHi, resHi);
+      const loCand = Math.max(r0T, tHi - Math.max(clearanceMm * 3, 2));
+      evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, loCand, clearanceMm + 2, distResTmp);
+      const lo = distResTmp.triB >= 0 && distResTmp.distance <= clearanceMm ? r0T : loCand;
+      solveClearanceRoot(a, ox, oy, oz, b, dx, dy, dz, clearanceMm, lo, distResTmp.distance, tHi, true, best);
       return;
     }
   }
@@ -1621,17 +1839,19 @@ function advanceToClearance(
   // Use midpoint 1-Lipschitz branch-and-bound on [tStart, tEnd]:
   // a single eval at mid with cap = clearanceMm + halfSpan + eps certifies the ENTIRE interval clear
   // whenever d(mid) > clearanceMm + halfSpan, keeping `cap` tight for fast BVH pruning.
-  const tStart = range[0];
-  const tEnd = Math.min(range[1], upperLimit);
+  const tStart = r0T;
+  const tEnd = r1T < upperLimit ? r1T : upperLimit;
   if (tEnd < tStart) return;
 
   // Stack of [ta, tb] intervals processed left-first.
-  const stack: number[] = [tStart, tEnd];
+  let stackTop = 0;
+  advBuf.stack[stackTop++] = tStart;
+  advBuf.stack[stackTop++] = tEnd;
   let evals = 0;
   const MAX_EVALS = 14;
-  while (stack.length > 0 && evals < MAX_EVALS) {
-    const tb = stack.pop()!;
-    const ta = stack.pop()!;
+  while (stackTop > 0 && evals < MAX_EVALS) {
+    const tb = advBuf.stack[--stackTop];
+    const ta = advBuf.stack[--stackTop];
     if (ta > best.t + TIE_EPS) continue;
     const tbClip = tb < best.t ? tb : best.t;
     if (tbClip < ta) continue;
@@ -1639,42 +1859,46 @@ function advanceToClearance(
     const half = 0.5 * (tbClip - ta);
     const tm = ta + half;
     const cap = clearanceMm + half + 1e-3;
-    const rm = evalDist(tm, cap);
+    evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, tm, cap, distResHi);
     evals++;
 
-    if (rm.triB < 0 || rm.distance > clearanceMm + half + EPS_CLEARANCE_TOL) {
+    if (distResHi.triB < 0 || distResHi.distance > clearanceMm + half + EPS_CLEARANCE_TOL) {
       // 1-Lipschitz certifies d(t) > clearanceMm everywhere on [ta, tbClip].
       continue;
     }
 
-    if (rm.distance <= clearanceMm) {
+    if (distResHi.distance <= clearanceMm) {
       // Found a point inside clearance: check ta to bracket the earliest crossing cleanly.
-      const rA = evalDist(ta, clearanceMm + half + 1e-3);
-      if (rA.triB >= 0 && rA.distance <= clearanceMm + EPS_CLEARANCE_TOL) {
-        const approach = dx * rA.normalB[0] + dy * rA.normalB[1] + dz * rA.normalB[2];
-        if (approach < -EPS_DIR || rA.distance < clearanceMm - EPS_CLEARANCE_TOL) {
+      evalClearanceDist(a, ox, oy, oz, b, dx, dy, dz, ta, clearanceMm + half + 1e-3, distResTmp);
+      if (distResTmp.triB >= 0 && distResTmp.distance <= clearanceMm + EPS_CLEARANCE_TOL) {
+        const approach = dx * distResTmp.nx + dy * distResTmp.ny + dz * distResTmp.nz;
+        if (approach < -EPS_DIR || distResTmp.distance < clearanceMm - EPS_CLEARANCE_TOL) {
           recordSweptHit(
             best, ta,
-            rA.pointB[0], rA.pointB[1], rA.pointB[2],
-            rA.normalB[0], rA.normalB[1], rA.normalB[2],
-            b.key, rA.faceB,
+            distResTmp.bx, distResTmp.by, distResTmp.bz,
+            distResTmp.nx, distResTmp.ny, distResTmp.nz,
+            b.key, distResTmp.faceB,
           );
           return;
         }
       }
-      solveRoot(ta, rA.triB >= 0 ? rA.distance : Infinity, tm, rm);
+      solveClearanceRoot(
+        a, ox, oy, oz, b, dx, dy, dz, clearanceMm,
+        ta, distResTmp.triB >= 0 ? distResTmp.distance : Infinity, tm, true, best,
+      );
       return;
     }
 
     if (half <= 0.05) continue;
     // Narrow [ta, tbClip] using the exact 1-Lipschitz exclusion zone around tm:
-    // d(t) > clearanceMm for all |t - tm| < (rm.distance - clearanceMm).
-    const safeRad = Math.max(0, rm.distance - clearanceMm - EPS_CLEARANCE_TOL);
+    // d(t) > clearanceMm for all |t - tm| < (distResHi.distance - clearanceMm).
+    const safeRad = Math.max(0, distResHi.distance - clearanceMm - EPS_CLEARANCE_TOL);
     const leftEnd = tm - safeRad;
     const rightStart = tm + safeRad;
     // Push right then left so earlier t is explored first.
-    if (rightStart < tbClip - 0.02) stack.push(rightStart, tbClip);
-    if (leftEnd > ta + 0.02) stack.push(ta, leftEnd);
+    if (stackTop + 4 > advBuf.cap) growAdvStack();
+    if (rightStart < tbClip - 0.02) { advBuf.stack[stackTop++] = rightStart; advBuf.stack[stackTop++] = tbClip; }
+    if (leftEnd > ta + 0.02) { advBuf.stack[stackTop++] = ta; advBuf.stack[stackTop++] = leftEnd; }
   }
 }
 
@@ -1684,8 +1908,10 @@ function advanceToClearance(
 export function querySweptContact(input: SweptContactQueryInput): SweptContactHit {
   const tStart = nowMs();
   const clearanceMm = Number.isFinite(input.clearanceMm) ? Math.max(0, input.clearanceMm!) : 0;
-  const startOffset = input.startOffset ?? [0, 0, 0];
-  const ox = startOffset[0], oy = startOffset[1], oz = startOffset[2];
+  const startOffset = input.startOffset;
+  const ox = startOffset ? startOffset[0] : 0;
+  const oy = startOffset ? startOffset[1] : 0;
+  const oz = startOffset ? startOffset[2] : 0;
 
   let dx = 0, dy = 0, dz = 0;
   let requestedDistance = 0;
@@ -1724,11 +1950,24 @@ export function querySweptContact(input: SweptContactQueryInput): SweptContactHi
     };
   }
 
-  const movingList = Array.isArray(input.moving) ? input.moving : [input.moving];
-  const movingBvhs = movingList.map(getCachedContactStopBvh);
-  const obstacleBvhs = input.obstacles.map(getCachedContactStopBvh);
+  scratchMovingBvhs.length = 0;
+  if (Array.isArray(input.moving)) {
+    for (let i = 0; i < input.moving.length; i++) {
+      scratchMovingBvhs.push(getCachedContactStopBvh(input.moving[i]));
+    }
+  } else {
+    scratchMovingBvhs.push(getCachedContactStopBvh(input.moving as ContactStopMesh | ContactStopBvh));
+  }
+  scratchObstacleBvhs.length = 0;
+  for (let i = 0; i < input.obstacles.length; i++) {
+    scratchObstacleBvhs.push(getCachedContactStopBvh(input.obstacles[i]));
+  }
 
-  if (movingBvhs.length === 0 || obstacleBvhs.length === 0) {
+  const mLen = scratchMovingBvhs.length;
+  const oLen = scratchObstacleBvhs.length;
+  if (mLen === 0 || oLen === 0) {
+    scratchMovingBvhs.length = 0;
+    scratchObstacleBvhs.length = 0;
     const clampedDelta: Vec3Tuple = [dx * requestedDistance, dy * requestedDistance, dz * requestedDistance];
     return {
       tHit: requestedDistance,
@@ -1747,12 +1986,14 @@ export function querySweptContact(input: SweptContactQueryInput): SweptContactHi
   }
 
   // Step 1: Defensive check for strict initial interpenetration at t = 0.
-  for (let mi = 0; mi < movingBvhs.length; mi++) {
-    const mv = movingBvhs[mi];
-    for (let oi = 0; oi < obstacleBvhs.length; oi++) {
-      const ob = obstacleBvhs[oi];
+  for (let mi = 0; mi < mLen; mi++) {
+    const mv = scratchMovingBvhs[mi];
+    for (let oi = 0; oi < oLen; oi++) {
+      const ob = scratchObstacleBvhs[oi];
       const pen = detectInitialPenetration(mv, ox, oy, oz, ob, dx, dy, dz);
       if (pen) {
+        scratchMovingBvhs.length = 0;
+        scratchObstacleBvhs.length = 0;
         return {
           tHit: 0,
           t_hit: 0,
@@ -1772,21 +2013,31 @@ export function querySweptContact(input: SweptContactQueryInput): SweptContactHi
   }
 
   // Step 2: Broadphase filter and sort obstacle candidates by swept AABB entry time.
-  const candidates: { mv: ContactStopBvh; ob: ContactStopBvh; enterT: number }[] = [];
-  for (let mi = 0; mi < movingBvhs.length; mi++) {
-    const mv = movingBvhs[mi];
+  let candCount = 0;
+  const padBroad = clearanceMm + 1e-4;
+  for (let mi = 0; mi < mLen; mi++) {
+    const mv = scratchMovingBvhs[mi];
     if (mv.triangleCount === 0) continue;
-    for (let oi = 0; oi < obstacleBvhs.length; oi++) {
-      const ob = obstacleBvhs[oi];
+    for (let oi = 0; oi < oLen; oi++) {
+      const ob = scratchObstacleBvhs[oi];
       if (ob.triangleCount === 0) continue;
-      const enterT = sweptAabbEnter(mv.box, 0, ox, oy, oz, ob.box, 0, dx, dy, dz, requestedDistance, clearanceMm + 1e-4);
+      const enterT = sweptAabbEnter(mv.box, 0, ox, oy, oz, ob.box, 0, dx, dy, dz, requestedDistance, padBroad);
       if (enterT !== Infinity) {
-        candidates.push({ mv, ob, enterT });
+        if (candCount >= candBuf.cap) growCand(candCount + 1);
+        candBuf.mv[candCount] = mv;
+        candBuf.ob[candCount] = ob;
+        candBuf.enterT[candCount] = enterT;
+        candBuf.zeroT[candCount] = Infinity;
+        candBuf.order[candCount] = candCount;
+        candCount++;
       }
     }
   }
 
-  if (candidates.length === 0) {
+  scratchMovingBvhs.length = 0;
+  scratchObstacleBvhs.length = 0;
+
+  if (candCount === 0) {
     const clampedDelta: Vec3Tuple = [dx * requestedDistance, dy * requestedDistance, dz * requestedDistance];
     return {
       tHit: requestedDistance,
@@ -1804,79 +2055,80 @@ export function querySweptContact(input: SweptContactQueryInput): SweptContactHi
     };
   }
 
-  candidates.sort((a, b) => a.enterT - b.enterT);
-  const [ux, uy, uz, vx, vy, vz] = perpBasis(dx, dy, dz);
+  for (let i = 1; i < candCount; i++) {
+    const idx = candBuf.order[i];
+    const keyT = candBuf.enterT[idx];
+    let j = i - 1;
+    while (j >= 0 && candBuf.enterT[candBuf.order[j]] > keyT) {
+      candBuf.order[j + 1] = candBuf.order[j];
+      j--;
+    }
+    candBuf.order[j + 1] = idx;
+  }
 
-  const best: SweptTriBest = {
-    t: requestedDistance,
-    px: 0, py: 0, pz: 0,
-    nx: 0, ny: 0, nz: 0,
-    hitKey: null,
-    hitFace: -1,
-    tieCount: 0,
-    tieSumX: 0, tieSumY: 0, tieSumZ: 0,
-  };
+  computePerpBasis(dx, dy, dz);
+  const ux = scratchBasis[0], uy = scratchBasis[1], uz = scratchBasis[2];
+  const vx = scratchBasis[3], vy = scratchBasis[4], vz = scratchBasis[5];
+
+  const best = scratchBest;
+  resetSweptTriBest(best, requestedDistance);
 
   // Step 3: Exact narrowphase swept contact per broadphase-surviving obstacle pair.
   if (clearanceMm > 0) {
     // Tightening pass: run fast zero-clearance sweep once per candidate so we never repeat sweepBvhPair.
-    const candZeroT = new Float64Array(candidates.length).fill(Infinity);
-    const zeroBest: SweptTriBest = {
-      t: requestedDistance,
-      px: 0, py: 0, pz: 0,
-      nx: 0, ny: 0, nz: 0,
-      hitKey: null,
-      hitFace: -1,
-      tieCount: 0,
-      tieSumX: 0, tieSumY: 0, tieSumZ: 0,
-    };
-    for (let i = 0; i < candidates.length; i++) {
-      const { mv, ob, enterT } = candidates[i];
-      if (enterT > zeroBest.t + TIE_EPS) break;
-      const pairBest: SweptTriBest = {
-        t: zeroBest.t,
-        px: 0, py: 0, pz: 0,
-        nx: 0, ny: 0, nz: 0,
-        hitKey: null,
-        hitFace: -1,
-        tieCount: 0,
-        tieSumX: 0, tieSumY: 0, tieSumZ: 0,
-      };
-      sweepBvhPair(mv, ox, oy, oz, ob, dx, dy, dz, ux, uy, uz, vx, vy, vz, pairBest);
+    const zeroBest = scratchZeroBest;
+    resetSweptTriBest(zeroBest, requestedDistance);
+    const pairBest = scratchPairBest;
+    let winnerSortedPos = -1;
+
+    for (let i = 0; i < candCount; i++) {
+      const idx = candBuf.order[i];
+      if (candBuf.enterT[idx] > zeroBest.t + TIE_EPS) break;
+      resetSweptTriBest(pairBest, zeroBest.t);
+      sweepBvhPair(candBuf.mv[idx]!, ox, oy, oz, candBuf.ob[idx]!, dx, dy, dz, ux, uy, uz, vx, vy, vz, pairBest);
       if (pairBest.hitKey !== null) {
-        candZeroT[i] = pairBest.t;
+        candBuf.zeroT[idx] = pairBest.t;
         if (pairBest.t < zeroBest.t || zeroBest.hitKey === null) {
           zeroBest.t = pairBest.t;
           zeroBest.hitKey = pairBest.hitKey;
+          winnerSortedPos = i;
         }
       }
     }
+
     const maxClearanceT = zeroBest.hitKey !== null ? Math.max(0, Math.min(requestedDistance, zeroBest.t)) : requestedDistance;
     best.t = maxClearanceT;
     // Process the winning zero-clearance hit candidate FIRST to tighten `best.t` immediately before checking grazing obstacles.
-    let winnerIdx = -1;
-    if (zeroBest.hitKey !== null) {
-      for (let i = 0; i < candidates.length; i++) {
-        if (candidates[i].ob.key === zeroBest.hitKey && candZeroT[i] <= maxClearanceT + TIE_EPS) {
-          winnerIdx = i;
-          const { mv, ob } = candidates[i];
-          advanceToClearance(mv, ox, oy, oz, ob, dx, dy, dz, ux, uy, uz, vx, vy, vz, maxClearanceT, clearanceMm, best, candZeroT[i]);
-          break;
-        }
-      }
+    if (winnerSortedPos >= 0) {
+      const wIdx = candBuf.order[winnerSortedPos];
+      advanceToClearance(
+        candBuf.mv[wIdx]!, ox, oy, oz, candBuf.ob[wIdx]!, dx, dy, dz,
+        maxClearanceT, clearanceMm, best, candBuf.zeroT[wIdx],
+      );
     }
-    for (let i = 0; i < candidates.length; i++) {
-      if (i === winnerIdx) continue;
-      const { mv, ob, enterT } = candidates[i];
+    for (let i = 0; i < candCount; i++) {
+      if (i === winnerSortedPos) continue;
+      const idx = candBuf.order[i];
+      const enterT = candBuf.enterT[idx];
       if (enterT > best.t + TIE_EPS) break;
-      advanceToClearance(mv, ox, oy, oz, ob, dx, dy, dz, ux, uy, uz, vx, vy, vz, best.t, clearanceMm, best, candZeroT[i]);
+      const limitT = best.hitKey !== null && candBuf.ob[idx]!.key !== best.hitKey ? best.t - TIE_EPS : best.t;
+      if (enterT > limitT) continue;
+      advanceToClearance(
+        candBuf.mv[idx]!, ox, oy, oz, candBuf.ob[idx]!, dx, dy, dz,
+        limitT, clearanceMm, best, candBuf.zeroT[idx],
+      );
     }
   } else {
-    for (let i = 0; i < candidates.length; i++) {
-      const { mv, ob, enterT } = candidates[i];
-      if (enterT > best.t + TIE_EPS) break;
-      sweepBvhPair(mv, ox, oy, oz, ob, dx, dy, dz, ux, uy, uz, vx, vy, vz, best);
+    for (let i = 0; i < candCount; i++) {
+      const idx = candBuf.order[i];
+      if (candBuf.enterT[idx] > best.t + TIE_EPS) break;
+      sweepBvhPair(candBuf.mv[idx]!, ox, oy, oz, candBuf.ob[idx]!, dx, dy, dz, ux, uy, uz, vx, vy, vz, best);
     }
+  }
+
+  for (let i = 0; i < candCount; i++) {
+    candBuf.mv[i] = null;
+    candBuf.ob[i] = null;
   }
 
   if (best.hitKey === null) {
