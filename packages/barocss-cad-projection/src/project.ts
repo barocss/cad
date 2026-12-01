@@ -1,8 +1,10 @@
 import { projectBrepHiddenLines, type Brep, type BrepProjection, type HiddenLineOptions, type HiddenLineView } from '@barocss/cad';
-import { projectFillVisibility, type ProjectedFill } from './fill-visibility.js';
+import { preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fill-visibility.js';
+import type { ProjectedRasterFillMesh } from './raster.js';
 import { resolveFillSelections, type FillSelectionReceipt, type ProjectionFillSelection, type ResolvedFillSelections } from './fill-selection.js';
 export type { FillSelectionReceipt, ProjectionFillSelection } from './fill-selection.js';
 import { VIEW_IDS, viewsFor, type Orientation, type ViewId } from './views.js';
+export type FillMode = 'vector' | 'raster';
 export interface ProjectionCamera {
   /** Orthographic viewing direction is position - target. Distance does not set zoom. */
   position: readonly [number, number, number];
@@ -17,11 +19,21 @@ export interface ProjectionOptions extends HiddenLineOptions {
   orientation?: Orientation;
   /** Optional opaque body/face colors. Empty or omitted preserves the original projection document. */
   fills?: readonly ProjectionFillSelection[];
+  /** Fill computation mode: 'vector' (default, exact 2D polygon clipping for SVG/PNG) or 'raster' (O(T) Z-buffer meshes for fast PNG). */
+  fillMode?: FillMode;
   /** Optional higher curve tessellation for curved-boundary face fills, independent of HLR segmentsPerQuarter. */
   fillSegmentsPerQuarter?: number;
+  /** Automatically scale tessellation quality down on large multi-body assemblies (100+ parts) when segmentsPerQuarter is omitted. Default: false. */
+  adaptiveQuality?: boolean;
 }
 export interface ProjectionDiagnostic { code: string; view?: string; edge?: string; item?: string; message: string }
-export interface ProjectionView { id: string; projection: BrepProjection; fills?: readonly ProjectedFill[] }
+export interface ProjectionView {
+  id: string;
+  projection: BrepProjection;
+  fills?: readonly ProjectedFill[];
+  /** Populated when fillMode is 'raster' to allow O(T) Z-buffer PNG rendering without 2D vector clipping. */
+  rasterFills?: readonly ProjectedRasterFillMesh[];
+}
 export interface ProjectionDocument {
   /** Visibility uses sampled kernel occluders; exact SVG arcs do not imply exact visibility. */
   notes?: readonly string[];
@@ -64,18 +76,44 @@ export function projectFourViews(breps: readonly Brep[], options: Omit<Projectio
 function validVector(value: unknown): value is readonly [number, number, number] {
   return Array.isArray(value) && value.length === 3 && value.every(n => typeof n === 'number' && Number.isFinite(n));
 }
+function resolveAdaptiveSegments(breps: readonly Brep[]): number {
+  const bodies = breps.length;
+  let faces = 0;
+  for (const b of breps) faces += b.faces.length;
+  if (bodies > 150 || faces > 2500) return 4;
+  if (bodies > 60 || faces > 1200) return 6;
+  if (bodies > 16 || faces > 300) return 8;
+  return 12;
+}
 function projectSelected(breps: readonly Brep[], selected: readonly { id: string; view: HiddenLineView }[], options: ProjectionOptions, preparedFills?: ResolvedFillSelections): ProjectionDocument {
   if (options.segmentsPerQuarter !== undefined && (!Number.isInteger(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)) throw new Error('segmentsPerQuarter must be a positive integer.');
   if (options.fillSegmentsPerQuarter !== undefined && (!Number.isInteger(options.fillSegmentsPerQuarter) || options.fillSegmentsPerQuarter < 1 || options.fillSegmentsPerQuarter > 128)) throw new Error('fillSegmentsPerQuarter must be an integer from 1 to 128.');
+  const fillMode = options.fillMode ?? 'vector';
+  if (fillMode !== 'vector' && fillMode !== 'raster') throw new Error('fillMode must be "vector" or "raster".');
+  const effectiveSegments = options.segmentsPerQuarter ?? (options.adaptiveQuality ? resolveAdaptiveSegments(breps) : undefined);
+  const kernelOptions: ProjectionOptions = effectiveSegments !== undefined ? { ...options, segmentsPerQuarter: effectiveSegments } : options;
   const resolvedFills = preparedFills ?? resolveFillSelections(breps, options.fills);
+  const fillQuality = options.fillSegmentsPerQuarter ?? effectiveSegments ?? 12;
+  const rasterFills = resolvedFills && fillMode === 'raster'
+    ? breps.map((brep, bodyIndex): ProjectedRasterFillMesh => {
+      const { mesh } = preparedMeshFor(brep, fillQuality);
+      return { positions: mesh.positions, indices: mesh.indices, faces: mesh.faces, faceColors: resolvedFills.faceColors[bodyIndex] };
+    })
+    : undefined;
   const diagnostics: ProjectionDiagnostic[] = [];
   const views = selected.map(({ id, view }) => {
     if (!view || !validVector(view.toward) || !validVector(view.up) || !Number.isFinite(Math.hypot(...view.toward)) || Math.hypot(...view.toward) === 0 || !Number.isFinite(Math.hypot(...view.up)) || Math.hypot(...view.up) === 0) throw new Error('A view needs finite, nonzero toward and up directions.');
-    const projection = projectBrepHiddenLines(breps, view, options);
+    const projection = projectBrepHiddenLines(breps, view, kernelOptions);
     for (const edge of projection.edges) if (edge.pieces.some(p => p.curve.kind === 'polyline')) diagnostics.push({ code: 'POLYLINE_APPROXIMATION', view: id, edge: edge.name, message: 'The kernel supplies sampled polyline geometry for this edge or silhouette.' });
-    return resolvedFills ? { id, projection, fills: projectFillVisibility(breps, projection, resolvedFills.faceColors, { segmentsPerQuarter: options.fillSegmentsPerQuarter ?? options.segmentsPerQuarter }).fills } : { id, projection };
+    if (!resolvedFills) return { id, projection };
+    if (rasterFills) return { id, projection, rasterFills };
+    return { id, projection, fills: projectFillVisibility(breps, projection, resolvedFills.faceColors, { segmentsPerQuarter: fillQuality }).fills };
   });
   const notes = ['Visibility is computed by the kernel from tessellated faces and sampled curve probes.', 'Non-circular curves and general silhouettes can use tessellation-derived geometry.', 'SVG preserves analytic kernel arcs; PNG uses sampled arc strokes.'];
-  if (resolvedFills) notes.push('Opaque fills are clipped vectors from tessellated surface geometry and retain its approximation limits.');
+  if (resolvedFills) {
+    notes.push(fillMode === 'raster'
+      ? 'Opaque fills use direct Z-buffer mesh rasterization for fast PNG output.'
+      : 'Opaque fills are clipped vectors from tessellated surface geometry and retain its approximation limits.');
+  }
   return { views, diagnostics, notes, ...(resolvedFills ? { fillSelections: resolvedFills.receipts } : {}) };
 }

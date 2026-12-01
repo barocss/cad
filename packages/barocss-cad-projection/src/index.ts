@@ -2,7 +2,7 @@ import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad
 import type { ProjectionDocument } from './project.js';
 import { curvePoints, validateCurve } from './curves.js';
 import { encodePng } from './png.js';
-import { rasterSegment, rasterFillPolygons } from './raster.js';
+import { rasterSegment, rasterFillPolygons, rasterFillMeshes, type ProjectedRasterFillMesh } from './raster.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import { compactCoord, compactDecimalsForScale, compactFillPolygons } from './compact-fills.js';
 export { compactFillPolygons } from './compact-fills.js';
@@ -10,17 +10,23 @@ import type { ProjectedFill } from './fill-visibility.js';
 export type { ProjectedFill } from './fill-visibility.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 export type { FaceGuideStyle } from './face-guide-strokes.js';
-export { rasterSegment, rasterDepthTriangle } from './raster.js';
+export { rasterSegment, rasterDepthTriangle, rasterFillMeshes, type ProjectedRasterFillMesh, type ProjectedRasterFillFace } from './raster.js';
 export { VIEW_IDS, VIEWS, viewsFor, ORIENTATIONS, type Orientation, type ViewId } from './views.js';
 export { curvePoints } from './curves.js';
 export { encodePng } from './png.js';
 export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@barocss/cad';
 export { projectBreps, projectFourViews } from './project.js';
-export type { ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument, ProjectionView, ProjectionFillSelection, FillSelectionReceipt } from './project.js';
+export type { FillMode, ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument, ProjectionView, ProjectionFillSelection, FillSelectionReceipt } from './project.js';
 export { projectGeometry, projectGeometryFourViews, ProjectionSceneError } from './scene.js';
 export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument, SceneFillSelection } from './scene-types.js';
 export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
 export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
+export { inspectBreps, inspectionMeshesFromBreps, renderInspectionSheet } from './inspect.js';
+export type { InspectionFaceMeta, InspectionLabelMode, InspectionMesh, InspectionOptions, InspectionResult, InspectionShading, InspectionViewInput, InspectionViewStats } from './inspect.js';
+export { renderVisualDiff } from './diff.js';
+export type { VisualDiffOptions, VisualDiffResult, VisualDiffViewSummary } from './diff.js';
+export { explodeBreps, explodeProjectionItems } from './explode.js';
+export type { ExplodeOptions, ExplodedBrepsResult } from './explode.js';
 
 export interface RenderOptions {
   /** Default: 1000 × 1000 for four views; 500 × 500 for one. */
@@ -36,7 +42,19 @@ export interface RenderOptions {
   /** Emit semantic `data-item`, `data-face`, `data-edge-kind`, and `data-visible` attributes on SVG edges and fills. Default: false. */
   semanticMetadata?: boolean;
 }
-interface Cell { id: string; projection: BrepProjection; fills?: readonly ProjectedFill[]; x: number; y: number; scale: number; ox: number; oy: number }
+interface Cell {
+  id: string;
+  projection: BrepProjection;
+  fills?: readonly ProjectedFill[];
+  rasterFills?: readonly ProjectedRasterFillMesh[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  scale: number;
+  ox: number;
+  oy: number;
+}
 function layout(doc: ProjectionDocument, options: RenderOptions) {
   if (!doc.views.length || doc.views.length > 4) throw new Error('Render one to four projections.');
   const cols = doc.views.length === 1 ? 1 : 2, rows = Math.ceil(doc.views.length / cols);
@@ -44,12 +62,24 @@ function layout(doc: ProjectionDocument, options: RenderOptions) {
   if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 8192) || width * height > 32000000) throw new Error('Image dimensions must be positive integers, at most 8192 per side and 32 million pixels.');
   const cw = width / cols, ch = height / rows;
   if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= Math.min(cw, ch)) throw new Error('Padding must leave a positive drawing area in each cell.');
-  const cells: Cell[] = doc.views.map(({ id, projection, fills }, i) => {
+  const cells: Cell[] = doc.views.map(({ id, projection, fills, rasterFills }, i) => {
     const { min, max } = projection;
     if (![...min, ...max].every(Number.isFinite) || max.some((n, k) => n < min[k])) throw new Error('The projection has invalid bounds.');
     const dx = max[0] - min[0], dy = max[1] - min[1], scale = Math.min((cw - 2 * padding) / Math.max(1e-9, dx), (ch - 2 * padding) / Math.max(1e-9, dy));
     const x = (i % cols) * cw, y = Math.floor(i / cols) * ch;
-    return { id, projection, ...(fills === undefined ? {} : { fills: checkedProjectedFills(fills) }), x, y, scale, ox: x + (cw - dx * scale) / 2 - min[0] * scale, oy: y + (ch + dy * scale) / 2 + min[1] * scale };
+    return {
+      id,
+      projection,
+      ...(fills === undefined ? {} : { fills: checkedProjectedFills(fills) }),
+      ...(rasterFills === undefined ? {} : { rasterFills }),
+      x,
+      y,
+      w: cw,
+      h: ch,
+      scale,
+      ox: x + (cw - dx * scale) / 2 - min[0] * scale,
+      oy: y + (ch + dy * scale) / 2 + min[1] * scale,
+    };
   });
   return { width, height, cells };
 }
@@ -138,6 +168,9 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
   const { width, height, cells } = layout(doc, options);
   const semantic = options.semanticMetadata === true;
   const groups = cells.map(cell => {
+    if (cell.rasterFills?.length && !cell.fills) {
+      throw new Error('SVG export requires vector fills (use fillMode: "vector").');
+    }
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
     const fillInk = cell.fills?.map(fill => {
       const fillMeta = semantic ? fillSemanticAttrs(doc, fill.color) : '';
@@ -165,6 +198,7 @@ export async function renderPng(doc: ProjectionDocument, options: RenderOptions 
   const { width, height, cells } = layout(doc, options), rgba = new Uint8ClampedArray(width * height * 4).fill(255);
   for (const cell of cells) {
     if (cell.fills?.length) rasterFillPolygons(rgba, width, height, cell.fills, cell.scale, cell.ox, cell.oy);
+    else if (cell.rasterFills?.length) rasterFillMeshes(rgba, width, height, cell.rasterFills, cell.projection, cell.scale, cell.ox, cell.oy, cell.x, cell.y, cell.w, cell.h);
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;

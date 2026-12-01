@@ -1,4 +1,5 @@
 import { sampleHiddenLineCurve } from './brep-hidden-curve-sampling.js';
+import { buildTriangleBvh2D } from './brep-hidden-bvh.js';
 // Hidden-line projection of B-rep solids for 2D drawings: an orthographic view of one or more B-reps
 // as exact 2D curves, each split into visible and hidden pieces.
 //
@@ -1064,44 +1065,25 @@ function nearSeam(x: number, y: number, z: number, seam: Float64Array, radius: n
   return false;
 }
 
-/** Projected triangles (x, y, depth per corner) in a uniform grid: `covers(p, …, depth)` — any triangle over p nearer than depth. */
+/** Projected triangles (x, y, depth per corner) in a 2D+MaxZ BVH: `covers(p, …, depth)` — any triangle over p nearer than depth. */
 function triangleGrid(t: number[], face: number[], at: number[], cos: number[]) {
-  const n = t.length / 9;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let i = 0; i < t.length; i += 3) { x0 = Math.min(x0, t[i]); x1 = Math.max(x1, t[i]); y0 = Math.min(y0, t[i + 1]); y1 = Math.max(y1, t[i + 1]); }
-  const G = Math.max(4, Math.min(128, Math.round(Math.sqrt(n / 2)))), w = (x1 - x0) / G || 1, hgt = (y1 - y0) / G || 1;
-  const cells: number[][] = Array.from({ length: G * G }, () => []);
-  const cx = (x: number) => Math.min(G - 1, Math.max(0, Math.floor((x - x0) / w))), cy = (y: number) => Math.min(G - 1, Math.max(0, Math.floor((y - y0) / hgt)));
-  for (let k = 0; k < n; k++) {
-    const o = k * 9, ax = Math.min(t[o], t[o + 3], t[o + 6]), bx = Math.max(t[o], t[o + 3], t[o + 6]), ay = Math.min(t[o + 1], t[o + 4], t[o + 7]), by = Math.max(t[o + 1], t[o + 4], t[o + 7]);
-    for (let i = cx(ax); i <= cx(bx); i++) for (let j = cy(ay); j <= cy(by); j++) cells[j * G + i].push(k);
-  }
+  const bvh = buildTriangleBvh2D(t);
   return {
     inBox(ax: number, ay: number, bx: number, by: number): number[] {
-      if (!n || bx < x0 || ax > x1 || by < y0 || ay > y1) return [];
-      const found = new Set<number>();
-      for (let i = cx(ax); i <= cx(bx); i++) for (let j = cy(ay); j <= cy(by); j++) for (const k of cells[j * G + i]) {
-        const o = k * 9;
-        if (Math.max(t[o], t[o + 3], t[o + 6]) < ax || Math.min(t[o], t[o + 3], t[o + 6]) > bx || Math.max(t[o + 1], t[o + 4], t[o + 7]) < ay || Math.min(t[o + 1], t[o + 4], t[o + 7]) > by) continue;
-        found.add(k);
-      }
-      return [...found];
+      return bvh.inBox(ax, ay, bx, by);
     },
     covers(p: XY, p3: Point, depth: number, own: Own | null, adjacent?: Own) {
-      if (!n || p[0] < x0 - w || p[0] > x1 + w || p[1] < y0 - hgt || p[1] > y1 + hgt) return false;
-      for (const k of cells[cy(p[1]) * G + cx(p[0])]) {
+      if (!bvh.count) return false;
+      const px = p[0], py = p[1];
+      return bvh.visitPoint(px, py, depth, (k) => {
         const o = k * 9, ax = t[o], ay = t[o + 1], bx = t[o + 3], by = t[o + 4], qx = t[o + 6], qy = t[o + 7];
         const det = (bx - ax) * (qy - ay) - (qx - ax) * (by - ay);
-        const l1 = ((p[0] - ax) * (qy - ay) - (qx - ax) * (p[1] - ay)) / det, l2 = ((bx - ax) * (p[1] - ay) - (p[0] - ax) * (by - ay)) / det, l0 = 1 - l1 - l2;
+        const l1 = ((px - ax) * (qy - ay) - (qx - ax) * (py - ay)) / det, l2 = ((bx - ax) * (py - ay) - (px - ax) * (by - ay)) / det, l0 = 1 - l1 - l2;
         const tol = -1e-7;
-        if (l0 < tol || l1 < tol || l2 < tol) continue;
+        if (l0 < tol || l1 < tol || l2 < tol) return false;
         const z = l0 * t[o + 2] + l1 * t[o + 5] + l2 * t[o + 8];
-        if (z <= depth) continue;
-        if (own && face[k] === own.face && (z <= depth + own.eps || Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) < own.rho)) continue;
-        // A smooth silhouette can cross into its adjacent native patch's local facet
-        // envelope. Compare true perpendicular distance to the neighboring facet plane
-        // (`(z - depth) * |n_k · toward|`) against the perpendicular chord-sag bound
-        // `neighbor.eps`, while keeping tangential depth and 3D seam locality within `rho`.
+        if (z <= depth) return false;
+        if (own && face[k] === own.face && (z <= depth + own.eps || Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) < own.rho)) return false;
         let supported = false;
         for (const neighbor of own?.smooth ?? []) {
           if (face[k] !== neighbor.face) continue;
@@ -1111,13 +1093,11 @@ function triangleGrid(t: number[], face: number[], at: number[], cos: number[]) 
           if (Math.hypot(x - p3[0], y - p3[1], z3 - p3[2]) > neighbor.rho) continue;
           if (nearSeam(p3[0], p3[1], p3[2], neighbor.seam, neighbor.rho) && nearSeam(x, y, z3, neighbor.seam, neighbor.rho)) { supported = true; break; }
         }
-        if (supported) continue;
-        // Only a probe on the native tangent seam can borrow this local facet envelope.
+        if (supported) return false;
         if (adjacent && face[k] === adjacent.face && z <= depth + adjacent.eps
-          && Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) <= adjacent.rho) continue;
+          && Math.hypot(at[k * 3] - p3[0], at[k * 3 + 1] - p3[1], at[k * 3 + 2] - p3[2]) <= adjacent.rho) return false;
         return true;
-      }
-      return false;
+      });
     },
   };
 }

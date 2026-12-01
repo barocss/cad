@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  checkBrep,
+  evaluateCadPart,
+  exportStep,
+  outputOf,
+  type CadPartDocument,
+  type CadPartFeature,
+} from '@barocss/cad';
+import { projectGeometry, projectGeometryFourViews, renderPng, renderSvg } from '../src/index.js';
+
+const CAMERA = { position: [340, -420, 300], target: [20, 15, 10], up: [0, 0, 1] } as const;
+
+function doc(features: CadPartFeature[]): CadPartDocument {
+  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features };
+}
+
+async function assertProjected(name: string, document: CadPartDocument, expectOutputs = 1) {
+  const evaluated = evaluateCadPart(document);
+  assert.equal(evaluated.outputs.length, expectOutputs, `${name}: unexpected output count`);
+  const items = evaluated.outputs.map((out) => {
+    const check = checkBrep(out.brep);
+    assert.equal(check.valid, true, `${name}/${out.id}: ${check.issues.join('; ')}`);
+    return { id: out.id, kind: 'brep' as const, brep: out.brep };
+  });
+  const single = projectGeometry(items, {
+    camera: CAMERA,
+    segmentsPerQuarter: 8,
+    fills: items.map((item) => ({ item: item.id, color: '#dbeafe' })),
+  });
+  assert.equal(single.complete, true, `${name}: single projection incomplete`);
+  const svg = renderSvg(single, { width: 400, height: 320, padding: 20, hiddenLines: false });
+  assert.match(svg, /<path /);
+  const png = await renderPng(single, { width: 400, height: 320, padding: 20, hiddenLines: false });
+  const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  assert.deepEqual([dv.getUint32(16), dv.getUint32(20)], [400, 320]);
+
+  const four = projectGeometryFourViews(items, { segmentsPerQuarter: 6 });
+  assert.equal(four.complete, true, `${name}: four-view projection incomplete`);
+  assert.equal(four.views.length, 4);
+}
+
+test('authored full-round projects cleanly to SVG and PNG', async () => {
+  await assertProjected('full-round', doc([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 6] },
+    { id: 'w', kind: 'extrude', sketch: 's', height: 20 },
+    { id: 'fr', kind: 'full-round', target: 'w', faces: ['w.top'] },
+  ]));
+});
+
+test('authored face-thread projects cleanly to SVG and PNG', async () => {
+  await assertProjected('face-thread', doc([
+    { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 4 },
+    { id: 'sh', kind: 'extrude', sketch: 'c', height: 12 },
+    { id: 'th', kind: 'face-thread', target: 'sh', face: 'sh.side0', pitch: 1.25, length: 6 },
+  ]));
+});
+
+test('authored STEP import projects cleanly to SVG and PNG', async () => {
+  const base = evaluateCadPart(doc([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 14] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 8 },
+  ]));
+  const stepText = exportStep(base.outputs[0].brep);
+  await assertProjected('import', doc([
+    { id: 'imp', kind: 'import', step: stepText },
+  ]));
+});
+
+test('authored mesh projects cleanly to SVG and PNG', async () => {
+  const positions = [
+    0, 0, 0, 20, 0, 0, 20, 15, 0, 0, 15, 0,
+    0, 0, 10, 20, 0, 10, 20, 15, 10, 0, 15, 10,
+  ];
+  const indices = [
+    0, 2, 1, 0, 3, 2,
+    4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4,
+    2, 3, 7, 2, 7, 6,
+    0, 4, 7, 0, 7, 3,
+    1, 2, 6, 1, 6, 5,
+  ];
+  await assertProjected('mesh', doc([
+    { id: 'm', kind: 'mesh', positions, indices, representation: 'facets' },
+  ]));
+});
+
+test('authored sweep-curve projects cleanly to SVG and PNG', async () => {
+  const path = {
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [[0, 0, 0], [0, 0, 15]] as [number, number, number][],
+    weights: [1, 1],
+  };
+  await assertProjected('sweep-curve', doc([
+    { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3 },
+    { id: 'sw', kind: 'sweep-curve', sketch: 's', path },
+  ]));
+});
+
+test('authored band-surface projects cleanly to SVG and PNG', async () => {
+  const setup = evaluateCadPart(doc([
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 },
+    { id: 'b0', kind: 'extrude', sketch: 'c0', height: 4 },
+    { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6 },
+    { id: 'b1', kind: 'extrude', sketch: 'c1', height: 4, from: 12 },
+  ]));
+  const topEdges = (id: string, z: number) => {
+    const brep = outputOf(setup, id).brep;
+    const pts = new Map(brep.vertices.map((v) => [v.id, v.point]));
+    return brep.edges
+      .filter((e) => Math.abs((pts.get(e.vertices[0])?.[2] ?? 0) - z) < 1e-9 && Math.abs((pts.get(e.vertices[1])?.[2] ?? 0) - z) < 1e-9)
+      .map((e) => e.name ?? e.id);
+  };
+  await assertProjected('band-surface', doc([
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 },
+    { id: 'b0', kind: 'extrude', sketch: 'c0', height: 4 },
+    { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6 },
+    { id: 'b1', kind: 'extrude', sketch: 'c1', height: 4, from: 12 },
+    { id: 'band', kind: 'band-surface', a: { target: 'b0', edges: topEdges('b0', 4) }, b: { target: 'b1', edges: topEdges('b1', 12) } },
+  ]), 3);
+});
+
+test('authored subd projects cleanly to SVG and PNG', async () => {
+  const positions = [
+    0, 0, 0, 20, 0, 0, 20, 20, 0, 0, 20, 0,
+    0, 0, 20, 20, 0, 20, 20, 20, 20, 0, 20, 20,
+  ];
+  const faces = [
+    [0, 3, 2, 1],
+    [4, 5, 6, 7],
+    [0, 1, 5, 4],
+    [2, 3, 7, 6],
+    [0, 4, 7, 3],
+    [1, 2, 6, 5],
+  ];
+  await assertProjected('subd', doc([
+    { id: 'sd', kind: 'subd', cage: { positions, faces } },
+  ]));
+});
+
+test('authored sew projects cleanly to SVG and PNG', async () => {
+  const clamped = (d: number) => [...Array(d + 1).fill(0), ...Array(d + 1).fill(1)];
+  const S = (controlPoints: [number, number, number][][]) => ({
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: clamped(1),
+    knotsV: clamped(1),
+    controlPoints,
+    weights: controlPoints.map((r) => r.map(() => 1)),
+  });
+  const cube = [
+    S([[[0, 0, 0], [10, 0, 0]], [[0, 10, 0], [10, 10, 0]]]),
+    S([[[0, 0, 10], [10, 0, 10]], [[0, 10, 10], [10, 10, 10]]]),
+    S([[[0, 0, 0], [0, 0, 10]], [[10, 0, 0], [10, 0, 10]]]),
+    S([[[0, 10, 0], [0, 10, 10]], [[10, 10, 0], [10, 10, 10]]]),
+    S([[[0, 0, 0], [0, 0, 10]], [[0, 10, 0], [0, 10, 10]]]),
+    S([[[10, 0, 0], [10, 0, 10]], [[10, 10, 0], [10, 10, 10]]]),
+  ];
+  await assertProjected('sew', doc([
+    { id: 'sw', kind: 'sew', surfaces: cube },
+  ]));
+});
+
+test('authored shell-walls projects cleanly to SVG and PNG', async () => {
+  await assertProjected('shell-walls', doc([
+    { id: 'profile', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'box', kind: 'extrude', sketch: 'profile', height: 20 },
+    {
+      id: 'wall',
+      kind: 'shell-walls',
+      target: 'box',
+      opening: 'box.top',
+      walls: { 'box.side0': 2, 'box.side1': 5, 'box.side2': 4, 'box.side3': 3, 'box.bottom': 4 },
+    },
+  ]));
+});

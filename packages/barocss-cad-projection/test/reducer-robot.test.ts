@@ -73,5 +73,12 @@ test('native reducer gears remain visible in the complete robot with selective o
     if (rgb === 0xdbeafe || rgb === 0xfed7aa) pixels.set(rgb, (pixels.get(rgb) ?? 0) + 1);
   }
   assert.ok((pixels.get(0xdbeafe) ?? 0) > 20); assert.ok((pixels.get(0xfed7aa) ?? 0) > 20);
+  // Also verify fast Z-buffer raster fill mode (#860, #924) skips 2D vector fill clipping cleanly.
+  const rasterDoc = projectGeometry(fixture.items, { ...options, fillMode: 'raster' });
+  assert.equal(rasterDoc.complete, true);
+  assert.equal(rasterDoc.views[0].fills, undefined);
+  assert.ok(rasterDoc.views[0].rasterFills?.length);
+  const rasterBytes = await renderPng(rasterDoc, render);
+  assert.ok(rasterBytes.byteLength > 1000);
   assert.equal(JSON.stringify(fixture.items), before);
 });
