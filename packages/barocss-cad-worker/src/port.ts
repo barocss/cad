@@ -1,8 +1,9 @@
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { evaluateDoc, type EvalOperationOptions, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { CadOperationAbortError, isAbortError } from '@barocss/cad';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { MassFields, NativeMassEnvelope } from '@barocss/cad-model/engine/nativeMassWire';
-import { EngineClient, type EngineClientOptions } from './client';
+import { EngineClient, type EngineClientOptions, type WorkerOperationOptions } from './client';
 
 export interface EngineMassPatch {
   ref: number;
@@ -12,7 +13,7 @@ export interface EngineMassPatch {
 
 /** Minimal engine port contract compatible with `@barocss/cad-react`'s `EnginePort`. */
 export interface CadEnginePort {
-  evaluate(doc: StudioDoc, revision: number): Promise<EvalResult | null>;
+  evaluate(doc: StudioDoc, revision: number, screwWinding?: number, options?: WorkerOperationOptions): Promise<EvalResult | null>;
   restart(): boolean;
   dispose(): void;
   onFailure(listener: (error: FriendlyError) => void): () => void;
@@ -35,16 +36,20 @@ export function createSyncEnginePort(): CadEnginePort {
   const massListeners = new Set<(patches: EngineMassPatch[]) => void>();
 
   return {
-    async evaluate(doc: StudioDoc, revision: number): Promise<EvalResult | null> {
+    async evaluate(doc: StudioDoc, revision: number, screwWinding?: number, options?: EvalOperationOptions): Promise<EvalResult | null> {
       if (disposed) return null;
+      if (options?.signal?.aborted) throw new CadOperationAbortError('Operation aborted');
       const ticket = ++latest;
       await Promise.resolve();
+      if (options?.signal?.aborted) throw new CadOperationAbortError('Operation aborted');
       if (disposed || ticket !== latest) return null;
       try {
-        const result = evaluateDoc(doc, revision, 8, false);
+        const result = evaluateDoc(doc, revision, 8, false, screwWinding, options);
+        if (options?.signal?.aborted) throw new CadOperationAbortError('Operation aborted');
         if (disposed || ticket !== latest) return null;
         return result;
       } catch (cause) {
+        if (isAbortError(cause)) throw cause;
         const error: FriendlyError = {
           title: 'Evaluation failed',
           hint: 'Check the model inputs and try again.',

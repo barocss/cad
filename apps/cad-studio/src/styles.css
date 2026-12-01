@@ -730,6 +730,11 @@ button.chip.snap:hover { background: #3a3c41; }
 .in-place-details { flex-basis: 100%; }
 .in-place-details summary { cursor: pointer; color: var(--text-2); }
 .work-bar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 10px; padding: 6px 10px; font-size: 12px; }
+.work-progress { width: 96px; height: 6px; border-radius: 999px; overflow: hidden; appearance: none; border: none; background: rgba(255, 255, 255, 0.14); accent-color: var(--accent); }
+.work-progress::-webkit-progress-bar { background: rgba(255, 255, 255, 0.14); border-radius: 999px; }
+.work-progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; transition: width 120ms linear; }
+:root[data-theme='light'] .work-progress { background: rgba(15, 23, 42, 0.12); }
+:root[data-theme='light'] .work-progress::-webkit-progress-bar { background: rgba(15, 23, 42, 0.12); }
 /* Mesh repair (M3). */
 .mesh-repair { max-width: 520px; }
 .repair-steps, .repair-holes { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; font-size: 12px; }

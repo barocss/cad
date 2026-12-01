@@ -16,7 +16,7 @@ import type { TimedSweep } from '@barocss/cad-model/robot/ccd';
 import type { WorkspaceMap } from '@barocss/cad-model/robot/workspace';
 import { stepMetadata } from './stepMetadata';
 import { WireSender } from '@barocss/cad-model/engine/wireDoc';
-import type { MeshDiagnosis, MeshRepairResult, MeshRepairSteps } from '@barocss/cad';
+import { CadOperationAbortError, type CadOperationProgress, type MeshDiagnosis, type MeshRepairResult, type MeshRepairSteps } from '@barocss/cad';
 import { Lanes, type LaneReply } from './lanes';
 import { receiveNativeMass, receiveNativeMassPatch, type NativeMassSource } from '@barocss/cad-model/engine/nativeMassWire';
 import type { SketchPlane } from '@barocss/cad-model/sketch/plane';
@@ -27,7 +27,13 @@ import type { ProposalCalloutReply } from './proposalDrawingCallouts';
 import type { RobotSweepInput, RobotWorkspaceInput } from './robotTasks';
 
 export type { LaneReply } from './lanes';
+export type { CadOperationProgress } from '@barocss/cad';
 export type { DrawingAutoFixOptions, DrawingAutoFixResult, MassReply } from './engine.worker';
+
+export interface WorkerOperationOptions {
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: CadOperationProgress) => void;
+}
 
 /** A proposal's diff as the viewport overlays it (G12). */
 export interface ProposalOverlay {
@@ -80,8 +86,10 @@ export class EngineClient {
   private nativeSources = new Map<number, NativeMassSource>();
   private massSource: NativeMassSource | null = null;
   private pending = new Map<number, (data: unknown) => void>();
-  /** A repair's stages as the worker posts them, by request. */
-  private progress = new Map<number, (stage: string) => void>();
+  private rejectors = new Map<number, (reason: unknown) => void>();
+  private signalCleanups = new Map<number, () => void>();
+  /** Progress or stage updates as the worker posts them, by request. */
+  private progress = new Map<number, (stageOrProgress: string | CadOperationProgress) => void>();
   private latestEval = 0;
   /** Every request's document goes through this, in the order the worker receives them. */
   private wire: WireSender | null = null;
@@ -110,7 +118,7 @@ export class EngineClient {
       this.wire = new WireSender(); this.state = 'active';
       this.worker.onerror = event => { if (epoch === this.epoch) { event.preventDefault(); this.fail(new Error(event.message || 'The engine worker failed.')); } };
       this.worker.onmessageerror = () => { if (epoch === this.epoch) this.fail(new Error('The engine worker reply could not be read.')); };
-      this.worker.onmessage = (event: MessageEvent<{ id: number; progress?: string; result?: WireResult; nativeMass?: unknown[] } | MassReply>) => {
+      this.worker.onmessage = (event: MessageEvent<{ id: number; cancelled?: boolean; progress?: string | CadOperationProgress; result?: WireResult; nativeMass?: unknown[]; error?: string } | MassReply>) => {
         if (epoch !== this.epoch) return;
         if ('masses' in event.data) {
           const source = this.massSource;
@@ -119,7 +127,7 @@ export class EngineClient {
           return;
         }
         if (event.data.progress !== undefined) { this.progress.get(event.data.id)?.(event.data.progress); return; }
-        this.progress.delete(event.data.id);
+        this.cleanupRequestMeta(event.data.id);
         // (Every evaluation reply, stale ones too, in the order posted: the held meshes follow the worker's.)
         const slot = this.slots.get(event.data.id);
         this.slots.delete(event.data.id);
@@ -136,8 +144,14 @@ export class EngineClient {
             for (let i = 0; i < result.bodies.length; i++) receiveNativeMass(result.bodies[i], envelopes[i], source);
           }
         }
+        const reject = this.rejectors.get(event.data.id);
+        this.rejectors.delete(event.data.id);
         const resolve = this.pending.get(event.data.id);
         this.pending.delete(event.data.id);
+        if (event.data.cancelled && reject) {
+          reject(new CadOperationAbortError(typeof event.data.error === 'string' ? event.data.error : 'Operation cancelled'));
+          return;
+        }
         resolve?.(event.data);
       };
       return true;
@@ -170,11 +184,52 @@ export class EngineClient {
     return { result: { ok: false as const, revision: 0, error, wallTime: 0 }, step: { error: 'cancelled' }, drawing: { ok: false, error }, bytes: null, error: 'stopped', why: 'stopped', cancelledEvaluation: this.latestEval };
   }
 
+  private cleanupRequestMeta(id: number): void {
+    this.progress.delete(id);
+    this.signalCleanups.get(id)?.();
+    this.signalCleanups.delete(id);
+  }
+
+  private bindOperationOptions(id: number, options: WorkerOperationOptions | undefined, reject: (reason: unknown) => void): boolean {
+    if (options?.signal?.aborted) {
+      const reason = options.signal.reason;
+      reject(new CadOperationAbortError(typeof reason === 'string' && reason ? reason : reason instanceof Error && reason.message ? reason.message : 'Operation aborted'));
+      return false;
+    }
+    if (options?.onProgress) {
+      const cb = options.onProgress;
+      this.progress.set(id, p => cb(typeof p === 'string' ? { stage: p, completed: 0, total: 1, fraction: 0 } : p));
+    }
+    if (options?.signal) {
+      this.rejectors.set(id, reject);
+      const signal = options.signal;
+      const onAbort = () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        this.rejectors.delete(id);
+        this.slots.delete(id);
+        this.nativeSources.delete(id);
+        this.cleanupRequestMeta(id);
+        if (this.latestEval === id) { this.latestEval = 0; this.massSource = null; }
+        if (this.worker && this.state === 'active') {
+          try { this.worker.postMessage({ type: 'cancel', id }); } catch { /* Best-effort cancel notification. */ }
+        }
+        const reason = signal.reason;
+        reject(new CadOperationAbortError(typeof reason === 'string' && reason ? reason : reason instanceof Error && reason.message ? reason.message : 'Operation aborted'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.signalCleanups.set(id, () => signal.removeEventListener('abort', onAbort));
+    }
+    return true;
+  }
+
   private retire(state: 'idle' | 'failed' | 'disposed', error?: FriendlyError): Error | null {
     const cancelled = this.refusal(error), pending = this.pending, worker = this.worker, wire = this.wire;
+    const cleanups = [...this.signalCleanups.values()];
     this.epoch++; this.state = state;
     this.worker = null; this.wire = null; this.meshesIn = new MeshReceiver();
-    this.pending = new Map(); this.progress.clear(); this.slots.clear(); this.nativeSources.clear(); this.massSource = null; this.latestEval = 0;
+    this.pending = new Map(); this.rejectors.clear(); this.signalCleanups.clear(); this.progress.clear(); this.slots.clear(); this.nativeSources.clear(); this.massSource = null; this.latestEval = 0;
+    for (const cleanup of cleanups) cleanup();
     let teardown: Error | null = null;
     const record = (cause: unknown) => { teardown ??= cause instanceof Error ? cause : new Error(String(cause)); };
     try {
@@ -201,7 +256,7 @@ export class EngineClient {
   private post(id: number, prepare: () => unknown): void {
     if (!this.start()) {
       const cancelled = this.refusal(this.failure ?? undefined), resolve = this.pending.get(id);
-      this.pending.delete(id); this.progress.delete(id); this.slots.delete(id); this.nativeSources.delete(id);
+      this.pending.delete(id); this.rejectors.delete(id); this.cleanupRequestMeta(id); this.slots.delete(id); this.nativeSources.delete(id);
       if (this.latestEval === id) { this.latestEval = 0; this.massSource = null; }
       resolve?.(cancelled); return;
     }
@@ -217,9 +272,13 @@ export class EngineClient {
    */
   latest<T>(lane: string, asked: { revision: number; source: string }, request: () => Promise<T>): Promise<LaneReply<T>> { return this.state === 'disposed' ? Promise.resolve({ stale: true, lane, revision: asked.revision }) : this.lanes.run(lane, asked, request); }
 
-  evaluate(doc: StudioDoc, revision: number, screwWinding?: number): Promise<EvalResult | null> {
+  evaluate(doc: StudioDoc, revision: number, screwWinding?: number, options?: WorkerOperationOptions): Promise<EvalResult | null> {
+    if (options?.signal?.aborted) {
+      return Promise.reject(new CadOperationAbortError('Operation aborted'));
+    }
     const id = this.next++; this.latestEval = id;
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
       this.pending.set(id, data => { const r = (data as { result: EvalResult }).result; remembered(doc, r); resolve(id === this.latestEval || (data as { cancelledEvaluation?: number }).cancelledEvaluation === id ? r : null); });
       this.slots.set(id, 'evaluate');
       this.post(id, () => {
@@ -231,9 +290,10 @@ export class EngineClient {
   }
 
   /** A command's preview (its own cache, no mass properties): never dropped as stale. */
-  preview(doc: StudioDoc, revision: number, cutFeature?: string, flangeFeature?: string): Promise<EvalResult> {
+  preview(doc: StudioDoc, revision: number, cutFeature?: string, flangeFeature?: string, options?: WorkerOperationOptions): Promise<EvalResult> {
     const id = this.next++;
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
       this.pending.set(id, data => resolve((data as { result: EvalResult }).result));
       this.slots.set(id, 'preview');
       this.post(id, () => ({ type: 'preview', id, doc: this.wire!.pack(doc), revision, cutFeature, ...(flangeFeature ? { flangeFeature } : {}) }));
@@ -329,9 +389,10 @@ export class EngineClient {
    * Another part on its own (an instance, or a check's, an agent's or a reference's version of this one): never
    * dropped as stale. `slot`: what it is for — each keeps its own last snapshot in the worker (PERF3 B12).
    */
-  part(doc: StudioDoc, revision: number, slot: PartSlot = 'part', screwWinding?: number): Promise<EvalResult> {
+  part(doc: StudioDoc, revision: number, slot: PartSlot = 'part', screwWinding?: number, options?: WorkerOperationOptions): Promise<EvalResult> {
     const id = this.next++;
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
       this.pending.set(id, data => { const r = (data as { result: EvalResult }).result; remembered(doc, r); resolve(r); });
       this.slots.set(id, `part:${slot}`);
       this.post(id, () => {
@@ -435,17 +496,19 @@ export class EngineClient {
   }
 
   /** A STEP file's meshes when it holds nothing else (R3.5), else null. */
-  stepMeshes(step: string): Promise<{ name: string; positions: Float64Array; indices: Uint32Array }[] | null | { error: string }> {
+  stepMeshes(step: string, options?: WorkerOperationOptions): Promise<{ name: string; positions: Float64Array; indices: Uint32Array }[] | null | { error: string }> {
     const id = this.next++;
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
       this.pending.set(id, data => { const d = data as { meshes?: { name: string; positions: Float64Array; indices: Uint32Array }[] | null; error?: string }; resolve(d.error ? { error: d.error } : d.meshes ?? null); });
       this.post(id, () => ({ type: 'stepMeshes', id, step }));
     });
   }
   /** A STEP assembly decoded into a multi-level StudioDoc with shared definitions and placements, or null for a plain part (#805). */
-  stepAssembly(step: string, name: string): Promise<StudioStepAssemblyImport | null | { error: string }> {
+  stepAssembly(step: string, name: string, options?: WorkerOperationOptions): Promise<StudioStepAssemblyImport | null | { error: string }> {
     const id = this.next++;
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
       this.pending.set(id, data => { const d = data as { assembly?: StudioStepAssemblyImport | null; error?: string }; resolve(d.error ? { error: d.error } : d.assembly ?? null); });
       this.post(id, () => ({ type: 'stepAssembly', id, step, name }));
     });
@@ -458,19 +521,24 @@ export class EngineClient {
       this.post(id, () => ({ type: 'diagnose', id, positions, indices }));
     });
   }
-  /** A mesh repaired by the steps in the worker, its stages told as it goes; stopped by `restart`. */
-  repair(positions: ArrayLike<number>, indices: ArrayLike<number>, steps: MeshRepairSteps, onStage: (stage: string) => void): Promise<MeshRepairResult | { error: string }> {
+  /** A mesh repaired by the steps in the worker, its stages told as it goes; stopped by `restart` or `signal`. */
+  repair(positions: ArrayLike<number>, indices: ArrayLike<number>, steps: MeshRepairSteps, onStage: (stage: string) => void, options?: WorkerOperationOptions): Promise<MeshRepairResult | { error: string }> {
     const id = this.next++;
-    return new Promise(resolve => {
-      this.progress.set(id, onStage);
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
+      this.progress.set(id, stageOrProgress => {
+        if (typeof stageOrProgress === 'string') onStage(stageOrProgress);
+        else { onStage(stageOrProgress.stage); options?.onProgress?.(stageOrProgress); }
+      });
       this.pending.set(id, data => { const d = data as { repair?: MeshRepairResult; error?: string }; resolve(d.repair ?? { error: d.error ?? 'stopped' }); });
       this.post(id, () => ({ type: 'repair', id, positions, indices, steps }));
     });
   }
 
-  step(doc: StudioDoc, name: string, meshes?: 'auto' | 'tessellated' | 'planar', rootScope?: StudioStepRootScope): Promise<StudioStep | { error: string }> {
+  step(doc: StudioDoc, name: string, meshes?: 'auto' | 'tessellated' | 'planar', rootScope?: StudioStepRootScope, options?: WorkerOperationOptions): Promise<StudioStep | { error: string }> {
     const id = this.next++;
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
+      if (!this.bindOperationOptions(id, options, reject)) return;
       this.pending.set(id, data => resolve((data as { step: StudioStep | { error: string } }).step));
       this.post(id, () => ({ type: 'step', id, doc: this.wire!.pack(doc), metadata: stepMetadata(doc), name, ...(meshes ? { meshes } : {}), rootScope }));
     });

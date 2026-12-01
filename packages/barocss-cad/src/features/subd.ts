@@ -15,6 +15,7 @@ import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildCaps, capKnots, polyMesh, refine, SubdError, type Cap, type PolyMesh } from './subd-sd2.js';
 import { dot as dot3 } from '../core/vec3.js';
+import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 
 export { SubdError } from './subd-sd2.js';
 
@@ -67,6 +68,7 @@ export interface SubdBuild {
   readonly cells: readonly { readonly face: number; readonly r: number; readonly i: number; readonly j: number }[][];
 }
 export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild {
+  throwIfCancelled();
   const id = (options.id ?? 'subd').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
   const first = polyMesh(cage);
   if (first.F.every(f => f.length === 4) && first.fans.every(f => !f || f.regular)) {
@@ -81,6 +83,7 @@ export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild 
   }
   // SD2: one Catmull–Clark step; a second when a quad would hold two irregular corners.
   const finish = (refined: ReturnType<typeof refine>, refinedMesh: PolyMesh, steps: number): SubdBuild => {
+    throwIfCancelled();
     // (The refined cage is all quads: its mesh already holds the topology — twins, sharp edges, positions — and has made
     // every check of the cage, so it is read from there rather than built again; PERF3 C16.)
     let quads: SubdCage = refined.cage, mesh = refinedMesh, t = topoOf(mesh);
@@ -89,11 +92,18 @@ export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild 
     const caps = buildCaps(mesh, hi - lo), blocks = packBlocks(t, caps), sharpEdges = new Set<string>(), runs = new Map<string, EdgeRun[]>();
     return { brep: assemble(id, t, blocks, refined.labels, sharpEdges, runs), steps, caps, mesh, labels: refined.labels, sharpEdges, runs, cells: cellsOf(blocks), quads };
   };
+  reportStageProgress('SubD', 0, 2, 'Catmull–Clark refine');
   let r = refine(first), steps = 1, mesh = polyMesh(r.cage);
-  if (twoIrregular(mesh) || options.steps === 2) { r = refine(mesh, r.labels); steps = 2; mesh = polyMesh(r.cage); }
+  throwIfCancelled();
+  if (twoIrregular(mesh) || options.steps === 2) {
+    reportStageProgress('SubD', 1, 2, 'Catmull–Clark refine (step 2)');
+    r = refine(mesh, r.labels); steps = 2; mesh = polyMesh(r.cage);
+    throwIfCancelled();
+  }
   try { return finish(r, mesh, steps); }
   catch (err) {
     if (steps === 1 && options.steps === undefined && err instanceof SubdError && err.code === 'CAPABILITY') {
+      reportStageProgress('SubD', 1, 2, 'Catmull–Clark refine (step 2)');
       const r2 = refine(mesh, r.labels);
       return finish(r2, polyMesh(r2.cage), 2);
     }
@@ -165,7 +175,9 @@ function packBlocks(t: Topo, caps: ReadonlyMap<number, Cap>): Block[] {
   const taken = new Int32Array(t.F.length).fill(-1), blocks: Block[] = [];
   // (A cap is a block of its own quad, in its frame from the irregular corner; no regular block grows into one.)
   for (const f of caps.keys()) taken[f] = -2;
+  const totalSeeds = Math.max(1, t.F.length);
   for (let seed = 0; seed < t.F.length; seed++) {
+    if ((seed & 7) === 0) reportStageProgress('SubD', seed, totalSeeds);
     const cap = caps.get(seed);
     if (cap) { taken[seed] = blocks.length; blocks.push({ grid: [[{ face: seed, r: cap.r }]], seed, cap }); continue; }
     if (taken[seed] >= 0) continue;

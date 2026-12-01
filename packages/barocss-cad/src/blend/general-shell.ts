@@ -21,6 +21,7 @@ import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
+import { isAbortError, reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { brepFromPrismatic, prismaticExtrude } from '../features/prismatic-solid.js';
 import { growSection } from '../features/section-offset.js';
 import { transformBrep } from '../brep/brep-transform.js';
@@ -144,16 +145,23 @@ export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, i
   // cannot close the result — with its reason, D108.)
   try { return shellBody(body, t, open, id, join); }
   catch (cause) {
+    if (isAbortError(cause)) throw cause;
     if (cause instanceof BrepError && /CAPABILITY: shell:/.test(cause.message)) throw cause;
     return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`);
   }
 }
 
 function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin): Brep {
+  throwIfCancelled();
   const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs))), tol = 1e-9 * size, out = 1.37 * t;
   const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
   const shapes = new Map<string, Shape>();
-  for (const f of body.faces) if (!(f.name && open.has(f.name))) shapes.set(f.id, shapeOf(f, size));
+  const faceTotal = Math.max(1, body.faces.length);
+  for (let fi = 0; fi < body.faces.length; fi++) {
+    const f = body.faces[fi];
+    if ((fi & 7) === 0) reportStageProgress('Shell', fi, faceTotal, id);
+    if (!(f.name && open.has(f.name))) shapes.set(f.id, shapeOf(f, size));
+  }
   // A convex round face whose radius the wall all but reaches: its offset a circle of less than 0.01 mm, the kernel's
   // least arc — refused by name rather than made with a sliver core (D108).
   for (const sh of shapes.values()) {

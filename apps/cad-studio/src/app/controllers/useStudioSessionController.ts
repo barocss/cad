@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { CadOperationProgress } from '@barocss/cad';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { bodyName, lookOf, withLook } from '@barocss/cad-model/app/bodies';
 import { setInstanceLook } from '@barocss/cad-model/assembly';
@@ -476,15 +477,26 @@ export function useStudioSessionController() {
     setSectionExact, doc, evaluated, bodies, viewport, engine, revision, lanes });
   const render = useMemo(() => doc.render ?? defaultRender(), [doc.render]);
 
+  const [evalProgress, setEvalProgressState] = useState<CadOperationProgress | null>(null);
+  const evalAbortRef = useRef<AbortController | null>(null);
+  const setEvalProgress = useCallback((next: CadOperationProgress | null) => {
+    setEvalProgressState(prev => {
+      if (next === null) return prev === null ? prev : null;
+      if (prev && prev.stage === next.stage && prev.completed === next.completed && prev.total === next.total && prev.detail === next.detail) return prev;
+      return next;
+    });
+  }, []);
+  const clearEvalProgress = useCallback(() => setEvalProgressState(null), []);
+
   useStudioModelEvaluation({
     model: { doc, evaluated, marker, variantShown: !!variants.showing },
     owner: { docNow, readEvaluated: () => evaluatedRef.current, readBodies: () => bodiesRef.current, shownVariant },
     work: { workOwnership, workCompletion, acceptanceScope, workFinished: bumpWorkCompletionVersion },
     params: { parameterEdit, parameterEditNow, parameterRequest, setParameterEdit },
-    worker: { engine, revision, importWorkerRecovery },
+    worker: { engine, revision, importWorkerRecovery, abortRef: evalAbortRef },
     evidence: { evaluationEvidence, routeAcceptedHandoff, claimBodies },
     install: {
-      setBusy, reportDuration: ms => setLastMs(lastEvalMs.current = ms), rebuildStore, setBodies, setProjectedCurves, setBodiesFor, chatSelection, setSelection,
+      setBusy, onProgress: setEvalProgress, reportDuration: ms => setLastMs(lastEvalMs.current = ms), rebuildStore, setBodies, setProjectedCurves, setBodiesFor, chatSelection, setSelection,
       repeatCommand: () => { const repeat = commandApply.takeRepeat(); if (repeat) setRestart(repeat); },
       clearFailedInspection: () => { setSelection(emptySel); setPick(null); setMeasure(null); setMenu(null); },
       setToast,
@@ -936,6 +948,7 @@ export function useStudioSessionController() {
     worker: { engine, session: workerSessionNow, setSession: setWorkerSession, failureHandler: workerFailureHandler, setFailure: setWorkerFailure, setImportRecovery: setImportWorkerRecovery },
     view: { setCandidateReview, routeHandoff: routeAcceptedHandoff, claimBodies, setBodiesFor, discardRoute: discardRouteRef, clearInstances: () => setInstanceBodies(new Map()), setPreviewBodies },
     beginOpenIntent, cancelStepExport: cancelStepExportRef, setNotice: setToast,
+    evalAbort: evalAbortRef, clearProgress: clearEvalProgress,
   });
   const activeNotice = noticeExpired ? null : notice;
   const toast = workerFailure ? { ...workerFailure, action: { label: 'Retry engine', run: retryWorker } } : activeNotice;
@@ -1053,7 +1066,7 @@ export function useStudioSessionController() {
     getUnappliedSaveHint: () => (cageEdRef.current?.session ? 'The cage draft is not included. Use Done, then save to include it.' : null),
     onNotice: setToast,
   });
-  const { meshAsk, setMeshAsk, stage, repairAsk, setRepairAsk, stopStage } = meshImport;
+  const { meshAsk, setMeshAsk, stage, stageProgress, repairAsk, setRepairAsk, stopStage } = meshImport;
 
   useEffect(() => {
     if (repairAsk) return;
@@ -2164,7 +2177,7 @@ export function useStudioSessionController() {
     open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun,
     rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval,
     checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun,
-    meshImport, editRepair, meshAsk, repairAsk, stage, stopStage, cancelWork,
+    meshImport, editRepair, meshAsk, repairAsk, stage, stageProgress, evalProgress, stopStage, cancelWork,
     modelExports, stepAsk, stlAsk, askStlExport, exportStepFile, exportQuote, exportThreeMf,
     canExportIges, exportIges, exportSketchDxf,
     documentEntry, recovery, recoveryActions,

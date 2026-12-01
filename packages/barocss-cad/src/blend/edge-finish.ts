@@ -23,6 +23,7 @@
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
 import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
@@ -165,6 +166,8 @@ export function finishBrepEdges(body: Brep, names: readonly string[], size: numb
   const published = options.tangentTargets;
   const staged = published && !options.phased ? new Set<string>() : undefined;
   for (let tries = 0, opts = { ...options, tangentTargets: staged }; ; tries++) {
+    throwIfCancelled();
+    reportStageProgress('Fillet', tries, tries + 1, id);
     try {
       const result = finishGuarded(body, names, size, kind, id, opts);
       if (published && staged) {

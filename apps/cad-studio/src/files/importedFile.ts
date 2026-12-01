@@ -1,4 +1,4 @@
-import { BarocssError, DEFAULT_REPAIR, meshBrepError } from '@barocss/cad';
+import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError } from '@barocss/cad';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -16,7 +16,7 @@ interface ImportedFileOptions {
   doc: StudioDoc;
   ownership: ImportOwner;
   worker: { engine: EngineClient; nextRevision(): number };
-  mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'>;
+  mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'> & Partial<Pick<MeshImportController, 'beginStageAbort'>>;
   changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
   onNotice(notice: FriendlyError): void;
 }
@@ -24,8 +24,9 @@ interface ImportedFileOptions {
 export async function openImportedFile(file: File, { doc, ownership, worker, mesh, changes, onNotice: setToast }: ImportedFileOptions): Promise<void> {
   if (!ownership.isCurrent()) return;
   const { engine, nextRevision } = worker;
-  const { setStage, setRepairAsk, setMeshAsk } = mesh;
+  const { setStage, setRepairAsk, setMeshAsk, beginStageAbort } = mesh;
   const { onOpened, commitDirect, fitLater } = changes;
+  let signal: AbortSignal | undefined;
   try {
       // A DWG is not read (O61): its routes named, the part unchanged.
       if (/\.dwg$/i.test(file.name)) { const bytes = await file.slice(0, 6).arrayBuffer(); if (!ownership.isCurrent()) return; const e = dwgRefusal(new TextDecoder('latin1').decode(new Uint8Array(bytes)));  setToast({ title: 'DWG files are not read', hint: e ? e.message.replace(/^\[[A-Z_]+\] /, '') : `This is not a DWG file the studio knows. ${DWG_ROUTES}`, detail: '' }); return; }
@@ -34,11 +35,12 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         const name = file.name.replace(/\.(step|stp)$/i, ''), step = await file.text();
         if (!ownership.isCurrent()) return;
         const unit = stepLengthUnit(step);
+        signal = beginStageAbort?.();
         // A file of meshes only (AP242 tessellated: scans, other systems' exports) is checked like an STL: closed and
         // clean it imports as it is (its faces' names kept), else through the repair gate as a mesh (R3.5, D48).
         setStage('reading the file');
-        const meshes = await engine.stepMeshes(step);
-        if (!ownership.isCurrent()) return;
+        const meshes = await engine.stepMeshes(step, { signal, onProgress: p => { if (ownership.isCurrent()) setStage(p.stage, p); } });
+        if (!ownership.isCurrent() || signal?.aborted) return;
         setStage(null);
         if (meshes && 'error' in meshes) { if (meshes.error !== 'stopped') setToast({ title: 'Could not open this file', hint: `${meshes.error[0].toUpperCase()}${meshes.error.slice(1)}. Your part is unchanged.`, detail: meshes.error }); return; }
         if (meshes) {
@@ -48,15 +50,15 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
           for (const m of meshes) { const base = pv / 3; for (let i = 0; i < m.positions.length; i++) positions[pv++] = m.positions[i] * k; for (let i = 0; i < m.indices.length; i++) indices[pi++] = base + m.indices[i]; }
           setStage('checking the mesh');
           const d = await engine.diagnose(positions, indices);
-          if (!ownership.isCurrent()) return;
+          if (!ownership.isCurrent() || signal?.aborted) return;
           setStage(null);
           if ('error' in d) { if (d.error !== 'stopped') setToast({ title: 'Could not read this mesh', hint: d.error, detail: '' }); return; }
           if (!d.closed || d.degenerate || d.duplicates || d.selfIntersections) { setRepairAsk({ owner: ownership, mode: 'import', name, format: 'STEP', unit: 'mm', positions, indices, diagnosis: d, steps: DEFAULT_REPAIR, result: null }); return; }
         }
         // Preserve multi-level STEP assembly definitions, instances and placements without flattening (#805).
         setStage('reading the assembly');
-        const assembly = await engine.stepAssembly(step, name);
-        if (!ownership.isCurrent()) return;
+        const assembly = await engine.stepAssembly(step, name, { signal, onProgress: p => { if (ownership.isCurrent()) setStage(p.stage, p); } });
+        if (!ownership.isCurrent() || signal?.aborted) return;
         setStage(null);
         if (assembly && 'error' in assembly) {
           if (assembly.error !== 'stopped') setToast({ title: 'Could not open this file', hint: `The kernel can’t read it as STEP: ${assembly.error}. Your part is unchanged.`, detail: assembly.error });
@@ -77,8 +79,8 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         // Read it before replacing the current part: a file the kernel cannot read keeps the part. Read
         // solid by solid, so that a file holding several opens as that many bodies.
         setStage('reading the solids');
-        const read = await engine.part(withNode(emptyDoc(), { kind: 'import', name, step, solids: 2 }), nextRevision(), 'read');
-        if (!ownership.isCurrent()) return;
+        const read = await engine.part(withNode(emptyDoc(), { kind: 'import', name, step, solids: 2 }), nextRevision(), 'read', undefined, { signal, onProgress: p => { if (ownership.isCurrent()) setStage(p.stage, p); } });
+        if (!ownership.isCurrent() || signal?.aborted) return;
         setStage(null);
         if (!read.ok) { setToast({ title: 'Could not open this file', hint: `The kernel can’t read it as STEP: ${read.error.detail}. Your part is unchanged.`, detail: read.error.detail }); return; }
         let next = withNode(emptyDoc(), { kind: 'import', name, step, ...(read.bodies.length > 1 ? { solids: read.bodies.length } : {}) });
@@ -132,7 +134,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         return;
       }
   } catch (error) {
-    if (!ownership.isCurrent()) return;
+    if (!ownership.isCurrent() || isAbortError(error)) return;
     setStage(null);
     const raw = error instanceof Error ? error.message : String(error);
     const clean = raw.replace(/^\[[A-Z_]+\] /, '');

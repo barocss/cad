@@ -1,9 +1,11 @@
 // STEP assembly import into multi-level StudioDoc preserving shared definitions, occurrence identities and placements.
 import {
   brepMassProperties,
+  CadOperationAbortError,
   exportStep,
   importStepAssembly,
   isStepAssembly,
+  type CadOperationProgress,
   type StepAssemblyDefinition,
   type StepSchema,
 } from '@barocss/cad';
@@ -72,10 +74,15 @@ function sanitizeOccurrenceId(raw: string, used: Set<string>, fallbackIndex: num
  * and exact rigid placements. Returns `null` when the STEP file has no assembly structure (so plain
  * single-part STEP files keep their existing direct import path).
  */
-export function importStudioStepAssembly(step: string, fallbackName = 'assembly'): StudioStepAssemblyImport | null {
+export function importStudioStepAssembly(
+  step: string,
+  fallbackName = 'assembly',
+  options?: { readonly signal?: AbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void },
+): StudioStepAssemblyImport | null {
+  if (options?.signal?.aborted) throw new CadOperationAbortError();
   if (!isStepAssembly(step)) return null;
   const unit = stepLengthUnit(step);
-  const asm = importStepAssembly(step, { id: 'step' });
+  const asm = importStepAssembly(step, { id: 'step', signal: options?.signal, onProgress: options?.onProgress });
   const byId = new Map<string, StepAssemblyDefinition>(asm.definitions.map(d => [d.id, d]));
   const docCache = new Map<string, StudioDoc>();
   const ownVolumeCache = new Map<string, number>();

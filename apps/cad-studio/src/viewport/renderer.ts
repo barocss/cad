@@ -24,6 +24,7 @@ import { CamOverlayGeometry } from './camOverlayGeometry';
 import { OverlayGL } from './overlayGL';
 import type { OverlayDrawing } from './overlayDrawing';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
+import type { ViewportRecoveryNotice } from './viewportRecovery';
 import {
   CONTACT_COLOR,
   DIRECT_LOOK_RGBA,
@@ -252,14 +253,28 @@ const HIDDEN_TRIES = 16;
 
 export class Renderer implements ViewRenderer {
   readonly gl: WebGL2RenderingContext;
-  private mesh: WebGLProgram; private pick: WebGLProgram; private line: WebGLProgram; private grid: WebGLProgram; private shadow: WebGLProgram; private bg: WebGLProgram; private ao: WebGLProgram;
+  private mesh!: WebGLProgram; private pick!: WebGLProgram; private line!: WebGLProgram; private grid!: WebGLProgram; private shadow!: WebGLProgram; private bg!: WebGLProgram; private ao!: WebGLProgram;
   private bodies: GpuBody[] = [];
+  private retainedBodies: BodyResult[] = [];
   private instances: InstanceShown[] = [];
   private instanceShapes = new Map<string, InstanceShape[]>();
   /** Copies of one tessellation drawn from one geometry (G10); false: each its own, as before G10 — the oracle's. */
   private shareCopies = true;
   /** The last instances set, to make them again when shareCopies changes. */
   private lastInstances: { items: InstanceItem[]; selected: readonly string[] } | null = null;
+  private retainedDirect: { items: DirectDisplay[]; selected: readonly string[] } | null = null;
+  private retainedHatch: SectionHatch | null = null;
+  private retainedProposal: ProposalOverlay | null = null;
+  private retainedClearance: ClearanceDisplay | null = null;
+  private retainedPrint: PrintDisplay | null = null;
+  private retainedCam: CamDisplay | null = null;
+  private retainedAnnotations: readonly OverlayDrawing[] | null = null;
+  private recoveryHost: ((notice: ViewportRecoveryNotice) => void) | null = null;
+  private latestNotice: ViewportRecoveryNotice | null = null;
+  private contextLost = false;
+  private disposed = false;
+  private readonly onContextLost: (event: Event) => void;
+  private readonly onContextRestored: () => void;
   private instanceSelection: ParsedInstanceSelection = parseInstanceSelection([]);
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), tinted the error colour. */
   private contactLinks: ReadonlySet<string> = new Set();
@@ -276,8 +291,8 @@ export class Renderer implements ViewRenderer {
   private print: PrintOverlayGL | null = null;
   private cam: { geometry: CamOverlayGeometry; overlay: OverlayGL } | null = null;
   private pmi: OverlayGL | null = null;
-  private gridVao: WebGLVertexArrayObject; private gridCount = 0;
-  private quadVao: WebGLVertexArrayObject; private corner: WebGLBuffer; private emptyVao: WebGLVertexArrayObject;
+  private gridVao!: WebGLVertexArrayObject; private gridCount = 0;
+  private quadVao!: WebGLVertexArrayObject; private corner!: WebGLBuffer; private emptyVao!: WebGLVertexArrayObject;
   private pickFbo: WebGLFramebuffer | null = null; private pickTex: WebGLTexture | null = null; private pickDepthTex: WebGLTexture | null = null; private pickDepth: WebGLRenderbuffer | null = null;
   private pickSize = [0, 0];
   /** What the pick pass drew last: the scene's version and the camera's matrix (a pick and an edge pick at one pointer share it). */
@@ -304,6 +319,32 @@ export class Renderer implements ViewRenderer {
       w.__studioShareCopies = on => this.setShareCopies(on);
       w.__studioInstanceGeometries = () => this.instanceGeometries();
     }
+    this.initResources();
+    this.onContextLost = (event: Event) => {
+      event.preventDefault();
+      if (this.disposed) return;
+      this.contextLost = true;
+      this.publishNotice({
+        state: 'restoring',
+        title: 'Restoring viewport',
+        hint: 'Your model remains open.',
+        detail: '',
+      });
+    };
+    this.onContextRestored = () => {
+      if (this.disposed) return;
+      this.restoreResources();
+    };
+    if (typeof canvas?.addEventListener === 'function') {
+      canvas.addEventListener('webglcontextlost', this.onContextLost);
+      canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+    }
+  }
+
+  private initResources(): void {
+    const gl = this.gl;
+    this.samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) as number);
+    this.uniforms.clear();
     this.mesh = this.program(MESH_VS, MESH_FS); this.pick = this.program(MESH_VS, PICK_FS); this.line = this.program(LINE_VS, LINE_FS);
     this.grid = this.program(GRID_VS, GRID_FS); this.shadow = this.program(QUAD_VS, SHADOW_FS);
     this.bg = this.program(FULL_VS, BG_FS); this.ao = this.program(FULL_VS, AO_FS);
@@ -312,19 +353,86 @@ export class Renderer implements ViewRenderer {
     this.emptyVao = gl.createVertexArray()!;
   }
 
+  private publishNotice(notice: Omit<ViewportRecoveryNotice, 'isCurrent'>): void {
+    const published: ViewportRecoveryNotice = { ...notice, isCurrent: () => !this.disposed && this.latestNotice === published };
+    this.latestNotice = published;
+    this.recoveryHost?.(published);
+  }
+
+  setRecoveryHost(host: (notice: ViewportRecoveryNotice) => void): void {
+    this.recoveryHost = host;
+    if (this.latestNotice) host(this.latestNotice);
+  }
+
+  private restoreResources(): void {
+    this.contextLost = false;
+    this.bodies = [];
+    this.instances = [];
+    this.instanceShapes.clear();
+    this.instanceIds.clear();
+    this.silhouettes = new WeakMap();
+    this.direct = []; this.directExtras = [];
+    this.proposal = [];
+    this.hatch = [];
+    this.clearance = null;
+    this.print = null;
+    this.cam = null;
+    this.pmi = null;
+    this.pickFbo = null; this.pickTex = null; this.pickDepthTex = null; this.pickDepth = null; this.pickSize = [0, 0];
+    this.msFbo = null; this.msColor = null; this.msDepth = null;
+    this.rsFbo = null; this.rsColor = null; this.rsDepth = null;
+    this.targetSize = [0, 0];
+    this.serial++;
+    try {
+      this.initResources();
+      if (this.retainedBodies.length) this.setBodies(this.retainedBodies);
+      if (this.lastInstances) this.setInstances(this.lastInstances.items, this.lastInstances.selected);
+      if (this.retainedDirect) this.setDirect(this.retainedDirect.items, this.retainedDirect.selected);
+      if (this.retainedHatch !== null) this.setSectionHatch(this.retainedHatch);
+      if (this.retainedProposal !== null) this.setProposalOverlay(this.retainedProposal);
+      if (this.retainedClearance !== null) this.setClearanceDisplay(this.retainedClearance);
+      if (this.retainedPrint !== null) this.setPrintDisplay(this.retainedPrint);
+      if (this.retainedCam !== null) this.setCamDisplay(this.retainedCam);
+      if (this.retainedAnnotations !== null) this.setAnnotationDrawings(this.retainedAnnotations);
+      if (this.view) this.setState(this.view);
+      this.drawNow();
+      this.publishNotice({
+        state: 'restored',
+        title: 'Viewport restored',
+        hint: 'Your open document recovered after a graphics reset.',
+        detail: '',
+      });
+    } catch (error) {
+      this.publishNotice({
+        state: 'failed',
+        title: 'Viewport could not recover',
+        hint: 'Save your work, then reload the window to restore the 3D view.',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private isLost(): boolean { return this.contextLost === true || this.gl?.isContextLost?.() === true; }
+
   setTheme(name: ThemeName) { this.theme = GL_THEMES[name]; }
 
   setClearanceDisplay(display: ClearanceDisplay | null): void {
+    this.retainedClearance = display;
+    if (this.isLost()) return;
     if (!this.clearance && !display?.overlays.length) return;
     (this.clearance ??= new ClearanceOverlayGL(this.gl)).setDisplay(display);
   }
 
   setPrintDisplay(display: PrintDisplay | null): void {
+    this.retainedPrint = display;
+    if (this.isLost()) return;
     if (!this.print && !display) return;
     (this.print ??= new PrintOverlayGL(this.gl)).setDisplay(display);
   }
 
   setCamDisplay(display: CamDisplay | null): void {
+    this.retainedCam = display;
+    if (this.isLost()) return;
     if (!this.cam && !display) return;
     const cam = this.cam ??= { geometry: new CamOverlayGeometry(), overlay: new OverlayGL(this.gl, 'CNC') };
     try { cam.overlay.setDrawings(cam.geometry.update(display)); }
@@ -333,6 +441,8 @@ export class Renderer implements ViewRenderer {
   }
 
   setAnnotationDrawings(drawings: readonly OverlayDrawing[] | null): void {
+    this.retainedAnnotations = drawings;
+    if (this.isLost()) return;
     if (!this.pmi && !drawings?.length) return;
     const pmi = this.pmi ??= new OverlayGL(this.gl, 'PMI');
     pmi.setDrawings(drawings ?? []);
@@ -340,6 +450,12 @@ export class Renderer implements ViewRenderer {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (typeof this.canvas?.removeEventListener === 'function') {
+      this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    }
     this.pmi?.dispose(); this.pmi = null;
     this.clearance?.dispose(); this.clearance = null;
     this.print?.dispose(); this.print = null;
@@ -474,7 +590,9 @@ export class Renderer implements ViewRenderer {
   }
 
   setBodies(results: BodyResult[]) {
+    this.retainedBodies = results;
     this.serial++;
+    if (this.isLost()) return;
     for (const b of this.bodies) this.freeBody(b);
     this.bodies = results.map(result => this.uploadBody(result));
   }
@@ -482,6 +600,7 @@ export class Renderer implements ViewRenderer {
   /** Original world-placed packets, with immutable geometry shared only after a full moved-copy check. */
   setInstances(items: InstanceItem[], selected: readonly string[]): void {
     this.lastInstances = { items, selected };
+    if (this.isLost()) { this.instanceSelection = parseInstanceSelection(selected); return; }
     const old = new Map(this.instances.map(x => [x.item.id, x]));
     this.instances = items.map(item => {
       const previous = old.get(item.id);
@@ -540,6 +659,7 @@ export class Renderer implements ViewRenderer {
   setState(view: ViewState) {
     const gl = this.gl; this.view = view; this.serial++;
     this.resolveDisplayMode(view);
+    if (this.isLost()) return;
     this.bodies.forEach((b, bi) => {
       const m = b.result.mesh; b.stateData.fill(0); b.lineStateData.fill(0);
       const faceState = faceStateOf(view, bi);
@@ -556,7 +676,9 @@ export class Renderer implements ViewRenderer {
    * ones in the accent with their isocurves and control nets. (The GPU viewer also outlines a selected surface: not here.)
    */
   setDirect(items: DirectDisplay[], selected: readonly string[]): void {
+    this.retainedDirect = { items, selected };
     this.serial++;
+    if (this.isLost()) return;
     for (const d of this.direct) { this.free(d.tri); this.free(d.line); }
     for (const x of this.directExtras) this.free(x.line);
     this.direct = []; this.directExtras = [];
@@ -580,6 +702,8 @@ export class Renderer implements ViewRenderer {
 
   /** The hatch on the cut (G19.3): each body's segments, drawn with its edges (placed as it is), its face's colour × 0.45. */
   setSectionHatch(hatch: SectionHatch | null): void {
+    this.retainedHatch = hatch;
+    if (this.isLost()) return;
     for (const h of this.hatch) this.free(h.line);
     this.hatch = (hatch ?? []).filter(h => h.segments.length >= 6).map(h => ({ body: h.body, line: this.plainLines(h.segments) }));
   }
@@ -590,6 +714,8 @@ export class Renderer implements ViewRenderer {
    * by the viewport's overlay here (no text in this renderer).
    */
   setProposalOverlay(view: ProposalOverlay | null): void {
+    this.retainedProposal = view;
+    if (this.isLost()) return;
     for (const p of this.proposal) { this.free(p.tri); this.free(p.line); }
     this.proposal = [];
     if (view) for (const side of ['added', 'removed'] as const) {
@@ -694,10 +820,11 @@ export class Renderer implements ViewRenderer {
   }
 
   render(camera: OrbitCamera, view: ViewState) {
+    this.view = view; this.lastCamera = camera; this.serial++;
+    if (this.isLost()) return;
     const gl = this.gl; const [w, h] = this.resize(); const t = this.theme;
     const mode = this.resolveDisplayMode(view);
     const lineOnly = lineDisplayMode(mode);
-    this.view = view; this.lastCamera = camera; this.serial++;
     camera.aspect = w / h;
     // (O10: counted only while tracked — T null otherwise, one branch a draw.)
     const T = this.tally.tracking ? this.tally : null, t0 = T ? performance.now() : 0;
@@ -958,6 +1085,7 @@ export class Renderer implements ViewRenderer {
   /** The frame drawn again now, so the canvas holds it in this task (its buffer is not preserved past a frame). */
   drawNow(): void { if (this.lastCamera && this.view) this.render(this.lastCamera, this.view); }
   capture(): Promise<Blob> {
+    if (this.isLost()) return Promise.reject(new Error('WebGL context lost; recovery in progress.'));
     this.drawNow();
     return new Promise((resolve, reject) => this.canvas.toBlob(b => (b ? resolve(b) : reject(new Error('No frame to capture.'))), 'image/png'));
   }
@@ -967,6 +1095,7 @@ export class Renderer implements ViewRenderer {
    * the frame's depth test sees them (the bodies' polygon offset too). Drawn again only when the scene or the camera changed.
    */
   private pickPass(camera: OrbitCamera, view: ViewState) {
+    if (this.isLost()) return;
     const gl = this.gl; const [w, h] = [this.canvas.width, this.canvas.height];
     const vp = camera.viewProjection();
     if (this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix4(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }

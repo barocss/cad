@@ -8,6 +8,7 @@
 import { BrepError, buildBrep, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { basis, curveDomain, curveEvaluator, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { polynomialRunSurface } from './polynomial-run.js';
@@ -177,6 +178,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // fillet, D92.)
   let dev = 0;
   for (let i = 0; i < between.length; i++) {
+    if ((i & 7) === 0) throwIfCancelled();
     const sc = between[i], ii = closed && i < bounds[0] ? i + n : i, p = bounds.findIndex((x, q) => q < patches && ii >= x && ii < bounds[q + 1]);
     if (p < 0) continue;
     const v = (ii - bounds[p] + 0.5) / (bounds[p + 1] - bounds[p]), fillet = faces[p * 5 + 4].surface;
@@ -223,6 +225,8 @@ function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As
   // (The plane's side away from the chain: past it the section is clear of the body.)
   const away = dot(plane.n, sub(path.at(L / 2).X, plane.o)) < 0 ? plane.n : scale(plane.n, -1), clear = (sec: Section) => [...sec.corners, sec.mid].every(p => dot(sub(p, plane.o), away) > 1e-9 * scaleMM);
   for (let step = 1; ; step++) {
+    throwIfCancelled();
+    if ((step & 3) === 1) reportStageProgress('Fillet', step, Math.max(1, 4 * o.N0), o.name);
     if (step > 4 * o.N0) throw o.leaves(k ? L : 0);
     const x = k ? L + step * h : -step * h, prev = k ? first.at(-1)! : first[0], last = ext[k].at(-1) ?? { s: k ? L : 0, ...path.at(k ? L : 0) };
     const sgn = k ? 1 : -1, guess = add(last.X, scale(last.t, sgn * h));

@@ -20,6 +20,7 @@ import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type 
 import { transformBrep } from '../brep/brep-transform.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
+import { reportStageProgress, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { classifyPointInFacets } from '../mesh/facet-bvh.js';
@@ -352,7 +353,12 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
     i = saved;
     return null;
   };
+  let parsedEntities = 0;
   while (i < sLen) {
+    if ((parsedEntities++ & 255) === 0) {
+      throwIfCancelled();
+      reportStageProgress('Parsing STEP', i, Math.max(1, sLen));
+    }
     if (s.charCodeAt(i) <= 32) ws();
     if (i >= sLen) break;
     if (s.charCodeAt(i) !== 35) refuse(`expected an instance near ${s.slice(i, i + 30)}`);
@@ -910,36 +916,49 @@ function prefixBrepIds(brep: Brep, prefix: string): Brep {
 }
 
 /** Reads the solids of a STEP file as one B-rep. */
-export function importStep(source: string, options: { readonly id?: string } = {}): Brep {
-  const data = parseData(source), id = options.id ?? 'step';
-  if (hasStepAssemblyStructure(data)) {
-    const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);
-    const cache = new Map<number, Brep | null>();
-    const defBrep = (key: number): Brep | null => {
-      if (cache.has(key)) return cache.get(key)!;
-      const node = graph.nodes.get(key)!;
-      if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
-      const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) });
-      cache.set(key, b);
-      return b;
-    };
-    const placed: Brep[] = [];
-    let occIndex = 0;
-    const visit = (key: number, world: StepPlacement) => {
-      const node = graph.nodes.get(key)!;
-      const own = defBrep(key);
-      if (own) {
-        const suffix = occIndex++;
-        const moved = transformBrep(own, { matrix: world.matrix, offset: world.offset });
-        placed.push(suffix === 0 ? moved : prefixBrepIds(moved, `i${suffix}_`));
-      }
-      for (const occ of node.occurrences) visit(occ.childKey, composeStepPlacement(world, occ.placement));
-    };
-    visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
-    if (!placed.length) refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
-    return placed.length === 1 ? placed[0] : mergeBreps(placed, { family: 'step', id });
-  }
-  return importStepSolidsFromData(data, id);
+export function importStep(
+  source: string,
+  options: { readonly id?: string; readonly signal?: AbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void } = {},
+): Brep {
+  return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
+    const data = parseData(source), id = options.id ?? 'step';
+    if (hasStepAssemblyStructure(data)) {
+      const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);
+      const cache = new Map<number, Brep | null>();
+      const defBrep = (key: number): Brep | null => {
+        throwIfCancelled();
+        if (cache.has(key)) return cache.get(key)!;
+        const node = graph.nodes.get(key)!;
+        if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
+        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) });
+        cache.set(key, b);
+        return b;
+      };
+      const placed: Brep[] = [];
+      let occIndex = 0;
+      const totalDefs = Math.max(1, graph.order.length);
+      let visited = 0;
+      const visit = (key: number, world: StepPlacement) => {
+        throwIfCancelled();
+        reportStageProgress('Importing STEP assembly', visited++, totalDefs);
+        const node = graph.nodes.get(key)!;
+        const own = defBrep(key);
+        if (own) {
+          const suffix = occIndex++;
+          const moved = transformBrep(own, { matrix: world.matrix, offset: world.offset });
+          placed.push(suffix === 0 ? moved : prefixBrepIds(moved, `i${suffix}_`));
+        }
+        for (const occ of node.occurrences) visit(occ.childKey, composeStepPlacement(world, occ.placement));
+      };
+      visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
+      if (!placed.length) refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
+      reportStageProgress('Complete', totalDefs, totalDefs);
+      return placed.length === 1 ? placed[0] : mergeBreps(placed, { family: 'step', id });
+    }
+    const result = importStepSolidsFromData(data, id);
+    reportStageProgress('Complete', 1, 1);
+    return result;
+  });
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */
@@ -1228,9 +1247,16 @@ export function importStepSolidsFromData(
   };
   const bodies: { id: string; shells: { id: string; ref: number; voidShell: boolean; faces: IFace[] }[] }[] = [];
   let k = 0;
+  let solidIdx = 0;
+  let totalSolids = 0;
+  for (const [n, e] of data) {
+    if ((e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'BREP_WITH_VOIDS') && (!filter?.solids || filter.solids.has(n))) totalSolids++;
+  }
   for (const [n, e] of data) {
     if (e.type !== 'MANIFOLD_SOLID_BREP' && e.type !== 'BREP_WITH_VOIDS') continue;
     if (filter?.solids && !filter.solids.has(n)) continue;
+    throwIfCancelled();
+    reportStageProgress('Importing STEP solids', solidIdx++, Math.max(1, totalSolids));
     const hasVoids = e.type === 'BREP_WITH_VOIDS';
     const voids = e.args[2];
     if (hasVoids && (!Array.isArray(voids) || voids.length === 0)) refuse(`BREP_WITH_VOIDS #${n} requires at least one void shell`);
@@ -1630,11 +1656,18 @@ function tessellatedBreps(data: Map<number, Entity>, id: string, only?: Readonly
  * A STEP file's tessellated meshes — every one when the file holds nothing else (no B-rep solid), else null — for the
  * studio to check and repair as a mesh (M3) before it becomes a part.
  */
-export function stepMeshes(source: string): { name: string; positions: Float64Array; indices: Uint32Array }[] | null {
-  const data = parseData(source);
-  for (const e of data.values()) if (e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'BREP_WITH_VOIDS') return null;
-  const meshes = tessellatedMeshes(data, 'step');
-  return meshes.length ? meshes.map(m => ({ name: m.name, positions: m.positions, indices: m.indices })) : null;
+export function stepMeshes(
+  source: string,
+  options: { readonly signal?: AbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void } = {},
+): { name: string; positions: Float64Array; indices: Uint32Array }[] | null {
+  return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
+    const data = parseData(source);
+    for (const e of data.values()) if (e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'BREP_WITH_VOIDS') return null;
+    throwIfCancelled();
+    const meshes = tessellatedMeshes(data, 'step');
+    reportStageProgress('Importing STEP mesh', 1, 1);
+    return meshes.length ? meshes.map(m => ({ name: m.name, positions: m.positions, indices: m.indices })) : null;
+  });
 }
 const TESSELLATED_RECORDS = ['COORDINATES_LIST(', 'TRIANGULATED_FACE('];
 /**

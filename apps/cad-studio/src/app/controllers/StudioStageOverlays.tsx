@@ -51,7 +51,7 @@ export function StudioStageOverlays({
     exportRenderVideo, viewport, historyLayout, editNode, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
-    stage, stopStage, cancelWork, ortho, lastMs, cursorSink,
+    stage, stageProgress, evalProgress, stopStage, cancelWork, ortho, lastMs, cursorSink,
     inspection, viewDisplay, isolatedInstances, setIsolatedInstances, isolationReason,
     isolationSelection, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection,
     isolationContextMode, setIsolationContextMode, peekHiddenActive, peekHit,
@@ -158,17 +158,25 @@ export function StudioStageOverlays({
         />
       )}
 
-      {stage !== null ? (
-        <div className="card work-bar" role="status" aria-label="Working">
-          <span className="mono">Working… {stage}</span>
-          <button className="ghost small" aria-label="Cancel the computation" title="Stop it: nothing changes" onClick={stopStage}>Cancel</button>
-        </div>
-      ) : busy && slow && (
-        <div className="card work-bar" role="status" aria-label="Working">
-          <span className="mono">Working…</span>
-          <button className="ghost small" aria-label="Cancel the computation" title="Stop this computation and take the change back" onClick={cancelWork}>Cancel</button>
-        </div>
-      )}
+      {stage !== null ? (() => {
+        const pct = stageProgress && stageProgress.total > 0 ? Math.min(100, Math.max(0, Math.round(stageProgress.fraction * 100))) : null;
+        return (
+          <div className="card work-bar" role="status" aria-label="Working">
+            <span className="mono">Working… {stage}{pct !== null ? ` (${pct}%)` : ''}</span>
+            <progress className="work-progress" max={100} value={pct ?? undefined} aria-label="Operation progress" />
+            <button className="ghost small" aria-label="Cancel the computation" title="Stop it: nothing changes" onClick={stopStage}>Cancel</button>
+          </div>
+        );
+      })() : busy && slow && (() => {
+        const pct = evalProgress && evalProgress.total > 0 ? Math.min(100, Math.max(0, Math.round(evalProgress.fraction * 100))) : null;
+        return (
+          <div className="card work-bar" role="status" aria-label="Working">
+            <span className="mono">Working…{evalProgress?.stage ? ` ${evalProgress.stage}` : ''}{pct !== null ? ` (${pct}%)` : ''}</span>
+            <progress className="work-progress" max={100} value={pct ?? undefined} aria-label="Operation progress" />
+            <button className="ghost small" aria-label="Cancel the computation" title="Stop this computation and take the change back" onClick={cancelWork}>Cancel</button>
+          </div>
+        );
+      })()}
 
       {chatRunning && previewBodies && (
         <div className="ai-preview-pill" role="status" aria-live="polite">

@@ -22,6 +22,7 @@ import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
 import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
+import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { attachBooleanLineage, attachOperationLineage, pieceFaceOriginsFromTrace } from './brep-lineage.js';
 import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
 import { needsStrategyFaceTrace, prepareFiniteContactStrategy, runPostBooleanStrategies, runPreBooleanStrategies } from './boolean-strategies.js';
@@ -1819,6 +1820,7 @@ export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBoole
   return { brep, faceSources, edgeSources: new Map(), complete: false };
 }
 function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false): Brep {
+  throwIfCancelled();
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
   if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') throw new BrepError('INPUT', `analytic Boolean: operation must be union, intersection or difference, not ${String(operation)}`);
   const id = options.id ?? `analytic-${operation}`;
@@ -1855,6 +1857,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (candidatePairs.length > 1) candidatePairs.sort((x, y) => x - y);
   }
   for (let pi = 0; pi < candidatePairs.length; pi++) {
+    throwIfCancelled();
+    if (candidatePairs.length >= 4 && (pi & 3) === 0) reportStageProgress('Boolean', pi, candidatePairs.length, id);
     const packed = candidatePairs[pi], ia = Math.floor(packed / nB), ib = packed - ia * nB;
     const fa = A[ia], fb = B[ib];
     if (fa.surf.kind === 'nurbs') void fa.region;

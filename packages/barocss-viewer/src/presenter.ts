@@ -112,11 +112,16 @@ export class Presenter {
   private watchedDevice: object | null = null;
   private reportedLosses = 0;
   private awaitingRecreation = false;
+  private onCanvasLost: ((event: Event) => void) | null = null;
+  private onCanvasRestored: (() => void) | null = null;
   private constructor(readonly core: Core, private readonly onDeviceEvent?: (event: ViewerDeviceEvent) => void) {
-    if (!onDeviceEvent) return;
     core.onRecover = () => {
       if (this.disposed) return;
       this.watchDevice();
+      try {
+        const render = (core as { render?: () => void }).render;
+        if (typeof render === 'function') render.call(core);
+      } catch { /* Host render after recreation must not block recovery event delivery. */ }
       if (this.awaitingRecreation) {
         this.awaitingRecreation = false;
         this.emitDeviceEvent({ type: 'recreated' });
@@ -128,7 +133,7 @@ export class Presenter {
       this.emitDeviceEvent({ type: 'recovery-failed', message: error.message, cause: error.cause });
     };
     // A loss can occur before createCore resolves and this listener is attached.
-    if (core.stats.deviceLosses > 0) {
+    if ((core.stats?.deviceLosses ?? 0) > 0) {
       this.reportedLosses = core.stats.deviceLosses;
       this.awaitingRecreation = true;
       this.emitDeviceEvent({ type: 'lost' });
@@ -136,6 +141,40 @@ export class Presenter {
       if (core.ready === false && core.recovery === null) this.emitDeviceEvent({ type: 'recovery-failed', message: 'The GPU device was lost and could not be recreated.', cause: null });
     }
     this.watchDevice();
+    this.watchCanvasContext();
+  }
+
+  private watchCanvasContext(): void {
+    const canvas = (this.core as { canvas?: { addEventListener?: (t: string, f: EventListener) => void } }).canvas;
+    if (this.disposed || typeof canvas?.addEventListener !== 'function') return;
+    this.onCanvasLost = (event: Event) => {
+      event.preventDefault?.();
+      if (this.disposed || this.awaitingRecreation) return;
+      this.awaitingRecreation = true;
+      this.emitDeviceEvent({ type: 'lost' });
+    };
+    this.onCanvasRestored = () => {
+      if (this.disposed) return;
+      if ((this.core as { recovery?: Promise<void> | null }).recovery) return;
+      try {
+        for (const m of this.meshes) {
+          m.dirty = true;
+          (m as { materialState?: unknown }).materialState = null;
+          (m as { mapState?: unknown }).mapState = null;
+          const g = m.geometry as { release?: () => void; gpu?: unknown; scalarGpu?: unknown };
+          g.gpu = null;
+          g.scalarGpu = null;
+        }
+        const render = (this.core as { render?: () => void }).render;
+        if (typeof render === 'function') render.call(this.core);
+      } catch { /* Best-effort restore when core does not run async WebGPU recreation. */ }
+      if (this.awaitingRecreation) {
+        this.awaitingRecreation = false;
+        this.emitDeviceEvent({ type: 'recreated' });
+      }
+    };
+    canvas.addEventListener('webglcontextlost', this.onCanvasLost);
+    canvas.addEventListener('webglcontextrestored', this.onCanvasRestored);
   }
 
   private emitDeviceEvent(event: ViewerDeviceEvent): void {
@@ -151,7 +190,7 @@ export class Presenter {
     if (!lost || typeof lost.then !== 'function') return;
     void Promise.resolve(lost).then(() => {
       if (this.disposed || this.watchedDevice !== device) return;
-      const losses = this.core.stats.deviceLosses;
+      const losses = this.core.stats?.deviceLosses ?? 0;
       if (losses <= this.reportedLosses) return;
       this.reportedLosses = losses;
       this.awaitingRecreation = true;
@@ -266,6 +305,10 @@ export class Presenter {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.watchedDevice = null; this.core.onRecover = null; this.core.onRecoverError = null;
+    const canvas = (this.core as { canvas?: { removeEventListener?: (t: string, f: EventListener) => void } }).canvas;
+    if (this.onCanvasLost && typeof canvas?.removeEventListener === 'function') canvas.removeEventListener('webglcontextlost', this.onCanvasLost);
+    if (this.onCanvasRestored && typeof canvas?.removeEventListener === 'function') canvas.removeEventListener('webglcontextrestored', this.onCanvasRestored);
+    this.onCanvasLost = null; this.onCanvasRestored = null;
     this.meshes = []; this.core.dispose();
   }
 }

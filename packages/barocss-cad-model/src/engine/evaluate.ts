@@ -12,7 +12,12 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, checkOutput, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, exportStl, type CadOperationProgress, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
+
+export interface EvalOperationOptions {
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: CadOperationProgress) => void;
+}
 import { bodyMesh, canonicalSweepCapSamples, withoutNativeFaces, type DisplayEdge, type DisplayMesh } from './mesh';
 import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
 import { arcSweepDisplayMesh } from './arcSweepDisplay';
@@ -333,8 +338,9 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
 
 /** The main part's evaluation profiles its features (O10; a reused snapshot keeps the option). */
 const PROFILED = { profile: true } as const;
-export function snapshotOf(doc: StudioDoc): CadPartSnapshot {
-  return partSnapshot(doc, part => last ? reevaluate(last, { document: part }) : evaluateCadPart(part, undefined, PROFILED));
+export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadPartSnapshot {
+  const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
+  return partSnapshot(doc, part => last ? reevaluate(last, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
 }
 const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && { evaluated: s.recomputation.evaluated, reused: s.recomputation.reused, profile: s.profile };
 
@@ -368,9 +374,15 @@ function projectedCurvesOf(doc: StudioDoc, snapshot: CadPartSnapshot): Projected
   });
 }
 /** A part's bodies from its snapshot, its face table remembered (evaluateDoc's and evaluatePart's one path; R4 C3). */
-function partResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, quality: number, shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
+function partResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, quality: number, shopRows: readonly ShopTreeProvenance[], t0: number, options?: EvalOperationOptions): Extract<EvalResult, { ok: true }> {
   const counts = new Map<ModelNode, number>(); // (each frame's member count once this evaluation)
-  const bodies: BodyResult[] = withFitNotes(snapshot.outputs.map(o => bodyOf(o, doc, revision, quality, counts)), doc, snapshot.outputs);
+  const outList = snapshot.outputs;
+  const total = Math.max(1, outList.length);
+  const bodies: BodyResult[] = withFitNotes(outList.map((o, idx) => {
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    if (outList.length > 0) options?.onProgress?.({ stage: 'Tessellating', completed: idx, total, fraction: idx / total, detail: o.id });
+    return bodyOf(o, doc, revision, quality, counts);
+  }), doc, snapshot.outputs);
   const projectedCurves = projectedCurvesOf(doc, snapshot);
   const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
   return { ok: true, revision, bodies, ...(projectedCurves ? { projectedCurves } : {}), wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
@@ -438,15 +450,16 @@ function requireScrewWindingOutput(doc: StudioDoc, snapshot: CadPartSnapshot, in
     throw new BarocssError('GEOMETRY', `The Screw winding did not produce a valid external-axis solid for ${feature}.`, 'evaluate', { feature });
 }
 
-export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refineDisplay = false, screwWinding?: number): EvalResult {
+export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refineDisplay = false, screwWinding?: number, options?: EvalOperationOptions): EvalResult {
   const shopRows = provenanceOfTree(doc);
   const t0 = performance.now();
   try {
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
     doc = skeletonsNow(doc);
-    const snapshot = snapshotOf(doc);
+    const snapshot = snapshotOf(doc, options);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
-    const result = partResult(doc, snapshot, revision, quality, shopRows, t0);
+    const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
     if (refineDisplay && quality === 8 && result.bodies.length === 1 && snapshot.outputs.length === 1) {
       const body = result.bodies[0], node = body.ref && doc.nodes[body.ref.node];
       const source = node && node.kind === 'extrude' ? doc.nodes[node.sketch] : undefined;
@@ -485,6 +498,7 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
     }
     return { ...result, rebuild: rebuildOf(snapshot), ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }) };
   } catch (cause) {
+    if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
   }
 }
@@ -549,10 +563,12 @@ function emptyExtrudeCut(snapshot: CadPartSnapshot, doc: StudioDoc, cutFeature: 
  * A command's preview: through its own cache (the features it leaves alone are not built again while
  * it is dragged) and without mass properties (worked out when the part is evaluated).
  */
-export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, slot: 'preview' | 'section' = 'preview', cutFeature?: string, flangeFeature?: string): EvalResult {
+export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, slot: 'preview' | 'section' = 'preview', cutFeature?: string, flangeFeature?: string, options?: EvalOperationOptions): EvalResult {
   const t0 = performance.now();
   try {
-    const last = lastPreview[slot], snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }) : evaluateCadPart(part, undefined, PREVIEW)); lastPreview[slot] = snapshot;
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    const evalOpts = options ? { ...PREVIEW, ...options } : PREVIEW;
+    const last = lastPreview[slot], snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts)); lastPreview[slot] = snapshot;
     if (slot === 'preview' && cutFeature && emptyExtrudeCut(snapshot, doc, cutFeature)) {
       return { ok: false, revision, wallTime: (performance.now() - t0) / 1000,
         error: { code: 'CUT_NO_MATERIAL', feature: cutFeature, title: 'Cut does not remove any material',
@@ -598,6 +614,7 @@ export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, s
     return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000 };
   } catch (cause) {
     lastPreview[slot] = null;
+    if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
   }
 }
@@ -609,19 +626,21 @@ export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, s
 export type PartSlot = 'part' | 'check' | 'refs' | 'agent' | 'proposal-display' | 'read' | 'probe';
 /** Another part's bodies on their own (instances: not through the main part's cache). */
 const lastParts = new Map<PartSlot, CadPartSnapshot>();
-export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot: PartSlot = 'part', screwWinding?: number): EvalResult {
+export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot: PartSlot = 'part', screwWinding?: number, options?: EvalOperationOptions): EvalResult {
   const shopRows = provenanceOfTree(doc);
   const t0 = performance.now();
   try {
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
     doc = skeletonsNow(doc);
-    const last = lastParts.get(slot), snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }) : evaluateCadPart(part));
+    const last = lastParts.get(slot), snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }, options) : evaluateCadPart(part, undefined, options));
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     lastParts.set(slot, snapshot);
-    const result = partResult(doc, snapshot, revision, quality, shopRows, t0);
+    const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
     if (screwWinding !== undefined) result.checkedScrewWinding = screwWinding;
     if (slot === 'proposal-display' && result.bodies.length === 1) refineSmoothTurns(result.bodies, snapshot, doc, 'screw');
     return result;
   } catch (cause) {
+    if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
   }
 }

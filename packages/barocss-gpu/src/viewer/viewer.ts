@@ -228,6 +228,9 @@ export class Viewer {
   private recovering: Promise<void> | null = null;
   private recoveryFailure: (ViewerError & { cause: unknown }) | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private canvasContextLost = false;
+  private onCanvasContextLost: ((event: Event) => void) | null = null;
+  private onCanvasContextRestored: (() => void) | null = null;
   private background: Background;
   private pixelRatio: number;
 
@@ -259,6 +262,7 @@ export class Viewer {
         observer.observe(canvas);
       }
       if (options.autoResize !== false) v.resize();
+      v.watchCanvasContextLoss();
       return v;
     } catch (error) {
       try { v.dispose(); } catch { /* Keep the original initialization error. */ }
@@ -724,8 +728,8 @@ export class Viewer {
     this.requestRender();
   }
 
-  /** Whether the viewer can draw: false while disposed, recovering, or after recovery fails. */
-  get ready(): boolean { return !this.disposed && !this.recovering && !this.recoveryFailure; }
+  /** Whether the viewer can draw: false while disposed, recovering, context-lost, or after recovery fails. */
+  get ready(): boolean { return !this.disposed && !this.recovering && !this.recoveryFailure && !this.canvasContextLost; }
 
   /** The frame callback, made once (not a closure a request; PERF3 C17). */
   private readonly scheduledRun = (): void => { this.scheduled = 0; this.renderCanvas(true); };
@@ -1136,14 +1140,10 @@ export class Viewer {
     }
     // (Each run of dirty slots written on its own, G8: one write from the lowest dirty slot to the highest sent every block
     // between them again — 70 KiB a frame while a section was dragged, two meshes far apart dirty.)
-    let n = 0;
-    for (const m of this.meshes) if (m.dirty) {
-      m.pack(this.objectData, m.slot * OBJECT_STRIDE, this.pixelRatio);
-      if (raster) this.objectData.set(rasterModel(m.transform, rasterOrigin(m.geometry.data), raster.origin), (m.slot * OBJECT_STRIDE) / 4);
-      m.dirty = false;
-      if (n === this.dirtySlots.length) { const grown = new Int32Array(n * 2); grown.set(this.dirtySlots); this.dirtySlots = grown; }
-      this.dirtySlots[n++] = m.slot;
-    }
+    this.flushDirtyObjects();
+  }
+
+  private writeDirtyObjectSlots(n: number): void {
     if (!n) return;
     const slots = this.dirtySlots.subarray(0, n).sort();
     let lo = slots[0], hi = lo;
@@ -1154,6 +1154,51 @@ export class Viewer {
       this.device.queue.writeBuffer(this.objectBuffer, lo * OBJECT_STRIDE, this.objectData, (lo * OBJECT_STRIDE) / 4, ((hi - lo) * OBJECT_STRIDE + OBJECT_BYTES) / 4);
       lo = hi = slot;
     }
+  }
+
+  private flushDirtyObjects(): void {
+    const raster = this.raster;
+    let n = 0;
+    for (const m of this.meshes) if (m.dirty) {
+      m.pack(this.objectData, m.slot * OBJECT_STRIDE, this.pixelRatio);
+      if (raster) this.objectData.set(rasterModel(m.transform, rasterOrigin(m.geometry.data), raster.origin), (m.slot * OBJECT_STRIDE) / 4);
+      m.dirty = false;
+      if (n === this.dirtySlots.length) { const grown = new Int32Array(n * 2); grown.set(this.dirtySlots); this.dirtySlots = grown; }
+      this.dirtySlots[n++] = m.slot;
+    }
+    this.writeDirtyObjectSlots(n);
+  }
+
+  private uploadScalars(m: Mesh): NonNullable<Geometry['scalarGpu']> {
+    const g = m.geometry, data = g.data, f = data.scalars!;
+    let s = g.scalarGpu;
+    if (!s || s.device !== this.device) {
+      const buf = (src: Float32Array | Float64Array, label: string) => {
+        const bytes = src instanceof Float64Array ? Float32Array.from(src) : src;
+        const b = this.device.createBuffer({ size: Math.max(4, bytes.byteLength), usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, label });
+        this.device.queue.writeBuffer(b, 0, bytes);
+        return b;
+      };
+      s = g.scalarGpu = { device: this.device, values: buf(f.draw.values, 'scalars'), positions: f.draw.positions ? buf(f.draw.positions, 'scalar positions') : null, normals: f.draw.normals ? buf(f.draw.normals, 'scalar normals') : null };
+    }
+    return s;
+  }
+
+  private reuploadActiveScene(): void {
+    this.growObjects(Math.max(64, this.nextSlot));
+    for (const m of this.meshes) {
+      if (m.geometry.disposed) continue;
+      if (this.upload(m.geometry)) {
+        if (m.geometry.data.scalars) this.uploadScalars(m);
+        if (m.instances) this.instanceBuffer(m);
+        if (m.geometry.topology === 'triangles') {
+          if (m.packedMap) this.mapGroup2(m);
+          else if (!(m.material.map instanceof RenderTargetTexture)) this.materialGroup(m);
+        }
+      }
+      m.dirty = true;
+    }
+    this.flushDirtyObjects();
   }
 
   /** A mesh's instance buffer (uploaded on first use and after a device loss), or the identity instance. */
@@ -1207,11 +1252,7 @@ export class Viewer {
   /** A colour-mapped mesh (G6): its field's buffers (a per-triangle field's own positions and normals, drawn unindexed) and its map's bind group. */
   private drawMapped(pass: RenderPass, m: Mesh): void {
     const g = m.geometry, data = g.data, f = data.scalars!, base = g.gpu!, n = m.instanceCount;
-    let s = g.scalarGpu;
-    if (!s || s.device !== this.device) {
-      const buf = (src: Float32Array | Float64Array, label: string) => { const data = src instanceof Float64Array ? Float32Array.from(src) : src; const b = this.device.createBuffer({ size: Math.max(4, data.byteLength), usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, label }); this.device.queue.writeBuffer(b, 0, data); return b; };
-      s = g.scalarGpu = { device: this.device, values: buf(f.draw.values, 'scalars'), positions: f.draw.positions ? buf(f.draw.positions, 'scalar positions') : null, normals: f.draw.normals ? buf(f.draw.normals, 'scalar normals') : null };
-    }
+    const s = this.uploadScalars(m);
     pass.setVertexBuffer(0, s.positions ?? base.positions); pass.setVertexBuffer(1, s.normals ?? base.normals!); pass.setVertexBuffer(2, this.instanceBuffer(m)); pass.setVertexBuffer(3, s.values);
     pass.setBindGroup(2, this.mapGroup2(m));
     if (f.per === 'triangle') pass.draw(data.elementCount, n);
@@ -1979,13 +2020,51 @@ export class Viewer {
 
   // ---- Device loss and disposal -------------------------------------------------------------------
 
-  private lose(message: string): void {
-    this.stats.deviceLosses++;
+  private invalidateLostSceneResources(): void {
     for (const target of this.renderTargets) target.invalidate('DEVICE_LOST');
     this.renderTargets.clear();
     for (const session of this.pathTraces) session.dispose();
     this.pathTraces.clear();
-    for (const g of this.geometries) g.gpu = null;
+    for (const g of this.geometries) { g.gpu = null; g.scalarGpu = null; }
+    for (const t of this.textures) t.gpu = null;
+    for (const m of this.meshes) {
+      m.dirty = true;
+      m.materialState = null;
+      m.mapState = null;
+      if (m.instances) { m.instances.buffer = null; m.instances.device = null; }
+    }
+    for (const entry of this.shaders.values()) { entry.module = null; entry.device = null; }
+    this.boundEnv = null;
+    this.scene = null;
+    for (const cache of this.shadowCache) cache.length = -1;
+    this.targets = null; this.pickTargets = null; this.oit = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
+    this.bloomChain = null; this.focusPipeline = null;
+  }
+
+  private watchCanvasContextLoss(): void {
+    if (this.disposed || typeof this.canvas.addEventListener !== 'function') return;
+    if (!this.onCanvasContextLost) {
+      this.onCanvasContextLost = (event: Event) => {
+        event.preventDefault?.();
+        if (this.disposed) return;
+        this.canvasContextLost = true;
+        this.invalidateLostSceneResources();
+      };
+      this.canvas.addEventListener('webglcontextlost', this.onCanvasContextLost);
+    }
+    if (!this.onCanvasContextRestored) {
+      this.onCanvasContextRestored = () => {
+        if (this.disposed) return;
+        this.canvasContextLost = false;
+        if (!this.recovering) this.lose('webglcontextrestored');
+      };
+      this.canvas.addEventListener('webglcontextrestored', this.onCanvasContextRestored);
+    }
+  }
+
+  private lose(message: string): void {
+    this.stats.deviceLosses++;
+    this.invalidateLostSceneResources();
     // Defer recovery work until after the promise is assigned, even if unconfigure throws synchronously.
     this.recovering = Promise.resolve().then(async () => {
       if (this.disposed) { this.recovering = null; return; }
@@ -1995,6 +2074,7 @@ export class Viewer {
           this.context.unconfigure();
         }
         await this.start();
+        if (!this.disposed) this.reuploadActiveScene();
       } catch (cause) {
         if (this.disposed) return;
         const detail = `Device lost (${message}) and could not be recreated: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -2031,6 +2111,7 @@ export class Viewer {
   private requireDevice(): void {
     this.alive();
     if (this.recoveryFailure) throw this.recoveryFailure;
+    if (this.canvasContextLost) throw new ViewerError('DEVICE_LOST', 'The canvas context was lost and is awaiting restoration');
     if (this.recovering) throw new ViewerError('DEVICE_LOST', 'The viewer is replacing its device');
   }
 
@@ -2046,6 +2127,14 @@ export class Viewer {
     (this as { controls: OrbitControls | null }).controls = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    if (this.onCanvasContextLost && typeof this.canvas.removeEventListener === 'function') {
+      this.canvas.removeEventListener('webglcontextlost', this.onCanvasContextLost);
+      this.onCanvasContextLost = null;
+    }
+    if (this.onCanvasContextRestored && typeof this.canvas.removeEventListener === 'function') {
+      this.canvas.removeEventListener('webglcontextrestored', this.onCanvasContextRestored);
+      this.onCanvasContextRestored = null;
+    }
     this.cancelScheduled();
     for (const g of this.geometries) g.release();
     for (const m of this.meshes) { m.instances?.buffer?.destroy(); m.materialState?.params.destroy(); m.materialState?.pbrParams.destroy(); m.mapState?.params.destroy(); m.mapState?.texture.destroy(); }

@@ -1,9 +1,11 @@
 export {
   EngineClient,
+  type CadOperationProgress,
   type DrawingAutoFixOptions,
   type DrawingAutoFixReply,
   type DrawingAutoFixResult,
   type EngineClientOptions,
+  type WorkerOperationOptions,
   type FaceEndDistanceReply,
   type FootprintReply,
   type InsetRelinkPreview,
