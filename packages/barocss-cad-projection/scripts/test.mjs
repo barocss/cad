@@ -28,6 +28,7 @@ const GROUPS = {
     'diff-and-explode.test.ts',
     'racetrack-sweep-hlr.test.ts',
     'spring-contour-hlr.test.ts',
+    'adjacent-fillet-miter-hlr.test.ts',
   ],
   fills: [
     'fills.test.ts',
