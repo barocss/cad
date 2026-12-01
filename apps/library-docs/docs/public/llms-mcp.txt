@@ -1529,7 +1529,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[SHOP_ROW_INHERITED_REMOVE]` | `engine` | cannot remove inherited ….… rows … from this part; change the parent rows |
 | `[SHRINK_POROSITY]` | `casting` | … hot spot… not fed from the gate through sections at least as thick (Chvorinov: they freeze last, cut off): … — feed … (a riser, a gate there) or make the … |
 | `[SKETCH3D_CONFLICT]` | `frames` | the skeleton's constraints cannot all hold: …. …Change or remove one of them. |
-| `[SKETCH3D_INPUT]` | `chat`, `frames` | skeleton.… |
+| `[SKETCH3D_INPUT]` | `chat`, `engine`, `frames` | …nodes[…].skeleton: … |
 | `[SKETCH3D_PARAMETER]` | `frames` | constraint … (…) is bound to the parameter …, which the document does not have (parameters: …) |
 | `[SKETCH_PARAMETER]` | `sketch` | The sketch uses the parameter “…”, which has no value. |
 | `[SOURCE_NOT_SAID]` | `chat/part` | …: "…" is not in what the user wrote this conversation; quote their words exactly, or say it is assumed. |
