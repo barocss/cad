@@ -1174,6 +1174,17 @@ export function useStudioSessionController() {
     pick,
     docGeneration,
     disabled: drawing || rendering,
+    projectPoint: point => {
+      const canvas = document.querySelector<HTMLCanvasElement>('.vp-canvas');
+      const stage = document.querySelector<HTMLElement>('.stage');
+      const camera = viewport.current?.camera;
+      if (!canvas || !stage || !camera) return null;
+      const cRect = canvas.getBoundingClientRect();
+      const sRect = stage.getBoundingClientRect();
+      const [x, y] = camera.project(point, cRect.width, cRect.height);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return { x: cRect.left - sRect.left + x, y: cRect.top - sRect.top + y };
+    },
     onOpenChat: () => setChat(true),
     onSendOutbox: setChatOutbox,
   });

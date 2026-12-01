@@ -31,7 +31,13 @@ import type { StudioSessionController } from './useStudioSessionController';
 
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
 
-export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
+export function StudioStageOverlays({
+  c,
+  variantExplorerOpen = false,
+}: {
+  c: StudioSessionController;
+  variantExplorerOpen?: boolean;
+}) {
   const {
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
     workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
@@ -182,7 +188,7 @@ export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
           onDismiss={() => setQuickstartDismissed(true)}
         />
       )}
-      {!showQuickstart && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
+      {!showQuickstart && !proposals.ghost && !variantExplorerOpen && !spatialPinPrompt.open && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
         <QuickParameterSliders
           parameters={doc.parameters}
           surfacedNames={activeSurfacedParams}
@@ -194,7 +200,7 @@ export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
         />
       )}
 
-      {!rendering && !drawing && !sketch && !active && (workspace === 'Design' || workspace === 'Assemble') && (
+      {!rendering && !drawing && !sketch && !active && !proposals.ghost && !variantExplorerOpen && (workspace === 'Design' || workspace === 'Assemble') && (
         <ContextualActionChips
           ctx={ctx}
           current={fresh && !busy && !variants.showing && !instanceSel.length}

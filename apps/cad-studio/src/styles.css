@@ -618,7 +618,7 @@ button.chip.snap:hover { background: #3a3c41; }
 .chat-integrations-grants { display: flex; flex-wrap: wrap; gap: 4px; }
 
 /* Canvas-anchored Floating Proposal Review Bar (ui/FloatingProposalBar.tsx). */
-.floating-proposal-bar { position: absolute; left: 50%; bottom: calc(56px + var(--history-height, 0px)); transform: translateX(-50%); z-index: 6; max-width: min(860px, calc(100% - 32px - var(--strip-w, 0px) - var(--dock-strip-w, 0px))); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; border-color: var(--line); }
+.floating-proposal-bar { position: absolute; left: 50%; bottom: calc(max(56px, var(--corner-h, 32px) + 26px) + var(--history-height, 0px)); transform: translateX(-50%); z-index: 14; max-width: min(860px, calc(100% - 32px - var(--strip-w, 0px) - var(--dock-strip-w, 0px))); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; border-color: var(--line); }
 .floating-proposal-bar.risk-low { border-color: rgba(76, 175, 125, 0.45); }
 .floating-proposal-bar.risk-medium { border-color: rgba(201, 162, 39, 0.5); }
 .floating-proposal-bar.risk-high { border-color: rgba(224, 90, 79, 0.55); }

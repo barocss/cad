@@ -32,10 +32,10 @@ export function MergeConflictChoices({ conflict, ours, theirs, answer, onAnswer,
   const activeMode = previewMode ?? 'none';
   const showManual = Boolean(onManualValue && info.supportsManualScalar);
   return <div className="py-1" aria-label={`Conflict ${conflict.where}`} data-conflict-category={info.category}>
-    <div className="flex items-start justify-between gap-1">
-      <div title={conflict.message}>{conflict.message.replace(/^\[[A-Z_]+\] /, '')}</div>
+    <div className="flex flex-col gap-1">
+      <div title={conflict.message} className="leading-snug">{conflict.message.replace(/^\[[A-Z_]+\] /, '')}</div>
       {onPreviewMode && (
-        <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={`3D overlay for ${conflict.where}`}>
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={`3D overlay for ${conflict.where}`}>
           {OVERLAY_MODES.map(opt => {
             const pressed = activeMode === opt.mode;
             return <button

@@ -17,8 +17,35 @@
 }
 
 .studio.ia-3panel .quick-params {
-  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 28px);
-  left: calc(var(--rail-w, 116px) + 22px);
+  bottom: calc(max(118px, var(--corner-h, 36px) + 82px) + var(--history-height, 0px));
+  left: 12px;
+}
+
+.studio.ia-3panel .corner-left {
+  left: calc(56px + var(--strip-w, 0px));
+  max-width: 172px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio.ia-3panel .corner-right {
+  gap: 3px;
+}
+
+.studio.ia-3panel .corner-right .card.views {
+  gap: 1px;
+  padding: 2px 3px;
+}
+
+.studio.ia-3panel .corner-right .card.views button[data-slot="button"] {
+  padding-inline: 5px;
+  font-size: 10.5px;
+}
+
+.studio.ia-3panel .corner-right .chip.snap {
+  padding-inline: 5px;
+  font-size: 10.5px;
 }
 
 /* Left collapsible navigation panel (Tree / Specs / Versions) */
@@ -221,7 +248,7 @@
   border: 1px solid var(--line);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
   backdrop-filter: blur(8px);
-  z-index: 4;
+  z-index: 6;
 }
 
 .studio.history-stacked .context-chips {
@@ -584,4 +611,14 @@
   background: rgba(245, 158, 11, 0.18);
   color: #fde68a;
 }
+}
+
+/* Override Tailwind px-2 utility inside the 3-panel bottom display bar so it never collides with corner-left (#1044). */
+.studio.ia-3panel .corner-right .card.views button[data-slot="button"] {
+  padding-inline: 5px;
+  font-size: 10.5px;
+}
+.studio.ia-3panel .corner-right .chip.snap {
+  padding-inline: 6px;
+  font-size: 10.5px;
 }
