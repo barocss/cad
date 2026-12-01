@@ -1,0 +1,1036 @@
+import { boundsOf } from '@barocss/cad-model/engine/bounds';
+import { prefixDoc, type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { BodyResult, EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { withParameters } from '@barocss/cad-model/engine/parameters';
+import { wallThickness, materialFact } from '@barocss/cad-model/analysis/analysis';
+import { physicalTotalsOf } from '@barocss/cad-model/chat/observe';
+import { withHistory } from '@barocss/cad-model/chat/proposals';
+import { checkSpec } from '@barocss/cad-model/chat/spec';
+import { processProfile } from '@barocss/cad-model/library/materials';
+import { printability } from '@barocss/cad-model/print/rules';
+import { EngineClient, type EngineClientOptions } from './client';
+import { createSyncEnginePort, type CadEnginePort } from './port';
+
+export type VariantPresetKind = 'lightweight' | 'stiff' | 'support-free' | 'balanced' | 'custom';
+
+export interface VariantCandidateInput {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: VariantPresetKind;
+  readonly tag?: string;
+  /** Parameter overrides applied onto `baseDoc.parameters`. */
+  readonly parameters?: Readonly<Record<string, number>>;
+  /** Optional explicit candidate document (for structural edits or synthesized bindings). */
+  readonly doc?: StudioDoc;
+  /** Optional manufacturing process override for DFM checks (e.g. `'fdm'`). */
+  readonly process?: string;
+}
+
+export interface VariantSpecSummary {
+  readonly pass: number;
+  readonly fail: number;
+  readonly unknown: number;
+  readonly hardFailing: number;
+  readonly total: number;
+  readonly status: 'pass' | 'fail' | 'unknown' | 'none';
+  readonly failingIds: readonly string[];
+}
+
+export interface VariantDfmSummary {
+  readonly process: string | null;
+  readonly pass: number;
+  readonly warn: number;
+  readonly fail: number;
+  readonly unknown: number;
+  readonly status: 'pass' | 'warn' | 'fail' | 'unknown';
+  readonly overhangAreaMm2?: number;
+  readonly minWallMm?: number;
+  readonly issues: readonly string[];
+}
+
+export interface VariantPhysicsSummary {
+  readonly solidCount: number;
+  readonly centroid: readonly [number, number, number] | null;
+  readonly bbox: readonly [number, number, number] | null;
+  /** Height divided by minimum base footprint span (lower is more stable against tipping). */
+  readonly stabilityRatio: number | null;
+  readonly minWallMm: number | null;
+}
+
+export interface VariantThumbnailSegment {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+
+export interface VariantThumbnail {
+  readonly width: number;
+  readonly height: number;
+  readonly segments: readonly VariantThumbnailSegment[];
+}
+
+export interface VariantCandidateResult {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: VariantPresetKind;
+  readonly tag?: string;
+  readonly laneIndex: number;
+  readonly ok: boolean;
+  readonly doc: StudioDoc;
+  readonly parameters: Readonly<Record<string, number>>;
+  readonly bodies: readonly BodyResult[];
+  readonly massG: number | null;
+  readonly massAssumed: boolean;
+  readonly massDeltaG: number | null;
+  readonly massDeltaPct: number | null;
+  readonly volumeMm3: number | null;
+  readonly volumeDeltaMm3: number | null;
+  readonly volumeDeltaPct: number | null;
+  readonly spec: VariantSpecSummary;
+  readonly dfm: VariantDfmSummary;
+  readonly physics: VariantPhysicsSummary;
+  readonly thumbnail: VariantThumbnail | null;
+  readonly durationMs: number;
+  readonly error?: string;
+}
+
+export interface VariantBaselineMetrics {
+  readonly massG: number | null;
+  readonly volumeMm3: number | null;
+}
+
+export interface VariantEvaluationBatch {
+  readonly baseline: VariantBaselineMetrics;
+  readonly results: readonly VariantCandidateResult[];
+  readonly concurrency: number;
+  readonly totalDurationMs: number;
+  readonly cancelled: boolean;
+}
+
+export interface EvaluateVariantsOptions {
+  readonly baseDoc: StudioDoc;
+  /** Already-evaluated baseline bodies (avoids re-evaluating `baseDoc`). */
+  readonly baseBodies?: readonly BodyResult[];
+  readonly candidates: readonly VariantCandidateInput[];
+  /** Maximum concurrent worker lanes (default: min(candidates.length, 4)). */
+  readonly maxConcurrency?: number;
+  readonly signal?: AbortSignal;
+  /** Custom engine port factory per lane (for parallel Web Workers or tests). */
+  readonly createPort?: (laneIndex: number) => CadEnginePort;
+  readonly workerOptions?: EngineClientOptions;
+  /** Fired progressively as each candidate finishes on its worker lane. */
+  readonly onCandidateComplete?: (result: VariantCandidateResult) => void;
+  /** Skip printability/DFM evaluation for ultra-fast interactive scrubbing. */
+  readonly skipDfm?: boolean;
+}
+
+export interface VariantParameterBounds {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly safeMin: number;
+  readonly safeMax: number;
+  readonly unit: string;
+  readonly source: string;
+}
+
+export interface VariantParameterEntry {
+  readonly name: string;
+  readonly value: number;
+  readonly bounds: VariantParameterBounds;
+}
+
+export interface BuildVariantCandidatesOptions {
+  readonly count?: 2 | 3 | 4;
+  readonly prompt?: string;
+}
+
+interface LaneHandle {
+  readonly index: number;
+  evaluate(doc: StudioDoc, revision: number): Promise<EvalResult | null>;
+  dispose(): void;
+}
+
+const DEFAULT_MAX_LANES = 4;
+const THUMBNAIL_WIDTH = 152;
+const THUMBNAIL_HEIGHT = 86;
+const THUMBNAIL_MAX_SEGMENTS = 128;
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+function isWallParam(name: string): boolean {
+  return /(wall|thick|shell|rib|web|flange)/i.test(name);
+}
+
+function isFilletParam(name: string): boolean {
+  return /(fillet|chamfer|round|bevel)/i.test(name);
+}
+
+function isHoleParam(name: string): boolean {
+  return /(hole|bore|pilot|bolt|mount|slot|dia|diam|radius)/i.test(name) && !isFilletParam(name);
+}
+
+function isEnvelopeParam(name: string): boolean {
+  return /(width|depth|height|length|span|plate|size|outer|body)/i.test(name);
+}
+
+function paramPriority(name: string): number {
+  const lower = name.toLowerCase();
+  if (lower === 'width' || lower === 'plate_width') return 0;
+  if (lower === 'wall_thickness' || lower === 'wall' || lower === 'thickness') return 1;
+  if (lower === 'fillet_radius' || lower === 'fillet') return 2;
+  if (lower === 'hole_diameter' || lower === 'pilot_radius' || lower === 'hole_radius') return 3;
+  if (isWallParam(lower)) return 4;
+  if (isEnvelopeParam(lower)) return 5;
+  if (isFilletParam(lower)) return 6;
+  if (isHoleParam(lower)) return 7;
+  return 10;
+}
+
+/**
+ * Computes interactive slider bounds and safe-bound indicators (`safeMin` / `safeMax`)
+ * derived from document requirements (`StudioDoc.requirements`), variability inputs,
+ * active manufacturing process thresholds, and kernel safety floors.
+ */
+export function computeSafeParameterBounds(
+  doc: StudioDoc,
+  name: string,
+  currentValue: number,
+): VariantParameterBounds {
+  const value = Number.isFinite(currentValue) ? currentValue : 10;
+  const lower = name.toLowerCase();
+
+  let min: number;
+  let max: number;
+  let step: number;
+  let safeMin: number;
+  let safeMax: number;
+  let source = 'Kernel bounds';
+  let unit = 'mm';
+
+  if (isWallParam(lower) || isFilletParam(lower)) {
+    min = Math.max(0.4, round2(value * 0.35));
+    max = round2(Math.max(value * 2.5, value + 4));
+    step = value <= 6 ? 0.25 : 0.5;
+    safeMin = Math.max(min, isWallParam(lower) ? 1.2 : 0.5);
+    safeMax = round2(Math.min(max, Math.max(value * 1.8, value + 2)));
+  } else if (isHoleParam(lower)) {
+    min = Math.max(0.5, round2(value * 0.45));
+    max = round2(Math.max(value * 2.0, value + 4));
+    step = value < 6 ? 0.25 : 0.5;
+    safeMin = Math.max(min, round2(value * 0.7));
+    safeMax = round2(Math.min(max, value * 1.35));
+  } else if (value > 0) {
+    min = Math.max(1, Math.round(value * 0.4));
+    max = Math.max(min + 10, Math.round(value * 2.2));
+    step = value >= 20 ? 1 : 0.5;
+    safeMin = Math.max(min, Math.round(value * 0.65));
+    safeMax = Math.min(max, Math.round(value * 1.5));
+  } else {
+    const span = Math.max(10, Math.abs(value));
+    min = round2(value - span);
+    max = round2(value + span);
+    step = 1;
+    safeMin = round2(value - span * 0.5);
+    safeMax = round2(value + span * 0.5);
+  }
+
+  // 1. Respect explicit variability input bounds if present.
+  const varInput = doc.variability?.inputs.find(input => input.name === name && input.type === 'number');
+  if (varInput) {
+    if (varInput.unit === 'deg') unit = '°';
+    if (typeof varInput.min === 'number' && Number.isFinite(varInput.min)) {
+      safeMin = varInput.min;
+      min = Math.min(min, varInput.min);
+      source = 'Input range';
+    }
+    if (typeof varInput.max === 'number' && Number.isFinite(varInput.max)) {
+      safeMax = varInput.max;
+      max = Math.max(max, varInput.max);
+      source = 'Input range';
+    }
+  }
+
+  // 2. Respect manufacturing process minimum wall / hole thresholds when applicable.
+  const profile = processProfile(doc.process);
+  if (profile) {
+    if (isWallParam(lower) && profile.thresholds.minWall) {
+      const procMin = profile.thresholds.minWall.value;
+      if (Number.isFinite(procMin) && procMin > 0) {
+        safeMin = Math.max(safeMin, procMin);
+        min = Math.min(min, round2(procMin * 0.6));
+        source = `${profile.label} min wall`;
+      }
+    } else if (isHoleParam(lower) && profile.thresholds.minHoleMM) {
+      const procHole = profile.thresholds.minHoleMM.value;
+      const limit = lower.includes('radius') ? procHole / 2 : procHole;
+      if (Number.isFinite(limit) && limit > 0) {
+        safeMin = Math.max(safeMin, round2(limit));
+        source = `${profile.label} min hole`;
+      }
+    }
+  }
+
+  // 3. Tighten safe bounds from Hard/Soft requirements (`StudioDoc.requirements`).
+  for (const req of doc.requirements ?? []) {
+    const { query, op, value: reqVal, min: reqMin, max: reqMax, tol } = req.check;
+    const matchesWall = (query.fn === 'min_wall' || query.fn === 'radial_wall' || query.fn === 'planar_wall') && isWallParam(lower);
+    const matchesX = query.fn === 'bbox' && query.axis === 'x' && /(width|length|x)/i.test(lower);
+    const matchesY = query.fn === 'bbox' && query.axis === 'y' && /(depth|plate_height|y)/i.test(lower);
+    const matchesZ = query.fn === 'bbox' && query.axis === 'z' && /(height|thickness|z)/i.test(lower);
+    const matchesHole = query.fn === 'hole_diameter' && isHoleParam(lower);
+    if (!matchesWall && !matchesX && !matchesY && !matchesZ && !matchesHole) continue;
+
+    const scale = matchesHole && lower.includes('radius') ? 0.5 : 1;
+    const t = (tol ?? 0) * scale;
+    if (op === '>=' && typeof reqVal === 'number') {
+      safeMin = Math.max(safeMin, round2(reqVal * scale - t));
+      source = `Spec ${req.id}`;
+    } else if (op === '<=' && typeof reqVal === 'number') {
+      safeMax = Math.min(safeMax, round2(reqVal * scale + t));
+      source = `Spec ${req.id}`;
+    } else if (op === 'between' && typeof reqMin === 'number' && typeof reqMax === 'number') {
+      safeMin = Math.max(safeMin, round2(reqMin * scale));
+      safeMax = Math.min(safeMax, round2(reqMax * scale));
+      source = `Spec ${req.id}`;
+    } else if (op === '==' && typeof reqVal === 'number') {
+      const target = reqVal * scale;
+      const band = Math.max(t, step);
+      safeMin = round2(Math.max(min, target - band));
+      safeMax = round2(Math.min(max, target + band));
+      source = `Spec ${req.id}`;
+    }
+  }
+
+  // Ensure valid ordering: min <= safeMin <= safeMax <= max and current value stays reachable.
+  min = Math.min(min, value, safeMin);
+  max = Math.max(max, value, safeMax);
+  if (safeMin > safeMax) {
+    const mid = round2((safeMin + safeMax) / 2);
+    safeMin = mid;
+    safeMax = mid;
+  }
+  if (min === max) max = round2(min + Math.max(step * 4, 2));
+
+  return {
+    min: round2(min),
+    max: round2(max),
+    step,
+    safeMin: round2(Math.max(min, safeMin)),
+    safeMax: round2(Math.min(max, safeMax)),
+    unit,
+    source,
+  };
+}
+
+export function isWithinSafeBounds(value: number, bounds: VariantParameterBounds): boolean {
+  return Number.isFinite(value) && value >= bounds.safeMin - 1e-6 && value <= bounds.safeMax + 1e-6;
+}
+
+/**
+ * Extracts prioritized parametric variables (`width`, `wall_thickness`, `fillet_radius`, `hole_diameter`, etc.)
+ * from a document for canvas-native scrubbing.
+ */
+export function extractVariantParameters(doc: StudioDoc, limit = 6): VariantParameterEntry[] {
+  const entries = Object.entries(doc.parameters ?? {})
+    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
+    .sort(([a], [b]) => paramPriority(a) - paramPriority(b) || a.localeCompare(b))
+    .slice(0, Math.max(1, limit));
+
+  return entries.map(([name, value]) => ({
+    name,
+    value,
+    bounds: computeSafeParameterBounds(doc, name, value),
+  }));
+}
+
+/**
+ * If a document has no named top-level parameters yet (e.g. `starterDoc()`),
+ * binds its primary numeric feature dimensions into clean top-level parameters
+ * (`width`, `depth`, `thickness`, `wall_thickness`, `fillet_radius`, `hole_radius`)
+ * so variants and live parameter sliders work on every CAD model.
+ */
+function parameterizeRawDoc(doc: StudioDoc): StudioDoc {
+  if (Object.keys(doc.parameters ?? {}).length > 0) return doc;
+  const parameters: Record<string, number> = {};
+  const nodes: ModelNode[] = doc.nodes.map(node => {
+    if (node.kind === 'sketch' && node.profile === 'rectangle' && !('width' in parameters)) {
+      const [minX, minY] = node.min;
+      const [maxX, maxY] = node.max;
+      if (typeof minX === 'number' && typeof minY === 'number' && typeof maxX === 'number' && typeof maxY === 'number' && minX === 0 && minY === 0 && maxX > 0 && maxY > 0) {
+        parameters.width = maxX;
+        parameters.depth = maxY;
+        return { ...node, max: [{ parameter: 'width' } as Dim, { parameter: 'depth' } as Dim] };
+      }
+    }
+    if (node.kind === 'extrude' && typeof node.height === 'number' && node.height > 0 && !('thickness' in parameters)) {
+      parameters.thickness = node.height;
+      return { ...node, height: { parameter: 'thickness' } };
+    }
+    if (node.kind === 'shell' && typeof node.thickness === 'number' && node.thickness > 0 && !('wall_thickness' in parameters)) {
+      parameters.wall_thickness = node.thickness;
+      return { ...node, thickness: { parameter: 'wall_thickness' } };
+    }
+    if (node.kind === 'fillet' && typeof node.radius === 'number' && node.radius > 0 && !('fillet_radius' in parameters)) {
+      parameters.fillet_radius = node.radius;
+      return { ...node, radius: { parameter: 'fillet_radius' } };
+    }
+    if (node.kind === 'hole' && typeof node.radius === 'number' && node.radius > 0 && !('hole_radius' in parameters)) {
+      parameters.hole_radius = node.radius;
+      return { ...node, radius: { parameter: 'hole_radius' } };
+    }
+    return node;
+  });
+  if (Object.keys(parameters).length === 0) return doc;
+  return prefixDoc({ ...doc, parameters, nodes }, nodes.length);
+}
+
+function clampToStep(value: number, min: number, max: number, step: number): number {
+  const clamped = Math.min(max, Math.max(min, value));
+  if (step <= 0) return round2(clamped);
+  const snapped = Math.round(clamped / step) * step;
+  return round2(Math.min(max, Math.max(min, snapped)));
+}
+
+function scaleParameterSet(
+  doc: StudioDoc,
+  kind: VariantPresetKind,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [name, value] of Object.entries(doc.parameters ?? {})) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    const bounds = computeSafeParameterBounds(doc, name, value);
+    let target = value;
+    if (kind === 'lightweight') {
+      if (isWallParam(name)) target = Math.max(bounds.safeMin, value * 0.72);
+      else if (isEnvelopeParam(name)) target = value * 0.92;
+      else if (isFilletParam(name)) target = value * 0.85;
+      else if (isHoleParam(name)) target = Math.min(bounds.safeMax, value * 1.12);
+      else target = value * 0.9;
+    } else if (kind === 'stiff') {
+      if (isWallParam(name)) target = Math.min(bounds.safeMax, value * 1.45);
+      else if (isFilletParam(name)) target = Math.min(bounds.safeMax, value * 1.35);
+      else if (isEnvelopeParam(name)) target = value * 1.05;
+      else if (isHoleParam(name)) target = Math.max(bounds.safeMin, value * 0.92);
+      else target = value * 1.12;
+    } else if (kind === 'support-free') {
+      if (isWallParam(name)) target = Math.max(2.0, Math.min(bounds.safeMax, value * 1.15));
+      else if (isFilletParam(name)) target = Math.max(1.0, Math.min(bounds.safeMax, value * 1.2));
+      else if (isEnvelopeParam(name)) target = value * 1.0;
+      else if (isHoleParam(name)) target = Math.max(bounds.safeMin, value);
+      else target = value * 1.05;
+    } else if (kind === 'balanced') {
+      if (isWallParam(name)) target = value * 0.88;
+      else if (isEnvelopeParam(name)) target = value * 0.86;
+      else if (isFilletParam(name)) target = value * 1.1;
+      else target = value * 0.94;
+    }
+    out[name] = clampToStep(target, bounds.min, bounds.max, bounds.step);
+  }
+  return out;
+}
+
+/**
+ * Builds 2–4 distinct parametric design candidates (`Lightweight`, `Max Stiffness`,
+ * `Support-Free`, and optional `Compact`) from the active `StudioDoc`.
+ */
+export function buildParametricVariantCandidates(
+  baseDoc: StudioDoc,
+  options: BuildVariantCandidatesOptions = {},
+): VariantCandidateInput[] {
+  const paramDoc = parameterizeRawDoc(baseDoc);
+  const synthesized = paramDoc !== baseDoc;
+  const prompt = options.prompt ?? '';
+  const requestedCount = options.count ?? (/\b4\b|\bfour\b/i.test(prompt) ? 4 : /\b2\b|\btwo\b/i.test(prompt) ? 2 : 3);
+
+  const presets: { id: string; label: string; kind: VariantPresetKind; tag: string; process?: string }[] = [
+    { id: 'lightweight', label: 'Lightweight', kind: 'lightweight', tag: 'Min mass' },
+    { id: 'max-stiffness', label: 'Max Stiffness', kind: 'stiff', tag: 'High rigidity' },
+    { id: 'support-free', label: 'Support-Free', kind: 'support-free', tag: 'FDM ready', process: 'fdm' },
+    { id: 'compact-fit', label: 'Compact Fit', kind: 'balanced', tag: 'Low envelope' },
+  ];
+
+  // If the document already has named configurations, surface up to 2 alongside generated trade-offs.
+  const configEntries = Object.entries(baseDoc.configurations ?? {});
+  const selected = presets.slice(0, requestedCount);
+
+  const candidates: VariantCandidateInput[] = selected.map(preset => {
+    const parameters = scaleParameterSet(paramDoc, preset.kind);
+    return {
+      id: preset.id,
+      label: preset.label,
+      kind: preset.kind,
+      tag: preset.tag,
+      parameters,
+      ...(synthesized ? { doc: applyParameterOverrides(paramDoc, parameters) } : {}),
+      ...(preset.process ? { process: preset.process } : {}),
+    };
+  });
+
+  if (configEntries.length > 0 && candidates.length < 4 && !options.count) {
+    const [configName, values] = configEntries[0];
+    const merged = { ...paramDoc.parameters, ...values };
+    candidates.push({
+      id: `config-${configName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      label: configName,
+      kind: 'custom',
+      tag: 'Config',
+      parameters: merged,
+    });
+  }
+
+  return candidates.slice(0, 4);
+}
+
+function applyParameterOverrides(doc: StudioDoc, overrides: Readonly<Record<string, number>>): StudioDoc {
+  const knownEdits: Record<string, number> = {};
+  let hasUnknown = false;
+  for (const [k, v] of Object.entries(overrides)) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    if (Object.hasOwn(doc.parameters, k)) knownEdits[k] = v;
+    else hasUnknown = true;
+  }
+  let next = Object.keys(knownEdits).length > 0 ? withParameters(doc, knownEdits) : doc;
+  if (hasUnknown) {
+    const merged = { ...next.parameters };
+    for (const [k, v] of Object.entries(overrides)) {
+      if (typeof v === 'number' && Number.isFinite(v)) merged[k] = v;
+    }
+    next = { ...next, parameters: merged };
+  }
+  return next;
+}
+
+/** Applies a candidate's overrides onto `baseDoc` without mutating `baseDoc`. */
+export function applyCandidateToDoc(baseDoc: StudioDoc, candidate: VariantCandidateInput): StudioDoc {
+  let doc = candidate.doc ?? baseDoc;
+  if (candidate.parameters && Object.keys(candidate.parameters).length > 0) {
+    doc = applyParameterOverrides(doc, candidate.parameters);
+  }
+  if (candidate.process && doc.process !== candidate.process) {
+    doc = { ...doc, process: candidate.process };
+  }
+  return doc;
+}
+
+/** Appends a standard design-history entry when committing a variant directly. */
+export function appendVariantHistory(
+  candidateDoc: StudioDoc,
+  summary: string,
+  agent = 'user',
+): StudioDoc {
+  return withHistory(candidateDoc, {
+    kind: 'change',
+    by: { agent },
+    summary,
+  });
+}
+
+/**
+ * Projects evaluated B-Rep display mesh edges onto a crisp isometric 2D SVG viewport
+ * so comparison cards render visual CAD thumbnails with zero extra GPU contexts.
+ */
+export function projectVariantThumbnail(
+  bodies: readonly BodyResult[],
+  width = THUMBNAIL_WIDTH,
+  height = THUMBNAIL_HEIGHT,
+): VariantThumbnail | null {
+  if (!bodies.length) return null;
+
+  // Isometric basis vectors (yaw = 35 deg, pitch = 28 deg).
+  const yaw = (35 * Math.PI) / 180;
+  const pitch = (28 * Math.PI) / 180;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+  const project = (p: readonly [number, number, number]): [number, number] => {
+    const rx = cy * p[0] - sy * p[1];
+    const ry = sy * p[0] + cy * p[1];
+    const rz = p[2];
+    const u = rx;
+    const v = -(sp * ry + cp * rz);
+    return [u, v];
+  };
+
+  const raw: { u1: number; v1: number; u2: number; v2: number; len2: number }[] = [];
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+
+  for (const body of bodies) {
+    for (const edge of body.mesh.edges) {
+      const [u1, v1] = project(edge.a);
+      const [u2, v2] = project(edge.b);
+      if (!Number.isFinite(u1) || !Number.isFinite(v1) || !Number.isFinite(u2) || !Number.isFinite(v2)) continue;
+      const du = u2 - u1, dv = v2 - v1;
+      const len2 = du * du + dv * dv;
+      if (len2 < 1e-8) continue;
+      raw.push({ u1, v1, u2, v2, len2 });
+      if (u1 < minU) minU = u1; if (u1 > maxU) maxU = u1;
+      if (u2 < minU) minU = u2; if (u2 > maxU) maxU = u2;
+      if (v1 < minV) minV = v1; if (v1 > maxV) maxV = v1;
+      if (v2 < minV) minV = v2; if (v2 > maxV) maxV = v2;
+    }
+  }
+
+  if (!raw.length || !Number.isFinite(minU)) {
+    // Fallback to bounding-box wireframe if a body has no explicit feature edges.
+    const box = boundsOf(bodies);
+    const { min, max } = box;
+    if (!Number.isFinite(min[0]) || !Number.isFinite(max[0])) return null;
+    const corners: [number, number, number][] = [
+      [min[0], min[1], min[2]], [max[0], min[1], min[2]],
+      [max[0], max[1], min[2]], [min[0], max[1], min[2]],
+      [min[0], min[1], max[2]], [max[0], min[1], max[2]],
+      [max[0], max[1], max[2]], [min[0], max[1], max[2]],
+    ];
+    const pairs: [number, number][] = [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7],
+    ];
+    for (const [i, j] of pairs) {
+      const [u1, v1] = project(corners[i]);
+      const [u2, v2] = project(corners[j]);
+      raw.push({ u1, v1, u2, v2, len2: (u2 - u1) ** 2 + (v2 - v1) ** 2 });
+      minU = Math.min(minU, u1, u2); maxU = Math.max(maxU, u1, u2);
+      minV = Math.min(minV, v1, v2); maxV = Math.max(maxV, v1, v2);
+    }
+  }
+
+  const spanU = Math.max(1e-6, maxU - minU);
+  const spanV = Math.max(1e-6, maxV - minV);
+  const pad = 10;
+  const scale = Math.min((width - pad * 2) / spanU, (height - pad * 2) / spanV);
+  const offsetX = (width - spanU * scale) / 2 - minU * scale;
+  const offsetY = (height - spanV * scale) / 2 - minV * scale;
+
+  // Keep the most visually prominent edges when a complex mesh has many segments.
+  const picked = raw.length > THUMBNAIL_MAX_SEGMENTS
+    ? [...raw].sort((a, b) => b.len2 - a.len2).slice(0, THUMBNAIL_MAX_SEGMENTS)
+    : raw;
+
+  const segments: VariantThumbnailSegment[] = picked.map(s => ({
+    x1: round2(s.u1 * scale + offsetX),
+    y1: round2(s.v1 * scale + offsetY),
+    x2: round2(s.u2 * scale + offsetX),
+    y2: round2(s.v2 * scale + offsetY),
+  }));
+
+  return { width, height, segments };
+}
+
+function emptySpecSummary(): VariantSpecSummary {
+  return { pass: 0, fail: 0, unknown: 0, hardFailing: 0, total: 0, status: 'none', failingIds: [] };
+}
+
+function emptyDfmSummary(process: string | null): VariantDfmSummary {
+  return { process, pass: 0, warn: 0, fail: 0, unknown: 0, status: 'unknown', issues: [] };
+}
+
+function emptyPhysicsSummary(): VariantPhysicsSummary {
+  return { solidCount: 0, centroid: null, bbox: null, stabilityRatio: null, minWallMm: null };
+}
+
+function computePhysicsSummary(doc: StudioDoc, bodies: readonly BodyResult[]): VariantPhysicsSummary {
+  if (!bodies.length) return emptyPhysicsSummary();
+  const totals = physicalTotalsOf(doc, bodies);
+  const { min, max } = boundsOf(bodies);
+  const dx = Number.isFinite(max[0] - min[0]) ? round2(max[0] - min[0]) : 0;
+  const dy = Number.isFinite(max[1] - min[1]) ? round2(max[1] - min[1]) : 0;
+  const dz = Number.isFinite(max[2] - min[2]) ? round2(max[2] - min[2]) : 0;
+  const baseMin = Math.min(dx, dy);
+  const stabilityRatio = baseMin > 1e-3 ? round2(dz / baseMin) : null;
+
+  let minWallMm: number | null = null;
+  for (const body of bodies) {
+    try {
+      const w = (wallThickness(body) as { thinnest: number | null }).thinnest;
+      if (typeof w === 'number' && Number.isFinite(w) && (minWallMm === null || w < minWallMm)) {
+        minWallMm = round2(w);
+      }
+    } catch {
+      // Ignore bodies whose wall thickness cannot be sampled.
+    }
+  }
+
+  return {
+    solidCount: bodies.length,
+    centroid: totals.centroid ? [round2(totals.centroid[0]), round2(totals.centroid[1]), round2(totals.centroid[2])] : null,
+    bbox: [dx, dy, dz],
+    stabilityRatio,
+    minWallMm,
+  };
+}
+
+function createDefaultLane(index: number, workerOptions?: EngineClientOptions): LaneHandle {
+  if (workerOptions?.createWorker || typeof Worker === 'function') {
+    const client = new EngineClient(workerOptions);
+    return {
+      index,
+      // `part(..., 'check')` computes exact non-deferred B-Rep mass & volume immediately in the worker.
+      evaluate: (doc, revision) => client.part(doc, revision, 'check'),
+      dispose: () => client.dispose(),
+    };
+  }
+  const syncPort = createSyncEnginePort();
+  return {
+    index,
+    evaluate: (doc, revision) => syncPort.evaluate(doc, revision),
+    dispose: () => syncPort.dispose(),
+  };
+}
+
+function wrapPortAsLane(index: number, port: CadEnginePort): LaneHandle {
+  return {
+    index,
+    evaluate: (doc, revision) => port.evaluate(doc, revision),
+    dispose: () => port.dispose(),
+  };
+}
+
+/**
+ * Reusable parallel worker-lane pool for evaluating multiple parametric CAD variants
+ * concurrently without blocking the main UI thread.
+ */
+export class VariantWorkerPool {
+  private readonly maxLanes: number;
+  private readonly workerOptions?: EngineClientOptions;
+  private readonly createPort?: (laneIndex: number) => CadEnginePort;
+  private lanes: LaneHandle[] = [];
+  private revision = 1;
+  private disposed = false;
+
+  constructor(options?: {
+    maxLanes?: number;
+    workerOptions?: EngineClientOptions;
+    createPort?: (laneIndex: number) => CadEnginePort;
+  }) {
+    this.maxLanes = Math.max(1, Math.min(8, options?.maxLanes ?? DEFAULT_MAX_LANES));
+    this.workerOptions = options?.workerOptions;
+    this.createPort = options?.createPort;
+  }
+
+  private ensureLanes(count: number): LaneHandle[] {
+    const wanted = Math.max(1, Math.min(this.maxLanes, count));
+    while (this.lanes.length < wanted) {
+      const idx = this.lanes.length;
+      const lane = this.createPort
+        ? wrapPortAsLane(idx, this.createPort(idx))
+        : createDefaultLane(idx, this.workerOptions);
+      this.lanes.push(lane);
+    }
+    return this.lanes.slice(0, wanted);
+  }
+
+  /** Evaluate one candidate on a specific worker lane with mass, spec, DFM, physics, and thumbnail. */
+  private async runCandidateOnLane(
+    lane: LaneHandle,
+    baseDoc: StudioDoc,
+    candidate: VariantCandidateInput,
+    baseline: VariantBaselineMetrics,
+    options: { skipDfm?: boolean; signal?: AbortSignal },
+  ): Promise<VariantCandidateResult> {
+    const startedAt = performance.now();
+    const candidateDoc = applyCandidateToDoc(baseDoc, candidate);
+    const parameters = { ...candidateDoc.parameters };
+
+    if (options.signal?.aborted || this.disposed) {
+      return {
+        id: candidate.id,
+        label: candidate.label,
+        kind: candidate.kind,
+        tag: candidate.tag,
+        laneIndex: lane.index,
+        ok: false,
+        doc: candidateDoc,
+        parameters,
+        bodies: [],
+        massG: null,
+        massAssumed: true,
+        massDeltaG: null,
+        massDeltaPct: null,
+        volumeMm3: null,
+        volumeDeltaMm3: null,
+        volumeDeltaPct: null,
+        spec: emptySpecSummary(),
+        dfm: emptyDfmSummary(candidateDoc.process ?? null),
+        physics: emptyPhysicsSummary(),
+        thumbnail: null,
+        durationMs: round2(performance.now() - startedAt),
+        error: 'Cancelled',
+      };
+    }
+
+    let evalResult: EvalResult | null;
+    try {
+      evalResult = await lane.evaluate(candidateDoc, this.revision++);
+    } catch (cause) {
+      evalResult = {
+        ok: false,
+        revision: this.revision,
+        error: {
+          title: 'Variant evaluation failed',
+          hint: 'Adjust the candidate parameters and retry.',
+          detail: cause instanceof Error ? cause.message : String(cause),
+        },
+        wallTime: 0,
+      };
+    }
+
+    if (!evalResult || !evalResult.ok) {
+      const errorMsg = evalResult && !evalResult.ok
+        ? (evalResult.error.hint || evalResult.error.title || evalResult.error.detail)
+        : 'Evaluation cancelled';
+      return {
+        id: candidate.id,
+        label: candidate.label,
+        kind: candidate.kind,
+        tag: candidate.tag,
+        laneIndex: lane.index,
+        ok: false,
+        doc: candidateDoc,
+        parameters,
+        bodies: [],
+        massG: null,
+        massAssumed: true,
+        massDeltaG: null,
+        massDeltaPct: null,
+        volumeMm3: null,
+        volumeDeltaMm3: null,
+        volumeDeltaPct: null,
+        spec: emptySpecSummary(),
+        dfm: emptyDfmSummary(candidateDoc.process ?? null),
+        physics: emptyPhysicsSummary(),
+        thumbnail: null,
+        durationMs: round2(performance.now() - startedAt),
+        error: errorMsg,
+      };
+    }
+
+    const bodies = evalResult.bodies;
+    const totals = physicalTotalsOf(candidateDoc, bodies);
+    const massAssumed = bodies.some(b => materialFact(candidateDoc, b).assumed);
+    const massG = Number.isFinite(totals.mass) ? round2(totals.mass) : null;
+    const volumeMm3 = Number.isFinite(totals.volume) ? round3(totals.volume) : null;
+
+    const massDeltaG = massG !== null && baseline.massG !== null ? round2(massG - baseline.massG) : null;
+    const massDeltaPct = massDeltaG !== null && baseline.massG && baseline.massG > 1e-6
+      ? round2((massDeltaG / baseline.massG) * 100)
+      : null;
+    const volumeDeltaMm3 = volumeMm3 !== null && baseline.volumeMm3 !== null ? round3(volumeMm3 - baseline.volumeMm3) : null;
+    const volumeDeltaPct = volumeDeltaMm3 !== null && baseline.volumeMm3 && baseline.volumeMm3 > 1e-6
+      ? round2((volumeDeltaMm3 / baseline.volumeMm3) * 100)
+      : null;
+
+    const evalAdapter = async (probeDoc: StudioDoc) => {
+      const r = await lane.evaluate(probeDoc, this.revision++);
+      return r ?? { ok: false as const, revision: this.revision, error: { title: 'Stopped', hint: '', detail: '' }, wallTime: 0 };
+    };
+
+    // Hard & soft specification verification (`checkSpec`).
+    let spec: VariantSpecSummary = emptySpecSummary();
+    if ((candidateDoc.requirements?.length ?? 0) > 0 && !options.signal?.aborted) {
+      try {
+        const report = await checkSpec(candidateDoc, bodies, evalAdapter);
+        const total = report.summary.pass + report.summary.fail + report.summary.unknown;
+        const status: VariantSpecSummary['status'] = report.summary.fail > 0
+          ? 'fail'
+          : report.summary.unknown > 0
+            ? 'unknown'
+            : total > 0
+              ? 'pass'
+              : 'none';
+        spec = {
+          pass: report.summary.pass,
+          fail: report.summary.fail,
+          unknown: report.summary.unknown,
+          hardFailing: report.summary.hard_failing,
+          total,
+          status,
+          failingIds: report.failures.map(f => f.req_id),
+        };
+      } catch {
+        spec = { pass: 0, fail: 0, unknown: candidateDoc.requirements?.length ?? 0, hardFailing: 0, total: candidateDoc.requirements?.length ?? 0, status: 'unknown', failingIds: [] };
+      }
+    }
+
+    // Manufacturability / printability DFM summary (`printability`).
+    let dfm: VariantDfmSummary = emptyDfmSummary(candidateDoc.process ?? null);
+    if (!options.skipDfm && !options.signal?.aborted) {
+      try {
+        const effectiveProcess = candidate.process ?? candidateDoc.process ?? 'fdm';
+        const dfmDoc: StudioDoc = {
+          ...candidateDoc,
+          process: effectiveProcess,
+          print: candidateDoc.print ?? { direction: [0, 0, 1] },
+        };
+        const report = await printability(dfmDoc, bodies, evalAdapter);
+        let pass = 0, warn = 0, fail = 0, unknown = 0;
+        const issues: string[] = [];
+        let overhangAreaMm2: number | undefined;
+        let minWallMm: number | undefined;
+
+        for (const r of report.rules) {
+          if (r.status === 'pass') pass++;
+          else if (r.status === 'warn') { warn++; issues.push(r.id); }
+          else if (r.status === 'fail') { fail++; issues.push(r.id); }
+          else if (r.status === 'unknown') unknown++;
+          if (r.id === 'overhang' && typeof r.value === 'number' && Number.isFinite(r.value)) {
+            overhangAreaMm2 = round2(r.value);
+          }
+          if (r.id === 'wall' && typeof r.value === 'number' && Number.isFinite(r.value)) {
+            minWallMm = round2(r.value);
+          }
+        }
+        const status: VariantDfmSummary['status'] = fail > 0
+          ? 'fail'
+          : warn > 0
+            ? 'warn'
+            : pass > 0
+              ? 'pass'
+              : 'unknown';
+        dfm = {
+          process: report.process,
+          pass,
+          warn,
+          fail,
+          unknown,
+          status,
+          ...(overhangAreaMm2 !== undefined ? { overhangAreaMm2 } : {}),
+          ...(minWallMm !== undefined ? { minWallMm } : {}),
+          issues,
+        };
+      } catch {
+        dfm = emptyDfmSummary(candidate.process ?? candidateDoc.process ?? 'fdm');
+      }
+    }
+
+    const physics = computePhysicsSummary(candidateDoc, bodies);
+    const thumbnail = projectVariantThumbnail(bodies);
+
+    return {
+      id: candidate.id,
+      label: candidate.label,
+      kind: candidate.kind,
+      tag: candidate.tag,
+      laneIndex: lane.index,
+      ok: true,
+      doc: candidateDoc,
+      parameters,
+      bodies,
+      massG,
+      massAssumed,
+      massDeltaG,
+      massDeltaPct,
+      volumeMm3,
+      volumeDeltaMm3,
+      volumeDeltaPct,
+      spec,
+      dfm,
+      physics,
+      thumbnail,
+      durationMs: round2(performance.now() - startedAt),
+    };
+  }
+
+  /** Evaluates 2–4 candidates concurrently across pooled worker lanes. */
+  async evaluateVariants(options: EvaluateVariantsOptions): Promise<VariantEvaluationBatch> {
+    const batchStart = performance.now();
+    const { baseDoc, baseBodies, candidates, signal, onCandidateComplete, skipDfm } = options;
+
+    if (!candidates.length || this.disposed || signal?.aborted) {
+      return {
+        baseline: { massG: null, volumeMm3: null },
+        results: [],
+        concurrency: 0,
+        totalDurationMs: round2(performance.now() - batchStart),
+        cancelled: Boolean(signal?.aborted || this.disposed),
+      };
+    }
+
+    const laneCount = Math.max(1, Math.min(options.maxConcurrency ?? this.maxLanes, candidates.length));
+    const activeLanes = this.ensureLanes(laneCount);
+
+    // Compute baseline metrics once (reusing already-evaluated `baseBodies` when provided).
+    let baseline: VariantBaselineMetrics = { massG: null, volumeMm3: null };
+    if (baseBodies && baseBodies.length > 0 && !baseBodies.some(b => b.volume === null || b.volume === undefined)) {
+      const totals = physicalTotalsOf(baseDoc, baseBodies);
+      baseline = {
+        massG: Number.isFinite(totals.mass) ? round2(totals.mass) : null,
+        volumeMm3: Number.isFinite(totals.volume) ? round3(totals.volume) : null,
+      };
+    } else if (!signal?.aborted) {
+      const baseEval = await activeLanes[0].evaluate(baseDoc, this.revision++);
+      if (baseEval?.ok) {
+        const totals = physicalTotalsOf(baseDoc, baseEval.bodies);
+        baseline = {
+          massG: Number.isFinite(totals.mass) ? round2(totals.mass) : null,
+          volumeMm3: Number.isFinite(totals.volume) ? round3(totals.volume) : null,
+        };
+      }
+    }
+
+    const results: VariantCandidateResult[] = new Array(candidates.length);
+    let cursor = 0;
+
+    const workerLoop = async (lane: LaneHandle) => {
+      while (!signal?.aborted && !this.disposed) {
+        const nextIndex = cursor++;
+        if (nextIndex >= candidates.length) break;
+        const candidate = candidates[nextIndex];
+        const result = await this.runCandidateOnLane(lane, baseDoc, candidate, baseline, { skipDfm, signal });
+        results[nextIndex] = result;
+        if (!signal?.aborted && !this.disposed) {
+          onCandidateComplete?.(result);
+        }
+      }
+    };
+
+    await Promise.all(activeLanes.map(lane => workerLoop(lane)));
+
+    return {
+      baseline,
+      results: results.filter((entry): entry is VariantCandidateResult => Boolean(entry)),
+      concurrency: activeLanes.length,
+      totalDurationMs: round2(performance.now() - batchStart),
+      cancelled: Boolean(signal?.aborted || this.disposed),
+    };
+  }
+
+  /** Fast single-candidate evaluation for live parameter slider scrubbing. */
+  async evaluateSingle(
+    baseDoc: StudioDoc,
+    candidate: VariantCandidateInput,
+    baseline: VariantBaselineMetrics,
+    options: { skipDfm?: boolean; signal?: AbortSignal } = {},
+  ): Promise<VariantCandidateResult> {
+    const [lane] = this.ensureLanes(1);
+    return this.runCandidateOnLane(lane, baseDoc, candidate, baseline, options);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const lane of this.lanes) lane.dispose();
+    this.lanes = [];
+  }
+}
+
+/**
+ * Convenience coordinator to evaluate 2–4 parametric CAD design candidates concurrently
+ * across parallel worker lanes, collecting mass (g), volume delta, Hard Spec (`checkSpec`),
+ * printability/DFM, physics stability, and isometric SVG thumbnails.
+ */
+export async function evaluateVariants(options: EvaluateVariantsOptions): Promise<VariantEvaluationBatch> {
+  const pool = new VariantWorkerPool({
+    maxLanes: options.maxConcurrency ?? Math.min(DEFAULT_MAX_LANES, Math.max(1, options.candidates.length)),
+    createPort: options.createPort,
+    workerOptions: options.workerOptions,
+  });
+  try {
+    return await pool.evaluateVariants(options);
+  } finally {
+    pool.dispose();
+  }
+}
