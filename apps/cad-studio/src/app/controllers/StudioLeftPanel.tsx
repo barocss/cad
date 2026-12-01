@@ -29,7 +29,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     previewReference, settleRef, showRefChoices,
     parameterActions, versionsVisible, project, makeVersion, compareBase, setCompareBase,
     evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview, hideCandidatePreview,
-    candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart,
+    candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart, modelExports,
   } = c;
 
   const browserPanelsProps = {
@@ -130,6 +130,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
               } : undefined}
               onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
               onOpen={versionActions.openVersion}
+              onExportReleaseBundle={modelExports.exportReleaseBundle}
             />
           )}
           <StudioBrowserPanels section="history" {...browserPanelsProps} />

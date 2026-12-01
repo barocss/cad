@@ -588,11 +588,11 @@
 | `[FILLET_CHAIN]` | `state` | An interior radius needs one original straight edge. |
 | `[HOLE_PATTERN]` | `app` | Copies must be a whole number from 1 to 64. |
 | `[LOOP_OPEN]` | `state` | the closed motion needs its current document and joint tree |
-| `[STORAGE_CHANGED]` | `storage` | … changed since it was read |
-| `[STORAGE_DENIED]` | `storage` | the browser does not allow …: open the folder again to grant access |
-| `[STORAGE_MISSING]` | `storage` | the project has no … |
-| `[STORAGE_PATH]` | `storage` | a document's path ends in .bcad, outside …/ (got …) |
-| `[STORAGE_UNAVAILABLE]` | `storage` | safe browser-project saving requires Web Locks: keep this tab open and export your document, or use a browser with Web Locks support |
+| `[STORAGE_CHANGED]` | `storage` | … changed on the cloud server since it was read… |
+| `[STORAGE_DENIED]` | `storage` | cloud access denied while …… |
+| `[STORAGE_MISSING]` | `storage` | … was not found on the cloud server… |
+| `[STORAGE_PATH]` | `storage` | cloud store requires a non-empty baseUrl |
+| `[STORAGE_UNAVAILABLE]` | `storage` | cloud storage error … while …… |
 | `[VALUE]` | `app`, `state` | Path cut pattern: each quadratic middle point must be the exact endpoint midpoint. |
 
 ### The studio's servers

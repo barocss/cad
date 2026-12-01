@@ -7,6 +7,7 @@ export interface ExportMenuExchange {
   stl(): void;
   threeMf(): Promise<void> | void;
   step(): Promise<void> | void;
+  releaseBundle?: { run(): Promise<void> | void; disabled?: boolean; title?: string };
   editableCopy?: { run(): Promise<void> | void; disabled: boolean };
   iges?: () => Promise<void> | void;
   urdf?: { run(): Promise<void> | void; disabled?: boolean; title?: string };
@@ -54,6 +55,19 @@ export function buildExportMenuItems(exchange: ExportMenuExchange): ExportMenuIt
       run: () => void exchange.step(),
     },
   ];
+  if (exchange.releaseBundle) {
+    const releaseBundle = exchange.releaseBundle;
+    items.push({
+      id: 'release-evidence-bundle',
+      group: 'cad',
+      label: 'Export Release Evidence Pack',
+      description: 'BCAD, STEP, 2D SVG/PDF, BOM CSV & SHA-256 certificate (.zip)',
+      icon: 'check_circle',
+      disabled: Boolean(releaseBundle.disabled),
+      title: releaseBundle.title,
+      run: () => void releaseBundle.run(),
+    });
+  }
   if (exchange.editableCopy) {
     const editableCopy = exchange.editableCopy;
     items.push({

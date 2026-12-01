@@ -13,3 +13,5 @@ export * from './drawing/tolerance';
 export * from './drawing/layout';
 export * from './drawing/table';
 export * from './drawing/welds';
+export { sheetSvg, sheetsSvg } from './io/svg';
+export { sheetPdf, sheetsPdf, pdfMissing } from './io/pdf';

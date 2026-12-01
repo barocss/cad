@@ -293,6 +293,7 @@ function StudioShell() {
             stl: askStlExport,
             threeMf: exportThreeMf,
             step: exportStepFile,
+            releaseBundle: { run: () => modelExports.exportReleaseBundle(), disabled: modelExports.releaseBundleBusy },
             editableCopy: modelExports.editableCopy,
             iges: canExportIges ? exportIges : undefined,
             urdf: robotMotion.jointTree && activeDomainPacks.has('robotics') ? { run: robotMotion.robotExports.exportUrdfFile, disabled: !robotMotion.robotReady } : undefined,
