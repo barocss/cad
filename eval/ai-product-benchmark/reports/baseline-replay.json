@@ -1,0 +1,1005 @@
+{
+  "metadata": {
+    "benchmarkVersion": "1.0.0",
+    "toolContractVersion": "barocss-cad-tools-v2",
+    "mode": "replay",
+    "provider": "scripted-replay",
+    "model": "deterministic-v2-replay",
+    "timestamp": "2026-12-01T01:14:29.104Z",
+    "nodeVersion": "v20.18.0",
+    "scenarioFilter": null
+  },
+  "kpis": {
+    "totalScenarios": 20,
+    "mechanicalCount": 10,
+    "roboticsCount": 10,
+    "passedCount": 20,
+    "passRate": 1,
+    "firstPassSuccessCount": 19,
+    "firstPassSuccessRate": 0.95,
+    "refusalCount": 1,
+    "recoveredFromRefusalCount": 1,
+    "multiTurnRecoveryRate": 1,
+    "avgDescribeRoundTrips": 0.1,
+    "avgToolCalls": 8.25,
+    "medianTtfeMs": 2.34,
+    "medianWallClockMs": 196.61,
+    "exportRequiredCount": 7,
+    "exportValidCount": 7,
+    "exportCompletionRate": 1,
+    "wvdsReadyCount": 20,
+    "wvdsReadyRate": 1,
+    "totalTokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    }
+  },
+  "scenarios": [
+    {
+      "id": "M01",
+      "alignedWith": "B01",
+      "category": "mechanical",
+      "title": "Mounting bracket with holes, fillet & requirements",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 1,
+      "toolCalls": 8,
+      "wallClockMs": 493.05,
+      "ttfeMs": 67.75,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bbox",
+          "pass": true,
+          "detail": "dims=80.00x50.00x8.00"
+        },
+        {
+          "id": "two-bores",
+          "pass": true,
+          "detail": "Ø6 bores=2"
+        },
+        {
+          "id": "fillet-present",
+          "pass": true,
+          "detail": "filletCurvedFaces=true"
+        },
+        {
+          "id": "spec-pass",
+          "pass": true,
+          "detail": "pass=2, hard_failing=0"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M02",
+      "alignedWith": "B02",
+      "category": "mechanical",
+      "title": "Electronics enclosure (box + shell + wall check)",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 7,
+      "wallClockMs": 122.41,
+      "ttfeMs": 12.45,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bbox",
+          "pass": true,
+          "detail": "dims=100.00x70.00x35.00"
+        },
+        {
+          "id": "shelled-cavity",
+          "pass": true,
+          "detail": "volume=44116.2 mm3 (< 45% of solid 245000)"
+        },
+        {
+          "id": "wall-thickness",
+          "pass": true,
+          "detail": "minWall=2.500 mm"
+        },
+        {
+          "id": "spec-pass",
+          "pass": true,
+          "detail": "pass=2, hard_failing=0"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M03",
+      "alignedWith": "B03",
+      "category": "mechanical",
+      "title": "Stepped shaft / flange (revolve + chamfer + mass check)",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 4,
+      "wallClockMs": 183.19,
+      "ttfeMs": 18.41,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bbox",
+          "pass": true,
+          "detail": "dims=40.00x40.00x40.00"
+        },
+        {
+          "id": "revolve-chamfer-vol",
+          "pass": true,
+          "detail": "volume=20075.8 mm3 (un-chamfered=20106.2)"
+        },
+        {
+          "id": "steel-mass",
+          "pass": true,
+          "detail": "material=Steel (mild), mass=157.59 g"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M04",
+      "alignedWith": "B04",
+      "category": "mechanical",
+      "title": "Swept conduit elbow",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 1,
+      "toolCalls": 3,
+      "wallClockMs": 140.46,
+      "ttfeMs": 138.81,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bbox-sweep",
+          "pass": true,
+          "detail": "dims=53.00x16.00x58.00"
+        },
+        {
+          "id": "sweep-volume",
+          "pass": true,
+          "detail": "volume=17375.0 vs expected 17375.0 mm3"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M05",
+      "alignedWith": "B05",
+      "category": "mechanical",
+      "title": "Static 2-part assembly with face mate & clearance check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 8,
+      "wallClockMs": 118.12,
+      "ttfeMs": 4.18,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "two-parts",
+          "pass": true,
+          "detail": "instances=2"
+        },
+        {
+          "id": "topblock-pose",
+          "pass": true,
+          "detail": "p2.min=20.00,10.00,8.00"
+        },
+        {
+          "id": "assembly-clearance",
+          "pass": true,
+          "detail": "verdict=pass"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M06",
+      "alignedWith": "B06",
+      "category": "mechanical",
+      "title": "2D drawing generation + auto-dimension + SVG export check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 6,
+      "wallClockMs": 755.78,
+      "ttfeMs": 1.23,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "svg",
+          "valid": true,
+          "bytes": 9017,
+          "detail": "SVG drawing valid (9017 B, 8 resolved dims, 0 lost dims)."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "svg-export",
+          "pass": true,
+          "detail": "SVG drawing valid (9017 B, 8 resolved dims, 0 lost dims)."
+        },
+        {
+          "id": "tool-inline-svg",
+          "pass": true,
+          "detail": "inlineSvgReturned=true"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M07",
+      "alignedWith": "B07",
+      "category": "mechanical",
+      "title": "Neutral exchange round-trip (STEP + 3MF export validation)",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 5,
+      "wallClockMs": 223.18,
+      "ttfeMs": 2.9,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "step",
+          "valid": true,
+          "bytes": 12913,
+          "detail": "STEP AP214 valid (12913 B, 1 exported -> 1 round-trip B-Rep body, bbox=present)."
+        },
+        {
+          "kind": "3mf",
+          "valid": true,
+          "bytes": 2866,
+          "detail": "3MF valid ZIP (2866 B, 176 tris, openEdges=0)."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "step-roundtrip",
+          "pass": true,
+          "detail": "STEP AP214 valid (12913 B, 1 exported -> 1 round-trip B-Rep body, bbox=present)."
+        },
+        {
+          "id": "3mf-manifold",
+          "pass": true,
+          "detail": "3MF valid ZIP (2866 B, 176 tris, openEdges=0)."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M08",
+      "alignedWith": "B08",
+      "category": "mechanical",
+      "title": "Upstream parameter edit preserving downstream fillet",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 2,
+      "describeCalls": 0,
+      "toolCalls": 6,
+      "wallClockMs": 191.4,
+      "ttfeMs": 1.6,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "resized-bbox",
+          "pass": true,
+          "detail": "dims=100.00x40.00x15.00"
+        },
+        {
+          "id": "parameter-updated",
+          "pass": true,
+          "detail": "width=100"
+        },
+        {
+          "id": "fillet-survived",
+          "pass": true,
+          "detail": "filletHeld=false, curvedFaces=2"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M09",
+      "alignedWith": "B09",
+      "category": "mechanical",
+      "title": "Refusal & self-repair (oversized shell triggers kernel refusal)",
+      "passed": true,
+      "firstPassSuccess": false,
+      "encounteredRefusal": true,
+      "recoveredFromRefusal": true,
+      "turns": 2,
+      "describeCalls": 0,
+      "toolCalls": 4,
+      "wallClockMs": 16.15,
+      "ttfeMs": 2.58,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "refusal-observed",
+          "pass": true,
+          "detail": "refusals=1"
+        },
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bbox",
+          "pass": true,
+          "detail": "dims=40.00x30.00x10.00"
+        },
+        {
+          "id": "repaired-shell",
+          "pass": true,
+          "detail": "vol=4512.0, minWall=2.00"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "M10",
+      "alignedWith": "B10",
+      "category": "mechanical",
+      "title": "Multi-hole patterned mounting plate + BOM check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 6,
+      "wallClockMs": 176.54,
+      "ttfeMs": 1.38,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "bom",
+          "valid": true,
+          "bytes": 82,
+          "detail": "BOM valid (1 rows, totalMass=202.47 g, CSV 82 B)."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bbox",
+          "pass": true,
+          "detail": "dims=120.00x80.00x8.00"
+        },
+        {
+          "id": "eight-patterned-holes",
+          "pass": true,
+          "detail": "Ø6 bores=8"
+        },
+        {
+          "id": "bom-export",
+          "pass": true,
+          "detail": "BOM valid (1 rows, totalMass=202.47 g, CSV 82 B)."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R01",
+      "alignedWith": "Robotics-01",
+      "category": "robotics",
+      "title": "NEMA-17 stepper motor L-bracket mount + STEP export",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 9,
+      "wallClockMs": 463.61,
+      "ttfeMs": 2.1,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "step",
+          "valid": true,
+          "bytes": 31890,
+          "detail": "STEP AP214 valid (31890 B, 1 native body, bbox=present)."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "nema17-pilot-22mm",
+          "pass": true,
+          "detail": "Ø22.00 at (23,26)"
+        },
+        {
+          "id": "nema17-31mm-bolt-pattern",
+          "pass": true,
+          "detail": "all 4 M3 holes on 31x31 mm pattern=true"
+        },
+        {
+          "id": "step-export",
+          "pass": true,
+          "detail": "STEP AP214 valid (31890 B, 1 native body, bbox=present)."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R02",
+      "alignedWith": "Robotics-02",
+      "category": "robotics",
+      "title": "ESP32 enclosure parametric width resize preserving port clearance",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 2,
+      "describeCalls": 0,
+      "toolCalls": 8,
+      "wallClockMs": 201.82,
+      "ttfeMs": 1.89,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "resized-width-84",
+          "pass": true,
+          "detail": "dims=84.00x45.00x22.00"
+        },
+        {
+          "id": "param-enc-width",
+          "pass": true,
+          "detail": "enc_width=84"
+        },
+        {
+          "id": "port-preserved",
+          "pass": true,
+          "detail": "Ø8.0 port preserved"
+        },
+        {
+          "id": "keepout-clear",
+          "pass": true,
+          "detail": "keepoutClear=true"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R03",
+      "alignedWith": "Robotics-03",
+      "category": "robotics",
+      "title": "2-link robot arm assembly with revolute joints & FK pose check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 17,
+      "wallClockMs": 456.5,
+      "ttfeMs": 1.38,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "two-revolute-joints",
+          "pass": true,
+          "detail": "revolutes=2, problems=0"
+        },
+        {
+          "id": "fk-tip-position",
+          "pass": true,
+          "detail": "tip=[181.45, 110.73] vs exp=[181.45, 110.73]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R04",
+      "alignedWith": "Robotics-04",
+      "category": "robotics",
+      "title": "Parallel gripper finger pair with clearance check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 12,
+      "wallClockMs": 23.19,
+      "ttfeMs": 1.73,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "three-parts",
+          "pass": true,
+          "detail": "instances=3"
+        },
+        {
+          "id": "jaw-gap-30mm",
+          "pass": true,
+          "detail": "jawGap=30.00 mm"
+        },
+        {
+          "id": "no-interference",
+          "pass": true,
+          "detail": "verdict=pass"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R05",
+      "alignedWith": "Robotics-05",
+      "category": "robotics",
+      "title": "Actuator housing with counterbored mounting holes & wall check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 10,
+      "wallClockMs": 613.2,
+      "ttfeMs": 0.96,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "main-bore-36mm",
+          "pass": true,
+          "detail": "Ø36.0"
+        },
+        {
+          "id": "four-counterbores",
+          "pass": true,
+          "detail": "through=4, cbore=4"
+        },
+        {
+          "id": "wall-spec-pass",
+          "pass": true,
+          "detail": "pass=1, hard_failing=0"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R06",
+      "alignedWith": "Robotics-06",
+      "category": "robotics",
+      "title": "LiDAR/camera turret mount with URDF export validation",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 12,
+      "wallClockMs": 128.02,
+      "ttfeMs": 3.42,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "urdf",
+          "valid": true,
+          "bytes": 1779,
+          "detail": "URDF valid (1779 B, 3 links, 2 joints, 4 meshes, 0 issues)."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "urdf-export",
+          "pass": true,
+          "detail": "URDF valid (1779 B, 3 links, 2 joints, 4 meshes, 0 issues)."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R07",
+      "alignedWith": "Robotics-07",
+      "category": "robotics",
+      "title": "3D-printable servo horn with FDM printability check & orientation",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 9,
+      "wallClockMs": 305.26,
+      "ttfeMs": 60.96,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "fdm-brief",
+          "pass": true,
+          "detail": "process=fdm"
+        },
+        {
+          "id": "printability-no-fail",
+          "pass": true,
+          "detail": "rules=10, fails=none"
+        },
+        {
+          "id": "orientation-applied",
+          "pass": true,
+          "detail": "direction=[0,0,1]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R08",
+      "alignedWith": "Robotics-08",
+      "category": "robotics",
+      "title": "Cable-guide clamp with Hard Spec regression gate (proposal workflow)",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 2,
+      "describeCalls": 0,
+      "toolCalls": 8,
+      "wallClockMs": 296.43,
+      "ttfeMs": 1.59,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "width-preserved",
+          "pass": true,
+          "detail": "width=50.00 mm"
+        },
+        {
+          "id": "regression-gate-caught",
+          "pass": true,
+          "detail": "regressionFlagged=true"
+        },
+        {
+          "id": "compliant-holes-accepted",
+          "pass": true,
+          "detail": "M4 holes=2"
+        },
+        {
+          "id": "hard-spec-pass",
+          "pass": true,
+          "detail": "pass=2, hard_failing=0"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R09",
+      "alignedWith": "Robotics-09",
+      "category": "robotics",
+      "title": "Gearbox end-plate with 2D drawing SVG & dimension verification",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 7,
+      "wallClockMs": 1384.26,
+      "ttfeMs": 20.69,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "svg",
+          "valid": true,
+          "bytes": 12701,
+          "detail": "SVG drawing valid (12701 B, 11 resolved dims, 0 lost dims)."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "single-solid",
+          "pass": true,
+          "detail": "bodies=1"
+        },
+        {
+          "id": "bearing-bore-32mm",
+          "pass": true,
+          "detail": "Ø32.0"
+        },
+        {
+          "id": "bolt-circle-4x",
+          "pass": true,
+          "detail": "boltHoles=4"
+        },
+        {
+          "id": "svg-export",
+          "pass": true,
+          "detail": "SVG drawing valid (12701 B, 11 resolved dims, 0 lost dims)."
+        },
+        {
+          "id": "diameter-verified",
+          "pass": true,
+          "detail": "hasØ32Dimension=true"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "R10",
+      "alignedWith": "Robotics-10",
+      "category": "robotics",
+      "title": "Multi-part rover chassis with mass properties & stability check",
+      "passed": true,
+      "firstPassSuccess": true,
+      "encounteredRefusal": false,
+      "recoveredFromRefusal": false,
+      "turns": 1,
+      "describeCalls": 0,
+      "toolCalls": 16,
+      "wallClockMs": 175.62,
+      "ttfeMs": 1.68,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "artifactsValid": true,
+      "artifacts": [
+        {
+          "kind": "stability",
+          "valid": true,
+          "bytes": 894,
+          "detail": "Stability verified via @barocss/physics/engineering (mass=2.947 kg, margin=60.00 mm >= 40 mm, CoM=[124.9, 80.0, 20.9])."
+        }
+      ],
+      "specPass": true,
+      "wvdsReady": true,
+      "checks": [
+        {
+          "id": "three-parts",
+          "pass": true,
+          "detail": "instances=3"
+        },
+        {
+          "id": "no-interference",
+          "pass": true,
+          "detail": "verdict=pass"
+        },
+        {
+          "id": "physics-stability",
+          "pass": true,
+          "detail": "Stability verified via @barocss/physics/engineering (mass=2.947 kg, margin=60.00 mm >= 40 mm, CoM=[124.9, 80.0, 20.9])."
+        }
+      ],
+      "error": null
+    }
+  ]
+}
