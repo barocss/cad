@@ -24,6 +24,7 @@ const GROUPS = {
     'rational-hull.test.ts',
     'face-guides.test.ts',
     'face-guide-strokes.test.ts',
+    'inspect.test.ts',
   ],
   fills: [
     'fills.test.ts',

@@ -1,10 +1,15 @@
 // The part as engineering views for an agent to look at (A2.3): front, top, right and isometric on one 2 × 2
-// sheet, from the kernel's exact hidden-line projection (visible edges solid, hidden ones thin and dashed), a
-// light fill where a face shows (a z-buffer of the display mesh in the same projection), and Set-of-Mark
-// labels — a number on each face that shows enough, with the legend saying which face it is. Drawn and
-// encoded as PNG in our own code (CompressionStream for the deflate: no dependency, in Node and the browser).
+// sheet, delegated to @barocss/cad-projection's re-entrant AI Visual Oracle (exact kernel hidden-line
+// projection + Z-buffer face fill + Set-of-Mark face numbering and legend).
 // Rendered only when asked, and cached by the model and the options.
 import { projectBrepHiddenLines, type Brep, type BrepProjection } from '@barocss/cad';
+import {
+  encodePng as png,
+  rasterDepthTriangle,
+  rasterSegment,
+  renderInspectionSheet,
+  type InspectionMesh,
+} from '@barocss/cad-projection';
 import { withNode, type StudioDoc } from '../engine/doc';
 import { partBreps, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { bodyKeyFor } from '../engine/ids';
@@ -16,76 +21,32 @@ import { VIEW_IDS, type ViewId, type XY } from '../drawing/types';
 import type { DirectDisplay } from '../engine/direct';
 import { loadDirect } from '../engine/directModule';
 import { bodyMesh, type DisplayMesh } from '../engine/mesh';
-import { curvePoints, rasterSegment, rasterDepthTriangle, encodePng as png } from '@barocss/cad-projection';
 
 const CELL = 500, MARGIN = 28, W = CELL * 2, H = CELL * 2;
 const LAYOUT = 'one 1000 × 1000 PNG, four views: front (top left), top (top right), right (bottom left), isometric (bottom right); third-angle';
 const OPPOSITE_LAYOUT = 'one 1000 × 1000 PNG, four views: back (top left), top (top right), left (bottom left), opposite isometric (bottom right); third-angle';
 const OPPOSITE_VIEWS = viewsFor('y+');
-/** Faces showing fewer pixels than this get no label (too small to point at). */
 const LABEL_MIN_PIXELS = 60;
 
-// ---- raster (module level: the loops run per pixel) ----------------------------------------------------------
-let img = new Uint8ClampedArray(0);
-function blend(x: number, y: number, r: number, g: number, b: number, a: number): void {
-  if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
-  const i = (y * W + x) * 4, k = Math.min(1, a);
-  img[i] = img[i] * (1 - k) + r * k; img[i + 1] = img[i + 1] * (1 - k) + g * k; img[i + 2] = img[i + 2] * (1 - k) + b * k;
-}
-/** An antialiased segment `width` px wide; `dash`: on/off lengths in px (0: solid), `phase` the length drawn before it. */
-function segment(x0: number, y0: number, x1: number, y1: number, width: number, r: number, g: number, b: number, dash: number, phase: number): number {
-  return rasterSegment(img, W, H, x0, y0, x1, y1, width, r, g, b, dash, phase);
-}
-/** 3 × 5 digits, a row of bits per line (high bit left). */
-const DIGITS = [[7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1], [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7]];
-/** A label: the number in dark digits on a white box with a dark rim, centred on (x, y). */
-function label(x: number, y: number, n: number, hot: boolean): void {
-  const text = String(n), S = 2, w = text.length * 4 * S + S, h = 5 * S + 2 * S, x0 = Math.round(x - w / 2), y0 = Math.round(y - h / 2);
-  for (let yy = -1; yy <= h; yy++) for (let xx = -1; xx <= w; xx++) {
-    const rim = yy === -1 || xx === -1 || yy === h || xx === w;
-    if (rim) blend(x0 + xx, y0 + yy, hot ? 200 : 40, hot ? 30 : 40, hot ? 30 : 40, 1); else blend(x0 + xx, y0 + yy, 255, 255, 255, 1);
-  }
-  for (let c = 0; c < text.length; c++) {
-    const g = DIGITS[text.charCodeAt(c) - 48];
-    for (let row = 0; row < 5; row++) for (let col = 0; col < 3; col++) if (g[row] & (4 >> col))
-      for (let sy = 0; sy < S; sy++) for (let sx = 0; sx < S; sx++) blend(x0 + S + c * 4 * S + col * S + sx, y0 + S + row * S + sy, 20, 20, 20, 1);
-  }
-}
-// The id buffer of one cell: the nearest face at each pixel (−1: none), and its depth.
-const ids = new Int32Array(CELL * CELL), depth = new Float32Array(CELL * CELL);
-function triangle(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number): void {
-  rasterDepthTriangle(ids, depth, CELL, CELL, ax, ay, az, bx, by, bz, cx, cy, cz, id);
-}
-/**
- * Each pixel's distance (chamfer 1, √2) to the nearest pixel of another face or of none: a label goes where its
- * face's is largest, the point deepest inside what shows (not the centre of a face with a hole in it).
- */
-const dist = new Float32Array(CELL * CELL);
-function distanceTransform(): void {
-  for (let y = 0; y < CELL; y++) for (let x = 0; x < CELL; x++) {
-    const k = y * CELL + x, f = ids[k];
-    dist[k] = f < 0 || x === 0 || y === 0 || x === CELL - 1 || y === CELL - 1 || ids[k - 1] !== f || ids[k + 1] !== f || ids[k - CELL] !== f || ids[k + CELL] !== f ? 0 : Infinity;
-  }
-  for (let y = 1; y < CELL; y++) for (let x = 1; x < CELL - 1; x++) {
-    const k = y * CELL + x;
-    dist[k] = Math.min(dist[k], dist[k - 1] + 1, dist[k - CELL] + 1, dist[k - CELL - 1] + Math.SQRT2, dist[k - CELL + 1] + Math.SQRT2);
-  }
-  for (let y = CELL - 2; y >= 0; y--) for (let x = CELL - 2; x >= 1; x--) {
-    const k = y * CELL + x;
-    dist[k] = Math.min(dist[k], dist[k + 1] + 1, dist[k + CELL] + 1, dist[k + CELL + 1] + Math.SQRT2, dist[k + CELL - 1] + Math.SQRT2);
-  }
-}
-
-const base64 = (bytes: Uint8Array) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
+const base64 = (bytes: Uint8Array) => {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
 
 // ---- the sheet -----------------------------------------------------------------------------------------------
-export interface ViewsResult { image: string; imageSha256: string; legend: Record<string, string>; views: Record<string, { visible_faces: string[]; mm_per_px: number }>; layout: string; notes: string[]; orientation?: 'opposite' }
+export interface ViewsResult {
+  image: string;
+  imageSha256: string;
+  legend: Record<string, string>;
+  views: Record<string, { visible_faces: string[]; mm_per_px: number }>;
+  layout: string;
+  notes: string[];
+  orientation?: 'opposite';
+}
+
 const cache = new Map<string, { doc: WeakRef<StudioDoc>; bodies: WeakRef<readonly BodyResult[]>; result: ViewsResult }>();
 
-/**
- * The part's 2 × 2 sheet of views: `highlight` names faces to fill red (and ring their labels), `section` cuts
- * the part across an axis first (the kept side, its cut faces showing). Cached by model and options.
- */
 /**
  * The views' hidden-line projections, kept for the last bodies (the same B-rep objects: the part unchanged, a
  * highlight or another label asked) — the projections do not depend on the highlight; PERF3 C16.
@@ -93,7 +54,9 @@ const cache = new Map<string, { doc: WeakRef<StudioDoc>; bodies: WeakRef<readonl
 let lastProjections: { breps: readonly Brep[]; byView: Map<string, BrepProjection> } | null = null;
 function projectionOf(breps: readonly Brep[], id: ViewId, opposite: boolean): BrepProjection {
   const last = lastProjections;
-  if (!last || last.breps.length !== breps.length || last.breps.some((b, i) => b !== breps[i])) lastProjections = { breps: [...breps], byView: new Map() };
+  if (!last || last.breps.length !== breps.length || last.breps.some((b, i) => b !== breps[i])) {
+    lastProjections = { breps: [...breps], byView: new Map() };
+  }
   const byView = lastProjections!.byView;
   const key = opposite ? `opposite:${id}` : id;
   let pr = byView.get(key);
@@ -105,14 +68,12 @@ function projectionOf(breps: readonly Brep[], id: ViewId, opposite: boolean): Br
 }
 
 function fitCell(min: Readonly<XY>, max: Readonly<XY>) {
-  const sx = (CELL - 2 * MARGIN) / Math.max(1e-9, max[0] - min[0]), sy = (CELL - 2 * MARGIN) / Math.max(1e-9, max[1] - min[1]), s = Math.min(sx, sy);
-  const cx = MARGIN + ((CELL - 2 * MARGIN) - (max[0] - min[0]) * s) / 2, cy = MARGIN + ((CELL - 2 * MARGIN) - (max[1] - min[1]) * s) / 2;
+  const sx = (CELL - 2 * MARGIN) / Math.max(1e-9, max[0] - min[0]);
+  const sy = (CELL - 2 * MARGIN) / Math.max(1e-9, max[1] - min[1]);
+  const s = Math.min(sx, sy);
+  const cx = MARGIN + ((CELL - 2 * MARGIN) - (max[0] - min[0]) * s) / 2;
+  const cy = MARGIN + ((CELL - 2 * MARGIN) - (max[1] - min[1]) * s) / 2;
   return { X: (x: number) => cx + (x - min[0]) * s, Y: (y: number) => CELL - cy - (y - min[1]) * s, mm_per_px: Math.round(1e4 / s) / 1e4 };
-}
-
-function frameCell(ox: number, oy: number) {
-  segment(ox + 0.5, oy + CELL - 0.5, ox + CELL - 0.5, oy + CELL - 0.5, 1, 200, 200, 205, 0, 0);
-  segment(ox + CELL - 0.5, oy + 0.5, ox + CELL - 0.5, oy + CELL - 0.5, 1, 200, 200, 205, 0, 0);
 }
 
 function directProjection(items: readonly DirectDisplay[], { right, up, toward }: BrepProjection) {
@@ -122,16 +83,20 @@ function directProjection(items: readonly DirectDisplay[], { right, up, toward }
     for (let i = 0; i < positions.length; i += 3) {
       const [x, y, z] = [positions[i], positions[i + 1], positions[i + 2]];
       const u = x * right[0] + y * right[1] + z * right[2], v = x * up[0] + y * up[1] + z * up[2];
-      points[i] = u; points[i + 1] = v; points[i + 2] = x * toward[0] + y * toward[1] + z * toward[2];
-      min[0] = Math.min(min[0], u); min[1] = Math.min(min[1], v);
-      max[0] = Math.max(max[0], u); max[1] = Math.max(max[1], v);
+      points[i] = u;
+      points[i + 1] = v;
+      points[i + 2] = x * toward[0] + y * toward[1] + z * toward[2];
+      min[0] = Math.min(min[0], u);
+      min[1] = Math.min(min[1], v);
+      max[0] = Math.max(max[0], u);
+      max[1] = Math.max(max[1], v);
     }
     return points;
   });
   return { projected, ...fitCell(min, max) };
 }
 
-/** Four orthographic views of the same surface tessellation and curve segments Studio draws. */
+/** Four orthographic views of the same surface tessellation and curve segments Studio draws (re-entrant). */
 export async function renderDirectViews(doc: StudioDoc): Promise<(ViewsResult & { directObjects: Pick<DirectDisplay, 'id' | 'name' | 'kind'>[] }) | null> {
   const { directDisplay } = await loadDirect();
   const items = directDisplay(doc.direct).filter(({ kind, positions, indices }) =>
@@ -139,34 +104,54 @@ export async function renderDirectViews(doc: StudioDoc): Promise<(ViewsResult & 
   if (!items.length) return null;
   const directObjects = items.map(({ id, name, kind }) => ({ id, name, kind }));
   const views: ViewsResult['views'] = {};
-  img = new Uint8ClampedArray(W * H * 4).fill(255);
+  const img = new Uint8ClampedArray(W * H * 4).fill(255);
+  const ids = new Int32Array(CELL * CELL);
+  const depth = new Float32Array(CELL * CELL);
+
   VIEW_IDS.forEach((id, v) => {
     const ox = (v % 2) * CELL, oy = Math.floor(v / 2) * CELL;
     const { projected, X, Y, mm_per_px } = directProjection(items, projectBrepHiddenLines([], VIEWS[id]));
-    ids.fill(-1); depth.fill(-Infinity);
+    ids.fill(-1);
+    depth.fill(-Infinity);
     items.forEach(({ indices }, index) => {
       if (!indices) return;
       const p = projected[index];
       for (let i = 0; i < indices.length; i += 3) {
         const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
-        triangle(X(p[a]), Y(p[a + 1]), p[a + 2], X(p[b]), Y(p[b + 1]), p[b + 2], X(p[c]), Y(p[c + 1]), p[c + 2], index);
+        rasterDepthTriangle(ids, depth, CELL, CELL, X(p[a]), Y(p[a + 1]), p[a + 2], X(p[b]), Y(p[b + 1]), p[b + 2], X(p[c]), Y(p[c + 1]), p[c + 2], index);
       }
     });
-    for (let y = 0; y < CELL; y++) for (let x = 0; x < CELL; x++) {
-      if (ids[y * CELL + x] >= 0) blend(ox + x, oy + y, 171, 199, 228, 1);
+    for (let y = 0; y < CELL; y++) {
+      for (let x = 0; x < CELL; x++) {
+        if (ids[y * CELL + x] >= 0) {
+          const at = ((oy + y) * W + (ox + x)) * 4;
+          img[at] = 171;
+          img[at + 1] = 199;
+          img[at + 2] = 228;
+        }
+      }
     }
     items.forEach(({ kind }, index) => {
       if (kind !== 'curve') return;
       const p = projected[index];
-      for (let i = 0; i < p.length; i += 6)
-        segment(ox + X(p[i]), oy + Y(p[i + 1]), ox + X(p[i + 3]), oy + Y(p[i + 4]), 2, 23, 101, 125, 0, 0);
+      for (let i = 0; i < p.length; i += 6) {
+        rasterSegment(img, W, H, ox + X(p[i]), oy + Y(p[i + 1]), ox + X(p[i + 3]), oy + Y(p[i + 4]), 2, 23, 101, 125, 0, 0);
+      }
     });
-    frameCell(ox, oy);
+    rasterSegment(img, W, H, ox + 0.5, oy + CELL - 0.5, ox + CELL - 0.5, oy + CELL - 0.5, 1, 200, 200, 205, 0, 0);
+    rasterSegment(img, W, H, ox + CELL - 0.5, oy + 0.5, ox + CELL - 0.5, oy + CELL - 0.5, 1, 200, 200, 205, 0, 0);
     views[id] = { visible_faces: [], mm_per_px };
   });
   const bytes = await png(img, W, H);
-  return { image: base64(bytes), imageSha256: sha256Hex(bytes), legend: {}, views, layout: LAYOUT, directObjects,
-    notes: ['Orthographic review uses Studio display samples for shaded sheets and overlaid curve traces.'] };
+  return {
+    image: base64(bytes),
+    imageSha256: sha256Hex(bytes),
+    legend: {},
+    views,
+    layout: LAYOUT,
+    directObjects,
+    notes: ['Orthographic review uses Studio display samples for shaded sheets and overlaid curve traces.'],
+  };
 }
 
 interface SolidViewOptions {
@@ -175,9 +160,12 @@ interface SolidViewOptions {
   orientation?: 'opposite';
 }
 
-export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: (doc: StudioDoc) => Promise<EvalResult | null>,
-  options: SolidViewOptions = {}): Promise<ViewsResult | string> {
-  // (The model by its nodes' kept texts — not the whole document written out, a STEP import's text and all; PERF3 C16.)
+export async function renderViews(
+  doc: StudioDoc,
+  bodies: readonly BodyResult[],
+  evaluate: (doc: StudioDoc) => Promise<EvalResult | null>,
+  options: SolidViewOptions = {},
+): Promise<ViewsResult | string> {
   if (!bodies.length) return 'there is no body to show';
   const key = `${contentKey(doc)}\u0003${JSON.stringify(options)}`;
   const hit = cache.get(key);
@@ -185,21 +173,28 @@ export async function renderViews(doc: StudioDoc, bodies: readonly BodyResult[],
   let shown: readonly BodyResult[] = bodies, model = doc;
   if (options.section) {
     const { axis, at } = options.section, k = 'xyz'.indexOf(axis);
-    // (The side whose cut faces look at the views: y > at for the front, x < at for the right, z < at for the top.)
-    const side = axis === 'y' ? 'positive' : 'negative', kept = (b: BodyResult) => side === 'positive' ? b.mesh.bounds.min[k] >= at - 1e-6 : b.mesh.bounds.max[k] <= at + 1e-6;
-    let probe = doc; const keep: string[] = [];
+    const side = axis === 'y' ? 'positive' : 'negative';
+    const kept = (b: BodyResult) => side === 'positive' ? b.mesh.bounds.min[k] >= at - 1e-6 : b.mesh.bounds.max[k] <= at + 1e-6;
+    let probe = doc;
+    const keep: string[] = [];
     for (const b of bodies) {
-      if (b.mesh.bounds.min[k] < at - 1e-6 && b.mesh.bounds.max[k] > at + 1e-6) { probe = withNode(probe, { kind: 'split', parent: refOf(b), axis, at }); keep.push(bodyKeyFor(probe.nodes, probe.nodes.length - 1, side)); }
-      else if (kept(b)) keep.push(b.key);
+      if (b.mesh.bounds.min[k] < at - 1e-6 && b.mesh.bounds.max[k] > at + 1e-6) {
+        probe = withNode(probe, { kind: 'split', parent: refOf(b), axis, at });
+        keep.push(bodyKeyFor(probe.nodes, probe.nodes.length - 1, side));
+      } else if (kept(b)) keep.push(b.key);
     }
-    const r = await evaluate(probe); if (!r?.ok) return 'the section could not be cut';
-    shown = r.bodies.filter(b => keep.includes(b.key)); model = probe;
+    const r = await evaluate(probe);
+    if (!r?.ok) return 'the section could not be cut';
+    shown = r.bodies.filter(b => keep.includes(b.key));
+    model = probe;
     if (!shown.length) return `nothing lies on the kept side of ${axis} = ${at}`;
   }
   if (!shown.length) return 'there is no body to show';
-  const keys = new Set(shown.map(b => b.key)), breps: Brep[] = partBreps(model).filter(b => keys.has(b.key)).map(b => b.brep);
+  const keys = new Set(shown.map(b => b.key));
+  const breps: Brep[] = partBreps(model).filter(b => keys.has(b.key)).map(b => b.brep);
   const result = await paintSolidViews(shown.map(body => body.mesh), breps, options);
-  cache.set(key, { doc: new WeakRef(doc), bodies: new WeakRef(bodies), result }); if (cache.size > 8) cache.delete(cache.keys().next().value!);
+  cache.set(key, { doc: new WeakRef(doc), bodies: new WeakRef(bodies), result });
+  if (cache.size > 8) cache.delete(cache.keys().next().value!);
   return result;
 }
 
@@ -209,76 +204,55 @@ export function renderPlacedViews(breps: readonly Brep[], orientation?: 'opposit
 }
 
 async function paintSolidViews(meshes: readonly DisplayMesh[], breps: readonly Brep[], options: SolidViewOptions): Promise<ViewsResult> {
-  const hot = new Set(options.highlight ?? []);
-  const faceBase: number[] = []; let nFaces = 0; for (const mesh of meshes) { faceBase.push(nFaces); nFaces += mesh.faces.length; }
-  // (Each face's name and whether it is highlighted, once — not split out of its full name at every pixel it covers.)
-  const names: string[] = new Array(nFaces), hotFace = new Uint8Array(nFaces);
-  meshes.forEach((mesh, bi) => {
-    for (const [f, face] of mesh.faces.entries()) {
-      const display = face.name.split('+')[0], name = face.nativePlaneName ?? display;
-      names[faceBase[bi] + f] = name;
-      hotFace[faceBase[bi] + f] = hot.has(name) || hot.has(display) ? 1 : 0;
-    }
-  });
   const opposite = options.orientation === 'opposite';
-  img = new Uint8ClampedArray(W * H * 4).fill(255);
-  const numbers = new Map<string, number>(), out: ViewsResult['views'] = {};
-  VIEW_IDS.forEach((id: ViewId, v) => {
-    const pr: BrepProjection = projectionOf(breps, id, opposite), ox = (v % 2) * CELL, oy = Math.floor(v / 2) * CELL;
-    const { X, Y, mm_per_px } = fitCell(pr.min, pr.max);
-    // Faces: the nearest at each pixel.
-    ids.fill(-1); depth.fill(-Infinity);
-    meshes.forEach((m, bi) => {
-      const P = m.positions, I = m.indices, R = pr.right, U = pr.up, T = pr.toward;
-      for (let t = 0; t < I.length; t += 3) {
-        const a = I[t] * 3, c = I[t + 1] * 3, d = I[t + 2] * 3;
-        triangle(X(P[a] * R[0] + P[a + 1] * R[1] + P[a + 2] * R[2]), Y(P[a] * U[0] + P[a + 1] * U[1] + P[a + 2] * U[2]), P[a] * T[0] + P[a + 1] * T[1] + P[a + 2] * T[2],
-          X(P[c] * R[0] + P[c + 1] * R[1] + P[c + 2] * R[2]), Y(P[c] * U[0] + P[c + 1] * U[1] + P[c + 2] * U[2]), P[c] * T[0] + P[c + 1] * T[1] + P[c + 2] * T[2],
-          X(P[d] * R[0] + P[d + 1] * R[1] + P[d + 2] * R[2]), Y(P[d] * U[0] + P[d + 1] * U[1] + P[d + 2] * U[2]), P[d] * T[0] + P[d + 1] * T[1] + P[d + 2] * T[2], faceBase[bi] + m.faceOfVertex[I[t]]);
-      }
-    });
-    const count = new Float64Array(nFaces);
-    for (let y = 0; y < CELL; y++) for (let x = 0; x < CELL; x++) {
-      const f = ids[y * CELL + x]; if (f < 0) continue;
-      count[f]++;
-      if (hotFace[f]) blend(ox + x, oy + y, 255, 205, 205, 1); else blend(ox + x, oy + y, 236, 238, 242, 1);
-    }
-    // Edges: hidden first (thin, dashed), visible over them.
-    for (const pass of [false, true]) for (const e of pr.edges) for (const piece of e.pieces) {
-      if (piece.ink === false || piece.visible !== pass) continue;
-      const pts = curvePoints(piece.curve); let phase = 0;
-      for (let k = 0; k + 1 < pts.length; k++) phase = pass
-        ? segment(ox + X(pts[k][0]), oy + Y(pts[k][1]), ox + X(pts[k + 1][0]), oy + Y(pts[k + 1][1]), 1.6, 30, 32, 38, 0, phase)
-        : segment(ox + X(pts[k][0]), oy + Y(pts[k][1]), ox + X(pts[k + 1][0]), oy + Y(pts[k + 1][1]), 0.9, 150, 155, 165, 4, phase);
-    }
-    // Labels: on each face showing enough, at its pixel deepest inside what shows of it.
-    distanceTransform();
-    // (Of the pixels nearly as deep — a long face has a ridge of them — the one nearest the face's centre.)
-    const deepest = new Float64Array(nFaces).fill(-1), at = new Int32Array(nFaces).fill(-1), mx = new Float64Array(nFaces), my = new Float64Array(nFaces), near = new Float64Array(nFaces).fill(Infinity);
-    for (let k = 0; k < CELL * CELL; k++) { const f = ids[k]; if (f < 0) continue; mx[f] += k % CELL; my[f] += Math.floor(k / CELL); if (dist[k] > deepest[f]) deepest[f] = dist[k]; }
-    for (let k = 0; k < CELL * CELL; k++) {
-      const f = ids[k]; if (f < 0 || dist[k] < 0.85 * deepest[f]) continue;
-      const d = (k % CELL - mx[f] / count[f]) ** 2 + (Math.floor(k / CELL) - my[f] / count[f]) ** 2;
-      if (d < near[f]) { near[f] = d; at[f] = k; }
-    }
-    const visible: string[] = [];
-    for (let f = 0; f < nFaces; f++) {
-      if (count[f] < 1) continue;
-      const name = names[f]; if (!visible.includes(name)) visible.push(name);
-      if (count[f] < LABEL_MIN_PIXELS || at[f] < 0) continue;
-      if (!numbers.has(name)) numbers.set(name, numbers.size + 1);
-      label(ox + at[f] % CELL, oy + Math.floor(at[f] / CELL), numbers.get(name)!, hot.has(name));
-    }
-    // A thin frame round the cell.
-    frameCell(ox, oy);
-    const view = opposite && id === 'front' ? 'back' : opposite && id === 'right' ? 'left' : id;
-    out[view] = { visible_faces: visible, mm_per_px };
+  const viewDefs = opposite ? OPPOSITE_VIEWS : VIEWS;
+  const inspectionMeshes: InspectionMesh[] = meshes.map(m => ({
+    positions: m.positions,
+    indices: m.indices,
+    faceOfVertex: m.faceOfVertex,
+    faces: m.faces.map(face => {
+      const display = face.name.split('+')[0];
+      const name = face.nativePlaneName ?? display;
+      return display !== name ? { name, aliases: [display] } : { name };
+    }),
+  }));
+
+  const inspected = await renderInspectionSheet(inspectionMeshes, breps, {
+    views: VIEW_IDS.map((id: ViewId) => ({
+      id,
+      view: viewDefs[id],
+      projection: projectionOf(breps, id, opposite),
+    })),
+    ...(opposite ? { viewLabels: { front: 'back', right: 'left' } } : {}),
+    cellSize: CELL,
+    padding: MARGIN,
+    hiddenLines: true,
+    shading: 'flat',
+    labels: 'faces',
+    labelMinPixels: LABEL_MIN_PIXELS,
+    ...(options.highlight?.length ? { highlightFaces: options.highlight } : {}),
+    frameCells: true,
   });
-  const bytes = await png(img, W, H);
+
+  const out: ViewsResult['views'] = {};
+  for (const [viewKey, stats] of Object.entries(inspected.views)) {
+    out[viewKey] = { visible_faces: stats.visibleFaces, mm_per_px: stats.mmPerPx };
+  }
+  const hasHot = (options.highlight?.length ?? 0) > 0;
   return {
-    image: base64(bytes), imageSha256: sha256Hex(bytes), legend: Object.fromEntries([...numbers].map(([name, n]) => [String(n), name])), views: out,
+    image: base64(inspected.png),
+    imageSha256: sha256Hex(inspected.png),
+    legend: inspected.legend,
+    views: out,
     layout: opposite ? OPPOSITE_LAYOUT : LAYOUT,
     ...(opposite ? { orientation: 'opposite' as const } : {}),
-    notes: ['edges by the kernel\'s exact hidden-line projection: solid visible, thin dashed hidden', 'face fill and labels from the display mesh (to its chord error); a face showing under 60 px is listed but not labelled', ...(options.section ? [`cut at ${options.section.axis} = ${options.section.at}, the side ${options.section.axis === 'y' ? 'beyond (y > at)' : `below (${options.section.axis} < at)`} kept: its cut faces look at the ${options.section.axis === 'y' ? 'front' : options.section.axis === 'x' ? 'right' : 'top'} view`] : []), ...(hot.size ? ['highlighted faces filled red, their labels ringed red'] : [])],
+    notes: [
+      "edges by the kernel's exact hidden-line projection: solid visible, thin dashed hidden",
+      'face fill and labels from the display mesh (to its chord error); a face showing under 60 px is listed but not labelled',
+      ...(options.section
+        ? [`cut at ${options.section.axis} = ${options.section.at}, the side ${options.section.axis === 'y' ? 'beyond (y > at)' : `below (${options.section.axis} < at)`} kept: its cut faces look at the ${options.section.axis === 'y' ? 'front' : options.section.axis === 'x' ? 'right' : 'top'} view`]
+        : []),
+      ...(hasHot ? ['highlighted faces filled red, their labels ringed red'] : []),
+    ],
   };
 }

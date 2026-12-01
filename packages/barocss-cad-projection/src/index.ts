@@ -21,6 +21,8 @@ export { projectGeometry, projectGeometryFourViews, ProjectionSceneError } from 
 export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument, SceneFillSelection } from './scene-types.js';
 export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
 export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
+export { inspectBreps, inspectionMeshesFromBreps, renderInspectionSheet } from './inspect.js';
+export type { InspectionFaceMeta, InspectionLabelMode, InspectionMesh, InspectionOptions, InspectionResult, InspectionShading, InspectionViewInput, InspectionViewStats } from './inspect.js';
 
 export interface RenderOptions {
   /** Default: 1000 × 1000 for four views; 500 × 500 for one. */

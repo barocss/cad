@@ -14,6 +14,10 @@
     "./compression": {
       "types": "./src/compression.ts",
       "import": "./src/compression.ts"
+    },
+    "./inspect": {
+      "types": "./src/inspect.ts",
+      "import": "./src/inspect.ts"
     }
   },
   "files": [
@@ -78,6 +82,10 @@
       "./compression": {
         "types": "./dist/compression.d.ts",
         "import": "./dist/compression.js"
+      },
+      "./inspect": {
+        "types": "./dist/inspect.d.ts",
+        "import": "./dist/inspect.js"
       }
     }
   },
