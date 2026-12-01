@@ -685,54 +685,127 @@ function makeRuledFrame(S: Surface) {
     const dx = _rfTmp[0] - px, dy = _rfTmp[1] - py, dz = _rfTmp[2] - pz;
     return dx * dx + dy * dy + dz * dz;
   };
-  // Each iso-line's coarse samples (the projection's starting search), worked out once per iso-line.
-  const N = 64, coarse: (Float64Array | null)[] = [null, null, null, null];
+  // Exact straight-segment fast path for degree-1 non-rational boundary isos (e.g., cylinder/cone/thread rulings).
+  const nu = S.controlPoints.length, nv = S.controlPoints[0].length;
+  const linearIso: ({ t0: number; dt: number; ax: number; ay: number; az: number; abx: number; aby: number; abz: number; ab2: number } | null)[] = [null, null, null, null];
+  const makeLinear = (t0: number, t1: number, A: Point, B: Point) => {
+    const abx = B[0] - A[0], aby = B[1] - A[1], abz = B[2] - A[2];
+    return { t0, dt: t1 - t0, ax: A[0], ay: A[1], az: A[2], abx, aby, abz, ab2: abx * abx + aby * aby + abz * abz };
+  };
+  if (S.degreeU === 1 && nu === 2) {
+    if (S.weights[0][0] === S.weights[1][0]) linearIso[0] = makeLinear(d.u[0], d.u[1], S.controlPoints[0][0], S.controlPoints[1][0]);
+    if (S.weights[0][nv - 1] === S.weights[1][nv - 1]) linearIso[1] = makeLinear(d.u[0], d.u[1], S.controlPoints[0][nv - 1], S.controlPoints[1][nv - 1]);
+  }
+  if (S.degreeV === 1 && nv === 2) {
+    if (S.weights[0][0] === S.weights[0][1]) linearIso[2] = makeLinear(d.v[0], d.v[1], S.controlPoints[0][0], S.controlPoints[0][1]);
+    if (S.weights[nu - 1][0] === S.weights[nu - 1][1]) linearIso[3] = makeLinear(d.v[0], d.v[1], S.controlPoints[nu - 1][0], S.controlPoints[nu - 1][1]);
+  }
+  // Each curved iso-line's coarse samples (and max chord step), worked out once per iso-line.
+  const N = 64, coarse: (Float64Array | null)[] = [null, null, null, null], maxSteps = [0, 0, 0, 0];
   const samplesOf = (i: number) => {
     let c = coarse[i];
     if (!c) {
       const [t0, t1] = isos[i].along, fix = isos[i].fix;
       c = new Float64Array((N + 1) * 4);
+      let ms = 0;
       for (let k = 0; k <= N; k++) {
         const t = t0 + (t1 - t0) * k / N;
         if (i < 2) atInto(t, fix, _rfTmp); else atInto(fix, t, _rfTmp);
         const o = k * 4;
         c[o] = t; c[o + 1] = _rfTmp[0]; c[o + 2] = _rfTmp[1]; c[o + 3] = _rfTmp[2];
+        if (k > 0) {
+          const step = Math.hypot(_rfTmp[0] - c[o - 3], _rfTmp[1] - c[o - 2], _rfTmp[2] - c[o - 1]);
+          if (step > ms) ms = step;
+        }
       }
       coarse[i] = c;
+      maxSteps[i] = ms;
     }
     return c;
   };
-  const project = (i: number, p: Point): [number, number] => {
-    const [t0, t1] = isos[i].along, px = p[0], py = p[1], pz = p[2];
+  const project = (i: number, p: Point, rejectDist?: number): [number, number] => {
+    const px = p[0], py = p[1], pz = p[2];
+    const lin = linearIso[i];
+    if (lin) {
+      const rx = px - lin.ax, ry = py - lin.ay, rz = pz - lin.az;
+      const s = lin.ab2 > 0 ? Math.max(0, Math.min(1, (rx * lin.abx + ry * lin.aby + rz * lin.abz) / lin.ab2)) : 0;
+      const dx = rx - s * lin.abx, dy = ry - s * lin.aby, dz = rz - s * lin.abz;
+      return [lin.t0 + lin.dt * s, Math.sqrt(dx * dx + dy * dy + dz * dz)];
+    }
+    const [t0, t1] = isos[i].along;
     const c = samplesOf(i);
-    let best = t0, bestD2 = Infinity;
+    let bestO = 0, bestD2 = Infinity;
     for (let o = 0; o < c.length; o += 4) {
       const dx = c[o + 1] - px, dy = c[o + 2] - py, dz = c[o + 3] - pz;
       const e2 = dx * dx + dy * dy + dz * dz;
-      if (e2 < bestD2) { bestD2 = e2; best = c[o]; }
+      if (e2 < bestD2) { bestD2 = e2; bestO = o; }
     }
-    let lo = Math.max(t0, best - (t1 - t0) / N), hi = Math.min(t1, best + (t1 - t0) / N);
-    let a = lo + (hi - lo) * INV_PHI2, b = lo + (hi - lo) * INV_PHI;
-    let fa = dist2(i, a, px, py, pz), fb = dist2(i, b, px, py, pz);
+    const best = c[bestO];
+    if (bestD2 === 0) return [best, 0];
+    if (rejectDist !== undefined) {
+      const bound = rejectDist + maxSteps[i] * 2;
+      if (bestD2 > bound * bound) return [best, Math.sqrt(bestD2)];
+    }
+    // Guarded Brent's method seeded from adjacent-chord projection over [lo, hi].
+    const dt = (t1 - t0) / N;
+    let a = Math.max(t0, best - dt), b = Math.min(t1, best + dt);
+    let x = best, fx = bestD2;
+    const tryChord = (o0: number, o1: number) => {
+      const ax = c[o0 + 1], ay = c[o0 + 2], az = c[o0 + 3];
+      const bx = c[o1 + 1] - ax, by = c[o1 + 2] - ay, bz = c[o1 + 3] - az;
+      const l2 = bx * bx + by * by + bz * bz;
+      if (!(l2 > 0)) return;
+      const s = Math.max(0, Math.min(1, ((px - ax) * bx + (py - ay) * by + (pz - az) * bz) / l2));
+      const tc = c[o0] + (c[o1] - c[o0]) * s;
+      if (tc > a && tc < b && tc !== x) {
+        const fc = dist2(i, tc, px, py, pz);
+        if (fc < fx) { x = tc; fx = fc; }
+      }
+    };
+    if (bestO > 0) tryChord(bestO - 4, bestO);
+    if (bestO + 4 < c.length) tryChord(bestO, bestO + 4);
+    let w = x, v = x, fw = fx, fv = fx;
+    let dStep = 0, eStep = 0;
+    const absTol = 1e-13 * (t1 - t0);
     for (let it = 0; it < 60; it++) {
-      if (fa < fb) {
-        hi = b;
-        if (it === 59) break;
-        b = a; fb = fa;
-        a = lo + (hi - lo) * INV_PHI2;
-        fa = dist2(i, a, px, py, pz);
+      const xm = 0.5 * (a + b);
+      const tol1 = 1e-12 * Math.abs(x) + absTol;
+      const tol2 = 2 * tol1;
+      if (Math.abs(x - xm) <= tol2 - 0.5 * (b - a)) break;
+      let u = 0, useGolden = true;
+      if (Math.abs(eStep) > tol1) {
+        const r = (x - w) * (fx - fv);
+        let q = (x - v) * (fx - fw);
+        let pNum = (x - v) * q - (x - w) * r;
+        q = 2 * (q - r);
+        if (q > 0) pNum = -pNum; else q = -q;
+        const etemp = eStep;
+        eStep = dStep;
+        if (Math.abs(pNum) < Math.abs(0.5 * q * etemp) && pNum > q * (a - x) && pNum < q * (b - x)) {
+          dStep = pNum / q;
+          u = x + dStep;
+          if (u - a < tol2 || b - u < tol2) dStep = x < xm ? tol1 : -tol1;
+          useGolden = false;
+        }
+      }
+      if (useGolden) {
+        eStep = x >= xm ? a - x : b - x;
+        dStep = INV_PHI2 * eStep;
+      }
+      u = Math.abs(dStep) >= tol1 ? x + dStep : x + (dStep >= 0 ? tol1 : -tol1);
+      const fu = dist2(i, u, px, py, pz);
+      if (fu <= fx) {
+        if (u >= x) a = x; else b = x;
+        v = w; fv = fw; w = x; fw = fx; x = u; fx = fu;
       } else {
-        lo = a;
-        if (it === 59) break;
-        a = b; fa = fb;
-        b = lo + (hi - lo) * INV_PHI;
-        fb = dist2(i, b, px, py, pz);
+        if (u < x) a = u; else b = u;
+        if (fu <= fw || w === x) { v = w; fv = fw; w = u; fw = fu; }
+        else if (fu <= fv || v === x || v === w) { v = u; fv = fu; }
       }
     }
-    const t = (lo + hi) / 2;
-    return [t, Math.sqrt(dist2(i, t, px, py, pz))];
+    return [x, Math.sqrt(fx)];
   };
-  const isoOf = (R: readonly Point[]) => isos.findIndex((_, i) => [R[0], R[R.length >> 1], R[R.length - 1]].every(p => project(i, p)[1] <= tol));
+  const isoOf = (R: readonly Point[]) => isos.findIndex((_, i) => [R[0], R[R.length >> 1], R[R.length - 1]].every(p => project(i, p, tol)[1] <= tol));
   const across = (A: readonly Point[], B: readonly Point[]) => {
     const ia = isoOf(A), ib = isoOf(B);
     if (ia < 0 || ib < 0 || (ia >> 1) !== (ib >> 1) || ia === ib) return null;
