@@ -12,7 +12,6 @@ import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import { ACCEPT, imageUrl, prepareImage, type ChatImage } from '../chat/images';
 import { useStudioChat } from '../chat/useStudioChat';
 import { AUTONOMY_MODES, autonomyModeOf } from '../app/autonomyModes';
-import { START_CHAT_COMMAND } from '../chat/client';
 import type { StudioChatModeGuidance, StudioTurnContext } from '../chat/studioTurnContext';
 import type { ViewportSnapshotCaptureResult } from '../chat/viewportSnapshot';
 import { useBrowserPartSummary, type BrowserPartSummarySource } from '../chat/useBrowserPartSummary';
@@ -22,6 +21,7 @@ import type { StudioMessage } from '../chat/transport';
 import { isLocalTaskRunHost, type SavedTaskRunPlan, type TaskRunChatOutput, type TaskRunCheckpointRequest, type TaskRunFindingSelection, type TaskRunLaunch, type TaskRunReplanSelection, type TaskRunReviewRequest, type TaskRunStatus } from '../chat/taskRunOffer';
 import { TaskRunApprovalHistory } from './TaskRunApprovalHistory';
 import { ChatIntegrationsPopover } from './ChatIntegrationsPopover';
+import { AiRuntimeSwitcher } from './AiRuntimeSwitcher';
 import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
 import type { WorkingApprovalChecks } from '../files/workingApprovalChecks';
 import type { CheckpointReview } from '../files/taskCheckpoint';
@@ -122,7 +122,8 @@ interface RunStatuses {
 }
 
 export function ChatPanel(props: ChatPanelProps) {
-  const chat = useStudioChat(props), { status, autonomy, messages, running } = chat;
+  const chat = useStudioChat(props), { status, runtime, autonomy, messages, running } = chat;
+  const enabled = runtime.resolved.canSend;
   const browserSummary = useBrowserPartSummary(props.browserSummary);
   const browserProposal = useBrowserPartProposal(props.browserSummary, props.browserProposal, !!browserSummary?.enabled);
   useEffect(() => { props.onRunning?.(running); return () => props.onRunning?.(false); }, [running]);
@@ -141,7 +142,7 @@ export function ChatPanel(props: ChatPanelProps) {
     props.taskRun?.observe(status);
   };
   const statuses: RunStatuses = { current: runStatuses, remember: rememberRunStatus,
-    selectFinding: status?.enabled && isLocalTaskRunHost(window.location.hostname) ? setTaskFinding : undefined };
+    selectFinding: enabled && isLocalTaskRunHost(window.location.hostname) ? setTaskFinding : undefined };
   const receiveDecision = useEffectEvent((decided: TaskRunStatus) => rememberRunStatus(decided));
   const decision = props.taskRun?.decided;
   useEffect(() => { if (decision) receiveDecision(decision); }, [decision]);
@@ -160,13 +161,13 @@ export function ChatPanel(props: ChatPanelProps) {
 
   // (The studio's message as the user's — the Specify panel's answers or Spatial Pin prompt — once the chat is free.)
   useEffect(() => {
-    const o = props.outbox; if (!o || running || !status?.enabled || props.blocked) return;
+    const o = props.outbox; if (!o || running || !enabled || props.blocked) return;
     props.onOutboxSent?.(o.id);
     const mergedChips = o.chips?.length
       ? [...chips, ...o.chips.filter(c => !chips.some(existing => existing.kind === c.kind && existing.name === c.name))]
       : chips;
     void chat.send(o.text, [], [], mergedChips, { includeViewport: o.includeViewport });
-  }, [props.outbox?.id, running, status?.enabled, props.blocked]);
+  }, [props.outbox?.id, running, enabled, props.blocked]);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [messages]);
 
   const attach = async (files: Iterable<File>) => {
@@ -192,7 +193,7 @@ export function ChatPanel(props: ChatPanelProps) {
     }
   };
   const send = () => {
-    if (running || !status?.enabled || props.blocked || (!text.trim() && !images.length && !rowFiles.length && !includeViewport)) return;
+    if (running || !enabled || props.blocked || (!text.trim() && !images.length && !rowFiles.length && !includeViewport)) return;
     const limit = chat.imageLimitNotice(images.length);
     if (limit) { chat.notice(limit); return; }
     const typed = text, attached = images, rows = rowFiles, withViewport = includeViewport;
@@ -217,13 +218,24 @@ export function ChatPanel(props: ChatPanelProps) {
     chat.reset();
   };
 
-  const enabled = !!status?.enabled;
   return (
     <aside className="card chat" aria-label="Chat"
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
       onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled && !running) void attach(e.dataTransfer.files); }}>
-      <div className="card-title">CHAT <span className="muted">{status?.model ?? ''}</span>
+      <div className="card-title">CHAT <span className="muted">{runtime.resolved.activeModel || status?.model || ''}</span>
         <span className="grow" />
+        <AiRuntimeSwitcher
+          variant="pill"
+          status={status}
+          preference={runtime.preference}
+          resolved={runtime.resolved}
+          refreshing={runtime.refreshing}
+          disabled={running}
+          onSelectMode={runtime.setMode}
+          onUpdateByok={runtime.updateByok}
+          onClearKey={runtime.clearKey}
+          onRefreshStatus={() => void runtime.refreshStatus()}
+        />
         <ChatIntegrationsPopover browserSummary={browserSummary} browserProposal={browserProposal} />
         <select className="chat-autonomy" aria-label="Autonomy" title={autonomyModeOf(autonomy).tooltip} value={autonomy} disabled={running}
           onChange={e => {
@@ -236,13 +248,20 @@ export function ChatPanel(props: ChatPanelProps) {
       </div>
       <div className="chat-log" ref={log} aria-live="polite">
         {(browserSummary?.failed || browserProposal?.failed) && <div className="chat-msg notice" role="status">Browser tools are unavailable.</div>}
-        {status && !enabled && <div className="chat-setup" role="note">
-          <b>Chat is off.</b>
-          {status.reason ? <span>{status.reason}</span> : <>
-            <span>Start the local Chat server from a terminal.</span>
-            <code>{START_CHAT_COMMAND}</code>
-          </>}
-        </div>}
+        {status && !enabled && (
+          <AiRuntimeSwitcher
+            variant="card"
+            status={status}
+            preference={runtime.preference}
+            resolved={runtime.resolved}
+            refreshing={runtime.refreshing}
+            disabled={running}
+            onSelectMode={runtime.setMode}
+            onUpdateByok={runtime.updateByok}
+            onClearKey={runtime.clearKey}
+            onRefreshStatus={() => void runtime.refreshStatus()}
+          />
+        )}
         {enabled && !messages.length && !props.taskRun?.reopened && <div className="chat-empty muted">Describe a part or a change, e.g. “a 64×32×8 plate with four Ø8 holes 6 mm from the corners and R2 vertical edges” — or attach a sketch, photo or drawing of it.<br />Your messages are kept in the part’s design history, saved with the file.</div>}
         {props.taskRun?.reopened && <section className="chat-tool" aria-label="Reopened task run">
           <TaskRunCards key={props.taskRun.reopened.runId} initialRun={props.taskRun.reopened} actions={props.taskRun}

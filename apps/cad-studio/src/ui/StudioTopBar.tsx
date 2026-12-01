@@ -9,7 +9,7 @@ import { ToolsTray } from './ToolsTray';
 
 type ButtonClick = (event: MouseEvent<HTMLButtonElement>) => void;
 type PanelToggle = { open: boolean; toggle(): void };
-type TemplateActions = Pick<ComponentProps<typeof TemplatePicker>, 'doc' | 'onTemplate' | 'onNotice'>;
+type TemplateActions = Pick<ComponentProps<typeof TemplatePicker>, 'doc' | 'onTemplate' | 'onNotice' | 'onQuickstart'>;
 
 export interface StudioTopBarProps {
   file: {

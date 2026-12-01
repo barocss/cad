@@ -23,6 +23,16 @@ import { readSelectedFaceDiagnosis, SELECTED_FACE_DIAGNOSIS } from './selectedFa
 
 export type AgentRuntimeMode = 'cli' | 'direct';
 
+export type ByokProvider = 'anthropic' | 'google' | 'openai' | 'openai-compatible';
+
+/** Per-turn Bring-Your-Own-Key override sent from local/same-origin Studio. Never logged or persisted to disk. */
+export interface ByokTurnOverride {
+  provider: ByokProvider;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
 export interface TurnImage {
   media_type: string;
   data: string;
@@ -93,6 +103,8 @@ export interface AgentTurnRequest {
   teamDir?: string | null;
   /** Optional model override. */
   model?: string;
+  /** Optional per-turn BYOK provider/model/key override (Direct AI SDK runner only). */
+  byok?: ByokTurnOverride;
   /** Maximum agent tool/model steps for this turn. */
   maxTurns?: number;
 }

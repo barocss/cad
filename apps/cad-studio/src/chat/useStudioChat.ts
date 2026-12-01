@@ -17,6 +17,18 @@ import { changedDuring, mergeTurn, type Merged, type TurnOp } from '@barocss/cad
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { holdSweeps } from '@barocss/cad-model/engine/blobs';
 import { chatStatus, newChatBlobs, type ChatStatus } from './client';
+import {
+  clearByokApiKey,
+  readRuntimePreference,
+  resolveAiRuntime,
+  subscribeRuntimePreference,
+  toByokTurnPayload,
+  writeRuntimePreference,
+  type AiRuntimeMode,
+  type AiRuntimePreference,
+  type ByokConfig,
+  type ResolvedAiRuntime,
+} from './runtimeConfig';
 import { imageUrl, type ChatImage } from './images';
 import { MAX_CONVERSATION_IMAGE_TRACES } from './imageLimits';
 import { viewportSnapshotDataUrl, type ViewportSnapshot } from './viewportSnapshot';
@@ -50,7 +62,13 @@ interface Turn {
 export function useStudioChat(props: ChatPanelProps) {
   const latest = useRef(props); latest.current = props;
   const [status, setStatus] = useState<ChatStatus | null>(null);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [runtimePref, setRuntimePref] = useState<AiRuntimePreference>(() => readRuntimePreference());
   const [autonomy, setAutonomyState] = useState(readAutonomy);
+  const resolvedRuntime: ResolvedAiRuntime = useMemo(
+    () => resolveAiRuntime(runtimePref, status),
+    [runtimePref, status],
+  );
   const suppliedRows = useRef<RowFileInput[]>([]);
   const rowAuthority = useRef<PersonRowFiles | undefined>(undefined);
   const replaceRowFiles = (next?: PersonRowFiles) => { revokePersonRowFiles(rowAuthority.current); rowAuthority.current = next; latest.current.onRowFiles?.(next); };
@@ -65,6 +83,8 @@ export function useStudioChat(props: ChatPanelProps) {
   const chatBlobs = useRef(newChatBlobs());
   const turn = useRef<Turn | null>(null);
   const statusRef = useRef(status); statusRef.current = status;
+  const runtimePrefRef = useRef(runtimePref); runtimePrefRef.current = runtimePref;
+  const resolvedRuntimeRef = useRef(resolvedRuntime); resolvedRuntimeRef.current = resolvedRuntime;
 
   /** The turn's end in the studio: today's post-turn code, its notices returned for the turn's message. */
   const after = async (done: TurnDone): Promise<string[]> => {
@@ -85,7 +105,7 @@ export function useStudioChat(props: ChatPanelProps) {
     // (Edited during the turn: its calls merged onto the part as it is now, the conflicting ones a proposal, O133. Edited
     // again while merging: merged again, twice at most; then every call waits.)
     let merged: Merged | undefined, from = base;
-    const model = statusRef.current?.model;
+    const model = resolvedRuntimeRef.current.activeModel || statusRef.current?.model;
     if (doc && ops.length && !t.inputs.selectedFaceDiagnosis && changedDuring(base, latest.current.base())) {
       const patch = { id: `${session.current ?? 'turn'}#${said.current.length}`, by: { agent: 'chat', ...(model ? { model } : {}) }, base: revisionOf(base), nextId: nextSerial(base), ops };
       try {
@@ -149,7 +169,32 @@ export function useStudioChat(props: ChatPanelProps) {
   // A newly mounted panel starts a new conversation. Closing it keeps pending UI approval usable.
   useEffect(() => { latest.current.onRowFiles?.(undefined); }, []);
   useEffect(() => { let live = true; chatStatus().then(s => { if (live) setStatus(s); }); return () => { live = false; }; }, []);
+  useEffect(() => subscribeRuntimePreference(() => setRuntimePref(readRuntimePreference())), []);
   useEffect(() => () => { void chat.stop(); }, []);
+
+  const refreshStatus = async () => {
+    setRefreshingStatus(true);
+    try { setStatus(await chatStatus()); }
+    finally { setRefreshingStatus(false); }
+  };
+  const setRuntimeMode = (mode: AiRuntimeMode) => {
+    const next: AiRuntimePreference = { ...runtimePrefRef.current, mode, modeExplicit: true };
+    setRuntimePref(next);
+    writeRuntimePreference(next);
+  };
+  const updateByok = (patch: Partial<ByokConfig>) => {
+    const next: AiRuntimePreference = {
+      ...runtimePrefRef.current,
+      mode: 'byok',
+      modeExplicit: true,
+      byok: { ...runtimePrefRef.current.byok, ...patch },
+    };
+    setRuntimePref(next);
+    writeRuntimePreference(next);
+  };
+  const clearKey = () => {
+    setRuntimePref(clearByokApiKey(runtimePrefRef.current));
+  };
 
   const notice = (text: string) => chat.setMessages(list => [...list, noticeMessage(text)]);
   const setAutonomy = (n: number) => { setAutonomyState(n); try { localStorage.setItem('studio.autonomy', String(n)); } catch { /* private mode */ } };
@@ -163,7 +208,7 @@ export function useStudioChat(props: ChatPanelProps) {
     { taskFinding, approval, faceDiagnosis, includeViewport, onAdmitted }: {
       taskFinding?: TaskRunFindingSelection; approval?: ChatPanelProps['approvalAttachment']; faceDiagnosis?: ChatPanelProps['faceDiagnosis']; includeViewport?: boolean; onAdmitted?(): void;
     } = {}): Promise<boolean> => {
-    if (running || turn.current || !statusRef.current?.enabled || latest.current.blocked) return false;
+    if (running || turn.current || !resolvedRuntimeRef.current.canSend || latest.current.blocked) return false;
     if (!said0.trim() && !attached.length && !rowFiles.length && !includeViewport) return false;
     if (approval?.isCurrent() === false || faceDiagnosis?.isCurrent() === false) return false;
     const versions = latest.current.versions?.turn(approval?.versionIds), versionLog = versions?.log;
@@ -222,9 +267,12 @@ export function useStudioChat(props: ChatPanelProps) {
     const previews = latestPump((d: StudioDoc) => latest.current.evaluate(d), bodies => { if (turn.current?.previews === previews && bodies) latest.current.onPreview(bodies); });
     let end!: (stopped: string[]) => void;
     const ended = new Promise<string[]>(resolve => { end = resolve; });
+    const byokPayload = resolvedRuntimeRef.current.mode === 'byok'
+      ? toByokTurnPayload(runtimePrefRef.current.byok)
+      : undefined;
     turn.current = { message, base, shared: base, built: null, ops: [], previews, ended, end, scope: latest.current.scope ?? null,
       attachmentIsCurrent, taskSourceKey: latest.current.taskRun?.sourceKey(), versions,
-      inputs: { text: message, turns: said.current, rowFiles: allRows, rowConversation: chatBlobs.current.session, images: attached, traces: traces.current, ...(studioContext ? { studioContext } : {}), ...(viewportSnapshot ? { viewportSnapshot } : {}), doc: base, autonomy, blobs: chatBlobs.current, session: session.current, ...(versionLog ? { versions: versionLog } : {}), ...(taskFinding ? { taskFinding } : {}), ...(approval ? { selectedApproval: approval.payload } : {}), selectedFaceDiagnosis: faceDiagnosis?.selection } };
+      inputs: { text: message, turns: said.current, rowFiles: allRows, rowConversation: chatBlobs.current.session, images: attached, traces: traces.current, ...(studioContext ? { studioContext } : {}), ...(viewportSnapshot ? { viewportSnapshot } : {}), ...(byokPayload ? { byok: byokPayload } : {}), doc: base, autonomy, blobs: chatBlobs.current, session: session.current, ...(versionLog ? { versions: versionLog } : {}), ...(taskFinding ? { taskFinding } : {}), ...(approval ? { selectedApproval: approval.payload } : {}), selectedFaceDiagnosis: faceDiagnosis?.selection } };
     // (The message as shown: what was typed — or the row files' names — its images as file parts, its row files named.)
     const shown = said0.trim() || (incoming.length ? incoming.map(f => f.name).join(', ') : viewportSnapshot && !attached.length ? 'Inspect current viewport' : '');
     try {
@@ -246,5 +294,25 @@ export function useStudioChat(props: ChatPanelProps) {
 
   /** A new conversation: a new CLI session, its quotes, rows, traces and blobs forgotten. */
   const reset = () => { session.current = undefined; attachmentSessionContext.current = undefined; said.current = []; suppliedRows.current = []; replaceRowFiles(); traces.current = []; chatBlobs.current = newChatBlobs(); chat.setMessages([]); };
-  return { status, autonomy, setAutonomy, messages: chat.messages, running, send, stop: () => void chat.stop(), reset, notice, imageLimitNotice };
+  return {
+    status,
+    runtime: {
+      preference: runtimePref,
+      resolved: resolvedRuntime,
+      refreshing: refreshingStatus,
+      setMode: setRuntimeMode,
+      updateByok,
+      clearKey,
+      refreshStatus,
+    },
+    autonomy,
+    setAutonomy,
+    messages: chat.messages,
+    running,
+    send,
+    stop: () => void chat.stop(),
+    reset,
+    notice,
+    imageLimitNotice,
+  };
 }

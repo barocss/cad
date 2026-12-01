@@ -15,8 +15,9 @@ interface TemplatePickerProps {
   onTemplate(doc: StudioDoc, focus: HTMLElement | null): void;
   open(file: File): Promise<void>;
   onNotice(notice: FriendlyError): void;
+  onQuickstart?(): void;
 }
-export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToast, inOverflow }: TemplatePickerProps) {
+export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToast, onQuickstart, inOverflow }: TemplatePickerProps) {
   const { templatesOpen, setTemplatesOpen, templateName, setTemplateName } = state;
   const originFocus = useRef<HTMLElement | null>(null);
   const panel = useRef<HTMLDivElement>(null), focusOnOpen = useRef(false);
@@ -44,6 +45,11 @@ export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToas
           {templatesOpen && <div ref={panel} className="card templates" role="menu" aria-label="Templates"
             onKeyDown={inOverflow ? event => event.stopPropagation() : undefined}>
             <div className="card-title">NEW FROM A TEMPLATE</div>
+            {onQuickstart && <div className="tpl-row">
+              <Button variant="ghost" size="sm" className="justify-start" role="menuitem" aria-label="Open Quickstart guide" onClick={() => { setTemplatesOpen(false); onQuickstart(); }}>
+                <Icon name="lightbulb" small className="accent" /> Quickstart guide…
+              </Button>
+            </div>}
             {[...BUILT_IN.map(t => ({ name: t.name, doc: t.doc(), own: false })), ...savedTemplates().map(t => ({ ...t, own: true }))].map(t => <div key={(t.own ? 'own:' : '') + t.name} className="tpl-row">
               <Button variant="ghost" size="sm" className="justify-start" role="menuitem" aria-label={`New from ${t.name}`} onClick={() => { onTemplate({ ...t.doc, outputs: prefixDoc(t.doc, t.doc.nodes.length).outputs }, originFocus.current); setTemplatesOpen(false); }}>{t.name}</Button>
               {t.own && <ToolIconButton size="tiny" aria-label={`Remove template ${t.name}`} onClick={() => { removeTemplate(t.name); setTemplatesOpen(false); }}><Icon name="close" small /></ToolIconButton>}

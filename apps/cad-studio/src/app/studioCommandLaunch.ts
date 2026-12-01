@@ -12,6 +12,7 @@ import { launchDerivedSketch } from './launchDerivedSketch';
 import { PROJECT_TO_SKETCH } from './materialFootprint';
 import { captureMeasureTarget, type MeasureTarget } from './measureTargets';
 import { currentNativePlanePick, SKETCH_AT_MIDPOINT } from './midpointSketch';
+import { QUICKSTART_COMMAND } from './quickstartPresets';
 import { LINKED_INSET_EXTRUDE } from './roundedInsetCommand';
 import type { StudioNotice } from './studioNotice';
 import { prepareStudioFeatureCommand } from './useStudioCommandEntry';
@@ -52,6 +53,7 @@ interface StudioCommandLaunch {
     sketch(launch: SketchEntry): void;
     sketch3D(): void;
     steps(): void;
+    quickstart?(): void;
     cut(): void;
     interference(): void;
     cage(index: number): void;
@@ -103,6 +105,7 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
   view.clearInputNotice(cmd);
   if (cmd.id === SKETCH3D_COMMAND.id) { entry.sketch3D(); return; }
   if (cmd.id === STEPS_COMMAND.id) { entry.steps(); return; }
+  if (cmd.id === QUICKSTART_COMMAND.id) { entry.quickstart?.(); return; }
   if (cmd.action === 'sketch') {
     const sketch = prepareSketchLaunch({ command: cmd.id, doc, ctx, hasPlacedSelection: model.hasPlacedSelection, vertexPlane: vertices?.plane });
     if (sketch.ok) entry.sketch(sketch); else view.notice(sketch.notice);

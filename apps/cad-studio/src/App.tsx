@@ -81,6 +81,9 @@ import { createWorkspaceNavigation, useWorkspaceModeExit } from './ui/useWorkspa
 import { useProposalPreview } from './state/useProposalPreview';
 import { ProposalBrowser } from './ui/ProposalBrowser';
 import { FloatingProposalBar } from './ui/FloatingProposalBar';
+import { FloatingParamSliders } from './ui/FloatingParamSliders';
+import { QuickstartOverlay } from './ui/QuickstartOverlay';
+import { useQuickstartController } from './app/useQuickstartController';
 import { SpatialPinPrompt } from './ui/SpatialPinPrompt';
 import { useSpatialPinPrompt } from './app/useSpatialPinPrompt';
 import type { ChatOutboxMessage } from './ui/ChatPanel';
@@ -140,7 +143,7 @@ import { supportsPlacedBoxSnapRotation } from './viewport/placedBoxSnap';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
 import { bearingFaceInput } from './app/bearingEdit';
 import { usePlacedBearingEditor } from './app/usePlacedBearingEditor';
-import { featureLabel, fmt, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, featureLabel, fmt, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { nextSerial } from '@barocss/cad-model/engine/ids';
 import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -939,6 +942,7 @@ export function App() {
       sketch: next => { discardFeatureDraft(); setSketch(next.sketch); setPreviewBodies(null); viewport.current?.frameSketch(...next.bounds, next.sketch.plane); },
       sketch3D: () => { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); },
       steps: () => { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
+      quickstart: () => quickstartReopenRef.current(),
       cut: () => { cancel(); openCut(null); }, interference: checkInterference,
       cage: n => { if (cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } },
       measureReady: () => measureNativeReady.current,
@@ -2069,6 +2073,33 @@ export function App() {
     setChat(true);
     setChatOutbox({ id: Date.now(), text: prompt });
   }, [setChat]);
+  const quickstartReopenRef = useRef<() => void>(() => {});
+  const quickstart = useQuickstartController({
+    doc,
+    dirty,
+    blockedByMode: Boolean(rendering || drawing || sketch || active || inPlace || palette || help),
+    onLoadPreset: (presetDoc, name) => {
+      if (!replaceDoc(presetDoc)) return;
+      setFileName(name);
+      setTimeout(() => viewport.current?.fit(), 300);
+    },
+    onOpenChat: () => setChat(true),
+    onSendPrompt: prompt => setChatOutbox({ id: Date.now(), text: prompt }),
+    onOpenFile: file => { void open(file); },
+    onImportImage: file => {
+      setChat(true);
+      setToast({ title: 'Photo ready for Chat', hint: `Drop or attach "${file.name}" in the Chat panel to trace and model from it.`, detail: '' });
+    },
+    onBlankSketch: () => {
+      replaceDoc(emptyDoc(), 'new-part');
+      setFileName('Untitled');
+      setTimeout(() => {
+        const sketchCmd = commands.find(command => command.id === 'sketch');
+        if (sketchCmd) startRef.current(sketchCmd);
+      }, 0);
+    },
+  });
+  quickstartReopenRef.current = quickstart.reopen;
 
   return (
     <div className={'studio' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')} style={{ '--history-left': historyLeft + 'px', '--strip-w': chatColumnShown ? '0px' : CHAT_STRIP + 'px', '--dock-strip-w': dockEdge + 'px', '--chat-col-w': (chatColumnShown ? layout.chatShown : CHAT_STRIP) + 'px', '--rail-w': sketch || rendering || drawing ? '44px' : '116px' } as CSSProperties}>
@@ -2086,7 +2117,7 @@ export function App() {
             parameters: { open: paramsOpen, toggle: () => setParamsOpen(v => !v) },
             versions: { open: versionsOpen, toggle: documentEntry.toggleVersions },
             route: routeAvailable ? { open: routePanelOpen, disabled: routeContext.current.blocked, show: openRoute } : undefined }}
-          template={{ doc, onTemplate: documentEntry.chooseTemplate, onNotice: setToast }}
+          template={{ doc, onTemplate: documentEntry.chooseTemplate, onNotice: setToast, onQuickstart: quickstart.reopen }}
           exchange={{
             stl: askStlExport,
             threeMf: exportThreeMf,
@@ -2171,6 +2202,25 @@ export function App() {
       {!rendering && !drawing && !sketch && <FloatingProposalBar controller={proposals} doc={doc} bodies={bodies} fresh={fresh}
         massReady={massReady} placedPreviewEnabled={placedPreviewEnabled} reviewRecovery={proposalReviewRecovery}
         shortcutsDisabled={help || palette || spatialPinPrompt.open || !!active || !!sketch || rendering || drawing} />}
+      {!rendering && !drawing && !sketch && !active && (
+        <FloatingParamSliders
+          doc={doc}
+          busy={!fresh || !massReady || busy}
+          onChange={parameterActions.submit}
+          onOpenPanel={() => setParamsOpen(true)}
+        />
+      )}
+      <QuickstartOverlay
+        open={quickstart.open}
+        aiReady={quickstart.aiReady}
+        runtimeLabel={quickstart.runtimeLabel}
+        shortcutsDisabled={help || palette || spatialPinPrompt.open || !!active || !!sketch || rendering || drawing}
+        onDismiss={quickstart.dismiss}
+        onSelectCard={quickstart.selectCard}
+        onSubmitPrompt={quickstart.submitPrompt}
+        onImportFile={quickstart.importFile}
+        onOpenRuntimeSetup={quickstart.openRuntimeSetup}
+      />
       {!rendering && !drawing && <SpatialPinPrompt open={spatialPinPrompt.open} pins={spatialPinPrompt.pins}
         activePin={spatialPinPrompt.activePin} canPinSelection={spatialPinPrompt.canPinSelection}
         captureViewportAvailable={!!viewport.current || viewBackend !== null}

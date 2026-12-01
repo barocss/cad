@@ -33,12 +33,12 @@ import {
   formatViewportSnapshotNote,
   type ViewportSnapshot,
 } from '../src/chat/viewportSnapshot';
-import { summarize, type AgentRuntimeMode, type AgentTurnRunner, type ChatServerEvent, type TurnImage, type TurnUsage } from './agentRunner';
+import { summarize, type AgentRuntimeMode, type AgentTurnRunner, type ByokProvider, type ByokTurnOverride, type ChatServerEvent, type TurnImage, type TurnUsage } from './agentRunner';
 import { claudeArgs, createCliRunner, DEFAULT_MODEL, MAX_TURNS, userMessage, type CliSpawn } from './cliRunner';
 import { createDirectAiRunner, type DirectAiRunnerOptions } from './directAiRunner';
 
 export { DEFAULT_MODEL, MAX_TURNS, claudeArgs, userMessage, summarize };
-export type { AgentRuntimeMode, AgentTurnRunner, ChatServerEvent, TurnImage, TurnUsage };
+export type { AgentRuntimeMode, AgentTurnRunner, ByokProvider, ByokTurnOverride, ChatServerEvent, TurnImage, TurnUsage };
 
 const MAX_BODY = 32 * 1024 * 1024;
 /** Images a turn may carry (base64; the browser scales them down first). */
@@ -85,6 +85,58 @@ export function fromStudio(req: IncomingMessage, origins: readonly string[]): bo
   if (origin !== undefined) return origins.includes(origin);
   const host = req.headers.host;
   return !!host && origins.some(o => o.replace(/^https?:\/\//, '') === host);
+}
+
+const BYOK_PROVIDERS = new Set<ByokProvider>(['anthropic', 'google', 'openai', 'openai-compatible']);
+
+/** Validates an optional per-turn BYOK override without ever echoing credentials in error messages. */
+export function checkByokOverride(raw: unknown): { value?: ByokTurnOverride; error?: string } {
+  if (raw === undefined) return {};
+  if (typeof raw !== 'object' || !raw || Array.isArray(raw)) {
+    return { error: '"byok" must be an object with {provider, model?, apiKey?, baseUrl?}.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.provider !== 'string' || !BYOK_PROVIDERS.has(obj.provider as ByokProvider)) {
+    return { error: '"byok.provider" must be one of anthropic, google, openai, openai-compatible.' };
+  }
+  const provider = obj.provider as ByokProvider;
+  let model: string | undefined;
+  if (obj.model !== undefined) {
+    if (typeof obj.model !== 'string' || !obj.model.trim() || obj.model.trim().length > 128) {
+      return { error: '"byok.model" must be a non-empty string (at most 128 characters).' };
+    }
+    model = obj.model.trim();
+  }
+  let apiKey: string | undefined;
+  if (obj.apiKey !== undefined && obj.apiKey !== '') {
+    if (typeof obj.apiKey !== 'string' || !obj.apiKey.trim() || obj.apiKey.length > 512) {
+      return { error: '"byok.apiKey" must be a non-empty string.' };
+    }
+    apiKey = obj.apiKey.trim();
+  }
+  if (provider !== 'openai-compatible' && !apiKey) {
+    return { error: `An API key is required for BYOK provider "${provider}".` };
+  }
+  let baseUrl: string | undefined;
+  if (obj.baseUrl !== undefined && obj.baseUrl !== '') {
+    if (typeof obj.baseUrl !== 'string' || obj.baseUrl.trim().length > 256) {
+      return { error: '"byok.baseUrl" must be a valid HTTP(S) URL.' };
+    }
+    const trimmed = obj.baseUrl.trim();
+    const parsed = URL.parse(trimmed);
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+      return { error: '"byok.baseUrl" must use http:// or https://.' };
+    }
+    baseUrl = trimmed.replace(/\/+$/, '');
+  }
+  return {
+    value: {
+      provider,
+      ...(model ? { model } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    },
+  };
 }
 
 /** Why the images cannot be sent, or null. */
@@ -146,6 +198,11 @@ export function createChatServer(options: ChatServerOptions) {
         spawn: options.spawn,
         workDir,
       }));
+  let byokRunner: AgentTurnRunner | null = runner.runtime === 'direct' ? runner : null;
+  const getByokRunner = (): AgentTurnRunner => (byokRunner ??= createDirectAiRunner({
+    ...(options.workspaceMode ? { workspaceMode: options.workspaceMode } : {}),
+    ...options.direct,
+  }));
 
   // Conversations' mesh blobs on disk (D45): the last four conversations, an hour unused at most.
   const blobSessions = new Map<string, { dir: string; at: number; have: Map<string, { dtype: BlobType; path: string }> }>();
@@ -254,9 +311,12 @@ export function createChatServer(options: ChatServerOptions) {
     if (req.method !== 'POST' || path !== '/turn') return sendJson(res, 404, { error: 'Not found.' });
     // JSON only: a cross-site page cannot send it without a CORS preflight, which this server never answers.
     if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) return sendJson(res, 415, { error: 'Send the turn as application/json.' });
-    let body: { rowFiles?: unknown; rowConversation?: unknown; text?: unknown; doc?: unknown; turns?: unknown; session?: unknown; images?: unknown; traces?: unknown; studioContext?: unknown; viewportSnapshot?: unknown; autonomy?: unknown; mode?: unknown; blobs?: unknown; blobSession?: unknown; blobRefs?: unknown; versions?: unknown; taskFinding?: unknown; selectedApproval?: unknown; selectedFaceDiagnosis?: unknown };
+    let body: { rowFiles?: unknown; rowConversation?: unknown; text?: unknown; doc?: unknown; turns?: unknown; session?: unknown; images?: unknown; traces?: unknown; studioContext?: unknown; viewportSnapshot?: unknown; autonomy?: unknown; mode?: unknown; byok?: unknown; blobs?: unknown; blobSession?: unknown; blobRefs?: unknown; versions?: unknown; taskFinding?: unknown; selectedApproval?: unknown; selectedFaceDiagnosis?: unknown };
     try { body = JSON.parse(await readBody(req)); } catch (e) { return sendJson(res, 400, { error: e instanceof Error ? e.message : 'Invalid JSON.' }); }
     if (typeof body.text !== 'string' || !body.text.trim() || typeof body.doc !== 'object' || !body.doc) return sendJson(res, 400, { error: 'Expected {text, doc, session?, images?}.' });
+    const byokChecked = checkByokOverride(body.byok);
+    if (byokChecked.error) return sendJson(res, 400, { error: byokChecked.error });
+    const byok = byokChecked.value;
     const { taskFinding, selectedFaceDiagnosis } = body;
     if (taskFinding !== undefined || body.selectedApproval !== undefined || selectedFaceDiagnosis !== undefined) {
       const origin = req.headers.origin && URL.parse(req.headers.origin);
@@ -349,8 +409,9 @@ export function createChatServer(options: ChatServerOptions) {
     res.on('close', () => { if (!res.writableFinished) controller.abort(); });
     if ((res.destroyed || res.socket?.destroyed) && !res.writableFinished) controller.abort();
 
+    const activeRunner = byok ? getByokRunner() : runner;
     try {
-      await runner.runTurn({
+      await activeRunner.runTurn({
         statePath,
         workDir,
         prompt,
@@ -370,7 +431,7 @@ export function createChatServer(options: ChatServerOptions) {
         },
         taskRunDir,
         teamDir,
-        ...(options.model ? { model: options.model } : {}),
+        ...(byok ? { byok } : options.model ? { model: options.model } : {}),
         maxTurns: MAX_TURNS,
       }, { emit, signal: controller.signal });
     } finally {

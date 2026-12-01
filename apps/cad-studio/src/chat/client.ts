@@ -11,8 +11,9 @@ import type { NameSelection } from '@barocss/cad-model/chat/tools';
 import type { TaskRunFindingSelection, TaskRunOffer } from './taskRunOffer';
 import type { StudioTurnContext } from './studioTurnContext';
 import type { ViewportSnapshot } from './viewportSnapshot';
+import type { ByokTurnPayload } from './runtimeConfig';
 
-export interface ChatStatus { enabled: boolean; model?: string; via?: string; reason?: string }
+export interface ChatStatus { enabled: boolean; model?: string; via?: string; reason?: string; runtime?: 'cli' | 'direct'; provider?: string; reachable?: boolean }
 export type TurnEvent =
   | { type: 'text'; delta: string }
   /** O17c: the model's thinking, when the CLI streams it. */
@@ -27,9 +28,10 @@ const OFF = `The chat server is not running. Start it with \`${START_CHAT_COMMAN
 export async function chatStatus(base = '/api/chat'): Promise<ChatStatus> {
   try {
     const res = await fetch(`${base}/status`);
-    if (!res.ok) return { enabled: false };
-    return (await res.json() as ChatStatus | null) ?? { enabled: false };
-  } catch { return { enabled: false }; }
+    if (!res.ok) return { enabled: false, reachable: false };
+    const parsed = (await res.json() as ChatStatus | null) ?? { enabled: false };
+    return { ...parsed, reachable: true };
+  } catch { return { enabled: false, reachable: false }; }
 }
 
 /** Splits a server-sent event stream into its JSON payloads (any chunking). */
@@ -55,10 +57,10 @@ export interface ChatBlobs { session: string; sent: Set<string> }
 export const newChatBlobs = (): ChatBlobs => ({ session: Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''), sent: new Set() });
 
 /** One turn; resolves with its `done` event (an aborted or broken stream ends as one too). */
-export async function runServerTurn(o: { text: string; doc: StudioDoc; /** The user's own messages this conversation, this one last (A6.2). */ turns?: readonly string[]; rowFiles?: readonly RowFileInput[]; rowConversation?: string; session?: string; autonomy?: number; images?: { media_type: string; data: string }[]; traces?: unknown[]; studioContext?: StudioTurnContext; viewportSnapshot?: ViewportSnapshot; signal?: AbortSignal; onEvent(e: TurnEvent): void; base?: string; blobs?: ChatBlobs; /** CG6: the project's version log as the turn carries it (versions/log.ts turnLog). */ versions?: VersionLog; taskFinding?: TaskRunFindingSelection; selectedApproval?: ApprovalAttachmentPayload; selectedFaceDiagnosis?: FaceDiagnosisSelection }): Promise<Extract<TurnEvent, { type: 'done' }>> {
+export async function runServerTurn(o: { text: string; doc: StudioDoc; /** The user's own messages this conversation, this one last (A6.2). */ turns?: readonly string[]; rowFiles?: readonly RowFileInput[]; rowConversation?: string; session?: string; autonomy?: number; byok?: ByokTurnPayload; images?: { media_type: string; data: string }[]; traces?: unknown[]; studioContext?: StudioTurnContext; viewportSnapshot?: ViewportSnapshot; signal?: AbortSignal; onEvent(e: TurnEvent): void; base?: string; blobs?: ChatBlobs; /** CG6: the project's version log as the turn carries it (versions/log.ts turnLog). */ versions?: VersionLog; taskFinding?: TaskRunFindingSelection; selectedApproval?: ApprovalAttachmentPayload; selectedFaceDiagnosis?: FaceDiagnosisSelection }): Promise<Extract<TurnEvent, { type: 'done' }>> {
   let done: Extract<TurnEvent, { type: 'done' }> | null = null;
   const refs = [...blobRefs(o.doc)], blobs = o.blobs ?? newChatBlobs();
-  const body = (send: readonly string[]) => JSON.stringify({ text: o.text, doc: o.doc, ...(o.rowFiles?.length ? { rowFiles: o.rowFiles, rowConversation: o.rowConversation } : {}), ...(o.turns ? { turns: o.turns } : {}), ...(refs.length ? { blobSession: blobs.session, blobRefs: refs, ...(send.length ? { blobs: blobsAsBase64(o.doc, send) } : {}) } : {}), ...(o.autonomy ? { autonomy: o.autonomy } : {}), ...(o.session ? { session: o.session } : {}), ...(o.images?.length ? { images: o.images.map(i => ({ media_type: i.media_type, data: i.data })) } : {}), ...(o.traces?.length ? { traces: o.traces } : {}), ...(o.studioContext ? { studioContext: o.studioContext } : {}), ...(o.viewportSnapshot ? { viewportSnapshot: o.viewportSnapshot } : {}), ...(o.versions ? { versions: o.versions } : {}), ...(o.taskFinding ? { taskFinding: o.taskFinding } : {}), ...(o.selectedApproval ? { selectedApproval: o.selectedApproval } : {}), selectedFaceDiagnosis: o.selectedFaceDiagnosis });
+  const body = (send: readonly string[]) => JSON.stringify({ text: o.text, doc: o.doc, ...(o.rowFiles?.length ? { rowFiles: o.rowFiles, rowConversation: o.rowConversation } : {}), ...(o.turns ? { turns: o.turns } : {}), ...(refs.length ? { blobSession: blobs.session, blobRefs: refs, ...(send.length ? { blobs: blobsAsBase64(o.doc, send) } : {}) } : {}), ...(o.autonomy ? { autonomy: o.autonomy } : {}), ...(o.byok ? { byok: o.byok } : {}), ...(o.session ? { session: o.session } : {}), ...(o.images?.length ? { images: o.images.map(i => ({ media_type: i.media_type, data: i.data })) } : {}), ...(o.traces?.length ? { traces: o.traces } : {}), ...(o.studioContext ? { studioContext: o.studioContext } : {}), ...(o.viewportSnapshot ? { viewportSnapshot: o.viewportSnapshot } : {}), ...(o.versions ? { versions: o.versions } : {}), ...(o.taskFinding ? { taskFinding: o.taskFinding } : {}), ...(o.selectedApproval ? { selectedApproval: o.selectedApproval } : {}), selectedFaceDiagnosis: o.selectedFaceDiagnosis });
   try {
     const post = (send: readonly string[]) => fetch(`${o.base ?? '/api/chat'}/turn`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(send), signal: o.signal });
     let res = await post(refs.filter(h => !blobs.sent.has(h)));

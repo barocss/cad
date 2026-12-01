@@ -1096,17 +1096,27 @@ export function createDirectAiRunner(options: DirectAiRunnerOptions = {}): Agent
 
     async runTurn(request: AgentTurnRequest, ctx: AgentTurnContext): Promise<void> {
       const sessionId = request.session ?? `direct-${randomUUID()}`;
+      const turnConfig = request.byok
+        ? resolveDirectAiConfig({
+            ...options,
+            provider: request.byok.provider,
+            ...(request.byok.model ? { model: request.byok.model, fastModel: request.byok.model, complexModel: request.byok.model } : {}),
+            apiKey: request.byok.apiKey,
+            ...(request.byok.baseUrl ? { baseUrl: request.byok.baseUrl } : {}),
+            env: {},
+          })
+        : config;
       const workspaceMode = inferWorkspaceMode(request.doc, request.workspaceMode ?? options.workspaceMode);
-      const route = selectModelForTurn(config, {
+      const route = selectModelForTurn(turnConfig, {
         text: request.authoredText || request.rawText,
         doc: request.doc,
         imagesCount: request.images.length,
         workspaceMode,
-        modelOverride: request.model,
+        modelOverride: request.byok?.model ?? request.model,
       });
-      const maxTurns = request.maxTurns ?? config.maxTurns;
+      const maxTurns = request.maxTurns ?? turnConfig.maxTurns;
 
-      const dynamicToolset = config.dynamicSchemas ? buildDynamicToolset({ mode: workspaceMode, doc: request.doc }) : null;
+      const dynamicToolset = turnConfig.dynamicSchemas ? buildDynamicToolset({ mode: workspaceMode, doc: request.doc }) : null;
       const baseTools: ToolDefinition[] = dynamicToolset ? dynamicToolset.tools : [...TOOLSET.tools];
 
       const executor = await createInProcessToolExecutor({
@@ -1178,7 +1188,7 @@ export function createDirectAiRunner(options: DirectAiRunnerOptions = {}): Agent
 
       let model: LanguageModel;
       try {
-        model = createProviderLanguageModel(config, route, options);
+        model = createProviderLanguageModel(turnConfig, route, options);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         ctx.emit({ type: 'done', session: sessionId, end: 'error', error: message });
