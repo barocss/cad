@@ -37,6 +37,8 @@ import { sweepCylinderScale } from './cylinderProjection';
 import { modelFitArea } from './modelFitArea';
 import type { FrameCost } from './frameCost';
 import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, Renderer, proposalChips, type DisplayMode, type DisplayModeStatus, type EdgeRef, type FaceRef, type InstanceItem, type MouldShown, type OverlayLabels, type OverlayLines, type OverlayPoints, type SectionHatch, type ThemeName, type ViewRenderer, type ViewState, type RenderPathTraceSession } from './renderer';
+import type { IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
+import type { HiddenCursorHit } from './hiddenUnderCursor';
 import type { ScalarMap } from './scalarMaps';
 import { analysisKeyOf } from './analysis';
 import { GpuRenderer } from './gpuRenderer';
@@ -105,6 +107,8 @@ export interface ViewportHandle {
   trackFrameCost(on: boolean): void;
   /** O10: the last frame tracked in each display mode, for the bodies shown now (work counts, not time; empty before a renderer). */
   frameCosts(): Partial<Record<DisplayMode, FrameCost>>;
+  /** Raycast hidden and ghosted base bodies or instances under the latest pointer cursor. */
+  findHiddenUnderCursor(): HiddenCursorHit | null;
 }
 
 /** Where a new shape stands: a point on the ground or on an upward face, and that surface's normal. */
@@ -143,6 +147,12 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   displayModeReason?: string;
   /** Session snapshot of placed instance IDs to keep opaque; undefined restores the ordinary view. */
   isolatedInstances?: readonly string[];
+  /** Base bodies kept opaque/pickable when isolating. */
+  isolatedBodies?: ReadonlySet<number>;
+  /** How non-isolated parts render while isolating ('hide' | 'ghost' | 'wireframe'). */
+  isolationContextMode?: IsolationContextMode;
+  /** Temporary peek highlight target for a hidden/ghost body under cursor. */
+  peekTarget?: PeekHiddenTarget | null;
   clearance?: ClearanceDisplay | null;
   /** Reports backend capability failures to the existing application controls. */
   onDisplayModeStatus?(status: DisplayModeStatus): void;
@@ -156,6 +166,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   ghost: Set<number>;
   /** Bodies' own colours by index (StudioDoc.bodies). */
   bodyColors?: Map<number, [number, number, number]>;
+  /** Per-body surface opacity in [0.1, 1] by index (StudioDoc.bodies). */
+  bodyOpacities?: Map<number, number>;
   faceColors?: Map<number, Map<number, [number, number, number]>>;
   hoverBody?: number | null;
   /** Read-only accepted base-part COM; SVG display only, not a pick/snap target. */
@@ -392,7 +404,18 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   const [error, setError] = useState<string | null>(null);
   const [printError, setPrintError] = useState<string | null>(null);
   const [camError, setCamError] = useState<string | null>(null);
-  const propsRef = useRef(props); propsRef.current = props;
+  const nonPickableBodies = useMemo(() => {
+    const hasIso = !!(props.isolatedInstances?.length || props.isolatedBodies?.size);
+    if (!props.docGhostBodies?.size && !hasIso) return props.hiddenBodies;
+    const out = new Set<number>(props.hiddenBodies ?? []);
+    if (props.docGhostBodies) for (const i of props.docGhostBodies) out.add(i);
+    if (hasIso) {
+      for (let i = 0; i < props.bodies.length; i++) if (!props.isolatedBodies?.has(i)) out.add(i);
+    }
+    return out;
+  }, [props.hiddenBodies, props.docGhostBodies, props.isolatedInstances, props.isolatedBodies, props.bodies.length]);
+  const propsRef = useRef({ ...props, nonPickableBodies });
+  propsRef.current = { ...props, nonPickableBodies };
   const setOrthographic = (orthographic: boolean) => {
     const c = camera.current;
     if (c.ortho === orthographic) return;
@@ -455,12 +478,15 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     displayMode: propsRef.current.displayMode,
     displayModeUnsupported: displayModeScope(propsRef.current),
     isolatedInstances: displayModeScope(propsRef.current) ? undefined : propsRef.current.isolatedInstances,
+    isolatedBodies: displayModeScope(propsRef.current) ? undefined : propsRef.current.isolatedBodies,
+    isolationContextMode: propsRef.current.isolationContextMode,
+    peekTarget: propsRef.current.peekTarget,
     hoverFace: propsRef.current.modelUnavailable ? null : hover.current.face,
     hoverEdge: propsRef.current.modelUnavailable ? null : hover.current.edge,
     selectedFaces: propsRef.current.selection.faces, selectedEdges: renderedEdgeSelection(), selectedBodies: propsRef.current.selection.bodies,
     // (Both renderers draw a dragged body by its matrix, its turn too — G16 for WebGL2; the offsets keep its move.)
     offsets: offsetsOf(propsRef.current),
-    transforms: propsRef.current.transforms ?? undefined, ghostBodies: propsRef.current.ghost, bodyColors: propsRef.current.bodyColors, faceColors: propsRef.current.faceColors, hiddenBodies: propsRef.current.hiddenBodies, hoverBody: propsRef.current.modelUnavailable ? undefined : propsRef.current.hoverBody ?? undefined,
+    transforms: propsRef.current.transforms ?? undefined, ghostBodies: propsRef.current.ghost, bodyOpacities: propsRef.current.bodyOpacities, bodyColors: propsRef.current.bodyColors, faceColors: propsRef.current.faceColors, hiddenBodies: propsRef.current.hiddenBodies, hoverBody: propsRef.current.modelUnavailable ? undefined : propsRef.current.hoverBody ?? undefined,
   });
   const syncDisplayedBodies = (r: ViewRenderer, p = propsRef.current) => {
     const source = p.bodies, view = canvas.current, cam = camera.current;
@@ -704,7 +730,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
 
   const displayScope = displayModeScope(props), hasInstances = !!props.instances?.length;
   useEffect(() => { if (backend) props.onBackend?.(backend); }, [backend, props.onBackend]);
-  useEffect(() => { renderer.current?.setState(viewState()); request(); }, [props.modelUnavailable, props.selection, props.ghost, props.offsets, props.transforms, props.bodyColors, props.faceColors, props.hiddenBodies, props.hoverBody, props.displayMode, props.isolatedInstances, displayScope, hasInstances, backend]);
+  useEffect(() => { renderer.current?.setState(viewState()); request(); }, [props.modelUnavailable, props.selection, props.ghost, props.bodyOpacities, props.offsets, props.transforms, props.bodyColors, props.faceColors, props.hiddenBodies, props.hoverBody, props.displayMode, props.isolatedInstances, props.isolatedBodies, props.isolationContextMode, props.peekTarget, displayScope, hasInstances, backend]);
   // (Handles and gizmos are new objects on every render of the app: drawn again only when they move.)
   const shapeOf = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === 'function' ? undefined : x);
   const overlayKey = shapeOf([props.gizmo, props.handles]);
@@ -986,6 +1012,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     computeDevice() { return renderer.current?.computeDevice?.() ?? null; },
     trackFrameCost(on) { frameCostOn.current = on; renderer.current?.trackFrameCost(on); request(); },
     frameCosts() { return renderer.current?.frameCosts() ?? {}; },
+    findHiddenUnderCursor: input.findHiddenUnderCursor,
   }));
 
   const sketchTool = props.sketch?.tool;

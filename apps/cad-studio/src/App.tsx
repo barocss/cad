@@ -66,8 +66,9 @@ function StudioShell() {
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
     viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
-    clearanceDisplay, displayScopeReason, stepsDisp, openSteps, isolatedInstances, sectionClip,
-    sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
+    clearanceDisplay, displayScopeReason, stepsDisp, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
+    peekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
+    sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
     mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
     bodyColors, faceColors, hiddenBodies, snapStep, contactStop, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
@@ -125,7 +126,9 @@ function StudioShell() {
       modelUnavailable={modelUnavailable}
       bodies={cageInputActive ? cageEd.shown(shownBodies) : viewBodies}
       modelSelection={modelSelection}
-      ghost={sketchGhost}
+      ghost={viewportGhost}
+      docGhostBodies={docGhostBodies}
+      bodyOpacities={bodyOpacities}
       sketch={sketch}
       curvatureComb={directCurvature.overlay ?? edgeInspection.comb}
       constructionPlanes={constructionPlanes}
@@ -167,6 +170,13 @@ function StudioShell() {
       instances={viewportInstances}
       clearance={clearanceDisplay}
       isolatedInstances={displayScopeReason ? undefined : stepsDisp?.opaque ?? isolatedInstances}
+      isolatedBodies={displayScopeReason || stepsDisp?.opaque ? undefined : isolatedBodies}
+      isolationContextMode={stepsDisp?.opaque ? 'ghost' : isolationContextMode}
+      peekTarget={peekHit}
+      peekHiddenActive={peekHiddenActive}
+      hiddenCursorInstances={hiddenCursorInstances}
+      onPeekHiddenHover={setPeekHit}
+      onRestorePeekedHidden={restoreHiddenTarget}
       clip={sectionClip}
       sectionVertexPicking={sectionVertex.controls.active ? viewportSelection.sectionCornerMeshes : undefined}
       sectionHatch={sectionHatchLines}

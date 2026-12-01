@@ -64,10 +64,24 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
         title="Set this instance’s position and rotation to zero in the assembly. Keeps its part definition; discards pending instance input. Undo restores the previous placement."
         onPointerDown={e => e.preventDefault()} onClick={() => { const next = resetInstancePlacement(inst); if (next !== inst) onChange(next); }}>Reset placement</Button>
       </>}
+      {!driven && <>
+        <label className="kv"><span>Ghost</span><input type="checkbox" aria-label="Instance ghost pass-through" checked={!!inst.ghost}
+          title="Translucent pass-through; stays in mass, BOM and mates"
+          onChange={e => onChange({ ...inst, ghost: e.target.checked ? true : undefined })} /></label>
+        {(() => {
+          const opacityPct = Math.round((inst.opacity ?? 1) * 100);
+          return <label className="kv"><span>Opacity</span><span className="kv-opacity">
+            <input type="range" aria-label="Instance opacity" min={10} max={100} step={1} value={opacityPct}
+              onChange={e => { const pct = Number(e.currentTarget.value); onChange({ ...inst, opacity: pct >= 100 ? undefined : pct / 100 }); }} />
+            <span className="mono">{opacityPct}%</span>
+          </span></label>;
+        })()}
+      </>}
       <div className="row-actions" style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
         {onEditPart && <Button variant="secondary" title="Change the part itself with the other parts shown around it; Finish takes it into every instance sharing it" onClick={onEditPart}>Edit part</Button>}
         <Button variant="ghost" onClick={onDuplicate}>Duplicate</Button>
         {!driven && <Button variant="ghost" onClick={() => onChange({ ...inst, hidden: !inst.hidden })}>{inst.hidden ? 'Show' : 'Hide'}</Button>}
+        {!driven && <Button variant={inst.ghost ? 'secondary' : 'ghost'} aria-pressed={!!inst.ghost} onClick={() => onChange({ ...inst, ghost: inst.ghost ? undefined : true })}>{inst.ghost ? 'Solid pick' : 'Ghost'}</Button>}
         {onGround && !driven && <Button variant={inst.grounded ? 'secondary' : 'ghost'} aria-pressed={!!inst.grounded} title="A fixed part stays where it is: mates move the other part" onClick={() => onGround(!inst.grounded)}>{inst.grounded ? 'Unfix' : 'Fix in place'}</Button>}
         {!driven && <Button variant="ghost" onClick={onRemove}>Remove</Button>}
       </div>

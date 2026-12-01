@@ -23,8 +23,9 @@ export function acceptedPlacedSketchSnaps(doc: StudioDoc, accepted: ReadonlyMap<
   if (byId.size !== instances.length || new Set(rendered.map(item => item.id)).size !== rendered.length) return [];
   return rendered.flatMap(item => {
     const instance = byId.get(item.id), have = accepted.get(item.id), [body] = item.bodies;
-    if (!instance || instance.hidden || !have || !instanceEvaluationCurrent(have, instance, sources.get(item.id))
-      || item.bodies !== have.bodies || item.bodies.length !== 1 || !body || item.looks?.get(body.key)?.hidden) return [];
+    if (!instance || instance.hidden || instance.ghost || !have || !instanceEvaluationCurrent(have, instance, sources.get(item.id))
+      || item.bodies !== have.bodies || item.bodies.length !== 1 || !body
+      || item.looks?.get(body.key)?.hidden || item.looks?.get(body.key)?.ghost) return [];
     return [{ instance, body }];
   });
 }

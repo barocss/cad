@@ -12,6 +12,8 @@ export const FADED = 0.15;
 export const GHOST_OPACITY = 0.35;
 /** Edges' opacity. */
 export const EDGE_OPACITY = 0.9;
+/** Edges' opacity when non-isolated bodies/instances render as wireframe context. */
+export const ISOLATION_WIREFRAME_EDGE_OPACITY = 0.45;
 /** Hidden lines dashed: the hidden part's share of the line's opacity, and its dash (CSS pixels on, off). */
 export const HIDDEN_LINE_SHARE = 0.55;
 export const HIDDEN_DASH: readonly [number, number] = [6, 4];

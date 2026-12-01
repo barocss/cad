@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Values } from '@barocss/cad-model/app/commands';
-import { lookOf } from '@barocss/cad-model/app/bodies';
+import { bodyName, lookOf, withLook } from '@barocss/cad-model/app/bodies';
+import { setInstanceLook } from '@barocss/cad-model/assembly';
+import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
@@ -205,7 +207,7 @@ export function useStudioSessionController() {
   const {
     workspace, leftPanelTab, manufactureTab, domainPackOverrides, invokedDomainPacks, quickFitMode, quickFitPreset,
     rendering, drawing, time, playing, ortho, fov, ao, viewBackend, previewMode,
-    clearanceNear, camOptions, pmiEnabled, isolatedInstances, analysis, surfaceAnalysisSettings, mapKind,
+    clearanceNear, camOptions, pmiEnabled, isolatedInstances, isolatedBodyKeys, isolationContextMode, peekHiddenActive, analysis, surfaceAnalysisSettings, mapKind,
     mouldResult, mouldSpread, inertiaAt, showBox, menu, benchCloud,
     paramsOpen, libraryOpen, bomOpen, rebuildOpen, variantsOpen, versionsOpen,
     cutListView, help, palette, historyOpen, failingOnly, decidedShown,
@@ -223,7 +225,7 @@ export function useStudioSessionController() {
     setWorkspace, setLeftPanelTab, setManufactureTab, setDomainPackOverrides, setInvokedDomainPacks,
     setQuickFitMode, setQuickFitPreset,
     setRendering, setDrawing, setTime, setPlaying, setOrtho, setFov, setAo, setViewBackend,
-    setPreviewMode, setClearanceNear, setCamOptions, setPmiEnabled, setIsolatedInstances,
+    setPreviewMode, setClearanceNear, setCamOptions, setPmiEnabled, setIsolatedInstances, setIsolatedBodyKeys, setIsolationContextMode, setPeekHiddenActive,
     setAnalysis, setSurfaceAnalysisSettings, setMapKind, setMouldResult, setMouldSpread, setInertiaAt, setShowBox,
     setMenu, setBenchCloud, setParamsOpen, setLibraryOpen, setBomOpen, setRebuildOpen,
     setVariantsOpen, setVersionsOpen, setCutListView, setHelp, setPalette, setHistoryOpen,
@@ -779,6 +781,9 @@ export function useStudioSessionController() {
       sketch: next => { discardFeatureDraft(); setSketch(next.sketch); setPreviewBodies(null); viewport.current?.frameSketch(...next.bounds, next.sketch.plane); },
       sketch3D: () => { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); },
       steps: () => { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
+      showHiddenUnderCursor: () => viewActionsRef.current.restoreHiddenUnderCursor(),
+      peekHiddenUnderCursor: () => viewActionsRef.current.togglePeekHidden(),
+      isolateSelection: () => viewActionsRef.current.toggleIsolateSelection(),
       cut: () => { cancel(); openCut(null); }, interference: checkInterference,
       cage: n => { if (cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } },
       measureReady: () => measureNativeReady.current,
@@ -969,7 +974,7 @@ export function useStudioSessionController() {
     clearCheckpointReview: () => setCheckpointReview(null), clearCompareBase: () => setCompareBase(null), setFileName,
     resetAcceptedView: () => {
       cancel(); setCutDraft(null); setDocGeneration(g => g + 1); setSelection(emptySel); setPick(null); setInstanceSel([]);
-      setIsolatedInstances(undefined); setDirectSel([]); setMeasure(null); clearPinnedFaces(); setEditNode(null);
+      setIsolatedInstances(undefined); setIsolatedBodyKeys(undefined); setPeekHiddenActive(false); setDirectSel([]); setMeasure(null); clearPinnedFaces(); setEditNode(null);
     },
     onNotice: setToast,
   });
@@ -1242,6 +1247,17 @@ export function useStudioSessionController() {
   });
 
   const placeOnFaceKeyRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
+  const viewActionsRef = useRef<{
+    restoreHiddenUnderCursor(): void;
+    peekFromKeyboard(on: boolean): void;
+    togglePeekHidden(): void;
+    toggleIsolateSelection(): void;
+  }>({
+    restoreHiddenUnderCursor: () => {},
+    peekFromKeyboard: () => {},
+    togglePeekHidden: () => {},
+    toggleIsolateSelection: () => {},
+  });
   useStudioKeyboard({
     dialog: {
       blocked: help || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
@@ -1274,6 +1290,10 @@ export function useStudioSessionController() {
     cageKey: cageInputActive ? cageEd.onKey : undefined,
     skeletonKey: sketch3dInputActive ? event => skel.onKey(event, (readFeature, close) => workspaceModeExit.switchWhenReady(close, { readFeature })) : undefined,
     placeOnFaceKey: event => placeOnFaceKeyRef.current?.(event) ?? false,
+    hiddenUnderCursor: {
+      peek: on => viewActionsRef.current.peekFromKeyboard(on),
+      restore: () => viewActionsRef.current.restoreHiddenUnderCursor(),
+    },
     measurement: {
       active: !!measure, canFocus: !rendering && !drawing && !sketch && !active && !!(measure || pinnedFaces.pair),
       focus: () => { layout.setDockSheet(true); setMeasurementFocus(true); }, clear: () => setMeasure(null),
@@ -1292,8 +1312,15 @@ export function useStudioSessionController() {
     model: { doc, evaluated, bodies }, preview: { active, previewBodies: shownPreviewBodies, routePreviewBodies, ghost, proposalOverlay, compareOverlay },
     display: { inspectionVisibleKeys: inspection.visibleKeys, bodyDrag: !!bodyDrag, section: !!section, sketch: !!sketch, sectionBodies, sectionExactShown, sectionExact, animatedAt },
   });
-  const { drawnBodies, shownBodies, animatedOffsets, bodyColors, hiddenBodies, faceColors, proposalTint, placeSkip } = appearance;
-  const placeOnFace = usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, shownBodies });
+  const { drawnBodies, shownBodies, animatedOffsets, bodyColors, hiddenBodies, docGhostBodies, bodyOpacities, faceColors, proposalTint, placeSkip } = appearance;
+  const isolatedBodies = useMemo(() => {
+    if (!isolatedBodyKeys?.length) return undefined;
+    const keys = new Set(isolatedBodyKeys);
+    const out = new Set<number>();
+    shownBodies.forEach((b, i) => { if (keys.has(b.key)) out.add(i); });
+    return out.size ? out : undefined;
+  }, [isolatedBodyKeys, shownBodies]);
+  const placeOnFace = usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, docGhostBodies, isolatedBodies, isolatedInstances, shownBodies });
   placeOnFaceKeyRef.current = placeOnFace.handleKey;
   useStudioViewportDevHooks({
     model: { doc, bodies, fresh: bodiesFor === evaluated, massReady },
@@ -1399,6 +1426,12 @@ export function useStudioSessionController() {
     && !active && !rendering && !drawing && !section && previewMode === 'none' && !cageEd.session && !skel.session
     && !bodyDrag && !ghost && !workingComparison && shownBodies === drawnBodies ? drawnBodies : undefined;
   const sketchGhost = useMemo(() => new Set([...(sketch ? shownBodies.map((_, i) => i) : []), ...ghostExtra.map((_, i) => shownBodies.length + i)]), [sketch, shownBodies, ghostExtra]);
+  const viewportGhost = useMemo(() => {
+    if (!docGhostBodies.size) return sketchGhost;
+    const next = new Set(sketchGhost);
+    for (const i of docGhostBodies) next.add(i);
+    return next;
+  }, [sketchGhost, docGhostBodies]);
 
   const historyHandleOpen = openIntent.current, historyScope = workOwnership.current.scope;
   const currentHistorySource = () => docNow.current === doc && evaluatedRef.current === evaluated && ownsEvaluatedSource()
@@ -1562,8 +1595,131 @@ export function useStudioSessionController() {
   });
   const { displayScopeReason, effectiveDisplayMode } = viewDisplay.controls;
   const isolationSelection = snapshotInstanceIsolation(hostsOf(instanceSel), instancesPlaced);
+  const isolationBodySelection = useMemo(() => {
+    if (displayScopeReason) return undefined;
+    const keys = [...new Set(
+      selectedBodies(selection)
+        .filter(i => shownBodies[i] && !hiddenBodies.has(i) && !docGhostBodies.has(i))
+        .map(i => shownBodies[i].key),
+    )];
+    return keys.length ? keys : undefined;
+  }, [displayScopeReason, selection, shownBodies, hiddenBodies, docGhostBodies]);
   const isolationReason = displayScopeReason ? 'Isolate selection is available with ordinary solids in Model view.'
-    : !isolationSelection ? 'Select a visible placed instance to isolate.' : undefined;
+    : !isolationSelection && !isolationBodySelection ? 'Select a visible body or placed instance to isolate.' : undefined;
+
+  const toggleIsolateSelection = useCallback(() => {
+    if (isolatedInstances?.length || isolatedBodyKeys?.length) {
+      setIsolatedInstances(undefined);
+      setIsolatedBodyKeys(undefined);
+      return;
+    }
+    if (displayScopeReason || (!isolationSelection?.length && !isolationBodySelection?.length)) return;
+    setIsolatedInstances(isolationSelection);
+    setIsolatedBodyKeys(isolationBodySelection);
+  }, [isolatedInstances, isolatedBodyKeys, displayScopeReason, isolationSelection, isolationBodySelection, setIsolatedInstances, setIsolatedBodyKeys]);
+
+  const lastHiddenInstBodiesRef = useRef(new Map<string, BodyResult[]>());
+  useEffect(() => {
+    for (const [id, entry] of instanceBodies) {
+      if (entry.bodies.length) lastHiddenInstBodiesRef.current.set(id, entry.bodies);
+    }
+  }, [instanceBodies]);
+
+  const hiddenCursorInstances = useMemo<HiddenCursorCandidateInstance[]>(() => {
+    const out: HiddenCursorCandidateInstance[] = [];
+    for (const inst of doc.instances ?? []) {
+      const anyLookHiddenOrGhost = Object.values(inst.looks ?? {}).some(l => l.hidden || l.ghost);
+      if (!inst.hidden && !inst.ghost && !anyLookHiddenOrGhost) continue;
+      const candidateBodies = instanceBodies.get(inst.id)?.bodies ?? lastHiddenInstBodiesRef.current.get(inst.id);
+      if (!candidateBodies?.length) continue;
+      out.push({
+        id: inst.id,
+        name: inst.name,
+        bodies: candidateBodies,
+        hidden: inst.hidden,
+        ghost: inst.ghost,
+      });
+    }
+    return out;
+  }, [doc.instances, instanceBodies]);
+
+  const [peekHit, setPeekHit] = useState<HiddenCursorHit | null>(null);
+  useEffect(() => { setPeekHit(null); }, [doc, marker]);
+  useEffect(() => { if (!peekHiddenActive) setPeekHit(null); }, [peekHiddenActive]);
+
+  const restoreHiddenTarget = useCallback((hit: HiddenCursorHit) => {
+    const current = docNow.current;
+    if (hit.kind === 'body') {
+      const body = shownBodies[hit.bodyIndex];
+      if (!body) return;
+      if (sketchSession.commitBodyVisibility(withLook(current, body, { hidden: false, ghost: false }))) {
+        setToast({
+          title: `Restored ${bodyName(current, body)}`,
+          hint: hit.state === 'hidden' ? 'Body visible in the model again.' : 'Body opaque and pickable again.',
+          detail: '',
+        });
+      }
+      setPeekHit(null);
+      return;
+    }
+    const inst = (current.instances ?? []).find(i => i.id === hit.instanceId);
+    if (!inst) return;
+    if (inst.pattern) {
+      setToast({ title: 'Restore on pattern seed', hint: `${inst.name} follows its pattern.`, detail: '' });
+      return;
+    }
+    let nextDoc = current;
+    if (inst.hidden || inst.ghost) {
+      nextDoc = {
+        ...nextDoc,
+        instances: (nextDoc.instances ?? []).map(i => i.id === inst.id ? { ...i, hidden: undefined, ghost: undefined } : i),
+      };
+    }
+    const bodyLook = inst.looks?.[hit.bodyKey];
+    if (bodyLook?.hidden || bodyLook?.ghost) {
+      nextDoc = setInstanceLook(nextDoc, { part: inst.id, body: hit.bodyKey, patch: { hidden: null, ghost: null } }).doc;
+    }
+    if (nextDoc !== current && commitInstances(nextDoc.instances ?? [])) {
+      setToast({
+        title: `Restored ${inst.name}`,
+        hint: hit.state === 'hidden' ? 'Instance visible in the model again.' : 'Instance opaque and pickable again.',
+        detail: '',
+      });
+    }
+    setPeekHit(null);
+  }, [docNow, shownBodies, sketchSession, commitInstances, setToast]);
+
+  const restoreHiddenUnderCursor = useCallback(() => {
+    const hit = viewport.current?.findHiddenUnderCursor() ?? null;
+    if (!hit) {
+      setToast({ title: 'No hidden or ghost body under cursor', hint: 'Hover over a hidden or ghost part and press Alt+H.', detail: '' });
+      return;
+    }
+    restoreHiddenTarget(hit);
+  }, [restoreHiddenTarget, setToast]);
+
+  const togglePeekHidden = useCallback(() => {
+    setPeekHiddenActive(prev => {
+      const next = !prev;
+      setPeekHit(next ? (viewport.current?.findHiddenUnderCursor() ?? null) : null);
+      return next;
+    });
+  }, [setPeekHiddenActive]);
+
+  const keyboardPeekHeldRef = useRef(false);
+  const peekFromKeyboard = useCallback((on: boolean) => {
+    if (on) {
+      keyboardPeekHeldRef.current = true;
+      setPeekHiddenActive(true);
+      setPeekHit(viewport.current?.findHiddenUnderCursor() ?? null);
+    } else if (keyboardPeekHeldRef.current) {
+      keyboardPeekHeldRef.current = false;
+      setPeekHiddenActive(false);
+      setPeekHit(null);
+    }
+  }, [setPeekHiddenActive]);
+
+  viewActionsRef.current = { restoreHiddenUnderCursor, peekFromKeyboard, togglePeekHidden, toggleIsolateSelection };
 
   const browserPlacement = BROWSER_PLACEMENT;
   const dockEdge = dockHidden || dockDocked ? 0 : (layout.dockSheet ? layout.dockWidth : 0);
@@ -1867,6 +2023,10 @@ export function useStudioSessionController() {
     time, setTime, playing, setPlaying, turnFrom, ortho, setOrtho, fov, setFov, ao, setAo,
     viewBackend, setViewBackend, previewMode, choosePreview, clearanceNear, setClearanceNear,
     camOptions, pmiEnabled, setPmiEnabled, isolatedInstances, setIsolatedInstances,
+    isolatedBodies, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection, isolationContextMode, setIsolationContextMode,
+    peekHiddenActive, setPeekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget,
+    restoreHiddenUnderCursor, togglePeekHidden, toggleIsolateSelection,
+    docGhostBodies, bodyOpacities, viewportGhost,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
     inertiaAt, setInertiaAt, showBox, setShowBox, menu, setMenu, benchCloud,
     paramsOpen, setParamsOpen, libraryOpen, setLibraryOpen, bomOpen, setBomOpen,

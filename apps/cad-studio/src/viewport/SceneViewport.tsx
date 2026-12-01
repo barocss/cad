@@ -87,7 +87,7 @@ export const SceneViewport = forwardRef<ViewportHandle, SceneViewportProps>(func
   const live = dragged && liveSection ? { clip: liveSection.clip(dragged), ...(handles?.length ? { handles } : {}) } : null;
   const placed = props.sketchSnaps?.placed;
   const placedSnaps = placed && explode === 0 && !poses.jointTree && !dragged && !poses.cpuInstanceSection
-    && !props.clip && !props.instancePreview && !props.isolatedInstances ? {
+    && !props.clip && !props.instancePreview && !props.isolatedInstances && !props.isolatedBodies?.size ? {
       sources: placed.sources,
       current: () => placed.current() && poses.explodeStore.get() === 0 && !liveSection?.store.get(),
     } : undefined;

@@ -13,6 +13,7 @@ import { PROJECT_TO_SKETCH } from './materialFootprint';
 import { captureMeasureTarget, type MeasureTarget } from './measureTargets';
 import { currentNativePlanePick, SKETCH_AT_MIDPOINT } from './midpointSketch';
 import { LINKED_INSET_EXTRUDE } from './roundedInsetCommand';
+import { ISOLATE_SELECTION_COMMAND, PEEK_HIDDEN_UNDER_CURSOR_COMMAND, SHOW_HIDDEN_UNDER_CURSOR_COMMAND } from './studioConstants';
 import type { StudioNotice } from './studioNotice';
 import { prepareStudioFeatureCommand } from './useStudioCommandEntry';
 
@@ -52,6 +53,9 @@ interface StudioCommandLaunch {
     sketch(launch: SketchEntry): void;
     sketch3D(): void;
     steps(): void;
+    showHiddenUnderCursor?(): void;
+    peekHiddenUnderCursor?(): void;
+    isolateSelection?(): void;
     cut(): void;
     interference(): void;
     cage(index: number): void;
@@ -103,6 +107,9 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
   view.clearInputNotice(cmd);
   if (cmd.id === SKETCH3D_COMMAND.id) { entry.sketch3D(); return; }
   if (cmd.id === STEPS_COMMAND.id) { entry.steps(); return; }
+  if (cmd.id === SHOW_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.showHiddenUnderCursor?.(); return; }
+  if (cmd.id === PEEK_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.peekHiddenUnderCursor?.(); return; }
+  if (cmd.id === ISOLATE_SELECTION_COMMAND.id) { entry.isolateSelection?.(); return; }
   if (cmd.action === 'sketch') {
     const sketch = prepareSketchLaunch({ command: cmd.id, doc, ctx, hasPlacedSelection: model.hasPlacedSelection, vertexPlane: vertices?.plane });
     if (sketch.ok) entry.sketch(sketch); else view.notice(sketch.notice);

@@ -6,23 +6,42 @@ import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
 import { rgbOf } from '@barocss/cad-model/app/bodies';
 import type { EffectiveLook } from '@barocss/cad-model/assembly/looks';
 
-/** A body's look as drawn: its colour, its faces' colours by face name, and whether it is left out. */
-export interface InstanceRenderLook { color?: Vec3; faces?: ReadonlyMap<string, Vec3>; hidden?: boolean }
+/** A body's look as drawn: its colour, faces' colours, hidden, ghost pass-through, and custom opacity. */
+export interface InstanceRenderLook { color?: Vec3; faces?: ReadonlyMap<string, Vec3>; hidden?: boolean; ghost?: boolean; opacity?: number }
 /** The looks of an occurrence's bodies, by body key (a body with no look of its own has no entry). */
 export type InstanceRenderLooks = ReadonlyMap<string, InstanceRenderLook>;
 
+function combinedOpacity(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined && b === undefined) return undefined;
+  const prod = Math.max(0.1, Math.min(1, (a ?? 1) * (b ?? 1)));
+  return prod < 1 ? prod : undefined;
+}
+
 /** One effective look as drawn, or null when it changes nothing. */
-export function renderLookOf(look: Pick<EffectiveLook, 'color' | 'faces' | 'hidden'>): InstanceRenderLook | null {
-  const out: { color?: Vec3; faces?: ReadonlyMap<string, Vec3>; hidden?: boolean } = {};
+export function renderLookOf(
+  look: Pick<EffectiveLook, 'color' | 'faces' | 'hidden' | 'ghost' | 'opacity'>,
+  instanceOverride?: { ghost?: boolean; opacity?: number },
+): InstanceRenderLook | null {
+  const out: { color?: Vec3; faces?: ReadonlyMap<string, Vec3>; hidden?: boolean; ghost?: boolean; opacity?: number } = {};
   if (look.color) out.color = rgbOf(look.color) as Vec3;
   if (look.faces) { const faces = new Map<string, Vec3>(); for (const [name, c] of Object.entries(look.faces)) faces.set(name, rgbOf(c) as Vec3); if (faces.size) out.faces = faces; }
   if (look.hidden) out.hidden = true;
-  return out.color || out.faces || out.hidden ? out : null;
+  if (instanceOverride?.ghost || look.ghost) out.ghost = true;
+  const opacity = combinedOpacity(instanceOverride?.opacity, look.opacity);
+  if (opacity !== undefined) out.opacity = opacity;
+  return out.color || out.faces || out.hidden || out.ghost || out.opacity !== undefined ? out : null;
 }
 /** The looks of bodies (effective, in the bodies' order) by body key; undefined when none has one. */
-export function renderLooksOf(effective: readonly Pick<EffectiveLook, 'color' | 'faces' | 'hidden'>[], bodies: readonly Pick<BodyResult, 'key'>[]): InstanceRenderLooks | undefined {
+export function renderLooksOf(
+  effective: readonly Pick<EffectiveLook, 'color' | 'faces' | 'hidden' | 'ghost' | 'opacity'>[],
+  bodies: readonly Pick<BodyResult, 'key'>[],
+  instanceOverride?: { ghost?: boolean; opacity?: number },
+): InstanceRenderLooks | undefined {
   let out: Map<string, InstanceRenderLook> | undefined;
-  bodies.forEach((b, k) => { const l = effective[k] && renderLookOf(effective[k]); if (l) (out ??= new Map()).set(b.key, l); });
+  bodies.forEach((b, k) => {
+    const l = renderLookOf(effective[k] ?? {}, instanceOverride);
+    if (l) (out ??= new Map()).set(b.key, l);
+  });
   return out;
 }
 /** Each body's look, in order: the lookup the renderers keep beside their bodies (once per set, not per frame). */
@@ -35,4 +54,6 @@ export function faceColorsOfMesh(look: InstanceRenderLook | undefined, mesh: Pic
   return out.size ? out : null;
 }
 /** A look's key as text: equal for equal looks, to tell whether a body must be painted again. */
-export const lookKeyOf = (look: InstanceRenderLook | undefined): string => look ? JSON.stringify([look.color ?? null, look.faces ? [...look.faces] : null, look.hidden === true]) : '';
+export const lookKeyOf = (look: InstanceRenderLook | undefined): string => look
+  ? JSON.stringify([look.color ?? null, look.faces ? [...look.faces] : null, look.hidden === true, look.ghost === true, look.opacity ?? null])
+  : '';

@@ -60,7 +60,7 @@ export function resolved<R extends Solving & { problems: SolveProblem[]; pending
   const s = settleDoc(doc, solve), problems = [...(s.last?.problems ?? []), ...unsettledProblems(doc, s.unsettled)];
   if (s.last?.pending || s.unsettled.length) return { instances: null, problems, last: s.last };
   const was = doc.instances ?? [], now = s.doc.instances ?? [];
-  const same = was.length === now.length && now.every((i, k) => i.id === was[k].id && i.doc === was[k].doc && i.hidden === was[k].hidden && i.position.every((v, c) => Math.abs(v - was[k].position[c]) <= 1e-9) && i.rotation.every((v, c) => Math.abs(v - was[k].rotation[c]) <= 1e-9));
+  const same = was.length === now.length && now.every((i, k) => i.id === was[k].id && i.doc === was[k].doc && i.hidden === was[k].hidden && i.ghost === was[k].ghost && i.opacity === was[k].opacity && i.position.every((v, c) => Math.abs(v - was[k].position[c]) <= 1e-9) && i.rotation.every((v, c) => Math.abs(v - was[k].rotation[c]) <= 1e-9));
   return { instances: same ? null : [...now], problems, last: s.last };
 }
 
@@ -130,7 +130,7 @@ export function partCopy(doc: StudioDoc, part: string): StudioDoc {
   return { ...src, instances: undefined, mates: undefined, render: undefined, drawing: undefined, direct: undefined };
 }
 
-export interface PlacePartOptions { part: string; position?: Vec3; rotation?: Vec3; grounded?: boolean; name?: string; hidden?: boolean }
+export interface PlacePartOptions { part: string; position?: Vec3; rotation?: Vec3; grounded?: boolean; hidden?: boolean; ghost?: boolean; opacity?: number | null; name?: string }
 /** place_part: a part's placement, name, grounding and visibility (each left out: kept), the assembly solved again. */
 export function placePart(doc: StudioDoc, o: PlacePartOptions): Edited {
   const instances = doc.instances ?? [], inst = instances.find(i => i.id === o.part);
@@ -139,8 +139,21 @@ export function placePart(doc: StudioDoc, o: PlacePartOptions): Edited {
   if (driven) throw driven;
   const by = (doc.mates ?? []).filter(m => hostOf(m.b.part) === inst.id);
   if (o.grounded === true && by.length) throw refusal('PART_MATED', `${by.length} mate${by.length > 1 ? 's' : ''} move ${inst.name}; delete ${by.length > 1 ? 'them' : 'it'} first, or fix the other part.`);
+  let opacityField: { opacity?: number } = {};
+  if (o.opacity !== undefined) {
+    if (o.opacity === null) opacityField = { opacity: undefined };
+    else {
+      if (typeof o.opacity !== 'number' || !Number.isFinite(o.opacity) || o.opacity < 0.1 || o.opacity > 1) {
+        throw refusal('VALUE', `${inst.name}: "opacity" must be a number between 0.1 and 1 (or null for default), not ${JSON.stringify(o.opacity)}.`);
+      }
+      opacityField = o.opacity >= 1 ? { opacity: undefined } : { opacity: o.opacity };
+    }
+  }
   const next: PartInstance = { ...inst, position: o.position ?? inst.position, rotation: o.rotation ?? inst.rotation, ...(o.name !== undefined ? { name: o.name } : {}),
-    ...(o.grounded === undefined ? {} : { grounded: o.grounded ? true : undefined }), ...(o.hidden === undefined ? {} : { hidden: o.hidden ? true : undefined }) };
+    ...(o.grounded === undefined ? {} : { grounded: o.grounded ? true : undefined }),
+    ...(o.hidden === undefined ? {} : { hidden: o.hidden ? true : undefined }),
+    ...(o.ghost === undefined ? {} : { ghost: o.ghost ? true : undefined }),
+    ...opacityField };
   return solveDoc({ ...doc, instances: instances.map(i => i.id === inst.id ? next : i) }, instances);
 }
 

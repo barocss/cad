@@ -31,6 +31,14 @@ export function partMaterial(doc: StudioDoc, bodies: readonly BodyResult[]): { i
 /** The document with a body's look changed (empty fields dropped). */
 export function withLook(doc: StudioDoc, body: BodyResult, patch: BodyLook): StudioDoc {
   const key = lookKey(doc.nodes, body), next: BodyLook = { ...doc.bodies?.[key], ...patch };
+  if (next.opacity !== undefined) {
+    if (typeof next.opacity !== 'number' || !Number.isFinite(next.opacity)) delete next.opacity;
+    else {
+      const clamped = Math.max(0.1, Math.min(1, next.opacity));
+      if (clamped >= 1) delete next.opacity;
+      else next.opacity = clamped;
+    }
+  }
   (Object.keys(next) as (keyof BodyLook)[]).forEach(k => { if (next[k] === undefined || next[k] === '' || next[k] === false) delete next[k]; });
   const bodies = { ...doc.bodies }; if (Object.keys(next).length) bodies[key] = next; else delete bodies[key];
   const out: StudioDoc = { ...doc, bodies }; if (!Object.keys(bodies).length) delete out.bodies;

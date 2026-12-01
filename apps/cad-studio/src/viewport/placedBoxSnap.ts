@@ -34,7 +34,7 @@ export function supportsPlacedBoxSnapRotation(rotation: Vec3): boolean {
 
 function authoredBox(instance: PartInstance, body: BodyResult): Box | null {
   const doc = instance.doc;
-  if (typeof instance.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(instance.id) || instance.hidden || instance.pattern || instance.savedPlacement || instance.joints
+  if (typeof instance.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(instance.id) || instance.hidden || instance.ghost || instance.pattern || instance.savedPlacement || instance.joints
     || !point(instance.position) || !supportsPlacedBoxSnapRotation(instance.rotation)
     || doc.format !== 'barocss-cad-model' || doc.schema !== 3 || doc.units !== 'mm' || doc.nodes.length !== 2
     || doc.instances?.length || doc.mates?.length || doc.instancePatterns?.length || doc.assemblyCuts?.length
@@ -52,7 +52,7 @@ function authoredBox(instance: PartInstance, body: BodyResult): Box | null {
   if (Object.keys(doc.outputs).length !== 1 || output?.node !== 1 || output.side !== 'solid'
     || body.key !== key || body.ref?.node !== 1 || body.ref.side !== 'solid'
     || body.family !== 'upright' || body.role || (body.pieces ?? 1) !== 1 || body.innerShells
-    || instanceLookByKey(instance, key).hidden) return null;
+    || instanceLookByKey(instance, key).hidden || instanceLookByKey(instance, key).ghost) return null;
 
   if (!Array.isArray(sketch.min) || sketch.min.length !== 2 || !Array.isArray(sketch.max) || sketch.max.length !== 2) return null;
   const [x0, y0] = sketch.min, [x1, y1] = sketch.max, z0 = extrusion.from ?? 0;

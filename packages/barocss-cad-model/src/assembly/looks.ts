@@ -18,10 +18,10 @@ import { drivenRefusal, expandPatterns } from './patterns';
 export type LookSource = 'definition' | 'occurrence';
 /** A body's look as one occurrence shows it: the effective fields, and where each comes from. */
 export interface EffectiveLook extends InstanceLook {
-  from: { color?: LookSource; material?: LookSource; hidden?: LookSource; faces?: Record<string, LookSource> };
+  from: { color?: LookSource; material?: LookSource; hidden?: LookSource; ghost?: LookSource; opacity?: LookSource; faces?: Record<string, LookSource> };
 }
 /** The fields an override has. */
-export const LOOK_FIELDS = ['color', 'material', 'hidden', 'faces'] as const;
+export const LOOK_FIELDS = ['color', 'material', 'hidden', 'ghost', 'opacity', 'faces'] as const;
 export type LookField = typeof LOOK_FIELDS[number];
 
 const COLOUR = /^#[0-9a-f]{6}$/i;
@@ -58,6 +58,8 @@ function resolve(chain: readonly PartInstance[], path: readonly string[], key: s
     if (o.color !== undefined) { out.color = o.color; out.from.color = source; }
     if (o.material !== undefined) { out.material = o.material; out.from.material = source; }
     if (o.hidden !== undefined) { out.hidden = o.hidden; out.from.hidden = source; }
+    if (o.ghost !== undefined) { out.ghost = o.ghost; out.from.ghost = source; }
+    if (o.opacity !== undefined) { out.opacity = o.opacity; out.from.opacity = source; }
     if (o.faces) for (const [f, c] of Object.entries(o.faces)) { (out.faces ??= {})[f] = c; (out.from.faces ??= {})[f] = source; }
   };
   take('definition', base);
@@ -95,6 +97,7 @@ export function looksDocOf(host: PartInstance, path: readonly string[] = []): St
   for (const key of keys) {
     const e = resolve(chain, path, key), was = bodies[key] ?? {}, next: BodyLook = { ...was };
     if (e.color !== undefined) next.color = e.color; if (e.material !== undefined) next.material = e.material; if (e.hidden !== undefined) next.hidden = e.hidden;
+    if (e.ghost !== undefined) next.ghost = e.ghost; if (e.opacity !== undefined) next.opacity = e.opacity;
     if (e.faces) next.faces = e.faces;
     bodies[key] = next;
   }
@@ -159,7 +162,7 @@ export function looksOnFold(host: PartInstance, targets: readonly LookTarget[]):
 // ---- Editing --------------------------------------------------------------------------------------------------
 
 /** What may be set on an occurrence's body look; `null` for a field clears it (back to the definition's). */
-export interface InstanceLookPatch { color?: string | null; material?: string | null; hidden?: boolean | null; faces?: Record<string, string | null> }
+export interface InstanceLookPatch { color?: string | null; material?: string | null; hidden?: boolean | null; ghost?: boolean | null; opacity?: number | null; faces?: Record<string, string | null> }
 export interface SetInstanceLookOptions { part: string; body: string; patch: InstanceLookPatch }
 export interface ResetInstanceLookOptions { part: string; body: string; /** One field, or `face:<name>` for one face colour; left out: every field of this body. */ field?: LookField | `face:${string}` }
 
@@ -213,12 +216,16 @@ function keyExists(doc: StudioDoc, key: string): boolean {
 /** Whether a face name can name a face of the part: every feature it names is in the part. */
 const faceExists = (doc: StudioDoc, name: string): boolean => { const ids = featureIdsOf(name); return ids.length > 0 && ids.every(id => nodeIndexOf(doc.nodes, id) >= 0); };
 function checked(patch: InstanceLookPatch, who: string): void {
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw refusal('VALUE', `${who}: the look to set is an object: {color?, material?, hidden?, faces?}.`);
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw refusal('VALUE', `${who}: the look to set is an object: {color?, material?, hidden?, ghost?, opacity?, faces?}.`);
   for (const k of Object.keys(patch)) if (!(LOOK_FIELDS as readonly string[]).includes(k)) throw refusal('VALUE', `${who}: "${k}" is not a look field; the fields are ${LOOK_FIELDS.join(', ')}.`);
   const colour = (v: unknown, what: string) => { if (typeof v !== 'string' || !COLOUR.test(v)) throw refusal('VALUE', `${who}: ${what} must be a colour like "#d9534f" (or null for the definition's), not ${JSON.stringify(v)}.`); };
   if (patch.color != null) colour(patch.color, 'the colour');
   if (patch.material != null && !MATERIALS.some(m => m.id === patch.material)) throw refusal('VALUE', `${who}: no material "${String(patch.material)}"; the materials: ${MATERIALS.map(m => m.id).join(', ')}.`);
   if (patch.hidden != null && typeof patch.hidden !== 'boolean') throw refusal('VALUE', `${who}: "hidden" is true or false (or null for the definition's), not ${JSON.stringify(patch.hidden)}.`);
+  if (patch.ghost != null && typeof patch.ghost !== 'boolean') throw refusal('VALUE', `${who}: "ghost" is true or false (or null for the definition's), not ${JSON.stringify(patch.ghost)}.`);
+  if (patch.opacity != null && (typeof patch.opacity !== 'number' || !Number.isFinite(patch.opacity) || patch.opacity < 0.1 || patch.opacity > 1)) {
+    throw refusal('VALUE', `${who}: "opacity" must be a number between 0.1 and 1 (or null for the definition's), not ${JSON.stringify(patch.opacity)}.`);
+  }
   if (patch.faces !== undefined) {
     if (!patch.faces || typeof patch.faces !== 'object' || Array.isArray(patch.faces)) throw refusal('VALUE', `${who}: "faces" is an object of face name to colour.`);
     for (const [f, c] of Object.entries(patch.faces)) if (c !== null) colour(c, `face ${f}'s colour`);
@@ -243,7 +250,7 @@ export function setInstanceLook(doc: StudioDoc, o: SetInstanceLookOptions): { do
   const owner = chainOf(t.inst, t.path)![chainOf(t.inst, t.path)!.length - 1];
   for (const f of Object.keys(o.patch.faces ?? {})) if (!faceExists(owner.doc, f)) throw refusal('VALUE', `${who}: body ${t.key} has no face "${f}": a face is named by its feature, like "n1.top".`);
   const looks = { ...t.inst.looks }, next: InstanceLook = { ...looks[t.full] };
-  for (const f of ['color', 'material', 'hidden'] as const) { const v = o.patch[f]; if (v === undefined) continue; if (v === null) delete next[f]; else (next as Record<string, unknown>)[f] = v; }
+  for (const f of ['color', 'material', 'hidden', 'ghost', 'opacity'] as const) { const v = o.patch[f]; if (v === undefined) continue; if (v === null) delete next[f]; else (next as Record<string, unknown>)[f] = v; }
   if (o.patch.faces) { const faces = { ...next.faces }; for (const [f, c] of Object.entries(o.patch.faces)) { if (c === null) delete faces[f]; else faces[f] = c; } next.faces = faces; }
   const kept = clean(next);
   if (Object.keys(kept).length) looks[t.full] = kept; else delete looks[t.full];

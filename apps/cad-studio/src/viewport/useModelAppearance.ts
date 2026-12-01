@@ -93,7 +93,12 @@ export function useModelAppearance({ model, preview, display }: ModelAppearanceO
     const m = new Map(b.mesh.faces.flatMap(f => { const c = proposalTint?.on.has(f.name) ? proposalTint.color : own?.[f.name] ? rgbOf(own[f.name]) : null; return c ? [[f.index, c] as [number, [number, number, number]]] : []; }));
     return m.size ? [[i, m] as [number, Map<number, [number, number, number]>]] : [];
   })), [shownBodies, doc, proposalTint]);
+  const docGhostBodies = useMemo(() => new Set(shownBodies.flatMap((b, i) => lookOf(doc, b).ghost ? [i] : [])), [shownBodies, doc]);
+  const bodyOpacities = useMemo(() => new Map(shownBodies.flatMap((b, i) => {
+    const opacity = lookOf(doc, b).opacity;
+    return opacity !== undefined && opacity < 1 ? [[i, opacity] as [number, number]] : [];
+  })), [shownBodies, doc]);
   // (While placing, the pointer looks through the shape being placed: the preview's new bodies.)
   const placeSkip = useMemo(() => { const have = new Set(bodies.map(b => b.key)); return new Set((previewBodies ?? []).filter(b => !have.has(b.key)).map(b => b.key)); }, [bodies, previewBodies]);
-  return { drawnBodies, shownBodies, animatedOffsets, previewNodes, bodyColors, hiddenBodies, proposalTint, faceColors, placeSkip };
+  return { drawnBodies, shownBodies, animatedOffsets, previewNodes, bodyColors, hiddenBodies, docGhostBodies, bodyOpacities, proposalTint, faceColors, placeSkip };
 }

@@ -11001,7 +11001,7 @@ Parts placed and mated with the base part; changes to it are proposed. A part to
 | `assembly.bundle` | `output_bundle` | baseline?, expectedRevision? — approved current evidence files |
 | `assembly.get` | `get_assembly` | faces_of?, include_steps?, step_index?, step_presentation? — saved assembly steps |
 | `assembly.add_part` | `add_part` | name, copy_of?, position?, rotation?, grounded? |
-| `assembly.place` | `place_part` | part, position?, rotation?, name?, grounded?, hidden?, joints?, looks? |
+| `assembly.place` | `place_part` | part, position?, rotation?, name?, grounded?, hidden?, ghost?, opacity?, joints?, looks? |
 | `assembly.delete_part` | `delete_part` | part |
 | `assembly.add_mate` | `add_mate` | kind, a, b, distance?, angle?, flip? — a/b {part,face,at?} |
 | `assembly.edit_mate` | `edit_mate` | id, distance?, angle?, flip?, connectors? |
@@ -12215,7 +12215,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `configurations` | Saved sets of parameter values, by name |
 | `nodes` | The features, in order, each with its stable id |
 | `outputs` | The bodies, by key, and the feature and side each comes from |
-| `bodies` | Each body's own name, colour and visibility, kept with it as features change |
+| `bodies` | Each body's own name, colour, visibility, ghost pass-through and opacity (10%–100%), kept with it as features change |
 | `direct` | NURBS curves and surfaces beside the model: imported sources and what tools made of them |
 | `routeBundles` | One explicit tie between two interior curve control points and their matching copied sweeps; schema 4 |
 | `underlays` | Imported drawings' outlines and text, to trace over. They are never geometry |

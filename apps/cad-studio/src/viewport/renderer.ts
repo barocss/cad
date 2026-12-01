@@ -4,7 +4,7 @@
 // An ID pass serves face picking. Resources persist: camera moves only write uniforms and
 // selection changes only rewrite small state buffers.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
-import { EDGE_OPACITY, FADED, HIDDEN_DASH, HOVERED_EDGE_WIDTH, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
+import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import type { ProposalOverlay } from '../engine/client';
@@ -46,9 +46,12 @@ import {
   hexToRgb,
   instanceHatchOpacity,
   instanceThreadOpacity,
+  hasActiveIsolation,
+  isBodyIsolatedOut,
   isBodyPickable,
   isBodySelectedForEdges,
   isInstanceFaded,
+  type IsolationContextMode,
   lineDisplayMode,
   proposalChips,
   resolveInstanceMotion,
@@ -731,18 +734,32 @@ export class Renderer implements ViewRenderer {
     gl.uniform3fv(this.u(this.mesh, 'uSelection'), t.selection); gl.uniform3fv(this.u(this.mesh, 'uSelectionHover'), t.selectionHover);
     gl.uniformMatrix4fv(this.u(this.mesh, 'uVP'), false, vp); gl.uniformMatrix4fv(this.u(this.mesh, 'uView'), false, viewM);
     gl.uniform3fv(this.u(this.mesh, 'uBase'), t.base); gl.uniform1f(this.u(this.mesh, 'uAmb'), t.amb); gl.uniform1f(this.u(this.mesh, 'uOpacity'), 1);
-    // The opaque bodies, the direct surfaces, then the ghosted bodies over them.
+    const isolationMode: IsolationContextMode = view.isolationContextMode ?? 'ghost';
+    const hasIso = hasActiveIsolation(view);
+    const peek = view.peekTarget;
+    // The opaque bodies, the direct surfaces, then the ghosted/translucent bodies over them.
     for (let pass = 0; pass < 2; pass++) {
       for (let bi = 0; bi < this.bodies.length; bi++) {
-        const ghost = view.ghostBodies.has(bi) || !!view.isolatedInstances?.length;
-        if (view.hiddenBodies?.has(bi) || ghost !== (pass === 1)) continue;
+        const isolated = isBodyIsolatedOut(view, bi);
+        const wireContext = isolated && isolationMode === 'wireframe';
+        const hideContext = isolated && isolationMode === 'hide';
+        const fadeContext = isolated && isolationMode === 'ghost';
+        const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
+        const hidden = !!view.hiddenBodies?.has(bi);
+        if (!peeking && (hidden || hideContext || wireContext)) continue;
+        const ghost = view.ghostBodies.has(bi);
+        const customOpacity = view.bodyOpacities?.get(bi);
+        const translucent = peeking || ghost || fadeContext || (customOpacity !== undefined && customOpacity < 1);
+        if (translucent !== (pass === 1)) continue;
         const b = this.bodies[bi];
-        gl.depthMask(view.isolatedInstances?.length ? false : lineOnly || !ghost);
+        gl.depthMask(hasIso ? false : lineOnly || !translucent);
         this.place(this.mesh, view, bi);
-        gl.uniform1f(this.u(this.mesh, 'uBodySel'), view.selectedBodies.includes(bi) ? 1 : view.hoverBody === bi ? 0.55 : 0);
+        gl.uniform1f(this.u(this.mesh, 'uBodySel'), peeking ? 0.55 : ghost || isolated ? 0 : view.selectedBodies.includes(bi) ? 1 : view.hoverBody === bi ? 0.55 : 0);
         gl.uniform1f(this.u(this.mesh, 'uContact'), this.contactLinks.has(BASE) ? 1 : 0);
-        gl.uniform1f(this.u(this.mesh, 'uGhost'), view.ghostBodies.has(bi) ? 1 : 0);
-        gl.uniform1f(this.u(this.mesh, 'uOpacity'), bodySurfaceOpacity(1, mode, false, !!view.isolatedInstances?.length));
+        const useShaderGhost = !peeking && ghost && customOpacity === undefined;
+        gl.uniform1f(this.u(this.mesh, 'uGhost'), useShaderGhost ? 1 : 0);
+        const baseOpacity = peeking ? 0.42 : customOpacity ?? 1;
+        gl.uniform1f(this.u(this.mesh, 'uOpacity'), peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext));
         gl.uniform3fv(this.u(this.mesh, 'uBase'), view.bodyColors?.get(bi) ?? t.base);
         gl.bindVertexArray(b.vao); gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_INT, 0);
         if (T) T.add(this.costOf(b, b.result.key), pass === 1 || mode === 'x-ray' ? 'transparent' : 'surface', b.count / 3, 0, 0);
@@ -758,19 +775,32 @@ export class Renderer implements ViewRenderer {
       }
       // Instance surfaces retain nearest depth in every appearance mode, including line-only modes.
       if (this.instances.length) {
-        gl.useProgram(this.mesh); gl.depthMask(pass === 0); gl.uniform1f(this.u(this.mesh, 'uGhost'), 0); gl.uniform1f(this.u(this.mesh, 'uOpacity'), bodySurfaceOpacity(1, mode, false, pass === 1));
+        gl.useProgram(this.mesh); gl.depthMask(pass === 0); gl.uniform1f(this.u(this.mesh, 'uGhost'), 0);
         gl.uniform3fv(this.u(this.mesh, 'uBase'), t.base);
         // (R2: index loops, not a closure for each copy in each frame.)
-        for (const it of this.instances) for (let bi = 0; bi < it.bodies.length; bi++) {
-          const gpu = it.bodies[bi].gpu, look = it.looks[bi];
-          if (look?.hidden || this.fadedInstance(it.item.id) !== (pass === 1)) continue;
-          // (The occurrence's own colour, else the definition's, else the base: a uniform, no allocation.)
-          gl.uniform3fv(this.u(this.mesh, 'uBase'), look?.color ?? t.base);
-          this.placeInstance(this.mesh, it, bi);
-          gl.uniform1f(this.u(this.mesh, 'uBodySel'), instanceBodyLit(this.instanceSelection, it.item.id, bi, it.item.sourceBodies) ? 1 : 0);
-          gl.uniform1f(this.u(this.mesh, 'uContact'), this.contactLinks.has(it.item.id) ? 1 : 0);
-          gl.bindVertexArray(gpu.vao); gl.drawElements(gl.TRIANGLES, gpu.count, gl.UNSIGNED_INT, 0);
-          if (T) T.add(this.costOf(it.bodies[bi], gpu.result.key, it.item.id), pass === 1 || mode === 'x-ray' ? 'transparent' : 'surface', gpu.count / 3, 0, 0);
+        for (const it of this.instances) {
+          const faded = this.fadedInstance(it.item.id);
+          const wireContext = faded && isolationMode === 'wireframe';
+          const hideContext = faded && isolationMode === 'hide';
+          const fadeContext = faded && isolationMode === 'ghost';
+          for (let bi = 0; bi < it.bodies.length; bi++) {
+            const gpu = it.bodies[bi].gpu, look = it.looks[bi];
+            const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.item.id && peek.bodyIndex === bi;
+            if (!peeking && (look?.hidden || hideContext || wireContext)) continue;
+            const ghost = !!look?.ghost;
+            const customOpacity = look?.opacity;
+            const translucent = peeking || fadeContext || ghost || (customOpacity !== undefined && customOpacity < 1);
+            if (translucent !== (pass === 1)) continue;
+            const baseOpacity = peeking ? 0.42 : customOpacity ?? (ghost ? GHOST_OPACITY : 1);
+            gl.uniform1f(this.u(this.mesh, 'uOpacity'), peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext, customOpacity === undefined));
+            // (The occurrence's own colour, else the definition's, else the base: a uniform, no allocation.)
+            gl.uniform3fv(this.u(this.mesh, 'uBase'), look?.color ?? t.base);
+            this.placeInstance(this.mesh, it, bi);
+            gl.uniform1f(this.u(this.mesh, 'uBodySel'), peeking ? 0.55 : !faded && !ghost && instanceBodyLit(this.instanceSelection, it.item.id, bi, it.item.sourceBodies) ? 1 : 0);
+            gl.uniform1f(this.u(this.mesh, 'uContact'), this.contactLinks.has(it.item.id) ? 1 : 0);
+            gl.bindVertexArray(gpu.vao); gl.drawElements(gl.TRIANGLES, gpu.count, gl.UNSIGNED_INT, 0);
+            if (T) T.add(this.costOf(it.bodies[bi], gpu.result.key, it.item.id), pass === 1 || mode === 'x-ray' ? 'transparent' : 'surface', gpu.count / 3, 0, 0);
+          }
         }
       }
     }
@@ -790,16 +820,19 @@ export class Renderer implements ViewRenderer {
     gl.uniform1f(this.u(this.line, 'uHoveredWidth'), HOVERED_EDGE_WIDTH / 2 * dpr);
     gl.uniform2f(this.u(this.line, 'uDash'), 0, 0);
     // Appearance passes never replace the nearest surface depth used to classify the next edge.
-    if (mode !== 'shaded-with-edges' || view.isolatedInstances?.length) gl.depthMask(false);
+    if (mode !== 'shaded-with-edges' || hasIso) gl.depthMask(false);
     if (showsRearEdges(mode)) gl.disable(gl.DEPTH_TEST);
     for (let bi = 0; bi < this.bodies.length; bi++) {
       const b = this.bodies[bi];
-      if (view.hiddenBodies?.has(bi)) continue;
+      const isolated = isBodyIsolatedOut(view, bi);
+      const hideContext = isolated && isolationMode === 'hide';
+      const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
+      if (!peeking && (view.hiddenBodies?.has(bi) || hideContext)) continue;
       this.place(this.line, view, bi, false);
-      const bodySelected = isBodySelectedForEdges(view, bi);
-      const edgeColor = bodySelected && !this.contactLinks.has(BASE) ? t.selection : t.edge;
-      gl.uniform1f(this.u(this.line, 'uWidth'), (bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
-      gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], bodyEdgeOpacity(view.ghostBodies.has(bi), !!view.isolatedInstances?.length));
+      const bodySelected = !peeking && isBodySelectedForEdges(view, bi);
+      const edgeColor = peeking ? ACCENT : bodySelected && !this.contactLinks.has(BASE) ? t.selection : t.edge;
+      gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
+      gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], peeking ? EDGE_OPACITY : bodyEdgeOpacity(view.ghostBodies.has(bi), isolated, isolationMode));
       gl.bindVertexArray(b.lineVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.segments);
       const cost = T && this.costOf(b, b.result.key);
       if (cost) T!.add(cost, 'surface', 0, b.segments, 0);
@@ -814,17 +847,24 @@ export class Renderer implements ViewRenderer {
     }
     for (const it of this.instances) {
       const faded = this.fadedInstance(it.item.id), anyLit = instanceLit(this.instanceSelection, it.item.id);
+      const wireContext = faded && isolationMode === 'wireframe';
+      const hideContext = faded && isolationMode === 'hide';
+      const fadeContext = faded && isolationMode === 'ghost';
       // (A nested part lights only its own bodies: their edges' accent, the others' plain; set again only when it changes.)
-      let lit: boolean | null = null;
+      let litKey = '';
       for (let bi = 0; bi < it.bodies.length; bi++) {
-        const gpu = it.bodies[bi].gpu;
-        if (it.looks[bi]?.hidden) continue;
-        const bodySelected = anyLit && !faded && instanceBodyLit(this.instanceSelection, it.item.id, bi, it.item.sourceBodies);
-        if (bodySelected !== lit) {
-          lit = bodySelected;
-          const edgeColor = bodySelected && !this.contactLinks.has(it.item.id) ? t.selection : t.edge;
-          gl.uniform1f(this.u(this.line, 'uWidth'), (bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
-          gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], EDGE_OPACITY * (faded ? FADED : 1));
+        const gpu = it.bodies[bi].gpu, look = it.looks[bi];
+        const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.item.id && peek.bodyIndex === bi;
+        if (!peeking && (look?.hidden || hideContext)) continue;
+        const ghost = !!look?.ghost;
+        const bodySelected = !peeking && anyLit && !faded && !ghost && instanceBodyLit(this.instanceSelection, it.item.id, bi, it.item.sourceBodies);
+        const key = `${peeking}:${bodySelected}:${ghost}`;
+        if (key !== litKey) {
+          litKey = key;
+          const edgeColor = peeking ? ACCENT : bodySelected && !this.contactLinks.has(it.item.id) ? t.selection : t.edge;
+          const alpha = peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, faded, isolationMode);
+          gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
+          gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], alpha);
         }
         this.placeInstance(this.line, it, bi, false);
         gl.bindVertexArray(gpu.lineVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.segments);
@@ -839,23 +879,24 @@ export class Renderer implements ViewRenderer {
           gl.depthFunc(gl.LESS); gl.uniform2f(this.u(this.line, 'uDash'), 0, 0);
         }
       }
-      if (it.bodies.length && !lineOnly) {
+      if (it.bodies.length && !lineOnly && !hideContext && !wireContext) {
         this.placeInstance(this.line, it, 0, false, false);
         gl.uniform1f(this.u(this.line, 'uWidth'), 0.5 * dpr);
-        if (it.threads) { gl.uniform4f(this.u(this.line, 'uColor'), ...t.edge as [number, number, number], instanceThreadOpacity(this.fadedInstance(it.item.id))); gl.bindVertexArray(it.threads.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, it.threads.count); if (T) T.add(this.costOf(it.bodies[0], it.bodies[0].gpu.result.key, it.item.id), 'surface', 0, it.threads.count, 0); }
-        for (const hatch of it.hatch) { if (it.looks[hatch.body]?.hidden) continue; gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, instanceHatchOpacity(this.fadedInstance(it.item.id))); gl.bindVertexArray(hatch.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hatch.line.count); if (T) { const o = it.bodies[hatch.body] ?? it.bodies[0]; T.add(this.costOf(o, o.gpu.result.key, it.item.id), 'caps', 0, hatch.line.count, 0); } }
+        if (it.threads) { gl.uniform4f(this.u(this.line, 'uColor'), ...t.edge as [number, number, number], instanceThreadOpacity(fadeContext)); gl.bindVertexArray(it.threads.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, it.threads.count); if (T) T.add(this.costOf(it.bodies[0], it.bodies[0].gpu.result.key, it.item.id), 'surface', 0, it.threads.count, 0); }
+        for (const hatch of it.hatch) { if (it.looks[hatch.body]?.hidden) continue; gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, instanceHatchOpacity(fadeContext)); gl.bindVertexArray(hatch.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hatch.line.count); if (T) { const o = it.bodies[hatch.body] ?? it.bodies[0]; T.add(this.costOf(o, o.gpu.result.key, it.item.id), 'caps', 0, hatch.line.count, 0); } }
         gl.uniform1f(this.u(this.line, 'uWidth'), 0.62 * dpr);
       }
     }
-    gl.enable(gl.DEPTH_TEST); if (mode !== 'shaded-with-edges' || view.isolatedInstances?.length) gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST); if (mode !== 'shaded-with-edges' || hasIso) gl.depthMask(true);
     if (this.hatch.length && !lineOnly) {
       // (A line 1 CSS pixel wide: the width is half of it.)
       gl.uniform1f(this.u(this.line, 'uWidth'), 0.5 * dpr);
       // (Black at 0.55 over the face: its colour × 0.45 however it is lit, as the GPU's caps.)
       for (const h of this.hatch) {
-        if (h.body >= this.bodies.length || view.hiddenBodies?.has(h.body)) continue;
+        const isolated = isBodyIsolatedOut(view, h.body);
+        if (h.body >= this.bodies.length || view.hiddenBodies?.has(h.body) || (isolated && isolationMode !== 'ghost')) continue;
         this.place(this.line, view, h.body, false);
-        gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, bodyHatchOpacity(view.ghostBodies.has(h.body), !!view.isolatedInstances?.length));
+        gl.uniform4f(this.u(this.line, 'uColor'), 0, 0, 0, bodyHatchOpacity(view.ghostBodies.has(h.body), isolated));
         gl.bindVertexArray(h.line.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, h.line.count);
         if (T) T.add(this.costOf(this.bodies[h.body], this.bodies[h.body].result.key), 'caps', 0, h.line.count, 0);
       }
@@ -962,7 +1003,7 @@ export class Renderer implements ViewRenderer {
     let next = INSTANCE_ID;
     this.instanceIds.clear();
     for (const it of this.instances) it.bodies.forEach(({ gpu }, bi) => {
-      if (this.fadedInstance(it.item.id) || it.looks[bi]?.hidden) return;
+      if (this.fadedInstance(it.item.id) || it.looks[bi]?.hidden || it.looks[bi]?.ghost) return;
       const m = gpu.result.mesh, count = m.faces.length;
       if (next + count > 0xffffffff) throw new Error('Instance pick ID capacity exceeded.');
       this.placeInstance(this.pick, it, bi); gl.uniform1ui(this.u(this.pick, 'uInstanceId'), next);
@@ -1085,7 +1126,7 @@ export class Renderer implements ViewRenderer {
     let best: { id: string; body: number; edge: number } | null = null, distance = radius;
     const shown = this.depthsAround(x, y, radius, camera, this.view);
     for (const it of this.instances) it.bodies.forEach(({ gpu }, bi) => {
-      if (this.fadedInstance(it.item.id) || it.looks[bi]?.hidden) return;
+      if (this.fadedInstance(it.item.id) || it.looks[bi]?.hidden || it.looks[bi]?.ghost) return;
       this.instanceMatrix(it, bi, false);
       const m = gpu.result.mesh, near = nearSegments(m.edgeLines, this.model, camera.viewProjection(), this.canvas.clientWidth, this.canvas.clientHeight, x, y, distance);
       for (const candidate of near.slice(0, HIDDEN_TRIES)) {

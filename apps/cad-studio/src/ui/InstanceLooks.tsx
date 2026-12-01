@@ -32,7 +32,7 @@ export function InstanceLooksControls({ rows, held = [], readOnly = false, detai
   /** Details open to begin with (closed when left out). */
   detailsOpen?: boolean;
   onSet(key: string, patch: InstanceLookPatch): void;
-  onReset(key: string, field?: 'color' | 'material' | 'hidden' | `face:${string}`): void;
+  onReset(key: string, field?: 'color' | 'material' | 'hidden' | 'ghost' | 'opacity' | `face:${string}`): void;
 }) {
   if (!rows.length && !held.length) return null;
   return (
@@ -69,6 +69,17 @@ export function InstanceLooksControls({ rows, held = [], readOnly = false, detai
                 {rows.length > 1 && <div className="text-[11px] font-medium">{name}</div>}
                 <label className={FIELD}><span className="inline-flex items-center gap-1">Visible<Overridden source={look.from.hidden} label={`${label}visibility`} onReset={readOnly ? undefined : () => onReset(key, 'hidden')} /></span>
                   <input type="checkbox" className="size-3.5" disabled={readOnly} aria-label={`${label}Visible`} checked={!look.hidden} onChange={e => onSet(key, { hidden: !e.target.checked })} /></label>
+                <label className={FIELD}><span className="inline-flex items-center gap-1">Ghost<Overridden source={look.from.ghost} label={`${label}ghost`} onReset={readOnly ? undefined : () => onReset(key, 'ghost')} /></span>
+                  <input type="checkbox" className="size-3.5" disabled={readOnly} aria-label={`${label}Ghost`} checked={!!look.ghost} onChange={e => onSet(key, { ghost: e.target.checked })} /></label>
+                {(() => {
+                  const pct = Math.round((look.opacity ?? 1) * 100);
+                  return <label className={FIELD}><span className="inline-flex items-center gap-1">Opacity<Overridden source={look.from.opacity} label={`${label}opacity`} onReset={readOnly ? undefined : () => onReset(key, 'opacity')} /></span>
+                    <span className="kv-opacity">
+                      <input type="range" disabled={readOnly} aria-label={`${label}Opacity`} min={10} max={100} step={1} value={pct}
+                        onChange={e => onSet(key, { opacity: Number(e.currentTarget.value) / 100 })} />
+                      <span className="mono">{pct}%</span>
+                    </span></label>;
+                })()}
                 {look.faces && Object.entries(look.faces).map(([face, c]) => (
                   <div key={face} className={FIELD}><span className="inline-flex items-center gap-1">Face {face}<Overridden source={look.from.faces?.[face]} label={`face ${face}`} onReset={readOnly ? undefined : () => onReset(key, `face:${face}`)} /></span>
                     <span className="flex items-center gap-1 text-[10px] text-muted-foreground"><i className="inline-block size-3 rounded-sm border border-border" style={{ background: c }} />{sourceText(look.from.faces?.[face])}</span></div>))}

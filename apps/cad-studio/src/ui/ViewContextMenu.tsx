@@ -16,9 +16,11 @@ interface ViewContextMenuProps {
   setMenu(value: null): void;
   viewport: RefObject<ViewportHandle | null>;
   onAskAi?(menu: ViewportMenu): void;
+  onShowHiddenUnderCursor?(): void;
+  isolation?: { canIsolate: boolean; active: boolean; toggle(): void };
   changes: { commit(next: StudioDoc): boolean; start(command: Command, initial?: Values): void; deleteSelection(): void; setSelection: Dispatch<SetStateAction<Selection>>; setMeasure: Dispatch<SetStateAction<MeasureTarget[] | null>>; setEditNode(value: null): void };
 }
-export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, changes }: ViewContextMenuProps) {
+export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, isolation, changes }: ViewContextMenuProps) {
   const { doc, bodies, ctx, placed } = model;
   const { commit, start, deleteSelection, setSelection, setMeasure, setEditNode } = changes;
   const source = menu?.measureSource;
@@ -53,12 +55,16 @@ export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, chang
           ...(target ? [{ label: 'Measure from here', icon: 'cad-measure', shortcut: '⇧M', run: () => startMeasure(target) }] : []),
           ...(!menu.viewOnly ? (() => {
             // On a body: hide it, show it alone, delete it; with something hidden: show everything again.
-            const picked = selectedBodies(menu.selection).filter(i => bodies[i]), anyHidden = bodies.some(b => lookOf(doc, b).hidden);
+            const picked = selectedBodies(menu.selection).filter(i => bodies[i]), anyHidden = bodies.some(b => lookOf(doc, b).hidden), anyGhost = bodies.some(b => lookOf(doc, b).ghost);
             const hideAll = (keep: (i: number) => boolean) => commit(bodies.reduce((d, b, i) => withLook(d, b, { hidden: !keep(i) }), doc));
+            const toggleGhostPicked = () => commit(picked.reduce((d, i) => withLook(d, bodies[i], { ghost: !lookOf(doc, bodies[i]).ghost }), doc));
             return [
               ...(picked.length ? [{ label: picked.length > 1 ? 'Hide bodies' : 'Hide body', icon: 'visibility_off', run: () => { hideAll(i => !picked.includes(i) && !lookOf(doc, bodies[i]).hidden); setSelection(emptySel); } },
+                { label: picked.every(i => lookOf(doc, bodies[i]).ghost) ? 'Disable ghost' : 'Ghost pass-through', icon: 'ghost', run: toggleGhostPicked },
+                ...(isolation && isolation.canIsolate ? [{ label: isolation.active ? 'Restore view' : 'Isolate selection', icon: 'filter_center_focus', run: isolation.toggle }] : []),
                 { label: 'Show only this', icon: 'filter_center_focus', run: () => hideAll(i => picked.includes(i)) },
                 { label: 'Delete', icon: 'delete', shortcut: 'Del', run: () => deleteSelection() }] : []),
+              ...((anyHidden || anyGhost) && onShowHiddenUnderCursor ? [{ label: 'Show hidden under cursor', icon: 'visibility', shortcut: 'Alt+H', run: onShowHiddenUnderCursor }] : []),
               ...(anyHidden ? [{ label: 'Show all bodies', icon: 'visibility', run: () => hideAll(() => true) }] : []),
             ];
           })() : []),

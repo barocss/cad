@@ -128,7 +128,7 @@ async function describe(doc: StudioDoc, base: BodyResult[], evaluate: Evaluate, 
       ...(made && !made.ok ? { error: made.error.title } : {}),
     };
     return {
-      id: inst.id, name: inst.name, position: inst.position.map(r3), rotation: inst.rotation.map(r3), ...(inst.grounded ? { grounded: true } : {}), ...(inst.hidden ? { hidden: true } : {}), ...(inst.pattern ? { pattern: inst.pattern.id, k: inst.pattern.k } : {}),
+      id: inst.id, name: inst.name, position: inst.position.map(r3), rotation: inst.rotation.map(r3), ...(inst.grounded ? { grounded: true } : {}), ...(inst.hidden ? { hidden: true } : {}), ...(inst.ghost ? { ghost: true } : {}), ...(inst.opacity !== undefined ? { opacity: inst.opacity } : {}), ...(inst.pattern ? { pattern: inst.pattern.id, k: inst.pattern.k } : {}),
       feature_count: inst.doc.nodes.length, ...geometry,
       ...memberInterfaceList(bodies),
       // (A sub-assembly: the parts inside it by path, to name in a mate as `sub1/p2`; its faces as the mate reads them, folded.)
@@ -254,8 +254,13 @@ export async function runAssemblyTool(state: State, name: string, args: Record<s
       const position = args.position === undefined ? undefined : vec3(args.position), rotation = args.rotation === undefined ? undefined : vec3(args.rotation);
       if (inst && (position === null || rotation === null)) return fail(doc, '"position" and "rotation" are [x, y, z] (mm; degrees about X, then Y, then Z).');
       try {
+        if (args.ghost !== undefined && typeof args.ghost !== 'boolean') return fail(doc, '"ghost" must be true or false.');
+        if (args.opacity !== undefined && args.opacity !== null && (typeof args.opacity !== 'number' || !Number.isFinite(args.opacity) || args.opacity < 0.1 || args.opacity > 1)) {
+          return fail(doc, '"opacity" must be a number between 0.1 and 1 (or null for default).');
+        }
         let next = placePart(doc, { part: String(args.part), ...(position ? { position } : {}), ...(rotation ? { rotation } : {}), ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
-          ...(args.grounded === undefined ? {} : { grounded: !!args.grounded }), ...(args.hidden === undefined ? {} : { hidden: !!args.hidden }) });
+          ...(args.grounded === undefined ? {} : { grounded: !!args.grounded }), ...(args.hidden === undefined ? {} : { hidden: !!args.hidden }),
+          ...(args.ghost === undefined ? {} : { ghost: args.ghost }), ...(args.opacity === undefined ? {} : { opacity: args.opacity as number | null }) });
         const extra: Record<string, unknown> = {};
         // (Roadmap 10 4: a sub-assembly occurrence's own joint values, assembly/flexible.ts — degrees for a turn, mm for a slide.)
         if (args.joints !== undefined) {
@@ -485,8 +490,8 @@ export const ASSEMBLY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'place_part',
-    description: 'Moves, turns (degrees about X, then Y, then Z), renames, grounds (fixes in place: mates never move it) or hides a part. Mates on a part keep what they fix. "joints" poses a sub-assembly occurrence: {joint key from get_assembly: degrees | mm (offsets from its saved pose) | null to remove}; each occurrence keeps its own. "looks" sets this occurrence\'s own look by body key ("b3", "p2/b3" inside a sub-assembly): {color?, material?, hidden?, faces?} or null to inherit the part\'s again; get_assembly lists them.',
-    input_schema: { type: 'object', properties: { part: { type: 'string' }, position: xyz, rotation: xyz, name: { type: 'string' }, grounded: { type: 'boolean' }, hidden: { type: 'boolean' }, joints: { type: 'object', additionalProperties: { type: ['number', 'null'] } }, looks: { type: 'object', additionalProperties: { type: ['object', 'null'] } } }, required: ['part'], additionalProperties: false },
+    description: 'Moves, turns (degrees about X, then Y, then Z), renames, grounds (fixes in place: mates never move it), hides, or sets ghost/opacity on a part. Mates on a part keep what they fix. "joints" poses a sub-assembly occurrence: {joint key from get_assembly: degrees | mm (offsets from its saved pose) | null to remove}; each occurrence keeps its own. "looks" sets this occurrence\'s own look by body key ("b3", "p2/b3" inside a sub-assembly): {color?, material?, hidden?, ghost?, opacity?, faces?} or null to inherit the part\'s again; get_assembly lists them.',
+    input_schema: { type: 'object', properties: { part: { type: 'string' }, position: xyz, rotation: xyz, name: { type: 'string' }, grounded: { type: 'boolean' }, hidden: { type: 'boolean' }, ghost: { type: 'boolean' }, opacity: { type: ['number', 'null'] }, joints: { type: 'object', additionalProperties: { type: ['number', 'null'] } }, looks: { type: 'object', additionalProperties: { type: ['object', 'null'] } } }, required: ['part'], additionalProperties: false },
   },
   {
     name: 'delete_part',

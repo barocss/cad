@@ -45,6 +45,13 @@ export interface ViewDisplayState {
   setIsolatedInstances: StateSetter<readonly string[] | undefined>;
   isolationReason?: string;
   isolationSelection: readonly string[] | undefined;
+  isolatedBodyKeys?: readonly string[] | undefined;
+  setIsolatedBodyKeys?: StateSetter<readonly string[] | undefined>;
+  isolationBodySelection?: readonly string[] | undefined;
+  isolationContextMode?: 'hide' | 'ghost' | 'wireframe';
+  setIsolationContextMode?: StateSetter<'hide' | 'ghost' | 'wireframe'>;
+  peekHiddenActive?: boolean;
+  onTogglePeekHidden?(): void;
 }
 
 export interface ViewCameraControls {
@@ -116,7 +123,18 @@ export interface ViewDisplayControlsProps {
 /** The existing corner view/display controls; all state and viewport ownership remain in App. */
 export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, display, view, section: sectionState, analysis: analysisState, picking, explodeStore }: ViewDisplayControlsProps) {
   const { displayOpen, setDisplayOpen, displayMode, setDisplayMode, effectiveDisplayMode, displayScopeReason,
-    displayModeReason, displayModeNotice, clearDisplayModeFailure, isolatedInstances, setIsolatedInstances, isolationReason, isolationSelection } = display;
+    displayModeReason, displayModeNotice, clearDisplayModeFailure, isolatedInstances, setIsolatedInstances, isolationReason, isolationSelection,
+    isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection, isolationContextMode = 'ghost', setIsolationContextMode, peekHiddenActive, onTogglePeekHidden } = display;
+  const isIsolated = !!(isolatedInstances?.length || isolatedBodyKeys?.length);
+  const toggleIsolation = () => {
+    if (isIsolated) {
+      setIsolatedInstances(() => undefined);
+      setIsolatedBodyKeys?.(() => undefined);
+    } else {
+      setIsolatedInstances(() => isolationSelection);
+      setIsolatedBodyKeys?.(() => isolationBodySelection);
+    }
+  };
   const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
@@ -168,9 +186,24 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
               {CAD_DISPLAY_MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
             </select>
           </label>
-          <Button size="sm" variant={isolatedInstances ? 'default' : 'ghost'} aria-label={isolatedInstances ? 'Restore view' : 'Isolate selection'} aria-pressed={!!isolatedInstances} className={isolatedInstances ? 'on' : ''}
-            disabled={!isolatedInstances && !!isolationReason} title={isolatedInstances ? 'Restore view' : isolationReason ?? 'Keep selection opaque; fade other bodies'}
-            onClick={() => setIsolatedInstances(current => current ? undefined : isolationSelection)}>{isolatedInstances ? 'Restore view' : 'Isolate selection'}</Button>
+          <Button size="sm" variant={isIsolated ? 'default' : 'ghost'} aria-label={isIsolated ? 'Restore view' : 'Isolate selection'} aria-pressed={isIsolated} className={isIsolated ? 'on' : ''}
+            disabled={!isIsolated && !!isolationReason} title={isIsolated ? 'Restore view' : isolationReason ?? 'Isolate selected bodies or instances'}
+            onClick={toggleIsolation}>{isIsolated ? 'Restore view' : 'Isolate selection'}</Button>
+          {setIsolationContextMode && (
+            <label className="cad-display-control"><span className="sr">Isolate context</span>
+              <select aria-label="Isolate context" title="Context display while isolating" value={isolationContextMode} disabled={!!displayScopeReason}
+                onChange={event => setIsolationContextMode(event.target.value as 'hide' | 'ghost' | 'wireframe')}>
+                <option value="ghost">Context: Ghost</option>
+                <option value="wireframe">Context: Wireframe</option>
+                <option value="hide">Context: Hide</option>
+              </select>
+            </label>
+          )}
+          {onTogglePeekHidden && (
+            <Button size="sm" variant={peekHiddenActive ? 'default' : 'ghost'} aria-label="Peek hidden under cursor" aria-pressed={!!peekHiddenActive}
+              className={peekHiddenActive ? 'on' : ''} title="Preview hidden/ghost parts under cursor (Shift+H)"
+              onClick={onTogglePeekHidden}>Peek hidden</Button>
+          )}
           {/* (Why a mode cannot apply, said where the mode is chosen: never over the panels.) */}
           {displayModeNotice && <span id="cad-display-mode-status" className="cad-display-status" role="status">{displayModeNotice} Shaded with edges is active.</span>}
         </div>
@@ -180,7 +213,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
     {sectionProblem?.doc === doc && <span className="muted small" role="status">{sectionProblem.reason}</span>}
         </div>
         <div className="card views" role="group" aria-label="Views">
-          <Button size="sm" variant={displayOpen || !!isolatedInstances || displayMode !== 'shaded-with-edges' ? 'default' : 'ghost'} aria-label="Display and previews" aria-expanded={displayOpen} className={displayOpen || !!isolatedInstances || displayMode !== 'shaded-with-edges' ? 'on' : ''}
+          <Button size="sm" variant={displayOpen || isIsolated || peekHiddenActive || displayMode !== 'shaded-with-edges' ? 'default' : 'ghost'} aria-label="Display and previews" aria-expanded={displayOpen} className={displayOpen || isIsolated || peekHiddenActive || displayMode !== 'shaded-with-edges' ? 'on' : ''}
             title="Display mode and isolation" onClick={() => setDisplayOpen(o => !o)}>Display</Button>
           {(['iso', 'top', 'front', 'right'] as const).map(v => <Button size="sm" variant="ghost" key={v} onClick={() => viewport.current?.setView(v)}>{v === 'iso' ? 'Iso' : v[0].toUpperCase() + v.slice(1)}</Button>)}
           {sketching && <Button size="sm" variant="ghost" aria-label="Normal to sketch" title="Normal to sketch"
