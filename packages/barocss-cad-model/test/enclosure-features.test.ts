@@ -12,7 +12,8 @@ import {
 import { commandById, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { checkNode } from '../src/chat/features';
-import { withNode, type StudioDoc } from '../src/doc/graph';
+import { withNode } from '../src/doc/graph';
+import type { StudioDoc } from '../src/doc/types';
 import { featureLabel } from '../src/doc/labels';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { evaluateDoc, partBreps } from '../src/engine/evaluate';
@@ -194,16 +195,17 @@ test('enclosure features: .bcad save/open round-trip, Zod schemas, labels, chat 
 
 test('enclosure features: interactive Studio commands build valid features from planar face selection', () => {
   let doc = baseShelledEnclosure();
-  const eval0 = evaluateDoc(doc);
-  assert.ok(!eval0.error, String(eval0.error ?? ''));
+  let rev = 1;
+  const eval0 = evaluateDoc(doc, rev++);
+  if (!eval0.ok) throw new Error(eval0.error.title);
   assert.equal(eval0.bodies.length, 1);
 
   const pickFace = (currentDoc: StudioDoc, faceName: string): Ctx => {
-    const res = evaluateDoc(currentDoc);
-    assert.ok(!res.error, String(res.error ?? ''));
+    const res = evaluateDoc(currentDoc, rev++);
+    if (!res.ok) throw new Error(res.error.title);
     const body = res.bodies[0];
-    const fi = body.mesh.faces.findIndex(f => f.name.split('+').includes(faceName));
-    assert.ok(fi >= 0, `face ${faceName} not found in ${body.mesh.faces.map(f => f.name).join(', ')}`);
+    const fi = body.mesh.faces.findIndex((f) => f.name.split('+').includes(faceName));
+    assert.ok(fi >= 0, `face ${faceName} not found in ${body.mesh.faces.map((f) => f.name).join(', ')}`);
     return { doc: currentDoc, bodies: res.bodies, selection: { faces: [{ body: 0, face: fi }], edges: [], bodies: [] } };
   };
 
