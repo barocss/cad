@@ -290,6 +290,7 @@ export { importStep, stepMeshes, stepTessellatedChars, stepValidationProperties,
 export {
   exportStepAssembly,
   importStepAssembly,
+  importStepAssemblyAsync,
   isStepAssembly,
   composeStepPlacement,
   STEP_IDENTITY_PLACEMENT,

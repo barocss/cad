@@ -2,7 +2,7 @@
 export {
   exportStep, importStep, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes,
   stepProductNameHasLoss, stepTessellatedChars, stepValidationProperties, compareValidationProperties,
-  exportStepAssembly, importStepAssembly, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
+  exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
   type StepExportOptions, type StepValidationProperties, type ValidationCheck,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,
   type StepAssembly, type StepAssemblyInput, type StepAssemblyExportOptions, type StepAssemblyImportOptions,

@@ -28,7 +28,7 @@ import {
 } from './step-assembly-graph-internal.js';
 import { importStepSolidsFromData, parseStepData, stepFrameOf, stepRefuse } from './step-import.js';
 import type { StepExportOptions } from './step.js';
-import { reportStageProgress, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
+import { reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
 
 export { composeStepPlacement, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepSchema };
 
@@ -354,86 +354,110 @@ export function isStepAssembly(source: string): boolean {
   }
 }
 
+function* importStepAssemblySteps(source: string, options: StepAssemblyImportOptions = {}): Generator<void, StepAssembly, void> {
+  const id = options.id ?? 'step';
+  const schema = readStepSchema(source);
+  const data = parseStepData(source);
+
+  if (!hasStepAssemblyStructure(data)) {
+    const brep = importStepSolidsFromData(data, id);
+    let prodId = id, prodName = id, revision: string | undefined;
+    for (const e of data.values()) {
+      if (e.type === 'PRODUCT') {
+        const pid = typeof e.args[0] === 'string' && e.args[0] ? e.args[0] : '';
+        const pname = typeof e.args[1] === 'string' && e.args[1] ? e.args[1] : '';
+        prodId = pid || pname || id;
+        prodName = pname || pid || id;
+        break;
+      }
+    }
+    for (const e of data.values()) {
+      if (e.type === 'PRODUCT_DEFINITION_FORMATION' && typeof e.args[0] === 'string' && e.args[0]) {
+        revision = e.args[0];
+        break;
+      }
+    }
+    reportStageProgress('Complete', 1, 1);
+    return {
+      schema,
+      rootId: prodId,
+      definitions: [{
+        id: prodId,
+        name: prodName,
+        ...(revision !== undefined ? { revision } : {}),
+        breps: [brep],
+        occurrences: [],
+      }],
+    };
+  }
+
+  const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), stepRefuse);
+  const definitions: StepAssemblyDefinition[] = [];
+  let hasAnyGeometry = false;
+  const totalDefs = Math.max(1, graph.order.length);
+
+  for (let idx = 0; idx < graph.order.length; idx++) {
+    throwIfCancelled();
+    const key = graph.order[idx];
+    const node = graph.nodes.get(key)!;
+    reportStageProgress('Importing STEP assembly', idx, totalDefs, node.name);
+    yield;
+    throwIfCancelled();
+    const breps: Brep[] = [];
+    if (node.solidRefs.length > 0 || node.meshRefs.length > 0) {
+      const defBrep = importStepSolidsFromData(data, `${id}_d${key}`, {
+        solids: new Set(node.solidRefs),
+        meshes: new Set(node.meshRefs),
+      });
+      breps.push(defBrep);
+      hasAnyGeometry = true;
+    }
+    const occurrences: StepAssemblyOccurrence[] = node.occurrences.map(occ => ({
+      id: occ.id,
+      name: occ.name,
+      definitionId: graph.nodes.get(occ.childKey)!.id,
+      placement: occ.placement,
+      ...(occ.referenceDesignator !== undefined ? { referenceDesignator: occ.referenceDesignator } : {}),
+    }));
+    definitions.push({
+      id: node.id,
+      name: node.name,
+      ...(node.revision !== undefined ? { revision: node.revision } : {}),
+      breps,
+      occurrences,
+    });
+  }
+
+  if (!hasAnyGeometry) stepRefuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
+  reportStageProgress('Complete', totalDefs, totalDefs);
+  const rootId = graph.nodes.get(graph.rootKey)!.id;
+  return { schema, rootId, definitions };
+}
+
 /**
  * Import a STEP file preserving multi-level product definitions, shared definitions, occurrence identities,
  * ordered child lists, and rigid placements without flattening. Single-part STEP files return a 1-definition tree.
  */
 export function importStepAssembly(source: string, options: StepAssemblyImportOptions = {}): StepAssembly {
   return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
-    const id = options.id ?? 'step';
-    const schema = readStepSchema(source);
-    const data = parseStepData(source);
-
-    if (!hasStepAssemblyStructure(data)) {
-      const brep = importStepSolidsFromData(data, id);
-      let prodId = id, prodName = id, revision: string | undefined;
-      for (const e of data.values()) {
-        if (e.type === 'PRODUCT') {
-          const pid = typeof e.args[0] === 'string' && e.args[0] ? e.args[0] : '';
-          const pname = typeof e.args[1] === 'string' && e.args[1] ? e.args[1] : '';
-          prodId = pid || pname || id;
-          prodName = pname || pid || id;
-          break;
-        }
-      }
-      for (const e of data.values()) {
-        if (e.type === 'PRODUCT_DEFINITION_FORMATION' && typeof e.args[0] === 'string' && e.args[0]) {
-          revision = e.args[0];
-          break;
-        }
-      }
-      reportStageProgress('Complete', 1, 1);
-      return {
-        schema,
-        rootId: prodId,
-        definitions: [{
-          id: prodId,
-          name: prodName,
-          ...(revision !== undefined ? { revision } : {}),
-          breps: [brep],
-          occurrences: [],
-        }],
-      };
-    }
-
-    const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), stepRefuse);
-    const definitions: StepAssemblyDefinition[] = [];
-    let hasAnyGeometry = false;
-    const totalDefs = Math.max(1, graph.order.length);
-
-    for (let idx = 0; idx < graph.order.length; idx++) {
-      throwIfCancelled();
-      const key = graph.order[idx];
-      const node = graph.nodes.get(key)!;
-      reportStageProgress('Importing STEP assembly', idx, totalDefs, node.name);
-      const breps: Brep[] = [];
-      if (node.solidRefs.length > 0 || node.meshRefs.length > 0) {
-        const defBrep = importStepSolidsFromData(data, `${id}_d${key}`, {
-          solids: new Set(node.solidRefs),
-          meshes: new Set(node.meshRefs),
-        });
-        breps.push(defBrep);
-        hasAnyGeometry = true;
-      }
-      const occurrences: StepAssemblyOccurrence[] = node.occurrences.map(occ => ({
-        id: occ.id,
-        name: occ.name,
-        definitionId: graph.nodes.get(occ.childKey)!.id,
-        placement: occ.placement,
-        ...(occ.referenceDesignator !== undefined ? { referenceDesignator: occ.referenceDesignator } : {}),
-      }));
-      definitions.push({
-        id: node.id,
-        name: node.name,
-        ...(node.revision !== undefined ? { revision: node.revision } : {}),
-        breps,
-        occurrences,
-      });
-    }
-
-    if (!hasAnyGeometry) stepRefuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
-    reportStageProgress('Complete', totalDefs, totalDefs);
-    const rootId = graph.nodes.get(graph.rootKey)!.id;
-    return { schema, rootId, definitions };
+    const steps = importStepAssemblySteps(source, options);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
   });
+}
+
+/**
+ * Asynchronous counterpart to `importStepAssembly` that yields between assembly definition steps via `yieldTick`.
+ */
+export function importStepAssemblyAsync(
+  source: string,
+  options: StepAssemblyImportOptions = {},
+  yieldTick: () => Promise<void> = () => Promise.resolve(),
+): Promise<StepAssembly> {
+  return runCancelableStepsAsync(
+    { signal: options.signal, onProgress: options.onProgress },
+    () => importStepAssemblySteps(source, options),
+    yieldTick,
+  );
 }

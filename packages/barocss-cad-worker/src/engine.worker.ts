@@ -2,8 +2,8 @@
 import type { DrawingBodySelector } from '@barocss/cad-model/drawing/scope';
 import { readNativeEdgeCurve } from '@barocss/cad-model/engine/nativeEdgeCurve';
 import { editableStepCopy } from '@barocss/cad-model/engine/editableStepCopy';
-import { importStudioStepAssembly } from '@barocss/cad-model/engine/stepAssembly';
-import { brepsFor, deferMasses, evaluateDoc, evaluatePart, evaluatePlaced, evaluatePreview, evaluateVolumes, massOfRef, shareMeshes, exportStudioStep, stepDirectGeometryLoss, stlFor, type BodyResult, type EvalResult, type PartSlot, type StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
+import { importStudioStepAssemblyAsync } from '@barocss/cad-model/engine/stepAssembly';
+import { brepsFor, deferMasses, evaluateDoc, evaluateDocAsync, evaluatePart, evaluatePartAsync, evaluatePlaced, evaluatePreviewAsync, evaluateVolumes, massOfRef, shareMeshes, exportStudioStep, stepDirectGeometryLoss, stlFor, type BodyResult, type EvalResult, type PartSlot, type StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
 import { nativeMassEnvelope, type NativeMassEnvelope, type NativeMassSource } from '@barocss/cad-model/engine/nativeMassWire';
 import { MeshSender } from '@barocss/cad-model/engine/meshWire';
 import { bodyKeyOf, currentFaceEndDistance, partSnapshot, resolveAssociativeSketch } from '@barocss/cad-model/engine/part';
@@ -140,6 +140,7 @@ const MASS_TICK_MS = 30;
  *  stopped once started, so an edit made right after a reply goes first. */
 const MASS_IDLE_MS = 200;
 let lastRequestAt = 0;
+let activeRequest = false;
 const partMasses: { ref: number; source: NativeMassSource }[] = [];
 let massTicking = false;
 function queueMasses(result: EvalResult, source: NativeMassSource): void {
@@ -150,7 +151,7 @@ function queueMasses(result: EvalResult, source: NativeMassSource): void {
 function massTick(): void {
   // (A request came in the meantime: wait until the worker has been idle for MASS_IDLE_MS.)
   const quiet = performance.now() - lastRequestAt;
-  if (quiet < MASS_IDLE_MS) { setTimeout(massTick, MASS_IDLE_MS - quiet); return; }
+  if (activeRequest || quiet < MASS_IDLE_MS) { setTimeout(massTick, activeRequest ? MASS_IDLE_MS : MASS_IDLE_MS - quiet); return; }
   massTicking = false;
   const t0 = performance.now(), out: MassReply['masses'] = [];
   while (performance.now() - t0 < MASS_TICK_MS) {
@@ -161,11 +162,33 @@ function massTick(): void {
   if (out.length) (self as unknown as Worker).postMessage({ masses: out } satisfies MassReply);
   if (partMasses.length) { massTicking = true; setTimeout(massTick, 0); }
 }
+const setImmediateFn = (globalThis as { setImmediate?: (cb: () => void) => unknown }).setImmediate;
+const yieldTick: () => Promise<void> = typeof setImmediateFn === 'function'
+  ? () => new Promise(resolve => setImmediateFn(resolve))
+  : typeof MessageChannel === 'function'
+    ? () => new Promise(resolve => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      };
+      ch.port2.postMessage(undefined);
+    })
+    : () => new Promise(resolve => setTimeout(resolve, 0));
+
 if (typeof self !== 'undefined') {
+  const COMPLETED_LIMIT = 512;
   const activeControllers = new Map<number, AbortController>();
   const cancelledIds = new Set<number>();
+  const completedIds = new Set<number>();
+  const markCompleted = (id: number) => {
+    completedIds.add(id);
+    if (completedIds.size > COMPLETED_LIMIT) completedIds.delete(completedIds.values().next().value!);
+  };
   const startOp = (id: number, post: (data: unknown, transfer?: Transferable[]) => void): AbortController | null => {
     if (cancelledIds.delete(id)) {
+      markCompleted(id);
       post({ id, cancelled: true, error: 'Operation cancelled' });
       return null;
     }
@@ -176,243 +199,294 @@ if (typeof self !== 'undefined') {
   const endOp = (id: number, controller: AbortController) => {
     if (activeControllers.get(id) === controller) activeControllers.delete(id);
     cancelledIds.delete(id);
+    markCompleted(id);
   };
-  self.onmessage = (event: MessageEvent<WorkerRequest>) => {
+  const requestQueue: Exclude<WorkerRequest, { type: 'cancel' }>[] = [];
+  let draining = false;
+
+  const handleRequest = async (eventData: Exclude<WorkerRequest, { type: 'cancel' }>) => {
     const post = (data: unknown, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(data, transfer);
+    const emitProgress = (id: number) => (progress: CadOperationProgress) => post({ id, progress });
+    try {
+      if (eventData.type === 'diagnose') {
+        const { id, positions, indices } = eventData;
+        try { post({ id, diagnosis: diagnoseMesh(positions, indices) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+        return;
+      }
+      if (eventData.type === 'robotSweep') {
+        const { id, input } = eventData;
+        try { post({ id, sweep: runRobotSweep(input) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+        return;
+      }
+      if (eventData.type === 'robotWorkspace') {
+        const { id, input } = eventData;
+        try { post({ id, workspace: runRobotWorkspace(input) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+        return;
+      }
+      if (eventData.type === 'stepMeshes') {
+        const { id, step } = eventData;
+        const controller = startOp(id, post);
+        if (!controller) return;
+        // Too large: refused unread (D49); no tessellated record: not a mesh file, and not parsed twice.
+        const tooLarge = stepSizeProblem(step);
+        if (tooLarge) { endOp(id, controller); post({ id, error: tooLarge }); return; }
+        if (!stepTessellatedChars(step)) { endOp(id, controller); post({ id, meshes: null }); return; }
+        try {
+          const m = stepMeshes(step, { signal: controller.signal, onProgress: emitProgress(id) });
+          if (controller.signal.aborted) throw new CadOperationAbortError();
+          post({ id, meshes: m }, m ? m.flatMap(x => [x.positions.buffer, x.indices.buffer]) : []);
+        } catch (e) {
+          if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+          else post({ id, error: e instanceof Error ? e.message : String(e) });
+        } finally { endOp(id, controller); }
+        return;
+      }
+      if (eventData.type === 'stepAssembly') {
+        const { id, step, name } = eventData;
+        const controller = startOp(id, post);
+        if (!controller) return;
+        const tooLarge = stepSizeProblem(step);
+        if (tooLarge) { endOp(id, controller); post({ id, error: tooLarge }); return; }
+        try {
+          const assembly = await importStudioStepAssemblyAsync(step, name, { signal: controller.signal, onProgress: emitProgress(id) }, yieldTick);
+          if (controller.signal.aborted) throw new CadOperationAbortError();
+          post({ id, assembly });
+        } catch (e) {
+          if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+          else post({ id, error: e instanceof Error ? e.message : String(e) });
+        } finally { endOp(id, controller); }
+        return;
+      }
+      if (eventData.type === 'repair') {
+        const { id, positions, indices, steps } = eventData;
+        const controller = startOp(id, post);
+        if (!controller) return;
+        try {
+          const r = repairMesh(positions, indices, steps, stage => {
+            if (controller.signal.aborted) throw new CadOperationAbortError();
+            post({ id, progress: stage });
+          });
+          if (controller.signal.aborted) throw new CadOperationAbortError();
+          post({ id, repair: r }, [r.positions.buffer, r.indices.buffer, r.fill.buffer]);
+        } catch (e) {
+          if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+          else post({ id, error: e instanceof Error ? e.message : String(e) });
+        } finally { endOp(id, controller); }
+        return;
+      }
+      // (The documents unpacked in the order the client packed them: the request's, then a placed part's base.)
+      const doc = wire.unpack(eventData.doc), base = eventData.type === 'placed' ? wire.unpack(eventData.base) : null;
+      const proposed = 'proposed' in eventData ? wire.unpack(eventData.proposed) : null;
+      const request = { ...eventData, doc };
+      if (request.type === 'drawingAutoFix') {
+        try {
+          const autoFix = runDrawingAutoFix(doc, request.options);
+          if ('error' in autoFix) post({ id: request.id, error: autoFix.error });
+          else post({ id: request.id, autoFix });
+        } catch (error) {
+          post({ id: request.id, error: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
+      if (request.type === 'insetRelink') {
+        try {
+          const candidate = relinkAssociativeInset(doc, request.index, request.pick);
+          const evaluated = evaluatePart(candidate.doc, request.revision, 8, 'check');
+          if (!evaluated.ok) { post({ id: request.id, error: evaluated.error.detail || evaluated.error.hint || evaluated.error.title }); return; }
+          const volume = evaluated.bodies.find(body => body.key === candidate.outputKey)?.volume;
+          const association = candidate.resolved.association;
+          if (!association || typeof volume !== 'number' || !Number.isFinite(volume) || volume <= 0) {
+            throw new Error('The replacement extrusion did not produce a solid.');
+          }
+          const plane = planeOf(candidate.resolved);
+          const rings = profileRings(candidate.resolved, candidate.doc.parameters).map(ring => ring.map(point => toLocal(plane, point)));
+          post({ id: request.id, preview: { association, plane, rings, volume } });
+        } catch (error) {
+          post({ id: request.id, error: error instanceof Error ? error.message : String(error),
+            ...(isRefusal(error, 'BAD_REFERENCE') && error.details?.field === 'insetMM' ? { field: 'insetMM' } : {}) });
+        }
+        return;
+      }
+      if (request.type === 'verifyStoredInsets') {
+        try {
+          if (doc.nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
+            validateRoundedInsetDocument(doc, true);
+            if (!doc.nodes[2]?.suppressed) {
+              const insetDoc = doc.nodes.length === 3 ? doc : prefixDoc(doc, 3);
+              const { outputs } = partSnapshot(insetDoc);
+              const [output] = outputs;
+              if (outputs.length !== 1 || output.feature !== insetDoc.nodes[2].id || !Object.hasOwn(insetDoc.outputs, bodyKeyOf(output.id, insetDoc.nodes))
+                || output.brep.bodies.length !== 1 || output.brep.bodies[0].kind !== 'solid' || output.brep.shells.length !== 1 || !output.brep.shells[0].closed
+                || !checkOutput(output).valid) {
+                throw new Error('Rounded rectangle inset: the extrusion must produce one valid closed solid.');
+              }
+              const { volume } = massPropertiesOf(output);
+              if (!Number.isFinite(volume) || volume <= 0) {
+                throw new Error('Rounded rectangle inset: the extrusion must have positive volume.');
+              }
+            }
+          }
+          for (const [index, node] of doc.nodes.entries()) {
+            if (node.kind === 'sketch' && node.profile !== 'band' && node.association !== undefined) resolveAssociativeSketch(doc, index);
+          }
+          post({ id: request.id, ok: true });
+        } catch (error) {
+          post({ id: request.id, error: error instanceof Error ? error.message : String(error),
+            ...(isRefusal(error, 'BAD_REFERENCE') && error.details?.roundedInsetOpeningClosed === true ? { roundedInsetOpeningClosed: true } : {}) });
+        }
+        return;
+      }
+      if (request.type === 'faceEndDistance') {
+        try { post({ id: request.id, distance: currentFaceEndDistance(doc, request.index) }); }
+        catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
+        return;
+      }
+      if (request.type === 'nativeEdgeCurve') {
+        try { post({ id: request.id, ...readNativeEdgeCurve(doc, request.key, request.picked) }); }
+        catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
+        return;
+      }
+      if (request.type === 'edgeContinuity') {
+        try { post({ id: request.id, ...readEdgeContinuity(doc, request.key, request.input) }); }
+        catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
+        return;
+      }
+      if (request.type === 'midpointPlane') {
+        try { post({ id: request.id, plane: nativeMidpointPlane(doc, request.key, request.faces) }); }
+        catch (error) { post({ id: request.id, error: error instanceof Error ? error.message.replace(/^\[[A-Z_]+\] /, '') : String(error) }); }
+        return;
+      }
+      if (request.type === 'projectFootprint') {
+        try { post({ id: request.id, sketch: projectMaterialFootprint(doc, request.key) }); }
+        catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
+        return;
+      }
+      if (request.type === 'evaluate' || request.type === 'part' || request.type === 'placed' || request.type === 'preview' || request.type === 'section') {
+        const deferred = request.type === 'evaluate';
+        const controller = startOp(request.id, post);
+        if (!controller) return;
+        if (request.type === 'evaluate') partMasses.length = 0;
+        const evalOpts = { signal: controller.signal, onProgress: emitProgress(request.id) };
+        deferMasses(deferred);
+        let result: EvalResult;
+        try {
+          if (request.type === 'placed') result = evaluatePlaced(request.doc, base!, request.place, request.revision);
+          else if (request.type === 'part') result = await evaluatePartAsync(request.doc, request.revision, 8, request.slot, request.screwWinding, evalOpts, yieldTick);
+          else if (request.type === 'preview' || request.type === 'section') {
+            result = await evaluatePreviewAsync(request.doc, request.revision, 8, request.type, request.type === 'preview' ? request.cutFeature : undefined, request.type === 'preview' ? request.flangeFeature : undefined, evalOpts, yieldTick);
+          } else result = await evaluateDocAsync(request.doc, request.revision, 8, true, request.screwWinding, evalOpts, yieldTick);
+          if (controller.signal.aborted) throw new CadOperationAbortError();
+        } catch (e) {
+          if (isAbortError(e)) {
+            post({ id: request.id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+            return;
+          }
+          throw e;
+        } finally {
+          deferMasses(false);
+          endOp(request.id, controller);
+        }
+        const out = meshesOut.pack(replySlot(request), result);
+        const nativeMass = 'nativeSource' in request && result.ok ? result.bodies.map(b => nativeMassEnvelope(request.nativeSource, b)) : [];
+        (self as unknown as Worker).postMessage({ id: request.id, result: out.result, nativeMass }, out.transfer);
+        if (deferred && 'nativeSource' in request) queueMasses(result, request.nativeSource);
+      } else if (request.type === 'mould') {
+        const part = evaluateDoc(request.doc, request.revision);
+        let view: ReturnType<typeof mouldView> = null, why: string | null = null;
+        try { view = part.ok ? mouldView({ ...request.doc, mould: request.mould }, part.bodies, request.halves) : null; } catch (e) { why = e instanceof Error ? e.message : String(e); }
+        const halves = view?.halves, out = meshesOut.pack('mould', { ok: true, revision: request.revision, wallTime: 0, bodies: halves ? [...halves.plus, ...halves.minus] : [] });
+        (self as unknown as Worker).postMessage({ id: request.id, result: out.result, mould: view && { pull: view.pull, loops: view.loops, why: view.why, plus: halves?.plus.length ?? 0, halves: !!halves }, why: why ?? (part.ok ? null : 'the part does not evaluate') }, out.transfer);
+      } else if (request.type === 'proposalDiff') {
+        const a = evaluatePart(request.doc, request.revision, 8, 'read'), b = evaluatePart(proposed!, request.revision, 8, 'agent');
+        if (!a.ok || !b.ok) { (self as unknown as Worker).postMessage({ id: request.id, diff: null, why: 'a side does not build' }); return; }
+        let d: ReturnType<typeof proposalDiffFor> | null = null, why: string | null = null;
+        let stockRemovedMM3: number | undefined;
+        try {
+          d = proposalDiffFor(request.key, { doc, bodies: a.bodies }, { doc: proposed!, bodies: b.bodies });
+          if (request.review && !proposalIsStale(request.review, requirementEvidenceRevision(doc))) {
+            const access = racetrackAccessProposal(doc, request.review);
+            if (access) stockRemovedMM3 = reviewedRacetrackAccessEvidence(doc, proposed!, access)?.racetrackAccess.volume.removed;
+          }
+        } catch (e) { why = e instanceof Error ? e.message : String(e); }
+        const sides = d ? [d.added, d.removed] : [], bodies = sides.flatMap((m, i) => m ? [{ ...a.bodies[0], key: i ? 'removed' : 'added', mesh: m.mesh }] : []);
+        const out = meshesOut.pack('proposalDiff', { ok: true, revision: request.revision, wallTime: 0, bodies });
+        (self as unknown as Worker).postMessage({ id: request.id, result: out.result, diff: d && {
+          added: d.added?.volume ?? null, removed: d.removed?.volume ?? null, changedFaces: d.changedFaces, method: d.method, why: d.why ?? null,
+          ...(stockRemovedMM3 === undefined ? {} : { stockRemovedMM3 }),
+        }, why }, out.transfer);
+      } else if (request.type === 'proposalDrawingCallouts') {
+        try { post({ id: request.id, callouts: proposalDrawingCallouts(doc, proposed!) }); }
+        catch (e) { post({ id: request.id, callouts: { error: e instanceof Error ? e.message : String(e) } }); }
+      } else if (request.type === 'volumes') {
+        (self as unknown as Worker).postMessage({ id: request.id, volumes: evaluateVolumes(request.doc, 'probe', request.intersection) });
+      } else if (request.type === 'drawing') {
+        const made = !!request.options?.made, body = request.options?.body;
+        const r = body && request.options?.sections?.length ? { error: 'Selected-body drawings do not support sections.' } : brepsFor(request.doc, { made, ...(body ? { body } : {}) });
+        const drawing = 'error' in r ? { ok: false as const, error: r.error } : projectViews(r.breps, r.prefixes, request.options);
+        if (drawing.ok && request.options?.sections?.length) drawing.sections = sectionsCut(request.doc, request.options.sections, request.options.orientation, made);
+        (self as unknown as Worker).postMessage({ id: request.id, drawing });
+      } else if (request.type === 'step') {
+        const controller = startOp(request.id, post);
+        if (!controller) return;
+        try {
+          const step = stepReply(receiveStepMetadata(request.doc, request.metadata), request.name, request.meshes, request.rootScope);
+          if (!('error' in step) && request.metadata.hasDirectGeometry && !step.omitted?.includes(stepDirectGeometryLoss))
+            step.omitted = [...(step.omitted ?? []), stepDirectGeometryLoss];
+          (self as unknown as Worker).postMessage({ id: request.id, step });
+        } finally {
+          endOp(request.id, controller);
+        }
+      } else if (request.type === 'editableStepCopy') {
+        post({ id: request.id, copy: editableStepCopy(request.doc, true) });
+      } else {
+        try {
+          const bytes = stlFor(request.doc, request.key, request.options);
+          (self as unknown as Worker).postMessage({ id: request.id, bytes }, bytes ? [bytes.buffer] : []);
+        } catch (e) {
+          (self as unknown as Worker).postMessage({ id: request.id, bytes: null, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    } finally {
+      markCompleted(eventData.id);
+    }
+  };
+
+  const drainQueue = async () => {
+    draining = true;
+    try {
+      while (requestQueue.length > 0) {
+        const next = requestQueue.shift()!;
+        activeRequest = true;
+        lastRequestAt = performance.now();
+        try {
+          await handleRequest(next);
+        } catch (error) {
+          setTimeout(() => { throw error; }, 0);
+        } finally {
+          activeRequest = false;
+          lastRequestAt = performance.now();
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     if (event.data.type === 'cancel') {
-      cancelledIds.add(event.data.id);
-      activeControllers.get(event.data.id)?.abort();
+      const id = event.data.id;
+      const controller = activeControllers.get(id);
+      if (controller) {
+        controller.abort();
+      } else if (!completedIds.has(id)) {
+        cancelledIds.add(id);
+        if (cancelledIds.size > COMPLETED_LIMIT) cancelledIds.delete(cancelledIds.values().next().value!);
+      }
       return;
     }
     lastRequestAt = performance.now();
-    const emitProgress = (id: number) => (progress: CadOperationProgress) => post({ id, progress });
-    if (event.data.type === 'diagnose') {
-      const { id, positions, indices } = event.data;
-      try { post({ id, diagnosis: diagnoseMesh(positions, indices) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
-      return;
-    }
-    if (event.data.type === 'robotSweep') {
-      const { id, input } = event.data;
-      try { post({ id, sweep: runRobotSweep(input) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
-      return;
-    }
-    if (event.data.type === 'robotWorkspace') {
-      const { id, input } = event.data;
-      try { post({ id, workspace: runRobotWorkspace(input) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
-      return;
-    }
-    if (event.data.type === 'stepMeshes') {
-      const { id, step } = event.data;
-      const controller = startOp(id, post);
-      if (!controller) return;
-      // Too large: refused unread (D49); no tessellated record: not a mesh file, and not parsed twice.
-      const tooLarge = stepSizeProblem(step);
-      if (tooLarge) { endOp(id, controller); post({ id, error: tooLarge }); return; }
-      if (!stepTessellatedChars(step)) { endOp(id, controller); post({ id, meshes: null }); return; }
-      try {
-        const m = stepMeshes(step, { signal: controller.signal, onProgress: emitProgress(id) });
-        post({ id, meshes: m }, m ? m.flatMap(x => [x.positions.buffer, x.indices.buffer]) : []);
-      } catch (e) {
-        if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
-        else post({ id, error: e instanceof Error ? e.message : String(e) });
-      } finally { endOp(id, controller); }
-      return;
-    }
-    if (event.data.type === 'stepAssembly') {
-      const { id, step, name } = event.data;
-      const controller = startOp(id, post);
-      if (!controller) return;
-      const tooLarge = stepSizeProblem(step);
-      if (tooLarge) { endOp(id, controller); post({ id, error: tooLarge }); return; }
-      try {
-        post({ id, assembly: importStudioStepAssembly(step, name, { signal: controller.signal, onProgress: emitProgress(id) }) });
-      } catch (e) {
-        if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
-        else post({ id, error: e instanceof Error ? e.message : String(e) });
-      } finally { endOp(id, controller); }
-      return;
-    }
-    if (event.data.type === 'repair') {
-      const { id, positions, indices, steps } = event.data;
-      const controller = startOp(id, post);
-      if (!controller) return;
-      try {
-        const r = repairMesh(positions, indices, steps, stage => {
-          if (controller.signal.aborted) throw new CadOperationAbortError();
-          post({ id, progress: stage });
-        });
-        post({ id, repair: r }, [r.positions.buffer, r.indices.buffer, r.fill.buffer]);
-      } catch (e) {
-        if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
-        else post({ id, error: e instanceof Error ? e.message : String(e) });
-      } finally { endOp(id, controller); }
-      return;
-    }
-    // (The documents unpacked in the order the client packed them: the request's, then a placed part's base.)
-    const doc = wire.unpack(event.data.doc), base = event.data.type === 'placed' ? wire.unpack(event.data.base) : null;
-    const proposed = 'proposed' in event.data ? wire.unpack(event.data.proposed) : null;
-    const request = { ...event.data, doc };
-    if (request.type === 'drawingAutoFix') {
-      try {
-        const autoFix = runDrawingAutoFix(doc, request.options);
-        if ('error' in autoFix) post({ id: request.id, error: autoFix.error });
-        else post({ id: request.id, autoFix });
-      } catch (error) {
-        post({ id: request.id, error: error instanceof Error ? error.message : String(error) });
-      }
-      return;
-    }
-    if (request.type === 'insetRelink') {
-      try {
-        const candidate = relinkAssociativeInset(doc, request.index, request.pick);
-        const evaluated = evaluatePart(candidate.doc, request.revision, 8, 'check');
-        if (!evaluated.ok) { post({ id: request.id, error: evaluated.error.detail || evaluated.error.hint || evaluated.error.title }); return; }
-        const volume = evaluated.bodies.find(body => body.key === candidate.outputKey)?.volume;
-        const association = candidate.resolved.association;
-        if (!association || typeof volume !== 'number' || !Number.isFinite(volume) || volume <= 0) {
-          throw new Error('The replacement extrusion did not produce a solid.');
-        }
-        const plane = planeOf(candidate.resolved);
-        const rings = profileRings(candidate.resolved, candidate.doc.parameters).map(ring => ring.map(point => toLocal(plane, point)));
-        post({ id: request.id, preview: { association, plane, rings, volume } });
-      } catch (error) {
-        post({ id: request.id, error: error instanceof Error ? error.message : String(error),
-          ...(isRefusal(error, 'BAD_REFERENCE') && error.details?.field === 'insetMM' ? { field: 'insetMM' } : {}) });
-      }
-      return;
-    }
-    if (request.type === 'verifyStoredInsets') {
-      try {
-        if (doc.nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
-          validateRoundedInsetDocument(doc, true);
-          if (!doc.nodes[2]?.suppressed) {
-            const insetDoc = doc.nodes.length === 3 ? doc : prefixDoc(doc, 3);
-            const { outputs } = partSnapshot(insetDoc);
-            const [output] = outputs;
-            if (outputs.length !== 1 || output.feature !== insetDoc.nodes[2].id || !Object.hasOwn(insetDoc.outputs, bodyKeyOf(output.id, insetDoc.nodes))
-              || output.brep.bodies.length !== 1 || output.brep.bodies[0].kind !== 'solid' || output.brep.shells.length !== 1 || !output.brep.shells[0].closed
-              || !checkOutput(output).valid) {
-              throw new Error('Rounded rectangle inset: the extrusion must produce one valid closed solid.');
-            }
-            const { volume } = massPropertiesOf(output);
-            if (!Number.isFinite(volume) || volume <= 0) {
-              throw new Error('Rounded rectangle inset: the extrusion must have positive volume.');
-            }
-          }
-        }
-        for (const [index, node] of doc.nodes.entries()) {
-          if (node.kind === 'sketch' && node.profile !== 'band' && node.association !== undefined) resolveAssociativeSketch(doc, index);
-        }
-        post({ id: request.id, ok: true });
-      } catch (error) {
-        post({ id: request.id, error: error instanceof Error ? error.message : String(error),
-          ...(isRefusal(error, 'BAD_REFERENCE') && error.details?.roundedInsetOpeningClosed === true ? { roundedInsetOpeningClosed: true } : {}) });
-      }
-      return;
-    }
-    if (request.type === 'faceEndDistance') {
-      try { post({ id: request.id, distance: currentFaceEndDistance(doc, request.index) }); }
-      catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
-      return;
-    }
-    if (request.type === 'nativeEdgeCurve') {
-      try { post({ id: request.id, ...readNativeEdgeCurve(doc, request.key, request.picked) }); }
-      catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
-      return;
-    }
-    if (request.type === 'edgeContinuity') {
-      try { post({ id: request.id, ...readEdgeContinuity(doc, request.key, request.input) }); }
-      catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
-      return;
-    }
-    if (request.type === 'midpointPlane') {
-      try { post({ id: request.id, plane: nativeMidpointPlane(doc, request.key, request.faces) }); }
-      catch (error) { post({ id: request.id, error: error instanceof Error ? error.message.replace(/^\[[A-Z_]+\] /, '') : String(error) }); }
-      return;
-    }
-    if (request.type === 'projectFootprint') {
-      try { post({ id: request.id, sketch: projectMaterialFootprint(doc, request.key) }); }
-      catch (error) { post({ id: request.id, error: error instanceof Error ? error.message : String(error) }); }
-      return;
-    }
-    if (request.type === 'evaluate' || request.type === 'part' || request.type === 'placed' || request.type === 'preview' || request.type === 'section') {
-      const deferred = request.type === 'evaluate';
-      if (request.type === 'evaluate') partMasses.length = 0;
-      const controller = startOp(request.id, post);
-      if (!controller) return;
-      const evalOpts = { signal: controller.signal, onProgress: emitProgress(request.id) };
-      deferMasses(deferred);
-      let result: EvalResult;
-      try {
-        if (request.type === 'placed') result = evaluatePlaced(request.doc, base!, request.place, request.revision);
-        else if (request.type === 'part') result = evaluatePart(request.doc, request.revision, 8, request.slot, request.screwWinding, evalOpts);
-        else if (request.type === 'preview' || request.type === 'section') {
-          result = evaluatePreview(request.doc, request.revision, 8, request.type, request.type === 'preview' ? request.cutFeature : undefined, request.type === 'preview' ? request.flangeFeature : undefined, evalOpts);
-        } else result = evaluateDoc(request.doc, request.revision, 8, true, request.screwWinding, evalOpts);
-      } catch (e) {
-        if (isAbortError(e)) {
-          post({ id: request.id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
-          return;
-        }
-        throw e;
-      } finally {
-        deferMasses(false);
-        endOp(request.id, controller);
-      }
-      const out = meshesOut.pack(replySlot(request), result);
-      const nativeMass = 'nativeSource' in request && result.ok ? result.bodies.map(b => nativeMassEnvelope(request.nativeSource, b)) : [];
-      (self as unknown as Worker).postMessage({ id: request.id, result: out.result, nativeMass }, out.transfer);
-      if (deferred && 'nativeSource' in request) queueMasses(result, request.nativeSource);
-    } else if (request.type === 'mould') {
-      const part = evaluateDoc(request.doc, request.revision);
-      let view: ReturnType<typeof mouldView> = null, why: string | null = null;
-      try { view = part.ok ? mouldView({ ...request.doc, mould: request.mould }, part.bodies, request.halves) : null; } catch (e) { why = e instanceof Error ? e.message : String(e); }
-      const halves = view?.halves, out = meshesOut.pack('mould', { ok: true, revision: request.revision, wallTime: 0, bodies: halves ? [...halves.plus, ...halves.minus] : [] });
-      (self as unknown as Worker).postMessage({ id: request.id, result: out.result, mould: view && { pull: view.pull, loops: view.loops, why: view.why, plus: halves?.plus.length ?? 0, halves: !!halves }, why: why ?? (part.ok ? null : 'the part does not evaluate') }, out.transfer);
-    } else if (request.type === 'proposalDiff') {
-      const a = evaluatePart(request.doc, request.revision, 8, 'read'), b = evaluatePart(proposed!, request.revision, 8, 'agent');
-      if (!a.ok || !b.ok) { (self as unknown as Worker).postMessage({ id: request.id, diff: null, why: 'a side does not build' }); return; }
-      let d: ReturnType<typeof proposalDiffFor> | null = null, why: string | null = null;
-      let stockRemovedMM3: number | undefined;
-      try {
-        d = proposalDiffFor(request.key, { doc, bodies: a.bodies }, { doc: proposed!, bodies: b.bodies });
-        if (request.review && !proposalIsStale(request.review, requirementEvidenceRevision(doc))) {
-          const access = racetrackAccessProposal(doc, request.review);
-          if (access) stockRemovedMM3 = reviewedRacetrackAccessEvidence(doc, proposed!, access)?.racetrackAccess.volume.removed;
-        }
-      } catch (e) { why = e instanceof Error ? e.message : String(e); }
-      const sides = d ? [d.added, d.removed] : [], bodies = sides.flatMap((m, i) => m ? [{ ...a.bodies[0], key: i ? 'removed' : 'added', mesh: m.mesh }] : []);
-      const out = meshesOut.pack('proposalDiff', { ok: true, revision: request.revision, wallTime: 0, bodies });
-      (self as unknown as Worker).postMessage({ id: request.id, result: out.result, diff: d && {
-        added: d.added?.volume ?? null, removed: d.removed?.volume ?? null, changedFaces: d.changedFaces, method: d.method, why: d.why ?? null,
-        ...(stockRemovedMM3 === undefined ? {} : { stockRemovedMM3 }),
-      }, why }, out.transfer);
-    } else if (request.type === 'proposalDrawingCallouts') {
-      try { post({ id: request.id, callouts: proposalDrawingCallouts(doc, proposed!) }); }
-      catch (e) { post({ id: request.id, callouts: { error: e instanceof Error ? e.message : String(e) } }); }
-    } else if (request.type === 'volumes') {
-      (self as unknown as Worker).postMessage({ id: request.id, volumes: evaluateVolumes(request.doc, 'probe', request.intersection) });
-    } else if (request.type === 'drawing') {
-      const made = !!request.options?.made, body = request.options?.body;
-      const r = body && request.options?.sections?.length ? { error: 'Selected-body drawings do not support sections.' } : brepsFor(request.doc, { made, ...(body ? { body } : {}) });
-      const drawing = 'error' in r ? { ok: false as const, error: r.error } : projectViews(r.breps, r.prefixes, request.options);
-      if (drawing.ok && request.options?.sections?.length) drawing.sections = sectionsCut(request.doc, request.options.sections, request.options.orientation, made);
-      (self as unknown as Worker).postMessage({ id: request.id, drawing });
-    } else if (request.type === 'step') {
-      const step = stepReply(receiveStepMetadata(request.doc, request.metadata), request.name, request.meshes, request.rootScope);
-      if (!('error' in step) && request.metadata.hasDirectGeometry && !step.omitted?.includes(stepDirectGeometryLoss))
-        step.omitted = [...(step.omitted ?? []), stepDirectGeometryLoss];
-      (self as unknown as Worker).postMessage({ id: request.id, step });
-    } else if (request.type === 'editableStepCopy') {
-      post({ id: request.id, copy: editableStepCopy(request.doc, true) });
-    } else {
-      try {
-        const bytes = stlFor(request.doc, request.key, request.options);
-        (self as unknown as Worker).postMessage({ id: request.id, bytes }, bytes ? [bytes.buffer] : []);
-      } catch (e) {
-        (self as unknown as Worker).postMessage({ id: request.id, bytes: null, error: e instanceof Error ? e.message : String(e) });
-      }
-    }
+    requestQueue.push(event.data);
+    if (!draining) void drainQueue();
   };
 }
 /** Which reply slot a request's meshes are kept in (the client names the same: EngineClient.slotOf). */

@@ -86,7 +86,7 @@ import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } fr
 import type { EndpointBead } from './part-frame.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
-import { isAbortError, reportStageProgress, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
+import { isAbortError, reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
 import { boxFaceReplacementFrame, offsetBoxCapIfAdmitted, offsetBoxWallIfAdmitted, offsetBoxWallAfterOffsetIfAdmitted, offsetDraftedFace, replaceRectangularSolidFace } from '../features/drafted-cap-offset.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
@@ -294,12 +294,39 @@ function copyDocument(v: unknown): unknown {
  */
 type Cache = Map<string, { deps: readonly Result[]; result: Result }[]>;
 
-export function evaluateCadPart(input: CadPartDocument, previous?: Cache, options: CadPartEvaluationOptions = {}): CadPartSnapshot {
+function withPartRuntime<T>(options: CadPartEvaluationOptions, fn: () => T): T {
   const was = facetLimit, wasProfiling = profiling;
   setFacetLimit(Math.min(FACET_EXPLODE_TRIANGLES, options.facetExplodeTriangles ?? FACET_EXPLODE_TRIANGLES));
-  try {
-    return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => evaluateWith(input, previous, options));
-  } finally { setFacetLimit(was); setProfiling(wasProfiling); }
+  try { return fn(); } finally { setFacetLimit(was); setProfiling(wasProfiling); }
+}
+
+export function evaluateCadPart(input: CadPartDocument, previous?: Cache, options: CadPartEvaluationOptions = {}): CadPartSnapshot {
+  return withPartRuntime(options, () =>
+    withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
+      const steps = evaluateWithSteps(input, previous, options);
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+      return step.value;
+    }),
+  );
+}
+
+/**
+ * Evaluate a part document asynchronously by yielding between feature steps so worker message loops
+ * can process mid-flight cancellation without duplicating feature evaluation logic.
+ */
+export function evaluateCadPartAsync(
+  input: CadPartDocument,
+  previous?: Cache,
+  options: CadPartEvaluationOptions = {},
+  yieldTick: () => Promise<void> = () => Promise.resolve(),
+): Promise<CadPartSnapshot> {
+  return runCancelableStepsAsync(
+    { signal: options.signal, onProgress: options.onProgress },
+    () => evaluateWithSteps(input, previous, options),
+    yieldTick,
+    fn => withPartRuntime(options, fn),
+  );
 }
 
 const FEATURE_STAGE_LABEL: Readonly<Record<string, string>> = {
@@ -315,7 +342,7 @@ const FEATURE_STAGE_LABEL: Readonly<Record<string, string>> = {
   thicken: 'Shell',
 };
 const featureStageLabel = (kind: string): string => FEATURE_STAGE_LABEL[kind] ?? kind;
-function evaluateWith(input: CadPartDocument, previous: Cache | undefined, options: CadPartEvaluationOptions): CadPartSnapshot {
+function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined, options: CadPartEvaluationOptions): Generator<void, CadPartSnapshot, void> {
   const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>(), pendingMemos: PendingFeatureMemo[] = [];
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
   const remember = (key: string, deps: readonly Result[], result: Result) => { const list = cache.get(key); if (list) list.push({ deps, result }); else cache.set(key, [{ deps, result }]); };
@@ -336,6 +363,8 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     const feature = doc.features[featureIndex];
     throwIfCancelled(options.signal);
     reportStageProgress(featureStageLabel(feature.kind), featureIndex, totalFeatures, feature.id, feature.id);
+    yield;
+    throwIfCancelled(options.signal);
     const at = feature.id, deps: string[] = [];
     let started = 0;
     if (profile) { setProfiling({ booleans: 0, planarBooleans: 0, tessellations: 0, sweeps: 0, shells: 0, finishes: 0 }); started = performance.now(); }
@@ -828,6 +857,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     if (profile) { profile[at] = Object.freeze({ wallTime: (performance.now() - started) / 1000, calls: Object.freeze(profiling!) }); setProfiling(null); }
   }
   // Outputs: parts not consumed by a later feature, plus first-class 3D curve outputs.
+  yield;
   throwIfCancelled(options.signal);
   if (doc.features.length > 0) reportStageProgress('Complete', doc.features.length, doc.features.length);
   const outputs: CadPartOutput[] = [];
@@ -864,17 +894,39 @@ export function assertEvaluatedSnapshot(snapshot: CadPartSnapshot): void {
 export function outputOf(snapshot: CadPartSnapshot, id: string): CadPartOutput {
   const o = snapshot.outputs.find(x => x.id === id); if (!o) throw new CadPartError('REFERENCE', null, `no output ${id}`); return o;
 }
+function reevaluateTarget(
+  snapshot: CadPartSnapshot,
+  change: { readonly parameters: Readonly<Record<string, number>> } | { readonly document: CadPartDocument },
+  options?: CadPartEvaluationOptions,
+): { doc: CadPartDocument; cache: Cache | undefined; merged: CadPartEvaluationOptions | undefined } {
+  const st = snapshotState.get(snapshot), doc = snapshot.document;
+  const merged = options ? { ...st?.options, ...options } : st?.options;
+  if ('document' in change) return { doc: change.document, cache: st?.cache, merged };
+  const parameters = { ...doc.parameters };
+  for (const [k, v] of Object.entries(change.parameters)) { if (!Object.hasOwn(parameters, k)) throw new CadPartError('PARAMETER', null, `unknown parameter ${k}`); parameters[k] = v; }
+  return { doc: { ...doc, parameters }, cache: st?.cache, merged };
+}
+
 /**
  * A snapshot evaluated again: with new parameter values (`parameters`, each one the document declares), or another
  * document (`document`); every feature whose resolved definition is unchanged is reused.
  */
 export function reevaluate(snapshot: CadPartSnapshot, change: { readonly parameters: Readonly<Record<string, number>> } | { readonly document: CadPartDocument }, options?: CadPartEvaluationOptions): CadPartSnapshot {
-  const st = snapshotState.get(snapshot), doc = snapshot.document;
-  const merged = options ? { ...st?.options, ...options } : st?.options;
-  if ('document' in change) return evaluateCadPart(change.document, st?.cache, merged);
-  const parameters = { ...doc.parameters };
-  for (const [k, v] of Object.entries(change.parameters)) { if (!Object.hasOwn(parameters, k)) throw new CadPartError('PARAMETER', null, `unknown parameter ${k}`); parameters[k] = v; }
-  return evaluateCadPart({ ...doc, parameters }, st?.cache, merged);
+  const target = reevaluateTarget(snapshot, change, options);
+  return evaluateCadPart(target.doc, target.cache, target.merged);
+}
+
+/**
+ * Asynchronous counterpart to `reevaluate` that yields between feature steps via `yieldTick`.
+ */
+export function reevaluateAsync(
+  snapshot: CadPartSnapshot,
+  change: { readonly parameters: Readonly<Record<string, number>> } | { readonly document: CadPartDocument },
+  options?: CadPartEvaluationOptions,
+  yieldTick?: () => Promise<void>,
+): Promise<CadPartSnapshot> {
+  const target = reevaluateTarget(snapshot, change, options);
+  return evaluateCadPartAsync(target.doc, target.cache, target.merged, yieldTick);
 }
 /** A snapshot's document as saved text (a mesh's typed arrays written as plain arrays). */
 export const saveCadPart = (snapshot: CadPartSnapshot): string => JSON.stringify(snapshot.document, (_, v) => isMeshArray(v) ? Array.from(v) : v) + '\n';
