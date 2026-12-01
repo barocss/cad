@@ -339,6 +339,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'sheet-base': return { ...at, kind: 'sheet-base', sketch: id(node.sketch), thickness: node.thickness, bendRadius: node.bendRadius, ...sheetK(node), ...(node.reverse ? { reverse: true } : {}) };
     case 'sheet-corner-relief': return { ...at, kind: 'sheet-corner-relief', target: ref(node.parent), corner: node.edges[0], shape: node.shape, size: node.size };
     case 'sheet-flange': return { ...at, kind: 'sheet-flange', target: ref(node.parent), edge: node.edges[0], length: node.length, ...(node.angle !== undefined ? { angle: node.angle } : {}), ...(node.bendRadius !== undefined ? { bendRadius: node.bendRadius } : {}), ...(node.measure ? { measure: node.measure } : {}), ...(node.position ? { position: node.position } : {}), ...(node.offsets ? { offsets: node.offsets } : {}), ...(node.relief ? { relief: node.relief } : {}) };
+    case 'tab-and-slot': return { ...at, kind: 'tab-and-slot', plateA: ref(node.plateA), edge: node.edges[0], plateB: ref(node.plateB), face: node.faces[0], length: node.length, height: node.height, ...(node.count !== undefined ? { count: node.count } : {}), ...(node.pitch !== undefined ? { pitch: node.pitch } : {}), ...(node.edgeOffset !== undefined ? { edgeOffset: node.edgeOffset } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.through !== undefined ? { through: node.through } : {}), ...(node.slotDepth !== undefined ? { slotDepth: node.slotDepth } : {}) };
+    case 'finger-joint': return { ...at, kind: 'finger-joint', plateA: ref(node.plateA), plateB: ref(node.plateB), ...(node.fingerCount !== undefined ? { fingerCount: node.fingerCount } : {}), ...(node.fingerWidth !== undefined ? { fingerWidth: node.fingerWidth } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.startWithTab !== undefined ? { startWithTab: node.startWithTab } : {}) };
+    case 'dogbone': return { ...at, kind: 'dogbone', target: ref(node.parent), ...(node.edges?.length ? { edges: [...node.edges] } : {}), ...(node.faces?.length ? { faces: [...node.faces] } : {}), bitDiameter: node.bitDiameter, ...(node.style ? { style: node.style } : {}), ...(node.flip !== undefined ? { flip: node.flip } : {}) };
     case 'frame': {
       const follows = node.follows, followed = follows && !('part' in follows) && 'sketch' in follows ? current[follows.sketch] : undefined;
       if (followed?.kind === 'sketch' && followed.association !== undefined) throw associationError('frames following linked sketches are not supported.');
@@ -915,6 +918,13 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     }
     const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
+    if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') {
+      const ga = gone.has(node.plateA.node), gb = gone.has(node.plateB.node);
+      if (ga || gb) { gone.add(i); return; }
+      const lowered = featuresOf(node, i, CadPartLimits.features - features.length);
+      features.push(...(node.suppressed ? lowered.map(lf => ({ ...lf, bypass: true }) as CadPartFeature) : lowered));
+      return;
+    }
     const two = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right] : node.kind === 'difference' ? [node.parent, node.tool] : null;
     if (two) {
       const [a, b] = two, ga = gone.has(a.node), gb = gone.has(b.node);
@@ -1190,7 +1200,7 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   if (!(k >= 0)) return outputId;
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
-  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'curve-body-pattern')) return `b${k}_part${m[2]}`;
+  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'curve-body-pattern' || nodes?.[i]?.kind === 'tab-and-slot' || nodes?.[i]?.kind === 'finger-joint')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
 

@@ -85,6 +85,7 @@ export function parentsOf(node: ModelNode): number[] {
     case 'union': case 'intersect': return [node.left.node, node.right.node];
     case 'difference': return [node.parent.node, node.tool.node];
     case 'vent': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
+    case 'tab-and-slot': case 'finger-joint': return node.plateA.node === node.plateB.node ? [node.plateA.node] : [node.plateA.node, node.plateB.node];
     default: return [node.parent.node];
   }
 }
@@ -98,13 +99,17 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
     if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
     if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
     if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'project-curve' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame') return;
-    const refs = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right] : node.kind === 'difference' ? [node.parent, node.tool] : [node.parent];
+    const refs = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right]
+      : node.kind === 'difference' ? [node.parent, node.tool]
+      : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
+      : [node.parent];
     refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));
   });
   const refs: BodyRef[] = [];
   nodes.forEach((node, index) => {
     if (!isSolidNode(node) || consumed.has(String(index))) return;
     if (node.kind === 'split') (['negative', 'positive'] as const).forEach(side => { if ((!node.outputSide || node.outputSide === side) && !consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') (['part0', 'part1'] as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
     else if (node.kind === 'import' && (node.solids ?? 1) > 1) Array.from({ length: node.solids! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
     else if (node.kind === 'frame') {
       const indices = frameIndices(nodes, node);

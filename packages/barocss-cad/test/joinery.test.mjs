@@ -1,0 +1,446 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CadPartError,
+  checkOutput,
+  emptyCadPart,
+  evaluateCadPart,
+  exportStep,
+  flatPatternDxf,
+  flatPatternOf,
+  loadCadPart,
+  massPropertiesOf,
+  outputOf,
+  saveCadPart,
+} from '../dist/index.js';
+
+function evalDoc(features, parameters = {}) {
+  return evaluateCadPart({ ...emptyCadPart(), parameters, features });
+}
+
+function assertStrictValid(snapshot, id) {
+  const out = outputOf(snapshot, id);
+  const report = checkOutput(out);
+  assert.equal(report.valid, true, `${id} failed strict B-rep check: ${report.issues.join('; ')}`);
+  assert.equal(out.bodyCount, 1, `${id} expected single solid body, got ${out.bodyCount}`);
+  return out;
+}
+
+function measureOverlap(idA, idB, baseFeatures = [], parameters = {}) {
+  const docFeatures = [
+    ...baseFeatures,
+    { id: 'overlapCheck', kind: 'intersect', target: idA, tool: idB },
+  ];
+  const snap = evaluateCadPart({ ...emptyCadPart(), parameters, features: docFeatures });
+  const out = snap.outputs.find(o => o.id === 'overlapCheck');
+  if (!out || out.bodyCount === 0 || out.brep.bodies.length === 0) return 0;
+  return massPropertiesOf(out).volume;
+}
+
+test('tab-and-slot: orthogonal sheet-metal base + vertical plate with count, clearance, flatPatternOf, DXF, STEP, and zero interference', () => {
+  const features = [
+    {
+      id: 'skBase',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [0, 0],
+      max: [100, 80],
+    },
+    {
+      id: 'plateB',
+      kind: 'sheet-base',
+      sketch: 'skBase',
+      thickness: 4,
+      bendRadius: 2,
+      kFactor: 0.4,
+    },
+    {
+      id: 'skWall',
+      kind: 'sketch',
+      plane: { origin: [0, 20, 4], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      profile: 'rectangle',
+      min: [10, 0],
+      max: [90, 35],
+    },
+    {
+      id: 'plateA',
+      kind: 'sheet-base',
+      sketch: 'skWall',
+      thickness: 3,
+      bendRadius: 1.5,
+      kFactor: 0.4,
+    },
+  ];
+  const baseSnap = evalDoc(features);
+  const brepA = outputOf(baseSnap, 'plateA').brep;
+  // Find bottom straight edge of plateA facing z = 4 (edge endpoints at z ≈ 4, x=10..90).
+  const bottomEdge = brepA.edges.find(e => {
+    const p = e.curve.controlPoints;
+    return p.length === 2 && Math.abs(p[0][2] - 4) < 1e-6 && Math.abs(p[1][2] - 4) < 1e-6 && Math.abs(Math.abs(p[1][0] - p[0][0]) - 80) < 1e-6;
+  });
+  assert.ok(bottomEdge, 'expected horizontal bottom edge on vertical plateA at z = 4');
+
+  const topFaceB = outputOf(baseSnap, 'plateB').brep.faces.find(f => {
+    const g = f.analytic;
+    return g?.kind === 'plane' && Math.abs(g.normal[2] - 1) < 1e-6 && Math.abs(g.origin[2] - 4) < 1e-6;
+  });
+  assert.ok(topFaceB, 'expected top face on plateB at z = 4');
+
+  const clearance = 0.15;
+  const fullFeatures = [
+    ...features,
+    {
+      id: 'ts1',
+      kind: 'tab-and-slot',
+      plateA: 'plateA',
+      edge: bottomEdge.name ?? bottomEdge.id,
+      plateB: 'plateB',
+      face: topFaceB.name ?? topFaceB.id,
+      length: 12,
+      height: 4,
+      count: 3,
+      edgeOffset: 8,
+      clearance,
+      through: true,
+    },
+  ];
+  const snap = evalDoc(fullFeatures);
+  const outA = assertStrictValid(snap, 'ts1/0');
+  const outB = assertStrictValid(snap, 'ts1/1');
+
+  // Volume accounting: 3 tabs of 12 * 3 * 4 = 432 mm³ added to plateA; 3 slots of 12.3 * 3.3 * 4 removed from plateB.
+  const volA0 = massPropertiesOf(outputOf(baseSnap, 'plateA')).volume;
+  const volB0 = massPropertiesOf(outputOf(baseSnap, 'plateB')).volume;
+  const volA1 = massPropertiesOf(outA).volume;
+  const volB1 = massPropertiesOf(outB).volume;
+  assert.ok(Math.abs((volA1 - volA0) - 3 * 12 * 3 * 4) < 1e-4, `expected tab volume +432, got ${volA1 - volA0}`);
+  const expectedSlotVol = 3 * (12 + 2 * clearance) * (3 + 2 * clearance) * 4;
+  assert.ok(Math.abs((volB0 - volB1) - expectedSlotVol) < 1e-4, `expected slot volume -${expectedSlotVol}, got ${volB0 - volB1}`);
+
+  // Exact clearance check: expanding clearance overlap test confirms zero solid interference.
+  const overlap = measureOverlap('ts1/0', 'ts1/1', fullFeatures);
+  assert.equal(overlap, 0, 'tab and slot must have zero volumetric interference');
+
+  // Sheet metal flat pattern & DXF work seamlessly with slots and tabs!
+  const flatB = flatPatternOf(outB);
+  assert.equal(flatB.loops.length, 4, 'slotted sheet plateB must have 1 outer loop + 3 through-slot hole loops');
+  const dxfB = flatPatternDxf(flatB, { profile: 'default' });
+  assert.ok(dxfB.entities.length >= 16, 'flatPatternDxf must serialize outer loop + slot loops');
+
+  const flatA = flatPatternOf(outA);
+  assert.ok(flatA.area > (80 * 35), 'flatPattern area of plateA must include extruded tabs');
+
+  // STEP export works for both outputs
+  const stepA = exportStep(outA.brep, { schema: 'AP242', modelName: 'plateA' });
+  const stepB = exportStep(outB.brep, { schema: 'AP242', modelName: 'plateB' });
+  assert.ok(stepA.includes('END-ISO-10303-21;') && stepB.includes('END-ISO-10303-21;'));
+
+  // saveCadPart / loadCadPart roundtrip
+  const reloaded = loadCadPart(saveCadPart(snap));
+  assertStrictValid(reloaded, 'ts1/0');
+  assertStrictValid(reloaded, 'ts1/1');
+});
+
+test('tab-and-slot: blind slot mode, pitch mode, zero-clearance interference=0, and angled (60°) plates', () => {
+  // Thick base plate (T = 10mm) with blind slots (slotDepth = 6, height = 5)
+  const blindFeatures = [
+    { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 10 },
+    { id: 'skA', kind: 'sketch', plane: { origin: [0, 28, 10], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 4 },
+  ];
+  const baseSnap = evalDoc(blindFeatures);
+  const edgeA = outputOf(baseSnap, 'plateA').brep.edges.find(e => {
+    const p = e.curve.controlPoints;
+    return Math.abs(p[0][2] - 10) < 1e-6 && Math.abs(p[1][2] - 10) < 1e-6 && Math.abs(Math.abs(p[1][0] - p[0][0]) - 80) < 1e-6;
+  });
+  const topFaceB = outputOf(baseSnap, 'plateB').brep.faces.find(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2] - 1) < 1e-6 && Math.abs(f.analytic.origin[2] - 10) < 1e-6);
+
+  const features = [
+    ...blindFeatures,
+    {
+      id: 'tsBlind',
+      kind: 'tab-and-slot',
+      plateA: 'plateA',
+      edge: edgeA.name ?? edgeA.id,
+      plateB: 'plateB',
+      face: topFaceB.name ?? topFaceB.id,
+      length: 10,
+      height: 5,
+      pitch: 25,
+      edgeOffset: 5,
+      clearance: 0.2,
+      through: false,
+      slotDepth: 6,
+    },
+  ];
+  const snap = evalDoc(features);
+  const outA = assertStrictValid(snap, 'tsBlind/0');
+  const outB = assertStrictValid(snap, 'tsBlind/1');
+
+  // Verify blind slot depth: usable span = 80 - 10 = 70 -> count = 1 + floor(60/25) = 3 tabs!
+  const volB0 = massPropertiesOf(outputOf(baseSnap, 'plateB')).volume;
+  const volB1 = massPropertiesOf(outB).volume;
+  const expectedCut = 3 * 10.4 * 4.4 * 6;
+  assert.ok(Math.abs((volB0 - volB1) - expectedCut) < 1e-3, `blind pocket volume delta expected ${expectedCut}, got ${volB0 - volB1}`);
+  assert.equal(measureOverlap('tsBlind/0', 'tsBlind/1', features), 0);
+
+  // Refusal checks for blind slot violations
+  assert.throws(() => evalDoc([
+    ...blindFeatures,
+    {
+      id: 'tsBadDepth', kind: 'tab-and-slot', plateA: 'plateA', edge: edgeA.name ?? edgeA.id, plateB: 'plateB', face: topFaceB.name ?? topFaceB.id,
+      length: 10, height: 8, count: 2, edgeOffset: 5, clearance: 0.1, through: false, slotDepth: 6,
+    },
+  ]), err => err instanceof CadPartError && /TAB_EXCEEDS_SLOT/.test(err.message));
+
+  assert.throws(() => evalDoc([
+    ...blindFeatures,
+    {
+      id: 'tsTooDeep', kind: 'tab-and-slot', plateA: 'plateA', edge: edgeA.name ?? edgeA.id, plateB: 'plateB', face: topFaceB.name ?? topFaceB.id,
+      length: 10, height: 5, count: 2, edgeOffset: 5, clearance: 0.1, through: false, slotDepth: 10,
+    },
+  ]), err => err instanceof CadPartError && /SLOT_TOO_DEEP/.test(err.message));
+
+  // Zero-clearance exact fit has 0 volumetric interference
+  const zeroClearFeatures = [
+    ...blindFeatures,
+    {
+      id: 'tsZero', kind: 'tab-and-slot', plateA: 'plateA', edge: edgeA.name ?? edgeA.id, plateB: 'plateB', face: topFaceB.name ?? topFaceB.id,
+      length: 12, height: 4, count: 3, edgeOffset: 6, clearance: 0, through: true,
+    },
+  ];
+  const zeroSnap = evalDoc(zeroClearFeatures);
+  assertStrictValid(zeroSnap, 'tsZero/0');
+  assertStrictValid(zeroSnap, 'tsZero/1');
+  assert.equal(measureOverlap('tsZero/0', 'tsZero/1', zeroClearFeatures), 0);
+
+  // Angled (60°) plateA landing flush along plateB's top face
+  const rad60 = Math.PI / 3;
+  const n60 = [0, -Math.sin(rad60), Math.cos(rad60)];
+  const x60 = [1, 0, 0];
+  const angledBase = [
+    { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 4 },
+    { id: 'skA', kind: 'sketch', plane: { origin: [0, 30, 4], normal: n60, xAxis: x60 }, profile: 'rectangle', min: [10, 0], max: [90, 30] },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 3 },
+  ];
+  const angBaseSnap = evalDoc(angledBase);
+  const edgeAng = outputOf(angBaseSnap, 'plateA').brep.edges.find(e => {
+    const p = e.curve.controlPoints;
+    return p.length === 2 && Math.abs(p[0][2] - 4) < 1e-5 && Math.abs(p[1][2] - 4) < 1e-5 && Math.abs(Math.abs(p[1][0] - p[0][0]) - 80) < 1e-5;
+  });
+  const topFaceAng = outputOf(angBaseSnap, 'plateB').brep.faces.find(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2] - 1) < 1e-6 && Math.abs(f.analytic.origin[2] - 4) < 1e-6);
+  const angFeatures = [
+    ...angledBase,
+    {
+      id: 'tsAng', kind: 'tab-and-slot', plateA: 'plateA', edge: edgeAng.name ?? edgeAng.id, plateB: 'plateB', face: topFaceAng.name ?? topFaceAng.id,
+      length: 12, height: 3, count: 3, edgeOffset: 8, clearance: 0.1, through: true,
+    },
+  ];
+  const angSnap = evalDoc(angFeatures);
+  assertStrictValid(angSnap, 'tsAng/0');
+  assertStrictValid(angSnap, 'tsAng/1');
+  assert.equal(measureOverlap('tsAng/0', 'tsAng/1', angFeatures), 0);
+});
+
+test('finger-joint: orthogonal corner & angled (60°) interlocking joints with clearance and bypass', () => {
+  // Orthogonal corner joint along Y (0..80): Plate A in XY (x:0..60, y:0..80, z:0..4), Plate B in YZ (x:0..4, y:0..80, z:0..50)
+  const orthoBase = [
+    { id: 'skA', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 80] },
+    { id: 'plateA', kind: 'sheet-base', sketch: 'skA', thickness: 4, bendRadius: 2, kFactor: 0.4 },
+    { id: 'skB', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }, profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'plateB', kind: 'sheet-base', sketch: 'skB', thickness: 4, bendRadius: 2, kFactor: 0.4 },
+  ];
+  const features = [
+    ...orthoBase,
+    {
+      id: 'fj1',
+      kind: 'finger-joint',
+      plateA: 'plateA',
+      plateB: 'plateB',
+      fingerCount: 5,
+      clearance: 0.2,
+      startWithTab: true,
+    },
+  ];
+  const snap = evalDoc(features);
+  const outA = assertStrictValid(snap, 'fj1/0');
+  const outB = assertStrictValid(snap, 'fj1/1');
+  assert.equal(measureOverlap('fj1/0', 'fj1/1', features), 0, 'finger-joint plates must have zero interference');
+
+  // Verify flat pattern still unfolds both finger-jointed sheet plates cleanly!
+  const flatA = flatPatternOf(outA);
+  const flatB = flatPatternOf(outB);
+  assert.ok(flatA.area > 0 && flatB.area > 0);
+  const stepA = exportStep(outA.brep, { schema: 'AP242', modelName: 'fjPlateA' });
+  assert.ok(stepA.includes('END-ISO-10303-21;'));
+
+  // Verify bypass preserves original solids
+  const overlapBypass = measureOverlap('fjBypass/0', 'fjBypass/1', [
+    ...orthoBase,
+    { id: 'fjBypass', kind: 'finger-joint', plateA: 'plateA', plateB: 'plateB', fingerCount: 5, clearance: 0.2, bypass: true },
+  ]);
+  assert.ok(overlapBypass > 1000, 'bypassed finger joint must retain original overlapping corner volume');
+
+  // Angled crossing plates (60° dihedral) using fingerWidth mode
+  const rad60 = Math.PI / 3;
+  const n60 = [Math.sin(rad60), 0, Math.cos(rad60)];
+  const x60 = [0, 1, 0];
+  const angledFeatures = [
+    { id: 'skA', kind: 'sketch', profile: 'rectangle', min: [-10, 0], max: [50, 60] },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 4 },
+    { id: 'skB', kind: 'sketch', plane: { origin: [0, 0, 0], normal: n60, xAxis: x60 }, profile: 'rectangle', min: [0, -10], max: [60, 40] },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 4 },
+    { id: 'fj60', kind: 'finger-joint', plateA: 'plateA', plateB: 'plateB', fingerWidth: 12, clearance: 0.1, startWithTab: false },
+  ];
+  const snap60 = evalDoc(angledFeatures);
+  assertStrictValid(snap60, 'fj60/0');
+  assertStrictValid(snap60, 'fj60/1');
+  assert.equal(measureOverlap('fj60/0', 'fj60/1', angledFeatures), 0, 'angled 60° finger-joint must have zero interference');
+
+  // Refusals: parallel plates & disjoint plates
+  assert.throws(() => evalDoc([
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p1', kind: 'extrude', sketch: 'sk1', height: 4 },
+    { id: 'sk2', kind: 'sketch', plane: { origin: [0, 0, 2], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p2', kind: 'extrude', sketch: 'sk2', height: 4 },
+    { id: 'badPar', kind: 'finger-joint', plateA: 'p1', plateB: 'p2', fingerCount: 4, clearance: 0 },
+  ]), err => err instanceof CadPartError && /PLATES_PARALLEL/.test(err.message));
+});
+
+test('dogbone: classic-dogbone, t-bone (default & flip), minimal on blind pocket & through-slot, zero interference with square mating insert', () => {
+  // Base plate 100x80x10 with blind rectangular pocket [20..60, 20..50, z:4..10]
+  const makePlateWithPocket = (through) => [
+    { id: 'skOuter', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 80] },
+    { id: 'plate', kind: 'extrude', sketch: 'skOuter', height: 10 },
+    {
+      id: 'skPocket',
+      kind: 'sketch',
+      plane: { origin: [0, 0, through ? -1 : 4], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      profile: 'rectangle',
+      min: [20, 20],
+      max: [60, 50],
+    },
+    { id: 'pocketTool', kind: 'extrude', sketch: 'skPocket', height: through ? 12 : 8 },
+    { id: 'slottedPlate', kind: 'difference', target: 'plate', tool: 'pocketTool' },
+  ];
+
+  // Test all 3 styles on both blind pocket (selecting floor face!) and through-slot (selecting wall faces!)
+  for (const style of ['classic-dogbone', 't-bone', 'minimal']) {
+    for (const through of [false, true]) {
+      const prep = makePlateWithPocket(through);
+      const prepSnap = evalDoc(prep);
+      const brepPre = outputOf(prepSnap, 'slottedPlate').brep;
+      // Pick pocket floor (blind) or pocket side walls (through)
+      const faceNames = through
+        ? brepPre.faces.filter(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2]) < 1e-3 && (
+            Math.abs(f.analytic.origin[0] - 20) < 1e-4 || Math.abs(f.analytic.origin[0] - 60) < 1e-4 ||
+            Math.abs(f.analytic.origin[1] - 20) < 1e-4 || Math.abs(f.analytic.origin[1] - 50) < 1e-4
+          )).map(f => f.name ?? f.id)
+        : [brepPre.faces.find(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2] - 1) < 1e-4 && Math.abs(f.analytic.origin[2] - 4) < 1e-4)].filter(Boolean).map(f => f.name ?? f.id);
+      assert.ok(faceNames.length > 0, `expected pocket selection faces for through=${through}`);
+
+      const features = [
+        ...prep,
+        {
+          id: 'db',
+          kind: 'dogbone',
+          target: 'slottedPlate',
+          faces: faceNames,
+          bitDiameter: 6,
+          style,
+        },
+        // Square insert exactly matching pocket nominal walls [20..60, 20..50, z:4..15]
+        {
+          id: 'skInsert',
+          kind: 'sketch',
+          plane: { origin: [0, 0, through ? 0 : 4], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          profile: 'rectangle',
+          min: [20, 20],
+          max: [60, 50],
+        },
+        { id: 'insertPart', kind: 'extrude', sketch: 'skInsert', height: 12 },
+      ];
+      const snap = evalDoc(features);
+      const outDb = assertStrictValid(snap, 'db');
+      assert.ok(massPropertiesOf(outDb).volume < massPropertiesOf(outputOf(prepSnap, 'slottedPlate')).volume, `${style} must remove material`);
+      // Square mating part seats inside dogbone pocket with 0 interference!
+      assert.equal(measureOverlap('db', 'insertPart', features), 0, `${style} (through=${through}) must clear square mating insert with 0 interference`);
+
+      if (style === 't-bone') {
+        const snapFlip = evalDoc([
+          ...prep,
+          { id: 'dbFlip', kind: 'dogbone', target: 'slottedPlate', faces: faceNames, bitDiameter: 6, style: 't-bone', flip: true },
+        ]);
+        assertStrictValid(snapFlip, 'dbFlip');
+      }
+    }
+  }
+
+  // Test volume ordering: minimal < t-bone (or compare volume removed vs classic-dogbone) & explicit rotated vertical plate edge selection
+  const blindPrep = makePlateWithPocket(false);
+  const blindSnap = evalDoc(blindPrep);
+  const floorFace = outputOf(blindSnap, 'slottedPlate').brep.faces.find(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2] - 1) < 1e-4 && Math.abs(f.analytic.origin[2] - 4) < 1e-4);
+  const baseVol = massPropertiesOf(outputOf(blindSnap, 'slottedPlate')).volume;
+  const volMinRemoved = baseVol - massPropertiesOf(outputOf(evalDoc([...blindPrep, { id: 'd', kind: 'dogbone', target: 'slottedPlate', faces: [floorFace.name ?? floorFace.id], bitDiameter: 6, style: 'minimal' }]), 'd')).volume;
+  const volClassicRemoved = baseVol - massPropertiesOf(outputOf(evalDoc([...blindPrep, { id: 'd', kind: 'dogbone', target: 'slottedPlate', faces: [floorFace.name ?? floorFace.id], bitDiameter: 6, style: 'classic-dogbone' }]), 'd')).volume;
+  assert.ok(volMinRemoved < volClassicRemoved, `minimal (${volMinRemoved.toFixed(2)} mm³) must remove less material than classic-dogbone (${volClassicRemoved.toFixed(2)} mm³)`);
+
+  // Through-slotted sheet plate with dogbone reliefs still produces valid flatPatternOf + DXF!
+  const sheetSlotFeatures = [
+    { id: 'skS', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+    { id: 'sheet', kind: 'sheet-base', sketch: 'skS', thickness: 3, bendRadius: 1.5, kFactor: 0.4 },
+    { id: 'skSlot', kind: 'sketch', plane: { origin: [0, 0, -1], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [25, 22], max: [55, 38] },
+    { id: 'cutter', kind: 'extrude', sketch: 'skSlot', height: 5 },
+    { id: 'slotted', kind: 'difference', target: 'sheet', tool: 'cutter' },
+  ];
+  const sheetPre = evalDoc(sheetSlotFeatures);
+  const verticalCornerEdges = outputOf(sheetPre, 'slotted').brep.edges.filter(e => {
+    const p = e.curve.controlPoints;
+    return p.length === 2 && (Math.abs(p[0][0] - 25) < 1e-4 || Math.abs(p[0][0] - 55) < 1e-4) && (Math.abs(p[0][1] - 22) < 1e-4 || Math.abs(p[0][1] - 38) < 1e-4) && Math.abs(p[0][2] - p[1][2]) > 1;
+  }).map(e => e.name ?? e.id);
+  assert.equal(verticalCornerEdges.length, 4);
+  const sheetDbSnap = evalDoc([
+    ...sheetSlotFeatures,
+    { id: 'sheetDb', kind: 'dogbone', target: 'slotted', edges: verticalCornerEdges, bitDiameter: 4, style: 'classic-dogbone' },
+  ]);
+  const outSheetDb = assertStrictValid(sheetDbSnap, 'sheetDb');
+  const flatDb = flatPatternOf(outSheetDb);
+  assert.ok(flatPatternDxf(flatDb, { profile: 'default' }).entities.some(e => e.type === 'arc'));
+
+  // Convex edge refusal
+  const convexEdges = outputOf(sheetPre, 'slotted').brep.edges.filter(e => {
+    const p = e.curve.controlPoints;
+    return p.length === 2 && Math.abs(p[0][0]) < 1e-4 && Math.abs(p[0][1]) < 1e-4 && Math.abs(p[0][2] - p[1][2]) > 1;
+  }).map(e => e.name ?? e.id);
+  assert.throws(() => evalDoc([
+    ...sheetSlotFeatures,
+    { id: 'badEdge', kind: 'dogbone', target: 'slotted', edges: convexEdges, bitDiameter: 4, style: 'minimal' },
+  ]), err => err instanceof CadPartError && /CORNER_NOT_CONCAVE/.test(err.message));
+
+  // Rotated plate (vertical in XZ) dogbone check -> exercises general booleanAnalytic path!
+  const rotPre = evalDoc([
+    { id: 'skP', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [0, 0], max: [60, 50] },
+    { id: 'p', kind: 'extrude', sketch: 'skP', height: 8 },
+    { id: 'skCut', kind: 'sketch', plane: { origin: [0, -1, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [15, 15], max: [45, 35] },
+    { id: 'cut', kind: 'extrude', sketch: 'skCut', height: 10 },
+    { id: 'slottedV', kind: 'difference', target: 'p', tool: 'cut' },
+  ]);
+  const vertEdgesV = outputOf(rotPre, 'slottedV').brep.edges.filter(e => {
+    const p = e.curve.controlPoints;
+    return p.length === 2 && (Math.abs(p[0][0] - 15) < 1e-4 || Math.abs(p[0][0] - 45) < 1e-4) && (Math.abs(p[0][2] - (-15)) < 1e-4 || Math.abs(p[0][2] - (-35)) < 1e-4) && Math.abs(p[0][1] - p[1][1]) > 1;
+  }).map(e => e.name ?? e.id);
+  assert.equal(vertEdgesV.length, 4);
+  for (const style of ['classic-dogbone', 't-bone', 'minimal']) {
+    const rotDb = evalDoc([
+      { id: 'skP', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [0, 0], max: [60, 50] },
+      { id: 'p', kind: 'extrude', sketch: 'skP', height: 8 },
+      { id: 'skCut', kind: 'sketch', plane: { origin: [0, -1, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [15, 15], max: [45, 35] },
+      { id: 'cut', kind: 'extrude', sketch: 'skCut', height: 10 },
+      { id: 'slottedV', kind: 'difference', target: 'p', tool: 'cut' },
+      { id: 'dbV', kind: 'dogbone', target: 'slottedV', edges: vertEdgesV, bitDiameter: 6, style },
+    ]);
+    assertStrictValid(rotDb, 'dbV');
+  }
+});

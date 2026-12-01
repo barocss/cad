@@ -18,9 +18,15 @@ export function rootOf(nodes: readonly ModelNode[], index: number): number {
 /** The first solid and the side that owns its stored look. The positive Split side uses the original look. */
 export function bodyLookRef(nodes: readonly ModelNode[], ref: BodyRef): BodyRef {
   let source = ref;
-  while (source.side === 'solid') {
+  for (let guard = 0; guard < 4096; guard++) {
     const feature = nodes[source.node];
     if (!feature) break;
+    if ((feature.kind === 'tab-and-slot' || feature.kind === 'finger-joint') && (source.side === 'part0' || source.side === 'part1')) {
+      const sideParent = source.side === 'part0' ? feature.plateA : feature.plateB;
+      if (sideParent.node >= source.node) break;
+      return bodyLookRef(nodes, sideParent);
+    }
+    if (source.side !== 'solid') break;
     const parent = feature.kind === 'union' || feature.kind === 'intersect' ? feature.left
       : feature.kind === 'library' ? feature.addTo
       : 'parent' in feature ? feature.parent : undefined;

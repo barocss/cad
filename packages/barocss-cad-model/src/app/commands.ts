@@ -15,6 +15,7 @@ import { pivotFaceCommand } from './pivotFaceCommand';
 import { rotateCommand } from './rotateCommand';
 import { moveCommand } from './moveCommand';
 import { sheetCommands } from './sheetCommands';
+import { joineryCommands } from './joineryCommands';
 import { frameCommands } from './frameCommands';
 import { primitives, puck } from './primitives';
 import { fitCommands } from './fitCommands';
@@ -564,6 +565,7 @@ const allCommands: Command[] = [
   replaceFaceCommand,
   pivotFaceCommand,
   ...sheetCommands,
+  ...joineryCommands,
   ...frameCommands,
   ...fitCommands,
   ...shaftCommands,

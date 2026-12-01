@@ -106,6 +106,30 @@ test('tool schemas: every buildable command is exposed and documented with the H
   // A flange takes a straight edge of a sheet (R12.3): a sheet plate's top edge.
   const sheet = await stateOf(withNode(withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] }), { kind: 'sheet-base', sketch: 0, thickness: 1.5, bendRadius: 1.5, kFactor: 0.5 }));
   const sheetEdge = sheet.bodies[0].mesh.edges.findIndex(e => e.names.includes('n1.side1|n1.top'));
+  const matingPlates = await stateOf(
+    withNode(
+      withNode(
+        withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] }),
+        { kind: 'extrude', sketch: 0, height: 4 },
+      ),
+      { kind: 'sketch', plane: { origin: [0, 28, 4], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [70, 4] },
+    ),
+  );
+  const matingTwo = await stateOf(withNode(matingPlates.doc, { kind: 'extrude', sketch: 2, height: 30 }));
+  const mateEdge = matingTwo.bodies[1].mesh.edges.findIndex(e => e.names.some(n => n.includes('bottom')));
+  const mateFace = matingTwo.bodies[0].mesh.faces.findIndex(f => f.name.endsWith('.top'));
+  const crossingPlates = await stateOf(
+    withNode(
+      withNode(
+        withNode(
+          withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 60] }),
+          { kind: 'extrude', sketch: 0, height: 4 },
+        ),
+        { kind: 'sketch', plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }, profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      ),
+      { kind: 'extrude', sketch: 2, height: 4 },
+    ),
+  );
   // (Split to fit the bed takes a part of one body, on a printer: a 300 mm bar on the 256 mm FDM printer, AM6.)
   const bar = await stateOf({ ...rectanglePart(300, 40, 20), printer: 'fdm-256', process: 'fdm' });
   // (Hollowing takes one planar-faced body thick enough to hollow: a 40 × 30 × 20 box, AM7a.)
@@ -217,6 +241,9 @@ test('tool schemas: every buildable command is exposed and documented with the H
     }
     const ctx: Ctx = id === 'hollow' ? { doc: hollowable.doc, bodies: hollowable.bodies, selection: sel({}) } : id === 'lattice' ? { doc: hollowed.doc, bodies: hollowed.bodies, selection: sel({}) } : id === 'split-bed' ? { doc: bar.doc, bodies: bar.bodies, selection: sel({}) } : id === 'gear-mesh' ? { doc: geared.doc, bodies: geared.bodies, selection: sel({ bodies: [0] }) } : id === 'decimate' ? { doc: meshed.doc, bodies: meshed.bodies, selection: sel({ bodies: [0] }) }
       : id === 'sheet-flange' ? { doc: sheet.doc, bodies: sheet.bodies, selection: sel({ edges: [{ body: 0, edge: sheetEdge }] }) }
+      : id === 'tab-and-slot' ? { doc: matingTwo.doc, bodies: matingTwo.bodies, selection: sel({ edges: [{ body: 1, edge: mateEdge }], faces: [{ body: 0, face: mateFace }] }) }
+      : id === 'finger-joint' ? { doc: crossingPlates.doc, bodies: crossingPlates.bodies, selection: sel({ bodies: [0, 1] }) }
+      : id === 'dogbone' ? { doc: sheet.doc, bodies: sheet.bodies, selection: sel({ edges: [{ body: 0, edge: sheetEdge }] }) }
       : id === 'sheet-corner-relief' ? { doc: sheet.doc, bodies: sheet.bodies, selection: sel({ edges: [{ body: 0, edge: sheet.bodies[0].mesh.edges.findIndex(e => e.names.includes('n1.side0|n1.side1')) }] }) } : { doc: profile ? sketched : s.doc, bodies: s.bodies, selection: selections[id] ?? sel({ bodies: [0] }) };
     const cmd = commandById(id)!;
     assert.ok(cmd.available(ctx).ok, id);

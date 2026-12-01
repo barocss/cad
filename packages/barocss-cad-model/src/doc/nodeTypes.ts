@@ -382,6 +382,9 @@ type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleIns
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
   | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' } }
+  | { kind: 'tab-and-slot'; plateA: BodyRef; edges: [string]; plateB: BodyRef; faces: [string]; length: Dim; height: Dim; count?: number; pitch?: Dim; edgeOffset?: Dim; clearance?: Dim; through?: boolean; slotDepth?: Dim }
+  | { kind: 'finger-joint'; plateA: BodyRef; plateB: BodyRef; fingerCount?: number; fingerWidth?: Dim; clearance?: Dim; startWithTab?: boolean }
+  | { kind: 'dogbone'; parent: BodyRef; edges?: string[]; faces?: string[]; bitDiameter: Dim; style?: 'classic-dogbone' | 't-bone' | 'minimal'; flip?: boolean }
   | { kind: 'skeleton'; points: [Dim, Dim, Dim][]; segments: [number, number][]; name?: string; constraints?: BoundConstraint3D[] }
   | { kind: 'frame'; follows?: FrameFollows; points: [Dim, Dim, Dim][]; segments: ModelFrameSegment[]; bends?: ModelFrameBend[]; section: MemberSection; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; mirror?: boolean; up?: [number, number, number]; overrides?: FrameOverride[]; corners?: FrameCorners; trims?: FrameTrim[]; estimates?: string[] }
   | { kind: 'frame-member'; section: MemberSection; start: [Dim, Dim, Dim]; end: [Dim, Dim, Dim]; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; up?: [number, number, number]; estimates?: string[] }

@@ -499,6 +499,7 @@ export { bendAllowance, outsideSetback, bendDeduction, contourFlangeSection, she
 export type { SheetReport, SheetBendReport, ContourSection, ContourBend } from './frame-sheet/sheet-metal.js';
 export { flatPattern, flatPatternDxf, flatPatternError, includedBendAngle, isFlatPatternError } from './frame-sheet/sheet-flat.js';
 export type { FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatPatternOptions, FlatPatternErrorCode, FlatPatternDxfProfile, FlatPatternDxfOptions } from './frame-sheet/sheet-flat.js';
+export type { DogboneStyle } from './frame-sheet/joinery-dogbone.js';
 export { bendTableProblem, lookupBend, rowKFactor } from './frame-sheet/sheet-metal.js';
 export type { BendTable, BendTableRow, BendTableSource, BendTableUse } from './frame-sheet/sheet-metal.js';
 export { frameSection, anchorPoint, loopBox, frameSectionError, isFrameSectionError, FRAME_ANCHORS } from './frame-sheet/frame-section.js';

@@ -5,6 +5,7 @@
 | Code | Declared or raised in | For example |
 |---|---|---|
 | `[AFFINE]` | `core/error-codes.ts (declared)` | — |
+| `[AMBIGUOUS_INTERSECTION]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates intersect in … disconnected regions instead of a single seam |
 | `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
 | `[ARC]` | `core/error-codes.ts (declared)` | — |
 | `[ARC_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a curved end corner requires a two-member mitre |
@@ -51,6 +52,7 @@
 | `[CAPABILITY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: boundary binding proof unavailable: … |
 | `[CAP_END]` | `core/error-codes.ts (declared)`, `part` | member …'s … is cut by a …: a cap sits on a square end |
 | `[CHART]` | `core/error-codes.ts (declared)` | — |
+| `[CLEARANCE_TOO_LARGE]` | `core/error-codes.ts (declared)`, `frame-sheet` | finger width … mm cannot accommodate clearance … mm |
 | `[CLOSURE]` | `core/error-codes.ts (declared)` | — |
 | `[CODEC]` | `core/error-codes.ts (declared)` | — |
 | `[COILS_OVERLAP]` | `core/error-codes.ts (declared)` | — |
@@ -72,6 +74,7 @@
 | `[CORNER_ANGLE]` | `core/error-codes.ts (declared)`, `part` | point …: member … runs along member … |
 | `[CORNER_NOT_A_JOINT]` | `core/error-codes.ts (declared)`, `part` | point …: no member ends there |
 | `[CORNER_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the relief at … meets more than the plate's corner |
+| `[CORNER_NOT_CONCAVE]` | `core/error-codes.ts (declared)`, `frame-sheet` | edge … is convex; dogbone reliefs apply only to concave internal corners |
 | `[CORNER_NOT_SQUARE]` | `core/error-codes.ts (declared)`, `part` | the corner … is …°: corner reliefs are made at square corners yet |
 | `[COVERAGE]` | `core/error-codes.ts (declared)` | — |
 | `[CROSSING]` | `core/error-codes.ts (declared)` | — |
@@ -90,6 +93,7 @@
 | `[DIRECTORY]` | `core/error-codes.ts (declared)` | — |
 | `[DISTANCE]` | `core/error-codes.ts (declared)` | — |
 | `[DIVISION_ZERO]` | `core/error-codes.ts (declared)` | — |
+| `[DOGBONE_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet` | bit diameter … mm does not produce a valid corner relief on this pocket |
 | `[DOMAIN]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE_NAME]` | `core/error-codes.ts (declared)` | — |
@@ -145,6 +149,8 @@
 | `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `part` | … |
 | `[INVOLUTE_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[ISO]` | `core/error-codes.ts (declared)` | — |
+| `[JOINERY_IN_PIECES]` | `core/error-codes.ts (declared)`, `frame-sheet` | …: joinery cut leaves … disconnected bodies instead of one |
+| `[JOINERY_NON_PLANAR]` | `core/error-codes.ts (declared)`, `frame-sheet` | corner edge … must join two planar faces |
 | `[JSON]` | `core/error-codes.ts (declared)` | — |
 | `[KEYSEAT_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[KEY_FIT]` | `core/error-codes.ts (declared)` | — |
@@ -197,6 +203,9 @@
 | `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
 | `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
+| `[PLATES_DO_NOT_INTERSECT]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates must intersect to cut a finger joint |
+| `[PLATES_DO_NOT_MATE]` | `core/error-codes.ts (declared)`, `frame-sheet` | plate A's edge wall (…) does not face plate B's mating face … |
+| `[PLATES_PARALLEL]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates are parallel or coplanar; a finger joint requires crossing plates |
 | `[POSE]` | `core/error-codes.ts (declared)` | — |
 | `[PRISMATIC_SOLID]` | `core/error-codes.ts (declared)`, `features` | … |
 | `[PROFILE]` | `core/error-codes.ts (declared)` | — |
@@ -249,6 +258,8 @@
 | `[SHELL_WALL_UNION]` | `blend`, `core/error-codes.ts (declared)` | the wall's … slabs do not join in any order tried: … |
 | `[SKELETON_OVERLAP]` | `core/error-codes.ts (declared)`, `part` | segments … and … lie on one line and share … mm of it |
 | `[SLAB]` | `core/error-codes.ts (declared)` | — |
+| `[SLOT_OUTSIDE_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | tab … does not land inside plate B face … |
+| `[SLOT_TOO_DEEP]` | `core/error-codes.ts (declared)`, `frame-sheet` | blind slotDepth (… mm) must be strictly less than plate B thickness (… mm) |
 | `[SOLID]` | `core/error-codes.ts (declared)` | — |
 | `[SOLID_MASS]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[SOLVER]` | `core/error-codes.ts (declared)` | — |
@@ -271,6 +282,9 @@
 | `[SWEEP_SECTION_LAW]` | `brep`, `core/error-codes.ts (declared)`, `part` | Twist and scale need a fitted closed cubic rail. |
 | `[SWEEP_SELF_INTERSECTS]` | `brep`, `core/error-codes.ts (declared)` | The initial section crosses the rail curvature center. |
 | `[SYNTAX]` | `core/error-codes.ts (declared)` | — |
+| `[TABS_DO_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet` | edge length … mm with edgeOffset … mm cannot fit a … mm tab |
+| `[TABS_OVERLAP]` | `core/error-codes.ts (declared)`, `frame-sheet` | spacing … mm leaves no gap between … mm tabs |
+| `[TAB_EXCEEDS_SLOT]` | `core/error-codes.ts (declared)`, `frame-sheet` | tab protrusion (… mm) exceeds blind slotDepth (… mm) |
 | `[TANGENCY]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENT_FACES]` | `core/error-codes.ts (declared)` | — |
 | `[TARGET]` | `core/error-codes.ts (declared)` | — |

@@ -118,6 +118,9 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     }
     case 'sheet-base': return `Sheet plate T${n(node.thickness)}`;
     case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°`;
+    case 'tab-and-slot': return `Tab & Slot ${n(node.length)}×${n(node.height)}${node.count ? ` × ${node.count}` : node.pitch ? ` @ ${n(node.pitch)}` : ''}`;
+    case 'finger-joint': return `Finger Joint${node.fingerCount ? ` × ${node.fingerCount}` : node.fingerWidth ? ` ${n(node.fingerWidth)}` : ''}`;
+    case 'dogbone': return `Dogbone ${node.style === 't-bone' ? 'T-bone' : node.style === 'minimal' ? 'Minimal' : 'Classic'} Ø${n(node.bitDiameter)}`;
     case 'frame-member': return `Member ${sectionLabel(node.section, n)} · ${memberLength(node)}`;
     case 'frame': { const k = frameSegmentCount(nodes, node); return `Frame ${sectionLabel(node.section, n)} · ${k} member${k === 1 ? '' : 's'}${node.follows ? ` · on ${'part' in node.follows ? `${node.follows.part}'s sketch ${node.follows.sketch}` : 'skeleton' in node.follows ? `skeleton ${node.follows.skeleton + 1}` : `sketch ${node.follows.sketch + 1}`}` : ''}`; }
     case 'skeleton': return `Skeleton${node.name ? ` ${node.name}` : ''} · ${Array.isArray(node.points) ? node.points.length : 0} points, ${Array.isArray(node.segments) ? node.segments.length : 0} segments`;

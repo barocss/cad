@@ -63,6 +63,7 @@ import { shellOperation, brepBodies } from './part-shell.js';
 import { bandOperation } from './part-band.js';
 import { projectCurveOperation } from './part-project-curve.js';
 import { sheetOperation } from './part-sheet.js';
+import { joineryOperation } from './part-joinery.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder } from './part-exact-cylinder-bore.js';
@@ -1225,6 +1226,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
     case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': return sheetOperation(f, t, HELPERS);
+    case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
     case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
