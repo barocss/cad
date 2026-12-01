@@ -34,6 +34,7 @@ import type { RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendicularAnnularInletIfAdmitted, offsetExactPerpendicularAnnularOutletIfAdmitted, replaceExactPairedSweepEndIfAdmitted, replaceExactPairedSweepEndAfterOppositeIfAdmitted } from '../brep/exact-sweep.js';
 import { sweepSolid } from '../brep/sweep-solid.js';
+import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { validateCurve } from '../core/math.js';
 
 import { SIDE_TAG, type SideTags } from '../document/side-names.js';
@@ -1011,7 +1012,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       return () => {
         try {
           if (profiling) profiling.sweeps++;
-          return one({ kind: 'brep', brep: sweepSolid({ id: at, outer: loopPoints(sk.outer), holes: (sk.holes ?? []).map(loopPoints), xAxis, yAxis, path: curve }) });
+          const smooth = trySmoothSweepSolid({ id: at, outer: sk.outer, holes: sk.holes, xAxis, yAxis, path: curve, sideTags: sk.tags });
+          const brep = smooth ?? sweepSolid({ id: at, outer: loopPoints(sk.outer), holes: (sk.holes ?? []).map(loopPoints), xAxis, yAxis, path: curve });
+          return one({ kind: 'brep', brep });
         } catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
       };
     }

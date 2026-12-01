@@ -41,8 +41,8 @@ test('public XYZ interpolation connects to an open nonplanar holed sweep and pre
   const snapshot = evaluateCadPart(document), output = outputOf(snapshot, 'w');
   assert.deepEqual(snapshot.outputs.map(o => o.id), ['w']);
   assert.equal(output.feature, 'w');
-  // The sampled solid uses plane surfaces and line edges; the public representation is planar.
-  assert.equal(output.representation, 'planar');
+  // Open C1 3D sweeps emit smooth NURBS wall patches capped by planar ends; the public representation is curved.
+  assert.equal(output.representation, 'curved');
   assert.equal(output.bodyCount, 1);
   const brep = output.brep, report = checkBrep(brep);
   assert.equal(report.valid, true);

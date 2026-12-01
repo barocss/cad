@@ -32,7 +32,7 @@ function checkRoutes(snapshot, edited) {
   assert.deepEqual(snapshot.outputs.map(o => [o.id, o.feature]), [['w0', 'w0'], ['w1', 'w1']]);
   for (let i = 0; i < 2; i++) {
     const output = outputOf(snapshot, `w${i}`), brep = output.brep, report = checkBrep(brep);
-    assert.equal(output.representation, 'planar'); // The existing sweep is sampled and faceted.
+    assert.equal(output.representation, 'curved'); // Open C1 3D sweeps emit smooth NURBS wall patches (#1068).
     assert.equal(output.bodyCount, 1);
     assert.equal(report.valid, true);
     assert.deepEqual(report.issues, []);

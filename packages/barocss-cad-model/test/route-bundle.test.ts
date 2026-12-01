@@ -243,7 +243,7 @@ test('PB0 both copied sweeps feed real part conversion and native snapshots with
   for (const [i, member] of moved.routeBundles![0].members.entries()) {
     const g = curve(moved.direct!, member.curveObjectId); pointClose(evaluateCurve(g, 0.5), MIDPOINTS[i]);
     const output = outputOf(snapshot, member.sweepFeatureId), report = checkBrep(output.brep);
-    assert.equal(output.representation, 'planar'); assert.equal(output.bodyCount, 1); assert.equal(report.valid, true); assert.deepEqual(report.issues, []);
+    assert.equal(output.representation, 'curved'); assert.equal(output.bodyCount, 1); assert.equal(report.valid, true); assert.deepEqual(report.issues, []);
     assert.equal(output.brep.bodies[0].kind, 'solid'); assert.equal(output.brep.shells[0].closed, true);
     for (const [center, tangent] of [[g.controlPoints[0], [5, -3, 14]], [g.controlPoints[3], [0, 0, 1]]] as const) {
       const length = Math.hypot(...tangent), points = output.brep.vertices.map(v => v.point).filter(p => Math.abs(p.reduce((s, v, k) => s + (v - center[k]) * tangent[k], 0)) / length <= EPS);

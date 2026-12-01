@@ -218,7 +218,7 @@ test('a rounded oblique quarter arc keeps its native endpoints and single longit
   inspectQuarter(evaluateCadPart(document(rounded)).outputs[0], centre, radial, tangent, caps, roll);
 });
 
-test('exact sweep refuses unsupported paths and section topology and keeps omitted mode faceted', () => {
+test('exact sweep refuses unsupported paths and section topology and keeps omitted mode on general smooth sweep', () => {
   const line = { degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 30]], weights: [1, 1] };
   const unequal = { ...path, weights: [1, path.weights[1], 1.00001] };
   const wrongHeight = { ...path, controlPoints: [[25, 9, 4], [31, 17, 34], [13, -7, 24]] };
@@ -246,9 +246,9 @@ test('exact sweep refuses unsupported paths and section topology and keeps omitt
   refused(document(path, { ...rectangle, regions: [[{ kind: 'arc', start: [6, 0], center: [5, 0], direction: 'ccw' }]] }),
     'CAPABILITY', /without separate regions/);
   refused(document(path, sketch, 'other'), 'INPUT', /sweep mode must be/);
-  for (const legacy of [document(path, sketch, null), document(line, holed, null)]) {
-    const output = evaluateCadPart(legacy).outputs[0];
-    assert.deepEqual(output.brep.source, { family: 'mesh', id: 'w' });
+  for (const omitted of [document(path, sketch, null), document(line, holed, null)]) {
+    const output = evaluateCadPart(omitted).outputs[0];
+    assert.deepEqual(output.brep.source, { family: 'sweep-curve', id: 'w' });
     assert.ok(output.brep.faces.length > 4);
   }
 });
