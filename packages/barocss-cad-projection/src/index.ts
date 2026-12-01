@@ -33,6 +33,8 @@ export interface RenderOptions {
   faceGuideStyle?: FaceGuideStyle;
   /** Merge shared interior edges of same-color fill polygons and compact SVG coordinates to sub-pixel precision. Default: false. */
   compactFills?: boolean;
+  /** Emit semantic `data-item`, `data-face`, `data-edge-kind`, and `data-visible` attributes on SVG edges and fills. Default: false. */
+  semanticMetadata?: boolean;
 }
 interface Cell { id: string; projection: BrepProjection; fills?: readonly ProjectedFill[]; x: number; y: number; scale: number; ox: number; oy: number }
 function layout(doc: ProjectionDocument, options: RenderOptions) {
@@ -85,25 +87,73 @@ const inkOrder = (edges: BrepProjection['edges']) => edges.some(edge => edge.fac
   ? [...edges.filter(edge => edge.faceGuide), ...edges.filter(edge => !edge.faceGuide)] : edges;
 const inkCurves = (edge: ProjectedEdge, visible: boolean, guides: ReadonlyMap<ProjectedEdge, readonly ProjectedCurve[]>): readonly ProjectedCurve[] =>
   visible && edge.faceGuide ? guides.get(edge) ?? [] : edge.pieces.filter(piece => piece.ink !== false && piece.visible === visible).map(piece => piece.curve);
+
+function decodeItemPrefix(name: string): { item?: string; local: string } {
+  const slash = name.indexOf('/');
+  if (slash <= 0) return { local: name };
+  const raw = name.slice(0, slash);
+  try { return { item: decodeURIComponent(raw), local: name.slice(slash + 1) }; }
+  catch { return { item: raw, local: name.slice(slash + 1) }; }
+}
+
+function edgeFacesAttribute(edge: ProjectedEdge, local: string): string | undefined {
+  if (edge.guideSource?.kind === 'normal-region-guide' && edge.guideSource.face) {
+    return decodeItemPrefix(edge.guideSource.face).local;
+  }
+  if (edge.cylinder?.face) {
+    return decodeItemPrefix(edge.cylinder.face).local;
+  }
+  const stripped = local.replace(/~sil\d*$/, '');
+  if (!stripped || stripped === 'curve') return undefined;
+  if (stripped.includes('|')) {
+    const parts = stripped.split('|').filter(Boolean);
+    return parts.length ? parts.join(',') : undefined;
+  }
+  if (stripped !== local) return stripped;
+  return undefined;
+}
+
+function edgeKindAttribute(edge: ProjectedEdge): string {
+  if (edge.faceGuide) return 'face-guide';
+  if (edge.tangent) return 'tangent';
+  return edge.kind;
+}
+
+function edgeSemanticAttrs(edge: ProjectedEdge, visible: boolean): string {
+  const { item, local } = decodeItemPrefix(edge.name);
+  const face = edgeFacesAttribute(edge, local);
+  return `${item ? ` data-item="${xml(item)}"` : ''}${face ? ` data-face="${xml(face)}"` : ''} data-edge-kind="${xml(edgeKindAttribute(edge))}" data-visible="${visible ? 'true' : 'false'}"`;
+}
+
+function fillSemanticAttrs(doc: ProjectionDocument, color: string): string {
+  const matches = doc.fillSelections?.filter(receipt => receipt.color === color);
+  if (!matches?.length) return '';
+  const items = [...new Set(matches.map(r => r.item).filter((v): v is string => typeof v === 'string' && v.length > 0))];
+  const faces = [...new Set(matches.flatMap(r => r.faces).filter(v => v.length > 0))];
+  return `${items.length ? ` data-item="${xml(items.join(','))}"` : ''}${faces.length ? ` data-face="${xml(faces.join(','))}"` : ''}`;
+}
+
 /** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
 export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
   const { width, height, cells } = layout(doc, options);
+  const semantic = options.semanticMetadata === true;
   const groups = cells.map(cell => {
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
     const fillInk = cell.fills?.map(fill => {
+      const fillMeta = semantic ? fillSemanticAttrs(doc, fill.color) : '';
       if (options.compactFills) {
         const merged = compactFillPolygons(fill.polygons);
         if (!merged.length) return '';
         const decimals = compactDecimalsForScale(cell.scale);
         const cPair = (p: readonly number[]) => `${compactCoord(p[0], decimals)} ${compactCoord(p[1], decimals)}`;
-        return `<path fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${merged.map(polygon => `M${polygon.map(cPair).join('L')}Z`).join('')}"/>`;
+        return `<path${fillMeta} fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${merged.map(polygon => `M${polygon.map(cPair).join('L')}Z`).join('')}"/>`;
       }
-      return `<path fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`;
+      return `<path${fillMeta} fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`;
     }).join('') ?? '';
     let paths = '';
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;
-      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
+      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
     return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>`;

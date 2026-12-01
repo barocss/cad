@@ -84,7 +84,20 @@ export function SdkTypeCheck() {
   cad.redo();
   return (
     <>
-      <CadDrawing snapshot={cad.snapshot} view="iso" hiddenLines width={500} height={400} />
+      <CadDrawing
+        snapshot={cad.snapshot}
+        view="iso"
+        hiddenLines
+        semanticMetadata
+        width={500}
+        height={400}
+        onEdgeClick={hit => { void hit.edge; void hit.edgeKind; void hit.visible; }}
+        onEdgeHover={hit => { void hit?.item; }}
+        onItemClick={hit => { void hit.kind; void hit.item; }}
+        onItemHover={hit => { void hit?.faces; }}
+        onFaceClick={hit => { void hit.face; void hit.source; }}
+        onFaceHover={hit => { void hit?.view; }}
+      />
       <CadViewport snapshot={cad.snapshot} width={640} height={480} />
     </>
   );

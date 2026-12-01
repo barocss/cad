@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { loadSource } from './compile.mjs';
 
@@ -208,6 +209,125 @@ test('<CadDrawing /> embeds precision 2D HLR SVG from a CadPartSnapshot', async 
     }),
   );
   assert.ok(host.container.querySelector('[data-empty="yes"]'));
+});
+
+test('<CadDrawing /> supports interactive edge/item/face click & hover callbacks and SSR semantic metadata', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(
+    h(dsl.Part, null,
+      h(dsl.Box, { id: 'plate', width: 40, depth: 30, height: 10 }),
+    ),
+  );
+  const topFace = snapshot.outputs[0].brep.faces.find(f => f.name?.endsWith('.top'));
+  assert.ok(topFace);
+
+  // SSR renders semantic SVG metadata cleanly without DOM interaction
+  const ssrHtml = renderToStaticMarkup(
+    h(sdk.CadDrawing, {
+      snapshot,
+      view: 'iso',
+      hiddenLines: true,
+      semanticMetadata: true,
+      fills: [{ item: 'plate', face: topFace.name, color: '#cfe0ff' }],
+    }),
+  );
+  assert.ok(ssrHtml.includes('data-item="plate"'));
+  assert.ok(ssrHtml.includes('data-edge-kind='));
+  assert.ok(ssrHtml.includes('data-visible="true"'));
+  assert.ok(ssrHtml.includes(`data-face="${topFace.id}"`));
+
+  // Interactive DOM event delegation auto-enables semantic metadata
+  const edgeClicks = [];
+  const edgeHovers = [];
+  const itemClicks = [];
+  const itemHovers = [];
+  const faceClicks = [];
+  const faceHovers = [];
+
+  await host.render(
+    h(sdk.CadDrawing, {
+      snapshot,
+      view: 'iso',
+      hiddenLines: true,
+      fills: [{ item: 'plate', face: topFace.name, color: '#cfe0ff' }],
+      onEdgeClick: hit => edgeClicks.push(hit),
+      onEdgeHover: hit => edgeHovers.push(hit),
+      onItemClick: hit => itemClicks.push(hit),
+      onItemHover: hit => itemHovers.push(hit),
+      onFaceClick: hit => faceClicks.push(hit),
+      onFaceHover: hit => faceHovers.push(hit),
+    }),
+  );
+
+  const wrapper = host.container.querySelector('[data-cad-drawing="ready"]');
+  const edgePath = wrapper.querySelector('g[data-edge][data-visible="true"] path');
+  const fillPath = wrapper.querySelector('path[data-face][fill="#cfe0ff"]');
+  const bgRect = wrapper.querySelector('rect');
+  assert.ok(edgePath, 'expected visible semantic edge path');
+  assert.ok(fillPath, 'expected semantic fill path');
+  assert.ok(bgRect, 'expected background rect');
+
+  // Click edge -> fires edge, item, and face click callbacks with rich metadata
+  await React.act(async () => {
+    edgePath.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  });
+  assert.equal(edgeClicks.length, 1);
+  assert.equal(edgeClicks[0].item, 'plate');
+  assert.equal(edgeClicks[0].view, 'iso');
+  assert.equal(edgeClicks[0].visible, true);
+  assert.ok(edgeClicks[0].edge.startsWith('plate/'));
+  assert.ok(edgeClicks[0].faces.length >= 1);
+  assert.equal(itemClicks.length, 1);
+  assert.equal(itemClicks[0].kind, 'edge');
+  assert.equal(itemClicks[0].item, 'plate');
+  assert.equal(faceClicks.length, 1);
+  assert.equal(faceClicks[0].source, 'edge');
+
+  // Click fill -> fires fill item & face click without firing edge click
+  await React.act(async () => {
+    fillPath.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  });
+  assert.equal(edgeClicks.length, 1);
+  assert.equal(itemClicks.length, 2);
+  assert.equal(itemClicks[1].kind, 'fill');
+  assert.equal(itemClicks[1].item, 'plate');
+  assert.equal(faceClicks.length, 2);
+  assert.equal(faceClicks[1].source, 'fill');
+  assert.equal(faceClicks[1].face, topFace.id);
+
+  // Hover edge twice (deduped), move to background (clears to null), hover fill, then mouseleave (clears to null)
+  await React.act(async () => {
+    edgePath.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+    edgePath.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+  });
+  assert.equal(edgeHovers.length, 1);
+  assert.equal(edgeHovers[0]?.item, 'plate');
+  assert.equal(itemHovers.length, 1);
+  assert.equal(itemHovers[0]?.kind, 'edge');
+
+  await React.act(async () => {
+    bgRect.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+  });
+  assert.equal(edgeHovers.length, 2);
+  assert.equal(edgeHovers[1], null);
+  assert.equal(itemHovers.length, 2);
+  assert.equal(itemHovers[1], null);
+
+  await React.act(async () => {
+    fillPath.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+  });
+  assert.equal(itemHovers.length, 3);
+  assert.equal(itemHovers[2]?.kind, 'fill');
+  assert.equal(faceHovers.at(-1)?.source, 'fill');
+
+  await React.act(async () => {
+    wrapper.dispatchEvent(new window.MouseEvent('mouseout', { bubbles: true }));
+  });
+  assert.equal(itemHovers.at(-1), null);
+  assert.equal(faceHovers.at(-1), null);
 });
 
 test('<CadViewport /> encapsulates viewer mount, mesh loading, resize, and unmount cleanup', async t => {

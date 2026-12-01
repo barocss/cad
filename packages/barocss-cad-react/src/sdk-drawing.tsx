@@ -1,6 +1,8 @@
 /**
  * `<CadDrawing />` — Embeddable 2D hidden-line-removal (HLR) SVG drawing component
- * backed by `@barocss/cad-projection` (`projectGeometry` + `renderSvg`).
+ * backed by `@barocss/cad-projection` (`projectGeometry` + `renderSvg`), with
+ * optional semantic metadata (`data-item`, `data-face`, `data-edge-kind`, `data-visible`)
+ * and interactive click/hover event delegation.
  */
 import * as React from 'react';
 import type { Brep, CadPartSnapshot, HiddenLineView } from '@barocss/cad';
@@ -19,6 +21,38 @@ import {
   type ViewId,
 } from '@barocss/cad-projection';
 
+export type CadDrawingEdgeKind = 'line' | 'circle' | 'curve' | 'silhouette' | 'tangent' | 'face-guide';
+
+export interface CadDrawingEdgeHit {
+  readonly edge: string;
+  readonly item?: string;
+  readonly faces: readonly string[];
+  readonly edgeKind?: CadDrawingEdgeKind;
+  readonly visible?: boolean;
+  readonly view?: string;
+}
+
+export interface CadDrawingItemHit {
+  readonly item: string;
+  readonly kind: 'edge' | 'fill';
+  readonly edge?: string;
+  readonly faces: readonly string[];
+  readonly view?: string;
+}
+
+export interface CadDrawingFaceHit {
+  readonly face: string;
+  readonly item?: string;
+  readonly source: 'fill' | 'edge';
+  readonly view?: string;
+}
+
+export interface CadDrawingHit {
+  readonly edge: CadDrawingEdgeHit | null;
+  readonly item: CadDrawingItemHit | null;
+  readonly face: CadDrawingFaceHit | null;
+}
+
 export interface CadDrawingRenderInput {
   readonly snapshot?: CadPartSnapshot | null;
   readonly brep?: Brep | null;
@@ -34,6 +68,8 @@ export interface CadDrawingRenderInput {
   readonly padding?: number;
   readonly faceGuideStyle?: FaceGuideStyle;
   readonly compactFills?: boolean;
+  /** Emit semantic `data-item`, `data-face`, `data-edge-kind`, `data-visible` attributes in SVG. */
+  readonly semanticMetadata?: boolean;
   readonly fills?: readonly SceneFillSelection[];
   readonly segmentsPerQuarter?: number;
   readonly chordTolerance?: number;
@@ -53,6 +89,125 @@ export interface CadDrawingProps extends CadDrawingRenderInput {
   readonly fallback?: React.ReactNode;
   readonly onProjected?: (document: GeometryProjectionDocument, svg: string) => void;
   readonly onError?: (error: Error) => void;
+  readonly onEdgeClick?: (hit: CadDrawingEdgeHit, event: React.MouseEvent<HTMLDivElement>) => void;
+  readonly onEdgeHover?: (hit: CadDrawingEdgeHit | null, event: React.MouseEvent<HTMLDivElement>) => void;
+  readonly onItemClick?: (hit: CadDrawingItemHit, event: React.MouseEvent<HTMLDivElement>) => void;
+  readonly onItemHover?: (hit: CadDrawingItemHit | null, event: React.MouseEvent<HTMLDivElement>) => void;
+  readonly onFaceClick?: (hit: CadDrawingFaceHit, event: React.MouseEvent<HTMLDivElement>) => void;
+  readonly onFaceHover?: (hit: CadDrawingFaceHit | null, event: React.MouseEvent<HTMLDivElement>) => void;
+}
+
+const VALID_EDGE_KINDS = new Set<string>(['line', 'circle', 'curve', 'silhouette', 'tangent', 'face-guide']);
+
+function splitCsv(value: string | null): string[] {
+  if (!value) return [];
+  return value.split(',').map(v => v.trim()).filter(Boolean);
+}
+
+function decodeEdgeItemFallback(edgeName: string): string | undefined {
+  const slash = edgeName.indexOf('/');
+  if (slash <= 0) return undefined;
+  const raw = edgeName.slice(0, slash);
+  try { return decodeURIComponent(raw); }
+  catch { return raw; }
+}
+
+interface AttrElement {
+  hasAttribute(name: string): boolean;
+  getAttribute(name: string): string | null;
+  readonly parentElement: AttrElement | null;
+}
+
+function isAttrElement(node: unknown): node is AttrElement {
+  return Boolean(
+    node
+    && typeof node === 'object'
+    && typeof (node as AttrElement).hasAttribute === 'function'
+    && typeof (node as AttrElement).getAttribute === 'function',
+  );
+}
+
+function findAncestorWithAttr(node: EventTarget | null, attr: string, stopAt?: Element | null): AttrElement | null {
+  let current: AttrElement | null = isAttrElement(node) ? node : null;
+  while (current && current !== (stopAt as unknown as AttrElement | null)) {
+    if (current.hasAttribute(attr)) return current;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+/**
+ * Extracts semantic edge, item, and face hit metadata from an SVG DOM event target
+ * rendered with `semanticMetadata: true` (or any `data-edge` stroke group).
+ */
+export function extractDrawingHit(target: EventTarget | null, stopAt?: Element | null): CadDrawingHit {
+  const viewEl = findAncestorWithAttr(target, 'data-view', stopAt);
+  const view = viewEl?.getAttribute('data-view') ?? undefined;
+
+  const edgeEl = findAncestorWithAttr(target, 'data-edge', stopAt);
+  if (edgeEl) {
+    const edge = edgeEl.getAttribute('data-edge') ?? '';
+    const item = edgeEl.getAttribute('data-item') ?? decodeEdgeItemFallback(edge);
+    const faces = splitCsv(edgeEl.getAttribute('data-face'));
+    const rawKind = edgeEl.getAttribute('data-edge-kind');
+    const edgeKind = rawKind && VALID_EDGE_KINDS.has(rawKind) ? (rawKind as CadDrawingEdgeKind) : undefined;
+    const rawVisible = edgeEl.getAttribute('data-visible');
+    const visible = rawVisible === 'true' ? true : rawVisible === 'false' ? false : undefined;
+
+    const edgeHit: CadDrawingEdgeHit = {
+      edge,
+      ...(item !== undefined ? { item } : {}),
+      faces,
+      ...(edgeKind !== undefined ? { edgeKind } : {}),
+      ...(visible !== undefined ? { visible } : {}),
+      ...(view !== undefined ? { view } : {}),
+    };
+    const itemHit: CadDrawingItemHit | null = item !== undefined
+      ? {
+        item,
+        kind: 'edge',
+        edge,
+        faces,
+        ...(view !== undefined ? { view } : {}),
+      }
+      : null;
+    const faceHit: CadDrawingFaceHit | null = faces.length > 0
+      ? {
+        face: faces[0],
+        ...(item !== undefined ? { item } : {}),
+        source: 'edge',
+        ...(view !== undefined ? { view } : {}),
+      }
+      : null;
+    return { edge: edgeHit, item: itemHit, face: faceHit };
+  }
+
+  const faceEl = findAncestorWithAttr(target, 'data-face', stopAt);
+  const itemEl = findAncestorWithAttr(target, 'data-item', stopAt);
+  const fillEl = faceEl ?? itemEl;
+  if (fillEl) {
+    const item = fillEl.getAttribute('data-item') ?? itemEl?.getAttribute('data-item') ?? undefined;
+    const faces = splitCsv(fillEl.getAttribute('data-face'));
+    const itemHit: CadDrawingItemHit | null = item !== undefined
+      ? {
+        item,
+        kind: 'fill',
+        faces,
+        ...(view !== undefined ? { view } : {}),
+      }
+      : null;
+    const faceHit: CadDrawingFaceHit | null = faces.length > 0
+      ? {
+        face: faces[0],
+        ...(item !== undefined ? { item } : {}),
+        source: 'fill',
+        ...(view !== undefined ? { view } : {}),
+      }
+      : null;
+    return { edge: null, item: itemHit, face: faceHit };
+  }
+
+  return { edge: null, item: null, face: null };
 }
 
 function collectProjectionItems(input: CadDrawingRenderInput): ProjectionItem[] {
@@ -109,14 +264,28 @@ export function renderCadDrawingSvg(input: CadDrawingRenderInput): CadDrawingRen
     ...(input.hiddenLines !== undefined ? { hiddenLines: input.hiddenLines } : {}),
     ...(input.faceGuideStyle !== undefined ? { faceGuideStyle: input.faceGuideStyle } : {}),
     ...(input.compactFills !== undefined ? { compactFills: input.compactFills } : {}),
+    ...(input.semanticMetadata !== undefined ? { semanticMetadata: input.semanticMetadata } : {}),
   };
 
   const svg = renderSvg(document, renderOptions);
   return { document, svg };
 }
 
+function edgeHitKey(hit: CadDrawingEdgeHit | null): string | null {
+  return hit ? `${hit.view ?? ''}\0${hit.edge}\0${hit.visible ?? ''}` : null;
+}
+
+function itemHitKey(hit: CadDrawingItemHit | null): string | null {
+  return hit ? `${hit.view ?? ''}\0${hit.kind}\0${hit.item}` : null;
+}
+
+function faceHitKey(hit: CadDrawingFaceHit | null): string | null {
+  return hit ? `${hit.view ?? ''}\0${hit.source}\0${hit.item ?? ''}\0${hit.face}` : null;
+}
+
 /**
- * Embeds a precision 2D HLR engineering drawing SVG rendered by `@barocss/cad-projection`.
+ * Embeds a precision 2D HLR engineering drawing SVG rendered by `@barocss/cad-projection`,
+ * with optional interactive click and hover event delegation over semantic SVG entities.
  */
 export function CadDrawing({
   snapshot,
@@ -133,6 +302,7 @@ export function CadDrawing({
   padding,
   faceGuideStyle,
   compactFills,
+  semanticMetadata,
   fills,
   segmentsPerQuarter,
   chordTolerance,
@@ -144,7 +314,18 @@ export function CadDrawing({
   fallback = null,
   onProjected,
   onError,
+  onEdgeClick,
+  onEdgeHover,
+  onItemClick,
+  onItemHover,
+  onFaceClick,
+  onFaceHover,
 }: CadDrawingProps): React.ReactElement | null {
+  const hasInteractive = Boolean(
+    onEdgeClick || onEdgeHover || onItemClick || onItemHover || onFaceClick || onFaceHover,
+  );
+  const effectiveSemanticMetadata = semanticMetadata ?? (hasInteractive ? true : undefined);
+
   const computed = React.useMemo<
     | { readonly status: 'empty' }
     | { readonly status: 'ready'; readonly result: CadDrawingRenderResult }
@@ -166,6 +347,7 @@ export function CadDrawing({
         padding,
         faceGuideStyle,
         compactFills,
+        semanticMetadata: effectiveSemanticMetadata,
         fills,
         segmentsPerQuarter,
         chordTolerance,
@@ -192,6 +374,7 @@ export function CadDrawing({
     padding,
     faceGuideStyle,
     compactFills,
+    effectiveSemanticMetadata,
     fills,
     segmentsPerQuarter,
     chordTolerance,
@@ -204,13 +387,81 @@ export function CadDrawing({
   const onErrorRef = React.useRef(onError);
   onErrorRef.current = onError;
 
+  const hoverKeysRef = React.useRef<{ edge: string | null; item: string | null; face: string | null }>({
+    edge: null,
+    item: null,
+    face: null,
+  });
+
   React.useEffect(() => {
+    hoverKeysRef.current = { edge: null, item: null, face: null };
     if (computed.status === 'ready') {
       onProjectedRef.current?.(computed.result.document, computed.result.svg);
     } else if (computed.status === 'error') {
       onErrorRef.current?.(computed.error);
     }
   }, [computed]);
+
+  const handleClick = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!onEdgeClick && !onItemClick && !onFaceClick) return;
+      const hit = extractDrawingHit(event.target, event.currentTarget);
+      if (hit.edge && onEdgeClick) onEdgeClick(hit.edge, event);
+      if (hit.face && onFaceClick) onFaceClick(hit.face, event);
+      if (hit.item && onItemClick) onItemClick(hit.item, event);
+    },
+    [onEdgeClick, onItemClick, onFaceClick],
+  );
+
+  const handleMouseMove = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!onEdgeHover && !onItemHover && !onFaceHover) return;
+      const hit = extractDrawingHit(event.target, event.currentTarget);
+      const prev = hoverKeysRef.current;
+
+      if (onEdgeHover) {
+        const nextKey = edgeHitKey(hit.edge);
+        if (nextKey !== prev.edge) {
+          prev.edge = nextKey;
+          onEdgeHover(hit.edge, event);
+        }
+      }
+      if (onFaceHover) {
+        const nextKey = faceHitKey(hit.face);
+        if (nextKey !== prev.face) {
+          prev.face = nextKey;
+          onFaceHover(hit.face, event);
+        }
+      }
+      if (onItemHover) {
+        const nextKey = itemHitKey(hit.item);
+        if (nextKey !== prev.item) {
+          prev.item = nextKey;
+          onItemHover(hit.item, event);
+        }
+      }
+    },
+    [onEdgeHover, onItemHover, onFaceHover],
+  );
+
+  const handleMouseLeave = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const prev = hoverKeysRef.current;
+      if (onEdgeHover && prev.edge !== null) {
+        prev.edge = null;
+        onEdgeHover(null, event);
+      }
+      if (onFaceHover && prev.face !== null) {
+        prev.face = null;
+        onFaceHover(null, event);
+      }
+      if (onItemHover && prev.item !== null) {
+        prev.item = null;
+        onItemHover(null, event);
+      }
+    },
+    [onEdgeHover, onItemHover, onFaceHover],
+  );
 
   if (computed.status === 'empty') {
     return fallback ? <>{fallback}</> : null;
@@ -236,6 +487,9 @@ export function CadDrawing({
       role="img"
       aria-label={title ?? 'CAD 2D Drawing'}
       data-cad-drawing="ready"
+      onClick={onEdgeClick || onItemClick || onFaceClick ? handleClick : undefined}
+      onMouseMove={onEdgeHover || onItemHover || onFaceHover ? handleMouseMove : undefined}
+      onMouseLeave={onEdgeHover || onItemHover || onFaceHover ? handleMouseLeave : undefined}
       dangerouslySetInnerHTML={{ __html: computed.result.svg }}
     />
   );
