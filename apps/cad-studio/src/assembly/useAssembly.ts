@@ -168,8 +168,9 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     const mate: Mate = { id: nextMateId(doc, mates.length + 1), kind, a: first.ref, b: second.ref, ...(kind === 'distance' ? { distance: d.distance } : {}), ...(kind === 'angle' ? { angle: d.angle } : {}), ...(kind !== 'concentric' && d.flip ? { flip: true } : {}) };
     const why = mateRefusal(mate, fa, fb);
     if (why) return { ...d, picks: [d.picks[0]], error: why };
+    const beforeProblems = new Set(solve(instances, mates).problems.map(p => p.mate));
     const r = solve(instances, [...mates, mate]);
-    const problem = r.problems.find(p => p.mate === mate.id) ?? (mate.kind === 'fastened' || mate.kind === 'ball' || mate.kind === 'universal' || mate.kind === 'cylindrical' || mates.some(m => m.kind === 'universal' || m.kind === 'cylindrical') ? r.problems[0] : undefined);
+    const problem = r.problems.find(p => p.mate === mate.id) ?? r.problems.find(p => !beforeProblems.has(p.mate));
     if (r.pending) return { ...d, picks: [d.picks[0]], error: 'The parts’ faces are still being read. Click the face again in a moment.' };
     if (problem) return { ...d, picks: [d.picks[0]], error: problem.reason };
     const patternWhy = patternMateRefusal(doc, mate, [...mates, mate], r.instances, tableFor);
@@ -244,8 +245,9 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     const next = mates.map(m => m.id === id ? mate : m);
     const why = mateRefusal(mate, faceOf(mate.a), faceOf(mate.b));
     if (why) return why;
-    const r = solve(instances, next), problem = r.problems.find(p => p.mate === id) ?? (next.some(m => m.kind === 'fastened' || m.kind === 'ball' || m.kind === 'universal' || m.kind === 'cylindrical') ? r.problems[0] : undefined);
-    if ((mate.kind === 'fastened' || mate.kind === 'ball' || mate.kind === 'universal' || mate.kind === 'cylindrical') && r.pending) return FACES_PENDING;
+    const beforeProblems = new Set(solve(instances, mates).problems.map(p => p.mate));
+    const r = solve(instances, next), problem = r.problems.find(p => p.mate === id) ?? r.problems.find(p => !beforeProblems.has(p.mate));
+    if (r.pending) return FACES_PENDING;
     if (problem) return problem.reason;
     const patternWhy = patternMateRefusal(doc, mate, next, r.instances, tableFor);
     if (patternWhy) return patternWhy;
@@ -266,13 +268,20 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
       const driven = drivenRefusal(doc, part, 'it never moves for a lock; lock another part to it.') ?? seedMateRefusal(doc, part, to);
       if (driven) return driven.message;
       const mate: Mate = { id: nextMateId(doc, mates.length + 1), kind: 'lock', a: { part: to, face: '' }, b: { part, face: '' }, rel: lockRel(a ?? null, b) };
-      const r = solve(instances, [...mates, mate]), problem = r.problems.find(p => p.mate === mate.id) ?? (mates.some(m => m.kind === 'universal' || m.kind === 'cylindrical') ? r.problems[0] : undefined);
+      const beforeProblems = new Set(solve(instances, mates).problems.map(p => p.mate));
+      const r = solve(instances, [...mates, mate]), problem = r.problems.find(p => p.mate === mate.id) ?? r.problems.find(p => !beforeProblems.has(p.mate));
+      if (r.pending) return FACES_PENDING;
       if (problem) return problem.reason;
       const patternWhy = patternMateRefusal(doc, mate, [...mates, mate], r.instances, tableFor);
       if (patternWhy) return patternWhy;
       commit(r.instances, [...mates, mate]); setSelected(mate.id); return null;
     },
-    remove: id => { commit(instances, mates.filter(m => m.id !== id)); if (selected === id) setSelected(null); },
+    remove: id => {
+      const next = mates.filter(m => m.id !== id);
+      const r = next.length && !facesPending() ? solve(instances, next) : null;
+      commit(r && !r.pending ? r.instances : instances, next);
+      if (selected === id) setSelected(null);
+    },
     ground: (id, on) => {
       if (facesPending()) return FACES_PENDING;
       const by = mates.filter(m => hostOf(m.b.part) === id);

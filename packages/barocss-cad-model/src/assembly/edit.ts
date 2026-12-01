@@ -186,7 +186,9 @@ export function lockPart(doc: StudioDoc, o: { part: string; to: string }): Mated
   if (fixed(b)) { if (fixed(a)) throw bothFixedRefusal(doc, a, b, 'MATE_BOTH_FIXED', 'Both parts are fixed (the base part and grounded parts never move): one of them must be free.'); [a, b] = [b, a]; }
   const at = (p: string) => instances.find(i => i.id === p) ?? null;
   const mate: Mate = { id: nextMateId(doc), kind: 'lock', a: { part: a, face: '' }, b: { part: b, face: '' }, rel: lockRel(a === BASE ? null : at(a), at(b)!) };
-  const list = [...mates, mate], r = solveAssembly(instances, list, tablesFor(doc), instances), problem = r.problems.find(p => p.mate === mate.id) ?? (list.some(m => m.kind === 'fastened' || m.kind === 'ball' || m.kind === 'universal' || m.kind === 'cylindrical') ? r.problems[0] : undefined);
+  const list = [...mates, mate], tables = tablesFor(doc);
+  const beforeProblems = new Set(solveAssembly(instances, mates, tables, instances).problems.map(p => p.mate));
+  const r = solveAssembly(instances, list, tables, instances), problem = r.problems.find(p => p.mate === mate.id) ?? r.problems.find(p => !beforeProblems.has(p.mate));
   if (problem) throw refusal('MATE_UNMET', problem.reason, { mate: mate.id });
   const solved = solveDoc({ ...doc, instances: r.instances, mates: list }, instances), loose = unsettledRefusal(solved.problems, mate.id, doc, a, b);
   if (loose) throw loose;
@@ -221,7 +223,8 @@ function mated(doc: StudioDoc, mate: Mate, list: Mate[]): Mated {
   mateFacesOf(mate, { a: fa!, b: fb! }); // Preserve the connector refusal code at the editing boundary.
   const why = mateRefusal(mate, fa, fb);
   if (why) throw refusal('MATE_FACES', `${why}${fa && fb ? ` (these faces admit: ${mateKindsOf({ a: mate.a, b: mate.b }, { a: fa, b: fb }).join(', ')})` : ''}`);
-  const r = solveAssembly(instances, list, tables, instances), problem = r.problems.find(p => p.mate === mate.id) ?? (list.some(m => m.kind === 'fastened' || m.kind === 'ball' || m.kind === 'universal' || m.kind === 'cylindrical') ? r.problems[0] : undefined);
+  const beforeProblems = new Set(solveAssembly(instances, doc.mates ?? [], tables, instances).problems.map(p => p.mate));
+  const r = solveAssembly(instances, list, tables, instances), problem = r.problems.find(p => p.mate === mate.id) ?? r.problems.find(p => !beforeProblems.has(p.mate));
   if (problem) throw refusal('MATE_UNMET', problem.reason, { mate: mate.id });
   const solved = solveDoc({ ...doc, instances: r.instances, mates: list }, instances), loose = unsettledRefusal(solved.problems, mate.id, doc, hostOf(mate.a.part), hostOf(mate.b.part));
   if (loose) throw loose;
