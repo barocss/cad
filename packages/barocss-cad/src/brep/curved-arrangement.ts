@@ -625,13 +625,13 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
   // Vertices with a tolerance grid (integer cell keys avoid string allocations in hot lookups).
   const points: XY[] = [], grid = new Map<number, number[]>(), fallbackGrid = new Map<string, number[]>(), cell = eps * 64;
   const GRID_BIAS = 33554432, GRID_STRIDE = 67108864;
+  const inIntGrid = (cx: number, cy: number) => cx >= -GRID_BIAS && cx < GRID_BIAS && cy >= -GRID_BIAS && cy < GRID_BIAS;
   const vid = (p: XY) => {
     // (Neighbour cells only where p lies within 2 eps of their side: a cell is 64 eps wide, the rest hold no point within
     // eps. The same first point as a look at all nine.)
     const px = p[0], py = p[1], gx = Math.floor(px / cell), gy = Math.floor(py / cell), r = 2 * eps;
     const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0, y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
-    const useIntKey = gx >= -GRID_BIAS + 1 && gx < GRID_BIAS - 1 && gy >= -GRID_BIAS + 1 && gy < GRID_BIAS - 1;
-    if (useIntKey) {
+    if (gx + x0 >= -GRID_BIAS && gx + x1 < GRID_BIAS && gy + y0 >= -GRID_BIAS && gy + y1 < GRID_BIAS) {
       for (let i = x0; i <= x1; i++) {
         const base = (gx + i + GRID_BIAS) * GRID_STRIDE + gy + GRID_BIAS;
         for (let j = y0; j <= y1; j++) {
@@ -644,8 +644,22 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
       const g = grid.get(key); if (g) g.push(v); else grid.set(key, [v]);
       return v;
     }
-    for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) { const g = fallbackGrid.get((gx + i) + ',' + (gy + j)); if (g) for (const v of g) if (Math.hypot(points[v][0] - px, points[v][1] - py) <= eps) return v; }
-    const v = points.length; points.push(p); const k = gx + ',' + gy, g = fallbackGrid.get(k); if (g) g.push(v); else fallbackGrid.set(k, [v]); return v;
+    for (let i = x0; i <= x1; i++) {
+      const cx = gx + i;
+      for (let j = y0; j <= y1; j++) {
+        const cy = gy + j;
+        const g = inIntGrid(cx, cy) ? grid.get((cx + GRID_BIAS) * GRID_STRIDE + (cy + GRID_BIAS)) : fallbackGrid.get(cx + ',' + cy);
+        if (g) for (let k = 0; k < g.length; k++) { const v = g[k]; if (Math.hypot(points[v][0] - px, points[v][1] - py) <= eps) return v; }
+      }
+    }
+    const v = points.length; points.push(p);
+    if (inIntGrid(gx, gy)) {
+      const key = (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS);
+      const g = grid.get(key); if (g) g.push(v); else grid.set(key, [v]);
+    } else {
+      const k = gx + ',' + gy, g = fallbackGrid.get(k); if (g) g.push(v); else fallbackGrid.set(k, [v]);
+    }
+    return v;
   };
   const cuts = pieces.map(p => [segStart(p.seg), segEnd(p.seg)]);
   // (A general curve's box is its samples' padded by its longest chord: the samples' own box missed a cut that ends on
