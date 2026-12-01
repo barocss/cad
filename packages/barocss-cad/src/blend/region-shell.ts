@@ -16,6 +16,7 @@
 // shell is the original body within them. Refused by name: a sharp edge between two regions, a plane that does not
 // bound the body beside a region, a face of another kind, an opened face beside a region that is not a plane.
 import { BrepError, buildBrep, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace, withCavities } from '../brep/brep-glue.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
@@ -28,7 +29,7 @@ import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
 
-const refuse = (detail: string): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`); };
+const refuse = (detail: string, diagnostic?: KernelDiagnostic): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`, undefined, undefined, diagnostic); };
 /** How far a slab reaches out of the body, in walls (the slab route's). */
 const OUT = 1.37;
 
@@ -37,7 +38,12 @@ export function regionShell(body: Brep, t: number, open: ReadonlySet<string>, id
   try { return shellBy(body, t, open, id); }
   catch (cause) {
     if (cause instanceof BrepError && /CAPABILITY: shell:/.test(cause.message)) throw cause;
-    return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`);
+    return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`, {
+      diagnosticCode: 'SHELL_NOT_CLOSED',
+      measured: t,
+      unit: 'mm',
+      recoveryHint: 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.',
+    });
   }
 }
 
@@ -128,17 +134,37 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     if (flat && bounds(p0!.n, p0!.o)) { for (const f of fs) bandOf.set(f.id, bands.length); bands.push({ n: p0!.n, o: p0!.o, faces: fs }); continue; }
     // (A plane the body crosses — a step, a pocket — is a region of its own: its sharp edges must border bands.)
     if (flat) for (const f of fs) crossed.add(f.id);
-    for (const f of fs) if (!offsetable.get(f.id)) refuse(`[SHELL_FACE_KIND] face ${f.name ?? f.id} is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet`);
+    for (const f of fs) if (!offsetable.get(f.id)) {
+      const faceId = f.name ?? f.id;
+      refuse(`[SHELL_FACE_KIND] face ${faceId} is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet`, {
+        diagnosticCode: 'SHELL_FACE_KIND',
+        entityIds: [faceId],
+        recoveryHint: `Shell cannot offset face ${faceId} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
+      });
+    }
     for (const f of fs) regionOf.set(f.id, regions.length);
     regions.push(new Set(fs.map(f => f.id)));
   }
   for (const { e, a, b } of sharp) {
     if (bandOf.has(a.id) || bandOf.has(b.id)) continue;
     const at = facesOf.get(e) && body.edges.find(x => x.id === e), p = at ? evaluateCurve(at.curve, (curveDomain(at.curve)[0] + curveDomain(at.curve)[1]) / 2) : [0, 0, 0];
+    const loc: [number, number, number] = [+p[0].toFixed(4), +p[1].toFixed(4), +p[2].toFixed(4)];
     const flatOne = [a, b].find(f => crossed.has(f.id));
-    refuse(flatOne
-      ? `[SHELL_PLANE_NOT_BOUNDING] face ${flatOne.name ?? flatOne.id} is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet`
-      : `[SHELL_REGIONS_SHARP] faces ${a.name ?? a.id} and ${b.name ?? b.id} of two smooth regions meet at a sharp edge (at ${p.map(x => +x.toFixed(4)).join(', ')}): shelling there is not supported yet`);
+    if (flatOne) {
+      const flatId = flatOne.name ?? flatOne.id;
+      refuse(`[SHELL_PLANE_NOT_BOUNDING] face ${flatId} is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet`, {
+        diagnosticCode: 'SHELL_PLANE_NOT_BOUNDING',
+        entityIds: [flatId],
+        location: loc,
+      });
+    }
+    const faceA = a.name ?? a.id, faceB = b.name ?? b.id;
+    refuse(`[SHELL_REGIONS_SHARP] faces ${faceA} and ${faceB} of two smooth regions meet at a sharp edge (at ${p.map(x => +x.toFixed(4)).join(', ')}): shelling there is not supported yet`, {
+      diagnosticCode: 'SHELL_REGIONS_SHARP',
+      entityIds: [faceA, faceB],
+      location: loc,
+      recoveryHint: `Two smooth regions meet at a sharp edge near ${loc.join(', ')} mm. Shell does not support this junction.`,
+    });
   }
   const neighbours = (f: BrepFace) => f.loops.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => (facesOf.get(coedges.get(cid)!.edge) ?? []).filter(g => g !== f)));
   return { size, bands, regions, regionOf, neighbours };

@@ -88,11 +88,11 @@ export async function nestedParameterEdit(state: ChatState, part: string, args: 
     // Check the authored leaf before flattening, which substitutes parameter references.
     const local = await evaluate(nestedRequirementDoc(next, changed));
     if (!local) return fail(state, `Could not validate ${part}: evaluation was superseded.`);
-    if (!local.ok) return fail(state, `Could not build ${part}: ${local.error.title}. ${local.error.hint}`, { detail: local.error.detail });
+    if (!local.ok) return fail(state, `Could not build ${part}: ${local.error.title}. ${local.error.hint}`, { detail: local.error.detail, ...(local.error.diagnostic ? { diagnostic: local.error.diagnostic } : {}) });
     if (!local.bodies.length) return fail(state, `Could not build ${part}: the leaf has no body.`);
     const placed = await evaluate(placedDoc(changed.host, next));
     if (!placed) return fail(state, `Could not validate the placement of ${part}: evaluation was superseded.`);
-    if (!placed.ok) return fail(state, `Could not build the placement of ${part}: ${placed.error.title}. ${placed.error.hint}`, { detail: placed.error.detail });
+    if (!placed.ok) return fail(state, `Could not build the placement of ${part}: ${placed.error.title}. ${placed.error.hint}`, { detail: placed.error.detail, ...(placed.error.diagnostic ? { diagnostic: placed.error.diagnostic } : {}) });
     if (!placed.bodies.length) return fail(state, `Could not build the placement of ${part}: the host has no body.`);
     const did = `${part}: ${name} ${old} → ${value}`;
     return { state: { ...state, doc: next }, content: json({ ok: true, part, did }), changed: true, isError: false, summary: did };

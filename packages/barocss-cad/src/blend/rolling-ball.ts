@@ -231,7 +231,17 @@ function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As
     const tj = j0 && unit(cross(j0.nA, j0.nB)), t1 = tj && (dot(tj, last.t) < 0 ? scale(tj, -1) : tj);
     if (j0 && t1) ext[k].push({ s: x, X: j0.c, t: t1 });
     const got = j0 && o.solveAt(x, prev, false), sec = got && sectionOf(got.st, sigma, sigma, r, g);
-    if (!got || !sec) throw new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${o.name}: past its end the fillet's faces part before its section clears the body's end (near ${pastAt(path, false, ext, x).X.map(q => +q.toFixed(3)).join(', ')}); ending it there arrives with R10.4`);
+    if (!got || !sec) {
+      const loc = pastAt(path, false, ext, x).X;
+      throw new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${o.name}: past its end the fillet's faces part before its section clears the body's end (near ${loc.map(q => +q.toFixed(3)).join(', ')}); ending it there arrives with R10.4`, undefined, undefined, {
+        diagnosticCode: 'CONTACT_LEAVES_FACE',
+        entityIds: [o.name],
+        measured: r,
+        unit: 'mm',
+        location: [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)],
+        recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
+      });
+    }
     if (k) first.push({ ...got, s: x }); else first.unshift({ ...got, s: x });
     if (clear(sec)) return x;
   }
@@ -584,7 +594,17 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   // Past an end the chain goes on along the faces' own junction (their extended surfaces), marched a step at a time:
   // a straight run would leave it where it bends (an ellipse's tip) and the tool would miss the corner there.
   const ext: Ext = [[], []], at = (x: number) => pastAt(path, closed, ext, x);
-  const leaves = (x: number) => new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${at(x).X.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`);
+  const leaves = (x: number) => {
+    const loc = at(x).X;
+    return new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${loc.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, {
+      diagnosticCode: 'CONTACT_LEAVES_FACE',
+      entityIds: [name],
+      measured: r,
+      unit: 'mm',
+      location: [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)],
+      recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
+    });
+  };
   // 1. Along the chain: on which faces the contacts fall, and where they cross from one face to the next — found by
   //    bisection to rounding, so the tool's patches break there with the contacts on the seam. An open chain run past
   //    an end goes on, a step at a time, until the section there lies beyond that end's plane (the body ends there; the
@@ -943,7 +963,12 @@ type Span = { kind: 'edge'; x0: number; x1: number; lo: number; hi: number; rho:
  */
 function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: FilletReport; contactFaces: string[]; sides: string[] } {
   const { r, id, scaleMM, tolMM } = input, sigma = input.convex ? -1 : 1, name = input.names[0], n = input.loop.length;
-  const unsupported = (why: string) => new BrepError('GEOMETRY', `CAPABILITY: [VERTEX_BLEND_UNSUPPORTED] edge ${name}: ${why}`), closed = input.closed !== false;
+  const unsupported = (why: string, atPoint?: Point) => new BrepError('GEOMETRY', `CAPABILITY: [VERTEX_BLEND_UNSUPPORTED] edge ${name}: ${why}`, undefined, undefined, {
+    diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
+    entityIds: [name],
+    ...(atPoint ? { location: [+atPoint[0].toFixed(3), +atPoint[1].toFixed(3), +atPoint[2].toFixed(3)] as const } : {}),
+    recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
+  }), closed = input.closed !== false;
   if (!input.facesOf) throw new BrepError('INPUT', 'rolling ball: a chain with corners needs its edges\' faces');
   const As = input.sideA.map(f => sideOf(body, f, !closed, scaleMM)), Bs = input.sideB.map(f => sideOf(body, f, !closed, scaleMM));
   const alpha = Math.acos(Math.max(-1, Math.min(1, dot(input.start.wA, input.start.wB))));
@@ -969,10 +994,10 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const b0 = at(0);
     let b1 = b0;
     for (let j = 1; j <= 8 && b1; j++) b1 = at(j / 8, b1);
-    if (!b0 || !b1) throw unsupported(`the ball does not roll round the edge at the corner near (${V.map(x => +x.toFixed(3)).join(', ')})`);
+    if (!b0 || !b1) throw unsupported(`the ball does not roll round the edge at the corner near (${V.map(x => +x.toFixed(3)).join(', ')})`, V);
     // The span before ends where its station plane passes through b0's centre; the span after starts at b1's.
     const hh = 1e-6 * L, reachMM = back + 2 * g + 2 * r, f0 = dot(sub(b0.c, V), spanAt(P, hh, sV, lo, sV).t), f1 = dot(sub(b1.c, V), spanAt(P, hh, sV, sV, hi).t), eps = 1e-9 * scaleMM;
-    if (f0 > eps || f1 < -eps) throw unsupported(`the ball meets the edge past the corner near (${V.map(x => +x.toFixed(3)).join(', ')}); a setback there is not supported yet`);
+    if (f0 > eps || f1 < -eps) throw unsupported(`the ball meets the edge past the corner near (${V.map(x => +x.toFixed(3)).join(', ')}); a setback there is not supported yet`, V);
     const s1 = f0 >= -eps ? sV : planeThrough(P, hh, b0.c, Math.max(lo, sV - reachMM), sV, lo, sV);
     const s2 = f1 <= eps ? sV : planeThrough(P, hh, b1.c, sV, Math.min(hi, sV + reachMM), sV, hi);
     const om = Math.acos(Math.max(-1, Math.min(1, dot(sub(b0.c, b0.foot), sub(b1.c, b1.foot)) / (r * r))));
@@ -999,7 +1024,14 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     spans.push({ kind: 'edge', x0, x1, lo: prev ? (j === 0 ? prev.sV - L : prev.sV) : -Infinity, hi: next ? next.sV : Infinity, rho: 0, length: x1 - x0 });
     if (next) spans.push({ kind: 'corner', k: j, rho: 0, length: next.length });
   }
-  const leaves = (X: Point) => new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${X.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`);
+  const leaves = (X: Point) => new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${X.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, {
+    diagnosticCode: 'CONTACT_LEAVES_FACE',
+    entityIds: [name],
+    measured: r,
+    unit: 'mm',
+    location: [+X[0].toFixed(3), +X[1].toFixed(3), +X[2].toFixed(3)],
+    recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
+  });
   // Each edge span's own faces (only those of its edges: a station's plane can meet another face of the side in a ball as
   // well — a lug's far end face, parallel to the near one), and its stations' solve on them.
   const facesIn = (sp: Extract<Span, { kind: 'edge' }>) => {
@@ -1175,7 +1207,13 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const end = cl as { c: Cliff; first: CliffBall; last: CliffBall; x0: number; xLast: number } | null;
     if (end && closed && !R && end.x0 === sp.x0 && !parts.length) return [{ kind: 'cliff', x0: sp.x0, x1: sp.x1, lo: sp.lo, hi: sp.hi, rho: 0, length: sp.length, c: end.c, first: end.first, last: end.last }];
     if (end && closed && !R) { parts.push({ kind: 'cliff', x0: end.x0, x1: sp.x1, lo: sp.lo, hi: sp.hi, rho: 0, length: sp.x1 - end.x0, c: end.c, first: end.first, last: end.last }); return parts; }
-    if (end) throw new BrepError('GEOMETRY', `CAPABILITY: [CONTACT_LEAVES_FACE] edge ${name}: the fillet of ${r} mm rolls along a sharp edge to the end of its run there; that is not supported yet`);
+    if (end) throw new BrepError('GEOMETRY', `CAPABILITY: [CONTACT_LEAVES_FACE] edge ${name}: the fillet of ${r} mm rolls along a sharp edge to the end of its run there; that is not supported yet`, undefined, undefined, {
+      diagnosticCode: 'CONTACT_LEAVES_FACE',
+      entityIds: [name],
+      measured: r,
+      unit: 'mm',
+      recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
+    });
     if (!parts.length) return [sp];
     parts.push(cur);
     return parts;

@@ -379,8 +379,17 @@ export function draftCircularWallIfAdmitted(brep: Brep, faceNames: readonly stri
     throw new BrepError('INPUT', 'circular wall draft: use a nonzero angle below 45 degrees and a neutral within the original caps');
   const slope = sign * Math.tan(angle), radiusAt = (z: number) => stock.radius - slope * (z - zN);
   const radii = [radiusAt(stock.lo), radiusAt(stock.hi)], extent = Math.max(geometryScaleMM(brep.vertices.map(v => v.point)), ...radii.map(Math.abs));
-  if (radii.some(radius => !Number.isFinite(radius) || !(radius > linearToleranceMM(extent))))
-    throw new BrepError('GEOMETRY', 'circular wall draft: the draft reaches or crosses the cylinder axis');
+  if (radii.some(radius => !Number.isFinite(radius) || !(radius > linearToleranceMM(extent)))) {
+    const span = Math.max(Math.abs(stock.hi - zN), Math.abs(stock.lo - zN));
+    throw new BrepError('GEOMETRY', 'circular wall draft: the draft reaches or crosses the cylinder axis', undefined, undefined, {
+      diagnosticCode: 'DRAFT_CYLINDER_AXIS_CROSSING',
+      entityIds: [...faceNames],
+      measured: +(Math.abs(angle) * 180 / Math.PI).toFixed(4),
+      ...(span > 0 ? { limit: +(Math.atan(stock.radius / span) * 180 / Math.PI).toFixed(4) } : {}),
+      unit: 'deg',
+      recoveryHint: 'Reduce Angle or move the neutral plane so both caps keep a positive radius.',
+    });
+  }
   const [cx, cy] = stock.center;
   const moved = (point: Point): Point => {
     const radius = radiusAt(point[2]);
@@ -444,8 +453,17 @@ export function draftAnnularOuterWallIfAdmitted(brep: Brep, faceNames: readonly 
   const slope = sign * Math.tan(angle), radiusAt = (z: number) => stock.radius - slope * (z - zN);
   const radii = [radiusAt(stock.lo), radiusAt(stock.hi)], extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)), ...radii.map(Math.abs));
   const tolerance = linearToleranceMM(extent), separation = dist(bore.center, [stock.center[0], stock.center[1], stock.lo]);
-  if (radii.some(radius => !Number.isFinite(radius) || !(radius - bore.radius > separation + tolerance)))
-    throw new BrepError('GEOMETRY', 'annular outer draft: the draft reaches or crosses the retained bore');
+  if (radii.some(radius => !Number.isFinite(radius) || !(radius - bore.radius > separation + tolerance))) {
+    const span = Math.max(Math.abs(stock.hi - zN), Math.abs(stock.lo - zN)), clearance = Math.max(0, stock.radius - bore.radius - separation);
+    throw new BrepError('GEOMETRY', 'annular outer draft: the draft reaches or crosses the retained bore', undefined, undefined, {
+      diagnosticCode: 'DRAFT_OUTER_BORE_CROSSING',
+      entityIds: [...faceNames],
+      measured: +(Math.abs(angle) * 180 / Math.PI).toFixed(4),
+      ...(span > 0 ? { limit: +(Math.atan(clearance / span) * 180 / Math.PI).toFixed(4) } : {}),
+      unit: 'deg',
+      recoveryHint: 'Reduce Angle or move the neutral plane to keep material around the bore.',
+    });
+  }
   const wallLoops = new Set(walls.flatMap(face => face.loops)), movedEdges = new Set(brep.coedges.filter(use => wallLoops.has(use.loop)).map(use => use.edge));
   const movedVertices = new Set(brep.edges.filter(edge => movedEdges.has(edge.id)).flatMap(edge => edge.vertices));
   if (movedEdges.size !== 6 || movedVertices.size !== 4) return undefined;
@@ -652,10 +670,25 @@ export function draftAnnularBoreWallIfAdmitted(brep: Brep, faceNames: readonly s
   const slope = sign * Math.tan(angle), radiusAt = (z: number) => round.radius + slope * (z - zN);
   const radii = [radiusAt(stock.lo), radiusAt(stock.hi)], extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)), ...radii.map(Math.abs));
   const tolerance = linearToleranceMM(extent), separation = dist(round.center, [stock.center[0], stock.center[1], stock.lo]);
+  const boreSpan = Math.max(Math.abs(stock.hi - zN), Math.abs(stock.lo - zN));
   if (radii.some(radius => !Number.isFinite(radius) || !(radius > tolerance)))
-    throw new BrepError('GEOMETRY', 'annular bore draft: the draft reaches or crosses the bore axis');
+    throw new BrepError('GEOMETRY', 'annular bore draft: the draft reaches or crosses the bore axis', undefined, undefined, {
+      diagnosticCode: 'DRAFT_BORE_AXIS_CROSSING',
+      entityIds: [...faceNames],
+      measured: +(Math.abs(angle) * 180 / Math.PI).toFixed(4),
+      ...(boreSpan > 0 ? { limit: +(Math.atan(round.radius / boreSpan) * 180 / Math.PI).toFixed(4) } : {}),
+      unit: 'deg',
+      recoveryHint: 'Reduce Angle or move the neutral plane to keep the bore open.',
+    });
   if (radii.some(radius => !(stock.radius - radius > separation + tolerance)))
-    throw new BrepError('GEOMETRY', 'annular bore draft: the draft reaches or crosses the outer tube wall');
+    throw new BrepError('GEOMETRY', 'annular bore draft: the draft reaches or crosses the outer tube wall', undefined, undefined, {
+      diagnosticCode: 'DRAFT_BORE_OUTER_CROSSING',
+      entityIds: [...faceNames],
+      measured: +(Math.abs(angle) * 180 / Math.PI).toFixed(4),
+      ...(boreSpan > 0 ? { limit: +(Math.atan(Math.max(0, stock.radius - round.radius - separation) / boreSpan) * 180 / Math.PI).toFixed(4) } : {}),
+      unit: 'deg',
+      recoveryHint: 'Reduce Angle or move the neutral plane to keep material around the bore.',
+    });
   const [cx, cy] = round.center;
   const moved = (point: Point): Point => {
     const radius = radiusAt(point[2]);
@@ -742,10 +775,25 @@ export function draftAnnularWallsIfAdmitted(brep: Brep, faceNames: readonly stri
   const slope = sign * Math.tan(angle), outerAt = (z: number) => stock.radius - slope * (z - zN), innerAt = (z: number) => bore.radius + slope * (z - zN);
   const stations = [stock.lo, stock.hi], extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)), ...stations.flatMap(z => [Math.abs(outerAt(z)), Math.abs(innerAt(z))]));
   const tolerance = linearToleranceMM(extent), separation = dist(bore.center, [stock.center[0], stock.center[1], stock.lo]);
+  const wallSpan = Math.max(Math.abs(stock.hi - zN), Math.abs(stock.lo - zN));
   if (stations.some(z => !Number.isFinite(innerAt(z)) || !(innerAt(z) > tolerance)))
-    throw new BrepError('GEOMETRY', 'annular walls draft: the draft reaches or crosses the bore axis');
+    throw new BrepError('GEOMETRY', 'annular walls draft: the draft reaches or crosses the bore axis', undefined, undefined, {
+      diagnosticCode: 'DRAFT_BORE_AXIS_CROSSING',
+      entityIds: [...faceNames],
+      measured: +(Math.abs(angle) * 180 / Math.PI).toFixed(4),
+      ...(wallSpan > 0 ? { limit: +(Math.atan(bore.radius / wallSpan) * 180 / Math.PI).toFixed(4) } : {}),
+      unit: 'deg',
+      recoveryHint: 'Reduce Angle or move the neutral plane to keep the bore open.',
+    });
   if (stations.some(z => !Number.isFinite(outerAt(z)) || !(outerAt(z) - innerAt(z) > separation + tolerance)))
-    throw new BrepError('GEOMETRY', 'annular walls draft: the drafted inner and outer walls reach or cross each other');
+    throw new BrepError('GEOMETRY', 'annular walls draft: the drafted inner and outer walls reach or cross each other', undefined, undefined, {
+      diagnosticCode: 'DRAFT_ANNULAR_WALLS_CROSSING',
+      entityIds: [...faceNames],
+      measured: +(Math.abs(angle) * 180 / Math.PI).toFixed(4),
+      ...(wallSpan > 0 ? { limit: +(Math.atan(Math.max(0, (stock.radius - bore.radius - separation) / 2) / wallSpan) * 180 / Math.PI).toFixed(4) } : {}),
+      unit: 'deg',
+      recoveryHint: 'Reduce Angle or move the neutral plane to keep material between the walls.',
+    });
   // Neither candidate consumes the other's conical output. Their disjoint native edits share one original proof.
   const outer = draftAnnularOuterWallIfAdmitted(brep, outerNames, angle, pull, zN), inner = draftAnnularBoreWallIfAdmitted(brep, innerNames, angle, pull, zN);
   if (!outer || !inner) return undefined;

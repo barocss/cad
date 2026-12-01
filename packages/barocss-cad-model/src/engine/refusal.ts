@@ -1,11 +1,11 @@
 // R7.3a (api-conventions.md §6): cad-model's refusals in one shape — @barocss/cad/api's BarocssError, thrown by operations,
 // its message the person-readable "[CODE] …" text the agent and the docs' refusal table read; and validators' Problems,
 // returned, never thrown. The codes are one union (CadModelCode), so the table can be made from the type.
-import { BarocssError } from '@barocss/cad/api';
+import { BarocssError, type KernelDiagnostic, type KernelErrorDetails } from '@barocss/cad/api';
 import type { FrameGeometryCode } from './doc';
 import type { VersionCode } from '../versions/codes';
 
-export { BarocssError };
+export { BarocssError, type KernelDiagnostic, type KernelErrorDetails };
 
 /** Every code cad-model refuses with, as it is written in the message's brackets. */
 export type CadModelCode =

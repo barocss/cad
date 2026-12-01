@@ -17,12 +17,27 @@ function ownedSewGapLocation(doc: StudioDoc, cause: unknown, error: FriendlyErro
   if (node.kind !== 'sew' || node.suppressed || node.held || !Array.isArray(node.names) || !Array.isArray(node.surfaces)
     || node.names.length !== node.surfaces.length || node.names.length < 2 || node.names.length > 64
     || !node.names.every(name => typeof name === 'string')) return error;
-  const match = /^the surfaces do not close: ([1-9]\d*) (edge|edges) meet no other surface \((surface|surfaces) ([1-9]\d*(?:, [1-9]\d*)*)\)$/.exec(error.detail);
-  if (!match) return error;
-  const count = Number(match[1]), indices = match[4].split(', ').map(Number);
-  if (!Number.isSafeInteger(count) || count > node.surfaces.length * 4 || count < indices.length
-    || match[2] !== (count === 1 ? 'edge' : 'edges') || match[3] !== (indices.length === 1 ? 'surface' : 'surfaces')
-    || new Set(indices).size !== indices.length || indices.some(index => !Number.isSafeInteger(index) || index > node.names.length)) return error;
+  let count: number | undefined, indices: number[] | undefined;
+  const diag = error.diagnostic?.diagnosticCode === 'SEW_UNMATCHED_EDGES' ? error.diagnostic : cause.details.diagnostic?.diagnosticCode === 'SEW_UNMATCHED_EDGES' ? cause.details.diagnostic : undefined;
+  if (diag) {
+    const ctx = diag.context;
+    const c = typeof ctx?.unmatchedEdgeCount === 'number' ? ctx.unmatchedEdgeCount : diag.measured;
+    const ids = Array.isArray(ctx?.surfaceIndices) ? ctx.surfaceIndices : undefined;
+    if (typeof c === 'number' && ids?.every((i): i is number => typeof i === 'number')) {
+      count = c;
+      indices = ids;
+    }
+  }
+  if (count === undefined || indices === undefined) {
+    const match = /^the surfaces do not close: ([1-9]\d*) (edge|edges) meet no other surface \((surface|surfaces) ([1-9]\d*(?:, [1-9]\d*)*)\)$/.exec(error.detail);
+    if (!match) return error;
+    count = Number(match[1]);
+    indices = match[4].split(', ').map(Number);
+    if (match[2] !== (count === 1 ? 'edge' : 'edges') || match[3] !== (indices.length === 1 ? 'surface' : 'surfaces')) return error;
+  }
+  if (!Number.isSafeInteger(count) || count < 1 || count > node.surfaces.length * 4 || count < indices.length
+    || !indices.length || new Set(indices).size !== indices.length
+    || indices.some(index => !Number.isSafeInteger(index) || index < 1 || index > node.names.length)) return error;
   const labels = indices.map(index => `${index}. ${node.names[index - 1] || '(unnamed surface)'}`).join('; ');
-  return { ...error, hint: `${count} ${match[2]} could not be matched on these copied surfaces: ${labels}. Check the gap and the tolerance.` };
+  return { ...error, hint: `${count} ${count === 1 ? 'edge' : 'edges'} could not be matched on these copied surfaces: ${labels}. Check the gap and the tolerance.` };
 }

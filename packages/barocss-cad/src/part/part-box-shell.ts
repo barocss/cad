@@ -49,7 +49,14 @@ export function boxShellWithWalls(stock: PrismaticSolid, brep: Brep, opening: st
     wallNames[axis][side] = name;
   }
   if (ranges.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
+      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
+      entityIds: names.filter((n): n is string => typeof n === 'string' && n !== opening),
+      measured: Math.min(...ranges.map(([low, high]) => high - low)),
+      limit: minimum,
+      unit: 'mm',
+      recoveryHint: 'Reduce the thickness of one or more walls.',
+    });
   if (openedSide.axis !== 2 || openedSide.side !== 1) return reorientedBoxShellWithWalls(stock, brep, box, ranges, opening, walls, openedSide, id, fail);
   const [[x0, x1], [y0, y1], [floor, ceiling]] = ranges;
   const corners: XY[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -124,7 +131,14 @@ export function closedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, wal
     cavity[axis][side] += side === 0 ? thickness : -thickness;
   }
   if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
+      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
+      entityIds: names,
+      measured: Math.min(...cavity.map(([low, high]) => high - low)),
+      limit: minimum,
+      unit: 'mm',
+      recoveryHint: 'Reduce the thickness of one or more walls.',
+    });
   checkNamedBoxStock(stock, box, supports, fail);
 
   const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
@@ -181,7 +195,11 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
     return fail('REFERENCE', `${label} per-face Shell needs one thickness for each of the ${four ? 'two' : 'three'} kept faces.`);
   const keptAxes = kept.map(face => box.sides.get(face.id)!.axis);
   if (four && keptAxes[0] === keptAxes[1])
-    return fail('CAPABILITY', '[SHELL_DISCONNECTED] Four-opening per-face Shell would leave two opposite retained walls disconnected.');
+    return fail('CAPABILITY', '[SHELL_DISCONNECTED] Four-opening per-face Shell would leave two opposite retained walls disconnected.', {
+      diagnosticCode: 'SHELL_DISCONNECTED',
+      entityIds: [...openings],
+      recoveryHint: 'Choose the openings so the two retained walls meet.',
+    });
   const throughAxis = four ? ([0, 1, 2] as const).find(axis => !keptAxes.includes(axis)) : undefined;
 
   const supports = box.ranges.map(() => ['', '']), cavity = box.ranges.map(pair => [...pair]);
@@ -196,7 +214,14 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
     cavity[axis][side] += side === 0 ? thickness : -thickness;
   }
   if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
+      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
+      entityIds: names,
+      measured: Math.min(...cavity.map(([low, high]) => high - low)),
+      limit: minimum,
+      unit: 'mm',
+      recoveryHint: 'Reduce the thickness of one or more walls.',
+    });
   checkNamedBoxStock(stock, box, supports, fail);
 
   const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
@@ -258,7 +283,14 @@ export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep,
     cavity[side.axis][side.side] += side.side === 0 ? thickness : -thickness;
   }
   if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.');
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
+      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
+      entityIds: names.filter((n): n is string => typeof n === 'string' && !openings.includes(n)),
+      measured: Math.min(...cavity.map(([low, high]) => high - low)),
+      limit: minimum,
+      unit: 'mm',
+      recoveryHint: 'Reduce the thickness of one or more walls.',
+    });
   checkNamedBoxStock(stock, box, supports, fail);
   // Keep every previously admitted top pair on its original producer, including its native bytes.
   if (top < 0)

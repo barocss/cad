@@ -15,7 +15,7 @@ import { cross, dist as distance, dot, sub } from '../core/vec3.js';
 import { strictGeometry } from './brep-check-geometry.js';
 import { facetPatchProblem, facetVectorArea } from '../mesh/facet-patch.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
-import { KernelError } from '../core/barocss-error.js';
+import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 
 export interface BrepVertex { readonly id: string; readonly point: Point; readonly tolerance: number }
 /** An edge runs along `curve` over its whole domain, from vertices[0] (domain start) to vertices[1] (domain end). */
@@ -66,7 +66,10 @@ export interface BrepCheckReport {
  */
 export type BrepErrorReason = 'NOT_PLANAR_WITHIN_FLOAT';
 export class BrepError extends KernelError {
-  constructor(readonly code: 'INPUT' | 'TOPOLOGY' | 'GEOMETRY', detail: string, readonly report?: BrepCheckReport, readonly reason?: BrepErrorReason) { super(('B-rep: ' + detail).slice(0, 1024)); this.name = 'BrepError'; }
+  constructor(readonly code: 'INPUT' | 'TOPOLOGY' | 'GEOMETRY', detail: string, readonly report?: BrepCheckReport, readonly reason?: BrepErrorReason, diagnostic?: KernelDiagnostic) {
+    super(('B-rep: ' + detail).slice(0, 1024), diagnostic ? { details: { diagnostic } } : undefined);
+    this.name = 'BrepError';
+  }
 }
 
 /**

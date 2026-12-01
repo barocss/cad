@@ -312,7 +312,14 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const target = solids(f.target, 'target'), requested = f.faces as unknown, angle = f.angle as unknown, hinge = f.hingeEdge;
       if (!Array.isArray(requested) || !requested.length || requested.length > CadPartLimits.edges || !requested.every(x => typeof x === 'string')) fail('INPUT', 'faces must list 1 to 64 face names');
       const names = requested as string[];
-      if (typeof angle !== 'number' || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= 45) fail('INPUT', 'angle must be a number of degrees, not 0, below 45 in size');
+      if (typeof angle !== 'number' || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= 45) fail('INPUT', 'angle must be a number of degrees, not 0, below 45 in size', {
+        diagnosticCode: 'DRAFT_ANGLE_RANGE',
+        entityIds: names,
+        ...(typeof angle === 'number' && Number.isFinite(angle) ? { measured: angle } : {}),
+        limit: 45,
+        unit: 'deg',
+        recoveryHint: 'Enter a finite angle greater than −45° and less than 45°, excluding 0°. Use a positive or negative angle to choose the taper direction.',
+      });
       if (target.length !== 1) fail('REFERENCE', 'draft one part at a time (name it as id/k)');
       let rotatedStock: RotatedPivotStock | undefined;
       let polygonStock = false;

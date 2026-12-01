@@ -3,6 +3,7 @@
 // part-model's values through a function-level import. The dispatcher calls `finishOperation` for those kinds.
 import { type FilletReport } from '../blend/rolling-ball.js';
 import { BrepError, buildBrep, isFacetFace, lineCurve, type Brep } from '../brep/brep-core.js';
+import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
@@ -37,7 +38,13 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       if (sec?.kind === 'g2' && sec.tension !== undefined && !(typeof sec.tension === 'number' && sec.tension > 0 && sec.tension < 1)) fail('INPUT', 'a G2 section\'s tension lies between 0 and 1');
       const shape = sec?.kind === 'conic' ? { kind: 'conic' as const, rho: sec.rho } : sec?.kind === 'g2' ? { kind: 'g2' as const, tension: sec.tension ?? 0.5 } : undefined;
       const size = authored ? Math.max(...authored.map(p => p.radius)) : dim((f.kind === 'chamfer' ? f.distance : f.radius) as CadPartDim, f.kind === 'chamfer' ? 'distance' : 'radius', true);
-      if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`);
+      if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`, {
+        diagnosticCode: 'FINISH_EDGES_LIMIT',
+        measured: f.edges.length,
+        limit: CadPartLimits.edges,
+        unit: 'count',
+        recoveryHint: 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).',
+      });
       if (!Array.isArray(f.edges) || !f.edges.length || f.edges.length > CadPartLimits.edges || !f.edges.every(e => typeof e === 'string')) fail('INPUT', 'edges must list 1 to 64 edge names');
       if (target.length !== 1) fail('REFERENCE', 'finish one part at a time (name it as id/k)');
       return () => {
@@ -161,9 +168,10 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     }
     try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}) }) }; }
     catch (cause) {
+      const diagnostic = kernelDiagnosticOf(cause);
       const m = cause instanceof BrepError ? /^B-rep: (SELECTION|CAPABILITY|PARAMETER): (.*)$/s.exec(cause.message) : null;
-      if (m) fail(m[1] as CadPartErrorCode, m[2]);
-      if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: analytic Boolean: /, ''));
+      if (m) fail(m[1] as CadPartErrorCode, m[2], diagnostic);
+      if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: analytic Boolean: /, ''), diagnostic);
       throw cause;
     }
   }
@@ -208,7 +216,18 @@ function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0
         const cross = u[0] * v[1] - u[1] * v[0], dot = u[0] * v[0] + u[1] * v[1];
         if (Math.abs(cross) < 1e-9) fail('SELECTION', `edge ${c.name} joins two walls in line; there is no corner to finish`);
         const turn = Math.atan2(cross, dot), back = kind === 'chamfer' ? size : size * Math.tan(Math.abs(turn) / 2);
-        if (back >= L1 - tol || back >= L2 - tol) fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${c.name}: ${kind} ${size} mm is too large for walls of ${+L1.toFixed(6)} and ${+L2.toFixed(6)} mm`);
+        if (back >= L1 - tol || back >= L2 - tol) {
+          const minWall = Math.min(L1, L2);
+          const limit = kind === 'chamfer' ? minWall : minWall / Math.tan(Math.abs(turn) / 2);
+          fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${c.name}: ${kind} ${size} mm is too large for walls of ${+L1.toFixed(6)} and ${+L2.toFixed(6)} mm`, {
+            diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+            entityIds: [c.name],
+            measured: size,
+            ...(Number.isFinite(limit) && limit > 0 ? { limit: +limit.toFixed(6) } : {}),
+            unit: 'mm',
+            recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
+          });
+        }
         const p = l1.b, A: XY = [p[0] - u[0] * back, p[1] - u[1] * back], B: XY = [p[0] + v[0] * back, p[1] + v[1] * back];
         let corner: CurveSegment2;
         if (kind === 'chamfer') corner = { kind: 'line', a: A, b: B, tag: `${at}.face` };
@@ -244,7 +263,14 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
   // The chamfer must fit on both faces: d at most each face's reach across the edge — cutting, or filling (where
   // every boundary of the face bounds it: a round already made beside a concave edge too, D97).
   const walls = uses.map((c, k) => faceReach(source, faceOf(c.loop).id, edge, sides[k].w, convex)), tol = 1e-6 * Math.max(1, ...P.map(Math.abs), ...Q.map(Math.abs));
-  if (walls.some(w => d > w + tol)) fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${edge.name}: chamfer ${d} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`);
+  if (walls.some(w => d > w + tol)) fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${edge.name}: chamfer ${d} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, {
+    diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+    entityIds: [edge.name ?? edge.id],
+    measured: d,
+    limit: +Math.min(walls[0], walls[1]).toFixed(6),
+    unit: 'mm',
+    recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
+  });
   const corner = (X: Point) => {
     const A1 = add(X, scale(s1.w, d)), A2 = add(X, scale(s2.w, d)), M = scale(add(A1, A2), 0.5);
     // Grown about the chamfer line so no wedge face lies on a face of the body.

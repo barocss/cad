@@ -3,7 +3,7 @@ import { evaluateCadPart, exportStl, massPropertiesOf, CadPartError, type CadPar
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { exportStep } from '../io/step.js';
 import { brepLines, brepSelection, type BodyQuery } from './select.js';
-import { BarocssError, bracketedCode, refuse } from './refusal.js';
+import { BarocssError, bracketedCode, kernelDiagnosticOf, refuse } from './refusal.js';
 
 // (One Vec3 for the facades, api-conventions §10.2: `readonly [x, y, z]`, as gpu's core/geometry-types.ts declares it.)
 export type { Vec3 } from './select.js';
@@ -29,11 +29,16 @@ export interface MeshData {
 
 
 function fromKernel(error: unknown): BarocssError {
+  const diagnostic = kernelDiagnosticOf(error);
   if (error instanceof CadPartError) {
-    return new BarocssError(bracketedCode(error.message) ?? error.code, error.message, 'evaluate', { feature: error.feature, kernelCode: error.code });
+    return new BarocssError(bracketedCode(error.message) ?? error.code, error.message, 'evaluate', {
+      feature: error.feature,
+      kernelCode: error.code,
+      ...(diagnostic ? { diagnostic } : {}),
+    });
   }
   const message = error instanceof Error ? error.message : String(error);
-  return new BarocssError(bracketedCode(message) ?? 'EVALUATION', message, 'evaluate');
+  return new BarocssError(bracketedCode(message) ?? 'EVALUATION', message, 'evaluate', diagnostic ? { diagnostic } : undefined);
 }
 
 /** The document's outputs (the parts no later feature consumes), or the kernel's refusal. */

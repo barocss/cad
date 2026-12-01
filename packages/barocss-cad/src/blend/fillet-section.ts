@@ -6,6 +6,7 @@
 // grown by g outside the corner along the faces' own outward offsets (exact lines and concentric arcs), so no
 // tool face lies on a face of the body and the growth stays on the faces' far side however they curve.
 import { BrepError } from '../brep/brep-core.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 export type XY = [number, number];
@@ -27,7 +28,9 @@ export interface FilletSection {
 export type FilletRefusal = 'TANGENT_FACES' | 'RADIUS_EXCEEDS_FACE' | 'RADIUS_EXCEEDS_CURVATURE' | 'NOT_ANALYTIC_PAIR' | 'CONTACT_LEAVES_FACE' | 'APPROX_TOLERANCE_NOT_MET';
 const KIND: Record<FilletRefusal, 'SELECTION' | 'CAPABILITY' | 'PARAMETER'> = { TANGENT_FACES: 'SELECTION', RADIUS_EXCEEDS_FACE: 'PARAMETER', RADIUS_EXCEEDS_CURVATURE: 'PARAMETER', NOT_ANALYTIC_PAIR: 'CAPABILITY', CONTACT_LEAVES_FACE: 'PARAMETER', APPROX_TOLERANCE_NOT_MET: 'CAPABILITY' };
 /** A typed refusal: `B-rep: <SELECTION|CAPABILITY|PARAMETER>: [<code>] <detail>` (finishEdges maps it to the part error). */
-export const refuseFillet = (code: FilletRefusal, detail: string): never => { throw new BrepError(KIND[code] === 'PARAMETER' ? 'INPUT' : 'GEOMETRY', `${KIND[code]}: [${code}] ${detail}`); };
+export const refuseFillet = (code: FilletRefusal, detail: string, diagnostic?: KernelDiagnostic): never => {
+  throw new BrepError(KIND[code] === 'PARAMETER' ? 'INPUT' : 'GEOMETRY', `${KIND[code]}: [${code}] ${detail}`, undefined, undefined, diagnostic);
+};
 
 const dot2 = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
 const cross2 = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
@@ -103,12 +106,25 @@ export function filletSection(X: XY, s1: SectionSide, s2: SectionSide, r: number
   const o1 = offsetCurve(s1, tau1, sigma * r), o2 = offsetCurve(s2, tau2, sigma * r);
   for (const [k, o] of [o1, o2].entries()) if (!o) {
     const c = sides[k].curve as Extract<SectionCurve, { kind: 'circle' }>;
-    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: a fillet of ${r} mm does not fit inside the ${+c.r.toFixed(6)} mm radius of face ${k + 1}`);
+    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: a fillet of ${r} mm does not fit inside the ${+c.r.toFixed(6)} mm radius of face ${k + 1}`, {
+      diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
+      entityIds: [name],
+      measured: r,
+      limit: c.r,
+      unit: 'mm',
+      recoveryHint: 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.',
+    });
   }
   // Of the centres, those whose contacts lie ahead of X on both faces; the nearest.
   const tol = 1e-9 * scale, ahead = (C: XY) => sides.every(s => dot2(sub2(footOn(s.curve, C), X), s.w) > -tol);
   const C = nearest(meet(o1!, o2!).filter(ahead), X);
-  if (!C) refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: no ball of ${r} mm touches both faces at this edge`);
+  if (!C) refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: no ball of ${r} mm touches both faces at this edge`, {
+    diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
+    entityIds: [name],
+    measured: r,
+    unit: 'mm',
+    recoveryHint: 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.',
+  });
   const T1 = footOn(s1.curve, C!), T2 = footOn(s2.curve, C!);
   // The growth, outside the corner: no circle shrunk past half its radius.
   for (const [k, s] of sides.entries()) if (s.curve.kind === 'circle' && taus[k] * -sigma < 0) g = Math.min(g, s.curve.r / 2);

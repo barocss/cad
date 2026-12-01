@@ -326,7 +326,7 @@ function ownedEndpointBead(candidate: BeadCandidate, overlap: Brep, seam: Omit<B
 export function planEndpointBeads(features: readonly CadPartFeature[], byMember: ReadonlyMap<number, Part>, frame: string, parameters: Readonly<Record<string, number>>): Map<string, Result | CadPartError> {
   const candidates: BeadCandidate[] = features.filter((f): f is EndpointBead => isEndpointBead(f) && f.frame === frame).sort((a, b) => jointOrder(a.on, b.on) || a.id.localeCompare(b.id)).map(feature => {
     const joint: BeadJointRef = { member: feature.on.member, end: feature.on.end }, part = byMember.get(joint.member), at = feature.id;
-    const fail: Tools['fail'] = (code, detail) => { throw new CadPartError(code, at, detail); };
+    const fail: Tools['fail'] = (code, detail, diagnostic) => { throw new CadPartError(code, at, detail, undefined, diagnostic); };
     let end: BeadEndGeometry | undefined, leg: number | undefined;
     try {
       if (!part || joint.member < 0) fail('REFERENCE', `${frame} has no member ${joint.member}`);

@@ -2,6 +2,7 @@
 // there. Since D361 the shell helpers (`shellOf` and the rest) live here too and reach part-model.ts's values through a
 // function-level import. The dispatcher calls `shellOperation` for those kinds.
 import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
+import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { booleanPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { erodeSection } from '../features/section-offset.js';
@@ -97,9 +98,21 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
         fail('CAPABILITY', 'Explicit Shell join needs one original closed zero-draft upright orthogonal L extrusion, or its single exact original top cap or bottom cap.');
       if (capThickness !== undefined && limit !== undefined
         && (thickness < ExtrudedProfileLimits.minimumLengthMM || 2 * (limit - thickness) < ExtrudedProfileLimits.minimumLengthMM))
-        fail('PARAMETER', 'The Shell side thickness leaves no supported L cavity.');
+        fail('PARAMETER', 'The Shell side thickness leaves no supported L cavity.', {
+          diagnosticCode: 'SHELL_L_NO_CAVITY',
+          measured: thickness,
+          limit: Math.max(0, limit - ExtrudedProfileLimits.minimumLengthMM / 2),
+          unit: 'mm',
+          recoveryHint: 'Choose a Wall thickness that leaves both arms open.',
+        });
       if (limit !== undefined && thickness >= limit)
-        fail('PARAMETER', `Shell join wall thickness must be less than ${limit} mm to keep both L arms and the closed height.`);
+        fail('PARAMETER', `Shell join wall thickness must be less than ${limit} mm to keep both L arms and the closed height.`, {
+          diagnosticCode: 'SHELL_JOIN_WALL_LIMIT',
+          measured: thickness,
+          limit,
+          unit: 'mm',
+          recoveryHint: `Enter Wall less than ${limit} mm to keep the cavity open inside the L shape.`,
+        });
       const caps = names.length && output !== undefined && t.featureKind(targetId) === 'split'
         ? names.filter(name => name.startsWith(capPrefix) && /^(?:side[0-3]|top|bottom)$/.test(name.slice(capPrefix.length))) : [];
       return () => {
@@ -122,7 +135,13 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
           const slab = stock.slabs[0], height = slab.z1 - slab.z0, z0 = slab.z0 + floorThickness, z1 = slab.z1 - ceilingThickness;
           if (!(height - floorThickness - ceilingThickness >= ExtrudedProfileLimits.minimumLengthMM
             && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && z0 > slab.z0 && z1 < slab.z1))
-            fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.');
+            fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.', {
+              diagnosticCode: 'SHELL_CAPS_NO_CAVITY',
+              measured: floorThickness + ceilingThickness,
+              limit: Math.max(0, height - ExtrudedProfileLimits.minimumLengthMM),
+              unit: 'mm',
+              recoveryHint: 'Reduce Floor thickness or Ceiling thickness.',
+            });
           const sharp = join === 'sharp', hollow = independentLCapHollow(stock, thickness, z0, z1, sharp, at, fail);
           const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, hollow, 'difference') } };
           const brep = brepOf(result, at), report = checkBrep(brep, { strict: true });
@@ -149,7 +168,14 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
           const stock = part.solid.kind === 'upright' ? part.solid.solid : fail('CAPABILITY', `Independent Shell ${capLabel} needs original upright stock.`);
           const slab = stock.slabs[0], height = slab.z1 - slab.z0;
           if (!(height - capThickness >= ExtrudedProfileLimits.minimumLengthMM))
-            fail('PARAMETER', `The Shell ${capLabel} thickness leaves no cavity height.`);
+            fail('PARAMETER', `The Shell ${capLabel} thickness leaves no cavity height.`, {
+              diagnosticCode: floorThickness !== undefined ? 'SHELL_FLOOR_NO_CAVITY' : 'SHELL_CEILING_NO_CAVITY',
+              entityIds: [names[0]],
+              measured: capThickness,
+              limit: Math.max(0, height - ExtrudedProfileLimits.minimumLengthMM),
+              unit: 'mm',
+              recoveryHint: floorThickness !== undefined ? 'Reduce Floor thickness to leave room below the opening.' : 'Reduce Ceiling thickness to leave room above the opening.',
+            });
           const sharp = join === 'sharp', hollow = floorThickness !== undefined && !sharp
             ? hollowOf(stock, thickness, names, at, fail, floorThickness).hollow
             : independentLCapHollow(stock, thickness, openingSign === 1 ? slab.z0 + capThickness : slab.z0 - 1,
@@ -309,7 +335,12 @@ function independentLCapHollow(stock: PrismaticSolid, thickness: number, z0: num
       const a = points[i], b = points[(i + 1) % 6];
       return (b[0] - a[0]) * Math.sign(segment.b[0] - segment.a[0])
         + (b[1] - a[1]) * Math.sign(segment.b[1] - segment.a[1]) < ExtrudedProfileLimits.minimumLengthMM;
-    })) return fail('PARAMETER', 'The Shell side thickness leaves no supported Sharp L cavity.');
+    })) return fail('PARAMETER', 'The Shell side thickness leaves no supported Sharp L cavity.', {
+      diagnosticCode: 'SHELL_L_NO_CAVITY',
+      measured: thickness,
+      unit: 'mm',
+      recoveryHint: 'Choose a Wall thickness that leaves both arms open.',
+    });
     inner = [{ outer, holes: [] }];
   } else inner = erodeSection(slab.regions, thickness, () => false, tag => `${id}.in.${tag ?? 'wall'}`, curveTolerance([ring]));
   const hollow = prismaticExtrude(inner.flatMap(region => [region.outer, ...region.holes]), z0, z1), cavity = hollow.slabs[0];
@@ -431,7 +462,14 @@ function shellPart(part: Part, t: number, open: string[], at: string, fail: Tool
     const openings = new Set(open);
     const limit = openings.size === 1 ? boxShellWallLimit(body, open[0]) : undefined;
     if (limit !== undefined && t >= limit)
-      fail('PARAMETER', `a wall of ${t} mm leaves no hollow at ${open[0]}; use a wall less than ${limit} mm`);
+      fail('PARAMETER', `a wall of ${t} mm leaves no hollow at ${open[0]}; use a wall less than ${limit} mm`, {
+        diagnosticCode: 'SHELL_OPENING_WALL_LIMIT',
+        entityIds: [open[0]],
+        measured: t,
+        limit,
+        unit: 'mm',
+        recoveryHint: `Enter Wall less than ${limit} mm to keep the selected face open.`,
+      });
     try { return { kind: 'brep', brep: generalShell(body, t, openings, at) }; }
     catch (cause) {
       // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept
@@ -439,16 +477,16 @@ function shellPart(part: Part, t: number, open: string[], at: string, fail: Tool
       if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message) && smoothOffsetBody(body, new Set(open))) {
         // Opened faces (R11.2b, D111): the kept faces, their offset and the wall's end at the opening's edges.
         try { return { kind: 'brep', brep: open.length ? offsetShell(body, t, new Set(open), at, at).shell : withCavities(body, offsetCavity(body, t, `${at}_in`, at).cavity, { family: 'shell', id: at }) }; }
-        catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1]); throw inner; }
+        catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
       }
       // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
       if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
         try { return { kind: 'brep', brep: regionShell(body, t, new Set(open), at) }; }
-        catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1]); throw inner; }
+        catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
       }
       const m = cause instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(cause.message) : null;
-      if (m) fail('CAPABILITY', m[1]);
-      if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''));
+      if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
+      if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
       throw cause;
     }
   }
@@ -588,7 +626,12 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const area = (rs: CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
   const orient = (ring: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: ring, holes: [] }]) < 0 ? [...ring].reverse().map(segReverse) : [...ring];
   const half = booleanCurveRegions(ringsOfRegions(inner), [orient(halfPlane)], 'intersection', tol);
-  if (!half.length || area(half) <= tol * tol) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`);
+  if (!half.length || area(half) <= tol * tol) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
+    diagnosticCode: 'SHELL_NO_HOLLOW',
+    measured: t,
+    unit: 'mm',
+    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+  });
   if (half.some(r => r.holes.length)) fail('CAPABILITY', 'shell of a revolved body whose hollow section has islands is not supported yet');
   const pieces = half.map((r, k) => ({ id: `${at}_in${k}`, profile: profileOfRing(r.outer), axis: input.axis, angle: 360 }));
   const hollow = mergeBreps(pieces.map(pc => renamed(revolveProfile(pc), `${at}_in`, `${at}.in`)), { family: 'revolve', id: `${at}_hollow` });
@@ -611,7 +654,12 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
   const openStart = !!startName && open.includes(startName), openEnd = !!endName && open.includes(endName);
   const ring = sectionRing(swept.profile, swept.sideTags), tol = curveTolerance([ring]), centre = buildProfileLoop(swept.profile, { maximumSegments: 1024 }).centroid;
   const inner = erodeSection([{ outer: ring, holes: [] }], t, () => false, () => 'wall', tol);
-  if (!inner.length) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this section`);
+  if (!inner.length) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this section`, {
+    diagnosticCode: 'SHELL_NO_HOLLOW',
+    measured: t,
+    unit: 'mm',
+    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+  });
   if (inner.length > 1 || inner[0].holes.length) fail('CAPABILITY', 'shell of a swept body whose hollow section falls apart is not supported yet');
   const profile = profileOfRing(inner[0].outer);
   // Its ends: a closed end on a straight run starts the hollow a wall into it.
@@ -647,7 +695,13 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
   }
   const openTop = open.some(n => tops.has(n)), openBottom = open.some(n => bottoms.has(n)), openSides = new Set(open.filter(n => sides.has(n)));
   const lo = openBottom ? zmin - 1 : zmin + (floorThickness ?? t), hi = openTop ? zmax + 1 : zmax - t;
-  if (!(hi > lo + tol)) fail('PARAMETER', `a wall of ${t} mm leaves no hollow between the top and the bottom`);
+  if (!(hi > lo + tol)) fail('PARAMETER', `a wall of ${t} mm leaves no hollow between the top and the bottom`, {
+    diagnosticCode: 'SHELL_NO_HOLLOW',
+    measured: t,
+    limit: openTop || openBottom ? zmax - zmin : (zmax - zmin) / 2,
+    unit: 'mm',
+    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+  });
   // Heights where the window [z − t, z + t] takes in another section.
   const cuts = [...new Set([lo, hi, ...slabs.slice(1).flatMap(s => [s.z0 - t, s.z0 + t])].filter(z => z >= lo - tol && z <= hi + tol))].sort((a, b) => a - b);
   const pieces: { z0: number; z1: number; regions: CurveRegion2[] }[] = [];
@@ -662,7 +716,12 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
     catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
     if (inner.length) pieces.push({ z0, z1, regions: inner });
   }
-  if (!pieces.length) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`);
+  if (!pieces.length) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
+    diagnosticCode: 'SHELL_NO_HOLLOW',
+    measured: t,
+    unit: 'mm',
+    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+  });
   let hollow = prismaticExtrude(pieces[0].regions.flatMap(r => [r.outer, ...r.holes]), pieces[0].z0, pieces[0].z1);
   for (const p of pieces.slice(1)) hollow = booleanPrismatic(hollow, prismaticExtrude(p.regions.flatMap(r => [r.outer, ...r.holes]), p.z0, p.z1), 'union');
   // Its floor and ceiling, and the steps between (the offset ledges), are named after the shell.

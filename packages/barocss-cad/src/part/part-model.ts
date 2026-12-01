@@ -72,7 +72,7 @@ import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder
 import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } from './part-frame.js';
 import type { EndpointBead } from './part-frame.js';
 import { checkExpected, expectOf } from './part-expect.js';
-import { KernelError } from '../core/barocss-error.js';
+import { KernelError, kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
 import { boxFaceReplacementFrame, offsetBoxCapIfAdmitted, offsetBoxWallIfAdmitted, offsetBoxWallAfterOffsetIfAdmitted, offsetDraftedFace, replaceRectangularSolidFace } from '../features/drafted-cap-offset.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
@@ -90,9 +90,9 @@ import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoop
  */
 export class CadPartError extends KernelError {
   declare readonly code: CadPartErrorCode | CadRefusalCode;
-  declare readonly details: { readonly category: CadPartErrorCode };
-  constructor(category: CadPartErrorCode, readonly feature: string | null, detail: string, readonly sharedComponent?: BeadSharedComponent) {
-    super(`${feature ? feature + ': ' : ''}${detail}`.slice(0, 1024), { code: refusalCodeOf(detail) ?? category, details: { category } }); this.name = 'CadPartError';
+  declare readonly details: { readonly category: CadPartErrorCode; readonly diagnostic?: KernelDiagnostic };
+  constructor(category: CadPartErrorCode, readonly feature: string | null, detail: string, readonly sharedComponent?: BeadSharedComponent, diagnostic?: KernelDiagnostic) {
+    super(`${feature ? feature + ': ' : ''}${detail}`.slice(0, 1024), { code: refusalCodeOf(detail) ?? category, details: diagnostic ? { category, diagnostic } : { category } }); this.name = 'CadPartError';
   }
 }
 /**
@@ -328,7 +328,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     const at = feature.id, deps: string[] = [];
     let started = 0;
     if (profile) { profiling = { booleans: 0, planarBooleans: 0, tessellations: 0, sweeps: 0, shells: 0, finishes: 0 }; started = performance.now(); }
-    const fail = (code: CadPartErrorCode, detail: string): never => { throw new CadPartError(code, at, detail); };
+    const fail = (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic): never => { throw new CadPartError(code, at, detail, undefined, diagnostic); };
     const dim = (v: CadPartDim | undefined, what: string, positive = false): number => {
       let x: unknown = v;
       if (isRecord(v)) { const name = (v as { parameter: unknown }).parameter; if (typeof name !== 'string' || !Object.hasOwn(doc.parameters, name)) fail('PARAMETER', `${what}: unknown parameter ${String(name)}`); x = doc.parameters[name as string]; }
@@ -476,7 +476,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
       if (binding) throw new CadPartError(binding.code, at, binding.message);
       // Kernel refusals keep their own reason; anything else is reported, never swallowed.
       const known = cause instanceof BrepError || isPrismaticSolidError(cause) || isCurvedArrangementError(cause) || isExtrudedProfileError(cause) || isSolidMassError(cause);
-      throw new CadPartError('GEOMETRY', at, known ? (cause as Error).message : `unexpected kernel failure: ${cause instanceof Error ? cause.message : String(cause)}`);
+      throw new CadPartError('GEOMETRY', at, known ? (cause as Error).message : `unexpected kernel failure: ${cause instanceof Error ? cause.message : String(cause)}`, undefined, kernelDiagnosticOf(cause));
     }
     results.set(at, result); features.push({ id: at, kind: f.kind, dependencies: [...new Set(deps)] });
     if (profile) { profile[at] = Object.freeze({ wallTime: (performance.now() - started) / 1000, calls: Object.freeze(profiling!) }); profiling = null; }
@@ -562,7 +562,7 @@ export type Tools = {
   ref: (r: unknown, what: string) => { id: string; part: number | null; result: Result; author?: CadPartFeature };
   featureKind: (id: string) => CadPartFeature['kind'] | undefined;
   cutSource: (r: unknown, source?: unknown, pattern?: PriorCircularPattern) => { seed: Part; tool: Part[]; prior?: PriorRectangularCut; priorCircular?: PriorCircularCut };
-  fail: (code: CadPartErrorCode, detail: string) => never; at: string;
+  fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never; at: string;
   endpointBead: (f: EndpointBead, byMember: ReadonlyMap<number, Part>, frame: string) => Result;
 };
 
@@ -963,7 +963,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
             ?? replaceRectangularSolidFace(brep, face, plane);
           return one({ kind: 'brep', brep: replaced });
         } catch (cause) {
-          if (cause instanceof BrepError) return fail(cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''));
+          if (cause instanceof BrepError) return fail(cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause));
           throw cause;
         }
       };
@@ -1054,7 +1054,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         const brep = brepOf(target[0], at), options = { id: at, ...(names === undefined ? {} : { names: names as string[] }) };
         try { return one({ kind: 'brep', brep: (curves ? splitFaceAlongCurve(brep, face as string, curves, options) : splitFaceAlongIsocline(brep, face as string, pull!, options)).brep }); }
         catch (cause) {
-          if (cause instanceof BrepError) fail(/not supported yet/.test(cause.message) ? 'CAPABILITY' : /\[(NO_FACE|AMBIGUOUS)\]/.test(cause.message) ? 'REFERENCE' : cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''));
+          if (cause instanceof BrepError) fail(/not supported yet/.test(cause.message) ? 'CAPABILITY' : /\[(NO_FACE|AMBIGUOUS)\]/.test(cause.message) ? 'REFERENCE' : cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause));
           throw cause;
         }
       };
