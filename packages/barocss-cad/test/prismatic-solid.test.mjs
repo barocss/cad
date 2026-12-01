@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  booleanCurveRegions, curveRegionArea, prismaticFromProfile, booleanPrismatic, prismaticVolume, prismaticContains, brepFromPrismatic,
+  booleanCurveRegions, curveDomain, curveRegionArea, prismaticFromProfile, booleanPrismatic, prismaticVolume, prismaticContains, brepFromPrismatic,
   checkBrep, assertValidBrep, tessellateBrep, triangulatePolygonWithHoles,
 } from '../dist/index.js';
 
@@ -198,4 +198,56 @@ test('triangulation accepts holes touching the boundary and zero-width spikes', 
   const spike = [[0, 0], [6, 0], [6, 5], [8, 5], [6, 5], [6, 10], [0, 10]], st = triangulatePolygonWithHoles(spike, []);
   assert.ok(st.some(t => t.includes(3)), 'the spike tip stays in the mesh as a degenerate triangle');
   assert.ok(Math.abs(st.reduce((s, [a, b, c]) => s + ((spike[b][0] - spike[a][0]) * (spike[c][1] - spike[a][1]) - (spike[b][1] - spike[a][1]) * (spike[c][0] - spike[a][0])) / 2, 0) - 60) < 1e-9);
+});
+
+test('brepFromPrismatic curveCache never aliases mutable arrays between edge curves and coedge pcurves', () => {
+  const solids = [
+    ['annulus', D(cyl(0, 0, 10, 0, 5), cyl(0, 0, 5, 0, 5))],
+    // Two solids touching along a horizontal line at z=5 produce wedge edges sharing the same (piece, level) cache key.
+    ['touching wedges', U(box(0, 0, 0, 10, 10, 5), box(10, 0, 5, 20, 10, 10))],
+  ];
+  for (const [label, solid] of solids) {
+    const brep = brepFromPrismatic(solid, { id: 'alias-check' });
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, label);
+    const seenKnots = new Set();
+    const seenWeights = new Set();
+    const seenControlPoints = new Set();
+    const seenPoints = new Set();
+    const curves = [
+      ...brep.edges.map(e => e.curve),
+      ...brep.coedges.flatMap(c => (c.pcurve ? [c.pcurve] : [])),
+    ];
+    for (const c of curves) {
+      assert.equal(seenKnots.has(c.knots), false, `${label}: shared knots array`);
+      assert.equal(seenWeights.has(c.weights), false, `${label}: shared weights array`);
+      assert.equal(seenControlPoints.has(c.controlPoints), false, `${label}: shared controlPoints array`);
+      seenKnots.add(c.knots);
+      seenWeights.add(c.weights);
+      seenControlPoints.add(c.controlPoints);
+      for (const p of c.controlPoints) {
+        assert.equal(seenPoints.has(p), false, `${label}: shared control point tuple`);
+        seenPoints.add(p);
+      }
+    }
+    // Mutating one edge curve in place (e.g. reversing knots/weights/controlPoints) must not corrupt its coedge pcurves or sibling wedge edges.
+    const targetEdge = brep.edges.find(e => e.curve.degree === 2) ?? brep.edges[0];
+    const relatedCoedges = brep.coedges.filter(c => c.edge === targetEdge.id && c.pcurve);
+    assert.ok(relatedCoedges.length > 0, `${label}: expected pcurves on target edge`);
+    const snapshot = relatedCoedges.map(c => ({
+      knots: [...c.pcurve.knots],
+      weights: [...c.pcurve.weights],
+      controlPoints: c.pcurve.controlPoints.map(p => [...p]),
+    }));
+    targetEdge.curve.knots.reverse();
+    targetEdge.curve.weights.reverse();
+    targetEdge.curve.controlPoints.reverse();
+    targetEdge.curve.controlPoints[0][0] += 123;
+    for (let i = 0; i < relatedCoedges.length; i++) {
+      const pc = relatedCoedges[i].pcurve;
+      assert.doesNotThrow(() => curveDomain(pc), `${label}: pcurve knots corrupted by edge mutation`);
+      assert.deepEqual(pc.knots, snapshot[i].knots, `${label}: pcurve knots mutated`);
+      assert.deepEqual(pc.weights, snapshot[i].weights, `${label}: pcurve weights mutated`);
+      assert.deepEqual(pc.controlPoints, snapshot[i].controlPoints, `${label}: pcurve controlPoints mutated`);
+    }
+  }
 });
