@@ -35,25 +35,34 @@ export const pixelRatioOf = (ratio: number): number => {
   return ratio;
 };
 
-/** CAD surface continuity inspection mode (`'none'` = standard PBR, `'zebra'` = view-space reflection stripes). */
-export type SurfaceAnalysisMode = 'none' | 'zebra';
+/** CAD surface continuity and manufacturability inspection mode. */
+export type SurfaceAnalysisMode = 'none' | 'zebra' | 'draft' | 'curvature';
 
-/** Orientation of virtual reflection light strips in camera view space. */
+/** Orientation of virtual reflection light strips in camera view space (`mode: 'zebra'`). */
 export type SurfaceAnalysisAxis = 'horizontal' | 'vertical' | 'diagonal';
 
+/** Mold pull direction in world space (`mode: 'draft'`). */
+export type SurfaceAnalysisPullAxis = 'x' | 'y' | 'z' | '-x' | '-y' | '-z';
+
 /**
- * CAD surface continuity analysis settings (Zebra stripes / reflection lines).
+ * CAD surface analysis settings (Zebra stripes / Draft angle / Curvature heatmap).
  * When `mode` is `'none'` (default), the standard PBR surface shader runs untouched.
  */
 export interface SurfaceAnalysisOptions {
-  /** Analysis mode: `'none'` (default PBR) or `'zebra'` (view-space reflection stripes). */
+  /** Analysis mode: `'none'` (default PBR), `'zebra'` (reflection lines), `'draft'` (pull angle), or `'curvature'` (curvature heatmap). */
   mode?: SurfaceAnalysisMode;
-  /** Number of light/dark stripe cycles across the reflection hemisphere (default 16, clamped to 1–128). */
+  /** Number of light/dark stripe cycles across the reflection hemisphere for `'zebra'` (default 16, clamped to 1–128). */
   stripeCount?: number;
-  /** Stripe orientation in camera view space: `'horizontal'` (default), `'vertical'`, or `'diagonal'`. */
+  /** Stripe orientation in camera view space for `'zebra'`: `'horizontal'` (default), `'vertical'`, or `'diagonal'`. */
   axis?: SurfaceAnalysisAxis;
-  /** Stripe contrast in 0–1 (default 0.92). */
+  /** Stripe contrast in 0–1 for `'zebra'` (default 0.92). */
   contrast?: number;
+  /** World-space pull direction for `'draft'` analysis (default `'z'`, +Z up). */
+  pullAxis?: SurfaceAnalysisPullAxis;
+  /** Minimum draft-angle threshold in degrees for `'draft'` analysis (default 3°, clamped to 0.1–45°). */
+  draftAngle?: number;
+  /** Full-scale curvature sensitivity (1/world-unit) for `'curvature'` analysis (default 0.5, clamped to 0.01–100). */
+  curvatureScale?: number;
 }
 
 export const DEFAULT_SURFACE_ANALYSIS: Readonly<Required<SurfaceAnalysisOptions>> = Object.freeze({
@@ -61,13 +70,18 @@ export const DEFAULT_SURFACE_ANALYSIS: Readonly<Required<SurfaceAnalysisOptions>
   stripeCount: 16,
   axis: 'horizontal',
   contrast: 0.92,
+  pullAxis: 'z',
+  draftAngle: 3,
+  curvatureScale: 0.5,
 });
+
+const PULL_AXES: readonly SurfaceAnalysisPullAxis[] = ['x', 'y', 'z', '-x', '-y', '-z'];
 
 export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefined): Readonly<Required<SurfaceAnalysisOptions>> => {
   if (input == null) return DEFAULT_SURFACE_ANALYSIS;
   if (typeof input !== 'object') throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis must be an object or null');
   const mode = input.mode ?? 'none';
-  if (mode !== 'none' && mode !== 'zebra') {
+  if (mode !== 'none' && mode !== 'zebra' && mode !== 'draft' && mode !== 'curvature') {
     throw new ViewerError('MATERIAL_INVALID', `Unsupported surfaceAnalysis mode: ${String(mode)}`);
   }
   const axis = input.axis ?? 'horizontal';
@@ -82,11 +96,26 @@ export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefin
   if (typeof rawContrast !== 'number' || !Number.isFinite(rawContrast)) {
     throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis.contrast must be a finite number');
   }
+  const pullAxis = input.pullAxis ?? 'z';
+  if (!PULL_AXES.includes(pullAxis)) {
+    throw new ViewerError('MATERIAL_INVALID', `Unsupported surfaceAnalysis pullAxis: ${String(pullAxis)}`);
+  }
+  const rawDraftAngle = input.draftAngle ?? 3;
+  if (typeof rawDraftAngle !== 'number' || !Number.isFinite(rawDraftAngle) || rawDraftAngle <= 0) {
+    throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis.draftAngle must be a positive finite number');
+  }
+  const rawCurvatureScale = input.curvatureScale ?? 0.5;
+  if (typeof rawCurvatureScale !== 'number' || !Number.isFinite(rawCurvatureScale) || rawCurvatureScale <= 0) {
+    throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis.curvatureScale must be a positive finite number');
+  }
   return Object.freeze({
     mode,
     stripeCount: Math.max(1, Math.min(128, rawStripes)),
     axis,
     contrast: Math.max(0, Math.min(1, rawContrast)),
+    pullAxis,
+    draftAngle: Math.max(0.1, Math.min(45, rawDraftAngle)),
+    curvatureScale: Math.max(0.01, Math.min(100, rawCurvatureScale)),
   });
 };
 

@@ -397,6 +397,52 @@ fn zebraShade(world: vec3f, n: vec3f) -> vec3f {
   return vec3f(lin);
 }
 
+// CAD Mold Draft-Angle Analysis (positive draft = green, insufficient/vertical = amber, undercut = red).
+// Must be called in uniform control flow before any discard so fwidth() is WGSL-valid.
+fn draftShade(world: vec3f, n: vec3f) -> vec3f {
+  let pullCode = (frame.shadowActive.z >> 8u) & 0xffu;
+  var pull = vec3f(0.0, 0.0, 1.0);
+  if (pullCode == 1u) { pull = vec3f(0.0, 0.0, -1.0); }
+  else if (pullCode == 2u) { pull = vec3f(1.0, 0.0, 0.0); }
+  else if (pullCode == 3u) { pull = vec3f(-1.0, 0.0, 0.0); }
+  else if (pullCode == 4u) { pull = vec3f(0.0, 1.0, 0.0); }
+  else if (pullCode == 5u) { pull = vec3f(0.0, -1.0, 0.0); }
+  let sinThresh = max(f32(frame.shadowActive.w & 0xffffu) / 65535.0, 1e-4);
+  let d = dot(n, pull);
+  let aa = max(fwidth(d) * 1.25, 0.004);
+  let posW = smoothstep(sinThresh - aa, sinThresh + aa, d);
+  let negW = 1.0 - smoothstep(-sinThresh - aa, -sinThresh + aa, d);
+  let colPos = vec3f(0.06, 0.56, 0.20);
+  let colWarn = vec3f(0.88, 0.54, 0.03);
+  let colNeg = vec3f(0.76, 0.06, 0.06);
+  let base = mix(mix(colWarn, colPos, posW), colNeg, negW);
+  let v = select(-normalize(frame.forward.xyz), normalize(frame.eye.xyz - world), frame.eye.w > 0.5);
+  let form = 0.52 + 0.48 * abs(dot(n, v));
+  return base * form;
+}
+
+// CAD Surface Curvature Heatmap (screen-space normal variation per world unit: blue flat -> cyan -> green -> yellow -> red tight fillet).
+// Must be called in uniform control flow before any discard so dpdx()/dpdy() are WGSL-valid.
+fn curvatureShade(world: vec3f, n: vec3f) -> vec3f {
+  let dn = length(dpdx(n)) + length(dpdy(n));
+  let dp = max(length(dpdx(world)) + length(dpdy(world)), 1e-6);
+  let scale = max(f32(frame.shadowActive.w & 0xffffu) / 256.0, 1e-4);
+  let t = clamp((dn / dp) / scale, 0.0, 1.0);
+  let c0 = vec3f(0.04, 0.14, 0.62);
+  let c1 = vec3f(0.03, 0.54, 0.68);
+  let c2 = vec3f(0.09, 0.66, 0.22);
+  let c3 = vec3f(0.92, 0.72, 0.05);
+  let c4 = vec3f(0.86, 0.08, 0.06);
+  var base: vec3f;
+  if (t < 0.25) { base = mix(c0, c1, t * 4.0); }
+  else if (t < 0.5) { base = mix(c1, c2, (t - 0.25) * 4.0); }
+  else if (t < 0.75) { base = mix(c2, c3, (t - 0.5) * 4.0); }
+  else { base = mix(c3, c4, (t - 0.75) * 4.0); }
+  let v = select(-normalize(frame.forward.xyz), normalize(frame.eye.xyz - world), frame.eye.w > 0.5);
+  let form = 0.62 + 0.38 * abs(dot(n, v));
+  return base * form;
+}
+
 fn litColor(in: VOut, front: bool) -> vec4f {
   let texel = textureSample(map, mapSampler, in.uv);
   let alpha = in.color.a * texel.a;
@@ -404,11 +450,15 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   if (!front) { n = -n; }
   n = mappedNormal(in, n);
   // Zero-overhead uniform branch: when surface analysis is off (0), standard PBR runs unchanged.
-  if ((frame.shadowActive.z & 0xffu) == 1u) {
-    let zebra = zebraShade(in.world, n);
+  let analysisMode = frame.shadowActive.z & 0xffu;
+  if (analysisMode != 0u) {
+    var analyzed = vec3f(0.0);
+    if (analysisMode == 1u) { analyzed = zebraShade(in.world, n); }
+    else if (analysisMode == 2u) { analyzed = draftShade(in.world, n); }
+    else if (analysisMode == 3u) { analyzed = curvatureShade(in.world, n); }
     if (clippedAway(in.world)) { discard; }
     if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }
-    return vec4f(zebra * alpha, alpha);
+    return vec4f(analyzed * alpha, alpha);
   }
   var roughness = object.params.y;
   var metallic = object.params.x;

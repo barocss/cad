@@ -22,7 +22,7 @@ import { SectionBar } from './SectionBar';
 
 type StateSetter<T> = Dispatch<SetStateAction<T>>;
 type SectionProps = ComponentProps<typeof SectionBar>;
-type AnalysisMode = 'zebra' | 'curvature' | 'overhang' | null;
+type AnalysisMode = 'zebra' | 'draft' | 'curvature' | 'overhang' | null;
 type AnalysisMap = MapKind | 'parting' | 'halves' | null;
 
 function keepViewToggleKeys(event: KeyboardEvent<HTMLButtonElement>) {
@@ -195,9 +195,9 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             aria-pressed={aoActive} disabled={!aoAvailable} className={aoActive ? 'on' : ''}
             title={aoAvailable ? 'Ambient occlusion' : 'Requires shaded view'}
             onKeyDown={keepViewToggleKeys} onClick={() => setAo(v => !v)}>AO</Button>}
-          {!rendering && <Button size="sm" variant={analysis ? 'default' : 'ghost'} aria-label="Surface analysis" className={analysis ? 'on' : ''} data-tip={analysis === 'zebra' ? 'Zebra stripes' : analysis === 'curvature' ? 'Curvature map' : 'Surface analysis'}
-            data-tip-desc="Cycle: Zebra · Curvature · Overhang · Off"
-            onClick={() => setAnalysis(a => a === null ? 'zebra' : a === 'zebra' ? 'curvature' : a === 'curvature' && printing ? 'overhang' : null)}>{analysis === 'zebra' ? 'Zebra' : analysis === 'curvature' ? 'Curv' : analysis === 'overhang' ? 'Overhang' : 'Analyse'}</Button>}
+          {!rendering && <Button size="sm" variant={analysis ? 'default' : 'ghost'} aria-label="Surface analysis" className={analysis ? 'on' : ''} data-tip={analysis === 'zebra' ? 'Zebra stripes' : analysis === 'draft' ? 'Draft angle' : analysis === 'curvature' ? 'Curvature map' : 'Surface analysis'}
+            data-tip-desc="Cycle: Zebra · Draft · Curvature · Overhang · Off"
+            onClick={() => setAnalysis(a => a === null ? 'zebra' : a === 'zebra' ? 'draft' : a === 'draft' ? 'curvature' : a === 'curvature' && printing ? 'overhang' : null)}>{analysis === 'zebra' ? 'Zebra' : analysis === 'draft' ? 'Draft' : analysis === 'curvature' ? 'Curv' : analysis === 'overhang' ? 'Overhang' : 'Analyse'}</Button>}
           {!rendering && viewBackend === 'webgl2' && <Button size="sm" variant="ghost" aria-label="Analysis map" disabled data-tip="Analysis map" data-tip-desc="Maps require WebGPU (browser is on WebGL2)">Maps</Button>}
           {!rendering && viewBackend !== 'webgl2' && <Button size="sm" variant={mapKind ? 'default' : 'ghost'} aria-label="Analysis map" className={mapKind ? 'on' : ''} data-tip="Analysis map" data-tip-desc="Cycle: Thickness · Draft · Access · Mould · Off"
             onClick={() => { setMapHover(null); setMouldSpread(0); const pull = !!doc.mould?.pull; setMapKind(k => k === null ? 'thickness' : k === 'thickness' ? (pull ? 'draft' : 'access') : k === 'draft' ? 'access' : k === 'access' ? (pull ? 'parting' : null) : k === 'parting' ? 'halves' : null); }}>{mapKind === 'thickness' ? 'Thickness' : mapKind === 'draft' ? 'Draft' : mapKind === 'access' ? 'Access' : mapKind === 'parting' ? 'Parting' : mapKind === 'halves' ? 'Halves' : 'Maps'}</Button>}

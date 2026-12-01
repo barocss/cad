@@ -8,8 +8,8 @@ import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportR
 // and ground come from the settings instead of the theme's modelling look.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
 import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
-import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type Viewer } from '@barocss/gpu/viewer';
-import { curvature, overhang, zebra, type Analysis } from './analysis';
+import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type SurfaceAnalysisOptions, type Viewer } from '@barocss/gpu/viewer';
+import { analysisKeyOf, overhang, surfaceAnalysisOptionsOf, type Analysis } from './analysis';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import { faceRuns, paintFaces, type FaceRuns, type Painted } from './facePaint';
 import { movedCopy, topologyKey } from './instanceGeometry';
@@ -24,7 +24,6 @@ import type { CamDisplay } from './camDisplay';
 import { CamOverlayGeometry } from './camOverlayGeometry';
 import { overlayTriangles, type OverlayDrawing } from './overlayDrawing';
 
-const ZEBRA = zebra(), CURVATURE = curvature();
 import { materialShader, showScene, type MaterialShaderResult, type SceneView } from '@barocss/gpu';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { workerMeshVersion } from '@barocss/cad-model/engine/meshWire';
@@ -226,8 +225,10 @@ export class GpuRenderer implements ViewRenderer {
   private print?: { geometry: PrintOverlayGeometry; meshes: Map<OverlayDrawing, Mesh> };
   private cam?: { geometry: CamOverlayGeometry; meshes: Map<OverlayDrawing, Mesh> };
   private pmi?: Map<OverlayDrawing, Mesh>;
-  /** A surface analysis look (zebra, curvature) for the modelling view, or none. */
+  /** A surface analysis look (overhang shader, or built-in GPU uniform zebra/draft/curvature) for the modelling view. */
   private analysis: ShaderMaterial | null = null;
+  private gpuAnalysis: SurfaceAnalysisOptions | null = null;
+  private analysisActive = false;
   private analysisKey: string | null = null;
   /** Colour maps by image (null while one loads), and the tiling each instance surface has. */
   private maps = new Map<string, ImageTexture | null>();
@@ -322,6 +323,7 @@ export class GpuRenderer implements ViewRenderer {
   setRender(settings: RenderSettings | null): void {
     if (settings) validateRenderShadowLights(settings.lights);
     this.settings = settings;
+    this.viewer.surfaceAnalysis = settings ? { mode: 'none' } : (this.gpuAnalysis ?? { mode: 'none' });
     for (const b of this.bodies) b.state = '';
     this.applyLook();
     if (this.view) this.setState(this.view);
@@ -732,7 +734,7 @@ export class GpuRenderer implements ViewRenderer {
   private resolveDisplayMode(view: ViewState): DisplayModeStatus {
     const localReason = view.displayMode === 'x-ray' && this.clip && this.viewer.orderIndependent === false
       ? 'X-ray section caps require order-independent transparency; the sorted transparency path is unsupported.'
-      : this.settings || this.analysis || this.scalarMaps?.length || this.direct.length || this.proposalMeshes.length || this.mould
+      : this.settings || this.analysisActive || this.scalarMaps?.length || this.direct.length || this.proposalMeshes.length || this.mould
       ? 'CAD display modes currently support ordinary modelling solids and placed instances only; Render, analysis, direct/proposal and mould displays are unsupported.' : undefined;
     return displayModeStatus(view, this.displayMode.effective, localReason);
   }
@@ -1139,16 +1141,25 @@ export class GpuRenderer implements ViewRenderer {
     return null;
   }
 
-  /** Zebra stripes or the curvature map on every body in the modelling view (null: the plain look). */
+  /** Zebra stripes, draft angle, curvature heatmap, or overhang map on every body in the modelling view (null: the plain look). */
   setAnalysis(mode: Analysis | null): void {
-    const key = mode && typeof mode === 'object' ? `overhang:${mode.sinLimit}:${mode.bedZ}` : mode;
+    const key = analysisKeyOf(mode);
     if (key === this.analysisKey) return;
     this.analysisKey = key;
-    const next = mode === 'zebra' ? ZEBRA : mode === 'curvature' ? CURVATURE : mode && typeof mode === 'object' ? overhang(mode.sinLimit, mode.bedZ) : null;
-    this.analysis = next;
-    for (const b of this.bodies) b.state = '';
-    if (this.view) this.setState(this.view);
-    this.paintInstances(); this.viewer.requestRender();
+    const nextGpu = surfaceAnalysisOptionsOf(mode);
+    const nextShader = mode && typeof mode === 'object' && mode.kind === 'overhang' ? overhang(mode.sinLimit, mode.bedZ) : null;
+    const prevShader = this.analysis;
+    const prevActive = this.analysisActive;
+    this.gpuAnalysis = nextGpu;
+    this.analysis = nextShader;
+    this.analysisActive = !!(nextGpu || nextShader);
+    this.viewer.surfaceAnalysis = this.settings ? { mode: 'none' } : (nextGpu ?? { mode: 'none' });
+    if (prevShader !== nextShader || prevActive !== this.analysisActive) {
+      for (const b of this.bodies) b.state = '';
+      if (this.view) this.setState(this.view);
+      this.paintInstances();
+    }
+    this.viewer.requestRender();
   }
 
   /** Tool regions: a see-through blue surface and its rims. */

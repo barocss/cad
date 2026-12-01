@@ -124,6 +124,7 @@ export function useStudioDomainSlices(overrideStore?: StudioStore) {
       setPmiEnabled: makeSetter(v, 'pmiEnabled'),
       setIsolatedInstances: makeSetter(v, 'isolatedInstances'),
       setAnalysis: makeSetter(v, 'analysis'),
+      setSurfaceAnalysisSettings: makeSetter(v, 'surfaceAnalysisSettings'),
       setMapKind: makeSetter(v, 'mapKind'),
       setMouldResult: makeSetter(v, 'mouldResult'),
       setMouldSpread: makeSetter(v, 'mouldSpread'),

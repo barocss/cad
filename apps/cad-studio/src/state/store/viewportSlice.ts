@@ -4,6 +4,7 @@ import type { QuickFitPresetId } from '../../app/quickFitMode';
 import type { DomainPackId, LeftPanelTab, ManufactureTab, StudioWorkspace } from '../../app/workspaceIa';
 import type { EngineClient } from '../../engine/client';
 import type { PreviewMode } from '../../layout/PreviewSection';
+import { DEFAULT_SURFACE_ANALYSIS_SETTINGS, type SurfaceAnalysisSettings } from '../../viewport/analysis';
 import type { CamOptions } from '../../viewport/camDisplay';
 import type { MapKind } from '../../viewport/scalarMaps';
 import type { ViewportMenu } from '../../viewport/useViewportPicking';
@@ -30,7 +31,8 @@ export interface ViewportSliceState {
   camOptions: CamOptions;
   pmiEnabled: boolean;
   isolatedInstances: readonly string[] | undefined;
-  analysis: 'zebra' | 'curvature' | 'overhang' | null;
+  analysis: 'zebra' | 'draft' | 'curvature' | 'overhang' | null;
+  surfaceAnalysisSettings: SurfaceAnalysisSettings;
   mapKind: MapKind | 'parting' | 'halves' | null;
   mouldResult: Awaited<ReturnType<EngineClient['mould']>> | 'working' | null;
   mouldSpread: number;
@@ -85,6 +87,7 @@ export function createViewportSlice(): ViewportSlice {
     pmiEnabled: false,
     isolatedInstances: undefined,
     analysis: null,
+    surfaceAnalysisSettings: DEFAULT_SURFACE_ANALYSIS_SETTINGS,
     mapKind: null,
     mouldResult: null,
     mouldSpread: 0,

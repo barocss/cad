@@ -1,5 +1,5 @@
 export { Viewer, Mesh, Geometry, ImageTexture, ViewerError, createViewer, clipBox, packColorMap, FRAME_PASSES } from './viewer.js';
-export type { Material, ShaderMaterial, AddMeshOptions, CapHatch, ClipPlane, ColorMap, InstancesInput, TextureSource, TextureOptions, ViewerOptions, BackgroundInput, GridOptions, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisOptions, PickHit, LineHit, PointHit, TextLabel, FrameStats, FramePass, MeshCost } from './viewer.js';
+export type { Material, ShaderMaterial, AddMeshOptions, CapHatch, ClipPlane, ColorMap, InstancesInput, TextureSource, TextureOptions, ViewerOptions, BackgroundInput, GridOptions, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisOptions, PickHit, LineHit, PointHit, TextLabel, FrameStats, FramePass, MeshCost } from './viewer.js';
 export { Camera } from './camera.js';
 export type { CameraState, Projection, Ray } from './camera.js';
 export { OrbitControls, orbit, pan, zoom } from './controls.js';

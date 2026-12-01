@@ -26,13 +26,13 @@ import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADO
 import {
   FRAME_PASSES, SCENE_FORMAT, SAMPLES, CAP_SAMPLES_FORMAT, OBJECT_RUN_GAP, OIT_ACCUM, OIT_REVEAL,
   backgroundOf, pixelRatioOf, surfaceAnalysisOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
-  type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisOptions,
+  type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisPullAxis, type SurfaceAnalysisOptions,
   type ViewerOptions, type PickHit, type LineHit,
   type TextLabel, type PointHit, type FramePass, type MeshCost, type FrameStats, type PipelineKey,
   type SurfaceDescriptorFn, type ViewerTargets, type ViewerBloomChain, type ViewerFocusPass,
 } from './viewer-types.js';
 export { FRAME_PASSES };
-export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisOptions, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
+export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisOptions, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
 import {
   clipBox, packLabelColor, labelInput, boxMissesRect, screenBoxMisses,
   computeContactFrame, computeOcclusionFrame,
@@ -118,7 +118,10 @@ export class Viewer {
       next.mode === this._surfaceAnalysis.mode &&
       next.stripeCount === this._surfaceAnalysis.stripeCount &&
       next.axis === this._surfaceAnalysis.axis &&
-      next.contrast === this._surfaceAnalysis.contrast
+      next.contrast === this._surfaceAnalysis.contrast &&
+      next.pullAxis === this._surfaceAnalysis.pullAxis &&
+      next.draftAngle === this._surfaceAnalysis.draftAngle &&
+      next.curvatureScale === this._surfaceAnalysis.curvatureScale
     ) return;
     this._surfaceAnalysis = next;
     this.requestRender();
