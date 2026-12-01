@@ -7,7 +7,7 @@ import { nestCutList } from '@barocss/cad-model/frames/nesting';
 import { onBlockRender } from '../../devRenders';
 import { MeshFileDialogs } from '../../files/MeshFileDialogs';
 import { ModelExportDialogs } from '../../files/ModelExportDialogs';
-import { bodyTopologyCounts } from '../../ui/bodyTopologyLabel';
+import { resolveStatusBarReadout } from '../../ui/studioBodyReadout';
 import { ContextualActionChips } from '../../ui/ContextualActionChips';
 import { CursorReadout } from '../../ui/CursorReadout';
 import { CutListDialog } from '../../ui/CutListDialog';
@@ -40,6 +40,7 @@ export function StudioStageOverlays({
 }) {
   const {
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
+    viewportInstances, sceneInstanceBodies, placedBusy,
     workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
     drawing, rendering, sketch, activeStore, selection, setSelection,
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
@@ -207,11 +208,19 @@ export function StudioStageOverlays({
 
       <div className="corner-left">
         {(() => {
-          const statusText = busy
-            ? (slow ? 'Working…' : 'Computing…')
-            : modelUnavailable
-              ? (bodies.length ? 'Previous result · model evaluation failed' : 'Model evaluation failed')
-              : `${ortho ? 'Orthographic' : 'Perspective'} · ${bodyTopologyCounts(shownBodies)} · ${Math.round(lastMs)} ms`;
+          const statusText = resolveStatusBarReadout({
+            ortho,
+            busy,
+            slow,
+            modelUnavailable,
+            rootBodiesCount: bodies.length,
+            shownBodies,
+            lastMs,
+            hasInstances: (doc.instances?.length ?? 0) > 0,
+            viewportInstances,
+            instanceEntries: sceneInstanceBodies,
+            placedBusy,
+          });
           return (
             <span className="mono muted" title={statusText}>
               {statusText}

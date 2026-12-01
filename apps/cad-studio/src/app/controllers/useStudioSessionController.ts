@@ -579,7 +579,7 @@ export function useStudioSessionController() {
     canChangeDocument, pushUndo, setDoc, markDirty: () => setDirty(true), selectInstances: setInstanceSel,
   }), [doc, marker, acceptanceScope]);
   const { patternEdit, deleteCut } = createStudioAssemblyFeatureActions(doc, commit, setToast);
-  const { instanceSources, sceneInstanceBodies, renderGeometryReady } = usePlacedBodyEvaluation({
+  const { instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy } = usePlacedBodyEvaluation({
     model: { doc, shown: shownDoc, current: docNow, currentShown: shownDocNow },
     worker: { client: engine, lanes, revision, session: workerSession, currentSession: workerSessionNow },
     accepted: { bodies: instanceBodies, update: setInstanceBodies },
@@ -1873,7 +1873,7 @@ export function useStudioSessionController() {
     startInPlace, finishInPlaceSession, cancelInPlaceSession,
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions,
-    assembly, instanceBodies, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
+    assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,

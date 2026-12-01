@@ -11,11 +11,16 @@ import { OutlinerCuts } from './OutlinerCuts';
 import { OutlinerInstances } from './OutlinerInstances';
 import { iconFor } from './featureIcon';
 import { Icon } from './atoms';
+import { resolveBrowserBodyReadout } from './studioBodyReadout';
 
 interface ModelBrowserProps {
   ref: Ref<HTMLElement>;
   embedded?: boolean;
-  model: ComponentProps<typeof BodyBrowserRows>['model'] & { generation: number };
+  model: ComponentProps<typeof BodyBrowserRows>['model'] & {
+    generation: number;
+    renderedInstanceBodyCount?: number;
+    instancesBusy?: boolean;
+  };
   state: { open: boolean; toggle(): void; blocked: string | null; onCollapse(): void };
   actions: Pick<ReturnType<typeof useBrowserActions>, 'reveal' | 'queryOwner' | 'selectQueryMatches' | 'isolationAction'>;
   geometry: {
@@ -30,10 +35,18 @@ interface ModelBrowserProps {
 }
 
 export function ModelBrowser({ ref, embedded = false, model, state, actions, geometry, children }: ModelBrowserProps) {
-  const { doc, bodies, generation, fresh, busy } = model;
+  const { doc, bodies, generation, fresh, busy, renderedInstanceBodyCount, instancesBusy } = model;
   const { open, toggle, blocked, onCollapse } = state;
   const { reveal, queryOwner, selectQueryMatches, isolationAction } = actions;
-  const count = bodies.length;
+  const readout = resolveBrowserBodyReadout({
+    rootBodyCount: bodies.length,
+    instanceCount: doc.instances?.length ?? 0,
+    renderedInstanceBodyCount,
+    fresh,
+    busy,
+    instancesBusy,
+  });
+  const count = readout.count;
   const bodyRows = (
     <>
       <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
@@ -54,7 +67,7 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
         <section ref={ref} className="left-tree-panel" aria-label="Model tree">
           <div className="card-title">
             <span>BODIES</span>
-            <span className="muted" aria-busy={!fresh}>{fresh ? `${count}` : busy ? '…' : 'stale'}</span>
+            <span className="muted" aria-busy={!readout.fresh}>{readout.fresh ? `${count}` : readout.busy ? '…' : 'stale'}</span>
             <ToolIconButton size="tiny" aria-label="Show selection in Tree" title={blocked ?? BODY_REVEAL_SCOPE}
               onPointerDown={reveal.pointerDown} onClick={reveal.reveal}><Icon name="search" small /></ToolIconButton>
           </div>
@@ -66,7 +79,7 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
   }
   return <Profiler id="outliner" onRender={onBlockRender}>
     <aside ref={ref} className={'card outliner' + (open ? '' : ' closed')} aria-label="Browser">
-      <div className="card-title">BROWSER <span className="muted" aria-busy={!fresh}>Base part · {fresh ? `${count} bod${count === 1 ? 'y' : 'ies'}` : busy ? 'evaluating…' : 'not up to date'}</span>
+      <div className="card-title">BROWSER <span className="muted" aria-busy={!readout.fresh}>{readout.scopeLabel} · {readout.fresh ? `${count} bod${count === 1 ? 'y' : 'ies'}` : readout.busy ? 'evaluating…' : 'not up to date'}</span>
         <ToolIconButton size="tiny" aria-label="Show selection in Browser" title={blocked ?? BODY_REVEAL_SCOPE}
           onPointerDown={reveal.pointerDown} onClick={reveal.reveal}><Icon name="search" small /></ToolIconButton>
         <ToolIconButton data-reference-return size="tiny" aria-label={open ? 'Collapse the browser' : 'Expand the browser'} onClick={() => {
