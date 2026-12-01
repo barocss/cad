@@ -74,11 +74,15 @@ test('an oblique-to-cardinal turn can cross the winding cut after a half-turn of
   assert.ok(checkBrep(brep, { strict: true }).valid);
 });
 
-test('the exact tangent test refuses an oblique profile with a reflex corner', () => {
+test('an oblique mixed profile with a concave reflex corner produces a strict native solid', () => {
   const segments = [...outline.slice(0, 3), { kind: 'line', start: [0.25, 0.5] }, ...outline.slice(3)];
   const names = [...tags.slice(0, 3), 'notch', ...tags.slice(3)];
-  assert.throws(() => evaluateCadPart(withSection(segments, names)),
-    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
+  const [{ brep, sweepFit: fit }] = evaluateCadPart(withSection(segments, names)).outputs;
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 9, loops: 9, coedges: 42, edges: 21, vertices: 14 });
+  assert.equal(report.topology[0].genus, 0);
+  assert.ok(fit.sampledDeviationMM <= fit.fitTargetMM);
 });
 
 test('the exact tangent test refuses a loop that traverses the same boundary twice', () => {

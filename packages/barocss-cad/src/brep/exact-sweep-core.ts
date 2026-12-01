@@ -1153,7 +1153,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     return place({ brep: brepFromPrismatic(prism, { id }), mass: density => prismaticMassProperties(prism, density) }, axes, offset);
   }
 
-  if (path.degree === 3) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide, sectionLaw, frameLaw);
+  if (path.degree >= 3 && path.degree <= 5) return openRmfSweep(id, path, outer, holes, sideTags, frame, refuse, guide, sectionLaw, frameLaw);
 
   const perpendicularEnds = perpendicularQuarterEnds(path, refuse);
   if (perpendicularEnds) {

@@ -82,16 +82,24 @@ test('a short arc can cross the winding cut with exact tangents', () => {
   assert.ok(checkBrep(brep, { strict: true }).valid);
 });
 
-test('a short arc with a nondyadic tangent intersection still refuses', () => {
+test('a short arc with a nondyadic tangent intersection produces a strict native solid', () => {
   const unsupported = [...corners];
   unsupported[2] = [0.75, -0.25];
   unsupported[3] = [0.75, 0.25];
-  assert.throws(() => evaluateCadPart(withSection(sectionFrom(unsupported))),
-    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
+  const [{ brep, sweepFit: fit }] = evaluateCadPart(withSection(sectionFrom(unsupported))).outputs;
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, coedges: 36, edges: 18, vertices: 12 });
+  assert.equal(report.topology[0].genus, 0);
+  assert.ok(fit.sampledDeviationMM <= fit.fitTargetMM);
 });
 
-test('a long nonquarter arc still needs an exact remainder tangent intersection', () => {
+test('a long nonquarter arc with a nondyadic remainder tangent intersection produces a strict native solid', () => {
   const unsupported = [[-23 / 32, -0.75], [-0.5, -1], [0.5, -0.625], [0.5, 0.625], [-0.5, 1], [-23 / 32, 0.75]];
-  assert.throws(() => evaluateCadPart(withSection(sectionFrom(unsupported))),
-    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
+  const [{ brep, sweepFit: fit }] = evaluateCadPart(withSection(sectionFrom(unsupported))).outputs;
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, coedges: 36, edges: 18, vertices: 12 });
+  assert.equal(report.topology[0].genus, 0);
+  assert.ok(fit.sampledDeviationMM <= fit.fitTargetMM);
 });

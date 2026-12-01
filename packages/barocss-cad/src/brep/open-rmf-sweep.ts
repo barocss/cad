@@ -41,7 +41,7 @@ type Axes = [Point, Point, Point];
 type Four<T> = [T, T, T, T];
 type Section = Four<Point>;
 type Fit = { knots: number[]; tracks: Four<Curve>; report: OpenSweepFitReport };
-type FitJoin = { parameters: readonly number[]; splits?: readonly number[]; minimumSmoothMultiplicity?: number; fallback?: boolean; extraSpan?: number };
+type FitJoin = { parameters: readonly number[]; splits?: readonly number[]; minimumSmoothMultiplicity?: number; maximumSmoothMultiplicity?: number; fallback?: boolean; extraSpan?: number };
 type RailSpan = SweepRailSpan;
 type Station = OpenRmfStation;
 type FramedStation = Station & { corners: Section };
@@ -62,25 +62,59 @@ const capChart = (): Section => [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
 // Fixed work limits. The fitter also obeys the 16-pole native surface axis limit.
 const stationIntervals = 64;
 
+function insertPolynomialKnot(curve: Curve, knot: number): Curve {
+  const p = curve.degree, knots = curve.knots, pts = curve.controlPoints;
+  let k = p;
+  while (k < pts.length - 1 && knots[k + 1] <= knot) k++;
+  const next = Array<Point>(pts.length + 1);
+  for (let i = 0; i <= k - p; i++) next[i] = pts[i];
+  for (let i = k - p + 1; i <= k; i++) {
+    const alpha = (knot - knots[i]) / (knots[i + p] - knots[i]);
+    next[i] = lerp(pts[i - 1], pts[i], alpha);
+  }
+  for (let i = k + 1; i <= pts.length; i++) next[i] = pts[i - 1];
+  return {
+    ...curve,
+    knots: [...knots.slice(0, k + 1), knot, ...knots.slice(k + 1)],
+    controlPoints: next,
+    weights: Array<number>(next.length).fill(1),
+  };
+}
+
 function bezierSpans(curve: Curve): RailSpan[] {
   const breaks = [...new Set(curve.knots)];
   // Knot insertion only changes the local representation used for the control hulls.
   let chain = curve;
   for (const knot of breaks.slice(1, -1)) {
     const extra = curve.degree - curve.knots.filter(value => value === knot).length;
-    if (extra) chain = insertCurveKnotCoefficientsTrusted(chain, knot, extra).candidate;
+    if (!extra) continue;
+    if (chain.controlPoints.length + extra <= 16) {
+      chain = insertCurveKnotCoefficientsTrusted(chain, knot, extra).candidate;
+    } else {
+      for (let r = 0; r < extra; r++) chain = insertPolynomialKnot(chain, knot);
+    }
   }
   return breaks.slice(1).map((end, i) => ({
     start: breaks[i], end, poles: chain.controlPoints.slice(i * curve.degree, (i + 1) * curve.degree + 1),
   }));
 }
 
+function bezierAt(poles: readonly Point[], t: number): Point {
+  let level = poles.slice();
+  while (level.length > 1) {
+    const previous = level;
+    level = previous.slice(1).map((p, i) => lerp(previous[i], p, t));
+  }
+  return level[0];
+}
+
 function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar cubic path. Use common weights with at most 20 knot spans, or positive weights on a clamped rail with one interior knot, or at most five entries counting repeats across two interior knots, or at most six across three. Each knot admits up to three entries.');
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar clamped degree 3–5 NURBS path with at most 20 knot spans, positive weights, and interior knot multiplicity at most its degree.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
   const commonWeights = path.weights.every(w => w === path.weights[0]);
-  if ((!commonWeights && !hasSupportedRationalKnots(path, knots)) || knots.length > 21
+  if (path.degree < 3 || path.degree > 5
+    || (!commonWeights && !hasSupportedRationalKnots(path, knots)) || knots.length > 21
     || Math.max(Math.abs(start), Math.abs(end)) > CadNumericPolicy.geometryCoordinateAbs
     || !Number.isFinite(width) || knots.slice(1).some((t, i) => (t - knots[i]) / width < 1e-4)) return unsupported();
   const origin = path.controlPoints[0];
@@ -94,9 +128,10 @@ function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'poly
   if (!commonWeights) return { kind: 'rational', knots };
   // A common positive weight is a polynomial gauge. Keep the authored curve intact and check its own D0 below.
   const spans = bezierSpans({ ...path, weights: path.weights.map(() => 1) });
+  const p = path.degree;
   for (let i = 1; i < spans.length; i++) {
     const a = spans[i - 1], b = spans[i];
-    const left = scale(sub(a.poles[3], a.poles[2]), width / (a.end - a.start));
+    const left = scale(sub(a.poles[p], a.poles[p - 1]), width / (a.end - a.start));
     const right = scale(sub(b.poles[1], b.poles[0]), width / (b.end - b.start));
     if (dist(left, right) > 1e-8 * Math.max(len(left), len(right), tolerance))
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs continuous velocity at every rail knot.');
@@ -157,9 +192,9 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rail must have a bounded, nonzero forward tangent.');
     // These Bernstein hull bounds hold on the whole subspan, not only at stations.
     const acceleration = maxOf(derivativePoles(derivatives).map(len)) + tolerance;
-    // Only the single-span rail uses its original poles here. Multi-span knot insertion is rounded.
+    // Only the single-span cubic rail uses its original poles here. Multi-span knot insertion is rounded.
     if (!(speed ** 2 > (radius + tolerance) * acceleration)
-      && !(exactCurvature ??= spans.length === 1 && cubicClearsRadius(spans[0].poles, radius + tolerance)))
+      && !(exactCurvature ??= spans.length === 1 && spans[0].poles.length === 4 && cubicClearsRadius(spans[0].poles, radius + tolerance)))
       return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The section cannot clear the rail curvature.');
     return { poles, derivatives, center: midpoint(poles), curvature: acceleration / speed ** 2 };
   });
@@ -188,11 +223,15 @@ function sampleRail(path: Curve, spans: RailSpan[], tolerance: number, refuse: R
     for (let i = samples.length ? 1 : 0; i <= stationIntervals; i++) {
       const t = i / stationIntervals, r = 1 - t, parameter = i === stationIntervals ? end : start + width * t;
       const center = evaluate(parameter);
-      const ab = lerp(poles[0], poles[1], t), bc = lerp(poles[1], poles[2], t), cd = lerp(poles[2], poles[3], t);
-      const bezierPoint = lerp(lerp(ab, bc, t), lerp(bc, cd, t), t);
+      const bezierPoint = poles.length === 4
+        ? lerp(lerp(lerp(poles[0], poles[1], t), lerp(poles[1], poles[2], t), t),
+          lerp(lerp(poles[1], poles[2], t), lerp(poles[2], poles[3], t), t), t)
+        : bezierAt(poles, t);
       if (parameter <= (samples[samples.length - 1]?.parameter ?? -Infinity) || dist(center, bezierPoint) > tolerance / 32)
         return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Rail stations cannot preserve the authored parameter and coefficients.');
-      const tangent = unit(add(add(scale(d[0], r * r), scale(d[1], 2 * r * t)), scale(d[2], t * t)));
+      const tangent = unit(poles.length === 4
+        ? add(add(scale(d[0], r * r), scale(d[1], 2 * r * t)), scale(d[2], t * t))
+        : bezierAt(d, t));
       samples.push({ parameter, center, tangent });
     }
   }
@@ -223,7 +262,8 @@ function fitInteriorKnots(start: number, end: number, count: number, join: FitJo
   subdivide: (low: number, high: number, count: number) => number[]): number[] {
   const splitLength = join.splits?.length ?? 0, splitCount = degree * splitLength;
   const smoothCount = join.parameters.length - splitLength;
-  const multiplicity = smoothCount ? Math.min(degree - 1, Math.floor((count - splitCount) / smoothCount)) : 0;
+  const multiplicity = smoothCount
+    ? Math.min(join.maximumSmoothMultiplicity ?? degree - 1, Math.floor((count - splitCount) / smoothCount)) : 0;
   const free = count - splitCount - multiplicity * smoothCount, boundaries = [start, ...join.parameters, end];
   const spans = boundaries.length - 1, internal: number[] = [];
   for (let i = 0; i < spans; i++) {
@@ -272,21 +312,24 @@ function fitTracks(id: string, knots: number[], poleCount: number, stations: rea
   }));
 }
 
-/** Give the mixed-profile fit exactly affine sections on a common binary64 lattice. */
-function bindAffineTracks(tracks: Four<Curve>, uvShift: number): Four<Curve> {
-  const extent = Math.max(1, geometryScaleMM(...tracks.map(track => track.controlPoints)));
+function snapAffineSection(corners: Section, extent: number, uvShift: number): Section {
   const step = 2 ** (Math.ceil(Math.log2(extent)) - 48), axisStep = step * 2 ** uvShift;
-  const [base, across, , up] = tracks.map(track => track.controlPoints);
-  const sections = base.map((origin, i): Section => {
-    const snap = (value: number, spacing: number) => Math.round(value / spacing) * spacing;
-    const corner: Point = [snap(origin[0], step), snap(origin[1], step), snap(origin[2], step)];
-    const vector = (end: Point): Point => {
-      const d = sub(end, origin);
-      return [snap(d[0], axisStep), snap(d[1], axisStep), snap(d[2], axisStep)];
-    };
-    const x = vector(across[i]), y = vector(up[i]);
-    return [corner, add(corner, x), add(add(corner, x), y), add(corner, y)];
-  });
+  const [origin, across, , up] = corners;
+  const snap = (value: number, spacing: number) => Math.round(value / spacing) * spacing;
+  const corner: Point = [snap(origin[0], step), snap(origin[1], step), snap(origin[2], step)];
+  const vector = (end: Point): Point => {
+    const d = sub(end, origin);
+    return [snap(d[0], axisStep), snap(d[1], axisStep), snap(d[2], axisStep)];
+  };
+  const x = vector(across), y = vector(up);
+  return [corner, add(corner, x), add(add(corner, x), y), add(corner, y)];
+}
+
+/** Give the mixed-profile fit exactly affine sections on a common binary64 lattice. */
+function bindAffineTracks(tracks: Four<Curve>, uvShift: number, fixedExtent?: number): Four<Curve> {
+  const extent = fixedExtent ?? Math.max(1, geometryScaleMM(...tracks.map(track => track.controlPoints)));
+  const [base, across, far, up] = tracks.map(track => track.controlPoints);
+  const sections = base.map((_, i): Section => snapAffineSection([base[i], across[i], far[i], up[i]], extent, uvShift));
   return mapFour(i => ({ ...tracks[i], controlPoints: sections.map(section => section[i]) }));
 }
 
@@ -346,6 +389,75 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
   return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${sampledDeviationMM.toPrecision(4)} mm with at most ${limit} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
 }
 
+function fitSegmentedSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse,
+  uvShift: number | undefined, splitKnots: readonly number[], interiorKnots: readonly number[]): { carriers: Four<Curve>[]; report: OpenSweepFitReport } {
+  const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0]);
+  const dense = rotationMinimizingFrames(stations, corners, axes[0]);
+  let frameConvergenceMM = 0;
+  coarse.forEach((s, i) => s.corners.forEach((p, k) => { frameConvergenceMM = Math.max(frameConvergenceMM, dist(p, dense[2 * i].corners[k])); }));
+  if (!(frameConvergenceMM <= fitTargetMM / 16))
+    return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] The rotation-minimizing frame did not converge within the station limit.');
+  const extent = Math.max(1, geometryScaleMM(dense.flatMap(s => s.corners)));
+  let worstError = 0, sampledDeviationMM = 0, spanCount = 0;
+  const carriers: Four<Curve>[] = [];
+
+  const fitOne = (segment: readonly FramedStation[], simpleKnots: readonly number[], carrierIndex: number): { tracks: Four<Curve>; deviation: number } | undefined => {
+    const start = segment[0].parameter, end = segment[segment.length - 1].parameter;
+    const training = segment.filter((_, i) => i % 4 === 0 || i === segment.length - 1);
+    const layouts: (FitJoin | undefined)[] = simpleKnots.length > 0 && simpleKnots.length <= 10
+      ? [{ parameters: simpleKnots, maximumSmoothMultiplicity: 1 }, { parameters: simpleKnots }, undefined] : [undefined];
+    let bestDeviation = Infinity;
+    for (const layout of layouts) for (const poleCount of fitPoleCounts) {
+      if (layout && poleCount - degree - 1 < layout.parameters.length) continue;
+      const knots = fitKnots(poleCount, start, end, layout);
+      const fitted = fitTracks(`${id}_c${carrierIndex}`, knots, poleCount, training, segment[0].center);
+      if (!fitted) continue;
+      const tracks = uvShift === undefined ? fitted : bindAffineTracks(fitted, uvShift, extent);
+      if (tracks.some(track => !(geometryScaleMM(track.controlPoints) <= CadNumericPolicy.coordinateAbs))) continue;
+      const evaluators = tracks.map(curveEvaluator);
+      let deviation = 0;
+      for (const s of segment) for (const k of four)
+        deviation = Math.max(deviation, dist(s.corners[k], evaluators[k](s.parameter)));
+      bestDeviation = Math.min(bestDeviation, deviation);
+      if (deviation <= fitTargetMM) return { tracks, deviation };
+    }
+    if (Number.isFinite(bestDeviation)) worstError = Math.max(worstError, bestDeviation);
+    return undefined;
+  };
+
+  const solveRange = (fromIdx: number, toIdx: number, simpleKnots: readonly number[]): void => {
+    const segment = dense.slice(fromIdx, toIdx + 1);
+    const result = fitOne(segment, simpleKnots, carriers.length);
+    if (result) {
+      carriers.push(result.tracks);
+      sampledDeviationMM = Math.max(sampledDeviationMM, result.deviation);
+      spanCount += new Set(result.tracks[0].knots).size - 1;
+      return;
+    }
+    if (simpleKnots.length > 0) {
+      const midPos = Math.floor(simpleKnots.length / 2), midKnot = simpleKnots[midPos];
+      const midIdx = dense.findIndex((s, i) => i > fromIdx && i < toIdx && s.parameter === midKnot);
+      if (midIdx > fromIdx && midIdx < toIdx) {
+        solveRange(fromIdx, midIdx, simpleKnots.slice(0, midPos));
+        solveRange(midIdx, toIdx, simpleKnots.slice(midPos + 1));
+        return;
+      }
+    }
+    if (!(worstError > 0))
+      return refuse('GEOMETRY', '[APPROX_TOLERANCE_NOT_MET] Fitted open sweep exceeded the wall coefficient limits.');
+    return refuse('GEOMETRY', `[APPROX_TOLERANCE_NOT_MET] The sampled fit error is ${worstError.toPrecision(4)} mm with at most ${fitPoleCounts[fitPoleCounts.length - 1]} control points per wall. The target is ${fitTargetMM.toPrecision(4)} mm.`);
+  };
+
+  const boundaries = [0, ...splitKnots.map(knot => dense.findIndex(s => s.parameter === knot)), dense.length - 1];
+  for (let i = 0; i + 1 < boundaries.length; i++) {
+    const fromIdx = boundaries[i], toIdx = boundaries[i + 1];
+    const lo = dense[fromIdx].parameter, hi = dense[toIdx].parameter;
+    const simpleKnots = interiorKnots.filter(knot => knot > lo && knot < hi && !splitKnots.includes(knot));
+    solveRange(fromIdx, toIdx, simpleKnots);
+  }
+  return { carriers, report: { sampledDeviationMM, fitTargetMM, spanCount, frameConvergenceMM, sampleCount: dense.length } };
+}
+
 function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: number, refuse: Refuse, closed = false): void {
   const rails = four.map(k => {
     const pieces = carriers.flatMap(tracks => bezierSpans(tracks[k]).flatMap(span => quarters(span.poles)));
@@ -373,7 +485,7 @@ function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: num
         Math.abs(dot(d, axes[(k + 1) % 3])) + Math.abs(dot(d, axes[(k + 2) % 3])) + 16 * tolerance;
       return range.every(piece => piece.columns.every((column, k) => column.every(d => dominates(d, k))));
     })) continue;
-    if (!closed && fittedSweepIsInjective(carriers[0])) return;
+    if (!closed && carriers.length === 1 && fittedSweepIsInjective(carriers[0])) return;
     return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The fitted solid cannot separate two of its parameter ranges.');
   }
 }
@@ -455,15 +567,18 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   if (extent > CadNumericPolicy.coordinateAbs)
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
   const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse);
-  const knots = [...new Set(path.knots)];
-  // Keep the polynomial fallback and split the supported rational layouts at curvature jumps.
-  const splitLayout = knots.length === 3 && path.controlPoints.length === 6
-    || knots.length === 4 && hasSupportedRationalKnots(path, knots)
-    || knots.length === 5 && rail.kind === 'rational';
-  const interior = path.knots.slice(4, -4);
+  const knots = [...new Set(path.knots)], railDegree = path.degree;
+  // Keep the polynomial cubic fallback and two-span joined cubic as one carrier; split multi-span rational or higher-degree rails at curvature jumps.
+  const splitLayout = (rail.kind === 'rational' && !(knots.length === 3 && path.controlPoints.length === 7 && railDegree === 3))
+    || railDegree > 3
+    || (knots.length === 3 && path.controlPoints.length === 6)
+    || (knots.length === 4 && hasSupportedRationalKnots(path, knots));
+  const interior = path.knots.slice(railDegree + 1, -(railDegree + 1));
   const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
     const count = path.knots.filter(knot => knot === at).length;
-    return count === 2 || (count === 3 && rail.kind === 'rational');
+    return rail.kind === 'rational' || railDegree > 3
+      ? count >= railDegree - 1
+      : count === 2;
   }) : [];
   let initial: Axes, stations: Station[];
   if (rail.kind === 'rational') {
@@ -473,7 +588,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail needs a nonzero forward tangent at the start.');
     initial = frame(unit(velocity));
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
-    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, interior);
+    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, interior, railDegree);
     if (clearance === 'discontinuous')
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
     if (clearance !== 'clear')
@@ -488,11 +603,36 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     certifyRailClearance(spans, section.radius, tolerance, refuse);
     stations = sampleRail(path, spans, tolerance, refuse);
   }
+  const fitTargetMM = Math.min(0.01, section.side * 0.005);
+  const segmented = (rail.kind === 'rational' && knots.length >= 6) || splitKnots.length >= 4 || (railDegree > 3 && splitKnots.length >= 1);
+  if (segmented) {
+    const { carriers, report: sweepFit } = fitSegmentedSection(id, stations, section.corners, initial, fitTargetMM, refuse,
+      mixed?.maximumUvShift, splitKnots, knots.slice(1, -1));
+    certifyFittedClearance(carriers, tolerance, refuse);
+    try {
+      const build = (name: string, tracks: Four<Curve>) => mixed ? buildOpenRmfMixedBrep(name, mixed, tracks, refuse)
+        : nativeBrep(name, { tracks, knots: tracks[0].knots, report: sweepFit }, section.tags);
+      const brep = carriers.length > 1
+        ? joinFittedSweepSections(id, carriers.map((tracks, index) => {
+            const suffix = index === 0 ? '_beforeKnot' : index === carriers.length - 1 ? '_afterKnot' : '_betweenKnots' + index;
+            const name = id + suffix;
+            return build(name, mapFour(i => ({ ...tracks[i], id: name + '_track' + i })));
+          }), refuse)
+        : build(id, mapFour(i => ({ ...carriers[0][i], id: `${id}_track${i}` })));
+      const report = checkBrep(brep, { strict: true });
+      if (!report.valid || report.topology[0]?.genus !== 0)
+        return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
+      return { brep, mass: density => brepMassProperties(brep, density), sweepFit };
+    } catch (error) {
+      if (error instanceof BrepError) return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] ' + error.message);
+      throw error;
+    }
+  }
   // At a curvature jump the section has two one-sided longitudinal derivatives.
   const fitJoin = splitKnots.length ? { parameters: knots.slice(1, -1), splits: splitKnots, fallback: rail.kind === 'polynomial' }
-    : rail.kind === 'rational' && (path.controlPoints.length === 5 || knots.length >= 4)
+    : rail.kind === 'rational' && (path.controlPoints.length === railDegree + 2 || knots.length >= 4)
       ? { parameters: knots.slice(1, -1), minimumSmoothMultiplicity: knots.length === 5 ? 3 : undefined } : undefined;
-  const fit = fitSection(id, stations, section.corners, initial, Math.min(0.01, section.side * 0.005), refuse,
+  const fit = fitSection(id, stations, section.corners, initial, fitTargetMM, refuse,
     mixed?.maximumUvShift, fitJoin);
   certifyFittedClearance([fit.tracks], tolerance, refuse);
   try {
@@ -513,7 +653,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
 function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentInput[], holes: readonly (readonly ProfileSegmentInput[])[],
   tags: SideTags | undefined, frame: (tangent: Point) => Axes, refuse: Refuse, guide?: Curve, law?: ClosedSweepSectionLaw, frameLaw?: ClosedSweepFrameLaw) {
   const knots = [...new Set(path.knots)], count = knots.length - 1, [a, b] = curveDomain(path);
-  if (count < 2 || count > 8 || path.weights.some(w => w !== path.weights[0])
+  if (path.degree !== 3 || count < 2 || count > 8 || path.weights.some(w => w !== path.weights[0])
     || !(geometryScaleMM(path.controlPoints) <= CadNumericPolicy.coordinateAbs)
     || Math.max(Math.abs(a), Math.abs(b)) > CadNumericPolicy.geometryCoordinateAbs
     || knots.slice(1).some((t, i) => (t - knots[i]) / (b - a) < 1e-4))

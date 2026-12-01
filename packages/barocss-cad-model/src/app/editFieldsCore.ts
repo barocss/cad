@@ -23,12 +23,32 @@ import { copyLoftGuide } from './loftGuides';
 import { loftSectionSourceFields } from './loftSectionEdit';
 import {
   closedCubic, defaultSweepDirection, racetrackPathPattern, sweepFixedAxes,
-  sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist,
+  sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist, sweepPath,
 } from './profileCommands';
+import type { StudioDoc } from '../engine/doc';
 import { canSetShellCorner } from './shellCorner';
 import { smoothLoftHeightField } from './smoothLoftHeight';
 import { hasExternalScrewSections, hasTriangularTurnSections, smoothLoftTurnAngleField, smoothLoftTurnWidthField } from './smoothLoftTurn';
 import { splitNormalComponentsField } from './splitNormalComponents';
+
+type OpenSweepRail = { degree: number; controlPoints: readonly unknown[]; knots: readonly number[]; weights: readonly number[] };
+
+function openNurbsRail(path: OpenSweepRail): boolean {
+  if (path.degree < 3 || path.degree > 5) return false;
+  const first = path.controlPoints[0], last = path.controlPoints.at(-1);
+  if (Array.isArray(first) && Array.isArray(last) && first.length === 3 && last.length === 3
+    && first.every((x, i) => Number.isFinite(x) && x === last[i])) return false;
+  return true;
+}
+
+function sweepOpenPathChoices(doc: Pick<StudioDoc, 'direct'>) {
+  return doc.direct?.objects.flatMap(({ id, hidden }) => {
+    if (hidden) return [];
+    const copy = sweepPath(doc, [id]);
+    return typeof copy !== 'string' && openNurbsRail(copy.path)
+      ? [{ value: id, label: copy.name, copied: copy }] : [];
+  }) ?? [];
+}
 
 export function editFieldsCore(
   nodes: Nodes,
@@ -139,6 +159,24 @@ export function editFieldsCore(
           set: (n, scaleVal) => {
             const current = self<typeof node>(n);
             return replace(n, i, { ...current, sectionLaw: { twist: current.sectionLaw?.twist ?? 0, scale: scaleVal } });
+          },
+        });
+      }
+      if (node.mode === 'exact' && openNurbsRail(node.path) && scope?.doc) {
+        const saved = scope.doc.nodes?.[i];
+        const original = saved?.kind === 'sweep-curve' ? { name: saved.name, path: saved.path } : { name: node.name, path: node.path };
+        const originalKey = JSON.stringify(original);
+        const openPaths = sweepOpenPathChoices(scope.doc).filter(item => JSON.stringify(item.copied) !== originalKey);
+        if (openPaths.length) fields.push({
+          kind: 'choice', key: 'sweepOpenPath', label: 'Path (copied)',
+          options: [{ value: '', label: original.name + ' (copied)' }, ...openPaths.map(({ value, label }) => ({ value, label }))],
+          get: n => {
+            const current = self<typeof node>(n), key = JSON.stringify({ name: current.name, path: current.path });
+            return key === originalKey ? '' : openPaths.find(item => JSON.stringify(item.copied) === key)?.value ?? '';
+          },
+          set: (n, value) => {
+            const chosen = value === '' ? original : openPaths.find(item => item.value === value)?.copied;
+            return chosen ? replace(n, i, { ...self<typeof node>(n), name: chosen.name, path: chosen.path }) : [...n];
           },
         });
       }

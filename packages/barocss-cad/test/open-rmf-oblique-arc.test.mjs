@@ -80,12 +80,15 @@ test('an oblique arc itself may cross the winding cut', () => {
   assert.ok(checkBrep(brep, { strict: true }).valid);
 });
 
-test('a short oblique arc still requires an exact cap chart', () => {
+test('a short oblique arc with non-dyadic bounding chart produces a strict native solid', () => {
   const segments = [...outline];
   segments[2] = { ...segments[2], start: [0.5, -0.375] };
   segments[3] = { ...segments[3], start: [0.5, 0.375] };
-  assert.throws(() => evaluateCadPart(withSection(segments)),
-    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
+  const [{ brep, sweepFit: fit }] = evaluateCadPart(withSection(segments)).outputs;
+  const report = checkBrep(brep, { strict: true });
+  assert.ok(report.valid, report.issues.join('\n'));
+  assert.equal(report.topology[0].genus, 0);
+  assert.ok(fit.sampledDeviationMM <= fit.fitTargetMM);
 });
 
 test('a near-quarter arc cannot round one original radius onto the other', () => {

@@ -1,10 +1,12 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import { maxOf, minAt, maxAt } from '../core/extent.js';
-import { len, sub } from '../core/vec3.js';
+import { evaluateCurve } from '../core/math.js';
+import { add, len, scale, sub } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
-import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from '../features/extruded-profile-solid.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { curveTolerance, intersectSegments, segDistance, type CurveSegment2 } from './curved-arrangement.js';
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
 type Four<T> = [T, T, T, T];
@@ -23,8 +25,10 @@ export interface OpenRmfMixedProfile {
   readonly centroid: Point;
   readonly radius: number;
   readonly minimumWidth: number;
-  /** Largest normalized binary64 UV denominator exponent; bounded by eight. */
+  /** Largest normalized binary64 UV denominator exponent; bounded by eight when exactChart is true. */
   readonly maximumUvShift: number;
+  /** True when every arc handle and normalized UV coordinate is exact dyadic on the bounding rectangle. */
+  readonly exactChart: boolean;
   readonly boundaryPoints: Point[];
   readonly tags: readonly string[] | undefined;
 }
@@ -97,13 +101,85 @@ function shortArc(a: PlaneVector, b: PlaneVector): { handle: PlaneVector; weight
   if (weight < 1) return { handle: [x, y], weight };
 }
 
-/** A bounded sufficient convexity admission: positive circular arcs and forward joins turn once. */
-export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one convex line-and-arc section with exact arc controls and at most eight sides.');
-  if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
-  const loop = buildProfileLoop(outer);
-  const tangents: { start: PlaneVector; end: PlaneVector }[] = [];
+function segmentMidpoint(segment: ProfileSegment): XY {
+  if (segment.kind === 'line') return [(segment.start[0] + segment.end[0]) / 2, (segment.start[1] + segment.end[1]) / 2];
+  const mid = segment.startAngle + segment.sweep / 2;
+  return [segment.center[0] + segment.radius * Math.cos(mid), segment.center[1] + segment.radius * Math.sin(mid)];
+}
+
+function isSimpleMixedLoop(segments: readonly ProfileSegment[]): boolean {
+  for (const segment of segments) {
+    if (segment.kind !== 'arc') continue;
+    const r0 = Math.hypot(segment.start[0] - segment.center[0], segment.start[1] - segment.center[1]);
+    const r1 = Math.hypot(segment.end[0] - segment.center[0], segment.end[1] - segment.center[1]);
+    if (!(r0 > 0) || Math.abs(r0 - r1) > 1e-11 * Math.max(1, r0)) return false;
+  }
+  const ring: CurveSegment2[] = segments.map(segment => segment.kind === 'line'
+    ? { kind: 'line', a: segment.start, b: segment.end }
+    : { kind: 'arc', c: segment.center, r: segment.radius, t0: segment.startAngle, sweep: segment.sweep });
+  const tol = curveTolerance([ring]);
+  const atJoin = (p: XY, q: XY) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= tol;
+  for (let i = 0; i < ring.length; i++) {
+    const midI = segmentMidpoint(segments[i]);
+    for (let j = i + 1; j < ring.length; j++) {
+      if (segDistance(ring[j], midI) <= tol || segDistance(ring[i], segmentMidpoint(segments[j])) <= tol) return false;
+      const meets = intersectSegments(ring[i], ring[j], tol);
+      if (meets.some(p => !(j === i + 1 && atJoin(p, segments[j].start))
+        && !(i === 0 && j === ring.length - 1 && atJoin(p, segments[0].start)))) return false;
+    }
+  }
+  return true;
+}
+
+function tryExactDyadicArc(segment: Extract<ProfileSegment, { kind: 'arc' }>, original: ProfileSegmentInput,
+  reversed: boolean, id: string, refuse: Refuse): { curve: Curve; startTangent: PlaneVector; endTangent: PlaneVector; wraps: number } | undefined {
+  if (original.kind !== 'arc' || original.direction !== (reversed ? 'cw' : 'ccw')) return;
+  const start: Point = [segment.start[0], segment.start[1], 0], end: Point = [segment.end[0], segment.end[1], 0];
+  const center: Point = [segment.center[0], segment.center[1], 0];
+  const first = differenceXY(start, center), last = differenceXY(end, center);
+  const quarter = quarterTurn(first), half = quarterTurn(quarter), threeQuarters = quarterTurn(half);
+  const quarterRadii = [first, quarter, half, threeQuarters];
+  const exactQuarter = quarterRadii.findIndex(([x, y]) => same(x, last[0]) && same(y, last[1]));
+  // On a counter-clockwise arc the remainder is strictly inside one of these four quadrants.
+  const quarters = exactQuarter >= 0 ? exactQuarter
+    : quarterRadii.findIndex(radial => crossXY(radial, last).m > 0n && dotXY(radial, last).m > 0n);
+  if (exactQuarter === 0 || quarters < 0) return;
+  const remainder = exactQuarter < 0 ? shortArc(quarterRadii[quarters], last) : undefined;
+  if (exactQuarter < 0 && !remainder) return;
+
+  const radii = quarterRadii.slice(0, quarters + 1);
+  if (remainder) radii.push(last);
+  const spanCount = radii.length - 1, arcTangents = radii.map(quarterTurn);
+  const cx = binary64Dyadic(center[0]), cy = binary64Dyadic(center[1]);
+  const atRadius = ([x, y]: PlaneVector): Point => [stored(plus(cx, x), refuse), stored(plus(cy, y), refuse), 0];
+  const points: Point[] = [start], weights = [1], knots = quadraticStart.slice();
   let wraps = 0;
+  for (let i = 0; i < spanCount; i++) {
+    const [x, y] = radii[i], [nextX, nextY] = radii[i + 1];
+    const tail = i === quarters ? remainder : undefined;
+    // For a quarter turn the tangent intersection is the sum of its two radii.
+    const handle = atRadius(tail?.handle ?? [plus(x, nextX), plus(y, nextY)]);
+    const next = i === spanCount - 1 ? end : atRadius(radii[i + 1]);
+    points.push(handle, next); weights.push(tail?.weight ?? Math.SQRT1_2, 1);
+    if (i < spanCount - 1) knots.push((i + 1) / spanCount, (i + 1) / spanCount);
+    if (crossesWindingCut(arcTangents[i], arcTangents[i + 1])) wraps++;
+  }
+  knots.push(1, 1, 1);
+  return {
+    curve: { kind: 'curve', id, degree: 2, knots, controlPoints: points, weights },
+    startTangent: arcTangents[0], endTangent: arcTangents[spanCount], wraps,
+  };
+}
+
+/** Admit a simple closed line-and-arc section (up to 8 segments); preserve exact dyadic charts when available. */
+export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
+  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one simple closed line-and-arc section with valid circular arcs and at most eight sides.');
+  if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
+  let loop;
+  try { loop = buildProfileLoop(outer); } catch { return unsupported(); }
+  if (!isSimpleMixedLoop(loop.segments)) return unsupported();
+  const tangents: { start: PlaneVector; end: PlaneVector }[] = [];
+  let wraps = 0, exactCandidate = true;
   const curves = loop.segments.map((segment, index): Curve => {
     const id = `mixed_section${index}`, start: Point = [segment.start[0], segment.start[1], 0], end: Point = [segment.end[0], segment.end[1], 0];
     if (segment.kind === 'line') {
@@ -112,71 +188,62 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
       return { kind: 'curve', id, degree: 1, knots: lineKnots, controlPoints: [start, end], weights: [1, 1] };
     }
     const original = outer[loop.reversed ? outer.length - 1 - index : index];
-    if (original.kind !== 'arc' || original.direction !== (loop.reversed ? 'cw' : 'ccw')) return unsupported();
-    const center: Point = [segment.center[0], segment.center[1], 0];
-    const first = differenceXY(start, center), last = differenceXY(end, center);
-    const quarter = quarterTurn(first), half = quarterTurn(quarter), threeQuarters = quarterTurn(half);
-    const quarterRadii = [first, quarter, half, threeQuarters];
-    const exactQuarter = quarterRadii.findIndex(([x, y]) => same(x, last[0]) && same(y, last[1]));
-    // On a counter-clockwise arc the remainder is strictly inside one of these four quadrants.
-    const quarters = exactQuarter >= 0 ? exactQuarter
-      : quarterRadii.findIndex(radial => crossXY(radial, last).m > 0n && dotXY(radial, last).m > 0n);
-    if (exactQuarter === 0 || quarters < 0) return unsupported();
-    const remainder = exactQuarter < 0 ? shortArc(quarterRadii[quarters], last) : undefined;
-    if (exactQuarter < 0 && !remainder) return unsupported();
-
-    const radii = quarterRadii.slice(0, quarters + 1);
-    if (remainder) radii.push(last);
-    const spanCount = radii.length - 1, arcTangents = radii.map(quarterTurn);
-    const cx = binary64Dyadic(center[0]), cy = binary64Dyadic(center[1]);
-    const atRadius = ([x, y]: PlaneVector): Point => [stored(plus(cx, x), refuse), stored(plus(cy, y), refuse), 0];
-    const points: Point[] = [start], weights = [1], knots = quadraticStart.slice();
-    for (let i = 0; i < spanCount; i++) {
-      const [x, y] = radii[i], [nextX, nextY] = radii[i + 1];
-      const tail = i === quarters ? remainder : undefined;
-      // For a quarter turn the tangent intersection is the sum of its two radii.
-      const handle = atRadius(tail?.handle ?? [plus(x, nextX), plus(y, nextY)]);
-      const next = i === spanCount - 1 ? end : atRadius(radii[i + 1]);
-      points.push(handle, next); weights.push(tail?.weight ?? Math.SQRT1_2, 1);
-      if (i < spanCount - 1) knots.push((i + 1) / spanCount, (i + 1) / spanCount);
-      if (crossesWindingCut(arcTangents[i], arcTangents[i + 1])) wraps++;
+    const exactArc = exactCandidate ? tryExactDyadicArc(segment, original, loop.reversed, id, refuse) : undefined;
+    if (exactArc) {
+      wraps += exactArc.wraps;
+      tangents.push({ start: exactArc.startTangent, end: exactArc.endTangent });
+      return exactArc.curve;
     }
-    knots.push(1, 1, 1);
-    tangents.push({ start: arcTangents[0], end: arcTangents[spanCount] });
-    return { kind: 'curve', id, degree: 2, knots, controlPoints: points, weights };
+    exactCandidate = false;
+    return segmentCurve(segment, 0, id);
   });
-  // A join turns counter-clockwise by at most 90 degrees. Only a lower-to-upper
-  // half-plane transition can cross the +X cut during such a turn.
-  for (let i = 0; i < tangents.length; i++) {
-    const current = tangents[i].end, next = tangents[(i + 1) % tangents.length].start;
-    if (!forwardJoin(current, next)) return unsupported();
-    if (crossesWindingCut(current, next)) wraps++;
+  if (exactCandidate) {
+    // Check whether the exact dyadic convex fast-path applies.
+    for (let i = 0; i < tangents.length; i++) {
+      const current = tangents[i].end, next = tangents[(i + 1) % tangents.length].start;
+      if (!forwardJoin(current, next)) { exactCandidate = false; break; }
+      if (crossesWindingCut(current, next)) wraps++;
+    }
+    if (wraps !== 1) exactCandidate = false;
   }
-  // Over one monotone turn the boundary stays on the left of every tangent line.
-  if (wraps !== 1) return unsupported();
   // Positive rational weights enclose every whole boundary span in this complete control hull.
   const points = curves.flatMap(curve => curve.controlPoints);
   const left = minAt(points, 0), right = maxAt(points, 0), bottom = minAt(points, 1), top = maxAt(points, 1);
   const width = right - left, height = top - bottom;
   if (!(width > 0 && height > 0)) return unsupported();
-  let maximumUvShift = 0;
-  const uvCurves = curves.map(curve => withPoles(curve, curve.id, curve.controlPoints.map((point): Point => {
-    const values = [left, bottom].map((origin, axis) => {
-      const extent = axis === 0 ? width : height, value = (point[axis] - origin) / extent;
-      const exact = binary64Dyadic(value);
+  let maximumUvShift = 0, exactChart = exactCandidate;
+  if (exactChart) {
+    for (const curve of curves) for (const point of curve.controlPoints) for (let axis = 0; axis < 2; axis++) {
+      const origin = axis === 0 ? left : bottom, limit = axis === 0 ? right : top, extent = axis === 0 ? width : height;
+      const value = (point[axis] - origin) / extent, exact = binary64Dyadic(value);
       if (!(value >= 0 && value <= 1) || exact.k > 8
-        || !same(times(exact, minus(binary64Dyadic(axis === 0 ? right : top), binary64Dyadic(origin))), minus(binary64Dyadic(point[axis]), binary64Dyadic(origin)))) return unsupported();
+        || !same(times(exact, minus(binary64Dyadic(limit), binary64Dyadic(origin))), minus(binary64Dyadic(point[axis]), binary64Dyadic(origin)))) {
+        exactChart = false;
+        break;
+      }
       maximumUvShift = Math.max(maximumUvShift, exact.k);
-      return value;
-    });
-    return [values[0], values[1], 0];
+    }
+  }
+  if (!exactChart) maximumUvShift = 0;
+  const uvCurves = curves.map(curve => withPoles(curve, curve.id, curve.controlPoints.map((point): Point => {
+    const u = point[0] === left ? 0 : point[0] === right ? 1 : (point[0] - left) / width;
+    const v = point[1] === bottom ? 0 : point[1] === top ? 1 : (point[1] - bottom) / height;
+    if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return unsupported();
+    return [u, v, 0];
   })));
   const corners: Four<Point> = [[left, bottom, 0], [right, bottom, 0], [right, top, 0], [left, top, 0]];
   const centroid: Point = [...loop.centroid, 0];
-  // Only actual span ends witness an initial fold. The tangent handles are outside the material.
-  const boundaryPoints = curves.flatMap(curve => curve.controlPoints.filter((_, i) => i % curve.degree === 0));
+  // Only actual boundary points witness an initial fold. Tangent handles are outside the material.
+  const boundaryPoints = curves.flatMap(curve => {
+    const pts = curve.controlPoints.filter((_, i) => i % curve.degree === 0);
+    if (curve.degree === 2) {
+      const breaks = [...new Set(curve.knots)];
+      for (let i = 0; i + 1 < breaks.length; i++) pts.push(evaluateCurve(curve, (breaks[i] + breaks[i + 1]) / 2));
+    }
+    return pts;
+  });
   return { curves, uvCurves, corners, centroid, radius: maxOf(corners.map(point => len(sub(point, centroid)))),
-    minimumWidth: Math.min(width, height), maximumUvShift, boundaryPoints,
+    minimumWidth: Math.min(width, height), maximumUvShift, exactChart, boundaryPoints,
     tags: loop.reversed ? tags?.outer.slice().reverse() : tags?.outer };
 }
 
@@ -190,6 +257,12 @@ function affineRows(section: OpenRmfMixedProfile, tracks: readonly Curve[], refu
     const [a, b, c, d] = exact.map(track => track[pole][axis]);
     if (!same(c, minus(plus(b, d), a)))
       return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] Mixed sweep rectangle coefficients are not exactly affine.');
+  }
+  if (!section.exactChart) {
+    return section.uvCurves.map(curve => curve.controlPoints.map(([u, v]) => tracks[0].controlPoints.map((_, pole): Point => {
+      const a = tracks[0].controlPoints[pole], b = tracks[1].controlPoints[pole], d = tracks[3].controlPoints[pole];
+      return add(a, add(scale(sub(b, a), u), scale(sub(d, a), v)));
+    })));
   }
   return section.uvCurves.map(curve => curve.controlPoints.map(([u, v]) => tracks[0].controlPoints.map((_, pole): Point => {
     const result = axes.map(axis => {

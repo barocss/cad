@@ -1,14 +1,18 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Point } from '../types.js';
-import { insertExactSweepKnot } from './open-rmf-exact-knot.js';
+import { insertExactSweepKnot, sweepGcd } from './open-rmf-exact-knot.js';
 import { hasSupportedMultiSpanInterior } from './open-rmf-rational-rail.js';
 
 type Vector = bigint[];
+type DegreeScale = { readonly velocity: bigint; readonly accelProduct: bigint; readonly acceleration: bigint };
 const axes = [0, 1, 2];
 const maximumBits = 16384;
-const maximumWork = 100000;
-const velocityScale = 10n;
-const accelerationScale = 1050n;
+const maximumWork = 500000;
+const degreeScales: Readonly<Record<number, DegreeScale>> = {
+  3: { velocity: 10n, accelProduct: 105n, acceleration: 1050n },
+  4: { velocity: 105n, accelProduct: 2520n, acceleration: 264600n },
+  5: { velocity: 252n, accelProduct: 25740n, acceleration: 6486480n },
+};
 // Match the source clearance gate's strict cosine margin of 1e-8.
 const squaredAngleDenominator = 10000000000000000n;
 
@@ -56,7 +60,7 @@ function transpose(axes: readonly Vector[]): Vector[] {
 }
 
 /** C=X/W: D=X'W-XW', E=D'W-2DW'; C'=D/W², C''=E/W³. */
-function velocityNumerators(points: readonly Vector[], weights: Vector, weightD1: Vector, budget: ProofBudget): Vector[] {
+function velocityNumerators(points: readonly Vector[], weights: Vector, weightD1: Vector, velocityScale: bigint, budget: ProofBudget): Vector[] {
   return axes.map(axis => {
     const values = points.map(point => point[axis]);
     const first = product(derivative(values, budget), weights, velocityScale, budget);
@@ -65,10 +69,10 @@ function velocityNumerators(points: readonly Vector[], weights: Vector, weightD1
   });
 }
 
-function accelerationNumerators(velocity: readonly Vector[], weights: Vector, weightD1: Vector, budget: ProofBudget): Vector[] {
+function accelerationNumerators(velocity: readonly Vector[], weights: Vector, weightD1: Vector, accelProduct: bigint, budget: ProofBudget): Vector[] {
   return velocity.map(values => {
-    const first = product(derivative(values, budget), weights, 105n, budget);
-    const second = product(values, weightD1, 105n, budget);
+    const first = product(derivative(values, budget), weights, accelProduct, budget);
+    const second = product(values, weightD1, accelProduct, budget);
     return first.map((value, i) => budget.add(value, -budget.multiply(2n, second[i])));
   });
 }
@@ -88,41 +92,53 @@ function acute(velocities: readonly Vector[], budget: ProofBudget): boolean {
   return true;
 }
 
-/** Homogeneous de Casteljau at 1/2; every returned coefficient has the same extra factor eight. */
+/** Homogeneous de Casteljau at 1/2; every returned coefficient has the same extra factor 2^degree. */
 function splitHalf(points: readonly Vector[], budget: ProofBudget): [Vector[], Vector[]] {
-  const left = [points[0].map(value => budget.multiply(8n, value))];
-  const right = [points[3].map(value => budget.multiply(8n, value))];
+  const degree = points.length - 1, top = 1n << BigInt(degree);
+  const left = [points[0].map(value => budget.multiply(top, value))];
+  const right = [points[degree].map(value => budget.multiply(top, value))];
   let level = points;
-  for (let step = 1; step <= 3; step++) {
+  for (let step = 1; step <= degree; step++) {
     const previous = level;
     level = previous.slice(1).map((point, i) => point.map((value, axis) => budget.add(value, previous[i][axis])));
-    const scale = 1n << BigInt(3 - step);
+    const scale = 1n << BigInt(degree - step);
     left.push(level[0].map(value => budget.multiply(scale, value)));
     right.push(level[level.length - 1].map(value => budget.multiply(scale, value)));
   }
   return [left, right.reverse()];
 }
 
-function clears(points: readonly Vector[], radius: bigint, coordinateScale: bigint, budget: ProofBudget): boolean {
+function reduceHomogeneous(points: readonly Vector[], budget: ProofBudget): Vector[] {
+  let divisor = 0n;
+  for (const point of points) for (const value of point) {
+    const abs = value < 0n ? -value : value;
+    if (abs === 0n) continue;
+    divisor = divisor === 0n ? abs : sweepGcd(divisor, abs, budget);
+    if (divisor === 1n) return points.map(row => row.slice());
+  }
+  return divisor > 1n ? points.map(point => point.map(value => budget.check(value / divisor))) : points.map(row => row.slice());
+}
+
+function clears(points: readonly Vector[], radius: bigint, coordinateScale: bigint, scales: DegreeScale, budget: ProofBudget): boolean {
   const weights = points.map(point => point[3]);
   const minimumWeight = weights.reduce((a, b) => a < b ? a : b);
   const maximumWeight = weights.reduce((a, b) => a > b ? a : b);
-  const first = points[0], last = points[3];
+  const first = points[0], last = points[points.length - 1];
   // A positive multiple of the Euclidean end chord, without rational division or normalization.
   const axis = axes.map(i => budget.add(budget.multiply(last[i], first[3]), -budget.multiply(first[i], last[3])));
   const axis2 = dot(axis, axis, budget);
-  const weightD1 = derivative(weights, budget), velocity = velocityNumerators(points, weights, weightD1, budget);
+  const weightD1 = derivative(weights, budget), velocity = velocityNumerators(points, weights, weightD1, scales.velocity, budget);
   const projection = transpose(velocity).map(vector => dot(vector, axis, budget)).reduce((a, b) => a < b ? a : b);
   if (axis2 <= 0n || projection <= 0n) return false;
-  const acceleration = transpose(accelerationNumerators(velocity, weights, weightD1, budget));
+  const acceleration = transpose(accelerationNumerators(velocity, weights, weightD1, scales.accelProduct, budget));
   const acceleration2 = acceleration.map(vector => dot(vector, vector, budget)).reduce((a, b) => a > b ? a : b);
-  // speed >= projection/(10*|axis|*Wmax²); acceleration <= sqrt(acceleration2)/(1050*Wmin³).
+  // speed >= projection/(velocityScale*|axis|*Wmax²); acceleration <= sqrt(acceleration2)/(accelerationScale*Wmin³).
   // radius*acceleration < speed², squared with only positive factors; radius is stored /coordinateScale.
   const left = [budget.power(radius, 2), acceleration2, budget.power(axis2, 2),
-    budget.power(velocityScale, 4), budget.power(maximumWeight, 8)]
+    budget.power(scales.velocity, 4), budget.power(maximumWeight, 8)]
     .reduce((a, b) => budget.multiply(a, b), 1n);
   const right = [budget.power(coordinateScale, 2), budget.power(projection, 4),
-    budget.power(accelerationScale, 2), budget.power(minimumWeight, 6)]
+    budget.power(scales.acceleration, 2), budget.power(minimumWeight, 6)]
     .reduce((a, b) => budget.multiply(a, b), 1n);
   return left < right;
 }
@@ -140,7 +156,7 @@ function exactWidths(knots: readonly number[], budget: ProofBudget): SpanWidths 
 }
 
 function continuousJoin(values: Vector, weights: Vector, pole: number, [left, right]: SpanWidths, budget: ProofBudget): boolean {
-  // Compare authored D1 on each side. The shared endpoint weight and the cubic degree cancel.
+  // Compare authored D1 on each side. The shared endpoint weight and degree cancel.
   const leftFactor = budget.multiply(weights[pole - 1], right);
   const rightFactor = budget.multiply(weights[pole + 1], left);
   return axes.every(axis => {
@@ -172,24 +188,29 @@ function extractDoubleKnotSpans(points: readonly Vector[], [left, right]: SpanWi
   return [[...points.slice(0, 3).map(scale), join], [join, ...points.slice(3).map(scale)]];
 }
 
-/** Insert the original interior knots to cubic Bézier multiplicity. */
-function extractSplineSpans(points: Vector[], knots: readonly bigint[], internal: readonly bigint[], budget: ProofBudget): Vector[][] {
+/** Insert the original interior knots to Bézier multiplicity for degree 3–5. */
+function extractSplineSpans(points: Vector[], knots: readonly bigint[], internal: readonly bigint[], degree: number, budget: ProofBudget): Vector[][] {
   const start = knots[0], end = knots[knots.length - 1];
-  let chain = { points: [points], knots: [start, start, start, start, ...internal, end, end, end, end] };
-  for (const knot of knots.slice(1, -1)) while (chain.knots.filter(value => value === knot).length < 3)
-    chain = insertExactSweepKnot(chain.points, chain.knots, knot, 3, budget);
+  let chain = { points: [points], knots: [...Array<bigint>(degree + 1).fill(start), ...internal, ...Array<bigint>(degree + 1).fill(end)] };
+  for (const knot of knots.slice(1, -1)) while (chain.knots.filter(value => value === knot).length < degree) {
+    chain = insertExactSweepKnot(chain.points, chain.knots, knot, degree, budget);
+    chain = { points: [reduceHomogeneous(chain.points[0], budget)], knots: chain.knots };
+  }
   const [poles] = chain.points;
-  return knots.slice(1).map((_, i) => poles.slice(3 * i, 3 * i + 4));
+  return knots.slice(1).map((_, i) => reduceHomogeneous(poles.slice(degree * i, degree * i + degree + 1), budget));
 }
 
-/** Sufficient full-interval source clearance for a supported clamped cubic.
+/** Sufficient full-interval source clearance for a supported clamped degree 3–5 rational NURBS rail.
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
-  paddedRadius: number, authoredInterior: readonly number[] = []): 'clear' | 'uncertified' | 'discontinuous' {
-  const oneSpan = knots.length === 2 && poles.length === 4;
-  const twoSpans = knots.length === 3 && poles.length >= 5 && poles.length <= 7;
-  const multiSpan = authoredInterior.length === poles.length - 4 && hasSupportedMultiSpanInterior(knots, authoredInterior);
+  paddedRadius: number, authoredInterior: readonly number[] = [], degree = 3): 'clear' | 'uncertified' | 'discontinuous' {
+  const scales = degreeScales[degree];
+  if (!scales) return 'uncertified';
+  const oneSpan = knots.length === 2 && poles.length === degree + 1;
+  const twoSpans = degree === 3 && knots.length === 3 && poles.length >= 5 && poles.length <= 7;
+  const multiSpan = knots.length >= 3 && authoredInterior.length === poles.length - (degree + 1)
+    && hasSupportedMultiSpanInterior(knots, authoredInterior, degree);
   if ((!oneSpan && !twoSpans && !multiSpan) || knots.some((knot, i) => !Number.isFinite(knot) || (i > 0 && knot <= knots[i - 1]))
     || weights.length !== poles.length || !Number.isFinite(paddedRadius) || paddedRadius < 0
     || poles.some(point => point.length !== 3 || point.some(value => !Number.isFinite(value)))
@@ -201,13 +222,14 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const scale = budget.check(1n << BigInt(exponent));
     const values = exact.map(value => budget.check(value.m << BigInt(exponent - value.k)));
     const exactWeights = values.slice(3 * poles.length, -1);
-    const widths = twoSpans ? exactWidths(knots, budget) : undefined;
+    const useTwoSpanCubic = twoSpans && !multiSpan;
+    const widths = useTwoSpanCubic ? exactWidths(knots, budget) : undefined;
     if (widths && (widths[0] <= 0n || widths[1] <= 0n)) return 'uncertified';
     if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, 3, widths, budget)) return 'discontinuous';
     const exactKnots = multiSpan ? exactKnotValues(knots, budget) : undefined;
     if (exactKnots) for (let i = 1; i + 1 < knots.length; i++) {
       const join = knots[i], last = authoredInterior.lastIndexOf(join);
-      if (authoredInterior[last - 2] !== join) continue;
+      if (authoredInterior[last - (degree - 1)] !== join) continue;
       const left = budget.add(exactKnots[i], -exactKnots[i - 1]), right = budget.add(exactKnots[i + 1], -exactKnots[i]);
       if (!continuousJoin(values, exactWeights, last + 1, [left, right], budget)) return 'discontinuous';
     }
@@ -216,19 +238,19 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
       budget.multiply(exactWeights[i], budget.add(values[3 * i + axis], -values[axis])))
       .concat(budget.multiply(exactWeights[i], scale)));
     const spans = exactKnots
-      ? extractSplineSpans(points, exactKnots, authoredInterior.map(knot => exactKnots[knots.indexOf(knot)]), budget) : !widths ? [points]
+      ? extractSplineSpans(points, exactKnots, authoredInterior.map(knot => exactKnots[knots.indexOf(knot)]), degree, budget) : !widths ? [points]
       : poles.length === 5 ? extractSimpleKnotSpans(points, widths, budget)
         : poles.length === 6 ? extractDoubleKnotSpans(points, widths, budget) : [points.slice(0, 4), points.slice(3)];
     const velocities = spans.flatMap(span => {
       const spanWeights = span.map(point => point[3]);
-      return transpose(velocityNumerators(span, spanWeights, derivative(spanWeights, budget), budget));
+      return transpose(velocityNumerators(span, spanWeights, derivative(spanWeights, budget), scales.velocity, budget));
     });
     // Compare every pair across the whole rail. Positive knot widths preserve coefficient directions.
     if (!acute(velocities, budget)) return 'uncertified';
     const radius = values[values.length - 1];
     // Four proof ranges per span. Subdivision leaves the authored curve and the fit stations intact.
     const allClear = spans.every(span => splitHalf(span, budget).every(half =>
-      splitHalf(half, budget).every(piece => clears(piece, radius, scale, budget))));
+      splitHalf(half, budget).every(piece => clears(reduceHomogeneous(piece, budget), radius, scale, scales, budget))));
     return allClear ? 'clear' : 'uncertified';
   } catch (error) {
     if (error === budget) return 'uncertified';
