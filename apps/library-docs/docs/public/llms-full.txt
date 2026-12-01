@@ -11311,6 +11311,24 @@ kind's document fields before sending a change. This is tool discovery, not a se
 command. After an MCP failure, read its returned error and inspect the current document before retrying:
 earlier successful calls have already been saved.
 
+## `barocss-cad`: Headless CLI and Structured MCP
+
+The `@barocss/cad-cli` workspace package also provides the `barocss-cad` standalone binary (`pnpm barocss-cad` or `pnpm exec barocss-cad`) for external coding agents and CI pipelines:
+
+```bash
+barocss-cad check <file.bcad>
+barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path>
+barocss-cad export-snapshot <file.bcad>
+barocss-cad commands --schemas
+barocss-cad mcp --structured [--doc <file.bcad>]
+```
+
+- `check <file.bcad>` runs strict B-rep validity checks (`checkOutput`), drawing diagnostics, assembly solve and interference checks, and specification requirements (exit `0` ok, `1` refused/invalid, `2` usage, `3` hard requirement failure).
+- `export <file.bcad> --format <fmt> --out <path>` deterministically exports `step`, `stl`, `glb`, `svg`, `dxf`, or `pdf`.
+- `export-snapshot <file.bcad>` outputs a deterministic typed JSON snapshot per body (`volumeMm3`, `surfaceAreaMm2`, `bboxMm`, `topology.counts`, `eulerGenus`, `sha256`, `refusals`, and `snapshotSha256`).
+- `commands --schemas` emits machine-readable JSON Schemas across modeling, assembly, inspection, and MCP commands.
+- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save`), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`), and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema` and deterministic refusals.
+
 ---
 
 <!-- Group: AI agent | Route: /agent/proposals -->

@@ -1,0 +1,284 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { dispatchTool } from '@barocss/cad-model/chat/tools';
+import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { digestOf } from '@barocss/cad-model/util/digest';
+import { revisionOf } from '@barocss/cad-model/util/revision';
+import { checkDocument } from './check.ts';
+import { EXPORT_FORMATS, exportDocument, type ExportFormat } from './export.ts';
+import { serveStructuredMcp } from './mcp.ts';
+import { loadBcadDocument, saveBcadDocument, toCliRefusal, writeAtomicBytes } from './refusal.ts';
+import { buildCommandsSchemas } from './schemas.ts';
+import { buildDocSnapshot } from './snapshot.ts';
+
+export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
+
+Usage:
+  barocss-cad check <file.bcad>
+      Strict B-rep validity, drawing, assembly, and specification check (JSON).
+      Exit codes: 0 passed, 1 refused/invalid/error, 2 usage, 3 hard requirement fail.
+
+  barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
+      Export evaluated part/assembly/drawing to a deterministic artifact.
+
+  barocss-cad export-snapshot <file.bcad> [--out <path>]
+      Emit deterministic typed JSON geometry snapshot per body (volume, area, bbox, topology, hashes, refusals).
+
+  barocss-cad commands [--schemas] [--group <name>] [--id <id>] [--out <path>]
+      Emit machine-readable JSON Schemas for modeling, assembly, inspection, and MCP commands.
+
+  barocss-cad run <script.js|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
+      Evaluate a parametric build script headlessly.
+
+  barocss-cad mcp [--structured] [--doc <file.bcad>]
+      Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call).
+`;
+
+function writeOut(data: unknown, pretty = true): void {
+  process.stdout.write(`${pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data)}\n`);
+}
+
+function writeErr(message: string): void {
+  process.stderr.write(`${message}\n`);
+}
+
+function getFlagValue(argv: readonly string[], names: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    for (const flag of names) {
+      if (arg === flag && i + 1 < argv.length) return argv[i + 1];
+      if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
+    }
+  }
+  return undefined;
+}
+
+function firstPositional(argv: readonly string[], valueFlags: ReadonlySet<string>): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (valueFlags.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-') && arg !== '-') continue;
+    return arg;
+  }
+  return undefined;
+}
+
+async function readAllStdin(): Promise<string> {
+  let out = '';
+  for await (const chunk of process.stdin) {
+    out += chunk;
+  }
+  return out;
+}
+
+async function handleRun(argv: readonly string[]): Promise<number> {
+  const valueFlags = new Set(['-o', '--out', '--doc', '--step', '--stl']);
+  const scriptPath = firstPositional(argv, valueFlags);
+  if (!scriptPath) {
+    writeErr('usage: barocss-cad run <script.js|-> [-o out.bcad] [--doc base.bcad] [--step out.step] [--stl out.stl] [--check] [--dry-run]');
+    return 2;
+  }
+
+  let source: string;
+  try {
+    source = scriptPath === '-' ? await readAllStdin() : readFileSync(resolve(scriptPath), 'utf8');
+  } catch (error) {
+    writeOut({ ok: false, refusal: toCliRefusal(error, 'SCRIPT_READ_ERROR') });
+    return 1;
+  }
+
+  const basePath = getFlagValue(argv, ['--doc']);
+  let baseDoc: StudioDoc = emptyDoc();
+  if (basePath) {
+    const loaded = await loadBcadDocument(basePath);
+    if (!loaded.ok) {
+      writeOut({ ok: false, refusal: loaded.refusal });
+      return 1;
+    }
+    baseDoc = loaded.doc;
+  }
+
+  const dryRun = argv.includes('--dry-run');
+  const startEv = evaluateDoc(baseDoc, 0, 8, false);
+  const startBodies = startEv.ok ? startEv.bodies : [];
+  const evaluate = async (d: StudioDoc): Promise<EvalResult | null> => evaluateDoc(d, 0, 8, false);
+
+  const outcome = await dispatchTool(
+    {
+      doc: baseDoc,
+      bodies: startBodies,
+      turns: [],
+      turnBase: baseDoc,
+    },
+    'run_script',
+    { source, dryRun },
+    evaluate,
+  );
+  const body = JSON.parse(outcome.content) as Record<string, unknown>;
+  if (outcome.isError) {
+    const msg = typeof body.error === 'string' ? body.error : 'Script execution refused.';
+    writeOut({
+      ok: false,
+      refusal: toCliRefusal(new Error(msg), 'SCRIPT_REFUSED'),
+      ...(typeof body.line === 'number' ? { line: body.line, col: body.col } : {}),
+    });
+    return 1;
+  }
+
+  const nextDoc = outcome.state.doc;
+  const wrote: string[] = [];
+  if (!dryRun) {
+    try {
+      const outBcad = getFlagValue(argv, ['-o', '--out']);
+      if (outBcad) wrote.push(saveBcadDocument(outBcad, nextDoc).path);
+      const outStep = getFlagValue(argv, ['--step']);
+      if (outStep) wrote.push(exportDocument(nextDoc, { format: 'step', out: outStep }).out);
+      const outStl = getFlagValue(argv, ['--stl']);
+      if (outStl) wrote.push(exportDocument(nextDoc, { format: 'stl', out: outStl }).out);
+    } catch (error) {
+      writeOut({ ok: false, refusal: toCliRefusal(error, 'EXPORT_ERROR') });
+      return 1;
+    }
+  }
+
+  const checkReport = argv.includes('--check') ? await checkDocument(nextDoc) : undefined;
+  writeOut({
+    schema: 'barocss-cad-run',
+    version: 1,
+    ok: checkReport ? checkReport.ok : true,
+    ...(dryRun ? { dryRun: true } : {}),
+    revision: revisionOf(nextDoc),
+    digest: digestOf(nextDoc),
+    wrote,
+    ...(checkReport ? { check: checkReport } : {}),
+  });
+  return checkReport ? checkReport.exitCode : 0;
+}
+
+/** Main CLI entrypoint for `barocss-cad`. Returns POSIX process exit code. */
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+    process.stdout.write(`${CLI_USAGE}\n`);
+    return 0;
+  }
+
+  if (sub === 'check') {
+    const file = firstPositional(rest, new Set<string>());
+    if (!file) {
+      writeErr('usage: barocss-cad check <file.bcad>');
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ schema: 'barocss-cad-check', version: 1, ok: false, exitCode: 1, file, refusals: [loaded.refusal] });
+      return 1;
+    }
+    const report = await checkDocument(loaded.doc, loaded.path);
+    writeOut(report);
+    return report.exitCode;
+  }
+
+  if (sub === 'export') {
+    const valueFlags = new Set(['--format', '-f', '--out', '-o', '--body', '--sheet', '--name']);
+    const file = firstPositional(rest, valueFlags);
+    const formatRaw = getFlagValue(rest, ['--format', '-f'])?.toLowerCase();
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const body = getFlagValue(rest, ['--body']);
+    const sheetRaw = getFlagValue(rest, ['--sheet']);
+    const name = getFlagValue(rest, ['--name']);
+
+    if (!file || !formatRaw || !outPath) {
+      writeErr('usage: barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path>');
+      return 2;
+    }
+    if (!EXPORT_FORMATS.includes(formatRaw as ExportFormat)) {
+      writeErr(`Unsupported --format "${formatRaw}". Expected one of: ${EXPORT_FORMATS.join(', ')}.`);
+      return 2;
+    }
+    let sheet: number | undefined;
+    if (sheetRaw !== undefined) {
+      sheet = Number(sheetRaw);
+      if (!Number.isInteger(sheet) || sheet < 1) {
+        writeErr(`Invalid --sheet "${sheetRaw}" (expected positive integer).`);
+        return 2;
+      }
+    }
+
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ schema: 'barocss-cad-export', version: 1, ok: false, refusal: loaded.refusal });
+      return 1;
+    }
+    try {
+      const result = exportDocument(loaded.doc, {
+        format: formatRaw as ExportFormat,
+        out: outPath,
+        ...(body ? { body } : {}),
+        ...(sheet !== undefined ? { sheet } : {}),
+        ...(name ? { name } : {}),
+      });
+      writeOut(result);
+      return 0;
+    } catch (error) {
+      writeOut({ schema: 'barocss-cad-export', version: 1, ok: false, refusal: toCliRefusal(error, 'EXPORT_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'export-snapshot') {
+    const valueFlags = new Set(['--out', '-o']);
+    const file = firstPositional(rest, valueFlags);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    if (!file) {
+      writeErr('usage: barocss-cad export-snapshot <file.bcad> [--out <path>]');
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ schema: 'barocss-cad-snapshot', version: 1, ok: false, file, refusals: [loaded.refusal] });
+      return 1;
+    }
+    const snapshot = buildDocSnapshot(loaded.doc, loaded.path);
+    if (outPath) {
+      writeAtomicBytes(outPath, `${JSON.stringify(snapshot, null, 2)}\n`);
+    }
+    writeOut(snapshot);
+    return snapshot.ok ? 0 : 1;
+  }
+
+  if (sub === 'commands') {
+    const group = getFlagValue(rest, ['--group']);
+    const id = getFlagValue(rest, ['--id']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const pretty = rest.includes('--pretty');
+    const schemasFlag = rest.includes('--schemas') || rest.length === 0 || Boolean(group) || Boolean(id);
+    if (!schemasFlag) {
+      writeErr('usage: barocss-cad commands --schemas [--group <name>] [--id <id>] [--pretty] [--out <path>]');
+      return 2;
+    }
+    const catalog = buildCommandsSchemas({ ...(group ? { group } : {}), ...(id ? { id } : {}) });
+    if (outPath) {
+      writeAtomicBytes(outPath, `${pretty ? JSON.stringify(catalog, null, 2) : JSON.stringify(catalog)}\n`);
+    }
+    writeOut(catalog, pretty);
+    return 0;
+  }
+
+  if (sub === 'mcp') {
+    const docPath = getFlagValue(rest, ['--doc']);
+    const structured = rest.includes('--structured') || true;
+    return serveStructuredMcp({ structured, ...(docPath ? { docPath } : {}) });
+  }
+
+  if (sub === 'run') {
+    return handleRun(rest);
+  }
+
+  writeErr(`Unknown subcommand "${sub}". Run "barocss-cad --help" for usage.`);
+  return 2;
+}
