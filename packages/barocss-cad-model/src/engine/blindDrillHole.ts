@@ -7,14 +7,17 @@ const parameter = (value: unknown): boolean =>
 const dimension = (value: unknown) => typeof value === 'number' && Number.isFinite(value) || parameter(value);
 const positive = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 || parameter(value);
 
+const VALID_SIDES = new Set(['solid', 'negative', 'positive', 'instance1', 'instance2', 'instance3']);
+const validSide = (value: unknown): boolean => typeof value === 'string' && (VALID_SIDES.has(value) || /^part\d+$/.test(value));
+
 export function blindDrillHoleFieldsProblem(node: Record<string, unknown>): string | null {
   const extra = Object.keys(node).find(key => !fields.has(key) && !NODE_EXTRA_FIELDS.some(extra => extra === key));
   if (extra) return `Blind drill hole: unsupported field "${extra}".`;
   const parent = node.parent;
-  if (!isObj(parent) || !Number.isInteger(parent.node) || Number(parent.node) < 0 || parent.side !== 'solid'
-    || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) return 'Blind drill hole: select one original solid.';
+  if (!isObj(parent) || !Number.isInteger(parent.node) || Number(parent.node) < 0 || !validSide(parent.side)
+    || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) return 'Blind drill hole: select one solid.';
   if (!Array.isArray(node.center) || node.center.length !== 2 || !node.center.every(dimension)) return 'Blind drill hole: enter a finite XY centre.';
   if (!positive(node.radius) || !positive(node.depth)) return 'Blind drill hole: diameter and cylindrical depth must be positive.';
-  if (typeof node.face !== 'string' || !node.face || node.face.includes('+')) return 'Blind drill hole: select the original top face.';
+  if (typeof node.face !== 'string' || !node.face || node.face.includes('+')) return 'Blind drill hole: select a +Z planar face.';
   return null;
 }

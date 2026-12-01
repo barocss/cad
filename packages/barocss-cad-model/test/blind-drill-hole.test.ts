@@ -66,3 +66,47 @@ test('a point that reaches the stock bottom refuses while the legacy flat floor 
   assert.ok('error' in readStudioDoc(JSON.stringify(malformed)));
   assert.throws(() => toPartDocument(malformed), /unsupported field/);
 });
+
+test('blind drill hole composes with existing through, countersink, and counterbore holes on one manifold block and round-trips cleanly', async () => {
+  const baseDoc = part('Unified 5-hole block')
+    .box({ w: 120, d: 40, h: 22 })
+    .doc;
+  const withHoles = {
+    ...baseDoc,
+    nodes: [
+      ...baseDoc.nodes,
+      { kind: 'hole' as const, parent: { node: 1, side: 'solid' as const }, center: [15, 20] as [number, number], radius: 4, face: 'n1.top' },
+      { kind: 'hole' as const, parent: { node: 2, side: 'solid' as const }, center: [40, 20] as [number, number], radius: 3.5, countersink: 12, face: 'n1.top' },
+      { kind: 'hole' as const, parent: { node: 3, side: 'solid' as const }, center: [68, 20] as [number, number], radius: 3.5, depth: 14, face: 'n1.top' },
+      { kind: 'hole' as const, parent: { node: 4, side: 'solid' as const }, center: [68, 20] as [number, number], radius: 6.5, depth: 5, face: 'n1.top' },
+    ],
+  };
+  const pre = evaluateDoc(withHoles, 1);
+  assert.ok(pre.ok);
+  const topIdx = pre.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] === 1);
+  assert.ok(topIdx >= 0);
+  const ctx: Ctx = {
+    doc: withHoles,
+    bodies: pre.bodies,
+    selection: { faces: [{ body: 0, face: topIdx }], edges: [], bodies: [] },
+    pick: [98, 20, 22],
+  };
+  const command = commands.find(c => c.id === 'hole')!;
+  const values = { ...command.defaults!(ctx), type: 'blind-drill', d: 8, drillDepth: 9 };
+  const finalDoc = command.build!(ctx, values);
+  const evalResult = evaluateDoc(finalDoc, 2);
+  assert.ok(evalResult.ok, evalResult.ok ? '' : evalResult.error.detail);
+  assert.equal(evalResult.bodies.length, 1);
+
+  const [{ brep }] = partBreps(finalDoc);
+  const check = checkBrep(brep, { strict: true });
+  assert.ok(check.valid, check.issues.join('; '));
+  assert.equal(check.topology[0].genus, 2);
+
+  // Save/Open round-trip
+  const reopened = await readStudioFile(encodeStudioFile(finalDoc));
+  assert.ok('doc' in reopened);
+  assert.deepEqual(reopened.doc, finalDoc);
+  const reEval = evaluateDoc(reopened.doc, 3);
+  assert.ok(reEval.ok);
+});

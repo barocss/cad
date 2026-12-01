@@ -134,7 +134,7 @@ test('thickness and radius edits rebuild physical depth safely, with immutable r
   assert.deepEqual(verify(reevaluate(initial, { parameters: {} })).brep, initial.outputs[0].brep);
 });
 
-test('unsupported faces, rims, source history and extra shape modes fail without flattening to a legacy Hole', () => {
+test('unsupported faces, rims, multi-body targets and extra shape modes fail without flattening to a legacy Hole', () => {
   const refused = (change, code) => { const input = doc(); change(input); const before = structuredClone(input);
     assert.throws(() => evaluateCadPart(input), e => e instanceof CadPartError && e.feature === 'drill' && e.code === code); assert.deepEqual(input, before);
   };
@@ -143,9 +143,180 @@ test('unsupported faces, rims, source history and extra shape modes fail without
   for (const [key, value] of [['axis', 'z'], ['side', 'min'], ['countersink', 12], ['bottom', 'flat'], ['angle', 90], ['pattern', { count: 2 }]])
     refused(input => { input.features[2][key] = value; }, 'INPUT');
   for (const [key, value] of [['radius', 0], ['radius', .005], ['depth', 0], ['depth', .00005]]) refused(input => { input.parameters[key] = value; }, 'PARAMETER');
-  refused(input => { input.features[1].draft = 5; }, 'CAPABILITY');
-  refused(input => { input.features[0].holes = [[{ kind: 'arc', center: [24, 16], start: [25, 16], direction: 'ccw' }]]; }, 'CAPABILITY');
-  refused(input => { input.features.splice(2, 0, { id: 'moved', kind: 'translate', target: 'stock', offset: [0, 0, 0] }); input.features.at(-1).target = 'moved'; }, 'CAPABILITY');
+  refused(input => {
+    input.features.splice(2, 0, { id: 'pat', kind: 'linear-pattern', target: 'stock', axis: 'x', spacing: 40, count: 2 });
+    input.features.at(-1).target = 'pat';
+  }, 'CAPABILITY');
+});
+
+test('blind drill hole composes onto solids with existing holes, draft, sketch holes, transforms, cylinders, split halves, and recessed faces', () => {
+  const r = 4, d = 9;
+  const checkComposed = (baseDoc, drillFeature, expectedGenus, expectedZTop, label) => {
+    const dr = drillFeature.radius, dd = drillFeature.depth, dh = blindDrillPointHeight(dr);
+    const drillVol = Math.PI * dr * dr * (dd + dh / 3);
+    const baseSnap = evaluateCadPart(baseDoc);
+    const baseVol = massPropertiesOf(baseSnap.outputs.find(o => o.id === drillFeature.target) ?? baseSnap.outputs[0]).volume;
+    const fullDoc = { ...baseDoc, features: [...baseDoc.features, drillFeature] };
+    const snap = evaluateCadPart(fullDoc);
+    const out = snap.outputs.find(o => o.id === drillFeature.id);
+    assert.ok(out, `${label}: output present`);
+    const check = checkBrep(out.brep, { strict: true });
+    assert.ok(check.valid, `${label}: strict checkBrep failed: ${check.issues.join('; ')}`);
+    assert.equal(check.topology.length, 1, `${label}: single body`);
+    assert.equal(check.topology[0].shells, 1, `${label}: single shell`);
+    assert.equal(check.topology[0].genus, expectedGenus, `${label}: genus preserved`);
+    near(baseVol - massPropertiesOf(out).volume, drillVol, 1e-6 * baseVol, `${label}: exact removed volume`);
+    const apexZ = expectedZTop - dd - dh;
+    const [cx, cy] = drillFeature.center;
+    const apexes = out.brep.vertices.filter(v => Math.hypot(v.point[0] - cx, v.point[1] - cy, v.point[2] - apexZ) < 1e-6);
+    assert.equal(apexes.length, 1, `${label}: single shared apex vertex`);
+    const reopened = loadCadPart(saveCadPart(snap));
+    assert.deepEqual(reopened.outputs.find(o => o.id === drillFeature.id).brep, out.brep, `${label}: save/load round-trip`);
+    return snap;
+  };
+
+  // 1. Unified 5-hole block: through + flat blind + 90° countersink + counterbore + two 118° blind drill holes on ONE solid
+  const manifoldBase = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [-60, -20], max: [60, 20] },
+      { id: 'blk', kind: 'extrude', sketch: 's', height: 22 },
+      { id: 'h_thru', kind: 'hole', target: 'blk', center: [-45, 0], radius: 4, face: 'blk.top' },
+      { id: 'h_flat', kind: 'hole', target: 'h_thru', center: [-22, 0], radius: 4, depth: 10, face: 'blk.top' },
+      { id: 'h_csk', kind: 'hole', target: 'h_flat', center: [0, 0], radius: 3.5, countersink: 12, face: 'blk.top' },
+      { id: 'h_cb_p', kind: 'hole', target: 'h_csk', center: [22, 0], radius: 3.5, depth: 14, face: 'blk.top' },
+      { id: 'h_cb', kind: 'hole', target: 'h_cb_p', center: [22, 0], radius: 6.5, depth: 5, face: 'blk.top' },
+    ],
+  };
+  const withFirstDrill = checkComposed(
+    manifoldBase,
+    { id: 'drill1', kind: 'blind-drill-hole', target: 'h_cb', center: [45, 0], radius: r, depth: d, face: 'blk.top' },
+    2, 22, '5-hole unified manifold',
+  );
+  // Second blind drill hole on the same already-drilled solid
+  checkComposed(
+    withFirstDrill.document,
+    { id: 'drill2', kind: 'blind-drill-hole', target: 'drill1', center: [-45, 13], radius: 2.5, depth: 6, face: 'blk.top' },
+    2, 22, 'second blind drill on same manifold',
+  );
+
+  // 2. Drafted extrusion (draft = 5°)
+  checkComposed(
+    {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 32] },
+        { id: 'stock', kind: 'extrude', sketch: 's', height: 20, draft: 5 },
+      ],
+    },
+    { id: 'drill', kind: 'blind-drill-hole', target: 'stock', center: [20, 16], radius: r, depth: d, face: 'stock.top' },
+    0, 20, 'drafted block',
+  );
+
+  // 3. Multi-loop extrusion (sketch with inner hole)
+  checkComposed(
+    {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 24],
+          holes: [[{ kind: 'arc', center: [30, 12], start: [33, 12], direction: 'ccw' }]] },
+        { id: 'stock', kind: 'extrude', sketch: 's', height: 20 },
+      ],
+    },
+    { id: 'drill', kind: 'blind-drill-hole', target: 'stock', center: [12, 12], radius: r, depth: d, face: 'stock.top' },
+    1, 20, 'multi-loop extrusion',
+  );
+
+  // 4. Translated solid (nonzero Z shift)
+  checkComposed(
+    {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 24] },
+        { id: 'stock', kind: 'extrude', sketch: 's', height: 20 },
+        { id: 'moved', kind: 'translate', target: 'stock', offset: [5, -3, 7] },
+      ],
+    },
+    { id: 'drill', kind: 'blind-drill-hole', target: 'moved', center: [15, 6], radius: r, depth: d, face: 'stock.top' },
+    0, 27, 'translated block',
+  );
+
+  // 5. Cylindrical stock (curved outer loop)
+  checkComposed(
+    {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 18 },
+        { id: 'cyl', kind: 'extrude', sketch: 's', height: 20 },
+      ],
+    },
+    { id: 'drill', kind: 'blind-drill-hole', target: 'cyl', center: [0, 0], radius: r, depth: d, face: 'cyl.top' },
+    0, 20, 'cylindrical stock',
+  );
+
+  // 6. Split half (`sp/1`)
+  checkComposed(
+    {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'rectangle', min: [-25, -15], max: [25, 15] },
+        { id: 'stock', kind: 'extrude', sketch: 's', height: 20 },
+        { id: 'sp', kind: 'split', target: 'stock', axis: 'x', at: 0 },
+      ],
+    },
+    { id: 'drill', kind: 'blind-drill-hole', target: 'sp/1', center: [12, 0], radius: r, depth: d, face: 'stock.top' },
+    0, 20, 'split half',
+  );
+
+  // 7. Recessed counterbore floor (`cb.bottom`)
+  checkComposed(
+    {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 32] },
+        { id: 'stock', kind: 'extrude', sketch: 's', height: 24 },
+        { id: 'cb', kind: 'hole', target: 'stock', center: [16, 16], radius: 8, depth: 5, face: 'stock.top' },
+      ],
+    },
+    { id: 'drill', kind: 'blind-drill-hole', target: 'cb', center: [16, 16], radius: r, depth: d, face: 'cb.bottom' },
+    0, 19, 'recessed counterbore floor',
+  );
+});
+
+test('composed blind drill hole refuses rim overlap with existing holes, cylinder rim overrun, and stepped underside breakthrough', () => {
+  // Rim overlaps an existing hole on stock.top
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 24] },
+      { id: 'stock', kind: 'extrude', sketch: 's', height: 20 },
+      { id: 'h1', kind: 'hole', target: 'stock', center: [18, 12], radius: 4, face: 'stock.top' },
+      { id: 'drill', kind: 'blind-drill-hole', target: 'h1', center: [12, 12], radius: 4, depth: 8, face: 'stock.top' },
+    ],
+  }), e => e instanceof CadPartError && e.feature === 'drill' && e.code === 'GEOMETRY' && /circular rim strictly inside/.test(e.message));
+
+  // Rim overhangs curved cylinder boundary
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 },
+      { id: 'cyl', kind: 'extrude', sketch: 's', height: 20 },
+      { id: 'drill', kind: 'blind-drill-hole', target: 'cyl', center: [9, 0], radius: 4, depth: 8, face: 'cyl.top' },
+    ],
+  }), e => e instanceof CadPartError && e.feature === 'drill' && e.code === 'GEOMETRY' && /circular rim strictly inside/.test(e.message));
+
+  // Stepped underside breakthrough: overall solid spans Z=[0, 20], but right under (28, 12) thickness is only 8 mm
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 24] },
+      { id: 'b1', kind: 'extrude', sketch: 's1', height: 20 },
+      { id: 's2', kind: 'sketch', profile: 'rectangle', min: [20, 0], max: [40, 24] },
+      { id: 'cut', kind: 'extrude', sketch: 's2', height: 12, from: 0 },
+      { id: 'step', kind: 'difference', target: 'b1', tool: 'cut' },
+      { id: 'drill', kind: 'blind-drill-hole', target: 'step', center: [30, 12], radius: 4, depth: 7, face: 'b1.top' },
+    ],
+  }), e => e instanceof CadPartError && e.feature === 'drill' && e.code === 'GEOMETRY' && /would reach the bottom/.test(e.message));
 });
 
 test('the blind-drill Top projection preserves the complete entrance and omits the smooth cone meridians', () => {
