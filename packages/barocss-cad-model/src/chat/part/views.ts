@@ -61,32 +61,8 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
     const review = await reviewModelCandidate(state, args, evaluate, dispatch, false);
     if ('refusal' in review) return review.refusal;
     const { image, ...views } = review.result;
-    const duct = 'rectangularDuct' in review.geometry ? review.geometry.rectangularDuct : undefined;
-    const intersection = 'rectangularDuctIntersection' in review.geometry ? review.geometry.rectangularDuctIntersection : undefined;
-    const label = 'placedHeightEdit' in review.geometry ? 'Placed extrusion height proposal'
-      : 'racetrackPathEdit' in review.geometry ? 'Closed racetrack Sweep path edit'
-      : 'racetrackCavityDepthEdit' in review.geometry ? 'Closed racetrack Sweep second-cavity depth edit'
-      : 'racetrackAccess' in review.geometry ? 'Exact Sweep access Subtract'
-      : 'racetrackCavityWidthEdit' in review.geometry ? 'Closed racetrack Sweep cavity width edit'
-      : 'racetrackBoreEdit' in review.geometry ? 'Closed racetrack Sweep bore edit'
-      : 'trapezoidalCavityEdit' in review.geometry ? 'Trapezoidal Sweep cavity edit' : duct
-      ? ('closedCavities' in duct && duct.closedCavities ? 'Closed duct with two sealed cavities' : `Rectangular ${duct.pathKind ?? 'S-bend'} duct`)
-      : intersection ? ('centroid' in intersection
-        ? `${intersection.offset === 0 ? 'Centered' : 'Offset'} two-cavity duct Intersect` : 'Offset rectangular duct Intersect')
-        : 'lockedPlateReference' in review.geometry ? 'Locked-reference plate proposal'
-          : 'perpendicularAnnularOutletOffset' in review.geometry ? 'Perpendicular annular outlet Offset'
-          : 'pairedElbowOutletOffset' in review.geometry ? 'Paired duct outlet Offset'
-          : 'pairedElbowInletOffset' in review.geometry ? 'Paired duct inlet Offset'
-          : 'pairedElbowOutletPlaneOffset' in review.geometry ? 'Paired duct outlet Offset to plane'
-            : 'pairedElbowInletPlaneOffset' in review.geometry ? 'Paired duct inlet Offset to plane'
-            : 'pairedTiltedOutletReplacement' in review.geometry ? 'Paired duct tilted outlet replacement'
-            : 'pairedTiltedInletReplacement' in review.geometry ? 'Paired duct tilted inlet replacement'
-            : 'pairedTiltedOppositeCapReplacement' in review.geometry ? 'Paired duct second tilted cap replacement'
-            : 'chamferResize' in review.geometry ? 'Saved Chamfer resize'
-            : 'cornerBatch' in review.geometry ? 'Sketch corner proposal'
-            : 'attachedRib' in review.geometry ? 'Attached Rib proposal' : 'Bored wall proposal';
     return { state, content: json({ revision: review.revision, ...views, candidate: review.candidate, ...review.geometry }),
-      isError: false, changed: false, summary: `${label} ${review.candidate.proposal}`, images: [{ data: image, mediaType: 'image/png' }] };
+      isError: false, changed: false, summary: `${review.label} ${review.candidate.proposal}`, images: [{ data: image, mediaType: 'image/png' }] };
   }
   if (args.expectedDirectRevision !== undefined || args.proposal !== undefined || args.expectedProposalRevision !== undefined)
     return renderDirectReview(state, args, evaluate, dispatch);
