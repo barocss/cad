@@ -120,6 +120,153 @@ const baseName = (name: string | undefined) => (name ?? '').replace(/#\d+$/, '')
 /** Whether two edge ends are one point (to 1e-6 of the size). */
 const near = (p: Vec3, q: Vec3) => len(sub(p, q)) < 1e-6 * Math.max(1, len(p));
 const pushSegment = (lines: number[], p: Vec3, q: Vec3) => { lines.push(p[0], p[1], p[2], q[0], q[1], q[2]); };
+/** Default dihedral crease threshold for facet/decimated display meshes (35°): hides smooth curved/decimated seams while preserving sharp creases (≥45° chamfers, 90° corners, rims). */
+const FACET_CREASE_COS = Math.cos(35 * Math.PI / 180);
+
+interface FacetCreaseFilter {
+  /** Indices `k` of segments `(pts[k], pts[k + 1])` meeting the crease threshold, or null when all segments are kept. */
+  keptSegments(faceA: string, faceB: string, points: Float64Array): number[] | null;
+  /** Blends split vertex normals across hidden smooth facet seams while leaving sharp crease vertices untouched. */
+  smoothSeamNormals(positions: readonly number[], normals: number[], faceOfVertex: readonly number[], faces: readonly DisplayFace[]): void;
+}
+
+/**
+ * Per-segment dihedral-angle crease filter for facet-patch edges (e.g. halved smooth spheres or decimated regions).
+ * Returns null immediately when the B-rep has no facet-to-facet boundaries so analytic/NURBS solids take zero overhead.
+ */
+function createFacetCreaseFilter(
+  mesh: BrepMesh,
+  meshFace: ReadonlyMap<string, BrepMesh['faces'][number]>,
+  facesOfEdge: ReadonlyMap<string, readonly string[]>,
+  find: (faceId: string) => string,
+): FacetCreaseFilter | null {
+  let hasFacet = false;
+  for (const f of mesh.faces) if (f.kind === 'facet') { hasFacet = true; break; }
+  if (!hasFacet) return null;
+
+  const pointId = new Map<string, number>();
+  let hasFacetEdge = false;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const intern = (x: number, y: number, z: number): number => {
+    const k = `${x},${y},${z}`;
+    let id = pointId.get(k);
+    if (id === undefined) {
+      id = pointId.size;
+      pointId.set(k, id);
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return id;
+  };
+  for (const e of mesh.edges) {
+    const fs = facesOfEdge.get(e.edgeId);
+    if (!fs || fs.length !== 2 || find(fs[0]) === find(fs[1])) continue;
+    if (meshFace.get(fs[0])?.kind !== 'facet' || meshFace.get(fs[1])?.kind !== 'facet') continue;
+    hasFacetEdge = true;
+    const ep = e.points;
+    for (let k = 0; k + 2 < ep.length; k += 3) intern(ep[k], ep[k + 1], ep[k + 2]);
+  }
+  if (!hasFacetEdge) return null;
+
+  const B = pointId.size, P = mesh.positions, I = mesh.indices;
+  const normalsByFace = new Map<string, Map<number, Vec3>>();
+  const faceNormals = (faceId: string): Map<number, Vec3> => {
+    let map = normalsByFace.get(faceId);
+    if (map) return map;
+    map = new Map<number, Vec3>();
+    normalsByFace.set(faceId, map);
+    const f = meshFace.get(faceId);
+    if (!f || f.kind !== 'facet') return map;
+    const vId = new Int32Array(f.vertexCount).fill(-1);
+    const vOff = f.vertexOffset;
+    for (let i = 0; i < f.vertexCount; i++) {
+      const o = (vOff + i) * 3;
+      const x = P[o], y = P[o + 1], z = P[o + 2];
+      if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) continue;
+      const id = pointId.get(`${x},${y},${z}`);
+      if (id !== undefined) vId[i] = id;
+    }
+    const put = (u: number, v: number, n: Vec3) => {
+      if (u < 0 || v < 0 || u === v) return;
+      const lo = u < v ? u : v, hi = u < v ? v : u;
+      map!.set(lo * B + hi, n);
+    };
+    for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
+      const i0 = I[t], i1 = I[t + 1], i2 = I[t + 2];
+      const b0 = vId[i0 - vOff], b1 = vId[i1 - vOff], b2 = vId[i2 - vOff];
+      if ((b0 < 0 ? 1 : 0) + (b1 < 0 ? 1 : 0) + (b2 < 0 ? 1 : 0) >= 2) continue;
+      const o0 = i0 * 3, o1 = i1 * 3, o2 = i2 * 3;
+      const ux = P[o1] - P[o0], uy = P[o1 + 1] - P[o0 + 1], uz = P[o1 + 2] - P[o0 + 2];
+      const vx = P[o2] - P[o0], vy = P[o2 + 1] - P[o0 + 1], vz = P[o2 + 2] - P[o0 + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz);
+      if (!(l > 0)) continue;
+      const n: Vec3 = [nx / l, ny / l, nz / l];
+      put(b0, b1, n);
+      put(b1, b2, n);
+      put(b2, b0, n);
+    }
+    return map;
+  };
+
+  const smoothPoints = new Set<number>(), sharpPoints = new Set<number>();
+
+  return {
+    keptSegments(faceA: string, faceB: string, points: Float64Array): number[] | null {
+      const segCount = Math.floor(points.length / 3) - 1;
+      if (segCount <= 0) return [];
+      const ma = faceNormals(faceA), mb = faceNormals(faceB);
+      const kept: number[] = [];
+      for (let k = 0; k < segCount; k++) {
+        const o0 = k * 3, o1 = o0 + 3;
+        const ua = pointId.get(`${points[o0]},${points[o0 + 1]},${points[o0 + 2]}`);
+        const ub = pointId.get(`${points[o1]},${points[o1 + 1]},${points[o1 + 2]}`);
+        if (ua === undefined || ub === undefined || ua === ub) { kept.push(k); continue; }
+        const sk = ua < ub ? ua * B + ub : ub * B + ua;
+        const na = ma.get(sk), nb = mb.get(sk);
+        if (na && nb && na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] > FACET_CREASE_COS) {
+          smoothPoints.add(ua);
+          smoothPoints.add(ub);
+          continue;
+        }
+        sharpPoints.add(ua);
+        sharpPoints.add(ub);
+        kept.push(k);
+      }
+      return kept.length === segCount ? null : kept;
+    },
+    smoothSeamNormals(positions: readonly number[], normals: number[], faceOfVertex: readonly number[], faces: readonly DisplayFace[]): void {
+      if (!smoothPoints.size) return;
+      const sumX = new Float64Array(B), sumY = new Float64Array(B), sumZ = new Float64Array(B);
+      const count = new Uint32Array(B);
+      const matched: number[] = [];
+      const nv = Math.floor(positions.length / 3);
+      for (let v = 0; v < nv; v++) {
+        if (!faces[faceOfVertex[v]]?.facet) continue;
+        const o = v * 3, x = positions[o], y = positions[o + 1], z = positions[o + 2];
+        if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) continue;
+        const id = pointId.get(`${x},${y},${z}`);
+        if (id === undefined || !smoothPoints.has(id) || sharpPoints.has(id)) continue;
+        sumX[id] += normals[o]; sumY[id] += normals[o + 1]; sumZ[id] += normals[o + 2];
+        count[id]++;
+        matched.push(v, id);
+      }
+      for (let i = 0; i < matched.length; i += 2) {
+        const v = matched[i], id = matched[i + 1];
+        if (count[id] < 2) continue;
+        const l = Math.hypot(sumX[id], sumY[id], sumZ[id]);
+        if (!(l > 0)) continue;
+        const o = v * 3;
+        normals[o] = sumX[id] / l; normals[o + 1] = sumY[id] / l; normals[o + 2] = sumZ[id] / l;
+      }
+    },
+  };
+}
 
 function nativeFaceMetrics(brep: Brep, mesh: BrepMesh): Map<string, NativeDisplayFace> {
   const source = new Map<string, BrepFace>(), out = new Map<string, NativeDisplayFace>(), p = mesh.positions;
@@ -291,14 +438,15 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     }
   }
 
-  // Vertex normal of a B-rep face at a position, to hide smooth (tangent) joints.
+  // Vertex normal of a B-rep face at a position, to hide smooth (tangent) joints on exact analytic/NURBS faces.
   const normalAt = (faceId: string, p: Vec3): Vec3 | null => {
     const f = meshFace.get(faceId)!;
-    // (A mesh region's edges are its creases, drawn: no search through its vertices.)
+    // (Facet-to-facet seams use per-segment triangle dihedral filtering via facetCrease below.)
     if (f.kind === 'facet') return null;
     for (let v = f.vertexOffset; v < f.vertexOffset + f.vertexCount; v++) if (P[v * 3] === p[0] && P[v * 3 + 1] === p[1] && P[v * 3 + 2] === p[2]) return [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]];
     return null;
   };
+  const facetCrease = createFacetCreaseFilter(mesh, meshFace, facesOfEdge, find);
   // (The display edges by the pair of faces they run between, in the order made: a piece's mate is looked for among its
   // pair's alone — the first that fits, as a walk over all of them finds it; PERF3 C17.)
   const edges: DisplayEdge[] = [], lines: number[] = [], segmentEdge: number[] = [], byPair = new Map<number, DisplayEdge[]>(), F = brep.faces.length + 1;
@@ -318,12 +466,26 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     for (let k = 0; k < e.points.length; k += 3) pts.push([e.points[k], e.points[k + 1], e.points[k + 2]]);
     if (fs.length === 1) readBoundary?.(e.edgeId, displayOf.get(fs[0])!, pts);
     if (fs.length !== 2 || find(fs[0]) === find(fs[1])) continue; // a seam, or between merged coplanar faces
-    const mid = pts[Math.floor(pts.length / 2)], na = normalAt(fs[0], mid), nb = normalAt(fs[1], mid);
-    if (na && nb && dot(na, nb) > Math.cos(Math.PI / 9)) continue; // tangent joint
+    const faMesh = meshFace.get(fs[0])!, fbMesh = meshFace.get(fs[1])!;
+    let kept: number[] | null = null;
+    if (facetCrease && faMesh.kind === 'facet' && fbMesh.kind === 'facet') {
+      kept = facetCrease.keptSegments(fs[0], fs[1], e.points);
+      if (kept && kept.length === 0) continue; // smooth interior facet seam
+    } else {
+      const mid = pts[Math.floor(pts.length / 2)], na = normalAt(fs[0], mid), nb = normalAt(fs[1], mid);
+      if (na && nb && dot(na, nb) > Math.cos(Math.PI / 9)) continue; // tangent joint
+    }
+    const emitSegments = (edgeIndex: number) => {
+      if (kept) {
+        for (const k of kept) { pushSegment(lines, pts[k], pts[k + 1]); segmentEdge.push(edgeIndex, edgeIndex); }
+      } else {
+        for (let k = 0; k + 1 < pts.length; k++) { pushSegment(lines, pts[k], pts[k + 1]); segmentEdge.push(edgeIndex, edgeIndex); }
+      }
+    };
     const source = nativeEdges.get(e.edgeId)!, name = source.name ?? source.id;
-    const straight = source.curve.degree === 1 && source.curve.controlPoints.length === 2;
+    const straight = !kept && source.curve.degree === 1 && source.curve.controlPoints.length === 2;
     const nativeCircle = straight ? undefined : nativeCircleOf(source.curve);
-    const a = pts[0], z = pts[pts.length - 1], dir = norm(sub(z, a)), fa = displayOf.get(fs[0])!, fb = displayOf.get(fs[1])!;
+    const a = kept ? pts[kept[0]] : pts[0], z = kept ? pts[kept[kept.length - 1] + 1] : pts[pts.length - 1], dir = norm(sub(z, a)), fa = displayOf.get(fs[0])!, fb = displayOf.get(fs[1])!;
     // Pieces between the same two faces show as one edge: collinear straight pieces (grid vertices split
     // them), and curved pieces joined end to end (a circle in halves).
     const key = fa < fb ? fa * F + fb : fb * F + fa, same = byPair.get(key);
@@ -347,7 +509,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       delete mate.nativeFilletRim;
       if (!nativeCircle || !mate.nativeCircle || !sameNativeCircle(mate.nativeCircle, nativeCircle)) delete mate.nativeCircle;
       mate.names.push(name);
-      for (let k = 0; k + 1 < pts.length; k++) { pushSegment(lines, pts[k], pts[k + 1]); segmentEdge.push(mate.index, mate.index); }
+      emitSegments(mate.index);
       continue;
     }
     const axis = straight ? (['x', 'y', 'z'] as const).find((_, k) => Math.abs(Math.abs(dir[k]) - 1) < 1e-9) ?? null : null;
@@ -388,12 +550,13 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       }
     }
     edges.push(made); if (same) same.push(made); else byPair.set(key, [made]);
-    for (let k = 0; k + 1 < pts.length; k++) { pushSegment(lines, pts[k], pts[k + 1]); segmentEdge.push(index, index); }
+    emitSegments(index);
   }
   if (nativePrism && brep.faces.length === 4) for (const edge of edges) {
     const frame = nativeClosedCircularFilletRim(brep, edge, b.faces);
     if (frame) edge.nativeFilletRim = frame;
   }
+  facetCrease?.smoothSeamNormals(b.p, b.n, b.f, b.faces);
   const positions = new Float64Array(b.p), normals = new Float32Array(b.n), faceOfVertex = new Float32Array(b.f), indices = new Uint32Array(b.i);
   const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (let v = 0; v < positions.length; v += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], positions[v + k]); max[k] = Math.max(max[k], positions[v + k]); }
