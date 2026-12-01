@@ -116,7 +116,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'sheet-corner-relief': return `Corner relief ${node.shape} ${n(node.size)}`;
     case 'sheet-contour': return `Sheet profile T${n(node.thickness)}${node.path.length > 2 ? ` · ${node.path.length - 2} bend${node.path.length > 3 ? 's' : ''}` : ''}`;
     case 'sew': return `Sew ${node.names.length} surfaces`;
-    case 'fillet': return (node.radii ? `Fillet R${n(node.radii[0].radius)}→${n(node.radii[node.radii.length - 1].radius)}` : `Fillet R${n(node.radius)}`) + (node.section?.kind === 'conic' ? ` conic ρ${fmt(node.section.rho)}` : node.section?.kind === 'g2' ? ' G2' : '');
+    case 'fillet': return (node.radii ? `Fillet R${n(node.radii[0].radius)}→${n(node.radii[node.radii.length - 1].radius)}` : node.radius !== undefined ? `Fillet R${n(node.radius)}` : 'Fillet') + (node.section?.kind === 'conic' ? ` conic ρ${fmt(node.section.rho)}` : node.section?.kind === 'g2' ? ' G2' : '');
     case 'align': return 'Align';
     case 'union': return node.bossPattern ? 'Joined boss pattern' : 'Union';
     case 'intersect': return 'Intersect';

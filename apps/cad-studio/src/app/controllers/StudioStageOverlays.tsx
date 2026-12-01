@@ -206,14 +206,19 @@ export function StudioStageOverlays({
       )}
 
       <div className="corner-left">
-        <span className="mono muted">
-          {busy
+        {(() => {
+          const statusText = busy
             ? (slow ? 'Working…' : 'Computing…')
             : modelUnavailable
               ? (bodies.length ? 'Previous result · model evaluation failed' : 'Model evaluation failed')
-              : `${ortho ? 'Orthographic' : 'Perspective'} · ${bodyTopologyCounts(shownBodies)} · ${Math.round(lastMs)} ms`}
-          {!modelUnavailable && <CursorReadout sink={cursorSink} />}
-        </span>
+              : `${ortho ? 'Orthographic' : 'Perspective'} · ${bodyTopologyCounts(shownBodies)} · ${Math.round(lastMs)} ms`;
+          return (
+            <span className="mono muted" title={statusText}>
+              {statusText}
+              {!modelUnavailable && <CursorReadout sink={cursorSink} />}
+            </span>
+          );
+        })()}
       </div>
 
       <ViewDisplayControls

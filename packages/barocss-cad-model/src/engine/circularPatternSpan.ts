@@ -29,3 +29,34 @@ export function circularPatternSpanProblem(input: unknown): string | null {
 export function circularPatternCountRange(axis: string) {
   return { min: 2, max: axis === 'z' ? 36 : 4 };
 }
+
+export interface CircularPatternOverlapDiagnostic {
+  readonly code: 'CIRCULAR_PATTERN_STEP_OVERLAP';
+  readonly angle: number;
+  readonly count: number;
+  readonly suggestedStep: number;
+  readonly text: string;
+  readonly warning: true;
+}
+
+/**
+ * Diagnose circular patterns whose per-copy step angle is a multiple of 360° (causing all copies
+ * to collapse onto the original body). Existing saved documents still load cleanly while surfacing
+ * an explicit warning instead of silently succeeding.
+ */
+export function circularPatternOverlapDiagnostic(
+  node: { readonly kind: 'circular-pattern'; readonly angle: number; readonly count: number; readonly span?: number },
+): CircularPatternOverlapDiagnostic | null {
+  if (node.count <= 1 || !Number.isFinite(node.angle) || node.angle === 0) return null;
+  const mod = ((node.angle % 360) + 360) % 360;
+  if (Math.min(mod, 360 - mod) > 1e-6) return null;
+  const suggestedStep = circularPatternStep(360, node.count);
+  return {
+    code: 'CIRCULAR_PATTERN_STEP_OVERLAP',
+    angle: node.angle,
+    count: node.count,
+    suggestedStep,
+    text: `Circular pattern step angle ${node.angle}° is a multiple of 360°: all ${node.count} copies overlap the original. Use step angle ${suggestedStep}° (or spread over 360°) for an even full turn.`,
+    warning: true,
+  };
+}

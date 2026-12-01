@@ -277,7 +277,10 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
   | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left' }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull: [number, number, number]; names?: string[] }
-  | { kind: 'fillet'; parent: BodyRef; edges: string[]; radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[]; section?: FilletSection }
+  | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection } & (
+      | { radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
+      | { radius?: Dim; radii: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
+    ))
   | { kind: 'separate'; parent: BodyRef }
   | { kind: 'decimate'; parent: BodyRef; ratio?: number; triangles?: number; maxError?: number; featureAngle?: number }
   | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string }

@@ -38,29 +38,37 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
   };
   return <>
         {bodies.length > 0 && <div className="ol-head">Bodies</div>}
-        {!fresh && bodies.map(b => <div key={b.key} className="ol-row stale" aria-busy="true" title={busy ? 'Evaluating the part: this is the body before the change' : 'The part did not evaluate: this is the last good body'}>
-          <span className="ol-eye" /><span className="ol-swatch" /><span className="ol">{bodyName(namesDoc, b)}</span></div>)}
+        {!fresh && bodies.map(b => {
+          const staleName = bodyName(namesDoc, b);
+          return <div key={b.key} className="ol-row stale" aria-busy="true" title={busy ? `${staleName} — Evaluating the part: this is the body before the change` : `${staleName} — The part did not evaluate: this is the last good body`}>
+            <span className="ol-eye" /><span className="ol-swatch" /><span className="ol"><span className="ol-label">{staleName}</span></span></div>;
+        })}
         {fresh && bodies.map((b, i) => {
           const sel = selectedBodies(selection).includes(i), look = lookOf(doc, b);
           const pick = (e: React.MouseEvent) => { setDirectSel([]); setInstanceSel([]); setSelection(prev => {
             const list = selectedBodies(prev); return e.shiftKey ? { faces: [], edges: [], bodies: list.includes(i) ? list.filter(x => x !== i) : [...list, i] } : { faces: [], edges: [], bodies: [i] };
           }); };
           const steps = bodySteps(evaluated.nodes, refOf(b).node), open = expanded.includes(b.key);
+          const name = bodyName(doc, b), last = lastFeature(doc, b);
+          const fullLabel = last ? `${name} · ${last}` : name;
           return <Fragment key={b.key}><div className={'ol-row' + (sel ? ' sel' : '') + (look.hidden ? ' hidden-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
             <button className="ol-caret" aria-label={open ? 'Hide its features' : 'Show its features'} disabled={steps.length < 2} onClick={() => setExpanded(x => open ? x.filter(k => k !== b.key) : [...x, b.key])}><Icon name={open ? 'expand_more' : 'chevron_right'} small /></button>
             <button className="ol-eye" aria-label={look.hidden ? 'Show body' : 'Hide body'} data-tip={look.hidden ? 'Show' : 'Hide'}
               onClick={() => { if (!commitVisibility(withLook(doc, b, { hidden: !look.hidden }))) return; if (!look.hidden) setSelection(emptySel); }}><Icon name={look.hidden ? 'visibility_off' : 'visibility'} small /></button>
             <span className="ol-swatch" style={look.color ? { background: look.color } : undefined} />
             {renaming === b.key
-              ? <input className="ol-name-edit" autoFocus defaultValue={bodyName(doc, b)} aria-label="Body name"
+              ? <input className="ol-name-edit" autoFocus defaultValue={name} aria-label="Body name"
                 onKeyDown={e => { if (e.key === 'Enter') { commit(withLook(doc, b, { name: e.currentTarget.value.trim() })); setRenaming(null); } else if (e.key === 'Escape') setRenaming(null); e.stopPropagation(); }}
-                onBlur={e => { if (e.currentTarget.value.trim() !== bodyName(doc, b)) commit(withLook(doc, b, { name: e.currentTarget.value.trim() })); setRenaming(null); }} />
-              : <button data-browser-body-key={b.key} ref={row => registerBodyRow?.(b.key, row)} className={'ol' + (sel ? ' sel' : '')} onClick={pick} onDoubleClick={() => setRenaming(b.key)} title="Double-click to rename">
-                {bodyName(doc, b)}{(() => { const last = lastFeature(doc, b); return last ? <span className="muted"> · {last}</span> : null; })()}</button>}
+                onBlur={e => { if (e.currentTarget.value.trim() !== name) commit(withLook(doc, b, { name: e.currentTarget.value.trim() })); setRenaming(null); }} />
+              : <button data-browser-body-key={b.key} ref={row => registerBodyRow?.(b.key, row)} className={'ol' + (sel ? ' sel' : '')} onClick={pick} onDoubleClick={() => setRenaming(b.key)} title={`${fullLabel} — Double-click to rename`}>
+                <span className="ol-label">{name}{last ? <span className="muted"> · {last}</span> : null}</span></button>}
             {meshBadges(i, b, steps)}
           </div>
-          {open && steps.map(k => <button key={k} className={'ol ol-step' + (editNode === k ? ' sel' : '')} onPointerDown={rememberFocus} onClick={event => editFeature(k, i, event)}>
-            <Icon name={iconFor(evaluated.nodes[k])} small />{featureLabel(evaluated.nodes[k], k, evaluated.nodes)}</button>)}
+          {open && steps.map(k => {
+            const stepLabel = featureLabel(evaluated.nodes[k], k, evaluated.nodes);
+            return <button key={k} className={'ol ol-step' + (editNode === k ? ' sel' : '')} onPointerDown={rememberFocus} onClick={event => editFeature(k, i, event)} title={stepLabel}>
+              <Icon name={iconFor(evaluated.nodes[k])} small /><span className="ol-label">{stepLabel}</span></button>;
+          })}
           </Fragment>;
         })}
   </>;

@@ -24,7 +24,7 @@ export function isHeldConstantFinishGroup(node: ModelNode | undefined): node is 
 /** Group replacement applies to terminal finishes (or verified downstream pairs) with original, unmerged line signatures. */
 export function isHeldConstantLineFinish(doc: StudioDoc, index: number, node = doc.nodes[index], allowDownstream = false): node is HeldFinish {
  return isHeldConstantFinishGroup(node) && (allowDownstream ? index === doc.nodes.length - 2 : index === doc.nodes.length - 1) &&
-  positiveSize(node.kind === 'fillet' ? node.radius : node.distance, doc.parameters) &&
+  (node.kind === 'fillet' ? node.radius !== undefined && positiveSize(node.radius, doc.parameters) : positiveSize(node.distance, doc.parameters)) &&
   node.edges.every(name => node.sigs?.[name]?.k === 'line' && node.sigs[name].n === undefined);
 }
 

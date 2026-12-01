@@ -77,7 +77,7 @@ const SPECS: Record<string, Spec> = {
   decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
   chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
-  fillet: { parent: 'ref', edges: 'names1', radius: 'dim', 'radii?': 'radii', 'section?': 'section' },
+  fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section' },
   'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text' },
   hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim' },
   // (R12.1, D116: sheet metal, its rules on each feature.)
@@ -205,6 +205,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     if (node.sections.some(section => !Object.hasOwn(section, position) || Object.keys(section).some(key => key !== 'sketch' && key !== position)))
       return 'loft.sections: use either heights or explicit frames for every section';
   }
+  if (kind === 'fillet' && node.radius === undefined && node.radii === undefined) return 'fillet: "radius" or "radii" is required.';
   if ((kind === 'fillet' || kind === 'chamfer') && (node.edges as string[]).some(e => ellipseSideEdge(nodes, e))) return `${kind}.edges: ${ELLIPSE_SIDE_EDGE_REFUSAL}`;
   if (kind === 'align') return alignRecipeProblem(node, nodes.length, nodes);
   if (kind === 'mirror') return mirrorReplacementProblem(node);

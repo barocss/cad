@@ -1,6 +1,7 @@
 // Structured editing-rule notes for NodeEditor, quarantined inside AuditDisclosure
 // instead of stacking always-visible manual paragraphs inside the feature form.
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { circularPatternOverlapDiagnostic } from '@barocss/cad-model/engine/circularPatternSpan';
 
 export interface NodeEditorNote {
   id: string;
@@ -88,6 +89,15 @@ export function collectNodeEditorNotes(
     });
   }
   if (node.kind === 'circular-pattern') {
+    const overlap = circularPatternOverlapDiagnostic(node);
+    if (overlap) {
+      notes.push({
+        id: 'circular-step-overlap',
+        label: 'Overlapping copies',
+        ariaLabel: 'Circular pattern overlapping copies warning',
+        detail: overlap.text,
+      });
+    }
     notes.push({
       id: 'circular-axis-limit',
       label: 'Axis direction',
