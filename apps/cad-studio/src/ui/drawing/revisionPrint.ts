@@ -9,7 +9,7 @@ const ignoredDocumentFields = ['drawing', 'render', 'inspectionViews', 'history'
 // Match evaluatedPart's direct-source condition without evaluating or changing the document.
 function readsDirect(doc: StudioDoc): boolean {
   if (doc.schema === 4 || Object.prototype.hasOwnProperty.call(doc, 'routeBundles')) return true;
-  for (const node of doc.nodes) if (node.kind === 'curve-feature-pattern' && 'objectId' in node.path) return true;
+  for (const node of doc.nodes) if ((node.kind === 'curve-feature-pattern' || node.kind === 'curve-body-pattern') && 'objectId' in node.path) return true;
   return false;
 }
 

@@ -1002,11 +1002,11 @@ export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'split', 'split-face',
   'fillet', 'chamfer', 'face-fillet', 'full-round',
   'shell', 'shell-walls',
-  'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern',
+  'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
 
 export const PATTERN_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
-  'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern',
+  'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
 
 export interface PartLineageSpec<P> {

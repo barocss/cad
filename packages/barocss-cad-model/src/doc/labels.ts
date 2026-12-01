@@ -151,6 +151,9 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'linear-feature-pattern': return `Cut pattern ×${node.count}`;
     case 'fill-feature-pattern': return `Fill cut pattern ${node.count} × ${node.count2}`;
     case 'curve-feature-pattern': return `Path cut pattern ×${node.count}`;
+    case 'curve-body-pattern': return node.spacingMode === 'count' ? `Curve pattern ×${node.count ?? 1}`
+      : node.spacingMode === 'spacing' ? `Curve pattern · ${node.spacing !== undefined ? n(node.spacing) : ''}`
+      : `Curve pattern (${node.ratios?.length ?? 0})`;
     case 'rectangular-feature-pattern': return `Cut pattern ${node.count} × ${node.count2}`;
     case 'circular-pattern': return `Circular ×${node.count}`;
     case 'split': return node.normal ? `Split ${planeText(node.normal)} = ${n(node.at)}` : `Split ${node.axis.toUpperCase()}=${n(node.at)}`;

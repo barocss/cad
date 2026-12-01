@@ -216,6 +216,31 @@ export const frameSegmentEnds = (segment: ModelFrameSegment): [number, number] =
 
 export type ModelNode = ModelNodeBase & NodeExtras;
 export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
+export type CurveBodyPatternSpacingMode = 'count' | 'spacing' | 'ratios';
+export type CurveBodyPatternOrientation = 'follow-tangent' | 'keep-orientation' | 'surface-normal';
+export type CurveBodyPatternResultMode = 'one' | 'separate';
+export type CurveBodyPatternAnchor = 'center' | 'origin' | 'relative';
+export type CurveBodyPatternPath =
+  | { objectId: string }
+  | { sketch: number }
+  | { skeleton: number }
+  | { body: BodyRef; edges: string[]; face?: string }
+  | SweepCurvePath;
+export interface CurveBodyPatternNode {
+  kind: 'curve-body-pattern';
+  parent: BodyRef;
+  path: CurveBodyPatternPath;
+  spacingMode: CurveBodyPatternSpacingMode;
+  count?: number;
+  spacing?: Dim;
+  ratios?: number[];
+  startOffset?: Dim;
+  endOffset?: Dim;
+  orientation: CurveBodyPatternOrientation;
+  bankDeg?: number;
+  anchor?: CurveBodyPatternAnchor;
+  result?: CurveBodyPatternResultMode;
+}
 /** What the studio keeps on any node besides the feature itself. */
 export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<string, string>; sigs?: Record<string, Sig>; held?: string; bought?: boolean };
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
@@ -237,6 +262,7 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   | { kind: 'linear-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number }
   | { kind: 'fill-feature-pattern'; parent: BodyRef; source?: BodyRef; region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: number; spacing2: Dim; count2: number }
   | { kind: 'curve-feature-pattern'; parent: BodyRef; source?: BodyRef; path: CurveFeaturePatternPath; spacing: Dim; count: number }
+  | CurveBodyPatternNode
   | { kind: 'rectangular-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number; axis2: Axis; spacing2: Dim; count2: number }
   | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number }
   | { kind: 'union'; left: BodyRef; right: BodyRef; made?: Made; bossPattern?: true }

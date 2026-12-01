@@ -26,6 +26,7 @@
     "rectangular-feature-pattern": "test/features.test.ts",
     "fill-feature-pattern": "test/remaining-modeling.test.ts",
     "curve-feature-pattern": "test/remaining-modeling.test.ts",
+    "curve-body-pattern": "test/remaining-modeling.test.ts",
     "circular-pattern": "test/remaining-modeling.test.ts",
     "split": "test/remaining-modeling.test.ts",
     "sweep": "test/chains.test.ts",

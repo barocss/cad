@@ -29,6 +29,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'fit-class': 'cad-fit',
   'linear-pattern': 'cad-pattern-linear',
   'circular-pattern': 'cad-pattern-circular',
+  'curve-body-pattern': 'cad-pattern-curve',
   'sheet-corner-relief': 'cad-sheet-corner',
   'belt-drive': 'cad-belt',
   'gear-rack': 'cad-rack',

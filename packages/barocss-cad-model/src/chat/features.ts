@@ -52,6 +52,7 @@ const SPECS: Record<string, Spec> = {
   'linear-pattern': { parent: 'ref', axis: 'enum:x|y|z', spacing: 'dim', count: 'count' },
   'fill-feature-pattern': { parent: 'ref', 'source?': 'any', region: 'any', anchor: 'any', spacing: 'dim', count: 'positive-index', spacing2: 'dim', count2: 'positive-index' },
   'curve-feature-pattern': { parent: 'ref', 'source?': 'any', path: 'any', spacing: 'dim', count: 'positive-index' },
+  'curve-body-pattern': { parent: 'ref', path: 'any', spacingMode: 'enum:count|spacing|ratios', 'count?': 'positive-index', 'spacing?': 'dim', 'ratios?': 'any', 'startOffset?': 'dim', 'endOffset?': 'dim', orientation: 'enum:follow-tangent|keep-orientation|surface-normal', 'bankDeg?': 'num', 'anchor?': 'enum:center|origin|relative', 'result?': 'enum:one|separate' },
   'rectangular-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'positive-index', axis2: 'enum:x|y|z', spacing2: 'dim', count2: 'positive-index' },
   'linear-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'count' },
   'circular-pattern': { parent: 'ref', axis: 'enum:x|y|z', angle: 'num', count: 'count', 'span?': 'num', 'pivot?': 'dim3' },
