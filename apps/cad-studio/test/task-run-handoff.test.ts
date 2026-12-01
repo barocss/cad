@@ -26,6 +26,7 @@ test('D646 replan requires a changed diameter criterion rather than a different 
   const { source } = holeDiameterDocs(), working = structuredClone(source);
   const pin = { occurrence: 'p1', feature: 'n2', field: 'diameter' as const, attemptId: '1:1:p1' };
   const check = working.instances![0].doc.requirements![0].check;
+  assert.ok(!('kind' in check));
   check.query = { fn: 'hole_diameter', face: 'n2.side0' };
   assert.throws(() => planWorkingTaskReplacement(source, working, pin), /changed stated dimension/);
   check.value = 8;

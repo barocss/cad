@@ -244,8 +244,7 @@ test('D777 an explicit CLI depth config publishes the exact local Y edit and can
     sketch.max = [20, 7];
     const requirement = base.doc.requirements![0];
     requirement.id = 'depth';
-    requirement.check.query = { fn: 'bbox', axis: 'y' };
-    requirement.check.value = 14;
+    Object.assign(requirement.check, { query: { fn: 'bbox', axis: 'y' }, value: 14 });
     const sourceBytes = encodeStudioFile(original);
     writeFileSync(source, sourceBytes);
     const plan = { ...fixturePlan, tasks: [
@@ -396,7 +395,7 @@ test('D779 a footprint config pins both values, reopens one approval and support
     const checks = await readWorkingApprovalChecks(working, verified.review, evaluate);
     assert.ok(!('error' in checks), JSON.stringify(checks));
     assert.deepEqual(planWorkingApprovalRepair(working, verified.review, checks).targets[0].footprintMm, pair);
-    base.doc.requirements![1].check.value = 15;
+    Object.assign(base.doc.requirements![1].check, { value: 15 });
     const revisedChecks = await readWorkingApprovalChecks(working, verified.review, evaluate);
     assert.ok(!('error' in revisedChecks), JSON.stringify(revisedChecks));
     assert.throws(() => planWorkingApprovalRepair(working, verified.review, revisedChecks), /does not match the verified failure/);
@@ -406,9 +405,9 @@ test('D779 a footprint config pins both values, reopens one approval and support
     sibling.height = 4;
     const replacement = structuredClone(baseline);
     const pin = { attemptId: 'attempt-1', occurrence: 'p1', feature: 'n0', field: 'footprint' as const };
-    replacement.instances![0].doc.requirements![1].check.value = 15;
+    Object.assign(replacement.instances![0].doc.requirements![1].check, { value: 15 });
     assert.deepEqual(planWorkingTaskReplacement(baseline, replacement, pin).targets[0].footprintMm, { widthMm: 24, depthMm: 15 });
-    replacement.instances![0].doc.requirements![1].check.value = 10;
+    Object.assign(replacement.instances![0].doc.requirements![1].check, { value: 10 });
     assert.throws(() => planWorkingTaskReplacement(baseline, replacement, pin), /does not match the selected task scope/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

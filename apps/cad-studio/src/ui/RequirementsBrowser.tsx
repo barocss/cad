@@ -36,7 +36,7 @@ export function RequirementsBrowser({ doc, bodies, spec, specRunning, specStale,
               {st === 'unknown' && o?.why && <span className="muted"> · {o.why}</span>}
               <span className="muted"> · {q.hard ? 'hard' : 'soft'} · {q.basis ?? 'stated'}{q.confirmed ? ` (confirmed by ${q.confirmed.by})` : ''}</span></button>
             {editable && <span className="req-edit"><span className="muted">{q.basis}</span>
-              <input aria-label={`${q.id} value`} type="number" step="any" defaultValue={q.check.value ?? q.check.max ?? q.check.min}
+              <input aria-label={`${q.id} value`} type="number" step="any" defaultValue={'kind' in q.check ? (q.check.minMarginMm ?? 0) : (q.check.value ?? q.check.max ?? q.check.min)}
                 onKeyDown={e => { if (e.key === 'Enter') setRequirement(q.id, Number(e.currentTarget.value)); e.stopPropagation(); }} />
               <button className="ghost small" aria-label={`Confirm ${q.id}`} onClick={e => { const v = (e.currentTarget.previousSibling as HTMLInputElement).value; setRequirement(q.id, Number(v)); }}>Confirm</button></span>}
           </div>;

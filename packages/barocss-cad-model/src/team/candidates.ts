@@ -323,7 +323,7 @@ export class CandidateBoard {
     if (final) return this.refuse(op, final.code, final.message);
     try {
       if ('error' in replay) return this.refuse(op, 'REPLAY_UNREADABLE', `saved candidate could not be replayed: ${replay.error}`);
-      const tol = Object.fromEntries((accepted.doc.requirements ?? []).map(q => [q.id, q.check.tol ?? 1e-9]));
+      const tol = Object.fromEntries((accepted.doc.requirements ?? []).map(q => [q.id, 'kind' in q.check ? 1e-9 : (q.check.tol ?? 1e-9)]));
       const diff = replayDiff(live, replay, tol);
       if (diff) return this.refuse(op, diff.code, diff.message);
     } catch (error) {

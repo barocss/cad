@@ -143,7 +143,8 @@ export type Query =
   | { fn: 'print_rule'; rule: string; direction?: [number, number, number] }
   | { fn: 'subd_deviation'; body?: string; at?: 'all' | 'crease' }
   | { fn: 'keepout'; keepout: string; body?: string }
-  | { fn: 'datum_distance'; datum: string; face: unknown };
+  | { fn: 'datum_distance'; datum: string; face: unknown }
+  | { fn: 'stability'; minMarginMm?: number; datumZ?: number; includeInstances?: boolean };
 
 export interface Predicate {
   op: '==' | '<=' | '>=' | 'between';
@@ -154,6 +155,15 @@ export interface Predicate {
   max?: number;
   unit?: string;
 }
+
+export interface StabilityCheck {
+  kind: 'stability';
+  minMarginMm?: number;
+  datumZ?: number;
+  includeInstances?: boolean;
+}
+
+export type RequirementCheck = Predicate | StabilityCheck;
 
 export interface Requirement {
   id: string;
@@ -166,7 +176,7 @@ export interface Requirement {
   said?: 'verified' | 'unverified';
   invariant?: boolean;
   invariant_reason?: string;
-  check: Predicate;
+  check: RequirementCheck;
 }
 
 // --- Team interfaces, ECRs, freshness results, BOM, and approval baselines ---

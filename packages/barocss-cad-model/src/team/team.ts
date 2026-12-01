@@ -89,7 +89,7 @@ export async function runGates(c: Candidate, evaluate: Evaluate): Promise<{ gate
       if (changed.length) f.push({ code: 'CONTRACT_CHANGED', message: `the patch changes the part's ${changed.join(', ')}: contracts, the Requirements role's and the user's — held for the user to decide`, entities: changed });
       if (!f.length && after.doc.requirements?.length) {
         const { outcomes, ...r } = await checkSpec(after.doc, after.bodies, evaluate); spec = r;
-        for (const q of after.doc.requirements) if (q.hard && INTERFACE_QUERIES.has(q.check.query.fn)) { const o = outcomes.get(q.id); if (o?.status === 'fail') f.push({ code: 'INTERFACE_FAILED', message: `${q.id} (${q.check.query.fn}) fails: ${String(o.measured)}`, entities: o.entities }); }
+        for (const q of after.doc.requirements) if (q.hard && !('kind' in q.check) && INTERFACE_QUERIES.has(q.check.query.fn)) { const o = outcomes.get(q.id); if (o?.status === 'fail') f.push({ code: 'INTERFACE_FAILED', message: `${q.id} (${q.check.query.fn}) fails: ${String(o.measured)}`, entities: o.entities }); }
       }
       push({ gate, verdict: f.some(x => x.code === 'INTERFACE_FAILED') ? 'fail' : f.length ? 'undecided' : 'pass', findings: f }); continue;
     }

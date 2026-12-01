@@ -67,7 +67,8 @@ export function inchDiameterDocs() {
     Object.assign(requirement.check, { value: 0.25, tol: 0.001, unit: 'in' });
   }
   const ambiguous = structuredClone(source), radius = structuredClone(source);
-  delete ambiguous.instances![0].doc.requirements![0].check.unit;
+  const ambCheck = ambiguous.instances![0].doc.requirements![0].check;
+  if (!('kind' in ambCheck)) delete ambCheck.unit;
   Object.assign(radius.instances![0].doc.requirements![0].check, {
     query: { fn: 'radius', face: { feature: 'n2', role: 'side0' } }, value: 0.125,
   });
@@ -86,8 +87,8 @@ export function assemblyIdentityDoc(kind: 'single' | 'collision' | 'substitution
   base.doc.requirements![0].id = 'set_requirements';
   if (kind === 'single') return doc;
   if (kind === 'substitution') {
-    base.doc.requirements![0].check.value = 5;
-    lid.doc.requirements![0].check.value = 3;
+    Object.assign(base.doc.requirements![0].check, { value: 5 });
+    Object.assign(lid.doc.requirements![0].check, { value: 3 });
   }
 
   const literal = { ...base, id: 'requirements.check', name: 'Distinct literal', position: [80, 0, 0] as [number, number, number], doc: plate(8, 7, 2, 9) };

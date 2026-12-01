@@ -113,7 +113,7 @@ function SavedRequirementFollowUp({ source, followUp, approval, evaluate, onAtta
       {report?.status === 'unresolved' && <div>{report.reason}</div>}
       {report?.findings.map(({ id, status }) => {
         const row = status === 'regressed' || status === 'passing' ? evidence?.evidence.find(item => item.requirement?.id === id) : undefined;
-        const unit = unitText(row?.requirement?.check.unit);
+        const unit = unitText(row?.requirement ? ('kind' in row.requirement.check ? 'mm' : row.requirement.check.unit) : undefined);
         return <div key={id}><strong>{id}</strong> · <span>{FOLLOW_UP_STATUS[status]}</span>
           {row?.result.number != null && <span className="ml-2 inline-block whitespace-nowrap tabular-nums">{row.result.number}{unit ? ' ' + unit : ''}</span>}
         </div>;
@@ -198,7 +198,7 @@ function Checks({ comparison, part, evaluate, followUp, savedPair, onAttach, fac
     {review && result.recoveries.length > 0 && <KeepApprovalEvidence review={review} report={result} stored={!!current?.stored} onAttach={onAttach}>
       {result.after?.evidence.flatMap(row => {
         const id = row.requirement?.id;
-        if (!id || row.requirement?.check.query.fn !== 'distance_between' || row.result.verdict !== 'pass' ||
+        if (!id || !row.requirement || 'kind' in row.requirement.check || row.requirement.check.query.fn !== 'distance_between' || row.result.verdict !== 'pass' ||
           !Object.keys(row.result.fingerprint.faces ?? {}).some(name => /^n\d+\.side\[/.test(name))) return [];
         return [
           ...(faceRepair ? [<SavedFaceReferenceRepair key={`prepare-${id}`} review={review}
@@ -234,7 +234,7 @@ function checkpointVerdict(report: RequirementEvidence, row?: EvidenceRow) {
   if (!row || !isCurrentRequirement(row, report.part, report.revision)) return 'Unavailable';
   if (row.result.verdict !== 'pass' && row.result.verdict !== 'fail') return 'Unknown';
   const verdict = row.result.verdict === 'pass' ? 'Pass' : 'Fail', measured = row.result.number;
-  const unit = unitText(row.requirement?.check.unit);
+  const unit = unitText(row.requirement ? ('kind' in row.requirement.check ? 'mm' : row.requirement.check.unit) : undefined);
   return measured === null ? verdict : `${verdict} · ${measured}${unit ? ' ' + unit : ''}`;
 }
 

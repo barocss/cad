@@ -9,3 +9,4 @@ export * from './app/measure';
 export * from './app/mass';
 export * from './app/fasteners';
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
+export * from './analysis/engineeringPhysics';

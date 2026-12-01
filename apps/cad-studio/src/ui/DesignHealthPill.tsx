@@ -24,6 +24,7 @@ const CATEGORY_LABELS: Record<HealthItemCategory, string> = {
   evaluation: 'Model',
   reference: 'Reference',
   assembly: 'Assembly',
+  stability: 'Stability',
 };
 
 function summaryCaption(report: DesignHealthReport): string {

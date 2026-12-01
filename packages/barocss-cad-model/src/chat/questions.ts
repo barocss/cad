@@ -65,7 +65,7 @@ export function askBatch(doc: StudioDoc, questions: Question[]): { doc: StudioDo
 export function assumptionsOf(doc: StudioDoc): ({ field: BriefKey; value: unknown; why?: string } | { requirement: string; value: number | undefined; why?: string })[] {
   const b = readBrief(doc.brief), out: ReturnType<typeof assumptionsOf> = [];
   for (const k of BRIEF_FIELDS) { const f = b?.[k] as Field<unknown> | undefined; if (f && f.basis !== 'stated') out.push({ field: k, value: f.value, ...(f.why ? { why: f.why } : {}) }); }
-  for (const r of doc.requirements ?? []) if ((r.basis === 'assumed' || r.basis === 'ambiguous') && !r.confirmed) out.push({ requirement: r.id, value: r.check.op === 'between' ? undefined : r.check.value, ...(r.assume ? { why: r.assume } : {}) });
+  for (const r of doc.requirements ?? []) if ((r.basis === 'assumed' || r.basis === 'ambiguous') && !r.confirmed) out.push({ requirement: r.id, value: 'kind' in r.check ? r.check.minMarginMm : r.check.op === 'between' ? undefined : r.check.value, ...(r.assume ? { why: r.assume } : {}) });
   return out;
 }
 
@@ -103,7 +103,7 @@ export function answerBatch(doc: StudioDoc, answers: Record<string, string | num
       const id = q.blocks.requirement, v = typeof a === 'number' ? a : Number(words);
       if (!Number.isFinite(v)) return { error: `${q.text}: the answer is a number.` };
       if (!reqs.some(r => r.id === id)) return { error: `${q.text}: requirement ${id} is gone.` };
-      reqs = reqs.map(r => (r.id !== id ? r : { ...r, basis: 'stated' as const, said: 'verified' as const, confirmed: { by: 'user', at }, check: r.check.op === 'between' ? r.check : { ...r.check, value: v } }));
+      reqs = reqs.map(r => (r.id !== id ? r : { ...r, basis: 'stated' as const, said: 'verified' as const, confirmed: { by: 'user', at }, check: 'kind' in r.check ? { ...r.check, minMarginMm: v } : r.check.op === 'between' ? r.check : { ...r.check, value: v } }));
     }
     lines.push(`- ${q.text} → ${words}${q.unit ? ` ${q.unit}` : ''}`);
   }

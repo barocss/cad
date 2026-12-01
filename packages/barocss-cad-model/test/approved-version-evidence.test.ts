@@ -119,7 +119,7 @@ test('changed, withdrawn, missing and replaced scopes never inherit the approved
     branches: [{ ...state.versions.branches[0], head: args.to }] };
   const cases: [string, (doc: StudioDoc) => void, string][] = [
     ['passing', doc => { doc.instances![0].doc.instances![0].doc.parameters.H = 3; }, 'checked'],
-    ['requirement-changed', doc => { doc.instances![0].doc.instances![0].doc.requirements![0].check.value = 10; }, 'checked'],
+    ['requirement-changed', doc => { const c = doc.instances![0].doc.instances![0].doc.requirements![0].check; assert.ok(!('kind' in c)); c.value = 10; }, 'checked'],
     ['requirement-withdrawn', doc => { doc.instances![0].doc.instances![0].doc.requirements = []; }, 'checked'],
     ['unresolved', doc => { doc.instances![0].doc.instances = []; }, 'unresolved'],
     ['unresolved', doc => { doc.instances![0].part = { id: 'replacement', rev: 'A' }; }, 'unresolved'],

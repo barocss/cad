@@ -242,3 +242,50 @@ test('buildDesignHealthFixPrompt formats single-item, multi-item, and empty prom
   const idlePrompt = buildDesignHealthFixPrompt(computeDesignHealth({}));
   assert.match(idlePrompt, /Review the current model/);
 });
+
+test('computeDesignHealth surfaces tipping (fail) and marginal (warn) stability items and AI fix guidance', () => {
+  const bodies = [stubBody('b1'), stubBody('b2')];
+
+  const tipping = computeDesignHealth({
+    bodies,
+    stability: { status: 'tipping', marginMm: -14.26, totalMassKg: 0.425, bodyIds: ['b1'] },
+  });
+  assert.equal(tipping.status, 'fail');
+  assert.equal(tipping.badgeText, '✗ 1 fail');
+  assert.equal(tipping.counts.stabilityIssues, 1);
+  assert.equal(tipping.counts.failTotal, 1);
+  assert.equal(tipping.items.length, 1);
+  assert.equal(tipping.items[0].category, 'stability');
+  assert.equal(tipping.items[0].severity, 'fail');
+  assert.equal(tipping.items[0].label, 'Tipping risk: CoM outside support by 14.3 mm');
+  assert.deepEqual(tipping.items[0].entities, ['b1']);
+  assert.deepEqual(tipping.items[0].bodyIndices, [0]);
+
+  const fixPrompt = buildDesignHealthFixPrompt(tipping, tipping.items[0]);
+  assert.match(fixPrompt, /\[FAIL · STABILITY\]/);
+  assert.match(fixPrompt, /Tipping risk: CoM outside support by 14\.3 mm/);
+  assert.match(fixPrompt, /query\.stability/);
+  assert.match(fixPrompt, /\(entities: b1\)/);
+
+  const marginal = computeDesignHealth({
+    bodies,
+    stability: { status: 'marginal', marginMm: 1.84, totalMassKg: 0.08, bodyIds: ['b1', 'b2'] },
+  });
+  assert.equal(marginal.status, 'warn');
+  assert.equal(marginal.badgeText, '⚠ 1 check');
+  assert.equal(marginal.counts.stabilityIssues, 1);
+  assert.equal(marginal.counts.warnTotal, 1);
+  assert.equal(marginal.items[0].category, 'stability');
+  assert.equal(marginal.items[0].severity, 'warn');
+  assert.equal(marginal.items[0].label, 'Low tipping margin: 1.8 mm');
+  assert.deepEqual(marginal.items[0].entities, ['b1', 'b2']);
+  assert.deepEqual(marginal.items[0].bodyIndices, [0, 1]);
+
+  const stable = computeDesignHealth({
+    bodies,
+    stability: { status: 'stable', marginMm: 15, totalMassKg: 0.3, bodyIds: ['b1'] },
+  });
+  assert.equal(stable.status, 'idle');
+  assert.equal(stable.counts.stabilityIssues, 0);
+  assert.equal(stable.items.length, 0);
+});

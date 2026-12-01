@@ -49,7 +49,7 @@ test('D627 derives one repair without including already satisfied occurrences', 
   assert.equal(plan.budget, 4);
   assert.deepEqual(plan.plan.protectedOccurrences, ['p1', 'p2']);
   assert.throws(() => derive(source, ['p1']), /UNCOVERED_REQUIREMENT.*p3/);
-  source.instances![2].doc.requirements![0].check.value = 7;
+  Object.assign(source.instances![2].doc.requirements![0].check, { value: 7 });
   assert.throws(() => derive(source, ['p1']), /already at its stated height/);
 });
 
@@ -124,10 +124,10 @@ test('D616 refuses unconfirmed, ambiguous, incompatible, no-op and out-of-scope 
   incompatible.instances![0].doc.requirements!.push({ ...original, id: 'height-min', check: { ...original.check, op: '>=', value: 6.0005, tol: 0 } });
   assert.throws(() => derive(incompatible), /does not satisfy its other hard height checks/);
   const wrongUnit = fixtureDoc();
-  wrongUnit.instances![0].doc.requirements![0].check.unit = 'inch';
+  Object.assign(wrongUnit.instances![0].doc.requirements![0].check, { unit: 'inch' });
   assert.throws(() => derive(wrongUnit), /UNSUPPORTED_CHECK/);
   const already = fixtureDoc();
-  already.instances![0].doc.requirements![0].check.value = 5;
+  Object.assign(already.instances![0].doc.requirements![0].check, { value: 5 });
   assert.throws(() => derive(already), /already at its stated height/);
 });
 

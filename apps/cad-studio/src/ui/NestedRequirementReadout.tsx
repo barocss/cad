@@ -35,7 +35,7 @@ export function NestedRequirementReadout({ doc, part, evaluate, onAttachFaceDiag
           result.subject === requirement.id && freshness.state === 'current' && !result.late;
         const verified = current && result.status === 'ok';
         const verdict = verified ? result.verdict ?? 'unknown' : 'unknown';
-        const unit = requirement.check.unit, measured = verified && Number.isFinite(result.number)
+        const unit = 'kind' in requirement.check ? 'mm' : requirement.check.unit, measured = verified && Number.isFinite(result.number)
           ? String(result.number) + (unit ? ' ' + unit : '') : undefined;
         const why = !current ? freshness.unresolved[0]?.message ?? 'The result is no longer current.' : result.why;
         const diagnosis = current && onAttachFaceDiagnosis ? missingFaceDiagnosis(report, row) : undefined;

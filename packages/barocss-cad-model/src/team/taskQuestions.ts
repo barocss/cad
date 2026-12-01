@@ -68,7 +68,7 @@ export function answerTaskQuestions(
     if ('requirement' in q.blocks) {
       const id = q.blocks.requirement;
       const requirement = record.task.checks.find(r => r.id === id);
-      if (!requirement || requirement.check.op === 'between' || q.unit !== 'mm' || typeof answer !== 'number' || !Number.isFinite(answer) || answer <= 0)
+      if (!requirement || 'kind' in requirement.check || requirement.check.op === 'between' || q.unit !== 'mm' || typeof answer !== 'number' || !Number.isFinite(answer) || answer <= 0)
         return failure('TASK_QUESTION_VALUE', `${q.id} needs a positive numeric answer in mm for one admitted dimension`);
     } else if (typeof answer !== 'string' && (typeof answer !== 'number' || !Number.isFinite(answer))) {
       return failure('TASK_QUESTION_VALUE', `${q.id} needs a text or finite numeric answer`);

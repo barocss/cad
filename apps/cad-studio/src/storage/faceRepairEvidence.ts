@@ -60,7 +60,7 @@ export function resolvedFace(repair: NestedFaceRepair, original: RequirementEvid
     typeof old.result.number !== 'number' || fixed.result.number !== old.result.number) return null;
   const signature = old.result.fingerprint.faces?.[repair.from];
   if (signature?.k !== 'plane' || signature.n || canonical(signature) !== canonical(fixed.result.fingerprint.faces?.[repair.to])) return null;
-  return { measured: fixed.result.number, unit: fixed.requirement?.check.unit };
+  return { measured: fixed.result.number, unit: fixed.requirement ? ('kind' in fixed.requirement.check ? 'mm' : fixed.requirement.check.unit) : undefined };
 }
 
 export function parseFaceRepairEvidenceFile(value: unknown) {

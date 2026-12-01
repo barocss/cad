@@ -10,7 +10,7 @@ import type { TaskRunOffer, TaskRunReplanPin } from '../chat/taskRunOffer';
 
 function criterion(req: Requirement, { field, feature }: TaskRunReplanPin): boolean {
   const { check } = req;
-  if (!req.hard || req.basis !== 'stated' || check.op !== '==') return false;
+  if (!req.hard || req.basis !== 'stated' || 'kind' in check || check.op !== '==') return false;
   if (field === 'diameter') {
     if (check.query.fn !== 'hole_diameter' || !holeDiameterRequirementMm(check)) return false;
     const { face } = check.query;
@@ -39,12 +39,12 @@ export function planWorkingTaskReplacement(baseline: StudioDoc, working: StudioD
   const criteria = (doc: StudioDoc) => (doc.requirements ?? []).filter(req => criterion(req, pin));
   const order = (checks: Requirement[]) => {
     if (pin.field !== 'footprint') return checks.length === 1 ? checks : [];
-    const x = checks.find(req => req.check.query.fn === 'bbox' && req.check.query.axis === 'x');
-    const y = checks.find(req => req.check.query.fn === 'bbox' && req.check.query.axis === 'y');
+    const x = checks.find(req => !('kind' in req.check) && req.check.query.fn === 'bbox' && req.check.query.axis === 'x');
+    const y = checks.find(req => !('kind' in req.check) && req.check.query.fn === 'bbox' && req.check.query.axis === 'y');
     return checks.length === 2 && x && y ? [x, y] : [];
   };
   const previous = order(criteria(original.doc)), revised = order(criteria(current.doc));
-  const normalize = (req: Requirement) => pin.field === 'diameter' ? holeDiameterRequirementMm(req.check) : req.check;
+  const normalize = (req: Requirement) => pin.field === 'diameter' && !('kind' in req.check) ? holeDiameterRequirementMm(req.check) : req.check;
   if (!previous.length || !revised.length || canonical(previous.map(normalize)) === canonical(revised.map(normalize)))
     throw new Error('Save a changed stated dimension for this occurrence before replanning.');
 

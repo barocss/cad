@@ -14,6 +14,7 @@ import { measureBetween, type MeasurePick } from '../app/measure';
 import { matchesFaceName, missingNamedEntityMessage, resolveEdge, resolveFace, resolveNames } from './names';
 import { factsOf, physicalTotalsOf } from './observe';
 import { draftAnalysis, interference, materialFact, wallThickness } from '../analysis/analysis';
+import { evaluateDocStability } from '../analysis/engineeringPhysics';
 import { checkPlacedSpurGears, checkPlacedSpurRack, instantiateLibraryPart } from '@barocss/cad';
 import { libraryById } from '../library/libraries';
 import { holeAlignment } from '../analysis/alignment';
@@ -27,7 +28,7 @@ import { beadAccounting, incompleteBeadReason } from '../frames/beadAccounting';
 import { canonical, canonicalOf } from '../util/revision';
 import { MM_PER_INCH } from '../util/units';
 import { isObj } from '../util/guards';
-import type { Query, Predicate, Failure, Report, Outcome, Evaluate, Validation, Policy } from '../engine/schema/spec';
+import { isStabilityCheck, type Query, type Predicate, type RequirementCheck, type Failure, type Report, type Outcome, type Evaluate, type Validation, type Policy } from '../engine/schema/spec';
 import { isThickenWallQuery, thickenWallOf } from './thickenWall';
 
 
@@ -46,7 +47,14 @@ export function modelHash(doc: StudioDoc): string {
   return hash;
 }
 const hashes = new WeakMap<object, { parameters: unknown; bodies: unknown; hash: string }>();
-export const expectedOf = (p: Predicate) => (p.op === '==' ? `${p.value} ± ${p.tol ?? 0}` : p.op === 'between' ? `${p.min} … ${p.max}` : `${p.op} ${p.value}${p.tol ? ` (± ${p.tol})` : ''}`) + (p.unit ? ` ${p.unit}` : '');
+export const checkNameOf = (p: RequirementCheck): string => isStabilityCheck(p) ? 'stability' : p.query.fn;
+export const expectedOf = (p: RequirementCheck) => {
+  if (isStabilityCheck(p)) {
+    const min = p.minMarginMm ?? 0;
+    return `stable (margin >= ${min} mm)`;
+  }
+  return (p.op === '==' ? `${p.value} ± ${p.tol ?? 0}` : p.op === 'between' ? `${p.min} … ${p.max}` : `${p.op} ${p.value}${p.tol ? ` (± ${p.tol})` : ''}`) + (p.unit ? ` ${p.unit}` : '');
+};
 const PREDICATE_EPSILON = 1e-9;
 /** Whether `x` meets the predicate, and by how much it misses (signed: positive over). */
 export function meets(x: number, p: Predicate): { ok: boolean; delta: number } {
@@ -257,6 +265,18 @@ async function measure(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: 
       if (c.pass === null) return { unknown: `${q.check}: ${c.unknown}` };
       return { x: c.value ?? (c.pass ? 1 : 0), entities: [q.feature], hint: `${c.pass ? 'met' : 'not met'} (${c.level}): ${c.message}` };
     }
+    case 'stability': {
+      const res = evaluateDocStability(doc, bodies, {
+        ...(q.datumZ !== undefined ? { datumZ: q.datumZ } : {}),
+        ...(q.minMarginMm !== undefined ? { minMarginMm: q.minMarginMm } : {}),
+        ...(q.includeInstances !== undefined ? { includeInstances: q.includeInstances } : {}),
+      });
+      if (!res) return { unknown: 'no solid bodies to check stability' };
+      const hint = res.marginMm < 0
+        ? `tipping: CoM outside support polygon by ${r4(Math.abs(res.marginMm))} mm`
+        : `${res.status}: stability margin ${r4(res.marginMm)} mm`;
+      return { x: res.marginMm, entities: [...res.bodyIds], hint };
+    }
   }
   return { unknown: `unknown query ${(q as { fn: string }).fn}` };
 }
@@ -285,8 +305,36 @@ function gearPair(doc: StudioDoc, bodies: readonly BodyResult[], q: Extract<Quer
   }
 }
 
-/** One predicate against the part as it stands. */
-export async function runCheck(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, p: Predicate): Promise<Outcome> {
+/** One predicate or engineering check against the part as it stands. */
+export async function runCheck(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, p: RequirementCheck): Promise<Outcome> {
+  if (isStabilityCheck(p)) {
+    const hasBodies = bodies.length > 0 || (p.includeInstances !== false && (doc.instances?.length ?? 0) > 0);
+    if (!hasBodies) return { status: 'fail', measured: 'no body', hint: 'the part has no body yet' };
+    try {
+      const minMargin = p.minMarginMm ?? 0;
+      const res = evaluateDocStability(doc, bodies, {
+        ...(p.datumZ !== undefined ? { datumZ: p.datumZ } : {}),
+        minMarginMm: minMargin,
+        ...(p.includeInstances !== undefined ? { includeInstances: p.includeInstances } : {}),
+      });
+      if (!res) return { status: 'unknown', why: 'no solid bodies with volume to check stability' };
+      const delta = r4(res.marginMm - minMargin);
+      const hint = res.marginMm < 0
+        ? `tipping: CoM outside support polygon by ${r4(Math.abs(res.marginMm))} mm`
+        : !res.stable
+          ? `stability margin ${r4(res.marginMm)} mm is below required ${minMargin} mm`
+          : `stable with ${r4(res.marginMm)} mm margin`;
+      return {
+        status: res.stable ? 'pass' : 'fail',
+        measured: r4(res.marginMm),
+        delta,
+        ...(res.bodyIds.length ? { entities: [...res.bodyIds] } : {}),
+        hint,
+      };
+    } catch (cause) {
+      return { status: 'unknown', why: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
   const { query } = p;
   const exactWall = isThickenWallQuery(query.fn);
   const problem = exactWall ? thickenWallPredicateProblem(p, query) : undefined;
@@ -323,7 +371,7 @@ export async function checkSpec(doc: StudioDoc, bodies: readonly BodyResult[], e
     if (o.status === 'unknown') { unknowns.push({ req_id: req.id, why: o.why ?? 'cannot be measured' }); continue; }
     if (req.hard) hard++;
     const feature = o.entities?.length ? featureOf(doc, o.entities) : undefined;
-    failures.push({ req_id: req.id, check: req.check.query.fn, measured: o.measured, expected: expectedOf(req.check), ...(o.delta !== undefined ? { delta: o.delta } : {}),
+    failures.push({ req_id: req.id, check: checkNameOf(req.check), measured: o.measured, expected: expectedOf(req.check), ...(o.delta !== undefined ? { delta: o.delta } : {}),
       ...(o.entities?.length ? { entities: o.entities } : {}), ...(feature ? { feature } : {}), hint: `${o.hint ? `${o.hint}; ` : ''}${req.hard ? 'hard' : 'soft'}: "${req.source}"` });
   }
   // (A draft's dimensions not yet confirmed by the user, A6.4: unknowns too, said so.)
@@ -332,7 +380,7 @@ export async function checkSpec(doc: StudioDoc, bodies: readonly BodyResult[], e
   return { model_hash: modelHash(doc), summary: { pass, fail: failures.length, unknown: unknowns.length, hard_failing: hard }, failures, unknowns, outcomes };
 }
 
-const FNS = ['bbox', 'volume', 'mass', 'count_solids', 'count_faces_of_kind', 'distance_between', 'radius', 'hole_diameter', 'radial_wall', 'planar_wall', 'min_wall', 'draft_min', 'clearance', 'gear_center_distance', 'gear_backlash', 'gear_contact_ratio', 'gear_clearance', 'library_check', 'hole_alignment', 'overhang_area', 'print_rule', 'subd_deviation', 'keepout', 'datum_distance'];
+const FNS = ['bbox', 'volume', 'mass', 'count_solids', 'count_faces_of_kind', 'distance_between', 'radius', 'hole_diameter', 'radial_wall', 'planar_wall', 'min_wall', 'draft_min', 'clearance', 'gear_center_distance', 'gear_backlash', 'gear_contact_ratio', 'gear_clearance', 'library_check', 'hole_alignment', 'overhang_area', 'print_rule', 'subd_deviation', 'keepout', 'datum_distance', 'stability'];
 function thickenWallPredicateProblem(p: { op?: unknown; unit?: unknown; value?: unknown; min?: unknown; max?: unknown; tol?: unknown }, q: { fn?: unknown; a?: unknown; b?: unknown }) {
   const fn = String(q.fn);
   if (typeof q.a !== 'string' || !q.a.trim() || typeof q.b !== 'string' || !q.b.trim() || q.a === q.b)
@@ -352,7 +400,15 @@ export function checkRequirement(r: unknown): string | null {
   if (typeof q.id !== 'string' || !q.id) return 'a requirement needs an id';
   if (typeof q.source !== 'string') return `${q.id}: quote its source text ("source")`;
   if (typeof q.hard !== 'boolean') return `${q.id}: say whether it is hard (true) or soft (false)`;
-  if (!c || !['==', '<=', '>=', 'between'].includes(String(c.op))) return `${q.id}: a check is {op: "==" | "<=" | ">=" | "between", query, value | min, max, tol?, unit?}`;
+  if (c && c.kind === 'stability') {
+    for (const k of Object.keys(c)) if (!['kind', 'minMarginMm', 'datumZ', 'includeInstances'].includes(k)) return `${q.id}: stability check does not take "${k}"`;
+    if (c.minMarginMm !== undefined && (typeof c.minMarginMm !== 'number' || !Number.isFinite(c.minMarginMm))) return `${q.id}: minMarginMm is a number`;
+    if (c.datumZ !== undefined && (typeof c.datumZ !== 'number' || !Number.isFinite(c.datumZ))) return `${q.id}: datumZ is a number`;
+    if (c.includeInstances !== undefined && typeof c.includeInstances !== 'boolean') return `${q.id}: includeInstances is a boolean`;
+    if (q.invariant === true && (typeof q.invariant_reason !== 'string' || !q.invariant_reason)) return `${q.id}: an invariant requirement says why (invariant_reason)`;
+    return null;
+  }
+  if (!c || !['==', '<=', '>=', 'between'].includes(String(c.op))) return `${q.id}: a check is {op: "==" | "<=" | ">=" | "between", query, value | min, max, tol?, unit?} or {kind: "stability", minMarginMm?, datumZ?}`;
   if (!f || !FNS.includes(String(f.fn))) return `${q.id}: query.fn is one of ${FNS.join(', ')}`;
   for (const k of ['value', 'tol', 'min', 'max']) if (c[k] !== undefined && (typeof c[k] !== 'number' || !Number.isFinite(c[k]))) return `${q.id}: ${k} is a number`;
   if (c.op === 'between' ? c.min === undefined || c.max === undefined : c.value === undefined) return `${q.id}: ${c.op === 'between' ? 'between takes min and max' : `${c.op} takes a value`}`;
@@ -438,7 +494,9 @@ export function sameRecoveryInputs(a: StudioDoc, b: StudioDoc): boolean {
 }
 /** A failing suite's score (higher is better): minus each failure's miss relative to what it asked for. */
 const scoreOf = (doc: StudioDoc, failures: readonly Failure[]) => -failures.reduce((a, f) => {
-  const req = doc.requirements?.find(r => r.id === f.req_id), ref = Math.max(1e-9, Math.abs(req?.check.value ?? req?.check.max ?? req?.check.min ?? 1));
+  const req = doc.requirements?.find(r => r.id === f.req_id);
+  const rawRef = !req ? 1 : isStabilityCheck(req.check) ? (req.check.minMarginMm ?? 1) : (req.check.value ?? req.check.max ?? req.check.min ?? 1);
+  const ref = Math.max(1e-9, Math.abs(rawRef));
   return a + Math.abs(f.delta ?? 1) / ref;
 }, 0);
 /** The policy after a check: the best snapshot, the rounds without progress, and what to tell the agent. */

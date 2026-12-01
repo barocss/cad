@@ -464,7 +464,7 @@ export async function buildReleaseEvidenceBundle(
         hard: Boolean(req.hard),
         verdict,
         value: typeof row.result.number === 'number' ? row.result.number : null,
-        ...(req.check?.unit ? { unit: req.check.unit } : {}),
+        ...(req.check ? ('kind' in req.check && req.check.kind === 'stability' ? { unit: 'mm' } : 'unit' in req.check && req.check.unit ? { unit: req.check.unit } : {}) : {}),
         ...(row.result.why ? { why: row.result.why } : {}),
         current,
       });

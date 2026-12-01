@@ -205,7 +205,7 @@ export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id
     cur = { ...cur, doc: partial.doc, bodies: r.bodies };
   }
   for (const requirement of state.doc.requirements ?? []) {
-    if (!requirement.hard || !isThickenWallQuery(requirement.check.query.fn) || !p.requirements?.includes(requirement.id)) continue;
+    if (!requirement.hard || 'kind' in requirement.check || !isThickenWallQuery(requirement.check.query.fn) || !p.requirements?.includes(requirement.id)) continue;
     const current = (cur.doc.requirements ?? []).filter(r => r.id === requirement.id);
     if (current.length !== 1 || digestOf(current[0]) !== digestOf(requirement))
       return { error: `${requirement.id}: review the wall thickness requirement separately before changing it.` };

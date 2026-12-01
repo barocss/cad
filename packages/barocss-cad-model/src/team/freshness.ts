@@ -59,7 +59,7 @@ export const READS: Record<ResultKind, readonly InputName[]> = {
   mass: ['model', 'material'], inertia: ['model', 'material'], dfm: ['model', 'process', 'material'], bom: ['model', 'material', 'interfaces'], drawing: ['model', 'drawing'],
 };
 /** What a requirement's query reads besides its model and itself. */
-const QUERY_READS: Partial<Record<Query['fn'], readonly InputName[]>> = { mass: ['material'], library_check: ['material', 'process'], print_rule: ['process', 'material'], overhang_area: ['process'], keepout: ['references'], datum_distance: ['references'] };
+const QUERY_READS: Partial<Record<Query['fn'], readonly InputName[]>> = { mass: ['material'], stability: ['material'], library_check: ['material', 'process'], print_rule: ['process', 'material'], overhang_area: ['process'], keepout: ['references'], datum_distance: ['references'] };
 /** The faces a query names by name (a selector by role is resolved again by role: not pinned). */
 function facesNamed(q: Query): string[] {
   const out: string[] = [], o = q as Record<string, unknown>;
@@ -208,7 +208,9 @@ export async function requirementResults(doc: StudioDoc, evaluate: Evaluate, run
   const report = b.ok ? await checkSpec(d, bodies, evaluate) : null;
   for (const req of d.requirements ?? []) {
     const o = report ? report.outcomes.get(req.id)! : null, m = o ? fromOutcome(o) : { status: 'failed' as const, why: (b as { why: string }).why };
-    out.push(stamp(doc, bodies, { id: resultId('requirement', req.id, run, part), kind: 'requirement', subject: req.id, run, ...(part ? { part } : {}), ...m }, { reads: QUERY_READS[req.check.query.fn] ?? [], faces: facesNamed(req.check.query) }));
+    const reads = 'kind' in req.check ? (QUERY_READS.stability ?? []) : (QUERY_READS[req.check.query.fn] ?? []);
+    const faces = 'kind' in req.check ? [] : facesNamed(req.check.query);
+    out.push(stamp(doc, bodies, { id: resultId('requirement', req.id, run, part), kind: 'requirement', subject: req.id, run, ...(part ? { part } : {}), ...m }, { reads, faces }));
   }
   const s = report?.summary;
   out.push(stamp(doc, bodies, { id: resultId('check_spec', 'all', run, part), kind: 'check_spec', subject: 'all', run, ...(part ? { part } : {}),

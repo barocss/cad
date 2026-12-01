@@ -49,7 +49,7 @@ export async function requirementEvidenceOf(doc: StudioDoc, part: string, evalua
   if (byId.size !== requirements.length) return bad(`Part ${part} has duplicate requirement IDs.`);
   const definitionRevision = requirementEvidenceRevision(source);
   let evaluatedTarget = false, failedProbe = false, missingPhysicalVolume = false;
-  const physical = nested ? requirements.map(r => r.check.query).filter(q => q.fn === 'mass' || q.fn === 'volume') : [];
+  const physical = nested ? requirements.flatMap(r => ('kind' in r.check ? [] : [r.check.query])).filter(q => q.fn === 'mass' || q.fn === 'volume') : [];
   const checkedEvaluate: Evaluate = async input => {
     const result = await evaluate(input);
     if (!evaluatedTarget) {

@@ -1,7 +1,10 @@
 // The document's spec schema (R4 D4: the types engine/doc.ts stores, out of chat/spec.ts unchanged).
 import type { StudioDoc } from '../../doc/types';
 import type { EvalResult } from '../evaluate';
-export type { Predicate, Query, Requirement } from '../../doc/domainTypes';
+import type { Predicate, RequirementCheck, StabilityCheck } from '../../doc/domainTypes';
+export type { Predicate, Query, Requirement, RequirementCheck, StabilityCheck } from '../../doc/domainTypes';
+export const isStabilityCheck = (check: RequirementCheck): check is StabilityCheck => 'kind' in check && check.kind === 'stability';
+export const isPredicateCheck = (check: RequirementCheck): check is Predicate => !isStabilityCheck(check);
 export interface Failure { req_id: string; check: string; measured: unknown; expected: string; delta?: number; entities?: string[]; feature?: string; hint: string }
 export interface Report {
   model_hash: string; summary: { pass: number; fail: number; unknown: number; hard_failing: number };

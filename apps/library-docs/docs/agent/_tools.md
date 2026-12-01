@@ -24,8 +24,8 @@ Edit features. Use face and edge names ("n1.top", "n1.side0|n1.side1") or select
 | `features.stock` | `set_stock` | file?, remove?, allowance? — the shop's stock list and the allowance |
 | `features.frame_stock` | `set_frame_stock` | file?, remove?, kerf? — the shop's stock lengths for frames and the saw's kerf |
 | `features.frame_sections` | `set_frame_sections` | file?, remove? — your section library: rows a frame names by {kind: "library", id} |
-| `features.welds` | `set_welds` | welds?, remove?, beadOwnership? — joint welds; ownership {version:1,policy:"equal-length"}, null removes, absent retains; policy-only allowed |
-| `features.casting` | `set_casting` | machined?, allowance?, shrink?, gate? — a casting's machined faces, your allowances and its gate |
+| `features.welds` | `set_welds` | welds?, remove?, beadOwnership? — joint welds and ownership policy |
+| `features.casting` | `set_casting` | machined?, allowance?, shrink?, gate? — casting faces, allowances and gate |
 | `features.batch` | `apply_ops` | ops: [{tool, args, opId?}], dryRun? — several calls all or nothing |
 
 ### `query`: Query
@@ -45,18 +45,20 @@ Reads the part without changing it.
 | `query.edge_curvature` | `measure_edge_curvature` | body, edgeId, expectedRevision |
 | `query.wall` | `wall_thickness` | body?, below? |
 | `query.draft` | `draft` | body?, pull?, draftMin? |
-| `query.fit_clearance` | `fit_clearance` | hole?, shaft?, hole_class?, shaft_class?, size? — a hole–shaft fit’s limits and clearance from your fit tables |
+| `query.stability` | `check_stability` | datumZ?, minMarginMm?, gravity?, includeInstances? — tipping stability |
+| `query.drop_settle` | `simulate_drop_settle` | datumZ?, dropHeightMm?, durationSec?, body? — gravity drop settle |
+| `query.fit_clearance` | `fit_clearance` | hole?, shaft?, hole_class?, shaft_class?, size? — hole–shaft fit limits |
 | `query.edit_fields` | `list_feature_edit_fields` | index — edit fields and revision |
 | `query.rebuild` | `rebuild_report` | feature timings, kernel calls and mate loops |
-| `query.welds` | `weld_list` | — the frame's weld joints, seams from the geometry, sizes yours or estimated |
-| `query.cutlist` | `cut_list` | csv? — a frame’s members to cut: rows of identical ones, lengths, end cuts, mass; nested into the stock lengths |
+| `query.welds` | `weld_list` | — frame weld joints and seams |
+| `query.cutlist` | `cut_list` | csv? — frame cut list and stock nesting (FR4a, FRb) |
 | `query.bom` | `output_bom` | expectedRevision? — BOM files |
 | `query.purchase_csv` | `output_purchase_csv` | withMade?, expectedRevision? |
 | `query.clearance` | `output_clearance` | near?, expectedRevision? — current assembly map |
 | `query.cam` | `output_cam_package` | part?, toolDiameter?, expectedRevision? — NOT FOR PRODUCTION |
 | `query.render` | `render_views` | highlight?, section?, labels?, explode?, diff?, expectedRevision?, proposal?, expectedProposalRevision? |
 | `query.select` | `select` | faces?, edges?, bodies? — shows them selected in the studio |
-| `query.manufacturability` | `check_printability` | direction?, finish?, sides? — the report for the part's process: printing, injection moulding (pull, finish, halves), machining, casting (pull) |
+| `query.manufacturability` | `check_printability` | direction?, finish?, sides? — DFM report (print, mould, machining, casting) |
 
 ### `history`: History
 
@@ -144,9 +146,10 @@ Parts placed and mated with the base part; changes to it are proposed. A part to
 | `assembly.urdf` | `export_urdf` | name? — the robot as URDF, checked |
 | `assembly.mjcf` | `export_mjcf` | name? — the robot as a MuJoCo MJCF model, checked |
 | `assembly.sweep` | `sweep_path` | to, from? — a joint move checked for collisions, certified |
+| `assembly.motion_clearance` | `check_motion_clearance` | to, from?, steps?, minClearanceMm? — FK clearance & face IDs |
 | `assembly.gravity` | `gravity_torques` | values?, g? — the static torque each joint holds |
 | `assembly.move` | `motion_torques` | to, profile, limits, from?, joint_limits? — a move's peak and RMS torques |
-| `assembly.size` | `size_actuators` | to, profile, limits, from?, joint_limits?, dwell?, serviceLife?, stopDeceleration?, coupled?, motors?, reducers? — a motor and reducer per joint, every value sourced |
+| `assembly.size` | `size_actuators` | to, profile, limits, from?, joint_limits?, dwell?, serviceLife?, stopDeceleration?, coupled?, motors?, reducers? — motor and reducer sizing |
 | `assembly.set_joints` | `set_joints` | base?, joints?: {key: {lower?, upper?, effort?, velocity?} \| null} |
 
 ### `library`: Library

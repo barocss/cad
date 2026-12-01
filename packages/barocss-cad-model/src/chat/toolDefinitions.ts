@@ -292,8 +292,52 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
     input_schema: { type: 'object', properties: { body: { type: 'string' }, pull: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, draftMin: { type: 'number' } }, additionalProperties: false },
   },
   {
+    name: 'check_stability',
+    description: 'Static tipping stability of the evaluated solid bodies (and placed assembly instances) on a support plane: computes composite centre of mass, support polygon convex hull, signed margin (mm; >0 inside, <0 tipping), status (stable | marginal | tipping), and tipping edge. Changes nothing.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        datumZ: { type: 'number', description: 'Support plane elevation Z (mm; default: lowest contact Z).' },
+        minMarginMm: { type: 'number', description: 'Minimum required stability margin in mm (default 0).' },
+        gravity: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Gravity vector (default [0, 0, -1]).' },
+        includeInstances: { type: 'boolean', description: 'Include visible placed assembly instances (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'simulate_drop_settle',
+    description: 'Simulates dropping a solid body under gravity onto a horizontal datum plane and reports its settled pose, height delta (mm), tilt angle (degrees), contact status, and resting stability. Changes nothing.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        datumZ: { type: 'number', description: 'Datum plane elevation Z in mm (default 0 or body bottom).' },
+        dropHeightMm: { type: 'number', description: 'Initial height above datumZ in mm (default: current position).' },
+        durationSec: { type: 'number', description: 'Maximum simulation duration in seconds (default 5).' },
+        body: { type: 'string', description: 'Body key to simulate (default: first solid body).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'check_motion_clearance',
+    description: 'Samples an articulated assembly move from "from" to "to" (joint values in degrees or mm) using FK poses and exact narrow-phase mesh clearance, returning colliding status, minimum clearance (mm), worst step, and exact offending part and persistent face IDs. Changes nothing.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        to: { type: 'object', additionalProperties: { type: 'number' }, description: 'Target joint values by joint key (deg/mm).' },
+        from: { type: 'object', additionalProperties: { type: 'number' }, description: 'Starting joint values by joint key (default: 0).' },
+        steps: { type: 'integer', minimum: 1, maximum: 200, description: 'Number of trajectory samples (default 16).' },
+        minClearanceMm: { type: 'number', minimum: 0, description: 'Minimum required clearance in mm (default 0).' },
+        stopOnFirstCollision: { type: 'boolean', description: 'Stop after the first collision (default false).' },
+      },
+      required: ['to'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'set_requirements',
-    description: 'Keeps the brief as requirements, each with a check that can be run: {id, source (the user\'s words, quoted exactly as they wrote them: checked against the conversation, SOURCE_NOT_SAID; a requirement you derived is assumed), hard (true: must hold), basis (stated | assumed | ambiguous), subject?, assume?, check: {op: "==" | "<=" | ">=" | "between", query: {fn, …}, value | min and max, tol?, unit?}}. query.fn: bbox {axis, body?}, volume {body?}, mass {body?}, count_solids, count_faces_of_kind {kind: plane | curved, body?}, distance_between {a, b}, radius {face}, hole_diameter {face}, radial_wall {a, b: exact native face names on one current Exact cylinder Thicken or supported edit, mm}, planar_wall {a, b: exact normal and reverse skin names of one current Exact planar Thicken output, mm}, min_wall {body?}, draft_min {body?, pull?}, clearance {a, b: body keys}, gear_center_distance | gear_backlash | gear_contact_ratio | gear_clearance {a, b: the feature ids n<k> of two spur gears, or of a gear and a rack (then the centre distance is the gear axis from the rack pitch line); gear_clearance is minus the depth when the teeth cross}, library_check {feature: the id n<k> of a library part, check: the id of one of its rules — the margin it reports, unknown without its context}, hole_alignment {board: base or a part id holding the board (an imported PCB), features?: standoff ids — the largest offset in mm of their screw axes from its holes}, overhang_area {body?, direction?: build direction, default [0, 0, 1] — the area past the printing process limit}, print_rule {rule: wall | wall-rec | hole | horizontal-hole | gap | cavity | bed-fit | overhang | warp | tip, direction?}, subd_deviation {body?, at?: all | crease — the largest distance of a SubD body’s caps from the limit surface, in mm; crease: only those at crease, corner or boundary vertices}. Faces and edges by name or selector. Write them before modelling. Adds to (or with replace: true, replaces) those there; an id given again replaces its requirement.',
+    description: 'Keeps the brief as requirements, each with a check that can be run: {id, source (the user\'s words, quoted exactly as they wrote them: checked against the conversation, SOURCE_NOT_SAID; a requirement you derived is assumed), hard (true: must hold), basis (stated | assumed | ambiguous), subject?, assume?, check: {op: "==" | "<=" | ">=" | "between", query: {fn, …}, value | min and max, tol?, unit?} | {kind: "stability", minMarginMm?, datumZ?, includeInstances?}}. query.fn: bbox {axis, body?}, volume {body?}, mass {body?}, stability {minMarginMm?, datumZ?, includeInstances?}, count_solids, count_faces_of_kind {kind: plane | curved, body?}, distance_between {a, b}, radius {face}, hole_diameter {face}, radial_wall {a, b: exact native face names on one current Exact cylinder Thicken or supported edit, mm}, planar_wall {a, b: exact normal and reverse skin names of one current Exact planar Thicken output, mm}, min_wall {body?}, draft_min {body?, pull?}, clearance {a, b: body keys}, gear_center_distance | gear_backlash | gear_contact_ratio | gear_clearance {a, b: the feature ids n<k> of two spur gears, or of a gear and a rack (then the centre distance is the gear axis from the rack pitch line); gear_clearance is minus the depth when the teeth cross}, library_check {feature: the id n<k> of a library part, check: the id of one of its rules — the margin it reports, unknown without its context}, hole_alignment {board: base or a part id holding the board (an imported PCB), features?: standoff ids — the largest offset in mm of their screw axes from its holes}, overhang_area {body?, direction?: build direction, default [0, 0, 1] — the area past the printing process limit}, print_rule {rule: wall | wall-rec | hole | horizontal-hole | gap | cavity | bed-fit | overhang | warp | tip, direction?}, subd_deviation {body?, at?: all | crease — the largest distance of a SubD body’s caps from the limit surface, in mm; crease: only those at crease, corner or boundary vertices}. Faces and edges by name or selector. Write them before modelling. Adds to (or with replace: true, replaces) those there; an id given again replaces its requirement.',
     input_schema: { type: 'object', properties: { requirements: { type: 'array', items: { type: 'object' } }, replace: { type: 'boolean' } }, required: ['requirements'], additionalProperties: false },
   },
   {
