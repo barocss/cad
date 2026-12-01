@@ -1,4 +1,4 @@
-import { faceGeometry } from './analytic-boolean.js';
+import { readFaceGeometry as faceGeometry } from './analytic-surface.js';
 import { checkBrep, type Brep } from './brep-core.js';
 
 export interface BoxSide { readonly axis: 0 | 1 | 2; readonly side: 0 | 1 }

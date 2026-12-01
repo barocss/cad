@@ -4,6 +4,7 @@
 // the two surfaces and the plane normal to the curve through the predicted point) until it leaves a
 // box or closes on itself. The result is a list of point chains (with tangents) on both surfaces.
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
@@ -55,15 +56,6 @@ function derivativesInto(P: Patch, u: number, v: number, out: Float64Array): voi
 const inside = (P: Patch, p: XY, slack = 0) => p[0] >= P.box[0][0] - slack && p[0] <= P.box[1][0] + slack && p[1] >= P.box[0][1] - slack && p[1] <= P.box[1][1] + slack;
 /** Within a hundredth of each side's length of the patch's box. */
 const nearBox = (P: Patch, p: XY) => { const [[u0, v0], [u1, v1]] = P.box, su = 0.01 * (u1 - u0), sv = 0.01 * (v1 - v0); return p[0] >= u0 - su && p[0] <= u1 + su && p[1] >= v0 - sv && p[1] <= v1 + sv; };
-/** Whether x lies within r of a chain point other than its first and last eight (a march running back over itself). */
-function runsBack(pts: readonly Point[], x: Point, r: number): boolean {
-  const x0 = x[0], x1 = x[1], x2 = x[2];
-  for (let i = 1; i < pts.length - 8; i++) {
-    const q = pts[i];
-    if (Math.hypot(x0 - q[0], x1 - q[1], x2 - q[2]) < r) return true;
-  }
-  return false;
-}
 /** Nearest point of a patch to x by Newton (from a start), unclamped (callers test the box). */
 function project(P: Patch, x: Point, start: XY): XY {
   let pu = start[0], pv = start[1];
@@ -381,7 +373,43 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     }
   }
   const chains: IntersectionChain[] = [];
-  const near = (x: Point, r: number) => chains.some(c => c.points.some((p, i) => { if (len(sub(p, x)) <= 2 * r) return true; const q = c.points[i + 1]; if (!q) return false; const d = sub(q, p), t = Math.max(0, Math.min(1, dot(sub(x, p), d) / (dot(d, d) || 1))); return len(sub(add(p, scale(d, t)), x)) <= r; }));
+  const chainBvhs: Bvh3[] = [];
+  const addChain = (c: IntersectionChain): void => {
+    chains.push(c);
+    const pts = c.points, count = pts.length;
+    const boxes = new Float64Array(count * 6);
+    for (let i = 0; i < count; i++) {
+      const p = pts[i], q = pts[i + 1], o = i * 6;
+      if (q) {
+        boxes[o] = p[0] < q[0] ? p[0] : q[0];
+        boxes[o + 1] = p[1] < q[1] ? p[1] : q[1];
+        boxes[o + 2] = p[2] < q[2] ? p[2] : q[2];
+        boxes[o + 3] = p[0] > q[0] ? p[0] : q[0];
+        boxes[o + 4] = p[1] > q[1] ? p[1] : q[1];
+        boxes[o + 5] = p[2] > q[2] ? p[2] : q[2];
+      } else {
+        boxes[o] = boxes[o + 3] = p[0];
+        boxes[o + 1] = boxes[o + 4] = p[1];
+        boxes[o + 2] = boxes[o + 5] = p[2];
+      }
+    }
+    chainBvhs.push(Bvh3.fromBoxes(boxes, count));
+  };
+  const near = (x: Point, r: number): boolean => {
+    const r2 = 2 * r;
+    for (let ci = 0; ci < chains.length; ci++) {
+      const pts = chains[ci].points;
+      if (chainBvhs[ci].queryPointAny(x[0], x[1], x[2], r2, i => {
+        const p = pts[i];
+        if (len(sub(p, x)) <= r2) return true;
+        const q = pts[i + 1];
+        if (!q) return false;
+        const d = sub(q, p), t = Math.max(0, Math.min(1, dot(sub(x, p), d) / (dot(d, d) || 1)));
+        return len(sub(add(p, scale(d, t)), x)) <= r;
+      })) return true;
+    }
+    return false;
+  };
   const covered = (x: Point) => near(x, h);
   // Given points first: each from the nearest grid point of either patch.
   const nearest = (G: { p: XY; x: Point }[][], x: Point) => { let best = G[0][0]; for (const row of G) for (const c of row) if (len(sub(c.x, x)) < len(sub(best.x, x))) best = c; return best.p; };
@@ -428,6 +456,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     }
     const march = (dir: 1 | -1) => {
       const pts: Point[] = [seed.x], tans: Point[] = [], uvA: XY[] = [seed.pa], uvB: XY[] = [seed.pb], touched: Point[] = [];
+      const trail = new SpatialHash3(h);
+      let indexed = 1;
       let closed = false, k = 0;
       for (; k < maxSteps; k++) {
         spend();
@@ -470,7 +500,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // Closing on the start.
         if (k > 3 && len(sub(next.x, pts[0])) < taken * 0.75 && dot(sub(pts[0], x), t) > 0) { closed = true; break; }
         // Running back over itself (circling a tangency): the curve ends there.
-        if (k > 8 && runsBack(pts, next.x, taken * 0.5)) break;
+        if (k > 8) {
+          while (indexed < pts.length - 8) { const pt = pts[indexed]; trail.insert(pt[0], pt[1], pt[2], indexed); indexed++; }
+          const backR = taken * 0.5, nx = next.x;
+          if (trail.queryRadiusAny(nx[0], nx[1], nx[2], backR, i => len(sub(nx, pts[i])) < backR)) break;
+        }
         pts.push(next.x); uvA.push(next.pa); uvB.push(next.pb);
       }
       if (k === maxSteps) throw new SurfaceIntersectionError('maximum marching steps reached before completion');
@@ -481,10 +515,10 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       return { pts, tans, closed, uvA, uvB, touched };
     };
     const fwd = march(1);
-    if (fwd.closed) { chains.push({ points: fwd.pts, tangents: fwd.tans, closed: true, uvA: fwd.uvA, uvB: fwd.uvB, ...(fwd.touched.length ? { touches: fwd.touched } : {}) }); continue; }
+    if (fwd.closed) { addChain({ points: fwd.pts, tangents: fwd.tans, closed: true, uvA: fwd.uvA, uvB: fwd.uvB, ...(fwd.touched.length ? { touches: fwd.touched } : {}) }); continue; }
     const back = march(-1), touches = [...back.touched, ...fwd.touched];
     const points = [...back.pts.slice(1).reverse(), ...fwd.pts], tangents = [...back.tans.slice(1).reverse().map(t => scale(t, -1)), ...fwd.tans];
-    if (points.length >= 2) chains.push({ points, tangents, closed: false, uvA: [...back.uvA.slice(1).reverse(), ...fwd.uvA], uvB: [...back.uvB.slice(1).reverse(), ...fwd.uvB], ...(touches.length ? { touches } : {}) });
+    if (points.length >= 2) addChain({ points, tangents, closed: false, uvA: [...back.uvA.slice(1).reverse(), ...fwd.uvA], uvB: [...back.uvB.slice(1).reverse(), ...fwd.uvB], ...(touches.length ? { touches } : {}) });
   }
   return chains;
 }
