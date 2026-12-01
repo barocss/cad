@@ -41,6 +41,10 @@ export function buildPreviewGlb(packet: CadPreviewPacket): Uint8Array {
 }
 ```
 
+## Cross-Format Interchange Reporting
+
+When exporting across formats (STEP, IGES, STL, 3MF, GLB), `@barocss/cad-interop` and Studio attach structured interchange reports (`interchange-report`) declaring the exact export target, output units, body count, and any representation loss (such as analytic B-Rep surfaces approximated into triangle meshes for STL/GLB) so downstream recipients never receive silent format degradation.
+
 ## Choosing Between `@barocss/cad-interop` and `@barocss/cad-react/sdk`
 
 - **Already using Three.js, Babylon.js, or Pixi3D?** Use `@barocss/cad-interop` adapters to mount exact BaroCSS B-Rep solids, curves, and assemblies into your existing camera, lighting, and shader pipeline.

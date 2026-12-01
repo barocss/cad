@@ -123,3 +123,37 @@ Normal function components, props, hooks, Fragments and keyed arrays can compose
 ## Hole
 
 [Hole](/packages/cad-react/components/hole) cuts an existing solid with numeric center/radius and optional axis, side and flat-bottom depth. Supply one solid child or `SolidRef`. Omitted depth requests a through hole. Native geometry and refusal remain authoritative. This component does not expose face selection, pointed drilling, threads or patterns.
+
+## Declarative JSX DSL features (`@barocss/cad-react/dsl`)
+
+In addition to the synchronous host components above, `@barocss/cad-react/dsl` exposes a pure-functional JSX modeling DSL compiled by `compileCadElement` / `evaluateCadElement`, including parametric `param('name')` references and six advanced solid modeling components:
+
+| Component | Purpose | Key Props |
+| --- | --- | --- |
+| `Draft` | Taper selected faces about a neutral plane | `angle`, `pull` (`CadDraftPull`), `neutral`, `selector` (`CadFaceSelector`) or `select` callback |
+| `Mirror` | Mirror a solid across a plane (`'xy' \| 'xz' \| 'yz'`) | `plane` (`CadMirrorPlane`), `at`, optional `keep` |
+| `Split` | Conserved planar split along an axis or oblique normal | `axis` or `normal: [x, y, z]`, `at` |
+| `Loft` & `LoftSection` | Blend two or more planar or framed profile sections | `smooth`, child `<LoftSection z={...}>` or `<LoftSection frame={...}>` |
+| `Sweep` | Sweep a `Circle` or `Profile` along a stepped path or NURBS rail | `path` (`straight` / `bend` segments) or `curve` (`CadSweepCurvePath`), `mode` |
+| `Rib` | Add a stiffening rib solid between bounding coordinates on a parent solid | `min: [x, y, z]`, `max: [x, y, z]` |
+
+```tsx
+import {
+  Part, Box, Draft, Mirror, Split, Loft, LoftSection, Sweep, Rib,
+  Rectangle, Circle, param, evaluateCadElement,
+} from '@barocss/cad-react/dsl';
+
+const bracket = (
+  <Part parameters={{ H: 20, N: 0, top: 18 }}>
+    <Draft angle={5} pull="+z" neutral={param('N')} selector={{ facing: ['+x', '-x'], planar: true }}>
+      <Mirror plane="yz" keep at={10}>
+        <Rib min={[0, 5, 2]} max={[15, 8, param('top')]}>
+          <Box width={20} depth={20} height={param('H')} />
+        </Rib>
+      </Mirror>
+    </Draft>
+  </Part>
+);
+
+const snapshot = evaluateCadElement(bracket);
+```

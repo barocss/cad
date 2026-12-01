@@ -115,6 +115,29 @@ non-triangle geometry or in combination with a scalar-field colour map.
 Disposing an accepted map restores the raster material's unmapped value. An existing frozen still retains its own
 pixels and material snapshot; remove or replace disposed references before creating another still.
 
+### Surface analysis shaders (Zebra, Draft and Curvature)
+
+The WebGPU viewer provides real-time surface continuity and manufacturability inspection shaders through `SurfaceAnalysisOptions` (`mode: 'none' | 'zebra' | 'draft' | 'curvature'`). When `mode` is `'none'` (the default), the standard PBR surface shader runs untouched.
+
+| Mode | Purpose | Options & Defaults |
+| --- | --- | --- |
+| `'zebra'` | View-space reflection stripes for G0/G1/G2 surface continuity inspection | `stripeCount` (`16`, clamped `1..128`), `axis` (`'horizontal' \| 'vertical' \| 'diagonal'`), `contrast` (`0.92`, `0..1`) |
+| `'draft'` | World-space mold pull-angle classification | `pullAxis` (`'x' \| 'y' \| 'z' \| '-x' \| '-y' \| '-z'`, default `'z'`), `draftAngle` (`3°`, clamped `0.1..45°`) |
+| `'curvature'` | Screen-space surface curvature heatmap | `curvatureScale` (`0.5` `1/world-unit`, clamped `0.01..100`) |
+
+```js
+// Inspect fillet continuity with diagonal Zebra reflection stripes
+viewer.surfaceAnalysis = { mode: 'zebra', stripeCount: 24, axis: 'diagonal', contrast: 0.92 };
+
+// Switch to mold draft-angle inspection along +Z with a 2° minimum threshold
+viewer.surfaceAnalysis = { mode: 'draft', pullAxis: 'z', draftAngle: 2 };
+
+// Switch to curvature heatmap, or pass null / { mode: 'none' } to return to PBR
+viewer.surfaceAnalysis = { mode: 'curvature', curvatureScale: 0.8 };
+```
+
+Unsupported mode or axis strings and non-finite numeric values refuse with `ViewerError('MATERIAL_INVALID')`.
+
 ### Light and shadow limits
 
 The renderer uses the first lights of each kind in `viewer.lights`, not the first lights with shadows enabled.

@@ -798,7 +798,7 @@ With `each: true`, the `import` feature makes each solid in the file its own par
 `exportIGES` writes curves and surfaces as rational B-spline entities (126 and 128). `importIGES` reads the same profile:
 untransformed rational B-spline curves and surfaces in IGES 5.3. It gives typed diagnostics for anything else.
 
-In the studio, IGES is for curves and surfaces you edit directly, not solids. See [Files and exports](/studio/files).
+In the studio, IGES is for curves and surfaces you edit directly, not solids. Native IGES exchange is verified end-to-end across `@barocss/cad`, `@barocss/cad-model`, and `@barocss/viewer` with strict bounds validation and refusal diagnostics. See [Files and exports](/studio/files).
 
 ## STL
 
@@ -962,6 +962,10 @@ export function buildPreviewGlb(packet: CadPreviewPacket): Uint8Array {
   return encodeCadPreviewGlb(prepared);
 }
 ```
+
+## Cross-Format Interchange Reporting
+
+When exporting across formats (STEP, IGES, STL, 3MF, GLB), `@barocss/cad-interop` and Studio attach structured interchange reports (`interchange-report`) declaring the exact export target, output units, body count, and any representation loss (such as analytic B-Rep surfaces approximated into triangle meshes for STL/GLB) so downstream recipients never receive silent format degradation.
 
 ## Choosing Between `@barocss/cad-interop` and `@barocss/cad-react/sdk`
 
@@ -2944,6 +2948,40 @@ Normal function components, props, hooks, Fragments and keyed arrays can compose
 ## Hole
 
 [Hole](/packages/cad-react/components/hole) cuts an existing solid with numeric center/radius and optional axis, side and flat-bottom depth. Supply one solid child or `SolidRef`. Omitted depth requests a through hole. Native geometry and refusal remain authoritative. This component does not expose face selection, pointed drilling, threads or patterns.
+
+## Declarative JSX DSL features (`@barocss/cad-react/dsl`)
+
+In addition to the synchronous host components above, `@barocss/cad-react/dsl` exposes a pure-functional JSX modeling DSL compiled by `compileCadElement` / `evaluateCadElement`, including parametric `param('name')` references and six advanced solid modeling components:
+
+| Component | Purpose | Key Props |
+| --- | --- | --- |
+| `Draft` | Taper selected faces about a neutral plane | `angle`, `pull` (`CadDraftPull`), `neutral`, `selector` (`CadFaceSelector`) or `select` callback |
+| `Mirror` | Mirror a solid across a plane (`'xy' \| 'xz' \| 'yz'`) | `plane` (`CadMirrorPlane`), `at`, optional `keep` |
+| `Split` | Conserved planar split along an axis or oblique normal | `axis` or `normal: [x, y, z]`, `at` |
+| `Loft` & `LoftSection` | Blend two or more planar or framed profile sections | `smooth`, child `<LoftSection z={...}>` or `<LoftSection frame={...}>` |
+| `Sweep` | Sweep a `Circle` or `Profile` along a stepped path or NURBS rail | `path` (`straight` / `bend` segments) or `curve` (`CadSweepCurvePath`), `mode` |
+| `Rib` | Add a stiffening rib solid between bounding coordinates on a parent solid | `min: [x, y, z]`, `max: [x, y, z]` |
+
+```tsx
+import {
+  Part, Box, Draft, Mirror, Split, Loft, LoftSection, Sweep, Rib,
+  Rectangle, Circle, param, evaluateCadElement,
+} from '@barocss/cad-react/dsl';
+
+const bracket = (
+  <Part parameters={{ H: 20, N: 0, top: 18 }}>
+    <Draft angle={5} pull="+z" neutral={param('N')} selector={{ facing: ['+x', '-x'], planar: true }}>
+      <Mirror plane="yz" keep at={10}>
+        <Rib min={[0, 5, 2]} max={[15, 8, param('top')]}>
+          
+        </Rib>
+      </Mirror>
+    </Draft>
+  </Part>
+);
+
+const snapshot = evaluateCadElement(bracket);
+```
 
 ---
 
@@ -5561,6 +5599,29 @@ A `normalScale` without exactly two finite f32 numbers refuses with `MATERIAL_IN
 non-triangle geometry or in combination with a scalar-field colour map.
 Disposing an accepted map restores the raster material's unmapped value. An existing frozen still retains its own
 pixels and material snapshot; remove or replace disposed references before creating another still.
+
+### Surface analysis shaders (Zebra, Draft and Curvature)
+
+The WebGPU viewer provides real-time surface continuity and manufacturability inspection shaders through `SurfaceAnalysisOptions` (`mode: 'none' | 'zebra' | 'draft' | 'curvature'`). When `mode` is `'none'` (the default), the standard PBR surface shader runs untouched.
+
+| Mode | Purpose | Options & Defaults |
+| --- | --- | --- |
+| `'zebra'` | View-space reflection stripes for G0/G1/G2 surface continuity inspection | `stripeCount` (`16`, clamped `1..128`), `axis` (`'horizontal' \| 'vertical' \| 'diagonal'`), `contrast` (`0.92`, `0..1`) |
+| `'draft'` | World-space mold pull-angle classification | `pullAxis` (`'x' \| 'y' \| 'z' \| '-x' \| '-y' \| '-z'`, default `'z'`), `draftAngle` (`3°`, clamped `0.1..45°`) |
+| `'curvature'` | Screen-space surface curvature heatmap | `curvatureScale` (`0.5` `1/world-unit`, clamped `0.01..100`) |
+
+```js
+// Inspect fillet continuity with diagonal Zebra reflection stripes
+viewer.surfaceAnalysis = { mode: 'zebra', stripeCount: 24, axis: 'diagonal', contrast: 0.92 };
+
+// Switch to mold draft-angle inspection along +Z with a 2° minimum threshold
+viewer.surfaceAnalysis = { mode: 'draft', pullAxis: 'z', draftAngle: 2 };
+
+// Switch to curvature heatmap, or pass null / { mode: 'none' } to return to PBR
+viewer.surfaceAnalysis = { mode: 'curvature', curvatureScale: 0.8 };
+```
+
+Unsupported mode or axis strings and non-finite numeric values refuse with `ViewerError('MATERIAL_INVALID')`.
 
 ### Light and shadow limits
 
