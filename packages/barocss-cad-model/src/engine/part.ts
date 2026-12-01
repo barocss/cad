@@ -43,7 +43,7 @@ import type { StudioRingRow } from './rings';
 import { rotationSteps } from './placement';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { canonical, modelContent } from '../util/revision';
-import { resolveSkeletons, SKELETON_CODES } from '../frames/skeleton';
+import { boundConstraints, boundRefusal, resolveSkeletons, SKELETON_CODES } from '../frames/skeleton';
 import { coded, isRefusal, refusal } from './refusal';
 import { mirrorReplacementProblem } from './mirrorReplacement';
 import { assertRouteBundleDocument } from './routeBundle';
@@ -702,7 +702,17 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (hasText && features.length > CadPartLimits.features) checkTextExpansion(features);
     prefixEnds.set(i, features.length);
     if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
-    if (node.kind === 'skeleton') return;
+    if (node.kind === 'skeleton') {
+      if (node.constraints !== undefined) {
+        if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
+        if (node.constraints.length) {
+          const b = boundConstraints(node.constraints, params);
+          const why = boundRefusal(node.points as [number, number, number][], node.segments, b);
+          if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
+        }
+      }
+      return;
+    }
     if (node.kind === 'rounded-rectangle-inset') {
       features.push(...featuresOf(resolveRoundedInsetRecipe(doc, i), i, CadPartLimits.features - features.length));
       return;

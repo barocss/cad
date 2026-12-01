@@ -244,12 +244,20 @@ function frameCacheProblem(node: Record<string, unknown>, parameters: Record<str
   return null;
 }
 
+function constraintValue(value: unknown, parameters: Record<string, unknown>): number | undefined {
+  if (finite(value)) return value;
+  if (record(value) && Object.keys(value).length === 1 && typeof value.parameter === 'string' && Object.hasOwn(parameters, value.parameter) && finite(parameters[value.parameter])) {
+    return parameters[value.parameter] as number;
+  }
+  return undefined;
+}
+
 function constraintProblem(value: unknown, parameters: Record<string, unknown>): string | null {
   if (!record(value)) return 'a constraint must be an object';
   switch (value.kind) {
     case 'coincident': case 'parallel': case 'perpendicular': return null;
-    case 'length': case 'distance': return dimension(value.value, parameters) === undefined ? 'value must be finite or name a finite document parameter' : null;
-    case 'angle': return dimension(value.degrees, parameters) === undefined ? 'degrees must be finite or name a finite document parameter' : null;
+    case 'length': case 'distance': return constraintValue(value.value, parameters) === undefined ? 'value must be finite or name a finite document parameter' : null;
+    case 'angle': return constraintValue(value.degrees, parameters) === undefined ? 'degrees must be finite or name a finite document parameter' : null;
     case 'fixed': return value.at === undefined || vector(value.at) ? null : 'fixed.at must be three finite numbers';
     case 'along': return axis(value.axis) || direction(value.axis) ? null : 'along.axis must be x, y, z or a finite nonzero vector';
     case 'on-axis': return axis(value.axis) || record(value.axis) && vector(value.axis.origin) && direction(value.axis.direction) ? null : 'on-axis.axis needs an axis name or finite origin and nonzero direction';
@@ -277,7 +285,7 @@ function nodeProblem(node: Record<string, unknown>, parameters: Record<string, u
     const why = constraintProblem(value, parameters);
     if (why) return `constraints[${i}]: ${why}`;
     const c = value as Record<string, unknown>, key = c.kind === 'angle' ? 'degrees' : c.kind === 'length' || c.kind === 'distance' ? 'value' : null;
-    resolved.push((key ? { ...c, [key]: dimension(c[key], parameters) } : c) as Constraint3D);
+    resolved.push((key ? { ...c, [key]: constraintValue(c[key], parameters) } : c) as Constraint3D);
   }
   return sketch3dRefusal(points as V3[], node.segments as [number, number][], resolved);
 }
@@ -362,7 +370,7 @@ function skeletonDocumentProblem(input: unknown): string | null {
       if (!record(node)) continue;
       if (node.kind === 'skeleton') {
         const why = nodeProblem(node, parameters);
-        if (why) return `${where}nodes[${i}].skeleton: ${why}`;
+        if (why) return refusal('SKETCH3D_INPUT', `${where}nodes[${i}].skeleton: ${why}`).message;
       }
       // frameGeometry supports forward references. Do not replace cached frame geometry while reading.
       if (node.kind === 'frame' && record(node.follows) && Object.hasOwn(node.follows, 'skeleton')) {

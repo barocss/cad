@@ -7,6 +7,7 @@
 // The viewport's tool on it is the GPU lane's (G17).
 
 import type { Axis3, Constraint3D, V3 } from '../doc/renderTypes';
+import { refusal } from '../engine/refusal';
 export type { Axis3, BoundConstraint3D, Constraint3D, V3, Value3D } from '../doc/renderTypes';
 
 export type Solve3DStatus = 'well' | 'under' | 'over' | 'conflict';
@@ -30,19 +31,72 @@ const unit = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[
 /** A residual row: its value and its nonzero Jacobian entries (column, derivative). */
 interface Row { r: number; j: [number, number][] }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isVec3 = (v: unknown): v is V3 => Array.isArray(v) && v.length === 3 && isFiniteNumber(v[0]) && isFiniteNumber(v[1]) && isFiniteNumber(v[2]);
+const isDirection3 = (v: unknown): v is V3 => {
+  if (!isVec3(v)) return false;
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return l > 0 && Number.isFinite(l);
+};
+const isAxis3 = (v: unknown): v is Axis3 => v === 'x' || v === 'y' || v === 'z';
+
 /** Why the sketch's data is refused (an index out of range, a length not positive …), or null. */
 export function sketch3dRefusal(points: readonly V3[], segments: readonly [number, number][], constraints: readonly Constraint3D[]): string | null {
-  const P = points.length, S = segments.length, pt = (i: unknown) => Number.isInteger(i) && (i as number) >= 0 && (i as number) < P, sg = (i: unknown) => Number.isInteger(i) && (i as number) >= 0 && (i as number) < S;
-  for (const [k, c] of constraints.entries()) {
-    const at = `constraint ${k} (${c.kind})`;
+  if (!Array.isArray(points)) return 'points must be [x, y, z] finite numeric coordinates';
+  for (const [i, p] of points.entries()) if (!isVec3(p)) return `point ${i}: three finite numbers [x, y, z]`;
+  const P = points.length, pt = (i: unknown): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < P;
+  if (!Array.isArray(segments)) return 'segments must be pairs of point indices';
+  for (const [i, s] of segments.entries()) if (!Array.isArray(s) || s.length !== 2 || !pt(s[0]) || !pt(s[1])) return `segment ${i}: two point indices of the sketch`;
+  if (!Array.isArray(constraints)) return 'constraints must be an array';
+  const S = segments.length, sg = (i: unknown): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < S;
+  for (const [k, raw] of constraints.entries()) {
+    if (!isRecord(raw)) return `constraint ${k}: a constraint must be an object`;
+    const c = raw as Constraint3D;
+    const at = `constraint ${k} (${String((raw as { kind?: unknown }).kind)})`;
     switch (c.kind) {
-      case 'coincident': case 'distance': if (!pt(c.a) || !pt(c.b) || c.a === c.b) return `${at}: two different points`; if (c.kind === 'distance' && !(c.value > 0)) return `${at}: a distance above 0`; break;
-      case 'fixed': if (!pt(c.point)) return `${at}: a point of the sketch`; break;
-      case 'length': if (!sg(c.segment) || !(c.value > 0)) return `${at}: a segment and a length above 0`; break;
-      case 'angle': case 'parallel': case 'perpendicular': if (!sg(c.a) || !sg(c.b) || c.a === c.b) return `${at}: two different segments`; if (c.kind === 'angle' && !(c.degrees > 0 && c.degrees < 180)) return `${at}: degrees between 0 and 180 (parallel for 0 or 180)`; break;
-      case 'on-axis': case 'on-plane': if (!pt(c.point)) return `${at}: a point of the sketch`; break;
-      case 'along': if (!sg(c.segment)) return `${at}: a segment of the sketch`; break;
-      default: return `constraint ${k}: no kind "${String((c as { kind?: unknown }).kind)}" (coincident, fixed, length, distance, angle, parallel, perpendicular, on-axis, on-plane, along)`;
+      case 'coincident':
+        if (!pt(c.a) || !pt(c.b) || c.a === c.b) return `${at}: two different points`;
+        break;
+      case 'distance':
+        if (!pt(c.a) || !pt(c.b) || c.a === c.b) return `${at}: two different points`;
+        if (!isFiniteNumber(c.value) || !(c.value > 0)) return `${at}: a distance above 0`;
+        break;
+      case 'fixed':
+        if (!pt(c.point)) return `${at}: a point of the sketch`;
+        if (c.at !== undefined && !isVec3(c.at)) return `${at}: at must be three finite numbers [x, y, z]`;
+        break;
+      case 'length':
+        if (!sg(c.segment) || !isFiniteNumber(c.value) || !(c.value > 0)) return `${at}: a segment and a length above 0`;
+        break;
+      case 'angle':
+        if (!sg(c.a) || !sg(c.b) || c.a === c.b) return `${at}: two different segments`;
+        if (!isFiniteNumber(c.degrees) || !(c.degrees > 0 && c.degrees < 180)) return `${at}: degrees between 0 and 180 (parallel for 0 or 180)`;
+        break;
+      case 'parallel':
+      case 'perpendicular':
+        if (!sg(c.a) || !sg(c.b) || c.a === c.b) return `${at}: two different segments`;
+        break;
+      case 'on-axis':
+        if (!pt(c.point)) return `${at}: a point of the sketch`;
+        if (!isAxis3(c.axis) && !(isRecord(c.axis) && isVec3(c.axis.origin) && isDirection3(c.axis.direction))) {
+          return `${at}: axis must be "x", "y", "z", or { origin, direction } with finite origin and nonzero direction`;
+        }
+        break;
+      case 'on-plane':
+        if (!pt(c.point)) return `${at}: a point of the sketch`;
+        if (!isRecord(c.plane) || !isVec3(c.plane.origin) || !isDirection3(c.plane.normal)) {
+          return `${at}: plane must be { origin, normal } with finite origin and nonzero normal`;
+        }
+        break;
+      case 'along':
+        if (!sg(c.segment)) return `${at}: a segment of the sketch`;
+        if (!isAxis3(c.axis) && !isDirection3(c.axis)) {
+          return `${at}: axis must be "x", "y", "z", or a finite nonzero vector [x, y, z]`;
+        }
+        break;
+      default:
+        return `constraint ${k}: no kind "${String((raw as { kind?: unknown }).kind)}" (coincident, fixed, length, distance, angle, parallel, perpendicular, on-axis, on-plane, along)`;
     }
   }
   return null;
@@ -104,6 +158,8 @@ const sumSq = (R: readonly Row[][]) => { let t = 0; for (const g of R) for (cons
 
 /** The sketch solved from its points as they are (the start), its constraints met where they can be, and its diagnosis. */
 export function solveSketch3D(points: readonly V3[], segments: readonly [number, number][], constraints: readonly Constraint3D[]): Solve3D {
+  const why = sketch3dRefusal(points, segments, constraints);
+  if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
   const n = 3 * points.length, x = new Float64Array(n);
   points.forEach((q, i) => { x[3 * i] = q[0]; x[3 * i + 1] = q[1]; x[3 * i + 2] = q[2]; });
   let R: Row[][] = new Array(constraints.length);

@@ -41,14 +41,19 @@ export function withFollowed(doc: StudioDoc, node: ModelNode): ModelNode {
 
 /** Each bound value as its parameter's now (O140), and which constraint was bound to which; a parameter it lacks refused (SKETCH3D_PARAMETER). */
 export function boundConstraints(cs: readonly BoundConstraint3D[], parameters: Readonly<Record<string, number>>): { constraints: Constraint3D[]; bound: Map<number, string> } {
+  if (!Array.isArray(cs)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
   const bound = new Map<number, string>(), out: Constraint3D[] = [];
+  const params = parameters && typeof parameters === 'object' ? parameters : {};
   for (const [k, c] of cs.entries()) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) { out.push(c as Constraint3D); continue; }
     const key = c.kind === 'angle' ? 'degrees' : c.kind === 'length' || c.kind === 'distance' ? 'value' : null;
     const v = key ? (c as Record<string, unknown>)[key] : undefined;
-    if (key && v && typeof v === 'object') {
+    if (key && v && typeof v === 'object' && !Array.isArray(v)) {
       const name = (v as { parameter?: unknown }).parameter;
-      if (typeof name !== 'string' || !(name in parameters)) throw refusal('SKETCH3D_PARAMETER', `constraint ${k} (${c.kind}) is bound to the parameter ${JSON.stringify(name)}, which the document does not have (parameters: ${Object.keys(parameters).join(', ') || 'none'})`);
-      bound.set(k, name); out.push({ ...c, [key]: parameters[name] } as Constraint3D);
+      if (typeof name !== 'string' || !Object.hasOwn(params, name) || typeof params[name] !== 'number' || !Number.isFinite(params[name])) {
+        throw refusal('SKETCH3D_PARAMETER', `constraint ${k} (${c.kind}) is bound to the parameter ${JSON.stringify(name)}, which the document does not have (parameters: ${Object.keys(params).join(', ') || 'none'})`);
+      }
+      bound.set(k, name); out.push({ ...c, [key]: params[name] } as Constraint3D);
     } else out.push(c as Constraint3D);
   }
   return { constraints: out, bound };
@@ -71,7 +76,9 @@ export function boundRefusal(points: readonly V3[], segments: readonly [number, 
  * value is its parameter's now. Any other node as it is.
  */
 export function solvedSkeleton(node: ModelNode, parameters: Readonly<Record<string, number>> = {}): { node: ModelNode; solve?: Omit<Solve3D, 'points'> } {
-  if (node.kind !== 'skeleton' || !node.constraints?.length) return { node };
+  if (node.kind !== 'skeleton' || node.constraints === undefined) return { node };
+  if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
+  if (!node.constraints.length) return { node };
   const b = boundConstraints(node.constraints, parameters);
   const why = boundRefusal(node.points as V3[], node.segments, b);
   if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
@@ -86,22 +93,44 @@ export function solvedSkeleton(node: ModelNode, parameters: Readonly<Record<stri
   const was = node.points as V3[], moved = points.some((p, i) => p.some((v, j) => Math.abs(v - was[i][j]) > 1e-12));
   return { node: moved ? { ...node, points: points.map(p => [p[0], p[1], p[2]] as [number, number, number]) } : node, solve };
 }
+/** Whether a constraint has a value bound to a parameter. */
+const isBoundConstraint = (c: unknown): boolean =>
+  !!c && typeof c === 'object' && !Array.isArray(c) && (
+    ((c as { kind?: unknown }).kind === 'length' || (c as { kind?: unknown }).kind === 'distance') &&
+      typeof (c as { value?: unknown }).value === 'object' && (c as { value?: unknown }).value !== null && !Array.isArray((c as { value?: unknown }).value) ||
+    (c as { kind?: unknown }).kind === 'angle' &&
+      typeof (c as { degrees?: unknown }).degrees === 'object' && (c as { degrees?: unknown }).degrees !== null && !Array.isArray((c as { degrees?: unknown }).degrees)
+  );
 /** Whether a skeleton has a value bound to a parameter. */
-const isBound = (n: ModelNode) => n.kind === 'skeleton' && !!n.constraints?.some(c => (c.kind === 'length' || c.kind === 'distance') && typeof c.value === 'object' || c.kind === 'angle' && typeof c.degrees === 'object');
+const isBound = (n: ModelNode) => n.kind === 'skeleton' && Array.isArray(n.constraints) && n.constraints.some(isBoundConstraint);
 /**
- * The document with every skeleton bound to a parameter re-solved for the parameters as they are (O140: a parameter
- * changed, its skeletons follow; the frames on them with them); the same document when none moved; the refusal thrown,
- * the skeleton's feature named.
+ * The document with every skeleton validated and every parameter-bound skeleton re-solved for the parameters as they
+ * are (O140: a parameter changed, its skeletons follow; the frames on them with them); the same document when none
+ * moved; the refusal thrown, the skeleton's feature named.
  */
 export function resolveSkeletons(doc: StudioDoc): { doc: StudioDoc } {
-  if (!doc.nodes.some(isBound)) return { doc };
   let nodes: ModelNode[] | null = null;
   for (const [k, n] of doc.nodes.entries()) {
-    if (!isBound(n)) continue;
-    let r: ReturnType<typeof solvedSkeleton>;
-    try { r = solvedSkeleton(n, doc.parameters); }
-    catch (e) { if (isRefusal(e, ...SKELETON_CODES)) throw refusal(e.code, `feature ${k} (${featureLabel(n, k, doc.nodes)}): ${e.message.slice(e.code.length + 3)}`); throw e; }
-    if (r.node !== n) (nodes ??= [...doc.nodes])[k] = r.node;
+    if (!n || n.kind !== 'skeleton' || n.constraints === undefined) continue;
+    const rethrow = (e: unknown): never => {
+      if (isRefusal(e, ...SKELETON_CODES)) throw refusal(e.code, `feature ${k} (${featureLabel(n, k, doc.nodes)}): ${e.message.slice(e.code.length + 3)}`);
+      throw e;
+    };
+    if (!Array.isArray(n.constraints)) {
+      rethrow(refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array'));
+    }
+    if (!n.constraints.length) continue;
+    if (isBound(n)) {
+      let r: ReturnType<typeof solvedSkeleton>;
+      try { r = solvedSkeleton(n, doc.parameters); } catch (e) { rethrow(e); }
+      if (r!.node !== n) (nodes ??= [...doc.nodes])[k] = r!.node;
+    } else {
+      try {
+        const b = boundConstraints(n.constraints, doc.parameters ?? {});
+        const why = boundRefusal(n.points as V3[], n.segments, b);
+        if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
+      } catch (e) { rethrow(e); }
+    }
   }
   return { doc: nodes ? { ...doc, nodes } : doc };
 }
