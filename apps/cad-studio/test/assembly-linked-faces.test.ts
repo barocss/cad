@@ -32,7 +32,7 @@ try {
         path === 'react' ? 'export const useRef=(...a)=>globalThis.__facesHooks.useRef(...a),useState=(...a)=>globalThis.__facesHooks.useState(...a),useMemo=(...a)=>globalThis.__facesHooks.useMemo(...a),useCallback=(...a)=>globalThis.__facesHooks.useCallback(...a),useEffect=(...a)=>globalThis.__facesHooks.useEffect(...a);'
           : path === './faceClient' ? 'export class FaceClient { table(doc){return globalThis.__facesCalls.legacy(doc)} }'
           : path.endsWith('/flatten') ? 'export const flattenAssembly=doc=>{globalThis.__facesCalls.flattened.push(doc);return {...doc,flattened:true}};'
-          : 'export const BASE="base", mateKindsOf=()=>["coincident"],lockRel=()=>({}),mateRefusal=(...a)=>{globalThis.__facesCalls.refusals.push(a);return null},solveAssembly=(...a)=>globalThis.__facesCalls.solve(...a);',
+          : 'export const BASE="base", mateKindsOf=()=>["coincident"],lockRel=()=>({}),mateRefusal=(...a)=>{globalThis.__facesCalls.refusals.push(a);return null},solveAssembly=(...a)=>globalThis.__facesCalls.solve(...a),captureLinkHome=()=>undefined,prepareCouplingEdit=()=>({});',
       }));
     } }],
   });

@@ -5,7 +5,8 @@
 // stands, two by the frame they span — and the positions they demand are linear in the move, solved for the
 // smallest move from where it stands. A mate that disagrees with the ones before it is refused with the
 // reason; nothing is fitted or iterated, so a solved assembly stays put when it is solved again.
-import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions } from './connectors';
+import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions } from './connectors';
+import { computeFreeSlideBasis, isLinkMateKind, isRackFace, localFaceFrame, resolveScrewTerm, captureLinkHome as captureLinkHomeImpl, prepareCouplingEdit, solveLinkCouplings, solveMechanicalLinkDrag as solveMechanicalLinkDragImpl } from './mechanicalLinks';
 import { isRefusal, refusal } from '../engine/refusal';
 import type { PartInstance } from '../doc/types';
 import { hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
@@ -13,12 +14,13 @@ import { dot, cross, add, sub, len } from '../engine/vec3';
 import { axisAngle, clean, DEG, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { arcSegmentFromCircle, evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathProjection, type PathSample } from './pathCurve';
 export type { CurveSegment, PathProjection, PathSample };
+export { prepareCouplingEdit };
 
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
 import type { Vec3 } from '../engine/vec3';
 export type { Vec3 };
-import type { Mate, MateKind, MateRef, PathOrientation } from '../doc/domainTypes';
-export type { Mate, MateKind, MateRef, PathOrientation } from '../doc/domainTypes';
+import type { Mate, MateKind, MateRef, PathOrientation, ScrewHand } from '../doc/domainTypes';
+export type { Mate, MateKind, MateRef, PathOrientation, ScrewHand } from '../doc/domainTypes';
 
 /**
  * A face's (or an edge's) exact geometry in its part's own coordinates. O24 (c): besides flat and round faces, a
@@ -51,7 +53,7 @@ export type MateFace =
 export type FaceTable = Record<string, MateFace>;
 
 export const BASE = 'base';
-export const KIND_LABEL: Record<MateKind, string> = { coincident: 'Coincident', concentric: 'Concentric', distance: 'Distance', angle: 'Angle', tangent: 'Tangent', lock: 'Lock', cam: 'Cam', fastened: 'Fastened', ball: 'Ball', universal: 'Universal', cylindrical: 'Cylindrical', path: 'Path', slot: 'Slot' };
+export const KIND_LABEL: Record<MateKind, string> = { coincident: 'Coincident', concentric: 'Concentric', distance: 'Distance', angle: 'Angle', tangent: 'Tangent', lock: 'Lock', cam: 'Cam', fastened: 'Fastened', ball: 'Ball', universal: 'Universal', cylindrical: 'Cylindrical', path: 'Path', slot: 'Slot', gear: 'Gear', 'rack-pinion': 'Rack and Pinion', screw: 'Screw' };
 export const mateLabel = (mate: Mate, index: number) => `${KIND_LABEL[mate.kind]} ${index + 1}`;
 
 /** A face or edge with an axis (a round face, a cone, a circular or straight edge): concentric reads its line. */
@@ -139,7 +141,8 @@ function pathMovingFrame(ref: MateRef, face: MateFace): Extract<MateFace, { kind
  * kind is the one solved (`as`). Two spheres concentric and a sphere tangent to a face stay spheres.
  */
 export function solvedFaces(kind: MateKind, a: MateFace, b: MateFace): { as: MateKind; a: MateFace; b: MateFace } {
-  if (kind === 'concentric') return { as: kind, a: axialFace(a), b: axialFace(b) };
+  if (kind === 'concentric' || kind === 'gear' || kind === 'screw') return { as: kind, a: axialFace(a), b: axialFace(b) };
+  if (kind === 'rack-pinion') return { as: kind, a: axialFace(a), b: b.kind === 'slot' ? { kind: 'line', point: b.point, axis: b.axis, length: b.length } : b };
   if (kind === 'coincident' && (a.kind === 'line' || b.kind === 'line')) return { as: a.kind === 'line' && b.kind === 'line' ? 'concentric' : 'tangent', a: axialFace(a), b: axialFace(b) };
   if (kind === 'slot') return { as: kind, a, b: axialFace(b) };
   return { as: kind, a, b };
@@ -153,6 +156,9 @@ export function mateFacesOf(mate: Mate, faces: { a: MateFace; b: MateFace }): Re
   validateCylindricalOptions(mate.kind, mate);
   validatePathOptions(mate.kind, mate);
   validateSlotOptions(mate.kind, mate);
+  validateGearOptions(mate.kind, mate, true);
+  validateRackPinionOptions(mate.kind, mate, true);
+  validateScrewOptions(mate.kind, mate, true);
   if ((mate.a.at || mate.b.at) && (mate.kind === 'cam' || mate.kind === 'lock')) throw refusal('CONNECTOR_KIND', 'Connectors support coincident, distance, angle, concentric and tangent mates.');
   if (mate.a.at && (mate.kind === 'path' || mate.kind === 'slot')) throw refusal('CONNECTOR_KIND', `A ${mate.kind} mate reads the curve or slot geometry on part A directly; place a connector on part B instead.`);
   if (mate.kind === 'path') return { as: 'path', a: faces.a, b: pathMovingFrame(mate.b, faces.b) };
@@ -170,7 +176,12 @@ function referenceFace(ref: MateRef, face: MateFace, kind: MateKind, moving = fa
   // The two joint axes belong to opposite bodies: fixed connector Z and moving connector X.
   if (kind === 'universal') return { kind: 'plane', point: frame.point, normal: moving ? frame.x : frame.normal };
   if (kind === 'fastened') return { kind: 'plane', point: frame.point, normal: frame.normal, x: frame.x };
-  return kind === 'concentric' || kind === 'tangent' || kind === 'cylindrical'
+  if (kind === 'rack-pinion') {
+    return moving
+      ? { kind: 'line', point: frame.point, axis: frame.normal, length: 1 }
+      : { kind: 'cylinder', point: frame.point, axis: frame.normal, radius: 0, outer: true };
+  }
+  return kind === 'concentric' || kind === 'tangent' || kind === 'cylindrical' || kind === 'gear' || kind === 'screw'
     ? { kind: 'cylinder', point: frame.point, axis: frame.normal, radius: 0, outer: true }
     : { kind: 'plane', point: frame.point, normal: frame.normal };
 }
@@ -285,6 +296,19 @@ export function mateRefusal(mate: Mate, fa: MateFace | undefined, fb: MateFace |
     }
     return null;
   }
+  if (mate.kind === 'gear') {
+    if (!axial(pair.a) || !axial(pair.b)) return 'Gear mate needs a cylindrical face, circular edge, cone, line, or mate connector on each gear.';
+    return null;
+  }
+  if (mate.kind === 'rack-pinion') {
+    if (!axial(pair.a)) return 'Rack-and-Pinion mate needs a rotary cylinder, circular edge, cone, line, or connector on the pinion (part A).';
+    if (!isRackFace(pair.b)) return 'Rack-and-Pinion mate needs a linear edge, cylinder axis, slot, flat face, or connector on the rack (part B).';
+    return null;
+  }
+  if (mate.kind === 'screw') {
+    if (!axial(pair.a) || !axial(pair.b)) return 'Screw mate needs two cylindrical faces, circular edges, cones, lines, or mate connectors.';
+    return null;
+  }
   const kinds = kindsFor(pair.a, pair.b);
   if (!kinds.includes(pair.as)) return mate.kind === 'concentric' ? 'Concentric needs two round faces, cones or edges with an axis; or two spheres.'
     : mate.kind === 'tangent' ? 'Tangent needs a round face, and a flat or another round face; or a sphere and a flat face.' : mate.kind === 'cam' ? 'Cam needs a face of the cam (its lobe) and the follower\'s flat face.'
@@ -308,7 +332,7 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
   const host = hostOf;
   // Static checks: both parts present and different, the moving one free, both faces there and suited.
   // (`faces`: each mate's two faces as solved — an edge or a cone as a radius-0 round face, solvedFaces.)
-  const valid: Mate[] = [], faces = new Map<string, ReturnType<typeof solvedFaces>>();
+  const valid: Mate[] = [], linkCandidates: Mate[] = [], faces = new Map<string, ReturnType<typeof solvedFaces>>();
   for (const m of mates) {
     if (m.a.part !== BASE && !byId.has(host(m.a.part)) || !byId.has(host(m.b.part)) && m.b.part !== BASE) { problems.push({ mate: m.id, reason: 'One of its parts was removed.' }); continue; }
     // (A part inside a sub-assembly: named by its path, so a path that leads nowhere now is said, never re-aimed.)
@@ -319,6 +343,9 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     }
     if (lost) { problems.push({ mate: m.id, reason: lost }); continue; }
     if (host(m.a.part) === host(m.b.part)) { problems.push({ mate: m.id, reason: 'Both faces are on the same part.' }); continue; }
+    if (isLinkMateKind(m.kind) && (m.a.part === BASE || byId.get(host(m.a.part))?.grounded)) {
+      problems.push({ mate: m.id, reason: `${name(host(m.a.part))} is fixed, so this ${m.kind} mate cannot drive it.` }); continue;
+    }
     if (m.b.part === BASE || byId.get(host(m.b.part))?.grounded) { problems.push({ mate: m.id, reason: `${name(host(m.b.part))} is fixed, so this mate cannot move it.` }); continue; }
     if ((m.a.at !== undefined || m.b.at !== undefined) && (m.kind === 'lock' || m.kind === 'cam')) { problems.push({ mate: m.id, reason: '[CONNECTOR_KIND] A cam or lock mate cannot carry connectors.' }); continue; }
     if (m.kind === 'lock') { if (m.rel) valid.push(m); else problems.push({ mate: m.id, reason: 'It has no placement to keep.' }); continue; }
@@ -335,21 +362,31 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     if (m.kind === 'cam') continue;
     // A standalone cylindrical uses the existing concentric solve. Coupled non-lock mates are outside
     // this slice; do not silently infer a combined rank or switch the selected joint's semantics.
-    if (m.kind === 'cylindrical' && mates.some(other => other !== m && host(other.b.part) === host(m.b.part) && other.kind !== 'lock' && other.kind !== 'cam')) {
+    if (m.kind === 'cylindrical' && mates.some(other => other !== m && host(other.b.part) === host(m.b.part) && other.kind !== 'lock' && other.kind !== 'cam' && !isLinkMateKind(other.kind))) {
       problems.push({ mate: m.id, reason: 'A cylindrical combined with other mates needs an unsupported coupled solve.' }); continue;
     }
     const sf = mateFacesOf(m, { a: ta[m.a.face], b: tb[m.b.face] });
+    faces.set(m.id, sf);
+    if (isLinkMateKind(m.kind)) { linkCandidates.push(m); continue; }
     // Same-sense connector Z axes; only a connector's own flip may reverse its Z. This derived flip is
     // never stored on the cylindrical mate. The existing concentric analytic direction/position rows apply.
-    faces.set(m.id, sf); valid.push(m.kind === 'cylindrical' ? { ...m, kind: 'concentric', flip: false } : sf.as === m.kind ? m : { ...m, kind: sf.as });
+    valid.push(m.kind === 'cylindrical' ? { ...m, kind: 'concentric', flip: false } : sf.as === m.kind ? m : { ...m, kind: sf.as });
   }
   const label = (m: Mate) => { const k = mates.findIndex(x => x.id === m.id); return mateLabel(mates[k], k); };
   const fixedFace = (m: Mate) => faces.get(m.id)!.a, movingFace = (m: Mate) => faces.get(m.id)!.b;
+  const beforeById = before ? new Map(before.map(i => [i.id, i])) : undefined;
+  const placementInBefore = (part: string): { R: Mat3; t: Vec3 } | undefined => {
+    if (!beforeById) return undefined;
+    if (part === BASE) return { R: IDENTITY, t: [0, 0, 0] };
+    const bInst = beforeById.get(host(part));
+    return bInst ? { R: rotationMatrix(bInst.rotation), t: [...bInst.position] as Vec3 } : undefined;
+  };
   // Placements as solved so far (the base part at the origin).
   const placed = new Map<string, { R: Mat3; t: Vec3 }>([[BASE, { R: IDENTITY, t: [0, 0, 0] }]]);
   const moved = new Set(valid.map(m => host(m.b.part)));
   for (const inst of instances) if (!moved.has(inst.id)) placed.set(inst.id, { R: rotationMatrix(inst.rotation), t: [...inst.position] });
   const out = new Map(instances.map(i => [i.id, i])), freedom: Record<string, Freedom> = {};
+  const hinges = new Map<string, Vec3>(), freeSlides = new Map<string, Vec3[]>();
   let waiting = [...moved];
   while (waiting.length) {
     const ready = waiting.filter(id => valid.every(m => host(m.b.part) !== id || placed.has(host(m.a.part))));
@@ -373,28 +410,163 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
             if (R2.some((v, k) => Math.abs(v - R[k]) > DIR_TOL) || len(sub(t2, t)) > POS_TOL) why = `it holds ${name(id)} somewhere else.`;
           } else {
             const refA = placed.get(host(m.a.part))!;
-            const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedFace(m), refA.R, refA.t), moving: movingFace(m), refR: refA.R }], label, name(id));
+            const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedFace(m), refA.R, refA.t), moving: movingFace(m), fixedLocal: fixedFace(m), refR: refA.R, refA, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) }], label, name(id));
             const turn = degBetween((one.R[0] * R[0] + one.R[1] * R[1] + one.R[2] * R[2] + one.R[3] * R[3] + one.R[4] * R[4] + one.R[5] * R[5] + one.R[6] * R[6] + one.R[7] * R[7] + one.R[8] * R[8] - 1) / 2), off = len(sub(one.t, t));
             if (one.problems.length) why = one.problems[0].reason;
             else if (turn > 1e-6 || off > POS_TOL) why = `it holds ${name(id)} ${off > POS_TOL ? `${fmtNum(off)} mm` : ''}${off > POS_TOL && turn > 1e-6 ? ' and ' : ''}${turn > 1e-6 ? `${fmtNum(turn)}°` : ''} from where this mate puts it.`;
           }
           if (why) problems.push({ mate: m.id, reason: `Conflicts with ${label(lock)}: ${why}` });
         }
-        placed.set(id, { R, t }); freedom[id] = { turns: 0, slides: 0 }; out.set(id, at);
+        placed.set(id, { R, t }); freedom[id] = { turns: 0, slides: 0 }; freeSlides.set(id, []); out.set(id, at);
         continue;
       }
       const inst = carried(byId.get(id)!, host(own[0].a.part), placed.get(host(own[0].a.part))!, before);
       const r = solveOne(inst, own.map(m => {
         const ref = placed.get(host(m.a.part))!;
-        return { mate: m, fixed: placeFace(fixedFace(m), ref.R, ref.t), moving: movingFace(m), refR: ref.R };
+        return { mate: m, fixed: placeFace(fixedFace(m), ref.R, ref.t), moving: movingFace(m), fixedLocal: fixedFace(m), refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
       }), label, name(id));
       problems.push(...r.problems);
       placed.set(id, { R: r.R, t: r.t }); freedom[id] = r.freedom;
+      if (r.hinge) hinges.set(id, r.hinge);
+      freeSlides.set(id, r.freeSlides);
       if (own.length > r.problems.length) out.set(id, { ...inst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
     }
     waiting = waiting.filter(id => !ready.includes(id));
   }
+
+  if (linkCandidates.length) {
+    const baselineInsts = instances.map(i => out.get(i.id)!);
+    const baselineById = new Map(baselineInsts.map(i => [i.id, i]));
+    const linkRes = solveLinkCouplings({
+      linkMates: linkCandidates,
+      allMates: mates,
+      placed,
+      moved,
+      freedom,
+      hinges,
+      freeSlides,
+      facesOfFn: m => faces.get(m.id)!,
+      before,
+      nameFn: name,
+      labelFn: label,
+    });
+    problems.push(...linkRes.problems);
+    for (const pid of linkRes.updatedParts) {
+      const p = placed.get(pid)!;
+      const cur = out.get(pid)!;
+      out.set(pid, { ...cur, rotation: eulerOf(p.R), position: p.t.map(v => clean(v)) as Vec3 });
+    }
+
+    const dirty = new Set<string>(linkRes.updatedParts);
+    if (linkRes.drivenRotByPart.size) {
+      for (const m of valid) {
+        if (m.kind !== 'screw') continue;
+        const ha = host(m.a.part), hb = host(m.b.part);
+        if (linkRes.drivenRotByPart.has(ha) || linkRes.drivenRotByPart.has(hb)) dirty.add(hb);
+      }
+    }
+
+    if (dirty.size) {
+      const linkScrewDelta = new Map<string, number>();
+      if (linkRes.drivenRotByPart.size) {
+        for (const m of valid) {
+          if (m.kind !== 'screw') continue;
+          const ha = host(m.a.part), hb = host(m.b.part);
+          const recA = linkRes.drivenRotByPart.get(ha), recB = linkRes.drivenRotByPart.get(hb);
+          if (!recA && !recB) continue;
+          const pA = placed.get(ha)!;
+          const uWorld = unit(apply(pA.R, localFaceFrame(fixedFace(m)).axis));
+          const deltaRad = (recB ? dot(recB.canonAxis, uWorld) * recB.unwrappedFromHomeRad : 0) - (recA ? dot(recA.canonAxis, uWorld) * recA.unwrappedFromHomeRad : 0);
+          linkScrewDelta.set(m.id, deltaRad);
+        }
+      }
+
+      const solvedInPass2 = new Set<string>();
+      let rem = [...moved];
+      while (rem.length) {
+        const ready2 = rem.filter(id => valid.every(m => host(m.b.part) !== id || !moved.has(host(m.a.part)) || solvedInPass2.has(host(m.a.part))));
+        if (!ready2.length) break;
+        for (const id of ready2) {
+          solvedInPass2.add(id);
+          const own = valid.filter(m => host(m.b.part) === id);
+          const directLinkScrew = dirty.has(id) && own.some(m => m.kind === 'screw');
+          const parentMoved = own.some(m => dirty.has(host(m.a.part)));
+          if (!directLinkScrew && !parentMoved) continue;
+
+          const lock = own.find(m => m.kind === 'lock');
+          if (lock) {
+            const ref = placed.get(host(lock.a.part))!;
+            const R = matMul(ref.R, rotationMatrix(lock.rel!.rotation));
+            const t = add(apply(ref.R, lock.rel!.position), ref.t);
+            placed.set(id, { R, t });
+            out.set(id, { ...out.get(id)!, rotation: eulerOf(R), position: t.map(v => clean(v)) as Vec3 });
+            dirty.add(id);
+            continue;
+          }
+
+          const refInstsForScrew = before ?? baselineInsts;
+          const refInstById = new Map(refInstsForScrew.map(i => [i.id, i]));
+          const refPlacement = (part: string): { R: Mat3; t: Vec3 } | undefined => {
+            if (part === BASE) return { R: IDENTITY, t: [0, 0, 0] };
+            const ri = refInstById.get(host(part));
+            return ri ? { R: rotationMatrix(ri.rotation), t: [...ri.position] as Vec3 } : undefined;
+          };
+
+          const seedInst = directLinkScrew
+            ? out.get(id)!
+            : carried(baselineById.get(id)!, host(own[0].a.part), placed.get(host(own[0].a.part))!, baselineInsts);
+          const r = solveOne(seedInst, own.map(m => {
+            const ref = placed.get(host(m.a.part))!;
+            return {
+              mate: m,
+              fixed: placeFace(fixedFace(m), ref.R, ref.t),
+              moving: movingFace(m),
+              fixedLocal: fixedFace(m),
+              refR: ref.R,
+              refA: ref,
+              wasInst: refInstById.get(id),
+              refAWas: refPlacement(m.a.part),
+              unwrappedLinkDeltaRad: linkScrewDelta.get(m.id),
+            };
+          }), label, name(id));
+          if (!r.problems.length) {
+            placed.set(id, { R: r.R, t: r.t });
+            freedom[id] = r.freedom;
+            out.set(id, { ...seedInst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
+            dirty.add(id);
+          } else {
+            for (const p of r.problems) {
+              if (!problems.some(prev => prev.mate === p.mate && prev.reason === p.reason)) problems.push(p);
+            }
+          }
+        }
+        rem = rem.filter(id => !ready2.includes(id));
+      }
+    }
+  }
   return { instances: instances.map(i => out.get(i.id)!), problems, pending: false, freedom };
+}
+
+/** Capture immutable initial `{ a, b }` home offsets for Gear, Rack-and-Pinion, or Screw mates. */
+export function captureLinkHome(
+  instances: readonly PartInstance[],
+  matesBefore: readonly Mate[],
+  mate: Mate,
+  tables: (part: string) => FaceTable | undefined,
+): { a: number; b: number } | undefined {
+  return captureLinkHomeImpl(instances, matesBefore, mate, tables, mateFacesOf, solveAssembly);
+}
+
+/** Handle viewport gizmo drag on any instance connected to Gear, Rack-and-Pinion, or Screw mates. */
+export function solveMechanicalLinkDrag(params: {
+  instances: readonly PartInstance[];
+  mates: readonly Mate[];
+  draggedId: string;
+  candidatePose: { position: Vec3; rotation: Vec3 };
+  tables: (part: string) => FaceTable | undefined;
+  before?: readonly PartInstance[];
+}): { instances: PartInstance[]; mates: Mate[]; problems: Problem[] } | null {
+  return solveMechanicalLinkDragImpl({ ...params, facesOfFn: mateFacesOf, solveFn: solveAssembly });
 }
 
 /** What a lock keeps: b's placement in a's own coordinates (a: the base part at the origin, or an instance). */
@@ -418,18 +590,24 @@ interface Term {
   mate: Mate;
   fixed: MateFace;
   moving: MateFace;
+  fixedLocal?: MateFace;
   refR?: Mat3;
+  refA?: { R: Mat3; t: Vec3 };
+  wasInst?: PartInstance;
+  refAWas?: { R: Mat3; t: Vec3 };
+  unwrappedLinkDeltaRad?: number;
   pathSample?: PathSample;
   slotAxis?: Vec3;
   slotSegments?: CurveSegment[];
   slotSample?: PathSample;
+  screwAxialMm?: number;
 }
 
 const clamp01 = (v: number) => v <= 0 ? 0 : v >= 1 ? 1 : v;
 const clampRange = (v: number, lo: number, hi: number) => v <= lo ? lo : v >= hi ? hi : v;
 
 /** One instance placed by its mates (each to faces already placed), from where it stands. */
-function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string, partName: string): { R: Mat3; t: Vec3; problems: Problem[]; freedom: Freedom } {
+function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string, partName: string): { R: Mat3; t: Vec3; problems: Problem[]; freedom: Freedom; hinge: Vec3 | null; freeSlides: Vec3[] } {
   const problems: Problem[] = [];
   // 1. Rotation: each mate asks R·u = v for a direction u of the moving face (a normal, an axis).
   const dirs: { u: Vec3; v: Vec3; mate: Mate }[] = [], accepted: Term[] = [];
@@ -480,7 +658,7 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   }
   // Mates with a set sense first; an axis either way round then takes the sense that fits them (or, when
   // both fit, the one nearer how the part stands).
-  const free = (t: Term) => (t.mate.kind === 'concentric' || t.mate.kind === 'slot') && t.mate.flip === undefined || roundPair(t);
+  const free = (t: Term) => (t.mate.kind === 'concentric' || t.mate.kind === 'slot' || t.mate.kind === 'screw') && t.mate.flip === undefined || roundPair(t);
   // Angles, universals and flat-to-round tangents hold a direction at an angle to another, not onto it: they come after.
   const cone = (t: Term) => t.mate.kind === 'angle' || t.mate.kind === 'universal' || t.mate.kind === 'tangent' && !roundPair(t);
   // A path mate in `free` orientation constrains position only (no rotational direction).
@@ -622,8 +800,42 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   const acceptedForPos = new Set(accepted);
   const ordered = terms.filter(t => acceptedForPos.has(t));
   const t0: Vec3 = [...inst.position] as Vec3;
-  // Resolve exact clamped slot centerline sample using solved rotation R.
+  // Resolve Screw helical twist & axial target after R's axis is established.
+  const screwRefused: Term[] = [];
+  let screwFrameLocked = !!frame;
   for (const term of ordered) {
+    if (term.mate.kind === 'screw') {
+      const fWorld = term.fixed as Cylinder;
+      const mLocal = term.moving as Cylinder;
+      const fLocal = localFaceFrame(term.fixedLocal ?? fWorld);
+      const sRes = resolveScrewTerm({
+        mate: term.mate,
+        fixedWorld: { point: fWorld.point, axis: fWorld.axis },
+        movingLocal: { point: mLocal.point, axis: mLocal.axis },
+        fixedLocal: fLocal,
+        R,
+        instPosition: t0,
+        frameLocked: screwFrameLocked,
+        refA: term.refA ?? { R: IDENTITY, t: [0, 0, 0] },
+        wasInst: term.wasInst,
+        refAWas: term.refAWas,
+        unwrappedLinkDeltaRad: term.unwrappedLinkDeltaRad,
+        labelFn: label,
+        partName,
+      });
+      if (sRes.problem) {
+        problems.push(sRes.problem);
+        screwRefused.push(term);
+        continue;
+      }
+      R = sRes.R;
+      term.screwAxialMm = sRes.targetAxialMm;
+      if (term.mate.driveAngle !== undefined || term.mate.driveDistance !== undefined) screwFrameLocked = true;
+    }
+  }
+  const activeOrdered = ordered.filter(x => !screwRefused.includes(x));
+  // Resolve exact clamped slot centerline sample using solved rotation R.
+  for (const term of activeOrdered) {
     if (term.mate.kind === 'slot') {
       const segs = term.slotSegments!;
       const totalLen = segmentsLength(segs);
@@ -636,7 +848,7 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     }
   }
   const basis: { q: Vec3; s: number }[] = [], refused: Term[] = [];
-  for (const term of ordered) {
+  for (const term of activeOrdered) {
     const added: { q: Vec3; s: number }[] = [];
     let off = 0;
     for (const { g, h } of rowsOf(term, R)) {
@@ -648,13 +860,13 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     }
     if (!off) { basis.push(...added); continue; }
     refused.push(term);
-    const before = ordered.slice(0, ordered.indexOf(term)).filter(x => !refused.includes(x) && rowsOf(x, R).length > 0).map(x => label(x.mate));
+    const before = activeOrdered.slice(0, activeOrdered.indexOf(term)).filter(x => !refused.includes(x) && rowsOf(x, R).length > 0).map(x => label(x.mate));
     problems.push({ mate: term.mate.id, reason: `Conflicts with ${before.length ? before.join(' and ') : 'the mates before it'}: they hold ${partName} ${fmtNum(off)} mm from where this mate puts it.` });
   }
   // Round-to-round tangents: the axes a fixed distance apart, met by the smallest move the linear mates allow.
   let t = basis.reduce((acc, b) => add(acc, mul(b.q, b.s)), t0);
   const held = basis.map(b => b.q);
-  const rounds = ordered.filter(roundPair);
+  const rounds = activeOrdered.filter(roundPair);
   let roundHolds = 0; // directions the round tangents take (each one, a wedge two)
   // Two of them on parallel axes, with nothing else holding the part across them: wedged against both.
   if (rounds.length >= 2) {
@@ -671,21 +883,22 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     if ('t' in r) { t = r.t; roundHolds += r.holds; continue; }
     refused.push(term);
     // What holds it: every mate placed by position before it (the linear ones, and earlier round ones).
-    const before = ordered.filter(x => x !== term && !refused.includes(x) && (!roundPair(x) || ordered.indexOf(x) < ordered.indexOf(term)) && (roundPair(x) || rowsOf(x, R).length > 0)).map(x => label(x.mate));
+    const before = activeOrdered.filter(x => x !== term && !refused.includes(x) && (!roundPair(x) || activeOrdered.indexOf(x) < activeOrdered.indexOf(term)) && (roundPair(x) || rowsOf(x, R).length > 0)).map(x => label(x.mate));
     problems.push({ mate: term.mate.id, reason: `Conflicts with ${before.length ? before.join(' and ') : 'the mates before it'}: they hold ${partName} so the axes can only be ${r.range} apart, not ${fmtNum(r.want)} mm.` });
   }
-  // A mate refused for its position (or parallel axis spacing) gives up its direction too: solve again without it.
-  if (refused.length || axialRefused.length) {
-    const again = solveOne(inst, ordered.filter(x => !refused.includes(x)), label, partName);
-    return { R: again.R, t: again.t, problems: [...problems, ...again.problems], freedom: again.freedom };
+  // A mate refused for its position (or parallel axis spacing or screw angle) gives up its direction too: solve again without it.
+  if (refused.length || axialRefused.length || screwRefused.length) {
+    const again = solveOne(inst, activeOrdered.filter(x => !refused.includes(x)), label, partName);
+    return { R: again.R, t: again.t, problems: [...problems, ...again.problems], freedom: again.freedom, hinge: again.hinge, freeSlides: again.freeSlides };
   }
   let slides = Math.max(0, 3 - basis.length - roundHolds);
+  let freeTravelTangent: Vec3 | undefined;
   // Path and Slot mates leave 1 sliding DoF along their curve/slot centerline unless other mates fix that tangent.
-  const travelTerm = ordered.find(x => (x.mate.kind === 'path' || x.mate.kind === 'slot') && !refused.includes(x));
+  const travelTerm = activeOrdered.find(x => (x.mate.kind === 'path' || x.mate.kind === 'slot') && !refused.includes(x));
   if (travelTerm) {
     const tangent = travelTerm.mate.kind === 'path' ? travelTerm.pathSample!.tangent : travelTerm.slotSample!.tangent;
     const otherBasis: Vec3[] = [];
-    for (const other of ordered) {
+    for (const other of activeOrdered) {
       if (other === travelTerm || refused.includes(other)) continue;
       for (const { g } of rowsOf(other, R)) {
         let gp = g;
@@ -695,9 +908,27 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     }
     let freeT = tangent;
     for (const q of otherBasis) freeT = sub(freeT, mul(q, dot(freeT, q)));
+    if (len(freeT) > 1e-6) { slides = Math.min(3, slides + 1); freeTravelTangent = unit(tangent); }
+  }
+  // Unblocked Screw mate keeps 1 coupled helical slide along its axis (unless non-screw mates fix it).
+  const screwTerm = activeOrdered.find(x => x.mate.kind === 'screw' && !refused.includes(x));
+  if (screwTerm && turns >= 1) {
+    const screwAxis = unit((screwTerm.fixed as Cylinder).axis);
+    const otherBasis: Vec3[] = [];
+    for (const other of activeOrdered) {
+      if (other.mate.kind === 'screw' || refused.includes(other)) continue;
+      for (const { g } of rowsOf(other, R)) {
+        let gp = g;
+        for (const q of otherBasis) gp = sub(gp, mul(q, dot(gp, q)));
+        if (len(gp) > 1e-9) otherBasis.push(unit(gp));
+      }
+    }
+    let freeT = screwAxis;
+    for (const q of otherBasis) freeT = sub(freeT, mul(q, dot(freeT, q)));
     if (len(freeT) > 1e-6) slides = Math.min(3, slides + 1);
   }
-  return { R, t, problems, freedom: { turns, slides } };
+  const freeSlides = computeFreeSlideBasis(held, freeTravelTangent);
+  return { R, t, problems, freedom: { turns, slides }, hinge, freeSlides };
 }
 
 /** How far a pair of round faces' axes must be apart (outside each other; inside a hole, or flipped: the difference). */
@@ -800,7 +1031,7 @@ export const planesAligned = (m: Mate) => !!m.flip !== (frameFace(m.a.face) || f
 function directionOf(t: Term): { u: Vec3; v: Vec3 } {
   if (t.mate.kind === 'slot') return { u: (t.moving as Cylinder).axis, v: mul(t.slotAxis!, t.mate.flip ? -1 : 1) };
   if (t.fixed.kind === 'plane' && t.moving.kind === 'plane') return { u: t.moving.normal, v: planesAligned(t.mate) ? t.fixed.normal : mul(t.fixed.normal, -1) };
-  return { u: (t.moving as Cylinder).axis, v: mul((t.fixed as Cylinder).axis, t.mate.kind === 'concentric' && t.mate.flip ? -1 : 1) };
+  return { u: (t.moving as Cylinder).axis, v: mul((t.fixed as Cylinder).axis, (t.mate.kind === 'concentric' || t.mate.kind === 'screw') && t.mate.flip ? -1 : 1) };
 }
 /** A tangent between two round faces (parallel axes a sum or a difference of radii apart). */
 const roundPair = (t: Term) => t.mate.kind === 'tangent' && t.fixed.kind === 'cylinder' && t.moving.kind === 'cylinder';
@@ -815,6 +1046,13 @@ function rowsOf(term: Term, R: Mat3): { g: Vec3; h: number }[] {
   if (term.mate.kind === 'slot') {
     const target = term.slotSample!.point;
     return perpendiculars(term.slotAxis!).map(e => ({ g: e, h: dot(e, target) - dot(e, apply(R, m.point)) }));
+  }
+  if (term.mate.kind === 'screw') {
+    const u = unit((f as Cylinder).axis);
+    return [
+      ...perpendiculars(u).map(e => ({ g: e, h: dot(e, f.point) - dot(e, apply(R, m.point)) })),
+      { g: u, h: dot(u, f.point) + (term.screwAxialMm ?? 0) - dot(u, apply(R, m.point)) },
+    ];
   }
   if (term.mate.kind === 'fastened' || term.mate.kind === 'universal') return ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).map(e => ({ g: e, h: dot(e, f.point) - dot(e, apply(R, m.point)) }));
   if (term.mate.kind === 'tangent') {

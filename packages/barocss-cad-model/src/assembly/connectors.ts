@@ -5,12 +5,119 @@ import { evaluatePathAtRatio } from './pathCurve';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { isRefusal, refusal } from '../engine/refusal';
 
-import type { Connector, PathOrientation } from '../doc/domainTypes';
+import type { Connector, PathOrientation, ScrewHand } from '../doc/domainTypes';
 export type { Connector } from '../doc/domainTypes';
 export interface ConnectorFrame { kind: 'frame'; point: Vec3; normal: Vec3; x: Vec3 }
 const POINTS = ['centre', 'start', 'mid', 'end', 'apex'];
 const KEYS = ['point', 'offset', 'turn', 'flip'];
 const PATH_ORIENTATIONS: readonly PathOrientation[] = ['free', 'tangent', 'up-locked'];
+const SCREW_HANDS: readonly ScrewHand[] = ['right', 'left'];
+
+function assertNoForbiddenKeys(o: Record<string, unknown>, keys: readonly string[], makeMessage: (key: string) => string): void {
+  const forbidden = keys.find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
+  if (forbidden) throw refusal('VALUE', makeMessage(forbidden));
+}
+
+function assertPositiveNumber(value: unknown, message: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw refusal('VALUE', message);
+}
+
+function assertOptionalFiniteNumber(value: unknown, message: string): void {
+  if (value !== undefined && value !== null && (typeof value !== 'number' || !Number.isFinite(value))) {
+    throw refusal('VALUE', message);
+  }
+}
+
+function assertOptionalHome(value: unknown): void {
+  if (value === undefined || value === null) return;
+  if (typeof value !== 'object' || Array.isArray(value)) throw refusal('VALUE', 'home must be an object with finite numbers a and b.');
+  const h = value as Record<string, unknown>;
+  if (typeof h.a !== 'number' || !Number.isFinite(h.a) || typeof h.b !== 'number' || !Number.isFinite(h.b)) {
+    throw refusal('VALUE', 'home must contain finite numbers { a, b }.');
+  }
+}
+
+/** Validate gear mate options (`ratio`, `teethA`, `teethB`, `reverse`, `driveAngle`, `home`). */
+export function validateGearOptions(kind: unknown, value: object, requireRequired = false): void {
+  if (kind !== 'gear') return;
+  const o = value as Record<string, unknown>;
+  assertNoForbiddenKeys(
+    o,
+    ['distance', 'angle', 'flip', 'pitch', 'pitchRadius', 'pitchMmPerRev', 'hand', 'driveDistance', 'pathDistance', 'pathRatio', 'orientation', 'upVector', 'rel', 'limits'],
+    k => `A gear mate cannot carry ${k}; use ratio (teethA / teethB), teethA, teethB, reverse, or driveAngle.`
+  );
+  if ((o.teethA !== undefined) !== (o.teethB !== undefined)) {
+    throw refusal('VALUE', 'Specify both teethA and teethB for a gear mate.');
+  }
+  if (o.ratio !== undefined) assertPositiveNumber(o.ratio, 'ratio must be a finite positive number.');
+  if (o.teethA !== undefined) assertPositiveNumber(o.teethA, 'teethA must be a finite positive number.');
+  if (o.teethB !== undefined) assertPositiveNumber(o.teethB, 'teethB must be a finite positive number.');
+  if (o.ratio !== undefined && o.teethA !== undefined && o.teethB !== undefined) {
+    const derived = (o.teethA as number) / (o.teethB as number);
+    if (Math.abs((o.ratio as number) - derived) > 1e-6 * Math.max(1, derived)) {
+      throw refusal('VALUE', 'Gear ratio must match teethA / teethB.');
+    }
+  }
+  if (requireRequired && o.ratio === undefined && (o.teethA === undefined || o.teethB === undefined)) {
+    throw refusal('VALUE', 'A gear mate requires a positive ratio or teethA and teethB.');
+  }
+  if (o.reverse !== undefined && typeof o.reverse !== 'boolean') {
+    throw refusal('VALUE', 'reverse must be a boolean.');
+  }
+  assertOptionalFiniteNumber(o.driveAngle, 'driveAngle must be a finite number in degrees.');
+  assertOptionalHome(o.home);
+}
+
+/** Validate rack-pinion mate options (`pitchRadius`, `reverse`, `driveAngle`, `driveDistance`, `home`). */
+export function validateRackPinionOptions(kind: unknown, value: object, requireRequired = false): void {
+  if (kind !== 'rack-pinion') return;
+  const o = value as Record<string, unknown>;
+  assertNoForbiddenKeys(
+    o,
+    ['distance', 'angle', 'flip', 'pitch', 'ratio', 'teethA', 'teethB', 'pitchMmPerRev', 'hand', 'pathDistance', 'pathRatio', 'orientation', 'upVector', 'rel', 'limits'],
+    k => `A rack-pinion mate cannot carry ${k}; use pitchRadius (mm), reverse, driveAngle (deg), or driveDistance (mm).`
+  );
+  if (o.pitchRadius !== undefined) assertPositiveNumber(o.pitchRadius, 'pitchRadius must be a finite positive number in mm.');
+  if (requireRequired && o.pitchRadius === undefined) {
+    throw refusal('VALUE', 'A rack-pinion mate requires a positive pitchRadius in mm.');
+  }
+  if (o.reverse !== undefined && typeof o.reverse !== 'boolean') {
+    throw refusal('VALUE', 'reverse must be a boolean.');
+  }
+  assertOptionalFiniteNumber(o.driveAngle, 'driveAngle must be a finite number in degrees.');
+  assertOptionalFiniteNumber(o.driveDistance, 'driveDistance must be a finite number in mm.');
+  if (o.driveAngle !== undefined && o.driveAngle !== null && o.driveDistance !== undefined && o.driveDistance !== null) {
+    throw refusal('VALUE', 'Specify either driveAngle (deg) or driveDistance (mm), not both.');
+  }
+  assertOptionalHome(o.home);
+}
+
+/** Validate screw mate options (`pitchMmPerRev`, `hand`, `flip`, `driveAngle`, `driveDistance`, `home`). */
+export function validateScrewOptions(kind: unknown, value: object, requireRequired = false): void {
+  if (kind !== 'screw') return;
+  const o = value as Record<string, unknown>;
+  assertNoForbiddenKeys(
+    o,
+    ['distance', 'angle', 'pitch', 'ratio', 'teethA', 'teethB', 'reverse', 'pitchRadius', 'pathDistance', 'pathRatio', 'orientation', 'upVector', 'rel', 'limits'],
+    k => `A screw mate cannot carry ${k}; use pitchMmPerRev (mm/rev), hand ('right' | 'left'), flip, driveAngle (deg), or driveDistance (mm).`
+  );
+  if (o.pitchMmPerRev !== undefined) assertPositiveNumber(o.pitchMmPerRev, 'pitchMmPerRev must be a finite positive number in mm/rev.');
+  if (requireRequired && o.pitchMmPerRev === undefined) {
+    throw refusal('VALUE', 'A screw mate requires a positive pitchMmPerRev in mm/rev.');
+  }
+  if (o.hand !== undefined && !SCREW_HANDS.includes(o.hand as ScrewHand)) {
+    throw refusal('VALUE', 'Screw hand must be right or left.');
+  }
+  if (o.flip !== undefined && typeof o.flip !== 'boolean') {
+    throw refusal('VALUE', 'flip must be a boolean.');
+  }
+  assertOptionalFiniteNumber(o.driveAngle, 'driveAngle must be a finite number in degrees.');
+  assertOptionalFiniteNumber(o.driveDistance, 'driveDistance must be a finite number in mm.');
+  if (o.driveAngle !== undefined && o.driveAngle !== null && o.driveDistance !== undefined && o.driveDistance !== null) {
+    throw refusal('VALUE', 'Specify either driveAngle (deg) or driveDistance (mm), not both.');
+  }
+  assertOptionalHome(o.home);
+}
 
 /** Validate path mate options (`pathDistance`, `pathRatio`, `orientation`, `upVector`). */
 export function validatePathOptions(kind: unknown, value: object): void {
@@ -181,7 +288,17 @@ export function documentConnectorError(doc: unknown): string | null {
   const d = doc as Record<string, unknown>;
   for (const item of Array.isArray(d.mates) ? d.mates : []) {
     if (!item || typeof item !== 'object') continue;
-    try { validateFastenedOptions(item.kind, item); validateBallOptions(item.kind, item); validateUniversalOptions(item.kind, item); validateCylindricalOptions(item.kind, item); validatePathOptions(item.kind, item); validateSlotOptions(item.kind, item); } catch (e) { if (isRefusal(e)) return e.message; throw e; }
+    try {
+      validateFastenedOptions(item.kind, item);
+      validateBallOptions(item.kind, item);
+      validateUniversalOptions(item.kind, item);
+      validateCylindricalOptions(item.kind, item);
+      validatePathOptions(item.kind, item);
+      validateSlotOptions(item.kind, item);
+      validateGearOptions(item.kind, item, true);
+      validateRackPinionOptions(item.kind, item, true);
+      validateScrewOptions(item.kind, item, true);
+    } catch (e) { if (isRefusal(e)) return e.message; throw e; }
     for (const side of ['a', 'b']) {
       const ref = item[side];
       if (!ref || typeof ref !== 'object' || ref.at === undefined) continue;

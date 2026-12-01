@@ -4,7 +4,7 @@ import { nextMateId } from '@barocss/cad-model/assembly/mateIds';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions } from '@barocss/cad-model/assembly/connectors';
+import { validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions } from '@barocss/cad-model/assembly/connectors';
 import { groundSelection } from './groundSelection';
 import { FaceClient } from './faceClient';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
@@ -12,11 +12,26 @@ import { faceOriginOf, flatFaceOf, hostOf, occurrenceProblem, pathTable, splitPa
 import { bodyDocOf } from '@barocss/cad-model/assembly/flexible';
 import { drivenRefusal, seedMateRefusal, unsettledRefusal } from '@barocss/cad-model/assembly/patterns';
 import { resolved } from '@barocss/cad-model/assembly/edit';
-import { BASE, mateKindsOf, lockRel, mateRefusal, solveAssembly, type FaceTable, type Freedom, type Mate, type MateKind, type MateRef, type PathOrientation, type Problem } from '@barocss/cad-model/assembly/mates';
+import { BASE, captureLinkHome, mateKindsOf, lockRel, mateRefusal, prepareCouplingEdit, solveAssembly, type FaceTable, type Freedom, type Mate, type MateKind, type MateRef, type PathOrientation, type Problem, type ScrewHand } from '@barocss/cad-model/assembly/mates';
 
 /** A face clicked while adding a mate: on the base part (a body and face to highlight) or on an instance. */
 export interface MatePick { ref: MateRef; body?: number; face?: number }
-export interface MateDraft { kind: MateKind | 'auto'; distance: number; angle: number; flip: boolean; orientation?: PathOrientation; picks: MatePick[]; error?: string }
+export interface MateDraft {
+  kind: MateKind | 'auto';
+  distance: number;
+  angle: number;
+  flip: boolean;
+  orientation?: PathOrientation;
+  ratio?: number;
+  teethA?: number;
+  teethB?: number;
+  reverse?: boolean;
+  pitchRadius?: number;
+  pitchMmPerRev?: number;
+  hand?: ScrewHand;
+  picks: MatePick[];
+  error?: string;
+}
 const EMPTY_TABLES = new Map<string, FaceTable>();
 const EMPTY_PROBLEMS: Problem[] = [];
 const EMPTY_FREEDOM: Record<string, Freedom> = {};
@@ -155,24 +170,37 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     if (hostOf(first.ref.part) === hostOf(second.ref.part)) return { ...d, picks: [first], error: 'Both faces are on the same part. Pick the second face on another part.' };
     const chase = seedMateRefusal(doc, first.ref.part, second.ref.part);
     if (chase) return { ...d, picks: [first], error: chase.message };
-    // The second pick moves, unless its part is fixed: then the first one does.
+    // The second pick moves, unless its part is fixed: then the first one does (except gear / rack-pinion which keep pinion/rack order).
     if (isFixed(second.ref.part)) {
       if (isFixed(first.ref.part)) return { ...d, picks: [first], error: 'Both parts are fixed. Pick a face on a part that can move (an instance not fixed in place).' };
-      [first, second] = [second, first];
+      if (d.kind !== 'gear' && d.kind !== 'rack-pinion') [first, second] = [second, first];
     }
     const fa = faceOf(first.ref), fb = faceOf(second.ref);
     if (!fa || !fb) return { ...d, picks: [d.picks[0]], error: 'This part’s faces are still being read. Click the face again in a moment.' };
     let kinds: MateKind[];
     try { kinds = mateKindsOf({ a: first.ref, b: second.ref }, { a: fa, b: fb }); } catch (e) { return { ...d, picks: [d.picks[0]], error: String(e instanceof Error ? e.message : e) }; }
     const kind = d.kind === 'auto' ? kinds[0] ?? 'coincident' : d.kind;
-    const mate: Mate = {
+    const gearRatio = kind === 'gear'
+      ? (d.teethA !== undefined && d.teethB !== undefined ? d.teethA / d.teethB : (d.ratio ?? 1))
+      : undefined;
+    const rawMate: Mate = {
       id: nextMateId(doc, mates.length + 1), kind, a: first.ref, b: second.ref,
       ...(kind === 'distance' ? { distance: d.distance } : {}),
       ...(kind === 'angle' ? { angle: d.angle } : {}),
       ...(kind === 'path' ? { orientation: d.orientation ?? 'tangent', pathRatio: 0.5 } : {}),
       ...(kind === 'slot' ? { pathRatio: 0.5 } : {}),
-      ...(kind !== 'concentric' && kind !== 'slot' && d.flip ? { flip: true } : {}),
+      ...(kind === 'gear' ? { ratio: gearRatio, ...(d.teethA !== undefined && d.teethB !== undefined ? { teethA: d.teethA, teethB: d.teethB } : {}), ...(d.reverse ? { reverse: true } : {}) } : {}),
+      ...(kind === 'rack-pinion' ? { pitchRadius: d.pitchRadius ?? 20, ...(d.reverse ? { reverse: true } : {}) } : {}),
+      ...(kind === 'screw' ? { pitchMmPerRev: d.pitchMmPerRev ?? 2, ...(d.hand ? { hand: d.hand } : {}), ...(d.flip ? { flip: true } : {}) } : {}),
+      ...(kind !== 'concentric' && kind !== 'slot' && kind !== 'screw' && kind !== 'gear' && kind !== 'rack-pinion' && d.flip ? { flip: true } : {}),
     };
+    try {
+      validateGearOptions(rawMate.kind, rawMate, true);
+      validateRackPinionOptions(rawMate.kind, rawMate, true);
+      validateScrewOptions(rawMate.kind, rawMate, true);
+    } catch (e) { return { ...d, picks: [d.picks[0]], error: String(e instanceof Error ? e.message : e) }; }
+    const home = captureLinkHome(instances, mates, rawMate, tableFor);
+    const mate: Mate = home !== undefined ? { ...rawMate, home } : rawMate;
     const why = mateRefusal(mate, fa, fb);
     if (why) return { ...d, picks: [d.picks[0]], error: why };
     const beforeProblems = new Set(solve(instances, mates).problems.map(p => p.mate));
@@ -233,7 +261,7 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     if (facesPending()) return FACES_PENDING;
     const old = mates.find(m => m.id === id);
     if (!old) return 'This mate is no longer in the assembly.';
-    const mate: Mate = { ...old, ...patch };
+    let mate: Mate = { ...old, ...patch };
     if ('pathDistance' in patch) {
       if (patch.pathDistance === undefined) delete mate.pathDistance;
       else delete mate.pathRatio;
@@ -243,6 +271,24 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
       else delete mate.pathDistance;
     }
     if ('upVector' in patch && patch.upVector === undefined) delete mate.upVector;
+    if ('driveAngle' in patch) {
+      if (patch.driveAngle === undefined) delete mate.driveAngle;
+      else delete mate.driveDistance;
+    }
+    if ('driveDistance' in patch) {
+      if (patch.driveDistance === undefined) delete mate.driveDistance;
+      else delete mate.driveAngle;
+    }
+    if (mate.kind === 'gear') {
+      if (patch.teethA !== undefined || patch.teethB !== undefined) {
+        if (mate.teethA && mate.teethB && patch.ratio === undefined) mate.ratio = mate.teethA / mate.teethB;
+      } else if (patch.ratio !== undefined && mate.teethA !== undefined && mate.teethB !== undefined && Math.abs(patch.ratio - mate.teethA / mate.teethB) > 1e-6) {
+        delete mate.teethA;
+        delete mate.teethB;
+      }
+      if (patch.teethA === undefined && 'teethA' in patch) delete mate.teethA;
+      if (patch.teethB === undefined && 'teethB' in patch) delete mate.teethB;
+    }
     try {
       validateFastenedOptions(mate.kind, patch);
       validateBallOptions(mate.kind, patch);
@@ -250,22 +296,43 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
       validateCylindricalOptions(mate.kind, patch);
       validatePathOptions(mate.kind, patch);
       validateSlotOptions(mate.kind, patch);
+      validateGearOptions(mate.kind, patch, false);
+      validateRackPinionOptions(mate.kind, patch, false);
+      validateScrewOptions(mate.kind, patch, false);
       // Switching mate kind drops old kind-only scalar fields.
-      if (mate.kind === 'fastened' && old.kind !== 'fastened') { delete mate.distance; delete mate.angle; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
-      if (mate.kind === 'ball' && old.kind !== 'ball') { delete mate.distance; delete mate.angle; delete mate.flip; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
-      if (mate.kind === 'universal' && old.kind !== 'universal') { delete mate.distance; delete mate.angle; delete mate.flip; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
-      if (mate.kind === 'cylindrical' && old.kind !== 'cylindrical') { delete mate.distance; delete mate.angle; delete mate.flip; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
-      if (mate.kind === 'path' && old.kind !== 'path') { delete mate.distance; delete mate.angle; }
-      if (mate.kind === 'slot' && old.kind !== 'slot') { delete mate.distance; delete mate.angle; delete mate.orientation; delete mate.upVector; }
-      if (mate.kind !== 'path' && mate.kind !== 'slot' && (old.kind === 'path' || old.kind === 'slot')) { delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
+      if (mate.kind !== old.kind) {
+        if (mate.kind !== 'distance') delete mate.distance;
+        if (mate.kind !== 'angle') delete mate.angle;
+        if (mate.kind === 'ball' || mate.kind === 'universal' || mate.kind === 'cylindrical' || mate.kind === 'gear' || mate.kind === 'rack-pinion') delete mate.flip;
+        if (mate.kind !== 'path' && mate.kind !== 'slot') { delete mate.pathDistance; delete mate.pathRatio; }
+        if (mate.kind !== 'path') { delete mate.orientation; delete mate.upVector; }
+        if (mate.kind !== 'gear') { delete mate.ratio; delete mate.teethA; delete mate.teethB; }
+        if (mate.kind !== 'gear' && mate.kind !== 'rack-pinion') delete mate.reverse;
+        if (mate.kind !== 'rack-pinion') delete mate.pitchRadius;
+        if (mate.kind !== 'screw') { delete mate.pitchMmPerRev; delete mate.hand; }
+        if (mate.kind !== 'gear' && mate.kind !== 'rack-pinion' && mate.kind !== 'screw') { delete mate.driveAngle; delete mate.driveDistance; delete mate.home; }
+        if (mate.kind === 'rack-pinion' && mate.pitchRadius === undefined) mate.pitchRadius = 20;
+        if (mate.kind === 'gear' && mate.ratio === undefined && (mate.teethA === undefined || mate.teethB === undefined)) mate.ratio = 1;
+        if (mate.kind === 'screw' && mate.pitchMmPerRev === undefined) mate.pitchMmPerRev = 2;
+      }
+      if ((mate.kind === 'gear' || mate.kind === 'rack-pinion' || mate.kind === 'screw') && (!mate.home || mate.kind !== old.kind)) {
+        const home = captureLinkHome(instances, mates, mate, tableFor);
+        if (home) mate = { ...mate, home };
+      }
       validateFastenedOptions(mate.kind, mate);
       validateBallOptions(mate.kind, mate);
       validateUniversalOptions(mate.kind, mate);
       validateCylindricalOptions(mate.kind, mate);
       validatePathOptions(mate.kind, mate);
       validateSlotOptions(mate.kind, mate);
+      validateGearOptions(mate.kind, mate, true);
+      validateRackPinionOptions(mate.kind, mate, true);
+      validateScrewOptions(mate.kind, mate, true);
     } catch (e) { return String(e instanceof Error ? e.message : e); }
-    const next = mates.map(m => m.id === id ? mate : m);
+    const next = prepareCouplingEdit(mates, mate, {
+      ...('driveAngle' in patch ? { driveAngle: patch.driveAngle ?? null } : {}),
+      ...('driveDistance' in patch ? { driveDistance: patch.driveDistance ?? null } : {}),
+    });
     const why = mateRefusal(mate, faceOf(mate.a), faceOf(mate.b));
     if (why) return why;
     const beforeProblems = new Set(solve(instances, mates).problems.map(p => p.mate));
@@ -279,7 +346,7 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
 
   return {
     mates, problems: facesUnavailable ? EMPTY_PROBLEMS : problems, tables, tableFor, freedom: facesUnavailable ? EMPTY_FREEDOM : freedom, draft, selected, currentDraft: () => draftRef.current,
-    start: () => { setDraftState({ kind: 'auto', distance: 10, angle: 90, flip: false, orientation: 'tangent', picks: [] }); setSelected(null); },
+    start: () => { setDraftState({ kind: 'auto', distance: 10, angle: 90, flip: false, orientation: 'tangent', ratio: 1, reverse: false, pitchRadius: 20, pitchMmPerRev: 2, hand: 'right', picks: [] }); setSelected(null); },
     cancel: () => setDraftState(null),
     setDraft: patch => { if (draftRef.current) setDraftState({ ...draftRef.current, ...patch }); },
     select: setSelected,

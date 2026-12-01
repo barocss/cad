@@ -16,6 +16,7 @@ import { hostOf } from '../engine/occurrences';
 import { checkPlacedSpurGears, spurGearDimensions, type GearPlacement } from '@barocss/cad';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { BASE, mateFacesOf, mateRefusal, type FaceTable, type Mate, type MateFace, type Vec3 } from '../assembly/mates';
+import { gearRatioOf, localFaceFrame, screwLeadMmPerRad } from '../assembly/mechanicalLinks';
 import { rotationMatrix } from '../engine/placement';
 import { add, cross, dot, len, sub } from '../engine/vec3';
 import { exportNames, checkFrame, readFrames, resolveFrame, type FrameCode, type ToolFrame } from './frames';
@@ -217,7 +218,7 @@ export interface CamCoupling {
 }
 /** Universal's step indices name a.Z (#0) and b.X (#1), independent of the chosen robot base. */
 /** Cylindrical's indices name its axial slide (#0, mm) and axial turn (#1, radians). */
-type PairMotion = ReturnType<typeof motionOf> & { universal?: Mate; cylindrical?: Mate };
+type PairMotion = ReturnType<typeof motionOf> & { universal?: Mate; cylindrical?: Mate; screw?: Mate };
 
 /** The joint tree from the base link: links, joints (chains through dummy links), loops, gear couplings, issues. */
 export function jointTree(input: TreeInput): JointTree {
@@ -233,7 +234,7 @@ export function jointTree(input: TreeInput): JointTree {
   const failed = new Set((input.mateProblems ?? []).map(p => p.mate)), pairs = new Map<string, Mate[]>();
   const pairKey = (a: string, b: string) => [hostOf(a), hostOf(b)].sort((x, y) => parts.indexOf(x) - parts.indexOf(y)).join('~');
   for (const m of input.mates) {
-    if (m.kind === 'cam') continue;
+    if (m.kind === 'cam' || m.kind === 'gear' || m.kind === 'rack-pinion') continue;
     if (failed.has(m.id)) { problems.push({ code: 'MATE_PROBLEM', message: `${m.id} is not met (${(input.mateProblems ?? []).find(p => p.mate === m.id)!.reason}): it makes no joint.`, mates: [m.id] }); continue; }
     if (!placed.has(hostOf(m.a.part)) || !placed.has(hostOf(m.b.part)) || hostOf(m.a.part) === hostOf(m.b.part)) continue;
     // Explicit connector joints resolve persistent references before any fixed or point rows are admitted.
@@ -308,9 +309,10 @@ export function jointTree(input: TreeInput): JointTree {
     if ('unsupported' in motion) { problems.push({ code: 'MOTION_UNSUPPORTED', message: `${nameOf(child)} moves on ${nameOf(par)} in ${motion.unsupported}: no joint of the tree makes that.`, parts: [par, child], mates: mates.map(m => m.id) }); continue; }
     if (!motion.steps.length) { joints.push({ key, type: 'fixed', parent: par, child, origin: childAt, axis: [0, 0, 1], mates: mates.map(m => m.id) }); continue; }
     // One step: the joint itself; more: a chain through dummy links, the child at its end.
-    const reverseConnector = hostOf(motion.universal?.b.part ?? '') === par || hostOf(motion.cylindrical?.b.part ?? '') === par;
+    const reverseConnector = hostOf(motion.universal?.b.part ?? '') === par || hostOf(motion.cylindrical?.b.part ?? '') === par || hostOf(motion.screw?.b.part ?? '') === par;
     const steps = motion.steps.map((s, index) => ({ ...s, index }));
     if (reverseConnector) steps.reverse();
+    const created: Joint[] = [];
     steps.forEach((s, i) => {
       const last = i === steps.length - 1, k = steps.length === 1 ? key : `${key}#${s.index}`;
       const from = i === 0 ? par : `${child}__${i}`, to = last ? child : `${child}__${i + 1}`;
@@ -318,10 +320,20 @@ export function jointTree(input: TreeInput): JointTree {
       // This intermediate link is a logical carrier (part:null), never an assembly body or BOM/mass row.
       // Reversing the parent takes (exp(Sa*a) exp(Sb*b))^-1, with stable keys and both signs reversed.
       const axis = reverseConnector ? scale(s.axis, -1) : s.axis;
-      const origin = s.point ? motion.universal || motion.cylindrical ? s.point : add(s.point, scale(s.axis, dot(sub(childAt, s.point), s.axis))) : childAt, limit = limitOf(k, s.type);
+      const origin = s.point ? motion.universal || motion.cylindrical || motion.screw ? s.point : add(s.point, scale(s.axis, dot(sub(childAt, s.point), s.axis))) : childAt, limit = limitOf(k, s.type);
       const type: JointType = s.type === 'prismatic' ? 'prismatic' : limit?.lower !== undefined || limit?.upper !== undefined ? 'revolute' : 'continuous';
-      joints.push({ key: k, type, parent: from, child: to, origin: origin.map(x => (Math.abs(x) < 1e-12 ? 0 : x)) as Vec3, axis, ...(limit ? { limit } : {}), mates: mates.map(m => m.id) });
+      const createdJoint: Joint = { key: k, type, parent: from, child: to, origin: origin.map(x => (Math.abs(x) < 1e-12 ? 0 : x)) as Vec3, axis, ...(limit ? { limit } : {}), mates: mates.map(m => m.id) };
+      joints.push(createdJoint);
+      created.push(createdJoint);
     });
+    if (motion.screw && created.length === 2) {
+      const jPrism = created.find(j => j.type === 'prismatic');
+      const jRev = created.find(j => j.type === 'revolute' || j.type === 'continuous');
+      if (jPrism && jRev) {
+        const sSign = dot(jPrism.axis, jRev.axis) >= 0 ? 1 : -1;
+        jPrism.mimic = { joint: jRev.key, multiplier: sSign * screwLeadMmPerRad(motion.screw), offset: 0 };
+      }
+    }
   }
   // Loops: pairs with mates the tree did not take.
   const loops: Loop[] = [];
@@ -340,6 +352,7 @@ export function jointTree(input: TreeInput): JointTree {
     if (j.type === 'prismatic' && (l?.lower === undefined || l.upper === undefined)) notes.push({ code: 'LIMITS_MISSING', message: `${j.key}: a prismatic joint needs lower and upper limits for export.`, joint: j.key });
     if ((j.type === 'prismatic' || j.type === 'revolute' || j.type === 'continuous') && (l?.effort === undefined || l.velocity === undefined)) notes.push({ code: 'LIMITS_MISSING', message: `${j.key}: no effort or velocity rating yet (export needs both).`, joint: j.key });
   }
+  linkMateCouplings(input.mates, failed, joints, placed, input.tables, problems, notes);
   const couplings = input.gears ? gearCouplings(joints, placed, input.gears, notes) : [];
   // (PG-6: the running fits — every concentric mate's two round faces, where the solver put them.)
   const fits: Fit[] = [];
@@ -403,15 +416,77 @@ function pairMotion(mates: readonly Mate[], tables: TreeInput['tables'], placed:
     // These exact same-axis screws commute, and the existing FK carries the rotation axis with the slide.
     return { cylindrical, steps: [{ type: 'prismatic', axis: a.axis, point: a.point }, { type: 'revolute', axis: a.axis, point: a.point }] };
   }
+  const screw = mates.find(m => m.kind === 'screw');
+  if (screw && mates.every(m => m.kind === 'screw' || m.kind === 'concentric')) {
+    const fa = tables(screw.a.part)?.[screw.a.face], fb = tables(screw.b.part)?.[screw.b.face];
+    const A = placed.get(hostOf(screw.a.part)), B = placed.get(hostOf(screw.b.part));
+    if (!fa || !fb || !A || !B) return { unsupported: 'a screw mate with unavailable geometry' };
+    const sf = mateFacesOf(screw, { a: fa, b: fb }), a = worldFace(sf.a, A);
+    if (a.kind !== 'cylinder') return { unsupported: 'a screw mate without cylindrical axes' };
+    return { screw, steps: [{ type: 'prismatic', axis: canonical(a.axis), point: a.point }, { type: 'revolute', axis: canonical(a.axis), point: a.point }] };
+  }
   const rows: Row[] = [];
   for (const m of mates) {
     if (m.kind === 'lock') { rows.push(...mateRows(m, null as never, null as never, L)); continue; }
     const fa = tables(m.a.part)?.[m.a.face], fb = tables(m.b.part)?.[m.b.face];
     if (!fa || !fb) continue;
     const sf = mateFacesOf(m, { a: fa, b: fb });
-    rows.push(...mateRows(sf.as === m.kind ? m : { ...m, kind: sf.as }, worldFace(sf.a, placed.get(hostOf(m.a.part))!), worldFace(sf.b, placed.get(hostOf(m.b.part))!), L));
+    const rowKind = sf.as === 'screw' ? 'concentric' : sf.as;
+    rows.push(...mateRows(rowKind === m.kind ? m : { ...m, kind: rowKind }, worldFace(sf.a, placed.get(hostOf(m.a.part))!), worldFace(sf.b, placed.get(hostOf(m.b.part))!), L));
   }
   return motionOf(freeTwists(rows, L));
+}
+
+/** Convert a joint mimic relationship into SI units (metres for prismatic joints, radians for rotary joints). */
+export function mimicInSI(j: Joint, tree: Pick<JointTree, 'joints'>): { multiplier: number; offset: number } | null {
+  if (!j.mimic) return null;
+  const lead = tree.joints.find(x => x.key === j.mimic!.joint);
+  const kJ = j.type === 'prismatic' ? 1e-3 : 1;
+  const kLead = lead?.type === 'prismatic' ? 1e-3 : 1;
+  return {
+    multiplier: (j.mimic.multiplier * kJ) / kLead,
+    offset: j.mimic.offset * kJ,
+  };
+}
+
+/** Apply explicit Gear and Rack-and-Pinion mates as joint mimic couplings before geometric spur-gear detection. */
+function linkMateCouplings(
+  mates: readonly Mate[],
+  failed: ReadonlySet<string>,
+  joints: Joint[],
+  placed: Map<string, Placed>,
+  tables: TreeInput['tables'],
+  problems: RobotIssue[],
+  notes: RobotIssue[],
+): void {
+  for (const m of mates) {
+    if ((m.kind !== 'gear' && m.kind !== 'rack-pinion') || failed.has(m.id)) continue;
+    const hostA = hostOf(m.a.part), hostB = hostOf(m.b.part);
+    const pA = placed.get(hostA), pB = placed.get(hostB);
+    const fa = tables(m.a.part)?.[m.a.face], fb = tables(m.b.part)?.[m.b.face];
+    if (!pA || !pB || !fa || !fb) continue;
+    const sf = mateFacesOf(m, { a: fa, b: fb });
+    const axisA = unit(apply(pA.R, localFaceFrame(sf.a).axis));
+    const axisB = unit(apply(pB.R, localFaceFrame(sf.b).axis));
+    const jA = [...jointsTo(joints, hostA)].reverse().find(j => (j.type === 'revolute' || j.type === 'continuous') && len(cross(j.axis, axisA)) <= 1e-4);
+    const jB = m.kind === 'gear'
+      ? [...jointsTo(joints, hostB)].reverse().find(j => (j.type === 'revolute' || j.type === 'continuous') && len(cross(j.axis, axisB)) <= 1e-4)
+      : [...jointsTo(joints, hostB)].reverse().find(j => j.type === 'prismatic' && len(cross(j.axis, axisB)) <= 1e-4);
+    if (!jA || !jB) {
+      notes.push({ code: 'GEAR_NOT_COUPLED', message: `${m.id}: could not match active joints for ${m.kind} coupling on ${hostA} and ${hostB}.`, mates: [m.id], parts: [hostA, hostB] });
+      continue;
+    }
+    if (jB.mimic) {
+      problems.push({ code: 'COUPLED_TWICE', message: `${jB.key} already follows ${jB.mimic.joint}: a joint follows one leader.`, mates: [m.id], parts: [hostA, hostB] });
+      continue;
+    }
+    const sA = dot(jA.axis, axisA) >= 0 ? 1 : -1;
+    const sB = dot(jB.axis, axisB) >= 0 ? 1 : -1;
+    const multiplier = m.kind === 'gear'
+      ? sA * sB * (m.reverse ? 1 : -1) * gearRatioOf(m)
+      : sA * sB * (m.reverse ? -1 : 1) * m.pitchRadius!;
+    jB.mimic = { joint: jA.key, multiplier, offset: 0 };
+  }
 }
 
 /** Meshing spur gears on two turning joints of one carrier: the second follows the first, −z1/z2 (D56's pair check). */

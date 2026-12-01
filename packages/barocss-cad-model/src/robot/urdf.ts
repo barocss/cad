@@ -13,7 +13,7 @@ import { convexHull, encodeBinaryStl, HullError } from '@barocss/cad';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { rotationMatrix } from '../engine/placement';
-import type { Joint, JointTree } from './joints';
+import { mimicInSI, type Joint, type JointTree } from './joints';
 import { linkFrames, type Frame, type LinkInertia, type Mat3, type V3 } from './inertia';
 import { nativeLinkInertia, type NativeInertiaBasis } from './nativeInertia';
 import { namer, type FrameCode } from './frames';
@@ -153,7 +153,8 @@ export function exportUrdf(tree: JointTree, partOf: (part: string) => UrdfPart |
     const k = type === 'prismatic' ? 1e-3 : 1;
     if (type === 'revolute' || type === 'prismatic') out.push(`    <limit lower="${num(l!.lower! * k)}" upper="${num(l!.upper! * k)}" effort="${num(l!.effort!)}" velocity="${num(l!.velocity! * k)}"/>`);
     else if (type === 'continuous' && l?.effort !== undefined && l.velocity !== undefined) out.push(`    <limit effort="${num(l.effort)}" velocity="${num(l.velocity)}"/>`);
-    if (j.mimic) out.push(`    <mimic joint="${names.joints[j.mimic.joint]}" multiplier="${num(j.mimic.multiplier)}" offset="${num(j.mimic.offset)}"/>`);
+    const mm = mimicInSI(j, tree);
+    if (mm) out.push(`    <mimic joint="${names.joints[j.mimic!.joint]}" multiplier="${num(mm.multiplier)}" offset="${num(mm.offset)}"/>`);
     out.push(`  </joint>`);
   }
   // (O12: each frame a massless link — the ROS-Industrial tool0 convention — on a fixed joint at its pose in its link's frame.)

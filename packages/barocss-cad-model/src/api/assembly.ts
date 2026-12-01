@@ -6,7 +6,7 @@
 import { Location, refuse, type BodyQuery, type FaceQuery, type Vec3 } from '@barocss/cad/api';
 import type { StudioDoc } from '../doc/types';
 import { assemblyStepProblems, stepStateOf, stepsOf } from '../assembly/steps';
-import type { MateKind, PathOrientation } from '../assembly/mates';
+import type { MateKind, PathOrientation, ScrewHand } from '../assembly/mates';
 import type { PatternOrientation } from '../assembly/patterns';
 import type { FrameSettings } from '../robot/frames';
 import type { MeshData } from './core';
@@ -32,6 +32,15 @@ export interface MateOptions {
   pathRatio?: number;
   orientation?: PathOrientation;
   upVector?: Vec3;
+  ratio?: number;
+  teethA?: number;
+  teethB?: number;
+  reverse?: boolean;
+  pitchRadius?: number;
+  pitchMmPerRev?: number;
+  hand?: ScrewHand;
+  driveAngle?: number;
+  driveDistance?: number;
 }
 /** A tool or sensor frame (O12) on a link — the base part or a placed part, by name — at a Location in that part's own coordinates. */
 export interface FrameOptions { link: string; at?: Location; kind?: 'tool' | 'sensor' }
@@ -153,6 +162,15 @@ export class Assembly {
       ...(options.pathRatio !== undefined ? { pathRatio: options.pathRatio } : {}),
       ...(options.orientation !== undefined ? { orientation: options.orientation } : {}),
       ...(options.upVector !== undefined ? { upVector: toVec(options.upVector) } : {}),
+      ...(options.ratio !== undefined ? { ratio: options.ratio } : {}),
+      ...(options.teethA !== undefined ? { teethA: options.teethA } : {}),
+      ...(options.teethB !== undefined ? { teethB: options.teethB } : {}),
+      ...(options.reverse !== undefined ? { reverse: options.reverse } : {}),
+      ...(options.pitchRadius !== undefined ? { pitchRadius: options.pitchRadius } : {}),
+      ...(options.pitchMmPerRev !== undefined ? { pitchMmPerRev: options.pitchMmPerRev } : {}),
+      ...(options.hand !== undefined ? { hand: options.hand } : {}),
+      ...(options.driveAngle !== undefined ? { driveAngle: options.driveAngle } : {}),
+      ...(options.driveDistance !== undefined ? { driveDistance: options.driveDistance } : {}),
     }).doc);
   }
 

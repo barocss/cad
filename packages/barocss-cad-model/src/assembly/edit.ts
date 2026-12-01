@@ -1,6 +1,6 @@
 import { assertRouteBundleDocument } from '../engine/routeBundle';
 import { fillPatternDocumentProblem } from '../engine/fillFeaturePattern';
-import { readConnector, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, withConnector, type Connector } from './connectors';
+import { readConnector, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions, withConnector, type Connector } from './connectors';
 // R7.3c (api-conventions §3): the assembly's edits as core functions, verb(doc, options) → result — what the agent's
 // add_part, place_part, add_mate and edit_mate write, and set_frames' write. The tools (chat/assembly.ts,
 // chat/robot.ts) and the facade's assembly (api/assemblyCore.ts) call these. After a change the assembly is solved
@@ -13,7 +13,7 @@ import { curvePatternDocumentProblem } from '../engine/curveFeaturePattern';
 import { tableOf, tablesFor } from './faces';
 import { faceOriginOf, flatOf, hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
 import { bothFixedRefusal, drivenRefusal, expandPatterns, seedMateRefusal, unsettledProblems, unsettledRefusal } from './patterns';
-import { BASE, KIND_LABEL, mateKindsOf, mateFacesOf, lockRel, mateRefusal, solveAssembly, type Mate, type MateRef, type MateKind, type PathOrientation, type Vec3 } from './mates';
+import { BASE, KIND_LABEL, captureLinkHome, mateKindsOf, mateFacesOf, lockRel, mateRefusal, solveAssembly, type Mate, type MateRef, type MateKind, type PathOrientation, type ScrewHand, type Vec3 } from './mates';
 import { readRobot, type JointTree, type RobotSettings } from '../robot/joints';
 import type { FrameSettings } from '../robot/frames';
 
@@ -171,6 +171,15 @@ export interface AddMateOptions {
   pathRatio?: number;
   orientation?: PathOrientation;
   upVector?: Vec3;
+  ratio?: number;
+  teethA?: number;
+  teethB?: number;
+  reverse?: boolean;
+  pitchRadius?: number;
+  pitchMmPerRev?: number;
+  hand?: ScrewHand;
+  driveAngle?: number;
+  driveDistance?: number;
 }
 /** add_mate: a mate between faces of two parts (b moves; a fixed b and a free a swap), checked and solved. */
 export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
@@ -182,6 +191,9 @@ export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
   validateCylindricalOptions(kind, o);
   validatePathOptions(kind, o);
   validateSlotOptions(kind, o);
+  validateGearOptions(kind, o, true);
+  validateRackPinionOptions(kind, o, true);
+  validateScrewOptions(kind, o, true);
   let { a, b } = o;
   a = canonicalRef(doc, a); b = canonicalRef(doc, b);
   for (const r of [a, b]) checkPart(doc, r.part);
@@ -189,12 +201,24 @@ export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
   const own = seedMateRefusal(doc, a.part, b.part);
   if (own) throw own;
   const fixed = (p: string) => p === BASE || !!instances.find(i => i.id === hostOf(p))?.grounded;
-  if (fixed(b.part)) { if (fixed(a.part)) throw bothFixedRefusal(doc, hostOf(a.part), hostOf(b.part), 'MATE_BOTH_FIXED', 'Both parts are fixed (the base part and grounded parts never move): one of them must be free.'); [a, b] = [b, a]; }
-  const mate: Mate = { id: nextMateId(doc), kind, a: { ...(kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical' ? a : {}), part: a.part, face: a.face, ...(a.at !== undefined ? { at: readConnector(a.at) } : {}) }, b: { ...(kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical' ? b : {}), part: b.part, face: b.face, ...(b.at !== undefined ? { at: readConnector(b.at) } : {}) },
+  if (fixed(b.part)) {
+    if (fixed(a.part)) throw bothFixedRefusal(doc, hostOf(a.part), hostOf(b.part), 'MATE_BOTH_FIXED', 'Both parts are fixed (the base part and grounded parts never move): one of them must be free.');
+    if (kind !== 'gear' && kind !== 'rack-pinion') [a, b] = [b, a];
+  }
+  const gearRatio = kind === 'gear'
+    ? (o.ratio !== undefined ? Number(o.ratio) : Number(o.teethA) / Number(o.teethB))
+    : undefined;
+  const rawMate: Mate = { id: nextMateId(doc), kind, a: { ...(kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical' ? a : {}), part: a.part, face: a.face, ...(a.at !== undefined ? { at: readConnector(a.at) } : {}) }, b: { ...(kind === 'fastened' || kind === 'ball' || kind === 'universal' || kind === 'cylindrical' ? b : {}), part: b.part, face: b.face, ...(b.at !== undefined ? { at: readConnector(b.at) } : {}) },
     ...(kind === 'distance' ? { distance: Number(o.distance) } : {}), ...(kind === 'angle' ? { angle: Number(o.angle) } : {}),
     ...(kind === 'path' || kind === 'slot' ? { ...(o.pathDistance !== undefined ? { pathDistance: Number(o.pathDistance) } : {}), ...(o.pathRatio !== undefined ? { pathRatio: Number(o.pathRatio) } : {}) } : {}),
     ...(kind === 'path' ? { ...(o.orientation !== undefined ? { orientation: o.orientation } : {}), ...(o.upVector !== undefined ? { upVector: [...o.upVector] as Vec3 } : {}) } : {}),
-    ...(kind !== 'concentric' && kind !== 'slot' && o.flip ? { flip: true } : {}), ...((kind === 'concentric' || kind === 'slot') && typeof o.flip === 'boolean' ? { flip: o.flip } : {}) };
+    ...(kind === 'gear' ? { ratio: gearRatio, ...(o.teethA !== undefined ? { teethA: Number(o.teethA), teethB: Number(o.teethB) } : {}), ...(typeof o.reverse === 'boolean' ? { reverse: o.reverse } : {}), ...(o.driveAngle !== undefined ? { driveAngle: Number(o.driveAngle) } : {}) } : {}),
+    ...(kind === 'rack-pinion' ? { pitchRadius: Number(o.pitchRadius), ...(typeof o.reverse === 'boolean' ? { reverse: o.reverse } : {}), ...(o.driveAngle !== undefined ? { driveAngle: Number(o.driveAngle) } : {}), ...(o.driveDistance !== undefined ? { driveDistance: Number(o.driveDistance) } : {}) } : {}),
+    ...(kind === 'screw' ? { pitchMmPerRev: Number(o.pitchMmPerRev), ...(o.hand !== undefined ? { hand: o.hand } : {}), ...(o.driveAngle !== undefined ? { driveAngle: Number(o.driveAngle) } : {}), ...(o.driveDistance !== undefined ? { driveDistance: Number(o.driveDistance) } : {}) } : {}),
+    ...(kind !== 'concentric' && kind !== 'slot' && kind !== 'screw' && kind !== 'gear' && kind !== 'rack-pinion' && o.flip ? { flip: true } : {}),
+    ...((kind === 'concentric' || kind === 'slot' || kind === 'screw') && typeof o.flip === 'boolean' ? { flip: o.flip } : {}) };
+  const home = captureLinkHome(instances, mates, rawMate, tablesFor(doc));
+  const mate: Mate = home !== undefined ? { ...rawMate, home } : rawMate;
   return mated(doc, mate, [...mates, mate]);
 }
 
@@ -234,8 +258,17 @@ export interface EditMateOptions {
   pathRatio?: number | null;
   orientation?: PathOrientation;
   upVector?: Vec3 | null;
+  ratio?: number;
+  teethA?: number;
+  teethB?: number;
+  reverse?: boolean;
+  pitchRadius?: number;
+  pitchMmPerRev?: number;
+  hand?: ScrewHand;
+  driveAngle?: number | null;
+  driveDistance?: number | null;
 }
-/** edit_mate: a mate's distance, angle, flip, or path/slot options changed (each left out: kept), checked and solved. */
+/** edit_mate: a mate's parameters (distance, angle, flip, path/slot, or mechanical link options) changed, checked and solved. */
 export function editMate(doc: StudioDoc, o: EditMateOptions): Mated {
   const mates = doc.mates ?? [], old = mates.find(m => m.id === o.id);
   if (!old) throw refusal('NO_MATE', `No mate "${o.id}"; mates: ${mates.map(m => m.id).join(', ') || 'none'}.`);
@@ -245,6 +278,9 @@ export function editMate(doc: StudioDoc, o: EditMateOptions): Mated {
   validateCylindricalOptions(old.kind, o);
   validatePathOptions(old.kind, o);
   validateSlotOptions(old.kind, o);
+  validateGearOptions(old.kind, o, false);
+  validateRackPinionOptions(old.kind, o, false);
+  validateScrewOptions(old.kind, o, false);
   if (o.connectors !== undefined && (!o.connectors || typeof o.connectors !== 'object' || Array.isArray(o.connectors) || Object.keys(o.connectors).some(k => k !== 'a' && k !== 'b'))) throw refusal('CONNECTOR_INVALID', 'connectors contains a and/or b; null removes a connector.');
   const mate: Mate = { ...old,
     ...(o.connectors?.a !== undefined ? { a: withConnector(old.a, o.connectors.a) } : {}),
@@ -253,13 +289,34 @@ export function editMate(doc: StudioDoc, o: EditMateOptions): Mated {
     ...(o.angle !== undefined ? { angle: Number(o.angle) } : {}),
     ...(typeof o.flip === 'boolean' ? { flip: o.flip } : {}),
     ...(o.orientation !== undefined ? { orientation: o.orientation } : {}),
+    ...(typeof o.reverse === 'boolean' ? { reverse: o.reverse } : {}),
+    ...(o.pitchRadius !== undefined ? { pitchRadius: Number(o.pitchRadius) } : {}),
+    ...(o.pitchMmPerRev !== undefined ? { pitchMmPerRev: Number(o.pitchMmPerRev) } : {}),
+    ...(o.hand !== undefined ? { hand: o.hand } : {}),
   };
+  if (old.kind === 'gear') {
+    if (o.teethA !== undefined && o.teethB !== undefined) {
+      mate.teethA = Number(o.teethA);
+      mate.teethB = Number(o.teethB);
+      mate.ratio = o.ratio !== undefined ? Number(o.ratio) : mate.teethA / mate.teethB;
+    } else if (o.ratio !== undefined) {
+      mate.ratio = Number(o.ratio);
+      if (mate.teethA !== undefined && mate.teethB !== undefined && Math.abs(mate.ratio - mate.teethA / mate.teethB) > 1e-6) {
+        delete mate.teethA;
+        delete mate.teethB;
+      }
+    }
+  }
   if (o.pathDistance === null) delete mate.pathDistance;
   else if (o.pathDistance !== undefined) { mate.pathDistance = Number(o.pathDistance); delete mate.pathRatio; }
   if (o.pathRatio === null) delete mate.pathRatio;
   else if (o.pathRatio !== undefined) { mate.pathRatio = Number(o.pathRatio); delete mate.pathDistance; }
   if (o.upVector === null) delete mate.upVector;
   else if (o.upVector !== undefined) mate.upVector = [...o.upVector] as Vec3;
+  if (o.driveAngle === null) delete mate.driveAngle;
+  else if (o.driveAngle !== undefined) { mate.driveAngle = Number(o.driveAngle); delete mate.driveDistance; }
+  if (o.driveDistance === null) delete mate.driveDistance;
+  else if (o.driveDistance !== undefined) { mate.driveDistance = Number(o.driveDistance); delete mate.driveAngle; }
   return mated(doc, mate, mates.map(m => m.id === mate.id ? mate : m));
 }
 
