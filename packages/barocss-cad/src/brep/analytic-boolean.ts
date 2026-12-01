@@ -31,7 +31,7 @@ import { nameEdges } from '../features/prismatic-solid.js';
 import { baseName } from './polyhedral-boolean.js';
 import { evaluateCurve, curveDomain, curveEvaluator, validateCurve } from '../core/math.js';
 import { catmullRom, chainNeighbours, surfaceIsoclines } from '../nurbs/surfaces/surface-isocline.js';
-import { chainCurve, intersectPatches, SurfaceIntersectionError, type IntersectionChain } from '../intersect/surface-intersection.js';
+import { chainCurve, intersectPatches, SurfaceIntersectionError, type IntersectionChain, type Patch } from '../intersect/surface-intersection.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { booleanTolerancesFromBase, booleanTolerancesMM, geometryScaleMM, type BooleanTolerances } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -731,6 +731,7 @@ function finiteContactOn(stock: GFace, face: string): boolean {
 
 /** A face's domain box for marching (its boundary's samples, padded; a patch's clamped to its domain), made once a face. */
 const marchBoxes = new WeakMap<GFace, [XY, XY]>();
+const marchPatches = new WeakMap<GFace, Patch>();
 /**
  * Whether a patch keeps more than `gap` from a plane or an infinite cylinder: every control point (the patch lies in their
  * hull, weights positive) on one side of the plane; or, about the cylinder's axis, every one inside it by `gap`, or every
@@ -885,7 +886,12 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     }
     const alongWithin = (x: P3, r: number) => along.some(k => onCurve(k, x, r) !== null || len(sub(x, startOf(k))) <= r || len(sub(x, endOf(k))) <= r);
     const onAlong = (x: P3) => alongWithin(x, curveSnapTol);
-    const PA = { at: (p: XY) => to3Extended(fa, p), box: box(fa) }, PB = { at: (p: XY) => to3Extended(fb, p), box: box(fb) };
+    const patchOf = (f: GFace): Patch => {
+      let p = marchPatches.get(f);
+      if (!p) { p = { at: (q: XY) => to3Extended(f, q), box: box(f) }; marchPatches.set(f, p); }
+      return p;
+    };
+    const PA = patchOf(fa), PB = patchOf(fb);
     let chains;
     // Ends of curves already found on either face (from their other neighbours) that lie on both surfaces.
     const given = [fa, fb].flatMap(f => f.cuts.flatMap(g => [0, 1].map(u => to3(f, segAtAny(g, u))))).filter(x => offSurface(fa, x, marchTol) <= marchTol && offSurface(fb, x, marchTol) <= marchTol);

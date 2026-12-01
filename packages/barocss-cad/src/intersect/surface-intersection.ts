@@ -163,34 +163,93 @@ function normalOf(P: Patch, p: XY): Point {
 }
 
 /** Segment–triangle crossing points of two triangles (Möller-style: each triangle's edges against the other). */
-function triangleCrossings(t1: Point[], t2: Point[]): Point[] {
-  const out: Point[] = [];
-  const edgeTri = (p: Point, q: Point, t: Point[]) => {
-    const e1 = sub(t[1], t[0]), e2 = sub(t[2], t[0]), d = sub(q, p), h = cross(d, e2), a = dot(e1, h);
-    if (Math.abs(a) < 1e-300) return;
-    const f = 1 / a, s = sub(p, t[0]), u = f * dot(s, h); if (u < 0 || u > 1) return;
-    const qq = cross(s, e1), v = f * dot(d, qq); if (v < 0 || u + v > 1) return;
-    const w = f * dot(e2, qq); if (w < 0 || w > 1) return;
-    out.push(add(p, scale(d, w)));
-  };
-  for (let i = 0; i < 3; i++) { edgeTri(t1[i], t1[(i + 1) % 3], t2); edgeTri(t2[i], t2[(i + 1) % 3], t1); }
-  return out;
+function edgeTriCrossing(
+  px: number, py: number, pz: number, qx: number, qy: number, qz: number,
+  t0x: number, t0y: number, t0z: number,
+  t1x: number, t1y: number, t1z: number,
+  t2x: number, t2y: number, t2z: number,
+  out: Point[],
+): void {
+  const e1x = t1x - t0x, e1y = t1y - t0y, e1z = t1z - t0z;
+  const e2x = t2x - t0x, e2y = t2y - t0y, e2z = t2z - t0z;
+  const dx = qx - px, dy = qy - py, dz = qz - pz;
+  const hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+  const a = e1x * hx + e1y * hy + e1z * hz;
+  if (Math.abs(a) < 1e-300) return;
+  const f = 1 / a;
+  const sx = px - t0x, sy = py - t0y, sz = pz - t0z;
+  const u = f * (sx * hx + sy * hy + sz * hz);
+  if (u < 0 || u > 1) return;
+  const qqx = sy * e1z - sz * e1y, qqy = sz * e1x - sx * e1z, qqz = sx * e1y - sy * e1x;
+  const v = f * (dx * qqx + dy * qqy + dz * qqz);
+  if (v < 0 || u + v > 1) return;
+  const w = f * (e2x * qqx + e2y * qqy + e2z * qqz);
+  if (w < 0 || w > 1) return;
+  out.push([px + dx * w, py + dy * w, pz + dz * w]);
+}
+function triangleCrossings(t1: Point[], t2: Point[], out: Point[]): void {
+  out.length = 0;
+  const a0 = t1[0], a1 = t1[1], a2 = t1[2];
+  const b0 = t2[0], b1 = t2[1], b2 = t2[2];
+  const a0x = a0[0], a0y = a0[1], a0z = a0[2], a1x = a1[0], a1y = a1[1], a1z = a1[2], a2x = a2[0], a2y = a2[1], a2z = a2[2];
+  const b0x = b0[0], b0y = b0[1], b0z = b0[2], b1x = b1[0], b1y = b1[1], b1z = b1[2], b2x = b2[0], b2y = b2[1], b2z = b2[2];
+  edgeTriCrossing(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, out);
+  edgeTriCrossing(b0x, b0y, b0z, b1x, b1y, b1z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, out);
+  edgeTriCrossing(a1x, a1y, a1z, a2x, a2y, a2z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, out);
+  edgeTriCrossing(b1x, b1y, b1z, b2x, b2y, b2z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, out);
+  edgeTriCrossing(a2x, a2y, a2z, a0x, a0y, a0z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, out);
+  edgeTriCrossing(b2x, b2y, b2z, b0x, b0y, b0z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, out);
 }
 
 /** All intersection chains of two patches within their boxes. `step` is the marching step in mm. */
 interface GridTriangle { readonly pts: Point[]; readonly uv: XY[]; readonly min: Point; readonly max: Point }
-/** A grid's triangles, two a cell (its first corner's diagonal), each with its corners, their parameters and its box. */
-function gridTriangles(G: readonly (readonly { p: XY; x: Point }[])[], n: number): GridTriangle[] {
+/** Flat (n+1)x(n+1) patch evaluation grid: 5 doubles per sample [u, v, x, y, z] + AABB + extent from (0,0). */
+interface FlatPatchGrid {
+  readonly data: Float64Array;
+  readonly min: Point;
+  readonly max: Point;
+  readonly extent: number;
+}
+const patchGridCache = new WeakMap<Patch, { n: number; u0: number; v0: number; u1: number; v1: number; grid: FlatPatchGrid }>();
+/** A grid's triangles overlapping the partner box [ox0,oy0,oz0]..[ox1,oy1,oz1], allocated only when they overlap. */
+function gridTrianglesInBox(
+  data: Float64Array, n: number,
+  ox0: number, oy0: number, oz0: number, ox1: number, oy1: number, oz1: number,
+): GridTriangle[] {
   const out: GridTriangle[] = [];
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-    const c00 = G[i][j], c10 = G[i + 1][j], c11 = G[i + 1][j + 1], c01 = G[i][j + 1];
-    out.push(gridTriangle(c00, c10, c11), gridTriangle(c00, c11, c01));
+  const stride = (n + 1) * 5;
+  const pushIf = (o0: number, o1: number, o2: number) => {
+    const ax = data[o0 + 2], ay = data[o0 + 3], az = data[o0 + 4];
+    const bx = data[o1 + 2], by = data[o1 + 3], bz = data[o1 + 4];
+    const cx = data[o2 + 2], cy = data[o2 + 3], cz = data[o2 + 4];
+    const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+    if (minX > ox1) return;
+    const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+    if (maxX < ox0) return;
+    const minY = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
+    if (minY > oy1) return;
+    const maxY = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
+    if (maxY < oy0) return;
+    const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+    if (minZ > oz1) return;
+    const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+    if (maxZ < oz0) return;
+    out.push({
+      pts: [[ax, ay, az], [bx, by, bz], [cx, cy, cz]],
+      uv: [[data[o0], data[o0 + 1]], [data[o1], data[o1 + 1]], [data[o2], data[o2 + 1]]],
+      min: [minX, minY, minZ],
+      max: [maxX, maxY, maxZ],
+    });
+  };
+  for (let i = 0; i < n; i++) {
+    const row0 = i * stride, row1 = row0 + stride;
+    for (let j = 0; j < n; j++) {
+      const c00 = row0 + j * 5, c10 = row1 + j * 5, c11 = c10 + 5, c01 = c00 + 5;
+      pushIf(c00, c10, c11);
+      pushIf(c00, c11, c01);
+    }
   }
   return out;
-}
-function gridTriangle(a: { p: XY; x: Point }, b: { p: XY; x: Point }, c: { p: XY; x: Point }): GridTriangle {
-  const A = a.x, B = b.x, C = c.x;
-  return { pts: [A, B, C], uv: [a.p, b.p, c.p], min: [Math.min(A[0], B[0], C[0]), Math.min(A[1], B[1], C[1]), Math.min(A[2], B[2], C[2])], max: [Math.max(A[0], B[0], C[0]), Math.max(A[1], B[1], C[1]), Math.max(A[2], B[2], C[2])] };
 }
 const boxesMeet = (t: { min: Point; max: Point }, b: { min: Point; max: Point }, tol: number) =>
   t.max[0] >= b.min[0] - tol && t.min[0] <= b.max[0] + tol && t.max[1] >= b.min[1] - tol && t.min[1] <= b.max[1] + tol && t.max[2] >= b.min[2] - tol && t.min[2] <= b.max[2] + tol;
@@ -283,45 +342,50 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       throw new SurfaceIntersectionError('patch domains must have finite ordered bounds');
     }
   }
-  const gridOf = (P: Patch) => { const [[u0, v0], [u1, v1]] = P.box, pts: { p: XY; x: Point }[][] = [];
+  const gridOf = (P: Patch): FlatPatchGrid => {
+    const [[u0, v0], [u1, v1]] = P.box;
+    const hit = patchGridCache.get(P);
+    if (hit && hit.n === n && hit.u0 === u0 && hit.v0 === v0 && hit.u1 === u1 && hit.v1 === v1) return hit.grid;
+    const du = u1 - u0, dv = v1 - v0, count = (n + 1) * (n + 1);
+    const data = new Float64Array(count * 5);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    let o0x = 0, o0y = 0, o0z = 0, ext = 0, off = 0;
     for (let i = 0; i <= n; i++) {
-      const row: { p: XY; x: Point }[] = [];
+      const pu = u0 + du * i / n;
       for (let j = 0; j <= n; j++) {
-        const p: XY = [u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * j / n];
-        if (!p.every(Number.isFinite)) throw new SurfaceIntersectionError('grid parameters must be finite');
-        const x = P.at(p);
+        const pv = v0 + dv * j / n;
+        if (!(Number.isFinite(pu) && Number.isFinite(pv))) throw new SurfaceIntersectionError('grid parameters must be finite');
+        _uv[0] = pu; _uv[1] = pv;
+        const x = P.at(_uv);
         if (!x || x.length !== 3 || !Number.isFinite(x[0]) || !Number.isFinite(x[1]) || !Number.isFinite(x[2])) {
           throw new SurfaceIntersectionError('patch grid evaluation must return a finite 3D point');
         }
-        row.push({ p, x });
+        const px = x[0], py = x[1], pz = x[2];
+        data[off] = pu; data[off + 1] = pv; data[off + 2] = px; data[off + 3] = py; data[off + 4] = pz;
+        if (off === 0) { o0x = px; o0y = py; o0z = pz; }
+        else {
+          const d = Math.hypot(px - o0x, py - o0y, pz - o0z);
+          if (d > ext) ext = d;
+        }
+        if (px < x0) x0 = px; if (px > x1) x1 = px;
+        if (py < y0) y0 = py; if (py > y1) y1 = py;
+        if (pz < z0) z0 = pz; if (pz > z1) z1 = pz;
+        off += 5;
       }
-      pts.push(row);
     }
-    return pts;
+    const grid: FlatPatchGrid = { data, min: [x0, y0, z0], max: [x1, y1, z1], extent: ext };
+    patchGridCache.set(P, { n, u0, v0, u1, v1, grid });
+    return grid;
   };
   const GA = gridOf(A), GB = gridOf(B);
   // No chain is longer than a few times both patches' size.
-  const extent = (G: { x: Point }[][]) => { let m = 0; for (const row of G) for (const c of row) m = Math.max(m, len(sub(c.x, G[0][0].x))); return m; };
-  const maxSteps = Math.min(20000, Math.ceil(8 * (extent(GA) + extent(GB)) / h) + 100);
-  // Compute grid boxes first so disjoint patches skip triangle allocation & pair tests altogether.
-  const boxOfGrid = (G: readonly (readonly { x: Point }[])[]): { min: Point; max: Point } => {
-    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-    for (let i = 0; i < G.length; i++) {
-      const row = G[i];
-      for (let j = 0; j < row.length; j++) {
-        const p = row[j].x;
-        if (p[0] < x0) x0 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[2] < z0) z0 = p[2];
-        if (p[0] > x1) x1 = p[0]; if (p[1] > y1) y1 = p[1]; if (p[2] > z1) z1 = p[2];
-      }
-    }
-    return { min: [x0, y0, z0], max: [x1, y1, z1] };
-  };
-  const bA = boxOfGrid(GA), bB = boxOfGrid(GB);
+  const maxSteps = Math.min(20000, Math.ceil(8 * (GA.extent + GB.extent) / h) + 100);
+  const bA = GA, bB = GB;
   // Facet crossings, refined onto both surfaces only when reached (most lie on a chain traced by then).
   const raw: { x: Point; ua: XY; ub: XY }[] = [];
   if (boxesMeet(bA, bB, tol)) {
-    const TA = gridTriangles(GA, n).filter(t => boxesMeet(t, bB, tol));
-    const TB = gridTriangles(GB, n).filter(t => boxesMeet(t, bA, tol));
+    const TA = gridTrianglesInBox(GA.data, n, bB.min[0] - tol, bB.min[1] - tol, bB.min[2] - tol, bB.max[0] + tol, bB.max[1] + tol, bB.max[2] + tol);
+    const TB = gridTrianglesInBox(GB.data, n, bA.min[0] - tol, bA.min[1] - tol, bA.min[2] - tol, bA.max[0] + tol, bA.max[1] + tol, bA.max[2] + tol);
     if (TA.length && TB.length) {
       // Sweep-and-prune along TB's widest axis with prefix-max pruning; sort matched indices back into
       // original TB order so raw seeds are emitted in the exact same order (bit-identical).
@@ -341,6 +405,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         tbPrefixMax[k] = runMax;
       }
       const hits: number[] = [];
+      const crossingsBuf: Point[] = [];
       for (let ia = 0; ia < TA.length; ia++) {
         const a = TA[ia];
         const aMin0 = a.min[0] - tol, aMax0 = a.max[0] + tol;
@@ -360,14 +425,22 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         }
         if (!hits.length) continue;
         if (hits.length > 1) hits.sort((x, y) => x - y);
-        const na = cross(sub(a.pts[1], a.pts[0]), sub(a.pts[2], a.pts[0]));
-        const naLen = len(na);
+        const ap0 = a.pts[0], ap1 = a.pts[1], ap2 = a.pts[2];
+        const au0 = ap1[0] - ap0[0], au1 = ap1[1] - ap0[1], au2 = ap1[2] - ap0[2];
+        const av0 = ap2[0] - ap0[0], av1 = ap2[1] - ap0[1], av2 = ap2[2] - ap0[2];
+        const nax = au1 * av2 - au2 * av1, nay = au2 * av0 - au0 * av2, naz = au0 * av1 - au1 * av0;
+        const naLen = Math.hypot(nax, nay, naz);
         for (let hIdx = 0; hIdx < hits.length; hIdx++) {
           const b = TB[hits[hIdx]];
           // Facets nearly parallel are a tangency or one surface twice: no curve to trace there.
-          const nb = cross(sub(b.pts[1], b.pts[0]), sub(b.pts[2], b.pts[0]));
-          if (len(cross(na, nb)) <= 1e-4 * naLen * len(nb)) continue;
-          for (const x of triangleCrossings(a.pts, b.pts)) raw.push({ x, ua: a.uv[0], ub: b.uv[0] });
+          const bp0 = b.pts[0], bp1 = b.pts[1], bp2 = b.pts[2];
+          const bu0 = bp1[0] - bp0[0], bu1 = bp1[1] - bp0[1], bu2 = bp1[2] - bp0[2];
+          const bv0 = bp2[0] - bp0[0], bv1 = bp2[1] - bp0[1], bv2 = bp2[2] - bp0[2];
+          const nbx = bu1 * bv2 - bu2 * bv1, nby = bu2 * bv0 - bu0 * bv2, nbz = bu0 * bv1 - bu1 * bv0;
+          const nbLen = Math.hypot(nbx, nby, nbz);
+          if (Math.hypot(nay * nbz - naz * nby, naz * nbx - nax * nbz, nax * nby - nay * nbx) <= 1e-4 * naLen * nbLen) continue;
+          triangleCrossings(a.pts, b.pts, crossingsBuf);
+          for (let ci = 0; ci < crossingsBuf.length; ci++) raw.push({ x: crossingsBuf[ci], ua: a.uv[0], ub: b.uv[0] });
         }
       }
     }
@@ -396,23 +469,35 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     chainBvhs.push(Bvh3.fromBoxes(boxes, count));
   };
   const near = (x: Point, r: number): boolean => {
-    const r2 = 2 * r;
+    const r2 = 2 * r, xx = x[0], xy = x[1], xz = x[2];
     for (let ci = 0; ci < chains.length; ci++) {
       const pts = chains[ci].points;
-      if (chainBvhs[ci].queryPointAny(x[0], x[1], x[2], r2, i => {
+      if (chainBvhs[ci].queryPointAny(xx, xy, xz, r2, i => {
         const p = pts[i];
-        if (len(sub(p, x)) <= r2) return true;
+        const px = p[0], py = p[1], pz = p[2];
+        if (Math.hypot(px - xx, py - xy, pz - xz) <= r2) return true;
         const q = pts[i + 1];
         if (!q) return false;
-        const d = sub(q, p), t = Math.max(0, Math.min(1, dot(sub(x, p), d) / (dot(d, d) || 1)));
-        return len(sub(add(p, scale(d, t)), x)) <= r;
+        const dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
+        const dd = dx * dx + dy * dy + dz * dz;
+        const t = dd > 0 ? Math.max(0, Math.min(1, ((xx - px) * dx + (xy - py) * dy + (xz - pz) * dz) / dd)) : 0;
+        return Math.hypot(px + dx * t - xx, py + dy * t - xy, pz + dz * t - xz) <= r;
       })) return true;
     }
     return false;
   };
   const covered = (x: Point) => near(x, h);
   // Given points first: each from the nearest grid point of either patch.
-  const nearest = (G: { p: XY; x: Point }[][], x: Point) => { let best = G[0][0]; for (const row of G) for (const c of row) if (len(sub(c.x, x)) < len(sub(best.x, x))) best = c; return best.p; };
+  const nearest = (G: FlatPatchGrid, x: Point): XY => {
+    const data = G.data, xx = x[0], xy = x[1], xz = x[2];
+    let bestOff = 0, bestD2 = Infinity;
+    for (let off = 0; off < data.length; off += 5) {
+      const dx = data[off + 2] - xx, dy = data[off + 3] - xy, dz = data[off + 4] - xz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) { bestD2 = d2; bestOff = off; }
+    }
+    return [data[bestOff], data[bestOff + 1]];
+  };
   function* seeds() {
     for (const x of options.seeds ?? []) {
       const s = onBoth(A, B, project(A, x, nearest(GA, x)), project(B, x, nearest(GB, x)));
