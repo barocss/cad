@@ -54,3 +54,66 @@ export function geometryScaleMM(...pointLists: readonly (readonly (readonly numb
   for (const list of pointLists) for (const point of list) for (const value of point) scale = Math.max(scale, Math.abs(value));
   return scale;
 }
+
+/**
+ * Semantic tolerance multipliers for analytic B-rep Booleans, anchored to `baseTol = 10 × linearToleranceMM(scaleMM)`.
+ * Replaces scattered ad-hoc numeric factors (`10*tol`, `20*tol`, `50*tol`, `100*tol`, `300*tol`, `1000*tol`).
+ */
+export const BooleanToleranceFactors = Object.freeze({
+  baseFromLinear: 10,
+  solve: 1e-3,
+  boundaryBisect: 1e-2,
+  edgeFit: 0.25,
+  curveSnap: 10,
+  vertexMerge: 20,
+  marchStepMin: 50,
+  march: 100,
+  marchEndSnap: 300,
+  broadPhasePad: 1000,
+});
+
+/** Named semantic tolerances derived from `CadNumericPolicy` for analytic B-rep Booleans. */
+export interface BooleanTolerances {
+  /** Base boolean modeling tolerance (`10 × linearToleranceMM(scaleMM)`). */
+  readonly baseTol: number;
+  /** Exact curve recognition and Newton residual solve tolerance (`baseTol × 1e-3`). */
+  readonly solveTol: number;
+  /** Boundary-run bisection refinement tolerance (`baseTol × 1e-2`). */
+  readonly boundaryBisectTol: number;
+  /** Default cubic edge fit tolerance (`baseTol / 4`). */
+  readonly edgeFitTol: number;
+  /** Curve/boundary proximity, region location, and pole proximity tolerance (`10 × baseTol`). */
+  readonly curveSnapTol: number;
+  /** Stitch vertex merge radius, planar self-touch check, and ray region-box pad (`20 × baseTol`). */
+  readonly vertexMergeTol: number;
+  /** Minimum surface–surface marching step floor (`50 × baseTol`). */
+  readonly marchStepMinTol: number;
+  /** Marching convergence, cylinder seam width, ring-end aliasing, and face-name key tie-break (`100 × baseTol`). */
+  readonly marchTol: number;
+  /** Marched cut endpoint snap-to-boundary-crossing reach (`300 × baseTol`). */
+  readonly marchEndSnapTol: number;
+  /** Conservative broad-phase culling pad (patch clearance, far-face skip, self-touch step, pole overshoot) (`1000 × baseTol`). */
+  readonly broadPhasePadTol: number;
+}
+
+/** Derive semantic analytic-Boolean tolerances from a precomputed base tolerance. */
+export function booleanTolerancesFromBase(baseTol: number): BooleanTolerances {
+  const f = BooleanToleranceFactors;
+  return {
+    baseTol,
+    solveTol: baseTol * f.solve,
+    boundaryBisectTol: baseTol * f.boundaryBisect,
+    edgeFitTol: baseTol * f.edgeFit,
+    curveSnapTol: baseTol * f.curveSnap,
+    vertexMergeTol: baseTol * f.vertexMerge,
+    marchStepMinTol: baseTol * f.marchStepMin,
+    marchTol: baseTol * f.march,
+    marchEndSnapTol: baseTol * f.marchEndSnap,
+    broadPhasePadTol: baseTol * f.broadPhasePad,
+  };
+}
+
+/** Derive semantic analytic-Boolean tolerances from `CadNumericPolicy` at the inputs' coordinate scale. */
+export function booleanTolerancesMM(scaleMM: number): BooleanTolerances {
+  return booleanTolerancesFromBase(linearToleranceMM(scaleMM) * BooleanToleranceFactors.baseFromLinear);
+}

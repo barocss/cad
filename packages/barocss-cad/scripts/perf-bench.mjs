@@ -95,6 +95,66 @@ const roundedPlateBosses = n => { const f = [{ id: 's', kind: 'sketch', profile:
   const e = out(f, 'p').brep.edges.map(x => x.name).filter(x => x && /top/.test(x))[0]; f.push({ id: 'r', kind: 'fillet', target: 'p', edges: [e], radius: 2 }); let last = 'r';
   for (let k = 0; k < n; k++) { f.push({ id: `c${k}s`, kind: 'sketch', profile: 'circle', plane: { origin: [0, 0, 8], normal: [0, 0, 1], xAxis: [1, 0, 0] }, center: [10 + 10 * Math.floor(k / 2), k % 2 ? 22 : 8], radius: 3 }, { id: `c${k}`, kind: 'extrude', sketch: `c${k}s`, height: 6 }, { id: `b${k}`, kind: 'union', target: last, tool: `c${k}` }); last = `b${k}`; }
   return [f, last]; };
+// A filleted plate with a rows×cols grid of patterned holes, each cut through the general analytic Boolean (#913).
+const roundedPlatePatternedHoles = (rows, cols) => {
+  const f = [{ id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10 * cols + 10, 10 * rows + 10] }, { id: 'p', kind: 'extrude', sketch: 's', height: 8 }];
+  const e = out(f, 'p').brep.edges.map(x => x.name).filter(x => x && /top/.test(x))[0];
+  f.push({ id: 'r', kind: 'fillet', target: 'p', edges: [e], radius: 2 });
+  let last = 'r', k = 0;
+  for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+    const h = `h${k++}`;
+    f.push({ id: h, kind: 'hole', target: last, center: [10 + 10 * col, 10 + 10 * row], radius: 2.5 });
+    last = h;
+  }
+  return [f, last];
+};
+// Two multi-hole patterned plates combined through a single high-face-count analytic Boolean (A × B + classify BVH).
+const patternedPlatesBoolean = (rows, cols) => {
+  let pair;
+  const run = ([left, right]) => K.booleanAnalytic(left, right, 'union', { id: 'patterned_union' });
+  run.prepare = () => {
+    if (!pair) {
+      const [fA, lastA] = roundedPlatePatternedHoles(rows, cols);
+      const w = 10 * cols + 10, h = 10 * rows + 10;
+      const fB = [
+        { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [w - 15, 0], max: [2 * w - 15, h] },
+        { id: 'bp', kind: 'extrude', sketch: 'bs', height: 8, from: 4 },
+      ];
+      const eB = out(fB, 'bp').brep.edges.map(x => x.name).filter(x => x && /top/.test(x))[0];
+      fB.push({ id: 'br', kind: 'fillet', target: 'bp', edges: [eB], radius: 2 });
+      let lastB = 'br', k = 0;
+      for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+        const id = `bh${k++}`;
+        fB.push({ id, kind: 'hole', target: lastB, center: [w - 5 + 10 * col, 10 + 10 * row], radius: 2.5 });
+        lastB = id;
+      }
+      pair = [out(fA, lastA).brep, out(fB, lastB).brep];
+    }
+    return pair;
+  };
+  run.batch = 1;
+  run.warmup = 1;
+  return run;
+};
+// A plate with a rows×cols grid of revolved conical pockets cut sequentially through analytic Boolean (#913).
+const conicalPockets = (rows, cols) => {
+  const f = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [12 * cols + 12, 12 * rows + 12] },
+    { id: 'p', kind: 'extrude', sketch: 's', height: 10 },
+  ];
+  let last = 'p', k = 0;
+  for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+    const cx = 12 + 12 * col, cy = 12 + 12 * row;
+    f.push(
+      { id: `sk${k}`, kind: 'sketch', profile: 'polygon', plane: { origin: [cx, cy, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, points: [[0.5, 4], [2.0, 4], [3.5, 11], [0.5, 11]] },
+      { id: `rv${k}`, kind: 'revolve', sketch: `sk${k}`, axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: `cut${k}`, kind: 'difference', target: last, tool: `rv${k}` },
+    );
+    last = `cut${k}`;
+    k++;
+  }
+  return [f, last];
+};
 const reliefCase = mode => out([
   { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
   { id: 'p', kind: 'extrude', sketch: 's', height: 10 },
@@ -213,6 +273,11 @@ const CASES = {
   'rounded-plate-bosses-12': () => { const [f, last] = roundedPlateBosses(12); return out(f, last).brep; },
   'rounded-plate-bosses-24': () => { const [f, last] = roundedPlateBosses(24); return out(f, last).brep; },
   'rounded-plate-bosses-48': () => { const [f, last] = roundedPlateBosses(48); return out(f, last).brep; },
+  'patterned-holes-36': () => { const [f, last] = roundedPlatePatternedHoles(6, 6); return out(f, last).brep; },
+  'patterned-holes-54': () => { const [f, last] = roundedPlatePatternedHoles(6, 9); return out(f, last).brep; },
+  'patterned-plates-boolean-50': patternedPlatesBoolean(5, 5),
+  'conical-pockets-36': () => { const [f, last] = conicalPockets(6, 6); return out(f, last).brep; },
+  'conical-pockets-50': () => { const [f, last] = conicalPockets(5, 10); return out(f, last).brep; },
   'tilted-boxes-48': () => { const [f, last] = boxes48(); return out(f, last).brep; },
   'tilted-boxes-24': () => { const [f, last] = boxes24(); return out(f, last).brep; },
   'tee90-edge-fillet': () => { const t = tee(90), j = out(t, 'u').brep.edges.map(e => e.name).filter(x => x && /m\.side0/.test(x) && /b\.side0/.test(x)); return out([...t, { id: 'f', kind: 'fillet', target: 'u', edges: j, radius: 2 }], 'f').brep; },
