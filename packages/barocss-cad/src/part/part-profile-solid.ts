@@ -152,7 +152,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
             return fail('INPUT', `loft: sections[${i}] needs a sketch and z height for two guides`);
           const sketch = ref(sec.sketch, 'sketch').result;
           if (sketch.kind !== 'sketch') return fail('REFERENCE', `${sec.sketch} is not a sketch`);
-          if (sketch.regions?.length || sketch.holes?.length) return fail('CAPABILITY', 'loft: two-guide sections need one rectangle without holes');
+          if (sketch.regions?.length || sketch.holes?.length) return fail('CAPABILITY', 'loft: two-guide sections need one closed loop without holes');
           return { z: dim(sec.z as CadPartDim, `sections[${i}].z`), sketch };
         });
         const frame = sections[0].sketch.frame;
@@ -160,11 +160,12 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           (frame && !frame.m.every((x, i) => x === (i % 4 === 0 ? 1 : 0))))
           fail('INPUT', 'loft: two guides need a common world XY sketch frame');
         const [x, y, z] = frame?.o ?? [0, 0, 0];
-        const placedSections = sections.map(s => ({ z: s.z + z, profile: s.sketch.outer.map((seg): ProfileSegmentInput => {
-          if (seg.kind !== 'line') return fail('CAPABILITY', 'loft: two-guide sections need four-line rectangles');
+        const placedSections = sections.map(s => ({ z: s.z + z, profile: s.sketch.outer.map((seg): ProfileSegmentInput => (
           // Place sections in world coordinates once. The two guides keep their authored world-mm controls.
-          return { kind: 'line', start: [seg.start[0] + x, seg.start[1] + y] };
-        }) }));
+          seg.kind === 'line'
+            ? { kind: 'line', start: [seg.start[0] + x, seg.start[1] + y] }
+            : { kind: 'arc', start: [seg.start[0] + x, seg.start[1] + y], center: [seg.center[0] + x, seg.center[1] + y], direction: seg.direction }
+        )) }));
         const tags = sections[0].sketch.tags?.outer;
         return () => {
           const { brep, mass } = loftSolid({ id: at, name: at, sections: placedSections, guides: f.guides, ...(tags ? { sideTags: tags } : {}) });
@@ -177,7 +178,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
         const framed = (list as unknown[]).map((sec, i) => {
           if (!isRecord(sec) || sec.frame === undefined || sec.z !== undefined) return fail('INPUT', `sections[${i}] need an explicit frame without z`);
-          if (twoGuides && (Object.hasOwn(sec, 'z') || Object.hasOwn(sec, 'profile')))
+          if (twoGuides && Object.hasOwn(sec, 'z'))
             return fail('INPUT', 'loft: two guides need framed sketches without z heights');
           if (Object.hasOwn(sec, 'profile')) {
             if (Object.hasOwn(sec, 'sketch') || !isRecord(sec.profile) || sec.profile.kind !== 'ellipse') return fail('INPUT', `sections[${i}] must provide an ellipse profile or a sketch, never both`);

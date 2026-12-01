@@ -18,7 +18,7 @@ const same = (a: readonly number[], b: readonly number[]) => a.length === b.leng
 const limit = ExtrudedProfileLimits.coordinateMM;
 
 /** No rounded split may replace an authored quadratic control. */
-function midpoint(a: number, b: number, fail: Fail): number {
+export function exactDyadicMidpoint(a: number, b: number, fail: Fail): number {
   const middle = (a + b) / 2, x = binary64Dyadic(a), y = binary64Dyadic(b), m = binary64Dyadic(middle);
   const exponent = Math.max(x.k, y.k, m.k);
   if ((x.m << BigInt(exponent - x.k)) + (y.m << BigInt(exponent - y.k)) !== 2n * (m.m << BigInt(exponent - m.k)))
@@ -26,8 +26,8 @@ function midpoint(a: number, b: number, fail: Fail): number {
   return middle;
 }
 
-function split(points: Controls, fail: Fail): [Controls, Controls] {
-  const half = (a: Point, b: Point): Point => a.map((x, i) => midpoint(x, b[i], fail)) as Point;
+export function splitQuadraticGuideExact(points: Controls, fail: Fail): [Controls, Controls] {
+  const half = (a: Point, b: Point): Point => a.map((x, i) => exactDyadicMidpoint(x, b[i], fail)) as Point;
   const left = half(points[0], points[1]), right = half(points[1], points[2]), centre = half(left, right);
   const copy = (p: Point): Point => [...p];
   return [[copy(points[0]), left, copy(centre)], [centre, right, copy(points[2])]];
@@ -61,7 +61,7 @@ function exactMiddleCap(brep: Brep, name: string, points: readonly Point[], norm
 }
 
 /** Positive polynomial weights keep each complete span on its own side of the shared cap. */
-function staysInSlab(brep: Brep, lo: number, hi: number): boolean {
+export function staysInSlab(brep: Brep, lo: number, hi: number): boolean {
   const inside = (p: readonly number[]) => p.length === 3 && p.every(x => Number.isFinite(x) && Math.abs(x) <= limit)
     && p[2] >= lo && p[2] <= hi;
   return brep.vertices.every(vertex => inside(vertex.point))
@@ -86,7 +86,7 @@ export function threeSectionTwoGuideLoft(input: LoftInput, buildSpan: SpanBuilde
     return fail('need both quadratic guides to have height controls at the lower, middle and upper stations');
   if (!(source[1][1][0] - source[0][1][0] >= ExtrudedProfileLimits.minimumLengthMM))
     return fail('guide 2 must stay to the right of guide 1 by a positive full-guide control gap');
-  const halves = source.map(points => split(points, fail));
+  const halves = source.map(points => splitQuadraticGuideExact(points, fail));
   if (!same(halves[0][0][2], middle.points[0]) || !same(halves[1][0][2], middle.points[1]))
     return fail('need both guides to match the middle rectangle front corners exactly at parameter 1/2');
   const firstTags = input.sideTags;

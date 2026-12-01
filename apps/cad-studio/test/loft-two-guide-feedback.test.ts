@@ -12,6 +12,9 @@ test('two-guide refusals identify the field and repair without changing input', 
     assert.equal(loftTwoGuideFeedback(input)?.field, key);
     assert.match(loftTwoGuideFeedback(input)!.text, /lower and upper/);
     assert.equal(JSON.stringify(input), before);
+    const conicAnchor = index === 1 ? 'min X (-X) conic antipodes' : 'max X (+X) conic antipodes';
+    assert.equal(loftTwoGuideFeedback(state(`loft: two guides require guide ${index} endpoints to exactly match the ${conicAnchor} of both sections`))?.field, key);
+    assert.equal(loftTwoGuideFeedback(state(`loft: two guides require guide ${index} endpoints to exactly match the ${side}, min Y base corners of both sections`))?.field, key);
     assert.equal(loftTwoGuideFeedback(state(`loft: two guides require the middle control of guide ${index} to lie on the section midplane`))?.field, key);
   }
 });

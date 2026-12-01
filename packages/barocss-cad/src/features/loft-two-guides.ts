@@ -3,11 +3,16 @@ import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.
 import { gauss } from '../core/quadrature.js';
 import { registerTwoGuideLoftDisplay } from '../internal/two-guide-loft-display.js';
 import type { Curve, Point } from '../types.js';
-import { capSurface, ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
+import { capSurface, ExtrudedProfileLimits, type XY } from './extruded-profile-solid.js';
 import { admitLoftCommonFrame, loftFrameLocal, loftFramePoint, placeLoftInFrame } from './loft-common-frame.js';
 import type { LoftInput, LoftQuadraticGuide, LoftSectionInput } from './loft.js';
 import { twoGuideRectangle } from './loft-two-guide-rectangle.js';
 import { threeSectionTwoGuideLoft } from './loft-three-section-two-guides.js';
+import {
+  buildTwoGuideConicLoft, buildTwoGuideMixedLoft, buildTwoGuidePolygonLoft,
+  classifyTwoGuideSections, shiftFramedTwoGuideSection, threeSectionTwoGuideProfileLoft,
+  type TwoGuideProfileFamily,
+} from './loft-two-guide-profiles.js';
 
 const linearKnots = [0, 0, 1, 1], quadraticKnots = [0, 0, 0, 1, 1, 1], cubicKnots = [0, 0, 0, 0, 1, 1, 1, 1];
 const corners = [0, 1, 2, 3], G5 = gauss(5), G7 = gauss(7);
@@ -33,7 +38,18 @@ function middleControl(value: unknown, index: number, start: Point, end: Point):
   return [...points[1]] as Point;
 }
 
-/** The four upright curves share the same affine height. Each slice is a rectangle with a linearly varying aspect ratio. */
+function dispatchTwoGuide(family: TwoGuideProfileFamily, input: LoftInput, guides: NonNullable<LoftInput['guides']>, three: boolean) {
+  if (family === 'rectangle') {
+    return three ? threeSectionTwoGuideLoft({ ...input, guides }, buildTwoGuideLoft, guideControls, fail)
+      : buildTwoGuideLoft(input, guides);
+  }
+  if (three) return threeSectionTwoGuideProfileLoft(family, { ...input, guides }, guideControls, fail);
+  if (family === 'conic') return buildTwoGuideConicLoft(input, guides, guideControls, fail);
+  if (family === 'polygon') return buildTwoGuidePolygonLoft(input, guides, guideControls, fail);
+  return buildTwoGuideMixedLoft(input, guides, guideControls, fail);
+}
+
+/** The upright curves share the same affine height across rectangles, conics, convex polygons, or mixed line-and-arc loops. */
 export function twoGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
   if (!Array.isArray(input.guides) || input.guides.length !== 2) return fail('require exactly two quadratic Béziers');
   if (Object.hasOwn(input, 'guide')) return fail('cannot be combined with the single guide');
@@ -41,8 +57,10 @@ export function twoGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (densit
   if (!Array.isArray(input.sections) || (input.sections.length !== 2 && input.sections.length !== 3))
     return fail('require two or three sections');
   const three = input.sections.length === 3;
-  if (!input.sections.some(section => section && Object.hasOwn(section, 'frame')))
-    return three ? threeSectionTwoGuideLoft(input, buildTwoGuideLoft, guideControls, fail) : buildTwoGuideLoft(input, input.guides);
+  if (!input.sections.some(section => section && Object.hasOwn(section, 'frame'))) {
+    const family = classifyTwoGuideSections(input.sections, fail);
+    return dispatchTwoGuide(family, input, input.guides, three);
+  }
 
   const frames = Array.from(input.sections, section => {
     const frame = section?.frame;
@@ -72,29 +90,14 @@ export function twoGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (densit
   const [dx, dy] = three ? [0, 0] : loftFrameLocal({ ...common, origin: normalOrigin }, upper.origin);
   if (!threeOffsets && !loftFramePoint(common, [dx, dy, height]).every((p, i) => p === upper.origin[i]))
     return fail('need to reconstruct the upper frame origin exactly');
-  const inPlaneRectangle = (profile: readonly ProfileSegmentInput[], i: number, origin: Point,
-    shift: XY, z: number, label: string): LoftSectionInput => {
-    // Validate the authored rectangle before carrying its vertices into the lower frame.
-    twoGuideRectangle({ profile, z: 0 }, i, fail);
-    const placed = profile.map((segment: ProfileSegmentInput) => {
-      const [x, y] = segment.start;
-      const start: XY = [x + shift[0], y + shift[1]];
-      const world = loftFramePoint({ ...common, origin }, [x, y, 0]);
-      if (!loftFramePoint(common, [...start, z]).every((p, axis) => p === world[axis]))
-        return fail(`need to reconstruct each ${label} rectangle corner exactly`);
-      return { kind: 'line' as const, start };
-    });
-    return { profile: placed, z };
-  };
+  const family = classifyTwoGuideSections(input.sections, fail);
   const sections = input.sections.map((section, i): LoftSectionInput => {
-    if (!Array.isArray(section.profile))
-      return fail(three ? 'require a four-line rectangle on all three framed sections' : 'require a four-line rectangle on both framed sections');
     if (three) return threeOffsets
-      ? inPlaneRectangle(section.profile, i, frames[i].origin, threeOffsets[i], i * (height / 2), i === 1 ? 'middle' : i === 2 ? 'upper' : 'lower')
-      : { profile: section.profile, z: i * (height / 2) };
-    if (i === 0) return { profile: section.profile, z: 0 };
-    if (dx === 0 && dy === 0) return { profile: section.profile, z: height };
-    return inPlaneRectangle(section.profile, i, upper.origin, [dx, dy], height, 'upper');
+      ? shiftFramedTwoGuideSection(family, section.profile, i, common, frames[i].origin, threeOffsets[i], i * (height / 2), i === 1 ? 'middle' : i === 2 ? 'upper' : 'lower', fail)
+      : { profile: section.profile, z: i * (height / 2) } as LoftSectionInput;
+    if (i === 0) return { profile: section.profile, z: 0 } as LoftSectionInput;
+    if (dx === 0 && dy === 0) return { profile: section.profile, z: height } as LoftSectionInput;
+    return shiftFramedTwoGuideSection(family, section.profile, i, common, upper.origin, [dx, dy], height, 'upper', fail);
   });
   const localGuide = (guide: LoftQuadraticGuide, index: number): LoftQuadraticGuide => {
     const local = (world: Point, z: number): Point => {
@@ -110,10 +113,9 @@ export function twoGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (densit
     return { kind: 'quadratic-bezier', controlPoints: [local(start, 0), local(middle, height / 2), local(end, height)] };
   };
   const guides: NonNullable<LoftInput['guides']> = [localGuide(input.guides[0], 1), localGuide(input.guides[1], 2)];
-  const local = three ? threeSectionTwoGuideLoft({ ...input, sections, guides }, buildTwoGuideLoft, guideControls, fail)
-    : buildTwoGuideLoft({ ...input, sections }, guides);
+  const local = dispatchTwoGuide(family, { ...input, sections }, guides, three);
   const world = placeLoftInFrame(local, common, fail);
-  if (!three) registerTwoGuideLoftDisplay(world.brep);
+  if (family === 'rectangle' && !three) registerTwoGuideLoftDisplay(world.brep);
   return world;
 }
 
