@@ -42,7 +42,7 @@ const indexCache = new WeakMap<readonly ModelNode[], Map<string, number>>();
 const TEXT_INTERNAL = /^(.+)_g(0|[1-9]\d*)_c(0|[1-9]\d*)_(sketch|extrude|union)$/;
 function textOwner(id: string): string | null { return TEXT_INTERNAL.exec(id)?.[1] ?? null; }
 function textInternalOwner(node: ModelNode, id: string): boolean {
-  return node.kind === 'text' || node.kind === 'text-relief' && TEXT_INTERNAL.exec(id)?.[4] === 'sketch';
+  return node.kind === 'text' || ((node.kind === 'text-relief' || node.kind === 'surface-emboss') && TEXT_INTERNAL.exec(id)?.[4] === 'sketch');
 }
 
 /** The authored node of an exact id, a patterned hole, or a strictly formed text component id. */

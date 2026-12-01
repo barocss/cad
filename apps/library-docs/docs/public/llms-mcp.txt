@@ -1280,6 +1280,15 @@ when it is raised. A code raised in several places has more messages than the on
 | `[STRETCH_RANGE]` | `core/error-codes.ts (declared)` | — |
 | `[STRUCTURE]` | `core/error-codes.ts (declared)` | — |
 | `[SUPPORT]` | `core/error-codes.ts (declared)` | — |
+| `[SURFACE_EMBOSS_CREASE]` | `core/error-codes.ts (declared)` | — |
+| `[SURFACE_EMBOSS_DIRECTION]` | `core/error-codes.ts (declared)`, `part` | projection must be "along-direction" or "closest-point" |
+| `[SURFACE_EMBOSS_FACES]` | `core/error-codes.ts (declared)`, `part` | target must name a body |
+| `[SURFACE_EMBOSS_INPUT]` | `core/error-codes.ts (declared)`, `part` | mode must be "emboss", "deboss", or "split-face" |
+| `[SURFACE_EMBOSS_MISS]` | `core/error-codes.ts (declared)` | — |
+| `[SURFACE_EMBOSS_OFF_SURFACE]` | `core/error-codes.ts (declared)` | — |
+| `[SURFACE_EMBOSS_SELF_INTERSECT]` | `core/error-codes.ts (declared)`, `part` | profile loop is collapsed or encloses zero area. |
+| `[SURFACE_EMBOSS_SILHOUETTE]` | `core/error-codes.ts (declared)` | — |
+| `[SURFACE_EMBOSS_UNSUPPORTED_FACE]` | `core/error-codes.ts (declared)` | — |
 | `[SURFACE_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
 | `[SWEEP_BINORMAL]` | `brep`, `core/error-codes.ts (declared)`, `part` | Binormal needs nonzero curvature along the entire rail, including each join. |
 | `[SWEEP_FIXED_FRAME]` | `brep`, `core/error-codes.ts (declared)`, `part` | The fixed direction needs three finite components and nonzero length. |

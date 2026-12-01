@@ -122,6 +122,12 @@ export function captureOp(before: StudioDoc, after: StudioDoc, tool: string, arg
 /** Text and font source records are authored literals, not feature or parameter references. */
 function referenceData(node: ModelNode): ModelNode | Record<string, unknown> {
   const value = node as unknown as Record<string, unknown>;
+  if (value.kind === 'surface-emboss' && isObj(value.text)) {
+    const t = { ...value.text };
+    delete t.text;
+    delete t.font;
+    return { ...value, text: t };
+  }
   if ((value.kind !== 'text' && value.kind !== 'text-relief') || typeof value.text !== 'string' || !isObj(value.font)) return node;
   const out = { ...value }; delete out.text; delete out.font;
   return out;

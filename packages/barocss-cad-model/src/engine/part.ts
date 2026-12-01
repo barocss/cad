@@ -35,9 +35,10 @@ import { mirrorCage, sprocketPitchDiameter, timingPitchDiameter } from '@barocss
 import type { BendTable, BeadSharedComponent, CadPartDocument, CadPartFeature, CadPartFrameOverride, CadPartNameSignature, CadPartSection } from '@barocss/cad';
 import type { Sig } from './references';
 import { frameGeometry, bevelSpiral, prefixDoc } from '../doc/graph';
-import { dimNumber, dimParameterNames, formatDim, holeCentres, isDimLinear, resolveDimTree, type TextNode, type TextReliefNode, type DocPlane, type Dim, type SketchNode, type BodyRef, type FrameOverride, type InlineSection, type MemberSection, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
+import { dimNumber, dimParameterNames, formatDim, holeCentres, isDimLinear, resolveDimTree, type TextNode, type TextReliefNode, type SurfaceEmbossNode, type DocPlane, type Dim, type SketchNode, type BodyRef, type FrameOverride, type InlineSection, type MemberSection, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { rectangularPatternDocumentProblem, textDocumentProblem, textNodeProblem, textReliefNodeProblem } from '../doc/validate';
+import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { shellWallFieldsProblem } from './shellWalls';
 import { bodyKeyFor, bodyNodeOf, featureId, isAssemblyCut, nodeIndexOf, serialOf, withIds } from '../doc/ids';
@@ -326,6 +327,25 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.direction !== undefined ? { direction: [...node.direction] } : {}),
       ...(node.trimToFace !== undefined ? { trimToFace: node.trimToFace } : {}),
       ...expectOf(node, node.faces) };
+    case 'surface-emboss': {
+      if (node.text !== undefined) {
+        throw refusal('BAD_REFERENCE', 'Surface emboss: a text surface-emboss requires complete feature expansion.', { source: 'surface-emboss' });
+      }
+      return {
+        ...at,
+        kind: 'surface-emboss',
+        target: ref(node.parent),
+        faces: [...node.faces],
+        ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+        ...(node.sketches?.length ? { sketches: node.sketches.map(id) } : {}),
+        mode: node.mode,
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.projection !== undefined ? { projection: node.projection } : {}),
+        ...(node.direction !== undefined ? { direction: [...node.direction] as [number, number, number] } : {}),
+        ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}),
+        ...expectOf(node, node.faces),
+      };
+    }
     case 'loft': {
       const guidedOrFramed = Object.hasOwn(node, 'guide') || Object.hasOwn(node, 'guides') || node.sections.some(s => Object.hasOwn(s, 'frame'));
       return { ...at, kind: 'loft',
@@ -642,10 +662,60 @@ function checkTextExpansion(features: readonly CadPartFeature[]): void {
     ids.add(feature.id);
   }
 }
+function surfaceEmbossTextFeatures(node: SurfaceEmbossNode & Pick<ModelNode, 'sigs'>, index: number, available: number): CadPartFeature[] {
+  const problem = surfaceEmbossNodeProblem(node, params) ?? surfaceEmbossOrderProblem(node, index);
+  if (problem) throw refusal('BAD_VALUE', problem, { source: 'surface-emboss' });
+  const tSpec = node.text!;
+  const size = textValue(tSpec.size);
+  const tracking = tSpec.tracking !== undefined ? textValue(tSpec.tracking) : undefined;
+  const font = readFontSource(tSpec.font);
+  const run = buildFontProfiles(font, tSpec.text, { size, tolerance: tSpec.tolerance, ...(tracking !== undefined ? { tracking } : {}) });
+  const at: [number, number] = tSpec.at ? [textValue(tSpec.at[0]), textValue(tSpec.at[1])] : [0, 0];
+  let count = 0;
+  for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
+  if (!count) throw refusal('BAD_VALUE', 'Surface emboss: the scalar text run has no filled component.', { source: 'surface-emboss' });
+  if (count > CadPartLimits.edges) throw refusal('LIMIT', 'Surface emboss: the text run exceeds the native 64-component budget.', { source: 'surface-emboss' });
+  if (count + 1 > available) throw refusal('LIMIT', 'Surface emboss: expanded text components exceed the native 512-feature budget.', { source: 'surface-emboss' });
+  const root = id(index), reserved = new Set<string>(), axes = textAxes(tSpec.plane), features: CadPartFeature[] = [], sketches: string[] = [];
+  for (let i = 0; i < current.length; i++) reserved.add(featureId(current, i));
+  for (let g = 0; g < run.glyphs.length; g++) for (let c = 0; c < run.glyphs[g].components.length; c++) {
+    const component = run.glyphs[g].components[c], holes: FontProfileLine[][] = [];
+    for (let h = 0; h < component.holes.length; h++) holes.push(reliefLoop(component.holes[h], at));
+    const placed: FontProfileComponent = { outer: reliefLoop(component.outer, at), holes };
+    textComponent(placed, 0, axes);
+    const sketch = textInternalId(`${root}_g${g}_c${c}`, 'sketch', reserved);
+    sketches.push(sketch);
+    features.push({
+      id: sketch,
+      kind: 'sketch',
+      profile: 'loop',
+      ...(tSpec.plane ? { plane: tSpec.plane } : {}),
+      segments: placed.outer,
+      ...(holes.length ? { holes } : {}),
+    });
+  }
+  const opFeature = resolveFeatureDims({
+    id: root,
+    kind: 'surface-emboss',
+    target: ref(node.parent),
+    faces: [...node.faces],
+    sketches,
+    mode: node.mode,
+    ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+    ...(node.projection !== undefined ? { projection: node.projection } : {}),
+    ...(node.direction !== undefined ? { direction: [...node.direction] as [number, number, number] } : {}),
+    ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}),
+    ...expectOf(node, node.faces),
+  } as CadPartFeature);
+  features.push(opFeature);
+  return features;
+}
+
 /** A node's kernel features; generated text components remain distinct sketches with local holes. */
 function featuresOf(node: ModelNode, index: number, available: number = CadPartLimits.features): CadPartFeature[] {
   if (node.kind === 'text') return textFeatures(node, index, available);
   if (node.kind === 'text-relief') return textReliefFeatures(node, index, available);
+  if (node.kind === 'surface-emboss' && node.text !== undefined) return surfaceEmbossTextFeatures(node, index, available);
   if (node.kind === 'library') return [...node.features, ...placementOf(node), resolveFeatureDims(featureOf(node, index, current))];
   if (node.kind !== 'hole' || !node.pattern || node.pattern.count <= 1) return [resolveFeatureDims(featureOf(node, index, current))];
   const centres = holeCentres(node.center.map(v => dimNumber(v, params)), node.pattern), base = resolveFeatureDims(featureOf(node, index, current)) as CadPartFeature & { target: string };
@@ -874,7 +944,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   const gone = new Set<number>(), features: CadPartFeature[] = [], prefixEnds = new Map<number, number>();
   const pocketSketches = new Map<number, SketchNode>();
   let hasText = false;
-  for (const node of doc.nodes) if (node.kind === 'text' || node.kind === 'text-relief') { hasText = true; break; }
+  for (const node of doc.nodes) if (node.kind === 'text' || node.kind === 'text-relief' || (node.kind === 'surface-emboss' && node.text !== undefined)) { hasText = true; break; }
   // Only this validated document path may remove a linked sweep's marker for kernel conversion.
   const convert = (node: ModelNode, index: number): CadPartFeature[] => {
     if (node.kind !== 'sweep-curve' || !Object.prototype.hasOwnProperty.call(node, 'routeBundleMember')) return featuresOf(node, index, CadPartLimits.features - features.length);
@@ -1004,6 +1074,19 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     }
     if (node.kind === 'fit-mesh-section') {
       if (node.suppressed || gone.has(node.target.node) || (node.planeRef !== undefined && gone.has(node.planeRef))) { gone.add(i); return; }
+      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+      return;
+    }
+    if (node.kind === 'surface-emboss') {
+      if (node.suppressed) {
+        if (gone.has(node.parent.node)) gone.add(i);
+        else pass(i, node.parent);
+        return;
+      }
+      if (gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch)) || node.sketches?.some(s => gone.has(s))) {
+        gone.add(i);
+        return;
+      }
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }

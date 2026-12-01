@@ -41,6 +41,13 @@ export function renameIds<T>(v: T, ids: ReadonlyMap<string, string>): T {
         && isObj(args?.values) && (Object.hasOwn(args.values, 'pathRevision') || Object.hasOwn(args.values, 'guideRevision'));
       for (const [k, y] of Object.entries(x)) {
         if ((textNode || context === 'text-command-values') && (k === 'text' || k === 'font')) out[k] = copyOpaque(y);
+        else if (x.kind === 'surface-emboss' && k === 'text' && isObj(y)) {
+          const inner = { ...y };
+          const remapped = walk(y) as Record<string, unknown>;
+          if ('text' in inner) remapped.text = copyOpaque(inner.text);
+          if ('font' in inner) remapped.font = copyOpaque(inner.font);
+          out[k] = remapped;
+        }
         else if (x.kind === 'sweep-curve' && k === 'guide') out[k] = copyOpaque(y);
         else if (textCommand && k === 'args') out[str(k)] = walk(y, 'text-command-args');
         else if (context === 'text-command-args' && k === 'values') out[str(k)] = walk(y, 'text-command-values');

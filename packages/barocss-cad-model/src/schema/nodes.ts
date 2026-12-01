@@ -315,6 +315,31 @@ export const TextReliefNodeSchema = NodeExtrasSchema.extend({
   tracking: DimSchema.optional(),
 });
 
+export const SurfaceEmbossTextSpecSchema = z.object({
+  text: z.string().min(1),
+  font: FontSourceSchema,
+  size: DimSchema,
+  at: Dim2Schema.optional(),
+  tracking: DimSchema.optional(),
+  tolerance: FiniteNumberSchema,
+  plane: DocPlaneSchema.optional(),
+}).strict();
+
+export const SurfaceEmbossNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('surface-emboss'),
+  parent: BodyRefSchema,
+  faces: z.array(z.string().min(1)).min(1).max(64),
+  sketch: NonNegativeIntSchema.optional(),
+  sketches: z.array(NonNegativeIntSchema).min(1).optional(),
+  text: SurfaceEmbossTextSpecSchema.optional(),
+  mode: z.enum(['emboss', 'deboss', 'split-face']),
+  depth: DimSchema.optional(),
+  projection: z.enum(['along-direction', 'closest-point']).optional(),
+  direction: Vec3Schema.optional(),
+  tolerance: PositiveNumberSchema.optional(),
+  name: z.string().min(1).optional(),
+});
+
 export const OffsetPlaneRefSchema = z.object({
   body: BodyRefSchema,
   feature: z.string().min(1),
@@ -539,6 +564,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   VentNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
+  SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
   SheetBaseNodeSchema,

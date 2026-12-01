@@ -111,6 +111,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'replace-face': return 'Replace face';
     case 'band-surface': return 'Band surface';
     case 'project-curve': return node.name ? `Project curve · ${node.name}` : `Project curve (${node.mode === 'closest-point' ? 'closest' : 'direction'})`;
+    case 'surface-emboss': {
+      const verb = node.mode === 'emboss' ? 'Surface emboss' : node.mode === 'deboss' ? 'Surface deboss' : 'Surface split';
+      return node.name ? `${verb} · ${node.name}` : node.text ? `${verb} · ${node.text.text}` : verb;
+    }
     case 'text-relief': return `${node.mode === 'emboss' ? 'Text emboss' : 'Text engrave'} · ${node.text}`;
     case 'driven-sketch': return 'Sketch · driven outline';
     case 'rounded-rectangle-inset': return 'Sketch · rounded inset';

@@ -616,7 +616,6 @@ export type {
   MeshSectionFitResult,
 } from './mesh/mesh-section-fit.js';
 export { stlToStep, type StlToStepOptions } from './io/stl-to-step.js';
-
 export {
   ConstructionPlaneError,
   ConstructionPlaneDiagnosticCode,
@@ -646,3 +645,13 @@ export type {
   MidplaneOptions,
   MidplaneResult,
 } from './features/construction-planes.js';
+export { surfaceEmbossOperation, SurfaceEmbossError } from './features/surface-emboss.js';
+export type {
+  SurfaceEmbossMode,
+  SurfaceEmbossProjection,
+  SurfaceEmbossErrorCode,
+  SurfaceEmbossRing,
+  SurfaceEmbossInput,
+  SurfaceEmbossReport,
+  SurfaceEmbossResult,
+} from './features/surface-emboss.js';

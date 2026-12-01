@@ -57,10 +57,10 @@ const _rateD1 = new Float64Array(9);
 function appendAll<T>(dst: T[], src: readonly T[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]);
 }
-function regionRings(region: CurveRegion2): readonly (readonly CurveSegment2[])[] {
+export function regionRings(region: CurveRegion2): readonly (readonly CurveSegment2[])[] {
   return region.holes.length === 0 ? [region.outer] : [region.outer, ...region.holes];
 }
-function maxInputTolerance(...breps: readonly Brep[]): number {
+export function maxInputTolerance(...breps: readonly Brep[]): number {
   let m = 0;
   for (const b of breps) {
     for (const e of b.edges) m = Math.max(m, e.tolerance);
@@ -70,7 +70,7 @@ function maxInputTolerance(...breps: readonly Brep[]): number {
 }
 
 /** A B-rep edge (oriented by a coedge) as a 3D line or arc. */
-function curve3(c: Curve, forward: boolean): Curve3 {
+export function curve3(c: Curve, forward: boolean): Curve3 {
   const [t0, t1] = curveDomain(c), p = evaluateCurve(c, t0), q = evaluateCurve(c, t1);
   if (c.degree === 1 && c.controlPoints.length === 2) return forward ? { kind: 'line', p, q } : { kind: 'line', p: q, q: p };
   const k = circleOf(c);
@@ -81,7 +81,7 @@ function curve3(c: Curve, forward: boolean): Curve3 {
   return { kind: 'arc', c: k.c, n: forward ? n : scale(n, -1), r: k.r, u: unit(sub(from, k.c)), sweep: total };
 }
 /** A 3D curve in a face's 2D domain. */
-function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string): CurveSegment2 {
+export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string): CurveSegment2 {
   const t = tag === undefined ? {} : { tag };
   const s = f.surf;
   // On a general surface every boundary is a curve in the domain; at a pole it takes the free
@@ -483,7 +483,7 @@ function makeLazyGFace(
   return f;
 }
 
-function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false): GFace[] {
+export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false): GFace[] {
   const edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c])), loops = new Map(brep.loops.map(l => [l.id, l]));
   const nativeSource = brep.source.family === 'sweep-curve';
   const owners = nativeSource ? new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))) : undefined;
@@ -1701,7 +1701,7 @@ function rayMissesBox(lo: P3, hi: P3, x: P3, dir: P3, pad: number): boolean {
 }
 
 // ---- the Boolean -------------------------------------------------------------------------------------
-interface Piece { face: GFace; region: CurveRegion2; out: 1 | -1; key: P3 }
+export interface Piece { face: GFace; region: CurveRegion2; out: 1 | -1; key: P3 }
 interface BooleanFaceSource { readonly operand: 0 | 1; readonly faceId: string }
 /** Exhaustive possible sources, not an exact area attribution after coplanar/cylindrical merging. */
 interface BooleanFaceSourceSet { readonly sources: readonly BooleanFaceSource[]; readonly complete: boolean }
@@ -2972,9 +2972,9 @@ function keyOrder(a: P3, b: P3, eps: number): number {
   return 0;
 }
 /** A kept piece that is an input face as it was (`frozen`): its loops and edges are taken from its B-rep, not rebuilt. */
-interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }
+export interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }
 type BrepFaceRecord = Brep['faces'][number];
-function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace): Brep {
+export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace): Brep {
   // (Frozen faces — far from the other operand, kept whole — keep their input loops; their edges are put in first, and a
   // neighbour's boundary along one finds it as a copy of a curve is found. If that does not close up, the whole is rebuilt.)
   if (frozen?.size) { try { return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, frozen, trace); } catch (e) { if (!(e instanceof BrepError)) throw e; } }

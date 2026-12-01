@@ -103,11 +103,12 @@ function opRefs(v: unknown, out: Set<string>, fontsOnly: boolean): void {
   const o = v as Record<string, unknown>;
   const prepared = preparedFontHash(o);
   if (prepared) out.add(prepared);
-  if (o.kind === 'mesh' || o.kind === 'text' || o.kind === 'text-relief') addRefs(o as unknown as ModelNode, out, fontsOnly);
+  if (o.kind === 'mesh' || o.kind === 'text' || o.kind === 'text-relief' || o.kind === 'surface-emboss') addRefs(o as unknown as ModelNode, out, fontsOnly);
   for (const x of Object.values(o)) if (x && typeof x === 'object') opRefs(x, out, fontsOnly);
 }
 function addRefs(n: ModelNode, out: Set<string>, fontsOnly: boolean): void {
   if (n.kind === 'text' || n.kind === 'text-relief') { const hash = fontHash(n.font); if (hash) out.add(hash); }
+  if (n.kind === 'surface-emboss' && n.text) { const hash = fontHash(n.text.font); if (hash) out.add(hash); }
   if (fontsOnly) return;
   if (n.kind === 'mesh' && n.blob) { out.add(n.blob.positions); out.add(n.blob.indices); }
   // (A repair's result: its own blobs, the original kept beside them, D47.)

@@ -42,6 +42,7 @@ import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js'
 import type { BeadReport, EndCapReport, GussetReport, BeadJointRef } from '../frame-sheet/frame-weldment.js';
 import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-section.js';
 import type { ProjectCurveMode, ProjectCurveReport } from '../features/project-curve.js';
+import type { SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossReport } from '../features/surface-emboss.js';
 import type { Curve, Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
@@ -328,6 +329,11 @@ export type CadPartFeature = Base & (
    * producing associative 3D NURBS curves riding on the target surfaces.
    */
   | { readonly kind: 'project-curve'; readonly target: string; readonly faces: readonly string[]; readonly sketch?: string; readonly curves?: readonly RawNurbsPath[]; readonly mode: ProjectCurveMode; readonly direction?: CadPartPoint3; readonly trimToFace?: boolean; readonly tolerance?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /**
+   * Conformal surface emboss, deboss, or split-face of one or more closed 2D sketch profiles onto
+   * analytic curved faces (cylinder, cone, sphere, torus) or freeform NURBS / loft / SubD faces.
+   */
+  | { readonly kind: 'surface-emboss'; readonly target: string; readonly faces: readonly string[]; readonly sketch?: string; readonly sketches?: readonly string[]; readonly mode: SurfaceEmbossMode; readonly depth?: CadPartDim; readonly projection?: SurfaceEmbossProjection; readonly direction?: CadPartPoint3; readonly tolerance?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /**
    * Draft (taper) on chosen side faces along the signed `pull` axis (default: positive Z). Each planar side
    * face turns about its line on the neutral plane by `angle` degrees: positive leans into the material,
@@ -809,6 +815,8 @@ export interface CadPartOutput {
   readonly subd?: SubdSummary;
   /** A band surface's report: patches, closed or open, exactness, the measured boundary deviation (B2). */
   readonly band?: CadBandReport;
+  /** Conformal surface emboss/deboss/split-face report. */
+  readonly surfaceEmboss?: SurfaceEmbossReport;
   /** A decimated mesh's report: triangles before and after, why it stopped, the measured distance both ways (R9, D85). */
   readonly decimate?: DecimateReport;
   /** Recognition summary when converted from a triangle mesh into analytic B-rep faces. */
@@ -890,6 +898,8 @@ export interface Part {
   readonly subd?: SubdSummary;
   /** A band surface's report (B2). */
   readonly band?: CadBandReport;
+  /** Conformal surface emboss/deboss/split-face report. */
+  readonly surfaceEmboss?: SurfaceEmbossReport;
   readonly decimate?: DecimateReport;
   readonly recognition?: MeshToCadReport;
   readonly fillet?: readonly FilletReport[];
