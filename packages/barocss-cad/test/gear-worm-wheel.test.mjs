@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { throatedWormWheel, checkThroatedWormPair, checkPlacedThroatedPair, checkWormPair, wormWheelSpec, evaluateCadPart, isGearError, checkBrep, brepMassProperties, exportStep, importStep, evaluateSurface, surfaceDomain, outputOf, checkOutput } from '../dist/index.js';
+import { throatedWormWheel, checkThroatedWormPair, checkPlacedThroatedPair, checkWormPair, wormWheelSpec, evaluateCadPart, isGearError, checkBrep, brepMassProperties, exportStep, importStep, evaluateSurface, surfaceDomain, outputOf, checkOutput, tessellateBrep, loadCadPart, saveCadPart } from '../dist/index.js';
 
 // R12b.6 (D137): the throated wheel of a ZA worm, attempted. Oracles written here, apart from gear-worm-wheel.ts: the
 // hob's section in each plane square to the wheel's axis (this file's own carrying of the worm's thread along its
@@ -170,4 +170,55 @@ test('the part model: a worm-wheel (throated) and its worm by mesh — m_x, d1 a
     close(brepMassProperties(back, 1).volume, brepMassProperties(brep, 1).volume, 1e-6 * brepMassProperties(brep, 1).volume, 'round trip'); assert.ok(back.faces.some(f => f.name === 's.tip#1')); assert.equal(checkBrep(back).valid, true);
   }
   t.diagnostic(`volume ${got.toFixed(3)} vs ${want.toFixed(3)} (${((got - want) / want).toExponential(2)})`);
+});
+
+test('high-lead-angle torus patches stay strictly enclosed and pointed tooth tips refuse cleanly (#1148)', () => {
+  // 1. Valid high-lead-angle throated wheel whose helical tip/root edges twist beyond ±G.step/2
+  const highLeadSpec = { worm: { axialModule: 3, starts: 4, diameter: 30, hand: 'right', length: 60, form: 'ZA' }, teeth: 80, faceWidth: 18, boreDiameter: 20 };
+  const highLead = throatedWormWheel(highLeadSpec, { id: 'hl' });
+  const hlCheck = checkBrep(highLead.brep, { strict: true });
+  assert.equal(hlCheck.valid, true, hlCheck.issues.join('; '));
+  assert.doesNotThrow(() => tessellateBrep(highLead.brep));
+
+  // 2. Tooth-tip pointing cases refuse with SELF_INTERSECTION (GEOMETRY in evaluateCadPart) and report a usable faceWidth ceiling
+  const pointedCases = [
+    { axialModule: 2, starts: 2, diameter: 24, teeth: 24, faceWidth: 14, bore: 10 },
+    { axialModule: 3, starts: 3, diameter: 36, teeth: 30, faceWidth: 20, bore: 12 },
+    { axialModule: 1.5, starts: 2, diameter: 18, teeth: 24, faceWidth: 10, bore: 6 },
+  ];
+  for (const c of pointedCases) {
+    let message = '';
+    assert.throws(
+      () => throatedWormWheel({ worm: { axialModule: c.axialModule, starts: c.starts, diameter: c.diameter, hand: 'right', length: 40, form: 'ZA' }, teeth: c.teeth, faceWidth: c.faceWidth, boreDiameter: c.bore }, { id: 'pt' }),
+      e => {
+        if (isGearError(e) && e.code === 'SELF_INTERSECTION' && /comes to a point below its throat torus/.test(e.message)) {
+          message = e.message;
+          return true;
+        }
+        return false;
+      },
+      `expected SELF_INTERSECTION for ${JSON.stringify(c)}`,
+    );
+    assert.throws(
+      () => evaluateCadPart(D([{ id: 'w', kind: 'worm-wheel', worm: { axialModule: c.axialModule, starts: c.starts, diameter: c.diameter, hand: 'right' }, teeth: c.teeth, faceWidth: c.faceWidth, bore: c.bore }])),
+      e => e.code === 'GEOMETRY' && /SELF_INTERSECTION/.test(e.message),
+    );
+    // Verify the suggested faceWidth ceiling immediately produces a strict-valid tessellatable wheel
+    const match = message.match(/reduce faceWidth below (\d+\.\d+) mm/);
+    assert.ok(match, `expected faceWidth guidance in: ${message}`);
+    const safeWidth = Number(match[1]);
+    assert.ok(safeWidth > 0 && safeWidth < c.faceWidth, `safeWidth ${safeWidth} vs ${c.faceWidth}`);
+    const safeSnap = evaluateCadPart(D([
+      { id: 'g', kind: 'worm-wheel', worm: { axialModule: c.axialModule, starts: c.starts, diameter: c.diameter, hand: 'right' }, teeth: c.teeth, faceWidth: safeWidth, bore: c.bore },
+      { id: 'w', kind: 'worm', starts: c.starts, length: 40, form: 'ZA', thicknessReduction: 0.05, mesh: { gear: 'g', direction: 0, phase: 0 } },
+    ]));
+    const gOut = outputOf(safeSnap, 'g'), wOut = outputOf(safeSnap, 'w');
+    const gCheck = checkBrep(gOut.brep, { strict: true });
+    assert.equal(gCheck.valid, true, `safeWidth=${safeWidth} strict check failed: ${gCheck.issues.join('; ')}`);
+    assert.doesNotThrow(() => tessellateBrep(gOut.brep));
+    const pair = checkPlacedThroatedPair(gOut.wormWheelPlacement, wOut.wormPlacement, { mode: 'verdict', samples: 8 });
+    assert.equal(pair.interference, false);
+    const reopened = loadCadPart(saveCadPart(safeSnap));
+    assert.deepEqual(outputOf(reopened, 'g').brep, gOut.brep);
+  }
 });
