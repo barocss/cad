@@ -48,6 +48,7 @@ import { editExtrudeTriangleLength, type FeatureTriangleRecoveries } from '../sk
 import { inspectHistoryOpposingLength } from '../sketch/historyOpposingLength';
 import type { FeatureFailure } from '../app/failedFeature';
 import { featureNumberBounds, featureNumberInvalid, featureNumberRange, historyNumberRule } from '../app/featureNumberInput';
+import { evaluateNumericExpression, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
 function invalidInteger(value: number, range: { min: number; max: number }): boolean {
   return !Number.isInteger(value) || value < range.min || value > range.max;
 }
@@ -58,6 +59,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   const [stationDraftOrigin, setStationDraftOrigin] = useState({nodes,index});
   // What is typed in a number box until it reads as a number (so a box can be cleared and retyped).
   const [typed, setTyped] = useState<Record<string, string>>({});
+  const [exprDraft, setExprDraft] = useState<{ key: string; text: string } | null>(null);
   const [lengthProblem, setLengthProblem] = useState<string | null>(null);
   const recoveredLengths = useRef<FeatureTriangleRecoveries>(new WeakMap());
   const [modeProblem, setModeProblem] = useState<string | null>(null);
@@ -80,7 +82,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
     recoveredLengths.current = new WeakMap();
     return () => { request.current = null; };
   }, [nodes, index]);
-  useEffect(() => { setStationDraftOrigin({nodes,index}); setDraft(nodes); setTyped({}); setEvaluation(null); setModeProblem(null); setLengthProblem(null); setReadingEnd(false); setLoftGuideChoice(null); }, [nodes, index]);
+  useEffect(() => { setStationDraftOrigin({nodes,index}); setDraft(nodes); setTyped({}); setExprDraft(null); setEvaluation(null); setModeProblem(null); setLengthProblem(null); setReadingEnd(false); setLoftGuideChoice(null); }, [nodes, index]);
   const current = evaluation?.nodes === nodes && evaluation.index === index ? evaluation : null;
   useLayoutEffect(() => {
     const opener = current?.opener, error = current?.error;
@@ -463,7 +465,40 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
               />
             )}
           </span>
-          {f.kind === 'number' ? <span className="num" data-cad-zero-mode={parsedLabel.zeroMeaning ? (isZeroAuto ? 'auto' : 'explicit') : undefined}><span className="num-box"><input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || (f.key === 'csk' && !!countersinkProblem) || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)} />{f.unit && <em>{f.unit}</em>}</span>
+          {f.kind === 'number' ? <span className="num" data-cad-zero-mode={parsedLabel.zeroMeaning ? (isZeroAuto ? 'auto' : 'explicit') : undefined}><span className="num-box">{exprDraft?.key === f.key
+            ? <input autoFocus type="text" inputMode="text" aria-label={f.label} data-expression-input="true" value={exprDraft.text}
+                onChange={e => setExprDraft({ key: f.key, text: e.target.value })}
+                onBlur={() => {
+                  const evaluated = evaluateNumericExpression(exprDraft.text, parameters);
+                  setExprDraft(null);
+                  if (evaluated !== null) changeNumber(f, String(f.integerRange ? Math.round(evaluated) : evaluated));
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault(); e.stopPropagation();
+                    const evaluated = evaluateNumericExpression(exprDraft.text, parameters);
+                    setExprDraft(null);
+                    if (evaluated !== null) changeNumber(f, String(f.integerRange ? Math.round(evaluated) : evaluated));
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault(); e.stopPropagation(); setExprDraft(null);
+                  }
+                }} />
+            : <input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || (f.key === 'csk' && !!countersinkProblem) || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)}
+                onKeyDown={e => {
+                  if (e.metaKey || e.ctrlKey || e.altKey) return;
+                  if (isExpressionTriggerKey(e.key)) {
+                    e.preventDefault();
+                    const base = e.key === '=' ? '' : String(typed[f.key] ?? f.get(draft));
+                    setExprDraft({ key: f.key, text: base + e.key });
+                  }
+                }}
+                onPaste={e => {
+                  const pasted = e.clipboardData.getData('text');
+                  if (!isExpressionText(pasted)) return;
+                  const evaluated = evaluateNumericExpression(pasted, parameters);
+                  if (evaluated !== null) { e.preventDefault(); changeNumber(f, String(f.integerRange ? Math.round(evaluated) : evaluated)); }
+                }} />}
+            {f.unit && <em>{f.unit}</em>}</span>
             {parsedLabel.zeroMeaning && !ordinaryLocked && !(f as BindableField).param?.(draft) && !isZeroAuto && (
               <button
                 type="button"

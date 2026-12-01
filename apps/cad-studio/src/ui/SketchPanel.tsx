@@ -54,8 +54,10 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   const [splineError, setSplineError] = useState<string | null>(null);
   const s = sketch.shape;
   const [blankField, setBlankField] = useState<{ id: string; owner: SketchShape | SketchState } | null>(null);
+  const [edgeDraft, setEdgeDraft] = useState<{ owner: SketchShape; index: number; text: string } | null>(null);
   // Undo can restore a previously rendered outline or placement draft.
   if (blankField && blankField.owner !== s && blankField.owner !== sketch) setBlankField(null);
+  if (edgeDraft && edgeDraft.owner !== s) setEdgeDraft(null);
   const openLineEditable = canEditOpenLineLength(s) && !sketch.association && !sketch.band && !sketch.anchor?.face?.linkSource;
   const terminalLineEditable = canEditOpenPolylineTerminalDraft(sketch);
   const outlines = onActivateOutline ? sketchCutInputs(sketch).shapes.flatMap((shape, index) =>
@@ -213,18 +215,32 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                 })} />;
             }),
             hasEdge ? <span key={'e' + i} className="edge-cell">{b ? <em>R</em> : null}
-              <Input id={'sk-' + (b ? 'rad' : 'len') + i} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={driving ?? round(edge)}
+              <Input id={'sk-' + (b ? 'rad' : 'len') + i} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : (driving ?? round(edge))}
                 aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
                 readOnly={!s.closed && !b && !openLineEditable && !(terminalLineEditable && i === s.points.length - 2)}
                 title={!s.closed && !b ? openLineEditable ? 'Moves second point along line (unlocked)' : terminalLineEditable && i === s.points.length - 2 ? 'Moves last point along segment (unlocked)' : 'Read-only segment on open polyline' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock` : `Type ${b ? 'radius' : 'length'} + Enter to lock`}
                 onKeyDown={e => {
                   // Enter locks the value as shown instead of finishing the sketch.
                   if (e.key !== 'Enter' || !s.closed) return;
-                  e.preventDefault(); e.stopPropagation(); lock(s, b ? 'radii' : 'lengths', i, Number(e.currentTarget.value));
+                  e.preventDefault(); e.stopPropagation();
+                  const raw = e.currentTarget.value.trim();
+                  setEdgeDraft(null);
+                  if (raw === '') { lock(s, b ? 'radii' : 'lengths', i, null); return; }
+                  const nVal = Number(raw);
+                  if (Number.isFinite(nVal) && nVal > 0) lock(s, b ? 'radii' : 'lengths', i, nVal);
+                }}
+                onBlur={() => {
+                  if (edgeDraft?.owner === s && edgeDraft.index === i) {
+                    const empty = edgeDraft.text.trim() === '';
+                    setEdgeDraft(null);
+                    if (empty && s.closed) lock(s, b ? 'radii' : 'lengths', i, null);
+                  }
                 }}
                 onChange={e => {
-                  if (e.target.value === '') { if (s.closed) lock(s, b ? 'radii' : 'lengths', i, null); return; }
-                  const v = Number(e.target.value); if (!Number.isFinite(v) || v <= 0) return;
+                  const text = e.target.value;
+                  setEdgeDraft({ owner: s, index: i, text });
+                  if (text === '') return;
+                  const v = Number(text); if (!Number.isFinite(v) || v <= 0) return;
                   if (s.closed) lock(s, b ? 'radii' : 'lengths', i, v); else if (b) bendOpenArc(s, i, v); else if (openLineEditable) { const next = openLineLength(s, v); if (next && next !== s) onShape(next, undefined, { kind: 'open-line-length', source: s, doc: constraintDocument }); } else if (terminalLineEditable && i === s.points.length - 2) { const next = openPolylineTerminalLength(s, v); if (next && next !== s) onShape(next, undefined, { kind: 'open-line-length', source: s, doc: constraintDocument }); }
                 }} /></span> : <span key={'e' + i} />,
           ];

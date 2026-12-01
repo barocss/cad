@@ -278,8 +278,8 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .handle-value input[type="number"]::-webkit-inner-spin-button, .handle-value input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .field .num input { padding-right: 28px; }
 .field .num em { position: absolute; right: 8px; top: 6px; font: normal 400 11px var(--mono); color: var(--muted); pointer-events: none; }
-.node-editor .num { display: flex; align-items: center; gap: 4px; }
-.node-editor .num-box { position: relative; flex: 1 1 auto; min-width: 0; display: block; }
+.node-editor .num, .hud .num { display: flex; align-items: center; gap: 4px; }
+.node-editor .num-box, .hud .num-box { position: relative; flex: 1 1 auto; min-width: 0; display: block; }
 .primary { height: 28px; padding: 0 14px; border: 0; border-radius: 5px; background: var(--accent); color: var(--accent-ink); font-weight: 600; cursor: pointer; }
 .primary:disabled { opacity: 0.4; cursor: default; }
 .ghost { height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: 5px; background: transparent; cursor: pointer; }

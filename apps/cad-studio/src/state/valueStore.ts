@@ -33,6 +33,6 @@ const NOT_SUBSCRIBED = () => () => undefined, NO_SNAPSHOT = () => null;
  * would render it again for a value moved meanwhile (R1c (3c): that check rendered the App at each step of a drag).
  */
 export function useStoreValue<T>(store: ValueStore<T>, subscribed = true): T {
-  const v = useSyncExternalStore(subscribed ? store.subscribe : NOT_SUBSCRIBED, subscribed ? store.get : NO_SNAPSHOT);
+  const v = useSyncExternalStore(subscribed ? store.subscribe : NOT_SUBSCRIBED, subscribed ? store.get : NO_SNAPSHOT, subscribed ? store.get : NO_SNAPSHOT);
   return subscribed ? v as T : store.get();
 }
