@@ -19,10 +19,113 @@ export const MESH_PLANAR_LIMIT = 250_000;
 
 export const real = (x: number): string => {
   if (!Number.isFinite(x)) throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
-  const v = Object.is(x, -0) ? 0 : x, s = String(v);
-  if (/e/i.test(s)) { const [m, e] = s.split(/e/i); return (m.includes('.') ? m : m + '.') + 'E' + e; }
-  return s.includes('.') ? s : s + '.';
+  if (x === 0) return '0.';
+  const ax = x < 0 ? -x : x;
+  if (ax >= 1e-6 && ax < 1e21) {
+    if ((x | 0) === x) return `${x}.`;
+    const s = String(x);
+    return s.indexOf('.') >= 0 ? s : s + '.';
+  }
+  const s = String(x);
+  const ei = s.indexOf('e');
+  if (ei >= 0) {
+    const m = s.slice(0, ei);
+    return (m.indexOf('.') >= 0 ? m : m + '.') + 'E' + s.slice(ei + 1);
+  }
+  return s.indexOf('.') >= 0 ? s : s + '.';
 };
+export const formatReals = (nums: readonly number[]): string => {
+  const n = nums.length;
+  if (n === 0) return '';
+  if (n === 1) return real(nums[0]);
+  const out = new Array<string>(n);
+  for (let i = 0; i < n; i++) out[i] = real(nums[i]);
+  return out.join(',');
+};
+export function estimateStepPointCap(breps: readonly Brep[]): number {
+  let est = 0;
+  for (let b = 0; b < breps.length; b++) {
+    const brep = breps[b];
+    est += brep.vertices.length;
+    const edges = brep.edges;
+    for (let i = 0; i < edges.length; i++) est += edges[i].curve.controlPoints.length;
+    const faces = brep.faces;
+    for (let i = 0; i < faces.length; i++) {
+      const s = faces[i].surface;
+      if (s.kind === 'surface') est += s.controlPoints.length * (s.controlPoints[0]?.length ?? 0);
+    }
+  }
+  let cap = 256;
+  const target = est * 2;
+  while (cap < target && cap < 1 << 22) cap <<= 1;
+  return cap;
+}
+const _hashF64 = new Float64Array(3);
+const _hashI32 = new Int32Array(_hashF64.buffer);
+export function createVec3EntityCache(prefix: string, add_: (e: string) => string, initialCap = 256): (p: readonly number[]) => string {
+  let cap = 64;
+  while (cap < initialCap) cap <<= 1;
+  let mask = cap - 1;
+  let count = 0;
+  let coords = new Float64Array(cap * 3);
+  let slots = new Int32Array(cap);
+  const idList: string[] = [];
+  let fallback: Map<string, string> | null = null;
+  const grow = () => {
+    const oldCap = cap, oldCoords = coords, oldSlots = slots;
+    cap = oldCap << 1;
+    mask = cap - 1;
+    coords = new Float64Array(cap * 3);
+    slots = new Int32Array(cap);
+    for (let i = 0; i < oldCap; i++) {
+      const slotId = oldSlots[i];
+      if (slotId === 0) continue;
+      const o = i * 3;
+      const x = oldCoords[o], y = oldCoords[o + 1], z = oldCoords[o + 2];
+      _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
+      let h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+      while (slots[h] !== 0) h = (h + 1) & mask;
+      const no = h * 3;
+      coords[no] = x; coords[no + 1] = y; coords[no + 2] = z; slots[h] = slotId;
+    }
+  };
+  return (p: readonly number[]): string => {
+    if (p.length !== 3) {
+      if (!fallback) fallback = new Map();
+      const k = formatReals(p);
+      let id = fallback.get(k);
+      if (!id) { id = add_(`${prefix}(${k}))`); fallback.set(k, id); }
+      return id;
+    }
+    const x0 = p[0], y0 = p[1], z0 = p[2];
+    const x = x0 === 0 ? 0 : x0, y = y0 === 0 ? 0 : y0, z = z0 === 0 ? 0 : z0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
+    }
+    _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
+    let h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+    while (true) {
+      const slotId = slots[h];
+      if (slotId === 0) break;
+      const o = h * 3;
+      if (coords[o] === x && coords[o + 1] === y && coords[o + 2] === z) return idList[slotId - 1];
+      h = (h + 1) & mask;
+    }
+    if ((count + 1) * 2 > cap) {
+      grow();
+      _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
+      h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+      while (slots[h] !== 0) h = (h + 1) & mask;
+    }
+    const id = add_(`${prefix}(${real(x)},${real(y)},${real(z)}))`);
+    const o = h * 3;
+    coords[o] = x; coords[o + 1] = y; coords[o + 2] = z;
+    idList.push(id);
+    slots[h] = idList.length;
+    count++;
+    return id;
+  };
+}
 
 export const escapeStepText = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "''");
 export const text = (s: string) => `'${escapeStepText(s).replace(/[^\x20-\x7e]/g, '_')}'`;
@@ -108,24 +211,46 @@ export function createStepEntityBuilder(): StepEntityBuilder {
   const lines: string[] = [];
   let next = 1;
   const add_ = (entity: string): string => { const id = `#${next++}`; lines.push(`${id}=${entity};`); return id; };
-  const points = new Map<string, string>();
-  const point = (p: readonly number[]) => { const k = p.map(real).join(','); let id = points.get(k); if (!id) { id = add_(`CARTESIAN_POINT('',(${k}))`); points.set(k, id); } return id; };
-  const directions = new Map<string, string>();
-  const direction = (d: readonly number[]) => { const k = d.map(real).join(','); let id = directions.get(k); if (!id) { id = add_(`DIRECTION('',(${k}))`); directions.set(k, id); } return id; };
+  const point = createVec3EntityCache("CARTESIAN_POINT('',", add_, 256);
+  const direction = createVec3EntityCache("DIRECTION('',", add_, 64);
   const placement = (o: Point, z: Point, x: Point, label = '') => add_(`AXIS2_PLACEMENT_3D(${label ? unicodeNameText(label) : "''"},${point(o)},${direction(z)},${direction(x)})`);
 
   function bsplineCurve(c: Curve): string {
-    const { values, mults } = knotPairs(c.knots), cps = c.controlPoints.map(point).join(',');
-    const rational = c.weights.some(w => w !== 1);
-    if (!rational) return add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.,(${mults.join(',')}),(${values.map(real).join(',')}),.UNSPECIFIED.)`);
-    return add_(`(BOUNDED_CURVE()B_SPLINE_CURVE(${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((${mults.join(',')}),(${values.map(real).join(',')}),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((${c.weights.map(real).join(',')}))REPRESENTATION_ITEM(''))`);
+    const { values, mults } = knotPairs(c.knots);
+    const pts = c.controlPoints, nPts = pts.length;
+    const ptIds = new Array<string>(nPts);
+    for (let i = 0; i < nPts; i++) ptIds[i] = point(pts[i]);
+    const cps = ptIds.join(',');
+    const weights = c.weights;
+    let rational = false;
+    for (let i = 0; i < weights.length; i++) if (weights[i] !== 1) { rational = true; break; }
+    const knotStr = `(${mults.join(',')}),(${formatReals(values)}),.UNSPECIFIED.`;
+    if (!rational) return add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.,${knotStr})`);
+    return add_(`(BOUNDED_CURVE()B_SPLINE_CURVE(${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS(${knotStr})CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((${formatReals(weights)}))REPRESENTATION_ITEM(''))`);
   }
 
   function bsplineSurface(S: Surface): string {
-    const u = knotPairs(S.knotsU), v = knotPairs(S.knotsV), cps = S.controlPoints.map(row => `(${row.map(point).join(',')})`).join(',');
-    const rational = S.weights.some(row => row.some(w => w !== 1)), knots = `(${u.mults.join(',')}),(${v.mults.join(',')}),(${u.values.map(real).join(',')}),(${v.values.map(real).join(',')}),.UNSPECIFIED.`;
+    const u = knotPairs(S.knotsU), v = knotPairs(S.knotsV);
+    const rows = S.controlPoints, nRows = rows.length;
+    const rowStrs = new Array<string>(nRows);
+    for (let i = 0; i < nRows; i++) {
+      const row = rows[i], nCols = row.length;
+      const colIds = new Array<string>(nCols);
+      for (let j = 0; j < nCols; j++) colIds[j] = point(row[j]);
+      rowStrs[i] = `(${colIds.join(',')})`;
+    }
+    const cps = rowStrs.join(',');
+    const wRows = S.weights;
+    let rational = false;
+    for (let i = 0; i < wRows.length && !rational; i++) {
+      const wr = wRows[i];
+      for (let j = 0; j < wr.length; j++) if (wr[j] !== 1) { rational = true; break; }
+    }
+    const knots = `(${u.mults.join(',')}),(${v.mults.join(',')}),(${formatReals(u.values)}),(${formatReals(v.values)}),.UNSPECIFIED.`;
     if (!rational) return add_(`B_SPLINE_SURFACE_WITH_KNOTS('',${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.,${knots})`);
-    return add_(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${S.weights.map(row => `(${row.map(real).join(',')})`).join(',')}))REPRESENTATION_ITEM('')SURFACE())`);
+    const wStrs = new Array<string>(wRows.length);
+    for (let i = 0; i < wRows.length; i++) wStrs[i] = `(${formatReals(wRows[i])})`;
+    return add_(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${wStrs.join(',')}))REPRESENTATION_ITEM('')SURFACE())`);
   }
 
   function tessellatedOf(b: Brep): string[] {

@@ -15,14 +15,9 @@ import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { weldVertices } from '../mesh/facet-brep.js';
+import { createVec3EntityCache, estimateStepPointCap, formatReals, real } from './step-internal.js';
 
 // ---- export ------------------------------------------------------------------------------------------
-const real = (x: number): string => {
-  if (!Number.isFinite(x)) throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
-  const v = Object.is(x, -0) ? 0 : x, s = String(v);
-  if (/e/i.test(s)) { const [m, e] = s.split(/e/i); return (m.includes('.') ? m : m + '.') + 'E' + e; }
-  return s.includes('.') ? s : s + '.';
-};
 const escapeStepText = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "''");
 const text = (s: string) => `'${escapeStepText(s).replace(/[^\x20-\x7e]/g, '_')}'`;
 const replaceNameControls = (s: string) => s.replace(/[\p{Cc}\p{Cs}]/gu, '_');
@@ -112,11 +107,9 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   const name = options.name ?? given[0]?.source.id ?? 'part', lines: string[] = [];
   let next = 1;
   const add_ = (entity: string): string => { const id = `#${next++}`; lines.push(`${id}=${entity};`); return id; };
-  const points = new Map<string, string>();
-  const point = (p: readonly number[]) => { const k = p.map(real).join(','); let id = points.get(k); if (!id) { id = add_(`CARTESIAN_POINT('',(${k}))`); points.set(k, id); } return id; };
+  const point = createVec3EntityCache("CARTESIAN_POINT('',", add_, estimateStepPointCap(breps));
   // (Directions shared like points: a faceted solid's planes, lines and their axes repeat the same few.)
-  const directions = new Map<string, string>();
-  const direction = (d: readonly number[]) => { const k = d.map(real).join(','); let id = directions.get(k); if (!id) { id = add_(`DIRECTION('',(${k}))`); directions.set(k, id); } return id; };
+  const direction = createVec3EntityCache("DIRECTION('',", add_, 64);
   const placement = (o: Point, z: Point, x: Point) => add_(`AXIS2_PLACEMENT_3D('',${point(o)},${direction(z)},${direction(x)})`);
 
   // Product structure, units and the representation context.
@@ -257,16 +250,40 @@ function writeValidationProperties(breps: readonly Brep[], add_: (e: string) => 
 }
 
 function bsplineCurve(c: Curve, add_: (e: string) => string, point: (p: readonly number[]) => string): string {
-  const { values, mults } = knotPairs(c.knots), cps = c.controlPoints.map(point).join(',');
-  const rational = c.weights.some(w => w !== 1);
-  if (!rational) return add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.,(${mults.join(',')}),(${values.map(real).join(',')}),.UNSPECIFIED.)`);
-  return add_(`(BOUNDED_CURVE()B_SPLINE_CURVE(${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((${mults.join(',')}),(${values.map(real).join(',')}),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((${c.weights.map(real).join(',')}))REPRESENTATION_ITEM(''))`);
+  const { values, mults } = knotPairs(c.knots);
+  const pts = c.controlPoints, nPts = pts.length;
+  const ptIds = new Array<string>(nPts);
+  for (let i = 0; i < nPts; i++) ptIds[i] = point(pts[i]);
+  const cps = ptIds.join(',');
+  const weights = c.weights;
+  let rational = false;
+  for (let i = 0; i < weights.length; i++) if (weights[i] !== 1) { rational = true; break; }
+  const knotStr = `(${mults.join(',')}),(${formatReals(values)}),.UNSPECIFIED.`;
+  if (!rational) return add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.,${knotStr})`);
+  return add_(`(BOUNDED_CURVE()B_SPLINE_CURVE(${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS(${knotStr})CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((${formatReals(weights)}))REPRESENTATION_ITEM(''))`);
 }
 function bsplineSurface(S: Surface, add_: (e: string) => string, point: (p: readonly number[]) => string): string {
-  const u = knotPairs(S.knotsU), v = knotPairs(S.knotsV), cps = S.controlPoints.map(row => `(${row.map(point).join(',')})`).join(',');
-  const rational = S.weights.some(row => row.some(w => w !== 1)), knots = `(${u.mults.join(',')}),(${v.mults.join(',')}),(${u.values.map(real).join(',')}),(${v.values.map(real).join(',')}),.UNSPECIFIED.`;
+  const u = knotPairs(S.knotsU), v = knotPairs(S.knotsV);
+  const rows = S.controlPoints, nRows = rows.length;
+  const rowStrs = new Array<string>(nRows);
+  for (let i = 0; i < nRows; i++) {
+    const row = rows[i], nCols = row.length;
+    const colIds = new Array<string>(nCols);
+    for (let j = 0; j < nCols; j++) colIds[j] = point(row[j]);
+    rowStrs[i] = `(${colIds.join(',')})`;
+  }
+  const cps = rowStrs.join(',');
+  const wRows = S.weights;
+  let rational = false;
+  for (let i = 0; i < wRows.length && !rational; i++) {
+    const wr = wRows[i];
+    for (let j = 0; j < wr.length; j++) if (wr[j] !== 1) { rational = true; break; }
+  }
+  const knots = `(${u.mults.join(',')}),(${v.mults.join(',')}),(${formatReals(u.values)}),(${formatReals(v.values)}),.UNSPECIFIED.`;
   if (!rational) return add_(`B_SPLINE_SURFACE_WITH_KNOTS('',${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.,${knots})`);
-  return add_(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${S.weights.map(row => `(${row.map(real).join(',')})`).join(',')}))REPRESENTATION_ITEM('')SURFACE())`);
+  const wStrs = new Array<string>(wRows.length);
+  for (let i = 0; i < wRows.length; i++) wStrs[i] = `(${formatReals(wRows[i])})`;
+  return add_(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${wStrs.join(',')}))REPRESENTATION_ITEM('')SURFACE())`);
 }
 
 export { importStep, stepMeshes, stepTessellatedChars, stepValidationProperties, compareValidationProperties, type StepValidationProperties, type ValidationCheck } from './step-import.js';

@@ -40,10 +40,6 @@ const refuse = (detail: string): never => { throw new BrepError('INPUT', 'STEP: 
 export type { Value as StepValue, Entity as StepEntity };
 export { refuse as stepRefuse };
 
-// (Tokens matched where the reader stands — sticky, without a copy of the rest of the text — and white space told by
-// its code, the regular expression only past ASCII: the same tokens as before, about a quarter faster; PERF3 C16.)
-const REF = /\d+/y, ENUM = /\.([A-Z0-9_]+)\./y, NUM = /[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/y, WORD = /[A-Z_][A-Z0-9_]*/y, HEAD = /#(\d+)\s*=\s*/y;
-const sticky = (re: RegExp, s: string, at: number): RegExpExecArray | null => { re.lastIndex = at; return re.exec(s); };
 /** Whether a character is white space as /\s/ has it. */
 function space(s: string, i: number): boolean {
   const c = s.charCodeAt(i);
@@ -51,36 +47,84 @@ function space(s: string, i: number): boolean {
 }
 /** First DATA section, with real comments replaced by whitespace and all quoted bytes retained. */
 function dataSection(source: string, singleSection: boolean): string {
-  const chunks: string[] = [];
-  let start = 0, quoted = false;
-  for (let i = 0; i < source.length; i++) {
-    if (source[i] === "'") {
-      if (quoted && source[i + 1] === "'") { i++; continue; }
-      quoted = !quoted;
-    } else if (!quoted && source[i] === '/' && source[i + 1] === '*') {
-      const end = source.indexOf('*/', i + 2);
-      if (end < 0) refuse('unterminated comment');
-      chunks.push(source.slice(start, i), ' ');
-      i = end + 1; start = end + 2;
+  let clean = source;
+  const srcLen = source.length;
+  if (source.indexOf('/*') >= 0) {
+    const chunks: string[] = [];
+    let start = 0, quoted = false;
+    for (let i = 0; i < srcLen; i++) {
+      const ch = source.charCodeAt(i);
+      if (ch === 39) { // '\''
+        if (quoted && i + 1 < srcLen && source.charCodeAt(i + 1) === 39) { i++; continue; }
+        quoted = !quoted;
+      } else if (!quoted && ch === 47 && i + 1 < srcLen && source.charCodeAt(i + 1) === 42) { // '/*'
+        const end = source.indexOf('*/', i + 2);
+        if (end < 0) refuse('unterminated comment');
+        chunks.push(source.slice(start, i), ' ');
+        i = end + 1; start = end + 2;
+      }
+    }
+    if (quoted) refuse('unterminated string');
+    if (chunks.length) clean = chunks.join('') + source.slice(start);
+  }
+  const cleanLen = clean.length;
+  // Scan statements only through the tiny HEADER section to find DATA;
+  let statement = 0, dataStart = -1;
+  for (let i = 0; i < cleanLen; i++) {
+    const ch = clean.charCodeAt(i);
+    if (ch === 39) { // '\''
+      let closed = false;
+      for (i++; i < cleanLen; i++) {
+        if (clean.charCodeAt(i) !== 39) continue;
+        if (i + 1 < cleanLen && clean.charCodeAt(i + 1) === 39) { i++; continue; }
+        closed = true; break;
+      }
+      if (!closed) refuse('unterminated string');
+    } else if (ch === 59) { // ';'
+      let a = statement, b = i;
+      while (a < b && space(clean, a)) a++;
+      while (b > a && space(clean, b - 1)) b--;
+      if (b - a === 4 && clean.charCodeAt(a) === 68 && clean.slice(a, b) === 'DATA') {
+        dataStart = i + 1;
+        statement = dataStart;
+        break;
+      }
+      statement = i + 1;
     }
   }
-  if (quoted) refuse('unterminated string');
-  const clean = chunks.length ? chunks.join('') + source.slice(start) : source;
-  let statement = 0, dataStart = -1;
-  for (let i = 0; i < clean.length; i++) {
-    if (clean[i] === "'") {
-      quoted = !quoted;
-      if (quoted) {
-        for (i++; i < clean.length; i++) {
-          if (clean[i] !== "'") continue;
-          if (clean[i + 1] === "'") { i++; continue; }
-          quoted = false; break;
-        }
+  if (dataStart < 0) return refuse('no DATA section');
+  // Fast path: locate the unique ENDSEC; via native C++ indexOf when no ENDSEC appears earlier in DATA.
+  const firstEnd = clean.indexOf('ENDSEC', dataStart);
+  if (firstEnd >= 0 && clean.indexOf('ENDSEC', firstEnd + 6) < 0) {
+    let semi = firstEnd + 6;
+    while (semi < cleanLen && space(clean, semi)) semi++;
+    if (semi < cleanLen && clean.charCodeAt(semi) === 59) {
+      // Find the ';' immediately before ENDSEC (or dataStart if empty DATA section).
+      let prev = firstEnd - 1;
+      while (prev >= dataStart && space(clean, prev)) prev--;
+      if (prev < dataStart || clean.charCodeAt(prev) === 59) {
+        const endStmt = prev < dataStart ? dataStart : prev + 1;
+        if (singleSection && clean.slice(semi + 1).trim() !== 'END-ISO-10303-21;') refuse('expected one DATA section');
+        return clean.slice(dataStart, endStmt);
       }
-    } else if (clean[i] === ';') {
-      const word = clean.slice(statement, i).trim();
-      if (dataStart < 0 && word === 'DATA') dataStart = i + 1;
-      else if (dataStart >= 0 && word === 'ENDSEC') {
+    }
+  }
+  // Fallback: multiple ENDSEC occurrences (e.g. quoted text or multi-section file) — exact quote-aware scan.
+  for (let i = dataStart; i < cleanLen; i++) {
+    const ch = clean.charCodeAt(i);
+    if (ch === 39) {
+      let closed = false;
+      for (i++; i < cleanLen; i++) {
+        if (clean.charCodeAt(i) !== 39) continue;
+        if (i + 1 < cleanLen && clean.charCodeAt(i + 1) === 39) { i++; continue; }
+        closed = true; break;
+      }
+      if (!closed) refuse('unterminated string');
+    } else if (ch === 59) {
+      let a = statement, b = i;
+      while (a < b && space(clean, a)) a++;
+      while (b > a && space(clean, b - 1)) b--;
+      if (b - a === 6 && clean.charCodeAt(a) === 69 && clean.slice(a, b) === 'ENDSEC') {
         if (singleSection && clean.slice(i + 1).trim() !== 'END-ISO-10303-21;') refuse('expected one DATA section');
         return clean.slice(dataStart, statement);
       }
@@ -127,43 +171,225 @@ function zeroMantissa(token: string): boolean {
 export function parseStepData(source: string, strictRecords = false): Map<number, Entity> { return parseData(source, strictRecords); }
 function parseData(source: string, strictRecords = false): Map<number, Entity> {
   const s = dataSection(source, strictRecords), out = new Map<number, Entity>();
+  const sLen = s.length;
   const zeroOffsetArgs = new WeakSet<Value[]>();
   let i = 0;
-  const ws = () => { while (i < s.length && space(s, i)) i++; };
-  const value = (offsetArgs = false): Value => {
-    ws();
-    const c = s[i];
-    if (c === '(') { i++; const list: Value[] = []; ws(); if (s[i] === ')') { i++; return list; } for (;;) { ws(); const start = i, item = value(); if (offsetArgs && list.length === 2 && typeof item === 'number' && zeroMantissa(s.slice(start, i))) zeroOffsetArgs.add(list); list.push(item); ws(); if (s[i] === ',') { i++; continue; } if (s[i] === ')') { i++; return list; } refuse(`bad list near ${s.slice(i, i + 20)}`); } }
-    if (c === "'") {
-      // A doubled quote is one quote; decode backslashes and Unicode in one pass.
-      let t = ''; i++;
-      for (;;) { const q = s.indexOf("'", i); if (q < 0) refuse('unterminated string'); t += s.slice(i, q); if (s[q + 1] === "'") { t += "'"; i = q + 2; continue; } i = q + 1; return decodeStepText(t); }
+  const ws = () => {
+    while (i < sLen) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || (c >= 9 && c <= 13)) { i++; continue; }
+      if (c > 127 && (c === 0xa0 || /\s/.test(s[i]))) { i++; continue; }
+      break;
     }
-    if (c === '#') { i++; const m = sticky(REF, s, i); if (!m) return refuse('bad instance reference'); i += m[0].length; return { ref: Number(m[0]) }; }
-    if (c === '.') { const m = sticky(ENUM, s, i); if (!m) refuse('bad enumeration'); i += m![0].length; return { enum: m![1] }; }
-    if (c === '$') { i++; return null; }
-    if (c === '*') { i++; return DERIVED; }
-    const num = sticky(NUM, s, i);
-    if (num) { i += num[0].length; return Number(num[0]); }
-    const word = sticky(WORD, s, i);
-    if (word) { i += word[0].length; ws(); const args = value(); return { type: word[0], args: args as Value[] }; } // a typed parameter (LENGTH_MEASURE(…))
+  };
+  const readDigits = (): number => {
+    const start = i;
+    let n = 0;
+    while (i < sLen) {
+      const d = s.charCodeAt(i) - 48;
+      if (d < 0 || d > 9) break;
+      n = n * 10 + d;
+      i++;
+    }
+    if (i === start) return -1;
+    return i - start <= 15 ? n : Number(s.slice(start, i));
+  };
+  const readWord = (): string | null => {
+    if (i >= sLen) return null;
+    const c0 = s.charCodeAt(i);
+    if (!((c0 >= 65 && c0 <= 90) || c0 === 95)) return null;
+    const start = i++;
+    while (i < sLen) {
+      const c = s.charCodeAt(i);
+      if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95) i++;
+      else break;
+    }
+    return s.slice(start, i);
+  };
+  const enumCache = new Map<string, { readonly enum: string }>();
+  const readNumber = (): number | undefined => {
+    const start = i;
+    let p = i;
+    let neg = false;
+    if (p < sLen) {
+      const c0 = s.charCodeAt(p);
+      if (c0 === 45) { neg = true; p++; }
+      else if (c0 === 43) p++;
+    }
+    let hasDigits = false, intVal = 0, intDigits = 0;
+    while (p < sLen) {
+      const c = s.charCodeAt(p);
+      if (c >= 48 && c <= 57) {
+        hasDigits = true;
+        intVal = intVal * 10 + (c - 48);
+        intDigits++;
+        p++;
+      } else break;
+    }
+    let isFloat = false;
+    if (p < sLen && s.charCodeAt(p) === 46) {
+      p++;
+      const fracStart = p;
+      while (p < sLen) {
+        const c = s.charCodeAt(p);
+        if (c >= 48 && c <= 57) { hasDigits = true; p++; }
+        else break;
+      }
+      if (p > fracStart) isFloat = true;
+    }
+    if (!hasDigits) return undefined;
+    if (p < sLen && (s.charCodeAt(p) === 101 || s.charCodeAt(p) === 69)) {
+      let ep = p + 1;
+      if (ep < sLen && (s.charCodeAt(ep) === 43 || s.charCodeAt(ep) === 45)) ep++;
+      const edStart = ep;
+      while (ep < sLen) {
+        const c = s.charCodeAt(ep);
+        if (c >= 48 && c <= 57) ep++;
+        else break;
+      }
+      if (ep > edStart) { p = ep; isFloat = true; }
+    }
+    i = p;
+    if (!isFloat && intDigits > 0 && intDigits <= 15) return neg ? (intVal === 0 ? -0 : -intVal) : intVal;
+    return Number(s.slice(start, p));
+  };
+  const value = (offsetArgs = false): Value => {
+    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    const ch = s.charCodeAt(i);
+    if (ch === 40) { // '('
+      i++; const list: Value[] = [];
+      if (i < sLen && s.charCodeAt(i) <= 32) ws();
+      if (s.charCodeAt(i) === 41) { i++; return list; }
+      for (;;) {
+        if (i < sLen && s.charCodeAt(i) <= 32) ws();
+        const start = i, item = value();
+        if (offsetArgs && list.length === 2 && typeof item === 'number' && zeroMantissa(s.slice(start, i))) zeroOffsetArgs.add(list);
+        list.push(item);
+        if (i < sLen && s.charCodeAt(i) <= 32) ws();
+        const sep = s.charCodeAt(i);
+        if (sep === 44) { i++; continue; } // ','
+        if (sep === 41) { i++; return list; } // ')'
+        refuse(`bad list near ${s.slice(i, i + 20)}`);
+      }
+    }
+    if (ch === 39) { // '\''
+      i++;
+      if (i < sLen && s.charCodeAt(i) === 39 && (i + 1 >= sLen || s.charCodeAt(i + 1) !== 39)) {
+        i++; return '';
+      }
+      const q0 = s.indexOf("'", i);
+      if (q0 < 0) refuse('unterminated string');
+      if (q0 + 1 >= sLen || s.charCodeAt(q0 + 1) !== 39) {
+        const raw = s.slice(i, q0);
+        i = q0 + 1;
+        return decodeStepText(raw);
+      }
+      // A doubled quote is one quote; decode backslashes and Unicode in one pass.
+      let t = s.slice(i, q0) + "'";
+      i = q0 + 2;
+      for (;;) {
+        const q = s.indexOf("'", i);
+        if (q < 0) refuse('unterminated string');
+        t += s.slice(i, q);
+        if (q + 1 < sLen && s.charCodeAt(q + 1) === 39) { t += "'"; i = q + 2; continue; }
+        i = q + 1;
+        return decodeStepText(t);
+      }
+    }
+    if (ch === 35) { // '#'
+      i++;
+      const refNum = readDigits();
+      if (refNum < 0) return refuse('bad instance reference');
+      return { ref: refNum };
+    }
+    if (ch === 46) { // '.' (could be .ENUM. or .123 number)
+      let p = i + 1;
+      const eStart = p;
+      while (p < sLen) {
+        const c = s.charCodeAt(p);
+        if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95) p++;
+        else break;
+      }
+      if (p > eStart && p < sLen && s.charCodeAt(p) === 46) {
+        const label = s.slice(eStart, p);
+        i = p + 1;
+        let cached = enumCache.get(label);
+        if (!cached) { cached = { enum: label }; enumCache.set(label, cached); }
+        return cached;
+      }
+      const num = readNumber();
+      if (num !== undefined) return num;
+      return refuse('bad enumeration');
+    }
+    if (ch === 36) { i++; return null; } // '$'
+    if (ch === 42) { i++; return DERIVED; } // '*'
+    const num = readNumber();
+    if (num !== undefined) return num;
+    const word = readWord();
+    if (word !== null) { if (i < sLen && s.charCodeAt(i) <= 32) ws(); const args = value(); return { type: word, args: args as Value[] }; } // a typed parameter (LENGTH_MEASURE(…))
     return refuse(`unexpected ${s.slice(i, i + 20)}`);
   };
-  while (i < s.length) {
-    ws(); if (i >= s.length) break;
-    const head = sticky(HEAD, s, i); if (!head) refuse(`expected an instance near ${s.slice(i, i + 30)}`);
-    if (strictRecords && out.has(Number(head![1]))) refuse('duplicate instance number');
-    i += head![0].length; ws();
-    if (s[i] === '(') {
-      i++; const parts: { type: string; args: Value[] }[] = [];
-      for (;;) { ws(); if (s[i] === ')') { i++; break; } const w = sticky(WORD, s, i); if (!w) refuse('bad complex instance'); i += w![0].length; parts.push({ type: w![0], args: value() as Value[] }); }
-      out.set(Number(head![1]), { type: 'COMPLEX', args: [], parts });
-    } else {
-      const w = sticky(WORD, s, i); if (!w) refuse('expected an entity name');
-      i += w![0].length; const args = value(w![0] === 'OFFSET_SURFACE') as Value[];
-      out.set(Number(head![1]), { type: w![0], args, ...(zeroOffsetArgs.has(args) ? { zeroOffsetDistance: true as const } : {}) });
+  const tryFastVec3 = (): Value[] | null => {
+    const saved = i;
+    if (i + 5 < sLen
+      && s.charCodeAt(i) === 40 && s.charCodeAt(i + 1) === 39 && s.charCodeAt(i + 2) === 39
+      && s.charCodeAt(i + 3) === 44 && s.charCodeAt(i + 4) === 40) {
+      i += 5;
+      const x = readNumber();
+      if (x !== undefined && s.charCodeAt(i) === 44) {
+        i++;
+        const y = readNumber();
+        if (y !== undefined && s.charCodeAt(i) === 44) {
+          i++;
+          const z = readNumber();
+          if (z !== undefined && s.charCodeAt(i) === 41 && s.charCodeAt(i + 1) === 41) {
+            i += 2;
+            return ['', [x, y, z]];
+          }
+        }
+      }
     }
-    ws(); if (s[i] === ';') i++;
+    i = saved;
+    return null;
+  };
+  while (i < sLen) {
+    if (s.charCodeAt(i) <= 32) ws();
+    if (i >= sLen) break;
+    if (s.charCodeAt(i) !== 35) refuse(`expected an instance near ${s.slice(i, i + 30)}`);
+    const headStart = i++;
+    const entId = readDigits();
+    if (entId < 0) refuse(`expected an instance near ${s.slice(headStart, headStart + 30)}`);
+    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (s.charCodeAt(i) !== 61) refuse(`expected an instance near ${s.slice(headStart, headStart + 30)}`);
+    i++;
+    if (strictRecords && out.has(entId)) refuse('duplicate instance number');
+    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (s.charCodeAt(i) === 40) { // '('
+      i++; const parts: { type: string; args: Value[] }[] = [];
+      for (;;) {
+        if (i < sLen && s.charCodeAt(i) <= 32) ws();
+        if (s.charCodeAt(i) === 41) { i++; break; }
+        const w = readWord(); if (w === null) refuse('bad complex instance');
+        parts.push({ type: w!, args: value() as Value[] });
+      }
+      out.set(entId, { type: 'COMPLEX', args: [], parts });
+    } else {
+      const w = readWord(); if (w === null) refuse('expected an entity name');
+      if (w === 'CARTESIAN_POINT' || w === 'DIRECTION') {
+        const fast = tryFastVec3();
+        if (fast !== null) {
+          out.set(entId, { type: w, args: fast });
+          if (i < sLen && s.charCodeAt(i) <= 32) ws();
+          if (s.charCodeAt(i) === 59) i++;
+          else if (strictRecords) refuse('expected an instance terminator');
+          continue;
+        }
+      }
+      const args = value(w === 'OFFSET_SURFACE') as Value[];
+      out.set(entId, { type: w!, args, ...(zeroOffsetArgs.has(args) ? { zeroOffsetDistance: true as const } : {}) });
+    }
+    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (s.charCodeAt(i) === 59) i++; // ';'
     else if (strictRecords) refuse('expected an instance terminator');
   }
   return out;
@@ -749,8 +975,16 @@ export function importStepSolidsFromData(
     }
     return { base: base[0].args, knots: form.args, weights: rational[0] };
   };
-  const pointOf = (v: Value): Point => { const e = get(v); if (e.type !== 'CARTESIAN_POINT') refuse(`expected a point, found ${e.type}`); return list(e.args[1]).map(num) as Point; };
-  const dirOf = (v: Value): Point => unit(list(get(v).args[1]).map(num) as Point);
+  const pointOf = (v: Value): Point => {
+    const e = get(v);
+    if (e.type !== 'CARTESIAN_POINT') refuse(`expected a point, found ${e.type}`);
+    const p = list(e.args[1]);
+    return p.length === 3 ? [p[0] as number, p[1] as number, p[2] as number] : p.map(num) as Point;
+  };
+  const dirOf = (v: Value): Point => {
+    const p = list(get(v).args[1]);
+    return unit(p.length === 3 ? [p[0] as number, p[1] as number, p[2] as number] : p.map(num) as Point);
+  };
   const frameOf = (v: Value): Frame => { const a = get(v).args; const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]); let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]); x = unit(sub(x, scale(z, dot(x, z)))); return { o: pointOf(a[1]), x, y: cross(z, x), z }; };
   const offsetPoint = (v: Value, direction = false): Point => {
     const e = get(v), p = e.args[1];
