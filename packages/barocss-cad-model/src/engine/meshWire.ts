@@ -11,6 +11,26 @@ export type WireResult = { ok: true; revision: number; bodies: WireBody[]; wallT
 
 /** What a reply transfers: its meshes' buffers (a worker's `postMessage` takes them as its transfer list; PKG-g2: no DOM type). */
 export type Transfer = ArrayBuffer;
+
+/**
+ * Immutable worker-mesh version tokens (arch #915): `MeshReceiver.unpack` stamps every transferred
+ * `DisplayMesh` once with a globally unique monotonic token. Because worker-transferred buffers are
+ * never mutated in-place by callers, renderers can compare `(key, version)` in O(1) without copying
+ * or linearly scanning TypedArrays.
+ */
+const WORKER_MESH_VERSIONS = new WeakMap<DisplayMesh, number>();
+let nextWorkerMeshVersion = 1;
+
+export function tagWorkerMesh(mesh: DisplayMesh, version: number = nextWorkerMeshVersion++): number {
+  const existing = WORKER_MESH_VERSIONS.get(mesh);
+  if (existing !== undefined) return existing;
+  WORKER_MESH_VERSIONS.set(mesh, version);
+  return version;
+}
+
+export function workerMeshVersion(mesh: DisplayMesh): number | undefined {
+  return WORKER_MESH_VERSIONS.get(mesh);
+}
 /** The worker's side: kept meshes in, posted replies out. */
 export class MeshSender {
   private sent = new Map<string, Map<DisplayMesh, number>>();
@@ -51,6 +71,7 @@ export class MeshReceiver {
         return { ...rest, mesh } as BodyResult;
       }
       const { meshToken, ...rest } = body;
+      tagWorkerMesh(body.mesh);
       now.set(meshToken, body.mesh);
       return rest as BodyResult;
     });

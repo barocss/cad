@@ -87,7 +87,7 @@ async function buildInteractiveModule<T>(
       plugins: [{
         name: 'ux933-hooks',
         setup(b) {
-          b.onResolve({ filter: /^(react(?:\/jsx-runtime)?|@\/components\/.+|\.\/atoms|\.\/chat\.css)$/ }, args => ({
+          b.onResolve({ filter: /^(react(?:\/jsx-runtime)?|@\/components\/.+|\.\/atoms|\.\/(?:chat|quickstart)\.css)$/ }, args => ({
             path: args.path,
             namespace: 'ux933',
           }));
@@ -132,6 +132,9 @@ async function buildInteractiveModule<T>(
             if (path.endsWith('/button')) {
               return { contents: 'export const Button = "button";' };
             }
+            if (path.endsWith('/input')) {
+              return { contents: 'export const Input = "input";' };
+            }
             if (path.endsWith('/message')) {
               return { contents: 'export const Message = "div";' };
             }
@@ -144,7 +147,7 @@ async function buildInteractiveModule<T>(
             if (path.endsWith('/reasoning')) {
               return { contents: 'export const Reasoning = "div";' };
             }
-            if (path.endsWith('/chat.css')) {
+            if (path.endsWith('/chat.css') || path.endsWith('/quickstart.css')) {
               return { contents: '' };
             }
             return { contents: 'export const Icon = "icon"; export const Kbd = "kbd";' };
@@ -203,6 +206,13 @@ const InteractiveChatPanel = await buildInteractiveModule<(props: Loose) => Loos
     '../chat/useStudioChat': `
       export const useStudioChat = () => ({
         status: { enabled: true, model: 'claude-sonnet' },
+        runtime: {
+          settings: { preference: 'auto', byok: { provider: 'anthropic', apiKey: '' } },
+          resolved: { mode: 'local-mcp', label: 'Local MCP', badge: 'Local MCP', tone: 'ready', reason: '' },
+          probingLocal: false,
+          updateSettings: () => {},
+          refreshLocalStatus: async () => {},
+        },
         autonomy: 2,
         setAutonomy: () => {},
         messages: [],

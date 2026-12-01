@@ -1,0 +1,327 @@
+import { Profiler, Suspense, lazy } from 'react';
+import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
+import { partCutList } from '@barocss/cad-model/app/cutList';
+import { defaultDrawing } from '@barocss/cad-model/drawing/types';
+import { featureLabel } from '@barocss/cad-model/engine/doc';
+import { nestCutList } from '@barocss/cad-model/frames/nesting';
+import { onBlockRender } from '../../devRenders';
+import { MeshFileDialogs } from '../../files/MeshFileDialogs';
+import { ModelExportDialogs } from '../../files/ModelExportDialogs';
+import { bodyTopologyCounts } from '../../ui/bodyTopologyLabel';
+import { CursorReadout } from '../../ui/CursorReadout';
+import { CutListDialog } from '../../ui/CutListDialog';
+import { DeleteDependentsDialog } from '../../ui/DeleteDependentsDialog';
+import { FeatureHistoryBar } from '../../ui/FeatureHistoryBar';
+import { FeatureHistoryMenu } from '../../ui/FeatureHistoryMenu';
+import { FlatPatternDialog } from '../../ui/FlatPatternDialog';
+import { FloatingProposalBar } from '../../ui/FloatingProposalBar';
+import { InPlaceEditStatus } from '../../ui/InPlaceEditStatus';
+import { Palette } from '../../ui/Palette';
+import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
+import { QuickstartOverlay } from '../../ui/QuickstartOverlay';
+import { ShortcutHelp } from '../../ui/ShortcutHelp';
+import { SpatialPinPrompt } from '../../ui/SpatialPinPrompt';
+import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
+import { Timeline } from '../../ui/Timeline';
+import { ViewContextMenu } from '../../ui/ViewContextMenu';
+import { ViewDisplayControls } from '../../ui/ViewDisplayControls';
+import { PALETTE_EXTRA } from '../studioConstants';
+import type { StudioSessionController } from './useStudioSessionController';
+
+const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
+
+export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
+  const {
+    doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
+    workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
+    drawing, rendering, sketch, activeStore, selection, setSelection,
+    setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
+    commit, commitDrawing, commitRender,
+    referencePreview, clearReferencePreview, receiveReferenceLabels,
+    dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
+    recordVideo, turnFrom, viewport, historyLayout, editNode, innerSteps, freeSketches,
+    pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
+    inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
+    stage, stopStage, cancelWork, ortho, lastMs, cursorSink,
+    inspection, viewDisplay, isolatedInstances, setIsolatedInstances, isolationReason,
+    isolationSelection, modelWheelZoom, sketchSession, ao, setAo, theme, setTheme,
+    printing, viewBackend, section, setSection, sectionHatchOn, setSectionHatchOn,
+    sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
+    sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
+    mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
+    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, robotMotion,
+    palette, setPalette, ctx, start, help, setHelp,
+    historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
+    toggleSuppress, reorder, deleteNode,
+    placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
+    shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection,
+    cutListView, setCutListView, material, flatPattern, meshImport, modelExports,
+    recovery, recoveryActions, toast, cascade, setCascade, deleteCascade, meshAsk, repairAsk,
+    stepAsk, stlAsk,
+    active, chatRunning, previewBodies, chatAndHealth, aiRuntime,
+    showQuickstart, setQuickstartDismissed, handleQuickstartPrompt, handleQuickstartCard,
+    handleQuickstartDrop, activeSurfacedParams, setSurfacedParams, handleQuickParameterChange,
+    setParamsOpen, proposals, massReady, placedPreviewEnabled, proposalReviewRecovery,
+    spatialPinPrompt,
+  } = c;
+
+  return (
+    <>
+      {drawing && (
+        <Suspense fallback={null}>
+          <DrawingWorkspace
+            key={docGeneration}
+            engine={engine}
+            doc={{ ...evaluated, instances: doc.instances, assemblyCuts: doc.assemblyCuts }}
+            bodies={bodies}
+            settings={doc.drawing ?? defaultDrawing()}
+            modelInput={evaluated}
+            workerSession={workerSession}
+            sourceCurrent={fresh && !busy && marker === null && !variants.showing}
+            fileName={fileName}
+            onChange={commitDrawing}
+            onToast={setToast}
+            onClearToast={clearOwnedNotice}
+            referencePreview={referencePreview?.owner === doc && fresh && !busy ? referencePreview : null}
+            onClearReferencePreview={clearReferencePreview}
+            onReferenceLabels={receiveReferenceLabels}
+            onAskDrawingAi={chatAndHealth.askDrawingAi}
+          />
+        </Suspense>
+      )}
+
+      {!dockDocked && hud}
+
+      {rendering && !sketch && (() => {
+        const i = selectedBodies(selection)[0], b = i !== undefined ? bodies[i] : undefined;
+        const ref = b ? refOf(b) : null, node = ref ? evaluated.nodes[ref.node] : null;
+        return (
+          <Timeline
+            animation={render.animation}
+            time={time}
+            playing={playing}
+            bodyKey={b?.key ?? null}
+            bodyLabel={node && ref ? featureLabel(node, ref.node, evaluated.nodes) : b?.key ?? ''}
+            onTime={t => { setPlaying(false); setTime(t); }}
+            onPlay={play}
+            onChange={a => commitRender({ ...render, animation: a })}
+            exporting={videoBusy}
+            onExportVideo={() => {
+              setPlaying(false);
+              turnFrom.current = viewport.current?.getCamera() ?? null;
+              void recordVideo(render.animation.duration, setTime, `${fileName}-render.webm`);
+            }}
+          />
+        );
+      })()}
+
+      <Profiler id="history" onRender={onBlockRender}>
+        {historyLayout.visible && (
+          <FeatureHistoryBar
+            busy={historyLayout.busy}
+            doc={doc}
+            selection={selection}
+            editNode={editNode}
+            marker={marker}
+            source={{ innerSteps, freeSketches }}
+            layout={historyLayout.bar}
+            actions={{
+              pickProfile,
+              openHistorySketch: openFromHistory,
+              setMarker,
+              setHistoryMenu,
+              openHistoryFeature,
+              rememberFocus: workspaceModeExit.rememberFocus,
+              takeFocus: workspaceModeExit.takeFocus,
+            }}
+          />
+        )}
+      </Profiler>
+
+      {inPlace && (
+        <InPlaceEditStatus
+          session={inPlace}
+          askDiscard={askDiscard}
+          onFinish={finishInPlaceSession}
+          onCancel={cancelInPlaceSession}
+          onKeepEditing={() => setAskDiscard(false)}
+          rememberFocus={workspaceModeExit.rememberFocus}
+        />
+      )}
+
+      {stage !== null ? (
+        <div className="card work-bar" role="status" aria-label="Working">
+          <span className="mono">Working… {stage}</span>
+          <button className="ghost small" aria-label="Cancel the computation" title="Stop it: nothing changes" onClick={stopStage}>Cancel</button>
+        </div>
+      ) : busy && slow && (
+        <div className="card work-bar" role="status" aria-label="Working">
+          <span className="mono">Working…</span>
+          <button className="ghost small" aria-label="Cancel the computation" title="Stop this computation and take the change back" onClick={cancelWork}>Cancel</button>
+        </div>
+      )}
+
+      {chatRunning && previewBodies && (
+        <div className="ai-preview-pill" role="status" aria-live="polite">
+          <span className="ai-runtime-dot tone-accent" aria-hidden="true" />
+          <span>Streaming live 3D preview…</span>
+        </div>
+      )}
+      {showQuickstart && (
+        <QuickstartOverlay
+          runtimeSettings={aiRuntime.settings}
+          resolvedRuntime={aiRuntime.resolved}
+          probingLocal={aiRuntime.probingLocal}
+          onUpdateRuntime={aiRuntime.updateSettings}
+          onRefreshLocal={() => { void aiRuntime.refreshLocalStatus(); }}
+          onSubmitPrompt={handleQuickstartPrompt}
+          onSelectCard={handleQuickstartCard}
+          onDropFiles={handleQuickstartDrop}
+          onDismiss={() => setQuickstartDismissed(true)}
+        />
+      )}
+      {!showQuickstart && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
+        <QuickParameterSliders
+          parameters={doc.parameters}
+          surfacedNames={activeSurfacedParams}
+          busy={busy}
+          onChangeParameter={handleQuickParameterChange}
+          onOpenAllParameters={() => setParamsOpen(true)}
+          onDismiss={() => setSurfacedParams([])}
+        />
+      )}
+
+      <div className="corner-left">
+        <span className="mono muted">
+          {busy
+            ? (slow ? 'Working…' : 'Computing…')
+            : modelUnavailable
+              ? (bodies.length ? 'Previous result · model evaluation failed' : 'Model evaluation failed')
+              : `${ortho ? 'Orthographic' : 'Perspective'} · ${bodyTopologyCounts(shownBodies)} · ${Math.round(lastMs)} ms`}
+          {!modelUnavailable && <CursorReadout sink={cursorSink} />}
+        </span>
+      </div>
+
+      <ViewDisplayControls
+        inspection={inspection}
+        doc={doc}
+        viewport={viewport}
+        cornerRight={historyLayout.cornerRight}
+        display={{ ...viewDisplay.controls, isolatedInstances, setIsolatedInstances, isolationReason, isolationSelection }}
+        view={{
+          ortho,
+          sketching: !!sketch,
+          wheelZoom: modelWheelZoom,
+          sketchReopenCamera: sketchSession.sketchReopenCamera,
+          fitActiveSketch: sketchSession.sketchActions.fitActiveSketch,
+          ao,
+          setAo,
+          theme,
+          setTheme,
+          rendering,
+          printing: !!printing,
+          viewBackend,
+        }}
+        section={{
+          section,
+          documentSession: docGeneration,
+          setSection,
+          sectionHatchOn,
+          setSectionHatchOn,
+          sectionBox,
+          sectionFacePick,
+          setSectionFacePick,
+          sketchSection,
+          cameraEye,
+          sectionExclusion: sectionExclusionControls,
+          vertexMove: sectionVertex.controls,
+        }}
+        analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
+        picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection }}
+        explodeStore={robotMotion.explodeStore}
+      />
+
+      {!rendering && !drawing && !sketch && (
+        <FloatingProposalBar
+          controller={proposals}
+          doc={doc}
+          bodies={bodies}
+          fresh={fresh}
+          massReady={massReady}
+          placedPreviewEnabled={placedPreviewEnabled}
+          reviewRecovery={proposalReviewRecovery}
+          shortcutsDisabled={help || palette || spatialPinPrompt.open || !!active || !!sketch || rendering || drawing}
+        />
+      )}
+      {!rendering && !drawing && (
+        <SpatialPinPrompt
+          open={spatialPinPrompt.open}
+          pins={spatialPinPrompt.pins}
+          activePin={spatialPinPrompt.activePin}
+          canPinSelection={spatialPinPrompt.canPinSelection}
+          captureViewportAvailable={!!viewport.current || viewBackend !== null}
+          onPinSelection={spatialPinPrompt.pinCurrentSelection}
+          onSelectPin={spatialPinPrompt.selectPin}
+          onRemovePin={spatialPinPrompt.removePin}
+          onClearPins={spatialPinPrompt.clearPins}
+          onSubmit={spatialPinPrompt.submit}
+          onClose={spatialPinPrompt.close}
+        />
+      )}
+
+      {palette && <Palette ctx={ctx} execution={{ showingVariant: variants.showing, fresh, busy }} onRun={start} onClose={() => setPalette(false)} extra={PALETTE_EXTRA} />}
+      {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      <FeatureHistoryMenu
+        doc={doc}
+        ctx={ctx}
+        marker={marker}
+        historyMenu={historyMenu}
+        close={() => setHistoryMenu(null)}
+        beforeEdit={action => workspaceModeExit.switchWhenReady(action, { originFocus: historyMenu?.focus, readFeature: readFeatureTransitionDraft })}
+        editors={{
+          setEditNode,
+          setInstanceSel,
+          setDirectSel,
+          editSketch: sketchSession.sketchActions.editSketch,
+          exportSketchDxf,
+          cancel,
+          beginSkeleton: skel.begin,
+          setSelection,
+        }}
+        history={{ toggleSuppress, reorder, setMarker, deleteNode }}
+      />
+      <ViewContextMenu
+        model={{
+          doc,
+          bodies,
+          ctx,
+          placed: placedMeasureContext ? liveMeasurement.placedSources : undefined,
+          placedMeasureContextReady,
+          canRotateAtEdge: () => nativeVertexReady && shownDoc === doc && previewMode === 'none' && !section && !measure &&
+            !rendering && !drawing && !sketch && !activeStore.get() && ownsEvaluatedSource(),
+        }}
+        menu={modelUnavailable ? null : menu}
+        setMenu={setMenu}
+        viewport={viewport}
+        onAskAi={spatialPinPrompt.openFromContextMenu}
+        changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }}
+      />
+
+      {cutListView && (() => {
+        const list = partCutList(doc, bodies, material);
+        return list ? <CutListDialog list={list} nesting={nestCutList(doc, list)} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} /> : null;
+      })()}
+      {flatPattern && <FlatPatternDialog {...flatPattern} />}
+      {!workerFailure && <MeshFileDialogs controller={meshImport}><ModelExportDialogs controller={modelExports} /></MeshFileDialogs>}
+      <StudioNoticeStack
+        recovery={recovery}
+        notice={workerFailure || (!cascade && !meshAsk && !repairAsk && !stepAsk && !stlAsk) ? toast : null}
+        restoreRecovery={recoveryActions.restore}
+        discardRecovery={recoveryActions.discard}
+        dismissNotice={workerFailure ? undefined : () => setToast(null)}
+      >
+        <DeleteDependentsDialog request={cascade} onCancel={() => setCascade(null)} onDelete={deleteCascade} />
+      </StudioNoticeStack>
+    </>
+  );
+}

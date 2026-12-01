@@ -27,6 +27,7 @@ import { overlayTriangles, type OverlayDrawing } from './overlayDrawing';
 const ZEBRA = zebra(), CURVATURE = curvature();
 import { materialShader, showScene, type MaterialShaderResult, type SceneView } from '@barocss/gpu';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { workerMeshVersion } from '@barocss/cad-model/engine/meshWire';
 import { appearanceOf, tiledUVs, validateRenderShadowLights, type Appearance, type RenderSettings, type StudioKind } from '@barocss/cad-model/engine/render';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -60,7 +61,6 @@ import {
   sameBodyState,
   sameColorMap,
   sameMatrix4,
-  sameNumberMap,
   sameNumberSet,
   sameStringArray,
   sameStringSet,
@@ -139,7 +139,9 @@ interface Shape { key: string; ref: DisplayMesh; inverse: Float64Array; surface:
 interface Body {
   result: BodyResult; surface: Mesh; edges: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
   sig: MeshSignature; state: BodyStateSnapshot | '' | null; tile?: number; runs: FaceRuns; painted: Painted | null;
-  highlightEdgeState?: ReadonlyMap<number, number> | null; highlightTheme?: GpuViewportTheme | null;
+  hoverHighlight?: Mesh | null; pickedHighlight?: Mesh | null;
+  hoverEdges?: ReadonlySet<number> | null; pickedEdges?: ReadonlySet<number> | null;
+  highlightTheme?: GpuViewportTheme | null;
 }
 interface InstancePaintState {
   mesh: DisplayMesh;
@@ -159,14 +161,23 @@ interface SilhouetteEntry {
   line: Mesh | null;
 }
 
-/** Owned upload inputs. Callers can reuse or mutate their buffers after a previous set. */
-interface MeshSignature { key: string; mesh: DisplayMesh }
+/**
+ * Owned upload inputs. Worker-transferred DisplayMeshes carry an immutable monotonic version token
+ * (`workerMeshVersion`) so `signature`/`sameMesh` run in O(1) with zero TypedArray copying (#915).
+ * Manually constructed caller meshes without a worker token fall back to exact copy + value comparison.
+ */
+type MeshSignature =
+  | { key: string; version: number; mesh?: undefined }
+  | { key: string; version?: undefined; mesh: DisplayMesh };
 function copyMesh(m: DisplayMesh): DisplayMesh {
   return { ...m, positions: m.positions.slice(), normals: m.normals.slice(), indices: m.indices.slice(),
     faceOfVertex: m.faceOfVertex.slice(), edgeLines: m.edgeLines.slice(), edgeOfSegment: m.edgeOfSegment.slice(),
     bounds: { min: [...m.bounds.min], max: [...m.bounds.max] } };
 }
-function signature(r: BodyResult): MeshSignature { return { key: r.key, mesh: copyMesh(r.mesh) }; }
+function signature(r: BodyResult): MeshSignature {
+  const version = workerMeshVersion(r.mesh);
+  return version !== undefined ? { key: r.key, version } : { key: r.key, mesh: copyMesh(r.mesh) };
+}
 const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -176,11 +187,12 @@ const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   }
   return true;
 };
-/** Compare every uploaded value and pick/paint mapping; unchanged inputs allocate no new snapshot. */
+/** Compare every uploaded value and pick/paint mapping; worker-versioned meshes match in O(1). */
 function sameMesh(saved: MeshSignature, result: BodyResult): boolean {
+  if (saved.key !== result.key) return false;
+  if (saved.version !== undefined) return workerMeshVersion(result.mesh) === saved.version;
   const a = saved.mesh, b = result.mesh;
-  return saved.key === result.key
-    && a.positions.length === b.positions.length
+  return a.positions.length === b.positions.length
     && a.normals.length === b.normals.length
     && a.indices.length === b.indices.length
     && a.faceOfVertex.length === b.faceOfVertex.length
@@ -749,32 +761,7 @@ export class GpuRenderer implements ViewRenderer {
       this.paint(b, faceState, bodyColor, faces);
       // (Its cap as the CPU's section painted its cut face: selected, the body's own colour or the base mixed with the accent; G2b.)
       b.surface.capColor = mixColor(this.settings ? WHITE : bodyColor ?? this.theme.base, ACCENT, SELECT_MIX);
-      const highlightChanged = edgeState.size > 0
-        ? (!b.highlightEdgeState || b.highlightTheme !== this.theme || !sameNumberMap(b.highlightEdgeState, edgeState))
-        : b.highlights.length > 0;
-      if (highlightChanged) {
-        this.dropHighlights(b);
-        if (edgeState.size) {
-          const lines = b.result.mesh.edgeLines, edgeOf = b.result.mesh.edgeOfSegment;
-          const hovered: number[] = [], picked: number[] = [];
-          for (let segment = 0; segment < lines.length / 6; segment++) {
-            const state = edgeState.get(edgeOf[2 * segment]);
-            if (!state) continue;
-            const positions = state === 2 ? picked : hovered;
-            for (let k = 0; k < 6; k++) positions.push(lines[6 * segment + k]);
-          }
-          for (const [positions, color, lineWidth] of [
-            [hovered, this.theme.selectionHover, HOVERED_EDGE_WIDTH],
-            [picked, this.theme.selection, PICKED_EDGE_WIDTH],
-          ] as const) {
-            if (!positions.length) continue;
-            const geometry = this.viewer.createGeometry({ positions, topology: 'lines' });
-            b.highlights.push(this.viewer.add(geometry, { material: { color, unlit: true, lineWidth }, pickable: false, castShadow: false }));
-          }
-          b.highlightEdgeState = new Map(edgeState);
-          b.highlightTheme = this.theme;
-        }
-      }
+      this.updateBodyEdgeHighlights(b, edgeState);
       const look = this.settings ? appearanceOf(this.settings, b.result.key) : null;
       b.surface.material = look
         ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: ghost ? Math.min(GHOST_OPACITY, look.opacity) : look.opacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
@@ -811,13 +798,102 @@ export class GpuRenderer implements ViewRenderer {
     if (anyBodyChanged || instancesChanged) this.applyClip();
   }
 
+  private updateBodyEdgeHighlights(b: Body, edgeState: Map<number, number>): void {
+    let hoverSet: Set<number> | null = null;
+    let pickedSet: Set<number> | null = null;
+    for (const [edge, state] of edgeState) {
+      if (state === 2) (pickedSet ??= new Set()).add(edge);
+      else if (state === 1) (hoverSet ??= new Set()).add(edge);
+    }
+    const themeChanged = b.highlightTheme !== this.theme;
+    const hoverChanged = themeChanged || !sameNumberSet(b.hoverEdges, hoverSet);
+    const pickedChanged = themeChanged || !sameNumberSet(b.pickedEdges, pickedSet);
+    if (!hoverChanged && !pickedChanged) return;
+
+    const lines = b.result.mesh.edgeLines, edgeOf = b.result.mesh.edgeOfSegment;
+    if (hoverChanged) {
+      b.hoverHighlight = this.syncHighlightSlot(
+        b.hoverHighlight ?? null,
+        hoverSet,
+        lines,
+        edgeOf,
+        this.theme.selectionHover,
+        HOVERED_EDGE_WIDTH,
+      );
+      b.hoverEdges = hoverSet;
+    }
+    if (pickedChanged) {
+      b.pickedHighlight = this.syncHighlightSlot(
+        b.pickedHighlight ?? null,
+        pickedSet,
+        lines,
+        edgeOf,
+        this.theme.selection,
+        PICKED_EDGE_WIDTH,
+      );
+      b.pickedEdges = pickedSet;
+    }
+    b.highlightTheme = this.theme;
+    b.highlights.length = 0;
+    if (b.hoverHighlight && b.hoverEdges?.size) b.highlights.push(b.hoverHighlight);
+    if (b.pickedHighlight && b.pickedEdges?.size) b.highlights.push(b.pickedHighlight);
+  }
+
+  private syncHighlightSlot(
+    existing: Mesh | null,
+    edges: ReadonlySet<number> | null,
+    lines: ArrayLike<number>,
+    edgeOf: ArrayLike<number>,
+    color: Vec3,
+    lineWidth: number,
+  ): Mesh | null {
+    const positions: number[] = [];
+    if (edges?.size) {
+      for (let segment = 0; segment < lines.length / 6; segment++) {
+        if (!edges.has(edgeOf[2 * segment])) continue;
+        for (let k = 0; k < 6; k++) positions.push(lines[6 * segment + k]);
+      }
+    }
+    const canReuse = !!existing && typeof (existing.geometry as Geometry & { setLinePositions?: unknown }).setLinePositions === 'function';
+    if (!positions.length) {
+      if (existing) {
+        if (canReuse) {
+          (existing.geometry as Geometry & { setLinePositions(p: ArrayLike<number>): void }).setLinePositions([]);
+          existing.visible = false;
+          return existing;
+        }
+        existing.remove();
+        existing.geometry.dispose();
+      }
+      return null;
+    }
+    if (canReuse && existing) {
+      (existing.geometry as Geometry & { setLinePositions(p: ArrayLike<number>): void }).setLinePositions(positions);
+      existing.material = { color, unlit: true, lineWidth };
+      existing.visible = true;
+      return existing;
+    }
+    if (existing) {
+      existing.remove();
+      existing.geometry.dispose();
+    }
+    const geometry = this.viewer.createGeometry({ positions, topology: 'lines' });
+    return this.viewer.add(geometry, { material: { color, unlit: true, lineWidth }, pickable: false, castShadow: false, bounded: false });
+  }
+
   private dropHighlights(b: Body): void {
-    for (const highlight of b.highlights) {
+    const seen = new Set<Mesh>();
+    for (const highlight of [b.hoverHighlight, b.pickedHighlight, ...b.highlights]) {
+      if (!highlight || seen.has(highlight)) continue;
+      seen.add(highlight);
       highlight.remove();
       highlight.geometry.dispose();
     }
+    b.hoverHighlight = null;
+    b.pickedHighlight = null;
     b.highlights.length = 0;
-    b.highlightEdgeState = null;
+    b.hoverEdges = null;
+    b.pickedEdges = null;
     b.highlightTheme = null;
   }
 
@@ -1180,7 +1256,7 @@ export class GpuRenderer implements ViewRenderer {
 
   private makeInstance(it: InstanceItem, sigs: MeshSignature[], previous: (Shape | null | undefined)[] = []): PlacedInstance {
     // (G10: with a placement, each body joins the copies of its shape — or starts a shape — and draws it through its matrix.)
-    const P = this.shareCopies && it.placement ? it.placement : null, found = it.bodies.map((b, bi) => P ? this.shapeOf(b.mesh, P, sigs[bi].mesh, previous[bi]) : null);
+    const P = this.shareCopies && it.placement ? it.placement : null, found = it.bodies.map((b, bi) => P ? this.shapeOf(b.mesh, P, sigs[bi].mesh ?? b.mesh, previous[bi]) : null);
     const out: PlacedInstance = {
       looks: [], id: it.id, sigs, threadLines: it.threads, bodies: it.bodies,
       shapes: found.map(f => f?.shape ?? null), shareT: found.map(f => f?.T ?? IDENTITY_MAT4_F64), sharing: found.map(f => !!f),

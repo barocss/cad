@@ -97,10 +97,10 @@ const cssDependencies = new Set([cssEntry]);
 const compiler = await compile(await readFile(cssEntry, 'utf8'), {
   base: directory, from: cssEntry, onDependency: path => cssDependencies.add(path),
 });
-// Scan actual local content with Tailwind's scanner. No app class list is hand-maintained.
+// Scan actual local content and own workspace UI source with Tailwind's scanner. No app class list is hand-maintained.
 const candidateFiles = [...new Set([
   resolve(directory, 'index.html'), ...await sourceFiles(resolve(directory, 'src')),
-  ...inputs.filter(input => within(directory, input.absolutePath)).map(input => input.absolutePath),
+  ...inputs.filter(input => within(directory, input.absolutePath) || input.packageName === '@barocss/studio-ui').map(input => input.absolutePath),
 ])].sort();
 const candidates = new Scanner({}).scanFiles(await Promise.all(candidateFiles.map(async file => ({
   content: await readFile(file, 'utf8'), extension: extname(file).slice(1),

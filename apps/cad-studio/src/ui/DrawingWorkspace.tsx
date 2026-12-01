@@ -1,4 +1,3 @@
-import { currentSheetDimensionsCsv } from '@barocss/cad-model/drawing/currentSheetDimensionsCsv';
 import { captureNoteTarget, resolveNoteLeader } from '@barocss/cad-model/drawing/noteTargets';
 import { nextStandaloneFrameId } from './drawing/frameIdentity';
 import { commitDetailPaperDrag, detailPaperDragAt } from './drawing/detailPaperDrag';
@@ -13,58 +12,37 @@ import { drawingFixControlLoss } from '@barocss/cad-model/drawing/fixProtection'
 // that shows round in the view, then where the text goes). The sheet exports as SVG, PDF or DXF (R11b, O1);
 // section A–A also alone as a 1:1 DXF.
 import { drawingCanDeleteSelection } from './drawing/drawingDeletePolicy';
-import { drawsMadeOnly } from '@barocss/cad-model/drawing/scope';
-
-
-
-
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { modelAnnotations } from '@barocss/cad-model/drawing/annotations3d';
-
-
 import type { ProjectedEdge } from '@barocss/cad';
 import type { EngineClient } from '../engine/client';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
-import { defaultForeshortenOrigin, foreshortenGeometry, foreshortenOk, foreshortenSupported } from '@barocss/cad-model/drawing/foreshorten';
-import { DEFAULT_CROSSING_BREAK_GAP, crossingBreakGapOk, eligibleCrossingBreaks, readLinearCrossingBreak } from '@barocss/cad-model/drawing/crossingBreak';
-import { extensionJogFromSheetPoint, extensionJogGeometry, readLinearExtensionJog, type LinearExtensionJog } from '@barocss/cad-model/drawing/extensionJog';
+import { extensionJogFromSheetPoint, type LinearExtensionJog } from '@barocss/cad-model/drawing/extensionJog';
 import { presetFor } from '@barocss/cad-model/drawing/standard';
-import { buildSheet, curveMark, dimensionMarks, placementOf, projectionOf, sheetSections, withShownText } from '@barocss/cad-model/drawing/sheet';
-import { marksSvg, sheetGroupsSvg, sheetSvg, type SheetAnnotationSelection } from '@barocss/cad-model/io/svg';
-
-import { pdfMissing, sheetsPdf } from '@barocss/cad-model/io/pdf';
-import { forSheet, mergeSheet, moveToSheet, sheetCount, sheetName, sheetOf } from '@barocss/cad-model/drawing/sheets';
-import { buildSheets, setIssuesOn } from '@barocss/cad-model/drawing/sheetSet';
+import { buildSheet, placementOf, projectionOf } from '@barocss/cad-model/drawing/sheet';
+import { marksSvg, sheetGroupsSvg, type SheetAnnotationSelection } from '@barocss/cad-model/io/svg';
+import { forSheet, mergeSheet, moveToSheet, sheetCount, sheetName } from '@barocss/cad-model/drawing/sheets';
 import { SheetTabs, SheetsMenu, newSheetId } from './drawing/SheetSet';
-import { sectionDxfDocument, sheetDxf } from '@barocss/cad-model/io/dxf';
-import { MIN_HOLE_ON_PAPER_MM, autoLayout, frontByInformation } from '@barocss/cad-model/drawing/layout';
-import { isRefusal } from '@barocss/cad-model/engine/refusal';
-import { reorient, turnSections } from '@barocss/cad-model/drawing/reorient';
-import { applyFix, drawingIssues, fixRound, fixRoundsOutcome, fixRoundsStart, type DrawingIssue, type FixRoundStep, type FixRounds, type SheetInputs } from '@barocss/cad-model/drawing/issues';
-import { acceptAll, toleranceSuggestions, type ToleranceSuggestion } from '@barocss/cad-model/drawing/tolerance';
-import { writeDxf, type DxfVersion } from '@barocss/cad';
-
-
-import { VIEWS, fromSheet, scaleLabel, toSheet, type Orientation } from '@barocss/cad-model/drawing/views';
+import { fromSheet, toSheet } from '@barocss/cad-model/drawing/views';
 import { angleBetween, edgeAt, inView, resolveLine, newDimensionId, orientFor, resolveDimension, roundIn, snapPoints, type SnapPoint } from '@barocss/cad-model/drawing/dimensions';
-import { pickArcLengthEdge, resolveArcLengthEdge } from '@barocss/cad-model/drawing/arcLength';
+import { pickArcLengthEdge } from '@barocss/cad-model/drawing/arcLength';
 import { pickChamferLineEdge, resolveChamferEdges } from '@barocss/cad-model/drawing/chamferDim';
 import { pickRadialThicknessCircle, resolveRadialThicknessEdges } from '@barocss/cad-model/drawing/radialThickness';
 import { pickCylinderSilhouette } from '@barocss/cad-model/drawing/cylinderDiameter';
 import { pickCircleSeparationEdge, resolveCircleSeparationEdges } from '@barocss/cad-model/drawing/circleSeparation';
 import { newArcCenterlineId, pickArcCenterlineEdge, resolveArcCenterline } from '@barocss/cad-model/drawing/arcCenterline';
 import { MIN_CENTER_MARK_GROUP_MEMBERS, newCenterMarkGroupId, pickCenterMarkGroupCircle, resolveCenterMarkGroup, validateCenterMarkGroupCandidate } from '@barocss/cad-model/drawing/centerMarkGroup';
-import { BISECTOR_EXTENSION_MM, newBisectorCenterlineId, pickBisectorCenterlineEdge, resolveBisectorCenterline } from '@barocss/cad-model/drawing/bisectorCenterline';
-import { VIRTUAL_SHARP_OVERSHOOT_MM, newVirtualSharpId, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
-import { newCenterOfMassId, type DrawingBodyMassSource } from '@barocss/cad-model/drawing/centerOfMass';
+import { newBisectorCenterlineId, pickBisectorCenterlineEdge, resolveBisectorCenterline } from '@barocss/cad-model/drawing/bisectorCenterline';
+import { newVirtualSharpId, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
+import { newCenterOfMassId } from '@barocss/cad-model/drawing/centerOfMass';
 import { newOrdinateGroupId, newOrdinateMemberId, ordinateAxisFor } from '@barocss/cad-model/drawing/ordinate';
 import { HOLE_TABLE_MAX_MEMBERS, holeTagOk, newHoleTableId, newHoleTableMemberId, nextHoleTableTag, qualifyHoleTableRim } from '@barocss/cad-model/drawing/holeTable';
 import { borderZoneFor, newRevisionMarkerId, sheetIdForIndex } from '@barocss/cad-model/drawing/revisionMarkers';
 import { captureInspectionBaseline, dimensionTargetKey, inspectionItemEligible, inspectionListCsv, inspectionNumberReuseRevision, newInspectionItemId, nextInspectionNumber, resolveAllInspectionItems, validateInspectionNumber } from '@barocss/cad-model/drawing/inspectionItems';
-import { checkEdgeConditionValues, edgeConditionMarks, newEdgeConditionId, pickEdgeConditionEdge, resolveEdgeCondition } from '@barocss/cad-model/drawing/edgeCondition';
+import { checkEdgeConditionValues, newEdgeConditionId, pickEdgeConditionEdge, resolveEdgeCondition } from '@barocss/cad-model/drawing/edgeCondition';
 import { DETAIL_PARENTS, type DetailParent, type DrawingDetail } from '@barocss/cad-model/drawing/detail';
 import { DetailsList } from './drawing/DetailsList';
 import { clipProjectionOutside } from '@barocss/cad-model/drawing/breaks';
@@ -73,13 +51,12 @@ import { drawingOccurrencePath } from '@barocss/cad-model/drawing/dimensionRefer
 import { diameterRims } from './drawing/diameterRims';
 import { Button } from '@/components/ui/button';
 import { BreaksList } from './drawing/BreaksList';
-import { VIEW_IDS, annotatedDetailLetters, detailLetter, dimensionDecimalsAvailable, isDetailRef, isSectionRef, isViewId, nextSectionId, precisionOk, reservedDetailLetters, sameSection, sectionLetter, sectionsOf, withSections, readLinearArrowPlacement, type CentreRef, type CircleSeparationMode, type CylinderFaceRef, type DrawingArcCenterline, type DrawingBisectorCenterline, type DrawingCenterMarkGroup, type DrawingCenterOfMass, type DrawingEdgeCondition, type DrawingHoleTable, type DrawingHoleTableMember, type DrawingInspectionItem, type DrawingOrdinateGroup, type DrawingRevisionMarker, type DrawingVirtualSharp, type EdgeConditionDirection, type EdgeConditionSign, type LinearArrowSide, type DimView, type DimPoint, type DrawingNote, type EdgeRef, type DrawingDimension, type DrawingSettings, type DrawingViews, type SectionViewId, type Vec3, type ViewId, type XY } from '@barocss/cad-model/drawing/types';
+import { VIEW_IDS, annotatedDetailLetters, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, sectionsOf, withSections, type CircleSeparationMode, type DrawingArcCenterline, type DrawingBisectorCenterline, type DrawingCenterMarkGroup, type DrawingCenterOfMass, type DrawingEdgeCondition, type DrawingHoleTable, type DrawingHoleTableMember, type DrawingInspectionItem, type DrawingOrdinateGroup, type DrawingRevisionMarker, type DrawingVirtualSharp, type DimView, type DrawingNote, type EdgeRef, type DrawingDimension, type DrawingSettings, type DrawingViews, type SectionViewId, type Vec3, type ViewId, type XY } from '@barocss/cad-model/drawing/types';
 import { downloadBytes } from './files';
 import { ShortcutHelp } from './ShortcutHelp';
 import { today, useDrawingSheet } from './useDrawingSheet';
-import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { Kbd } from './atoms';
-import { SIDE_NAMES, withTable } from './drawing/sheetShared';
+import { withTable } from './drawing/sheetShared';
 import { SheetSettings } from './drawing/SheetSettings';
 import { IssuesList } from './drawing/IssuesList';
 import { TolerancingList } from './drawing/TolerancingList';
@@ -90,7 +67,7 @@ import { DatumTargetsEditor, DEFAULT_TARGET_DRAFT, type DatumTargetDraft } from 
 import { checkDatumTargetOptions, datumTargetConflicts, resolveDatumTarget, type DatumTargetPoint, type DrawingDatumTarget } from '@barocss/cad-model/drawing/datumTargets';
 import { FrameEditor } from './drawing/FrameEditor';
 import { referenceCandidate } from './drawing/referenceCandidate';
-import { committedSheetSettings, commitDrawingSettings } from './drawing/commitSettings';
+import { commitDrawingSettings } from './drawing/commitSettings';
 import { StandaloneFramesEditor } from './drawing/StandaloneFramesEditor';
 import { checkDrawingFrames, readFrames, type DrawingFrame } from '@barocss/cad-model/drawing/controls';
 import { ToleranceEditor } from './drawing/ToleranceEditor';
@@ -103,7 +80,11 @@ import { DrawingInspectorTabs } from './drawing/DrawingInspectorTabs';
 import { DrawingToolRail } from './drawing/DrawingToolRail';
 import { createInspectorTabState, selectInspectorTab, selectionSignature, syncInspectorTabForSelection } from './drawing/inspectorTabState';
 import { endpointSnap, pointIn } from './drawing/workspaceSnap';
-import { TOOLS, detailFor, sameJsonValue, showDetailHidden, toleranceStackKey, viewLabel, type DetailMove, type DiameterReattachment, type DimensionGroup, type DimensionGroupDrag, type DrawingReferenceLabel, type DrawingReferencePreview, type EdgeConditionDraft, type Hover, type Pending, type Tool } from './drawing/workspaceTypes';
+import { useDrawingIssuesController } from './drawing/useDrawingIssuesController';
+import { useDrawingExports } from './drawing/useDrawingExports';
+import { useDrawingOverlay } from './drawing/useDrawingOverlay';
+import { useDrawingExtensionControls } from './drawing/useDrawingExtensionControls';
+import { TOOLS, detailFor, sameJsonValue, showDetailHidden, toleranceStackKey, viewLabel, type DiameterReattachment, type DimensionGroup, type DimensionGroupDrag, type DrawingReferenceLabel, type DrawingReferencePreview, type EdgeConditionDraft, type Hover, type Pending, type Tool } from './drawing/workspaceTypes';
 import { dimensionPairLabelsMoved, dimensionPairPaperDelta, drawingDimensionPair, moveDrawingDimensionPair, type DrawingDimensionPair } from '../app/drawingDimensionGroup';
 import '../drawing/drawing.css';
 
@@ -132,7 +113,8 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       : local;
   }, [wholeSettings, current, drawingSetWantsBom]);
   // (The sheet's pipeline, shared with the viewport's 3D annotations, G24: views, layout, sheet and what they are built from.)
-  const { source, bodyScope, scopeRead, scope, scopeKey, doc, model, currentModel, bodies, views, projectionCurrent, cutsMade, sectionList, error, empty, busy, title, cuts, sectionA, cutA, layout, elements, callout, locationOwner, calloutsFor, fitMissOf, followedChanged, threads, wantsBom, bom, bomError, tableContentOf, hasSheet, hasFrame, kinds, hasBought, weldJoints, bodyFaces, bodyMassSources, svgSectionTextClearance, sheet } = useDrawingSheet(true, { engine, doc: sourceDoc, bodies: sourceBodies, settings, fileName, modelInput, workerSession, sourceCurrent, drawingSetWantsBom, ...(wholeSettings.sheets?.length ? { allSections: sectionsOf(wholeSettings) } : {}) });
+  const sheetPipeline = useDrawingSheet(true, { engine, doc: sourceDoc, bodies: sourceBodies, settings, fileName, modelInput, workerSession, sourceCurrent, drawingSetWantsBom, ...(wholeSettings.sheets?.length ? { allSections: sectionsOf(wholeSettings) } : {}) });
+  const { bodyScope, scopeRead, scope, scopeKey, doc, model, currentModel, bodies, views, projectionCurrent, cutsMade, sectionList, error, empty, busy, title, cuts, sectionA, cutA, layout, callout, threads, bom, bomError, tableContentOf, hasSheet, hasFrame, kinds, hasBought, weldJoints, bodyFaces, bodyMassSources, svgSectionTextClearance, sheet } = sheetPipeline;
   const comBodyList = useMemo(() => bodyMassSources ? [...bodyMassSources.values()] : [], [bodyMassSources]);
   const [comBodyChoice, setComBodyChoice] = useState<string>('');
   const activeComBodyKey = comBodyList.some(b => b.key === comBodyChoice) ? comBodyChoice : (comBodyList.length === 1 ? comBodyList[0].key : '');
@@ -272,95 +254,27 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const lostOccurrences = useMemo(() => scope.kind === 'assembly' && sheet ? occurrenceLosses(sheet.dimensions, model.instances) : [], [scope.kind, sheet, model.instances]);
   const lossByDimension = useMemo(() => new Map(lostOccurrences.map(loss => [loss.id, loss.reason])), [lostOccurrences]);
 
-  // The drawing's issue list (R14.2, O3): what is wrong on the sheet, then what is missing; fixes where safe.
-  const issues = useMemo<DrawingIssue[]>(() => views && layout && sheet ? [...drawingIssues({ views, layout, settings, sheet, callout, locationOwner, fitMiss: fitMissOf, followedChanged, elements, ...(cuts.length ? { sections: cuts } : {}) }),
-    // (11 ④: what is missing judged on the whole drawing, and a sheet with no view: this sheet's share.)
-    ...(sheetTotal > 1 ? setIssuesOn({ views, settings: wholeSettings, callout, locationOwner, fitMiss: fitMissOf, followedChanged, elements, meta: { title, date: today(), source, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, ...(cuts.length ? { sections: cuts } : {}) }, current) : [])].map(issue => {
-      const reason = issue.code === 'DIMENSION_LOST' && issue.dims?.length === 1 ? lossByDimension.get(issue.dims[0]) : undefined;
-      return reason ? { ...issue, message: `Dimension ${issue.dims![0]} · ${reason}` } : issue;
-    }) : [], [views, layout, settings, wholeSettings, current, sheet, callout, locationOwner, fitMissOf, followedChanged, elements, cuts, lossByDimension]);
-  // Tolerance and GD&T suggestions (R14.4, O5): offered with their basis, applied only when accepted.
-  const suggestions = useMemo<ToleranceSuggestion[]>(() => views && layout && sheet ? toleranceSuggestions({ views, layout, settings, sheet, callout, locationOwner, fastenerSizes: fastenerSizesOf(doc) }) : [], [views, layout, settings, sheet, callout, locationOwner, doc.fastenerSizes]);
-  const acceptEvery = () => {
-    if (!views) return;
-    const r = acceptAll({ views, settings, fastenerSizes: fastenerSizesOf(doc), callout, locationOwner, fitMiss: fitMissOf, meta: { title, date: today(), source, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, ...(bom ? { bom } : {}) }, ...(cuts.length ? { sections: cuts } : {}) });
-    if (!onChange(r.settings)) return;
-    const est = r.accepted.filter(x => x.estimate).length;
-    onToast({ title: `${r.accepted.length} suggestion${r.accepted.length === 1 ? '' : 's'} accepted`, hint: est ? `${est} of them ${est === 1 ? 'is an estimate' : 'are estimates'}: check ${est === 1 ? 'it' : 'them'} against your process.` : 'Each from the studio’s data.', detail: r.accepted.map(x => `${x.message} — ${x.basis}`).join('\n') });
-  };
-  const fixIssue = (issue: DrawingIssue) => {
-    const fix = issue.fix;
-    if (!views || !layout || !sheet || !fix || (scope.kind === 'assembly' && fix.kind === 'auto-dimension')) return;
-    if (issue.code === 'DETAIL_EMPTY' && fix.kind === 'remove-detail') {
-      const detail = settings.details?.find(d => d.id === fix.detail);
-      const parentSheet = detail ? sheetOf(wholeSettings, detail.view) : current;
-      const parent = detail && placementOf(layout, sheet, detail.view);
-      if (busy || !detail || (parentSheet === current && (!parent || parent.hidden))) {
-        setMessage('Show the current parent view before moving the detail.');
-        return;
-      }
-      cancel();
-      setTool('detail');
-      setPending({ kind: 'detail-center', view: detail.view, moving: { detail, owner: wholeSettings, model: currentModel.current, parentSheet } });
-      if (parentSheet !== current) selectSheet(parentSheet);
-      return;
-    }
-    if (fix.kind === 'remove-detail') { removeDetail(fix.detail); return; }
-    requestControlDeletion(drawingFixControlLoss(settings, fix), () => {
-      onChange(applyFix({ views, layout, settings, sheet, callout, locationOwner, elements, ...(cuts.length ? { sections: cuts } : {}) }, fix));
-    });
-  };
-  // (O175: Fix all runs the chat's rounds, fixRound: a round that adds a section waits for the worker to cut it, and the
-  // next round runs on the sheet with its view — one Fix, as the chat's fix_drawing, not a second click. The rounds stop
-  // when the settings change from elsewhere. Each round is its own undo step.)
-  const fixing = useRef<{ state: FixRounds; want: DrawingSettings } | null>(null);
-  const fixInputs = (): SheetInputs | null => views ? { views, settings, callout, locationOwner, elements, fitMiss: fitMissOf, meta: { title, date: today(), source, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, ...(bom ? { bom } : {}) }, ...(cuts.length ? { sections: cuts } : {}) } : null;
-  const protectedDetails = () => {
-    const annotated = annotatedDetailLetters(wholeSettings);
-    return new Set((sheet?.detailsMissing ?? []).filter(detail => annotated.has(detail.id)).map(detail => detail.id));
-  };
-  const fixEveryRound = (state: FixRounds, inputs: SheetInputs) => {
-    const protectedLetters = protectedDetails();
-    const protectedView = (view: DimView | undefined) => !!view && isDetailRef(view) && protectedLetters.has(detailLetter(view));
-    const protectedDimension = (id: string) => protectedView(wholeSettings.dimensions.find(dim => dim.id === id)?.view);
-    return fixRound(state, inputs, fix => {
-      switch (fix.kind) {
-        case 'remove-detail': return !protectedLetters.has(fix.detail);
-        case 'remove': return !protectedDimension(fix.dim);
-        case 'remove-frame': {
-          const frame = wholeSettings.frames?.find(frame => frame.id === fix.frame);
-          return !frame || (frame.dim === undefined ? !protectedView(frame.view) : !protectedDimension(frame.dim));
-        }
-        case 'auto-dimension': return scope.kind !== 'assembly';
-        default: return true;
-      }
-    });
-  };
-  const fixStep = (step: FixRoundStep) => {
-    if (step.next) {
-      fixing.current = { state: step.state, want: scopeRead.scope ? committedSheetSettings(wholeSettings, current, step.next, scopeRead.scope) : step.next };
-      if (!onChange(step.next)) fixing.current = null;
-      return;
-    }
-    fixing.current = null;
-    if (!sameJsonValue(step.settings, settings) && !onChange(step.settings)) return;
-    const retained = [...protectedDetails()];
-    const preservation = retained.length ? `Detail annotations preserved for ${retained.join(', ')}. ` : '';
-    const remaining = step.left.length ? `${step.left.length} issue${step.left.length === 1 ? '' : 's'} left: ${step.left[0].message}` : 'The drawing has no issues.';
-    onToast({ title: `${step.applied.length} fix${step.applied.length === 1 ? '' : 'es'} applied`, hint: preservation + remaining, detail: step.left.slice(1).map(x => x.message).join('\n') });
-  };
-  const fixEvery = () => {
-    const i = fixInputs(); if (!i) return;
-    fixStep(fixEveryRound(fixRoundsStart(i), i));
-  };
-  useEffect(() => {
-    const f = fixing.current; if (!f) return;
-    if (!sameJsonValue(settings, f.want)) { fixing.current = null; return; }
-    if (error) { fixStep(fixRoundsOutcome(f.state)); return; }
-    // (Settled: every section the settings list cut for them, the views projected.)
-    if (busy || !views || !layout || !sheet || !sectionList.every(x => cutsMade?.some(c => sameSection(c, x)))) return;
-    const i = fixInputs(); if (i) fixStep(fixEveryRound(f.state, i));
-  }, [settings, busy, views, layout, sheet, cutsMade, error, locationOwner]);
+  // The drawing's issue list, suggestions, single fixes, and worker-offloaded Fix all (#915).
+  const { issues, suggestions, acceptEvery, fixIssue, fixEvery } = useDrawingIssuesController({
+    engine,
+    sheetPipeline,
+    wholeSettings,
+    settings,
+    current,
+    sheetTotal,
+    lossByDimension,
+    projectionActionOwner,
+    liveProjectionAction,
+    onChange,
+    onToast,
+    selectSheet,
+    setTool,
+    setPending,
+    setMessage,
+    cancel: () => cancel(),
+    removeDetail: id => removeDetail(id),
+    requestControlDeletion,
+  });
   // Reference inspection reads this sheet; it does not change the selected reference or the saved drawing.
   const referenceLabels = useMemo<readonly DrawingReferenceLabel[]>(() => !busy && sheet ? sheet.dimensions.map(r => ({ dimensionId: r.dim.id, view: r.dim.view, text: r.ok ? r.text : null, ...(!r.ok ? { reason: r.reason } : {}) })) : [], [busy, sheet]);
   useEffect(() => { onReferenceLabels?.(referenceLabels); }, [onReferenceLabels, referenceLabels]);
@@ -2346,457 +2260,27 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     return () => { delete w.__studioDrawingAt; delete w.__studioDrawingSheetAt; delete w.__studioDrawing; delete w.__studioAnnotations; };
   }, [layout, sheet, views, cutsMade, issues, suggestions, settings, weldJoints]);
 
-  // (11 ④: the SVG and the DXF are of the sheet shown, named by its number when there are several; the PDF has every sheet.)
-  const sheetSuffix = sheetTotal > 1 ? `-sheet-${current + 1}` : '';
-  const exportableSheet = !wantsBom || bom ? sheet : null;
-  const canExportPdf = !!sheet && (!drawingSetWantsBom || !!bom);
-  // Read-only current-sheet delivery, not an issued inspection register. Keep this
-  // authority separate from the existing drawing-file exporters and confirmations.
-  const dimensionCsvReady = !!sheet && !!layout && !busy && projectionCurrent && sourceCurrent
-    && !!scopeRead.scope && scope.kind === 'part' && scope.part === undefined && scope.body === undefined;
-  const dimensionCsvOwner = useMemo(() => ({}), [projectionActionOwner, sheet, layout, dimensionCsvReady, fileName]);
-  const liveDimensionCsvOwner = useRef(dimensionCsvOwner); liveDimensionCsvOwner.current = dimensionCsvOwner;
-  const exportDimensionCsv = () => {
-    const currentCsv = () => dimensionCsvReady && liveDimensionCsvOwner.current === dimensionCsvOwner
-      && liveProjectionAction.current === projectionActionOwner && currentModel.current === model;
-    if (!currentCsv() || !sheet) {
-      onToast({ title: 'Dimension CSV not written', hint: 'Wait for the current base-part sheet to finish updating. Nothing was downloaded.', detail: '' });
-      return;
-    }
-    try {
-      const result = currentSheetDimensionsCsv({ resolved: sheet.dimensions, settings, wholeSettings, sheetNumber: current + 1 });
-      if (!result.ok) {
-        onToast({ title: 'Dimension CSV not written', hint: result.error, detail: 'Nothing was downloaded. Unsupported dimensions are not silently omitted.' });
-        return;
-      }
-      // Finish serialization before delivery, then recheck the same source/sheet owner.
-      const bytes = new TextEncoder().encode(result.csv);
-      if (!currentCsv()) return;
-      downloadBytes(bytes, `${fileName}-sheet-${current + 1}-dimensions.csv`, 'text/csv;charset=utf-8');
-    } catch (error) {
-      onToast({ title: 'Dimension CSV not written', hint: 'The current sheet could not be serialized. Nothing was downloaded.', detail: error instanceof Error ? error.message : String(error) });
-    }
-  };
-
-  const [dxfVersion, setDxfVersion] = useState<DxfVersion>('AC1015');
-  type ExportFormat = 'SVG' | 'PDF' | 'DXF';
-  const [exportLoss, setExportLoss] = useState<{ format: ExportFormat; sheet: NonNullable<typeof sheet>; name: string; settings: DrawingSettings; version?: DxfVersion; messages: string[]; write: () => void } | null>(null);
-  const exportConfirmation = sheet && exportLoss?.sheet === sheet && exportLoss.name === fileName && exportLoss.settings === wholeSettings && (exportLoss.version === undefined || exportLoss.version === dxfVersion) && !busy ? exportLoss : null;
-  const confirmExport = (format: ExportFormat, messages: string[], write: () => void) => {
-    if (!sheet) return;
-    if (messages.length) setExportLoss({ format, sheet, name: fileName, settings: wholeSettings, ...(format === 'DXF' ? { version: dxfVersion } : {}), messages, write });
-    else { setExportLoss(null); write(); }
-  };
-  const exportSvg = () => {
-    if (!exportableSheet) return;
-    try {
-      // Complete serialization before offering confirmation or initiating any file delivery.
-      const bytes = new TextEncoder().encode(sheetSvg(exportableSheet, title));
-      confirmExport('SVG', lostOccurrences.map(occurrenceLossText), () =>
-        downloadBytes(bytes, `${fileName}${sheetSuffix}.svg`, 'image/svg+xml'));
-    } catch (error) {
-      setExportLoss(null);
-      onToast({ title: 'SVG not written', hint: 'Remove the unsupported character from the drawing text, then export again. Nothing was downloaded.', detail: error instanceof Error ? error.message : String(error) });
-    }
-  };
-  const exportPdf = () => {
-    if (!sheet || !canExportPdf) return;
-    const all = sheetTotal > 1 && views ? buildSheets(views, wholeSettings, { title, date: today(), source, callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, ...(bom ? { bom } : {}) }, cuts).map(x => x.sheet) : [sheet];
-    const missingFits = all.flatMap((page, index) => page.dimensions.flatMap(dimension => {
-      if (!dimension.ok || dimension.kind !== 'diameter') return [];
-      const reason = fitMissOf(dimension.dim.edge, 2 * dimension.radius);
-      return reason ? [`${sheetName(wholeSettings, index)}: ${dimension.text}. ${reason}`] : [];
-    }));
-    if (missingFits.length) {
-      onToast({ title: 'PDF not written', hint: 'Load fit rows for the listed dimensions, then export again.', detail: missingFits.join('\n') });
-      return;
-    }
-    const losses = scope.kind === 'assembly' ? all.flatMap((page, index) => occurrenceLosses(page.dimensions, model.instances)
-      .map(loss => `${sheetName(wholeSettings, index)} · ${occurrenceLossText(loss)}`)) : [];
-    confirmExport('PDF', losses, () => {
-      downloadBytes(sheetsPdf(all, title), `${fileName}.pdf`, 'application/pdf');
-      const missing = [...new Set(all.flatMap(pdfMissing))];
-      if (missing.length) onToast({ title: 'PDF written, with some characters as ?', hint: `The PDF's standard fonts cannot show ${missing.map(c => `“${c}”`).join(' ')}: they print as ?. The SVG export keeps them.`, detail: '' });
-    });
-  };
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  /**
-   * Auto (R14.1–R14.3, O2–O4): the views chosen and laid out with room for their dimensions, the scale and sheet that
-   * give a clean drawing, then Auto-dimension; keeps manual dimensions and those with authored controls.
-   */
-  const autoDimension = async () => {
-    if (!views || !sourceCurrent || scope.kind === 'assembly') return;
-    const owner = projectionActionOwner;
-    // The front's side by information (R14.3b), when nothing placed by hand ties it: the part projected for it first.
-    let base = { views, settings, sections: cuts };
-    const pick = frontByInformation(views, settings);
-    // (O174: the turned part projected as the sheet is, its bought elements out.)
-    if (pick) {
-      const ts = turnSections(settings, pick.orientation), list = Array.isArray(ts) ? ts : [];
-      const r = await engine.drawing(model, { tangentEdges: !!settings.tangent, ...(list.length ? { sections: list } : {}), ...(pick.orientation !== 'y-' ? { orientation: pick.orientation as 'x+' } : {}), made: drawsMadeOnly(settings), ...(scope.kind === 'part' && scope.body ? { body: scope.body } : {}) });
-      if (currentModel.current !== model || liveProjectionAction.current !== owner) return;
-      const turned = r.ok ? reorient(views, r.views, settings, pick.orientation, bodyMassSources) : null;
-      if (r.ok && turned?.ok) base = { views: r.views, settings: turned.settings, sections: sheetSections(r.sections ?? []) };
-    }
-    let result: ReturnType<typeof autoLayout>;
-    try {
-      result = autoLayout({ views: base.views, settings: base.settings, elements, ...calloutsFor(base.views), fitMiss: fitMissOf, meta: { title, date: today(), source, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, ...(bom ? { bom } : {}) }, ...(base.sections.length ? { sections: base.sections } : {}) });
-    } catch (error) {
-      if (!isRefusal(error, 'VIEWS_DONT_FIT')) throw error;
-      onToast({ title: 'Could not lay out the drawing', hint: error.message.replace(/^\[VIEWS_DONT_FIT\] /, ''), detail: '' });
-      return;
-    }
-    const { settings: next, report } = result;
-    if (!onChange(next)) return;
-    const a = report.dimensions.added, n = a.overall + a.levels + a.holePositions + a.pitches + a.callouts + report.dimensions.keys;
-    const side = base.views !== views && pick ? `, the front seen from ${SIDE_NAMES[pick.orientation]} (${pick.why})` : '';
-    const where = `${report.sheet} at ${scaleLabel(report.scale)}${side}${report.dropped.length ? `, without the ${report.dropped.join(' and ')} view (it shows nothing the others do)` : ''}`;
-    const notes = [...report.dimensions.skipped.map(x => `${x.what} (${x.view}): ${x.why}`), ...report.left.map(x => x.message), ...(report.readable ? [] : [`The smallest hole is under ${MIN_HOLE_ON_PAPER_MM} mm on paper at this scale: a larger sheet reads better.`])];
-    onToast({ title: `${n} dimension${n === 1 ? '' : 's'} placed · ${where}`, hint: `${a.overall} overall, ${plural(a.levels, 'step')}, ${plural(a.holePositions + a.pitches, 'hole position')}, ${plural(a.callouts, 'callout')}${report.dimensions.kept ? `; ${report.dimensions.kept} of yours kept` : ''}${report.left.length ? `; ${plural(report.left.length, 'issue')} left` : ''}.`, detail: notes.join('\n') });
-  };
-  /** Another front side (R14.3b, O7): the annotations re-mapped to the views showing their axes, or refused, typed. */
-  const turnTo = async (o: Orientation) => {
-    if (!views || !sourceCurrent || o === (settings.orientation ?? 'y-')) return;
-    const owner = projectionActionOwner;
-    // (O174: projected as the sheet is — a part's without its bought elements.)
-    const r = await engine.drawing(model, { tangentEdges: !!settings.tangent, ...(o !== 'y-' ? { orientation: o as 'x+' } : {}), made: drawsMadeOnly(settings), ...(scope.kind === 'part' && scope.body ? { body: scope.body } : {}) });
-    if (currentModel.current !== model || liveProjectionAction.current !== owner) return;
-    if (!r.ok) { onToast({ title: 'Could not turn the drawing', hint: r.error, detail: '' }); return; }
-    const t = reorient(views, r.views, wholeSettings, o, bodyMassSources);
-    if (!t.ok) { onToast({ title: 'The drawing was not turned', hint: t.message, detail: t.code === 'ORIENTATION_REMAP_FAILED' ? t.failed.map(f => `${f.dim}: ${f.was} → ${f.now}`).join('\n') : '' }); return; }
-    if (!commitWhole(t.settings)) return;
-    if (t.moved.length) onToast({ title: `Front now seen from ${SIDE_NAMES[o]}`, hint: `Annotations moved with their axes: ${t.moved.map(m => `${m.from} → ${m.to}`).join(', ')}.`, detail: '' });
-  };
-  const dxfFailed = (e: unknown) => onToast({ title: 'Could not write the DXF', hint: 'Nothing was downloaded.', detail: e instanceof Error ? e.message : String(e) });
-  const exportDxf = () => {
-    if (!exportableSheet || !layout) return;
-    confirmExport('DXF', lostOccurrences.map(occurrenceLossText), () => {
-      try {
-        const r = sheetDxf(exportableSheet, layout, dxfVersion);
-        downloadBytes(r.bytes, `${fileName}${sheetSuffix}.dxf`, 'image/vnd.dxf');
-        // R12 has no ellipses, splines, hatches, line weights or units: say what was changed to fit it.
-        if (r.report.r12) { const x = r.report.r12, n = x.ellipses + x.splines; onToast({ title: 'DXF R12 written', hint: `${n ? `${n} curve${n > 1 ? 's' : ''} as polylines within 0.001 mm; ` : ''}${x.hatches ? 'hatching as lines; ' : ''}no line weights or units in R12 (the drawing is in mm).`, detail: '' }); }
-      } catch (e) { dxfFailed(e); }
-    });
-  };
-  // (O148 X1: the section chosen — the first by default — alone as a 1:1 DXF.)
-  const dxfCut = cuts.find(c => c.id === dxfSection) ?? cuts[0];
-  const exportSectionDxf = () => {
-    if (!dxfCut) return;
-    try { downloadBytes(writeDxf(sectionDxfDocument(dxfCut), { version: dxfVersion }).bytes, `${fileName}-section-${dxfCut.id}-${dxfCut.id}.dxf`, 'image/vnd.dxf'); } catch (e) { dxfFailed(e); }
-  };
+  const {
+    exportableSheet, canExportPdf, dimensionCsvReady, exportDimensionCsv,
+    dxfVersion, setDxfVersion, exportConfirmation, setExportLoss,
+    exportSvg, exportPdf, exportDxf, dxfCut, exportSectionDxf, autoDimension, turnTo,
+  } = useDrawingExports({
+    engine, sheetPipeline, wholeSettings, settings, current, sheetTotal, drawingSetWantsBom,
+    sourceCurrent, fileName, lostOccurrences, dxfSection, projectionActionOwner, liveProjectionAction,
+    commitWhole, onChange, onToast,
+  });
   useEffect(() => {
     if (!error || empty) return;
     const owned = { title: 'Could not draw the part', hint: 'Fix the model’s errors first, then open the drawing again.', detail: error };
     onToast(owned);
-    // Recovery, empty results and unmount retire only this effect's exact notice.
-    // Keep it while the existing projection pipeline is pending, as with its inline error.
     return () => onClearToast(owned);
   }, [error, empty, onToast, onClearToast]);
 
   // What follows the cursor: the snap, the hovered edge, and the dimension being placed or dragged.
-  const overlay = useMemo(() => {
-    if (!layout || !views) return '';
-    const parts: string[] = [];
-    const P = (x: DimView) => placementOf(layout, sheet ?? undefined, x)!, R = (x: DimView) => projectionOf(views, sheet ?? undefined, x)!;
-    const v = hover ? P(hover.view) : null;
-    const draftArc = pending?.kind === 'arc-centerline' && pending.source.projection === views
-      && pending.source.settings === settings && !busy ? pending : null;
-    const inspectedArc = selected?.kind === 'arc-centerline' ? sheet?.arcCenterlines?.find(r => r.ok && r.item.id === selected.id)?.item : undefined;
-    const arcSources = draftArc ?? inspectedArc;
-    if (arcSources && sourceCurrent && scope.kind === 'part') {
-      const { view } = arcSources;
-      const placement = layout.views[view];
-      if (!placement.hidden && !placement.breaks?.length) {
-        const refs = [arcSources.first, ...('second' in arcSources ? [arcSources.second] : [])];
-        for (const ref of refs) {
-          const source = resolveArcLengthEdge(views[view], ref, view, false);
-          if (!source.ok) continue;
-          const g = source.geometry, radius = g.radius * placement.scale;
-          parts.push(`<g class="dw-hover" data-arc-centerline-source pointer-events="none">${marksSvg([{
-            kind: 'arc', center: toSheet(placement, g.center), u: [radius, 0], v: [0, -radius],
-            t0: g.startAngle, t1: g.startAngle + g.sweep, pen: 'visible',
-          }])}</g>`);
-        }
-      }
-    }
-    if (inspectedTarget && targetChoices.includes(inspectedTarget)) {
-      const pr = views[inspectedTarget.view], resolved = resolveDatumTarget(pr, inspectedTarget);
-      const edge = resolved.ok ? pr.edges.find(e => e.name === inspectedTarget.point?.edge) : undefined;
-      const placement = P(inspectedTarget.view);
-      if (edge?.ends && placement && !placement.hidden) {
-        const [a, b] = edge.ends.map(p => toSheet(placement, inView(pr, p)));
-        return `<g class="dw-hover" aria-label="Datum endpoint candidate preview" pointer-events="none">${marksSvg([{ kind: 'line', a, b, pen: 'visible' }])}</g>`;
-      }
-    }
-    if (pending?.kind === 'note' && hover) {
-      const t = toSheet(layout.views[pending.leader.view], pending.leader.at);
-      parts.push(`<g class="dw-preview"><line x1="${t[0]}" y1="${t[1]}" x2="${hover.q[0]}" y2="${hover.q[1]}" stroke-width="0.25"/></g><circle class="dw-pick" cx="${t[0]}" cy="${t[1]}" r="0.9"/>`);
-      return parts.join('');
-    }
-    if (pending?.kind === 'detail-center') return '';
-    if (pending?.kind === 'detail') {
-      const placement = P(pending.view); if (!placement || placement.hidden) return '';
-      const c = toSheet(placement, pending.center), r = hover ? Math.hypot(hover.q[0] - c[0], hover.q[1] - c[1]) : 0;
-      parts.push(`<circle class="dw-pick" cx="${c[0]}" cy="${c[1]}" r="0.9"/>`);
-      if (r > 0) parts.push(`<g class="dw-preview"><circle cx="${c[0]}" cy="${c[1]}" r="${r}" fill="none" stroke-width="0.25"/></g>`);
-      return parts.join('');
-    }
-    if (pending?.kind === 'datum-line') {
-      const q = toSheet(P(pending.view), pending.from);
-      parts.push(`<circle class="dw-pick" cx="${q[0]}" cy="${q[1]}" r="0.9"/>`);
-      if (hover) parts.push(`<g class="dw-preview"><line x1="${q[0]}" y1="${q[1]}" x2="${hover.q[0]}" y2="${hover.q[1]}" stroke-width="0.25"/></g>`);
-      return parts.join('');
-    }
-    if (pending?.kind === 'datum-target') {
-      const resolved = resolveDatumTarget(views[pending.view], pending.target);
-      if (resolved.ok) {
-        const q = toSheet(P(pending.view), inView(views[pending.view], resolved.at));
-        parts.push(`<circle class="dw-pick" cx="${q[0]}" cy="${q[1]}" r="0.9"/>`);
-        if (hover) parts.push(`<g class="dw-preview"><line x1="${q[0]}" y1="${q[1]}" x2="${hover.q[0]}" y2="${hover.q[1]}" stroke-width="0.25"/></g>`);
-      }
-      return parts.join('');
-    }
-    if (pending?.kind === 'standalone-frame') {
-      if (hover) parts.push(`<circle class="dw-pick" cx="${hover.q[0]}" cy="${hover.q[1]}" r="0.9"/>`);
-      return parts.join('');
-    }
-    const draftCmg = pending?.kind === 'center-mark-group' && pending.source.projection === views
-      && pending.source.settings === settings && !busy ? pending : null;
-    const inspectedCmg = selected?.kind === 'center-mark-group' ? sheet?.centerMarkGroups?.find(r => r.ok && r.item.id === selected.id) : undefined;
-    if (sourceCurrent && scope.kind === 'part' && (draftCmg || inspectedCmg)) {
-      const view = draftCmg ? draftCmg.view : inspectedCmg!.item.view;
-      const placement = layout.views[view];
-      if (!placement.hidden && !placement.breaks?.length) {
-        const prView = views[view];
-        const circles: { center: XY; radius: number }[] = [];
-        if (draftCmg) {
-          for (const ref of draftCmg.members) {
-            const match = prView.edges.find(e => e.name === ref.edge && e.kind === 'circle' && e.circle && Math.hypot(e.circle.center[0] - ref.near[0], e.circle.center[1] - ref.near[1], e.circle.center[2] - ref.near[2]) <= 1e-3 * Math.max(1, e.circle.radius));
-            if (match?.circle) circles.push({ center: inView(prView, match.circle.center), radius: match.circle.radius });
-          }
-          if (draftCmg.members.length >= MIN_CENTER_MARK_GROUP_MEMBERS) {
-            const preview = resolveCenterMarkGroup(prView, draftCmg.members, view);
-            if (preview.ok) {
-              parts.push(`<g class="dw-preview" data-center-mark-group-preview pointer-events="none">${marksSvg(preview.geometry.segments.map(([a, b]) => ({
-                kind: 'line', a: toSheet(placement, a), b: toSheet(placement, b), pen: 'center',
-              })))}</g>`);
-            }
-          }
-        } else if (inspectedCmg?.ok) {
-          for (const m of inspectedCmg.geometry.members) circles.push({ center: m.center, radius: m.radius });
-        }
-        for (const circle of circles) {
-          const radius = circle.radius * placement.scale;
-          parts.push(`<g class="dw-hover" data-center-mark-group-source pointer-events="none">${marksSvg([{
-            kind: 'arc', center: toSheet(placement, circle.center), u: [radius, 0], v: [0, -radius],
-            t0: 0, t1: 2 * Math.PI, pen: 'visible',
-          }])}</g>`);
-        }
-      }
-    }
-    const draftCl = pending?.kind === 'bisector-centerline' && pending.source.projection === views
-      && pending.source.settings === settings && !busy ? pending : null;
-    const inspectedCl = selected?.kind === 'bisector-centerline' ? sheet?.bisectorCenterlines?.find(r => r.ok && r.item.id === selected.id) : undefined;
-    if (sourceCurrent && scope.kind === 'part' && (draftCl || inspectedCl)) {
-      const view = draftCl ? draftCl.view : inspectedCl!.item.view;
-      const placement = layout.views[view];
-      if (!placement.hidden && !placement.breaks?.length) {
-        const prView = views[view];
-        if (draftCl) {
-          const firstLine = resolveLine(prView, draftCl.first);
-          if (firstLine) {
-            parts.push(`<g class="dw-hover" data-bisector-centerline-source pointer-events="none">${marksSvg([{
-              kind: 'line', a: toSheet(placement, firstLine[0]), b: toSheet(placement, firstLine[1]), pen: 'visible',
-            }])}</g>`);
-          }
-          if (hover && hover.view === view && hover.edge) {
-            const secondPick = pickBisectorCenterlineEdge(prView, hover.edge, view);
-            if (secondPick.ok) {
-              const preview = resolveBisectorCenterline(prView, draftCl.first, secondPick.ref, view);
-              if (preview.ok) {
-                const A = toSheet(placement, preview.geometry.start);
-                const B = toSheet(placement, preview.geometry.end);
-                const dx = B[0] - A[0], dy = B[1] - A[1], len = Math.hypot(dx, dy);
-                if (len > 1e-9) {
-                  const ux = dx / len, uy = dy / len;
-                  parts.push(`<g class="dw-preview" data-bisector-centerline-preview pointer-events="none">${marksSvg([{
-                    kind: 'line',
-                    a: [A[0] - ux * BISECTOR_EXTENSION_MM, A[1] - uy * BISECTOR_EXTENSION_MM],
-                    b: [B[0] + ux * BISECTOR_EXTENSION_MM, B[1] + uy * BISECTOR_EXTENSION_MM],
-                    pen: 'center',
-                  }])}</g>`);
-                }
-              }
-            }
-          }
-        } else if (inspectedCl?.ok) {
-          for (const [a, b] of [inspectedCl.geometry.firstEnds, inspectedCl.geometry.secondEnds]) {
-            parts.push(`<g class="dw-hover" data-bisector-centerline-source pointer-events="none">${marksSvg([{
-              kind: 'line', a: toSheet(placement, a), b: toSheet(placement, b), pen: 'visible',
-            }])}</g>`);
-          }
-        }
-      }
-    }
-    const draftVs = pending?.kind === 'virtual-sharp' && pending.source.projection === views
-      && pending.source.settings === settings && !busy ? pending : null;
-    const inspectedVs = selected?.kind === 'virtual-sharp' ? sheet?.virtualSharps?.find(r => r.ok && r.item.id === selected.id) : undefined;
-    if (sourceCurrent && scope.kind === 'part' && (draftVs || inspectedVs)) {
-      const view = draftVs ? draftVs.view : inspectedVs!.item.view;
-      const placement = layout.views[view];
-      if (!placement.hidden && !placement.breaks?.length) {
-        const prView = views[view];
-        if (draftVs) {
-          const firstLine = resolveLine(prView, draftVs.first);
-          if (firstLine) {
-            parts.push(`<g class="dw-hover" data-virtual-sharp-source pointer-events="none">${marksSvg([{
-              kind: 'line', a: toSheet(placement, firstLine[0]), b: toSheet(placement, firstLine[1]), pen: 'visible',
-            }])}</g>`);
-          }
-          if (hover && hover.view === view && hover.edge) {
-            const secondPick = pickVirtualSharpEdge(prView, hover.edge, view);
-            if (secondPick.ok) {
-              const preview = resolveVirtualSharp(prView, draftVs.first, secondPick.ref, view);
-              if (preview.ok) {
-                const V = toSheet(placement, preview.geometry.point);
-                const lines = [preview.geometry.firstNearEnd, preview.geometry.secondNearEnd].flatMap(nearEnd => {
-                  const E = toSheet(placement, nearEnd);
-                  const dx = V[0] - E[0], dy = V[1] - E[1], len = Math.hypot(dx, dy);
-                  if (len <= 1e-9) return [];
-                  const ux = dx / len, uy = dy / len;
-                  return [{ kind: 'line' as const, a: E, b: [V[0] + ux * VIRTUAL_SHARP_OVERSHOOT_MM, V[1] + uy * VIRTUAL_SHARP_OVERSHOOT_MM] as XY, pen: 'thin' as const }];
-                });
-                parts.push(`<g class="dw-preview" data-virtual-sharp-preview pointer-events="none">${marksSvg(lines)}<circle class="dw-pick" cx="${V[0]}" cy="${V[1]}" r="0.9"/></g>`);
-              }
-            }
-          }
-        } else if (inspectedVs?.ok) {
-          for (const [a, b] of [inspectedVs.geometry.firstEnds, inspectedVs.geometry.secondEnds]) {
-            parts.push(`<g class="dw-hover" data-virtual-sharp-source pointer-events="none">${marksSvg([{
-              kind: 'line', a: toSheet(placement, a), b: toSheet(placement, b), pen: 'visible',
-            }])}</g>`);
-          }
-        }
-      }
-    }
-    const placing = pending && hover && pending.kind !== 'note' && pending.kind !== 'arc-centerline' && pending.kind !== 'center-mark-group' && pending.kind !== 'bisector-centerline' && pending.kind !== 'virtual-sharp' && pending.kind !== 'ordinate-origin' && pending.kind !== 'ordinate-members' && pending.kind !== 'hole-table' && pending.kind !== 'edge-condition' && ((pending.kind !== 'linear' && pending.kind !== 'angle' && pending.kind !== 'chamfer' && pending.kind !== 'radial-thickness' && pending.kind !== 'cylinder-diameter' && pending.kind !== 'circle-separation') || (pending.kind === 'chamfer' ? !!pending.adjacent : pending.kind === 'radial-thickness' || pending.kind === 'circle-separation' ? !!pending.second : pending.kind === 'cylinder-diameter' ? !!pending.cylinder : !!pending.b));
-    if (pending?.kind === 'angle' && pending.mode && pending.owner !== projectionActionOwner) return '';
-    if (pending?.kind === 'angle') for (const ref of [pending.a, ...(pending.b ? [pending.b] : [])]) {
-      const l = resolveLine(R(pending.view), ref);
-      if (l) parts.push(`<g class="dw-hover">${marksSvg([{ kind: 'line', a: toSheet(P(pending.view), l[0]), b: toSheet(P(pending.view), l[1]), pen: 'visible' }])}</g>`);
-    }
-    if (pending?.kind === 'chamfer') for (const ref of [...(pending.chamfer ? [pending.chamfer] : []), ...(pending.adjacent ? [pending.adjacent] : [])]) {
-      const l = resolveLine(R(pending.view), ref);
-      if (l) parts.push(`<g class="dw-hover">${marksSvg([{ kind: 'line', a: toSheet(P(pending.view), l[0]), b: toSheet(P(pending.view), l[1]), pen: 'visible' }])}</g>`);
-    }
-    if (pending?.kind === 'linear') for (const ref of [pending.a, ...(pending.b ? [pending.b] : [])]) {
-      const q = toSheet(P(pending.view), pointIn(R(pending.view), ref, bodyMassSources)); parts.push(`<circle class="dw-pick" cx="${q[0]}" cy="${q[1]}" r="0.9"/>`);
-    }
-    if (pending?.kind === 'ordinate-origin') {
-      const q = toSheet(P(pending.view), pointIn(R(pending.view), pending.origin, bodyMassSources));
-      parts.push(`<circle class="dw-pick" cx="${q[0]}" cy="${q[1]}" r="1.1"/>`);
-    }
-    if (pending?.kind === 'hole-table') {
-      const oq = toSheet(P(pending.view), pointIn(R(pending.view), pending.origin, bodyMassSources));
-      parts.push(`<circle class="dw-pick" cx="${oq[0]}" cy="${oq[1]}" r="1.2"/>`);
-      for (const m of pending.members) {
-        const mq = toSheet(P(pending.view), inView(R(pending.view), m.rim.near));
-        parts.push(`<circle class="dw-pick" cx="${mq[0]}" cy="${mq[1]}" r="1.0"/>`);
-      }
-    }
-    if (pending?.kind === 'edge-condition' && hover) {
-      const placement = layout.views[pending.view];
-      const upperMm = ecDraft.sign === 'unspecified' || !ecDraft.upper.trim() ? undefined : Number(ecDraft.upper.trim());
-      const lowerMm = ecDraft.sign === 'unspecified' || !ecDraft.lower.trim() ? undefined : Number(ecDraft.lower.trim());
-      if (checkEdgeConditionValues(ecDraft.sign, ecDraft.direction, upperMm, lowerMm).ok) {
-        const previewItem: DrawingEdgeCondition = {
-          id: 'preview',
-          view: pending.view,
-          edge: pending.edge,
-          place: fromSheet(placement, hover.q),
-          sign: ecDraft.sign,
-          ...(upperMm !== undefined ? { upperMm } : {}),
-          ...(lowerMm !== undefined ? { lowerMm } : {}),
-          direction: ecDraft.direction,
-          ...(ecDraft.allAround ? { allAround: true as const } : {}),
-        };
-        const resolved = resolveEdgeCondition(views[pending.view], previewItem, pending.view, presetFor(settings));
-        if (resolved.ok) {
-          parts.push(`<g class="dw-preview" data-edge-condition-preview pointer-events="none">${marksSvg(edgeConditionMarks(placement, resolved))}</g>`);
-        }
-      }
-    }
-    if (placing && hover) {
-      const at = fromSheet(P(pending.view), hover.q);
-      const d: DrawingDimension = pending.kind === 'linear'
-        ? { id: 'preview', view: pending.view, kind: 'linear', a: pending.a, b: pending.b!, orient: orientFor(pointIn(R(pending.view), pending.a, bodyMassSources), pointIn(R(pending.view), pending.b!, bodyMassSources), at), place: at }
-        : pending.kind === 'angle' ? { id: 'preview', view: pending.view, kind: 'angle', a: pending.a, b: pending.b!, place: at, ...(pending.mode ? { mode: pending.mode } : {}) }
-        : pending.kind === 'arc-length' ? { id: 'preview', view: pending.view, kind: 'arc-length', arc: pending.arc, place: at }
-        : pending.kind === 'chamfer' ? { id: 'preview', view: pending.view, kind: 'chamfer', chamfer: pending.chamfer!, adjacent: pending.adjacent!, place: at }
-        : pending.kind === 'radial-thickness' ? { id: 'preview', view: pending.view, kind: 'radial-thickness', first: pending.first!, second: pending.second!, place: at }
-        : pending.kind === 'cylinder-diameter' ? { id: 'preview', view: pending.view, kind: 'cylinder-diameter', cylinder: pending.cylinder!, place: at }
-        : pending.kind === 'circle-separation' ? { id: 'preview', view: pending.view, kind: 'circle-separation', first: pending.first!, second: pending.second!, mode: circleGapMode, place: at }
-        : { id: 'preview', view: pending.view, kind: pending.kind, edge: pending.edge, near: pending.near, place: at };
-      const r = resolveDimension({ ...views, [pending.view]: R(pending.view) }, d, detailFor(settings, pending.view), showDetailHidden(settings, pending.view), undefined, bodyMassSources);
-      if (r.ok) { const preset = presetFor(settings); parts.push(`<g class="dw-preview">${marksSvg(dimensionMarks(P(pending.view), withShownText(r, undefined, preset) as typeof r, preset))}</g>`); }
-    } else if (hover && v && tool === 'datum-target' && isViewId(hover.view)) {
-      for (const point of (bodies ? endpointSnap(views[hover.view], hover.at, 9 * mmPerPx() / v.scale, bodies).points : [])) {
-        const q = toSheet(v, inView(views[hover.view], point.near));
-        parts.push(`<circle class="dw-snap" cx="${q[0]}" cy="${q[1]}" r="1.4"/>`);
-      }
-    } else if (hover && v && tool !== 'select') {
-      if (hover.snap && (tool === 'linear' || tool === 'ordinate' || (tool === 'hole-table' && pending?.kind !== 'hole-table'))) {
-        const q = toSheet(v, hover.snap.at);
-        if (hover.snap.ref.at === 'com') {
-          parts.push(`<g data-com-snap="1"><circle class="dw-snap" cx="${q[0]}" cy="${q[1]}" r="2.2"/><line class="dw-snap" x1="${q[0] - 3.2}" y1="${q[1]}" x2="${q[0] + 3.2}" y2="${q[1]}"/><line class="dw-snap" x1="${q[0]}" y1="${q[1] - 3.2}" x2="${q[0]}" y2="${q[1] + 3.2}"/></g>`);
-        } else {
-          parts.push(`<circle class="dw-snap" cx="${q[0]}" cy="${q[1]}" r="1.4"/>`);
-        }
-      }
-      else if (hover.edge && (tool !== 'linear' || !pending)) {
-        const ok = tool === 'reflex-angle' ? hover.edge.kind === 'line'
-          : tool === 'arc-length' ? !v.breaks?.length && pickArcLengthEdge(R(hover.view), hover.edge, hover.view, false).ok
-          : tool === 'chamfer' ? !v.breaks?.length && pickChamferLineEdge(R(hover.view), hover.edge, hover.view).ok
-          : tool === 'radial-thickness' ? !v.breaks?.length && pickRadialThicknessCircle(R(hover.view), hover.edge, hover.view).ok
-          : tool === 'cylinder-diameter' ? !v.breaks?.length && pickCylinderSilhouette(R(hover.view), hover.edge, hover.view).ok
-          : tool === 'circle-separation' ? !v.breaks?.length && pickCircleSeparationEdge(R(hover.view), hover.edge, hover.view).ok
-          : tool === 'arc-centerline' ? !v.breaks?.length && pickArcCenterlineEdge(R(hover.view), hover.edge, hover.view).ok
-          : tool === 'center-mark-group' ? !v.breaks?.length && (() => {
-            if (pending?.kind === 'center-mark-group' && pending.view !== hover.view) return false;
-            const picked = pickCenterMarkGroupCircle(R(hover.view), hover.edge, hover.view);
-            if (!picked.ok) return false;
-            return pending?.kind === 'center-mark-group'
-              ? validateCenterMarkGroupCandidate(R(hover.view), pending.members, picked.ref, hover.view).ok
-              : true;
-          })()
-          : tool === 'bisector-centerline' ? !v.breaks?.length && (() => {
-            if (pending?.kind === 'bisector-centerline' && pending.view !== hover.view) return false;
-            const picked = pickBisectorCenterlineEdge(R(hover.view), hover.edge, hover.view);
-            if (!picked.ok) return false;
-            return pending?.kind === 'bisector-centerline'
-              ? resolveBisectorCenterline(R(hover.view), pending.first, picked.ref, hover.view).ok
-              : true;
-          })()
-          : tool === 'virtual-sharp' ? !v.breaks?.length && (() => {
-            if (pending?.kind === 'virtual-sharp' && pending.view !== hover.view) return false;
-            const picked = pickVirtualSharpEdge(R(hover.view), hover.edge, hover.view);
-            if (!picked.ok) return false;
-            return pending?.kind === 'virtual-sharp'
-              ? resolveVirtualSharp(R(hover.view), pending.first, picked.ref, hover.view).ok
-              : true;
-          })()
-          : tool === 'hole-table' ? pending?.kind === 'hole-table' && pending.view === hover.view && !v.breaks?.length && qualifyHoleTableRim(doc, R(hover.view), hover.view, hover.edge).ok
-          : tool === 'edge-condition' ? !pending && !v.breaks?.length && isViewId(hover.view) && hover.view !== 'iso' && pickEdgeConditionEdge(R(hover.view), hover.edge, hover.view).ok
-          : tool === 'linear' || tool === 'angle' ? hover.edge.kind !== 'circle' && hover.edge.kind !== 'curve'
-          : !!hover.edge.circle && roundIn(R(hover.view), hover.edge);
-        const pieces = tool === 'reflex-angle' || tool === 'arc-length' || tool === 'chamfer' || tool === 'radial-thickness' || tool === 'cylinder-diameter' || tool === 'circle-separation' || tool === 'arc-centerline' || tool === 'center-mark-group' || tool === 'bisector-centerline' || tool === 'virtual-sharp' || hover.visibleRimOnly || (tool === 'diameter' && isDetailRef(hover.view) && !showDetailHidden(settings, hover.view))
-          ? hover.edge.pieces.filter(piece => piece.visible) : hover.edge.pieces;
-        if (ok) parts.push(`<g class="dw-hover">${marksSvg(pieces.map(p => curveMark(v, p.curve, 'visible')))}</g>`);
-      }
-    }
-    return parts.join('');
-  }, [layout, views, bodies, bodyMassSources, hover, pending, tool, circleGapMode, settings, inspectedTarget, targetChoices, projectionActionOwner, selected, sheet, busy, sourceCurrent, scope.kind]);
+  const overlay = useDrawingOverlay({
+    sheetPipeline, hover, pending, tool, circleGapMode, ecDraft, settings,
+    inspectedTarget, targetChoices, projectionActionOwner, selected, sourceCurrent, mmPerPx,
+  });
 
   // The dimension being dragged is drawn where it goes.
   const shownMarkup = useMemo(() => {
@@ -2820,191 +2304,17 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     activeDimensionGroup, selectedDimensionIds]);
 
   const hint = message ?? (radiusMove ? "Click the sheet to move the shortened leader origin. Esc cancels." : null) ?? (currentReattachment ? `Select a rim in the ${viewLabel(currentReattachment.original.view)} · Esc cancels` : null) ?? (pending ? (pending.kind === 'standalone-frame' ? `Click the sheet to place the frame. View: ${viewLabel(pending.view)}. Esc cancels.` : pending.kind === 'datum-target' ? 'Click where the target symbol goes · Esc cancels' : pending.kind === 'datum-line' ? 'Now the other end of the target line · Esc cancels' : pending.kind === 'note' ? 'Click where the note’s text goes · Esc cancels' : pending.kind === 'detail-center' ? `Select the centre of Detail ${pending.moving.detail.id} on the ${viewLabel(pending.view)} · Esc cancels` : pending.kind === 'detail' ? 'Now how far the detail’s circle reaches · Esc cancels' : pending.kind === 'radial-thickness' ? (!pending.first ? 'Select the first concentric full circle · Esc cancels' : !pending.second ? 'Now select the second concentric full circle · Esc cancels' : 'Click where the radial thickness goes · Esc cancels') : pending.kind === 'cylinder-diameter' ? (!pending.cylinder ? 'Select a visible cylinder side silhouette · Esc cancels' : 'Click where the side diameter goes · Esc cancels') : pending.kind === 'circle-separation' ? (!pending.first ? 'Select the first disjoint full circle · Esc cancels' : !pending.second ? 'Now select the second disjoint full circle · Esc cancels' : `Click where the ${circleGapMode} circle gap goes · Esc cancels`) : pending.kind === 'arc-centerline' ? 'Now click the second concentric partial circular arc · Esc cancels' : pending.kind === 'center-mark-group' ? `${pending.members.length} hole${pending.members.length === 1 ? '' : 's'} selected${pending.members.length < MIN_CENTER_MARK_GROUP_MEMBERS ? ` — pick at least ${MIN_CENTER_MARK_GROUP_MEMBERS - pending.members.length} more collinear hole${MIN_CENTER_MARK_GROUP_MEMBERS - pending.members.length === 1 ? '' : 's'}` : ' — click Create row or pick more collinear holes'} · Esc cancels` : pending.kind === 'bisector-centerline' ? 'Now click the second parallel equal-span straight edge · Esc cancels' : pending.kind === 'virtual-sharp' ? 'Now click the second non-parallel straight edge · Esc cancels' : pending.kind === 'ordinate-origin' ? 'Click above/below (horizontal) or beside (vertical) the origin to place the ordinate baseline · Esc cancels' : pending.kind === 'ordinate-members' ? `Click points in the ${viewLabel(pending.view)} to add ordinate members to ${pending.groupId} · Esc finishes` : pending.kind === 'hole-table' ? `${pending.members.length}/${HOLE_TABLE_MAX_MEMBERS} hole${pending.members.length === 1 ? '' : 's'} selected in ${viewLabel(pending.view)} — click plain through-hole rims, then Create hole table · Esc cancels` : pending.kind === 'edge-condition' ? 'Click where the edge-condition symbol goes · Esc cancels' : pending.kind === 'chamfer' ? (!pending.chamfer ? 'Select the 45° chamfer bevel edge · Esc cancels' : !pending.adjacent ? 'Now click an adjacent straight wall sharing a corner with the bevel · Esc cancels' : 'Click where the chamfer callout goes · Esc cancels') : pending.kind === 'angle' ? (pending.b ? (pending.mode ? 'Click to place the reflex angle · Esc cancels' : 'Choose the side of the corner to measure, then click to place the angle · Esc cancels') : 'Now the second edge · Esc cancels') : pending.kind === 'linear' && !pending.b ? 'Now the second point · Esc cancels' : pending.kind === 'diameter' && pending.owner ? `${pending.owner} · Click where the dimension goes · Esc cancels` : 'Click where the dimension goes · Esc cancels') : tool === 'select' ? null : tool === 'datum-target' ? (targetDraft.kind === 'point' ? 'Click a straight edge endpoint · Esc cancels' : targetDraft.kind === 'line' ? 'Click the first end of the target line · Esc cancels' : 'Click the centre of the target area · Esc cancels') : TOOLS.find(t => t.tool === tool)!.hint);
-  const selDim = selected?.kind === 'dimension' ? settings.dimensions.find(d => d.id === selected.id) : undefined;
-  const extensionReady = !busy && projectionCurrent && sourceCurrent !== false;
-  const extensionOwner = useMemo(() => ({}), [projectionActionOwner, selected, sheet, extensionReady]);
-  const liveExtensionOwner = useRef(extensionOwner); liveExtensionOwner.current = extensionOwner;
-  const [extensionPreview, setExtensionPreview] = useState<{ owner: object; side: 'a' | 'b' } | null>(null);
-  const extensionResolved = sheet?.dimensions.find(r => r.dim === selDim);
-  const decimalsReady = extensionReady && tool === 'select' && !drag && !pending && !!extensionResolved?.ok;
-  const changeDimensionDecimals = (id: string, value: number | undefined) => {
-    if (liveExtensionOwner.current !== extensionOwner || !decimalsReady || scope.kind !== 'part' || !selDim || selDim.id !== id
-      || !dimensionDecimalsAvailable(selDim, settings) || wholeSettings.dimensions.filter(d => d.id === id).length !== 1
-      || value === selDim.displayDecimals || (value !== undefined && !precisionOk(value))) return;
-    const { displayDecimals: _previous, ...ordinary } = selDim; void _previous;
-    const next = value === undefined ? ordinary : { ...ordinary, displayDecimals: value };
-    if (commitDims(settings.dimensions.map(d => d === selDim ? next : d))) setMessage(null);
-  };
-  const supportedExtension = selDim?.kind === 'linear' && !selDim.auto && ['front', 'top', 'right'].includes(selDim.view) && scope.kind === 'part';
-  const radiusReady = extensionReady && !!selDim && foreshortenSupported(selDim, scope.kind)
-    && extensionResolved?.ok && extensionResolved.kind === 'radius';
-  const radiusPlacement = radiusReady && selDim ? placementAt(selDim.view) : undefined;
-  const currentRadiusMove = radiusMove?.owner === extensionOwner && radiusMove.dim === selDim
-    && radiusReady && radiusPlacement && !radiusPlacement.hidden && !radiusPlacement.breaks?.length && tool === 'select' ? radiusMove : null;
-  const radiusPoint = (x: number, y: number) => {
-    const q = sheetPoint(x, y);
-    if (!radiusPlacement || !layout || !q || q[0] < 0 || q[1] < 0 || q[0] > layout.size[0] || q[1] > layout.size[1]) return;
-    const point = fromSheet(radiusPlacement, q).map(n => Math.round(n * 1000) / 1000) as XY;
-    return point;
-  };
-  const checkRadiusOrigin = (origin: XY) => {
-    const r = extensionResolved, v = radiusPlacement;
-    if (!r?.ok || r.kind !== 'radius' || !r.radiusRim || !v || v.hidden || v.breaks?.length || !foreshortenOk({ origin })) return;
-    return foreshortenGeometry(toSheet(v, r.center), r.radius * v.scale, toSheet(v, r.dim.place),
-      toSheet(v, origin), presetFor(settings).arrowLength, toSheet(v, r.radiusRim));
-  };
-  const editRadius = (id: string, action: 'add' | 'move' | 'remove', origin?: XY) => {
-    const r = extensionResolved, v = radiusPlacement;
-    if (liveExtensionOwner.current !== extensionOwner || !radiusReady || !r?.ok || r.kind !== 'radius'
-      || r.dim.kind !== 'radius' || r.dim.id !== id || settings.dimensions.filter(d => d.id === id).length !== 1) return false;
-    const { foreshorten, ...ordinary } = r.dim;
-    if (action === 'remove') {
-      if (!foreshorten) return false;
-      commitDims(settings.dimensions.map(d => d === r.dim ? ordinary : d));
-    } else {
-      if (!v || v.hidden || v.breaks?.length || !r.radiusRim) { setMessage('Show an unbroken view with a visible source arc.'); return false; }
-      if (action === 'add') {
-        if (foreshorten) return false;
-        const initial = defaultForeshortenOrigin(r.center, r.radius, r.radiusRim, v.scale, presetFor(settings).arrowLength);
-        if (!initial.ok) { setMessage(initial.reason); return false; }
-        origin = initial.origin;
-      } else if (!foreshorten || !currentRadiusMove) return false;
-      if (!origin) return false;
-      const checked = checkRadiusOrigin(origin);
-      if (!checked?.ok) { setMessage(checked?.reason ?? 'Choose a valid origin for this radius.'); return false; }
-      if (origin[0] !== foreshorten?.origin[0] || origin[1] !== foreshorten?.origin[1]) {
-        const next: DrawingDimension = { ...r.dim, foreshorten: { origin } };
-        commitDims(settings.dimensions.map(d => d === r.dim ? next : d));
-      }
-    }
-    setMessage(null);
-    return true;
-  };
-  useEffect(() => {
-    if (radiusMove && !currentRadiusMove) { setRadiusMove(null); setMessage(null); }
-  }, [radiusMove, currentRadiusMove]);
-  const radiusPreview = currentRadiusMove?.preview && extensionResolved?.ok && extensionResolved.kind === 'radius' && radiusPlacement
-    ? checkRadiusOrigin(currentRadiusMove.preview) : null;
-  const extensionMarkers = supportedExtension && extensionReady && layout && extensionResolved?.ok && extensionResolved.kind === 'linear'
-    ? (['a', 'b'] as const).map(side => ({ side, point: toSheet(layout.views[selDim.view as 'front' | 'top' | 'right'], extensionResolved[side]) })) : [];
-  const changeExtension = (id: string, side: 'a' | 'b' | undefined) => {
-    if (liveExtensionOwner.current !== extensionOwner || !extensionReady || !supportedExtension || selDim?.id !== id || !extensionResolved?.ok) return;
-    if (selDim.hideExtension === side) return;
-    const { hideExtension: _old, ...rest } = selDim; void _old;
-    const next = side ? { ...rest, hideExtension: side } : rest;
-    commitDims(settings.dimensions.map(d => d === selDim ? next : d));
-  };
-  const selectedLinearPlacement = supportedExtension && selDim ? placementAt(selDim.view) : undefined;
-  const arrowReady = extensionReady && !!selectedLinearPlacement && !selectedLinearPlacement.hidden && !selectedLinearPlacement.breaks?.length;
-  const changeArrow = (id: string, side: 'a' | 'b', placement: LinearArrowSide | 'auto') => {
-    if (liveExtensionOwner.current !== extensionOwner || !arrowReady || selDim?.kind !== 'linear' || selDim.id !== id
-      || !extensionResolved?.ok || extensionResolved.kind !== 'linear'
-      || wholeSettings.dimensions.filter(d => d.id === id).length !== 1) return;
-    if ((selDim.arrowPlacement?.[side] ?? 'auto') === placement) return;
-    const { arrowPlacement, ...ordinary } = selDim;
-    const arrows = readLinearArrowPlacement({ ...arrowPlacement, [side]: placement });
-    const next = arrows ? { ...ordinary, arrowPlacement: arrows } : ordinary;
-    if (commitDims(settings.dimensions.map(d => d === selDim ? next : d))) setMessage(null);
-  };
-  const crossingBreakCandidates = useMemo(() => (
-    arrowReady && selDim?.kind === 'linear' && sheet && layout
-      ? eligibleCrossingBreaks(sheet.groups, sheet.dimensions, settings, layout, selDim.id, selDim.crossingBreak?.gap ?? DEFAULT_CROSSING_BREAK_GAP)
-      : []
-  ), [arrowReady, selDim, sheet, layout, settings]);
-  const changeCrossingBreak = (id: string, overId: string | null, gap?: number) => {
-    if (liveExtensionOwner.current !== extensionOwner || !arrowReady || selDim?.kind !== 'linear' || selDim.id !== id
-      || !sheet || !layout || wholeSettings.dimensions.filter(d => d.id === id).length !== 1) return;
-    if (overId === null) {
-      if (!selDim.crossingBreak) return;
-      const { crossingBreak: _old, ...ordinary } = selDim; void _old;
-      if (commitDims(settings.dimensions.map(d => d === selDim ? ordinary : d))) setMessage(null);
-      return;
-    }
-    if (!extensionResolved?.ok || extensionResolved.kind !== 'linear') return;
-    const nextGap = gap ?? selDim.crossingBreak?.gap ?? DEFAULT_CROSSING_BREAK_GAP;
-    if (!crossingBreakGapOk(nextGap)) {
-      setMessage('Crossing break gap must be between 1 and 10 mm on paper.');
-      return;
-    }
-    const candidates = eligibleCrossingBreaks(sheet.groups, sheet.dimensions, settings, layout, id, nextGap);
-    const candidate = candidates.find(c => c.id === overId);
-    if (!candidate) {
-      setMessage(`Dimension ${id} does not have a single clear interior crossing with ${overId} at a ${nextGap} mm gap.`);
-      return;
-    }
-    if (candidate.conflict) {
-      setMessage(`Dimension ${candidate.id} already breaks over ${id}. Clear that break first.`);
-      return;
-    }
-    const nextBreak = readLinearCrossingBreak({ over: candidate.id, gap: nextGap, target: candidate.target });
-    if (!nextBreak) return;
-    if (selDim.crossingBreak?.over === nextBreak.over && selDim.crossingBreak.gap === nextBreak.gap
-      && selDim.crossingBreak.target.orient === nextBreak.target.orient
-      && selDim.crossingBreak.target.aEdge === nextBreak.target.aEdge
-      && selDim.crossingBreak.target.bEdge === nextBreak.target.bEdge) return;
-    const { crossingBreak: _old, ...ordinary } = selDim; void _old;
-    if (commitDims(settings.dimensions.map(d => d === selDim ? { ...ordinary, crossingBreak: nextBreak } : d))) setMessage(null);
-  };
-  const selectedLinearGeom = useMemo(() => {
-    if (!arrowReady || selDim?.kind !== 'linear' || !selectedLinearPlacement || !extensionResolved?.ok || extensionResolved.kind !== 'linear') return null;
-    const A = toSheet(selectedLinearPlacement, extensionResolved.a);
-    const B = toSheet(selectedLinearPlacement, extensionResolved.b);
-    const place = toSheet(selectedLinearPlacement, selDim.place);
-    const d: XY = selDim.orient === 'horizontal' ? [1, 0] : selDim.orient === 'vertical' ? [0, 1] : (() => { const dx = B[0] - A[0], dy = B[1] - A[1], l = Math.hypot(dx, dy) || 1; return [dx / l, dy / l]; })();
-    const n: XY = [-d[1], d[0]];
-    const dotN = (q: XY, p: XY) => (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1];
-    const A2: XY = [A[0] + n[0] * dotN(place, A), A[1] + n[1] * dotN(place, A)];
-    const B2: XY = [B[0] + n[0] * dotN(place, B), B[1] + n[1] * dotN(place, B)];
-    const along: XY = [B2[0] - A2[0], B2[1] - A2[1]];
-    const al = Math.hypot(along[0], along[1]);
-    const axis: XY = al > 1e-9 ? [along[0] / al, along[1] / al] : d;
-    return { A, B, A2, B2, axis };
-  }, [arrowReady, selDim, selectedLinearPlacement, extensionResolved]);
-  const currentJogDrag = jogDrag?.owner === extensionOwner && jogDrag.dim === selDim && !!selectedLinearGeom && tool === 'select' ? jogDrag : null;
-  useEffect(() => {
-    if (jogDrag && !currentJogDrag) setJogDrag(null);
-  }, [jogDrag, currentJogDrag]);
-  const activeExtensionJog = currentJogDrag?.preview ?? (selDim?.kind === 'linear' ? selDim.extensionJog : undefined);
-  const jogHandle = useMemo(() => {
-    if (!selectedLinearGeom || !activeExtensionJog || selDim?.kind !== 'linear' || selDim.hideExtension === activeExtensionJog.side) return null;
-    const P = activeExtensionJog.side === 'a' ? selectedLinearGeom.A : selectedLinearGeom.B;
-    const Q = activeExtensionJog.side === 'a' ? selectedLinearGeom.A2 : selectedLinearGeom.B2;
-    return extensionJogGeometry(P, Q, selectedLinearGeom.axis, activeExtensionJog);
-  }, [selectedLinearGeom, activeExtensionJog, selDim]);
-  const changeExtensionJog = (id: string, jog: LinearExtensionJog | null) => {
-    if (liveExtensionOwner.current !== extensionOwner || !arrowReady || selDim?.kind !== 'linear' || selDim.id !== id
-      || wholeSettings.dimensions.filter(d => d.id === id).length !== 1) return;
-    if (jog === null) {
-      if (!selDim.extensionJog) return;
-      const { extensionJog: _old, ...ordinary } = selDim; void _old;
-      if (commitDims(settings.dimensions.map(d => d === selDim ? ordinary : d))) setMessage(null);
-      return;
-    }
-    if (!selectedLinearGeom || !extensionResolved?.ok || extensionResolved.kind !== 'linear') return;
-    const clean = readLinearExtensionJog(jog);
-    if (!clean) {
-      setMessage('Extension jog requires side A or B and a paper offset between 1 and 40 mm.');
-      return;
-    }
-    if (selDim.hideExtension === clean.side) {
-      setMessage(`Extension ${clean.side.toUpperCase()} is hidden. Show it before editing its jog.`);
-      return;
-    }
-    const P = clean.side === 'a' ? selectedLinearGeom.A : selectedLinearGeom.B;
-    const Q = clean.side === 'a' ? selectedLinearGeom.A2 : selectedLinearGeom.B2;
-    const geom = extensionJogGeometry(P, Q, selectedLinearGeom.axis, clean);
-    if (!geom.ok) {
-      setMessage(geom.reason);
-      return;
-    }
-    if (selDim.extensionJog?.side === clean.side && selDim.extensionJog.offset === clean.offset && selDim.extensionJog.at === clean.at) return;
-    const { extensionJog: _old, ...ordinary } = selDim; void _old;
-    if (commitDims(settings.dimensions.map(d => d === selDim ? { ...ordinary, extensionJog: clean } : d))) setMessage(null);
-  };
-  const previewExtension = (side: 'a' | 'b' | null) => {
-    if (liveExtensionOwner.current !== extensionOwner) return;
-    setExtensionPreview(side && extensionReady ? { owner: extensionOwner, side } : null);
-  };
+  const {
+    selDim, extensionReady, extensionOwner, liveExtensionOwner, extensionPreview, decimalsReady, changeDimensionDecimals,
+    radiusReady, radiusPlacement, currentRadiusMove, radiusPoint, checkRadiusOrigin, editRadius, radiusPreview,
+    extensionMarkers, changeExtension, arrowReady, changeArrow, crossingBreakCandidates,
+    changeCrossingBreak, selectedLinearGeom, currentJogDrag, jogHandle,
+    changeExtensionJog, previewExtension,
+  } = useDrawingExtensionControls({
+    sheetPipeline, wholeSettings, settings, sourceCurrent, projectionActionOwner,
+    selected, tool, drag, pending, radiusMove, setRadiusMove, jogDrag, setJogDrag,
+    sheetPoint, commitDims, setMessage,
+  });
 
   const selNote = selected?.kind === 'note' ? settings.notes?.find(n => n.id === selected.id) : undefined;
   const changeFrame = (next: DrawingSettings) => {

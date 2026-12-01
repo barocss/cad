@@ -79,6 +79,7 @@
     "@barocss/cad": "workspace:*",
     "@barocss/cad-model": "workspace:*",
     "@barocss/cad-projection": "workspace:*",
+    "@barocss/cad-worker": "workspace:*",
     "@barocss/viewer": "workspace:*"
   },
   "scripts": {

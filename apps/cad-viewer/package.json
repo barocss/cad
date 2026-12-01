@@ -16,6 +16,7 @@
     "@barocss/viewer": "workspace:*",
     "@barocss/cad-interop": "workspace:*",
     "@barocss/gpu": "workspace:*",
+    "@barocss/studio-ui": "workspace:*",
     "@radix-ui/react-dialog": "1.2.0",
     "@radix-ui/react-slot": "1.4.0",
     "class-variance-authority": "0.7.1",

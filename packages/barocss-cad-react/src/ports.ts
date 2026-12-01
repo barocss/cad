@@ -27,7 +27,8 @@ export interface ExistingViewerSink {
   dispose():void;
 }
 export interface ModelHostOptions {
-  engine:EnginePort;
+  /** Optional when `ownership` is `'owned'` (defaults to `@barocss/cad-worker`'s `createDefaultEnginePort()`). */
+  engine?: EnginePort;
   ownership:'owned'|'borrowed';
   massPolicy:MassPolicy;
   sink:ExistingViewerSink;
