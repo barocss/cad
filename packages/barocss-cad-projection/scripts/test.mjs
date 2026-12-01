@@ -25,6 +25,7 @@ const GROUPS = {
     'face-guides.test.ts',
     'face-guide-strokes.test.ts',
     'inspect.test.ts',
+    'diff-and-explode.test.ts',
   ],
   fills: [
     'fills.test.ts',

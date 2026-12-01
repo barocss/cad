@@ -23,6 +23,10 @@ export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometry
 export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
 export { inspectBreps, inspectionMeshesFromBreps, renderInspectionSheet } from './inspect.js';
 export type { InspectionFaceMeta, InspectionLabelMode, InspectionMesh, InspectionOptions, InspectionResult, InspectionShading, InspectionViewInput, InspectionViewStats } from './inspect.js';
+export { renderVisualDiff } from './diff.js';
+export type { VisualDiffOptions, VisualDiffResult, VisualDiffViewSummary } from './diff.js';
+export { explodeBreps, explodeProjectionItems } from './explode.js';
+export type { ExplodeOptions, ExplodedBrepsResult } from './explode.js';
 
 export interface RenderOptions {
   /** Default: 1000 × 1000 for four views; 500 × 500 for one. */
