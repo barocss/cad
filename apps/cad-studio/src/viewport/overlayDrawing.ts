@@ -15,6 +15,8 @@ export interface OverlayDrawing {
   visible?: boolean;
   /** Shaded by its normals (a solid the eye should read), else flat colour. */
   lit?: boolean;
+  /** Pull coplanar overlay triangles slightly toward the eye so they stay cleanly in front of native faces. */
+  decal?: boolean;
 }
 
 export const overlayTriangles = (d: OverlayDrawing): boolean => d.topology ? d.topology === 'triangles' : !!d.indices;

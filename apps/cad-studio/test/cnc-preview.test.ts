@@ -8,6 +8,8 @@ import { CAM_OVERCUT_TOLERANCE_MM, CamHeightfield, camSetupToWorld, camToolBotto
 import { camToolGeometry } from '../src/viewport/camToolGeometry';
 import { CamOverlayGeometry, camStockBounds, camStockWire, camToWorld } from '../src/viewport/camOverlayGeometry';
 import type { CamDisplay } from '../src/viewport/camDisplay';
+import { GpuRenderer } from '../src/viewport/gpuRenderer';
+import { OverlayGL } from '../src/viewport/overlayGL';
 
 // G23 CNC (G-R3): the material-removal preview's pure parts — the tool's profile, the setup frame's inverse, the stock's
 // refusals, the height field cut by the ordered program from pristine stock, and the world-space overlay drawings.
@@ -179,4 +181,138 @@ test('end to end: the Model\'s CNC8 pocket program, cut through its own part, ne
   let low = Infinity; const g = end.geometry, n = g.normals!;
   for (let i = 0; i < g.positions.length; i += 3) if (n[i + 2] > 0.5) low = Math.min(low, g.positions[i + 2]);
   assert.ok(Math.abs(low - 12) < 1e-6, `lowest top ${low}`);
+});
+
+test('issue #51: coplanar CNC stock/overcut overlays use decal depth bias in both WebGPU and WebGL2 without altering geometry or metrics', () => {
+  // 40×40×12 mm block with a Ø4 through-hole at [20,20,12] and matching 40×40×12 mm stock (allowance 0).
+  const stock = box([0, 0, 0], [40, 40, 12]);
+  const moves: Move[] = [
+    { kind: 'rapid', a: [20, 20, 32], b: [20, 20, 12] },
+    { kind: 'plunge', a: [20, 20, 12], b: [20, 20, 0] },
+    { kind: 'retract', a: [20, 20, 0], b: [20, 20, 32] },
+  ];
+  const setup = program(moves, IDENTITY, 32), tool = flat(4, 12);
+  // Also build an overcut case so both `remaining` and `overcut` drawings are exercised.
+  const field = new CamHeightfield(stock, setup, tool, 0.5, [boxMesh([0, 0, 0], [40, 40, 12])]);
+  const removal = field.evaluate(moves.length);
+  assert.ok(removal.overcutCells > 0 && removal.overcut.positions.length > 0);
+  // World Z of the remaining stock top stays exactly at 12 mm (geometry is never shifted).
+  let maxTopZ = -Infinity;
+  for (let i = 0; i < removal.geometry.positions.length; i += 3) {
+    if (removal.geometry.normals![i + 2] > 0.5) maxTopZ = Math.max(maxTopZ, removal.geometry.positions[i + 2]);
+  }
+  assert.equal(maxTopZ, 12);
+
+  const pkg = { version: 1, notForProduction: true, banner: '', stock, tool, setups: [setup], skipped: [] } as unknown as CamPackage;
+  const display: CamDisplay = { request: 1, packageKey: 1, package: pkg, setupIndex: 0, setup, progress: moves.length, position: [20, 20, 32], removal };
+
+  // 1. CamOverlayGeometry marks only coplanar surface overlays (`remaining`, `overcut`) as decals.
+  const drawings = new CamOverlayGeometry().update(display);
+  const byName = new Map(drawings.map(d => [d.name, d]));
+  assert.equal(byName.get('remaining')?.decal, true);
+  assert.equal(byName.get('overcut')?.decal, true);
+  assert.equal(byName.get('tool:flute')?.decal, undefined);
+  assert.equal(byName.get('tool:shank')?.decal, undefined);
+  assert.equal(byName.get('stock')?.decal, undefined);
+
+  // 2. WebGPU (GpuRenderer.setCamDisplay) forwards `material.decal = true` only for decal triangle drawings.
+  const gpuMeshes: Array<{ name: string; pickable: boolean; pickTransparent?: boolean; castShadow: boolean; receiveShadow: boolean; cap: boolean; clipped: boolean; bounded: boolean; material: Record<string, unknown>; geometry: { dispose(): void }; remove(): void }> = [];
+  const gpu = Object.create(GpuRenderer.prototype) as GpuRenderer;
+  Object.assign(gpu, {
+    viewer: {
+      requestRender() {},
+      add(_input: unknown, options: Record<string, unknown>) {
+        const m = { ...options, visible: true, geometry: { dispose() {} }, remove() {} } as unknown as (typeof gpuMeshes)[number];
+        gpuMeshes.push(m);
+        return m;
+      },
+    },
+  });
+  gpu.setCamDisplay(display);
+  const gpuByName = new Map(gpuMeshes.map(m => [m.name, m]));
+  assert.equal(gpuByName.get('cnc:remaining')?.material.decal, true);
+  assert.equal(gpuByName.get('cnc:overcut')?.material.decal, true);
+  assert.equal(gpuByName.get('cnc:tool:flute')?.material.decal, undefined);
+  assert.equal(gpuByName.get('cnc:tool:shank')?.material.decal, undefined);
+  assert.equal(gpuByName.get('cnc:stock')?.material.decal, undefined);
+  for (const m of gpuMeshes) {
+    assert.equal(m.pickable, false);
+    assert.equal(m.pickTransparent, true);
+    assert.equal(m.bounded, false);
+  }
+  gpu.setCamDisplay(null);
+
+  // 3. WebGL2 (OverlayGL) enables POLYGON_OFFSET_FILL (-2, -2) + clip-space depth bias ONLY on decal triangle draws
+  //    and restores GL state cleanly on exit.
+  let serial = 0, depthMask = true, depthFunc = 'LESS', currentVao: unknown = null, currentProgram: unknown = null;
+  let polyOffset: number[] | null = null;
+  const enabled = new Set<string>(), uniforms = new Map<unknown, Record<string, unknown[]>>();
+  const drawCalls: Array<{ kind: string; vao: unknown; polygonOffsetFill: boolean; polyOffset: number[] | null; depthBias: unknown; depthMask: boolean; depthFunc: string }> = [];
+  const recordDraw = (kind: string) => {
+    const u = uniforms.get(currentProgram) ?? {};
+    drawCalls.push({ kind, vao: currentVao, polygonOffsetFill: enabled.has('POLYGON_OFFSET_FILL'), polyOffset: polyOffset ? [...polyOffset] : null, depthBias: u.uDepthBias?.[0], depthMask, depthFunc });
+  };
+  const glApi: Record<string, unknown> = {
+    getShaderParameter: () => true,
+    getProgramParameter: () => true,
+    getUniformLocation: (p: unknown, name: string) => ({ p, name }),
+    useProgram: (p: unknown) => { currentProgram = p; },
+    bindVertexArray: (v: unknown) => { currentVao = v; },
+    enable: (flag: string) => enabled.add(flag),
+    disable: (flag: string) => enabled.delete(flag),
+    depthMask: (v: boolean) => { depthMask = v; },
+    depthFunc: (v: string) => { depthFunc = v; },
+    polygonOffset: (f: number, u: number) => { polyOffset = [f, u]; },
+    drawArrays: () => recordDraw('arrays'),
+    drawElements: () => recordDraw('elements'),
+    drawArraysInstanced: () => recordDraw('instanced'),
+  };
+  const gl = new Proxy(glApi, {
+    get(target, key: string) {
+      if (key in target) return target[key];
+      if (/^[A-Z_0-9]+$/.test(key)) return key;
+      if (key.startsWith('create')) return () => ({ id: ++serial });
+      if (key.startsWith('uniform')) return (loc: { p: unknown; name: string } | null, ...vals: unknown[]) => {
+        if (!loc) return;
+        const row = uniforms.get(loc.p) ?? {};
+        row[loc.name] = vals;
+        uniforms.set(loc.p, row);
+      };
+      return () => {};
+    },
+  }) as unknown as WebGL2RenderingContext;
+
+  const overlay = new OverlayGL(gl, 'CNC');
+  overlay.setDrawings(drawings);
+  const vaoToName = new Map<unknown, string>();
+  for (const [source, draw] of overlay.draws) vaoToName.set(draw.vao, source.name);
+  overlay.render(Float32Array.from(IDENTITY), 1440, 900, 1, [0, 0, 1]);
+
+  const byDraw = new Map(drawCalls.map(c => [vaoToName.get(c.vao), c]));
+  for (const name of ['remaining', 'overcut']) {
+    const d = byDraw.get(name);
+    assert.ok(d, `missing draw for ${name}`);
+    assert.equal(d.polygonOffsetFill, true);
+    assert.deepEqual(d.polyOffset, [-2, -2]);
+    assert.ok(typeof d.depthBias === 'number' && d.depthBias > 0 && d.depthBias < 0.00008, `decal depthBias ${d.depthBias}`);
+  }
+  for (const name of ['tool:flute', 'tool:shank']) {
+    const d = byDraw.get(name);
+    assert.ok(d, `missing draw for ${name}`);
+    assert.equal(d.polygonOffsetFill, false);
+    assert.equal(d.depthBias, 0);
+  }
+  assert.equal(byDraw.get('stock')?.polygonOffsetFill, false);
+  // State cleanly restored after render (including when only decal triangles exist).
+  assert.equal(enabled.has('POLYGON_OFFSET_FILL'), false);
+  assert.equal(depthMask, true);
+  assert.equal(depthFunc, 'LESS');
+
+  drawCalls.length = 0;
+  overlay.setDrawings([byName.get('remaining')!]);
+  overlay.render(Float32Array.from(IDENTITY), 1440, 900, 1, [0, 0, 1]);
+  assert.equal(drawCalls.length, 1);
+  assert.equal(drawCalls[0].polygonOffsetFill, true);
+  assert.equal(enabled.has('POLYGON_OFFSET_FILL'), false, 'POLYGON_OFFSET_FILL disabled in finally even when decal is the last draw');
+  overlay.dispose();
 });
