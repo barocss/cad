@@ -25,13 +25,14 @@ import { rasterOrigin, rasterPositions, setRasterOrigin } from './geometry.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADOW_START, MAX_OUTLINES, OBJECT_BYTES, OBJECT_STRIDE, OUTPUT_BYTES, BRDF_LUT_SIZE, surfaceWGSL } from './shaders.js';
 import {
   FRAME_PASSES, SCENE_FORMAT, SAMPLES, CAP_SAMPLES_FORMAT, OBJECT_RUN_GAP, OIT_ACCUM, OIT_REVEAL,
-  backgroundOf, pixelRatioOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
-  type View, type GridOptions, type BackgroundInput, type ViewerOptions, type PickHit, type LineHit,
+  backgroundOf, pixelRatioOf, surfaceAnalysisOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
+  type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisOptions,
+  type ViewerOptions, type PickHit, type LineHit,
   type TextLabel, type PointHit, type FramePass, type MeshCost, type FrameStats, type PipelineKey,
   type SurfaceDescriptorFn, type ViewerTargets, type ViewerBloomChain, type ViewerFocusPass,
 } from './viewer-types.js';
 export { FRAME_PASSES };
-export type { GridOptions, BackgroundInput, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
+export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisOptions, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
 import {
   clipBox, packLabelColor, labelInput, boxMissesRect, screenBoxMisses,
   computeContactFrame, computeOcclusionFrame,
@@ -104,6 +105,24 @@ export class Viewer {
     this.requestRender();
   }
   private _cutout = false;
+  private _surfaceAnalysis: Readonly<Required<SurfaceAnalysisOptions>>;
+  /**
+   * CAD surface continuity analysis mode (Zebra stripes / reflection lines).
+   * Setting `{ mode: 'zebra', stripeCount?, axis?, contrast? }` switches lit surfaces to antialiased
+   * view-space reflection lines for G0/G1/G2 inspection; `{ mode: 'none' }` or `null` restores PBR.
+   */
+  get surfaceAnalysis(): Readonly<Required<SurfaceAnalysisOptions>> { return this._surfaceAnalysis; }
+  set surfaceAnalysis(options: SurfaceAnalysisOptions | null | undefined) {
+    const next = surfaceAnalysisOf(options);
+    if (
+      next.mode === this._surfaceAnalysis.mode &&
+      next.stripeCount === this._surfaceAnalysis.stripeCount &&
+      next.axis === this._surfaceAnalysis.axis &&
+      next.contrast === this._surfaceAnalysis.contrast
+    ) return;
+    this._surfaceAnalysis = next;
+    this.requestRender();
+  }
 
   private device!: Device;
   private context!: CanvasContext;
@@ -211,6 +230,7 @@ export class Viewer {
     this.environment = options.environment ?? {};
     if (options.grid) this.grid = options.grid === true ? { visible: true } : { visible: true, ...options.grid };
     this.background = backgroundOf(options.background);
+    this._surfaceAnalysis = surfaceAnalysisOf(options.surfaceAnalysis);
     this.pixelRatio = pixelRatioOf(options.pixelRatio ?? Math.min(2, (globalThis as { devicePixelRatio?: number }).devicePixelRatio ?? 1));
     if (options.labelFont) this.atlas = new GlyphAtlas(options.labelFont);
   }
@@ -313,7 +333,7 @@ export class Viewer {
       this.shadowFrameGroups = []; this.shadowCapGroups = [];
       for (const cache of this.shadowCache) cache.length = -1;
       // (The targets were the lost device's: made again, and bound, when next drawn.)
-      this.targets = null; this.pickTargets = null; this.oit = null; this.atlasGpu = null;
+      this.targets = null; this.pickTargets = null; this.oit = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
       this.bindFrames();
       this.objectCapacity = 0; this.growObjects(Math.max(64, this.nextSlot));
       for (const m of this.meshes) m.dirty = true;
@@ -481,7 +501,13 @@ export class Viewer {
   /** Remove every mesh and release every geometry. */
   clear(): void {
     if (this.meshes.length) this.pickSceneRevision++;
-    for (const m of this.meshes) { m.slot = -1; m.cost = null; }
+    for (const m of this.meshes) {
+      m.slot = -1;
+      m.cost = null;
+      if (m.instances?.buffer) { m.instances.buffer.destroy(); m.instances.buffer = null; m.instances.device = null; }
+      m.materialState?.params.destroy(); m.materialState?.pbrParams.destroy(); m.materialState = null;
+      m.mapState?.params.destroy(); m.mapState?.texture.destroy(); m.mapState = null;
+    }
     this.costRecords.clear();
     this.meshes = []; this.freeSlots = []; this.nextSlot = 0; this.scene = null;
     for (const g of this.geometries) g.release();
@@ -788,8 +814,17 @@ export class Viewer {
   private ensureTargets(w = this.canvas.width, h = this.canvas.height): NonNullable<Viewer['targets']> {
     const t = this.targets;
     if (t && t.width === w && t.height === h) return t;
+    this.targets = null;
     t?.msaa?.destroy(); t?.scene.destroy(); t?.depth.destroy(); t?.mask.destroy(); t?.maskDepth.destroy(); t?.capFront.destroy(); t?.capFrontSamples?.destroy();
-    if (t) { this.releaseBloom(); this.releaseFocus(); }
+    if (t) {
+      this.releaseBloom();
+      this.releaseFocus();
+      if (this.oit && (this.oit.width !== w || this.oit.height !== h)) {
+        const o = this.oit;
+        this.oit = null;
+        o.accumMs?.destroy(); o.revealMs?.destroy(); o.accum.destroy(); o.reveal.destroy();
+      }
+    }
     const samples = this.options.antialias === false ? 1 : SAMPLES;
     const msaa = samples > 1 ? this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer msaa' }) : null;
     const scene = this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer scene' });
@@ -868,6 +903,7 @@ export class Viewer {
   private ensureOit(w = this.canvas.width, h = this.canvas.height): NonNullable<Viewer['oit']> {
     const o = this.oit;
     if (o && o.width === w && o.height === h) return o;
+    this.oit = null;
     o?.accumMs?.destroy(); o?.revealMs?.destroy(); o?.accum.destroy(); o?.reveal.destroy();
     const samples = this.options.antialias === false ? 1 : SAMPLES, ms = samples > 1;
     const tex = (format: string, count: number, label: string) => this.device.createTexture({ size: [w, h], format, sampleCount: count, usage: TextureUsage.RENDER_ATTACHMENT | (count === 1 ? TextureUsage.TEXTURE_BINDING : 0), label });
@@ -927,10 +963,10 @@ export class Viewer {
   get labelFont(): string { return this.atlas.font; }
   set labelFont(font: string) {
     if (font === this.atlas.font) return;
-    this.atlas = new GlyphAtlas(font); this.atlasVersion++; this.atlasGpu = null; this.requestRender();
+    this.atlas = new GlyphAtlas(font); this.atlasVersion++; this.atlasGpu?.texture.destroy(); this.atlasGpu = null; this.requestRender();
   }
   /** Draw every glyph again in the same font (a web font that has loaded since the first were drawn in its fallback). */
-  redrawGlyphs(): void { this.atlas = new GlyphAtlas(this.atlas.font); this.atlasVersion++; this.atlasGpu = null; this.requestRender(); }
+  redrawGlyphs(): void { this.atlas = new GlyphAtlas(this.atlas.font); this.atlasVersion++; this.atlasGpu?.texture.destroy(); this.atlasGpu = null; this.requestRender(); }
   private atlas = new GlyphAtlas("500 ui-monospace, 'SF Mono', Menlo, monospace");
   private atlasVersion = 1;
   private atlasLayout!: object;
@@ -959,13 +995,16 @@ export class Viewer {
 
   /** Zero texture coordinates for n vertices, one buffer shared by the geometries without their own (G13), grown by doubling. */
   private zeroUV: { device: Device; buffer: Buffer; vertices: number } | null = null;
+  private zeroUVBuffers: Buffer[] = [];
   private zeroUVs(n: number): Buffer {
     const z = this.zeroUV;
     if (z && z.device === this.device && z.vertices >= n) return z.buffer;
     // (A smaller one stays with the geometries bound to it — only the larger is made; zeros on creation.)
     const vertices = Math.max(65536, 2 ** Math.ceil(Math.log2(Math.max(1, n))));
-    this.zeroUV = { device: this.device, vertices, buffer: this.device.createBuffer({ size: vertices * 8, usage: BufferUsage.VERTEX, label: 'viewer zero uvs' }) };
-    return this.zeroUV.buffer;
+    const buffer = this.device.createBuffer({ size: vertices * 8, usage: BufferUsage.VERTEX, label: 'viewer zero uvs' });
+    (this.zeroUVBuffers ??= []).push(buffer);
+    this.zeroUV = { device: this.device, vertices, buffer };
+    return buffer;
   }
 
   private upload(g: Geometry): boolean {
@@ -1075,7 +1114,7 @@ export class Viewer {
     const vpt = frameViewport; vpt[0] = width; vpt[1] = height; vpt[2] = this.pixelRatio; const sb = this.sceneBounds(); vpt[3] = sb ? boxRadius(sb) : 0.866;
     const first = shadows.slice(0, MAX_DIRECTIONAL).find(frame => frame !== null) ?? null;
     const raster = this.raster, camera = raster?.camera ?? this.camera, vp = raster?.viewProjection ?? viewProjection;
-    const packed = packFrame(vp, camera, this.lights, this.environment, first, vpt, raster ? raster.grid : this.gridFrame(), this.clip, frameBlock, shadows);
+    const packed = packFrame(vp, camera, this.lights, this.environment, first, vpt, raster ? raster.grid : this.gridFrame(), this.clip, frameBlock, shadows, this._surfaceAnalysis);
     packRasterMetadata(packed, raster);
     this.device.queue.writeBuffer(this.frameBuffer, 0, packed);
     for (let i = 0; i < shadows.length; i++) {
@@ -1680,6 +1719,7 @@ export class Viewer {
     this.device.queue.submit([enc.finish()]);
     const read = t.read;
     await read.mapAsync(MapMode.READ);
+    if (this.disposed) return null;
     const id = new Uint32Array(read.getMappedRange(0, 4))[0], depth = new Float32Array(read.getMappedRange(256, 4))[0], instance = new Uint32Array(read.getMappedRange(512, 4))[0];
     read.unmap();
     // Unmap first, including stale results, so the next queued pick can use the buffer.
@@ -1750,6 +1790,7 @@ export class Viewer {
   private ensurePickTargets() {
     const w = this.canvas.width, h = this.canvas.height, t = this.pickTargets;
     if (t && t.width === w && t.height === h) return t;
+    this.pickTargets = null;
     if (t) { t.id.destroy(); t.depth.destroy(); t.z.destroy(); t.instance.destroy(); t.read.destroy(); }
     const tex = (format: string, label: string) => this.device.createTexture({ size: [w, h], format, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC, label });
     const id = tex('r32uint', 'pick id'), z = tex('r32float', 'pick depth'), instance = tex('r32uint', 'pick instance');
@@ -2001,15 +2042,21 @@ export class Viewer {
     for (const m of this.meshes) { m.instances?.buffer?.destroy(); m.materialState?.params.destroy(); m.materialState?.pbrParams.destroy(); m.mapState?.params.destroy(); m.mapState?.texture.destroy(); }
     this.geometries.clear(); this.meshes = [];
     this.targets?.msaa?.destroy(); this.targets?.scene.destroy(); this.targets?.depth.destroy();
-    if (this.pickTargets) { this.pickTargets.id.destroy(); this.pickTargets.z.destroy(); this.pickTargets.instance.destroy(); this.pickTargets.depth.destroy(); this.pickTargets.read.destroy(); }
+    this.targets?.mask.destroy(); this.targets?.maskDepth.destroy(); this.targets?.capFront.destroy(); this.targets?.capFrontSamples?.destroy();
+    this.targets = null;
+    if (this.pickTargets) { this.pickTargets.id.destroy(); this.pickTargets.z.destroy(); this.pickTargets.instance.destroy(); this.pickTargets.depth.destroy(); this.pickTargets.read.destroy(); this.pickTargets = null; }
     if (this.oit) { this.oit.accumMs?.destroy(); this.oit.revealMs?.destroy(); this.oit.accum.destroy(); this.oit.reveal.destroy(); this.oit = null; }
     this.atlasGpu?.texture.destroy(); this.atlasGpu = null;
-    this.zeroUV?.buffer.destroy(); this.zeroUV = null;
+    if (this.zeroUVBuffers) {
+      for (const buffer of this.zeroUVBuffers) buffer.destroy();
+      this.zeroUVBuffers = [];
+    } else this.zeroUV?.buffer.destroy();
+    this.zeroUV = null;
     this.frameBuffer?.destroy(); this.objectBuffer?.destroy(); this.outputBuffer?.destroy();
     for (const buffer of this.shadowFrameBuffers) buffer.destroy();
     this.shadowFrameBuffers = []; this.shadowFrameGroups = []; this.shadowCapGroups = [];
-    this.targets?.mask.destroy(); this.targets?.maskDepth.destroy(); this.targets?.capFront.destroy(); this.targets?.capFrontSamples?.destroy(); this.emptyFront?.destroy(); this.emptyFrontSamples?.destroy(); this.lightProbe?.destroy();
-    this.shadowMap?.destroy(); this.emptyShadow?.destroy(); this.identityInstance?.destroy(); this.white?.texture.destroy(); this.zeroParams?.destroy(); this.brdfLut?.destroy();
+    this.emptyFront?.destroy(); this.emptyFrontSamples?.destroy(); this.lightProbe?.destroy(); this.lightProbe = null;
+    this.shadowMap?.destroy(); this.shadowMap = null; this.emptyShadow?.destroy(); this.identityInstance?.destroy(); this.white?.texture.destroy(); this.zeroParams?.destroy(); this.brdfLut?.destroy();
     this.releaseBloom(); this.releaseFocus(); this.black?.destroy();
     for (const t of this.textures) t.dispose();
     this.textures.clear();

@@ -360,12 +360,56 @@ fn mappedNormal(in: VOut, n: vec3f) -> vec3f {
   return result * inverseSqrt(resultLength);
 }
 
+// Analytically integrated 50% square-wave antiderivative for band-limited CAD Zebra stripes.
+fn zebraIntegral(x: f32) -> f32 {
+  return 0.5 * floor(x) + min(fract(x), 0.5);
+}
+// CAD Zebra Stripes / Reflection Lines in camera view space (G0/G1/G2 surface continuity inspection).
+// Must be called in uniform control flow (before any non-uniform discard) so fwidth() is WGSL-valid.
+fn zebraShade(world: vec3f, n: vec3f) -> vec3f {
+  let fwd = normalize(frame.forward.xyz);
+  let rawRight = cross(fwd, frame.up.xyz);
+  let fallbackUp = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(fwd.x) > 0.9);
+  let camRight = normalize(select(cross(fwd, fallbackUp), rawRight, dot(rawRight, rawRight) > 1e-8));
+  let camUp = cross(camRight, fwd);
+  let v = select(-fwd, normalize(frame.eye.xyz - world), frame.eye.w > 0.5);
+  let rWorld = normalize(reflect(-v, n));
+  let rView = vec3f(dot(rWorld, camRight), dot(rWorld, camUp), dot(rWorld, -fwd));
+  let axis = (frame.shadowActive.z >> 8u) & 0xffu;
+  var coord: f32;
+  if (axis == 1u) {
+    coord = atan2(rView.x, length(vec2f(rView.y, rView.z))) / PI + 0.5;
+  } else if (axis == 2u) {
+    let diag = (rView.x + rView.y) * 0.70710678;
+    let perp = (rView.x - rView.y) * 0.70710678;
+    coord = atan2(diag, length(vec2f(perp, rView.z))) / PI + 0.5;
+  } else {
+    coord = atan2(rView.y, length(vec2f(rView.x, rView.z))) / PI + 0.5;
+  }
+  let packed = frame.shadowActive.w;
+  let stripeCount = max(f32(packed & 0xffffu) / 256.0, 1.0);
+  let contrast = f32((packed >> 16u) & 0xffffu) / 65535.0;
+  let phase = coord * stripeCount;
+  let fw = max(fwidth(phase) * 1.25, 0.015);
+  let stripe = clamp((zebraIntegral(phase + 0.5 * fw) - zebraIntegral(phase - 0.5 * fw)) / fw, 0.0, 1.0);
+  let s = mix(0.5 * (1.0 - contrast), 0.5 * (1.0 + contrast), stripe);
+  let lin = pow(clamp(s, 0.0, 1.0), 2.2);
+  return vec3f(lin);
+}
+
 fn litColor(in: VOut, front: bool) -> vec4f {
   let texel = textureSample(map, mapSampler, in.uv);
   let alpha = in.color.a * texel.a;
   var n = normalize(in.normal);
   if (!front) { n = -n; }
   n = mappedNormal(in, n);
+  // Zero-overhead uniform branch: when surface analysis is off (0), standard PBR runs unchanged.
+  if ((frame.shadowActive.z & 0xffu) == 1u) {
+    let zebra = zebraShade(in.world, n);
+    if (clippedAway(in.world)) { discard; }
+    if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }
+    return vec4f(zebra * alpha, alpha);
+  }
   var roughness = object.params.y;
   var metallic = object.params.x;
   if ((pbrMaps.flags & 2u) != 0u) { roughness *= textureSample(pbrRoughnessMap, pbrRoughnessSampler, in.uv).g; }

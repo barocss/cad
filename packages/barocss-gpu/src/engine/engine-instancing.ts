@@ -156,8 +156,14 @@ function writeNormalMatrixFromWorld(world: ArrayLike<number>, out: Float32Array,
   const c1 = f * g - d * i;
   const c2 = d * h - e * g;
   const det = a * c0 + b * c1 + c * c2;
-  check(Number.isFinite(det) && Math.abs(det) > 1e-12, CODE.TRANSFORM, 'World matrix upper 3x3 is singular or nonfinite');
+  const basisScale = Math.hypot(a, b, c) * Math.hypot(d, e, f) * Math.hypot(g, h, i);
   const inv = 1 / det;
+  check(
+    Number.isFinite(det) && Number.isFinite(basisScale) && basisScale > 0 &&
+    Math.abs(det) > 1e-12 * basisScale && Number.isFinite(inv),
+    CODE.TRANSFORM,
+    'World matrix upper 3x3 is singular or nonfinite',
+  );
   // Column-major inverse transpose of upper 3x3:
   out[offset + 0] = c0 * inv;
   out[offset + 1] = c1 * inv;
@@ -271,6 +277,7 @@ export function prepareInstancedBatches(source: InstancedBatchSource): Instanced
     hiddenInstances = Math.max(0, totalMeshNodes - source.draws.length);
     for (const draw of source.draws) {
       if (draw.node.effectiveVisible) entries.push(normalizeDraw(draw));
+      else hiddenInstances++;
     }
   } else {
     throw new EngineInstancingError(CODE.INPUT, 'Expected an array of InstancedDrawInput, PreparedEngineScene, or EngineSceneV0');
