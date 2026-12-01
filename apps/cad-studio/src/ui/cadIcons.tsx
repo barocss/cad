@@ -241,6 +241,12 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   })()}</>,
   // A plate with its corner cut away in the accent colour.
   'cad-sheet-corner': <>{prism([[0, 0.3], [0.62, 0.3], [0.62, 0.44], [0, 0.44]], 0, 1)}{prism([[0.62, 0.3], [1, 0.3], [1, 0.44], [0.62, 0.44]], 0.38, 1)}{face(isoPath([[0.62, 0, 0.44], [1, 0, 0.44], [1, 0.38, 0.44], [0.62, 0.38, 0.44]]), 0, true)}</>,
+  // Tab & Slot joinery: base plate with two accent slots and mating vertical wall with tabs above.
+  'cad-tab-slot': <>{prism([[0, 0], [1, 0], [1, 0.16], [0, 0.16]], 0, 1)}{face(isoPath([[0.22, 0.42, 0.16], [0.42, 0.42, 0.16], [0.42, 0.56, 0.16], [0.22, 0.56, 0.16]]), 0, true)}{face(isoPath([[0.62, 0.42, 0.16], [0.82, 0.42, 0.16], [0.82, 0.56, 0.16], [0.62, 0.56, 0.16]]), 0, true)}{prism([[0.12, 0.42], [0.92, 0.42], [0.92, 0.92], [0.12, 0.92]], 0.42, 0.56, { accent: i => i === 0 })}</>,
+  // Interlocking box/finger joint between two orthogonal plates.
+  'cad-finger-joint': <>{prism([[0, 0], [0.8, 0], [0.8, 0.16], [0, 0.16]], 0, 0.34)}{prism([[0, 0], [0.8, 0], [0.8, 0.16], [0, 0.16]], 0.66, 1)}{prism([[0.58, 0], [0.76, 0], [0.76, 0.78], [0.58, 0.78]], 0.34, 0.66, { accent: () => true, capAccent: true })}{line(isoPath([[0.58, 0.34, 0.16], [0.76, 0.34, 0.16], [0.76, 0.66, 0.16], [0.58, 0.66, 0.16]]))}</>,
+  // CNC Dogbone circular corner relief on a concave pocket corner.
+  'cad-dogbone': <><path d="M3 4h18v16H3z" style={tone(TONE.right)} /><path d="M10 9.5A2.2 2.2 0 1 1 7.5 12V20h11V9.5z" style={dark} /><path d="M10 9.5A2.2 2.2 0 1 1 7.5 12" className="ac" /><path d="M10 9.5h8.5V20M7.5 12v8" /></>,
   'cad-sheet-profile': <>{(() => {
     const t = 0.14, r = 0.16, c: XY = [t + r, t + r];
     const pts: XY[] = [[1, 0], [1, t], ...arc(c, r, 270, 180, 6), [t, 1], [0, 1], ...arc(c, r + t, 180, 270, 6)];

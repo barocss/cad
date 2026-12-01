@@ -433,6 +433,59 @@ export function editFieldsMechanical(
       if (node.offsets) [0, 1].forEach(k => number('o' + k, k ? 'Offset at end' : 'Offset at start', 'mm', (n, ctx) => ctx.num((n as F).offsets![k]), (n, v) => { const o = [...(n as F).offsets!] as [Dim, Dim]; o[k] = v; return { ...(n as F), offsets: o }; }));
       return out;
     }
+    case 'tab-and-slot': {
+      type TS = Extract<ModelNode, { kind: 'tab-and-slot' }>;
+      number('length', 'Tab length', 'mm', (n, ctx) => ctx.num((n as TS).length), (n, v) => ({ ...(n as TS), length: v }));
+      number('height', 'Tab height', 'mm', (n, ctx) => ctx.num((n as TS).height), (n, v) => ({ ...(n as TS), height: v }));
+      if (node.count !== undefined) number('count', 'Tab count', undefined, n => (n as TS).count ?? 1, (n, v) => ({ ...(n as TS), count: Math.max(1, Math.round(v)) }));
+      if (node.pitch !== undefined) number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as TS).pitch ?? 10), (n, v) => ({ ...(n as TS), pitch: v }));
+      number('edgeOffset', 'Edge offset', 'mm', (n, ctx) => ctx.num((n as TS).edgeOffset ?? 0), (n, v) => ({ ...(n as TS), edgeOffset: v }));
+      number('clearance', 'Slot clearance', 'mm', (n, ctx) => ctx.num((n as TS).clearance ?? 0), (n, v) => ({ ...(n as TS), clearance: v }));
+      if (node.through === false && node.slotDepth !== undefined) {
+        number('slotDepth', 'Slot depth', 'mm', (n, ctx) => ctx.num((n as TS).slotDepth ?? 4), (n, v) => ({ ...(n as TS), slotDepth: v }));
+      }
+      return out;
+    }
+    case 'finger-joint': {
+      type FJ = Extract<ModelNode, { kind: 'finger-joint' }>;
+      if (node.fingerCount !== undefined) number('fingerCount', 'Finger count', undefined, n => (n as FJ).fingerCount ?? 5, (n, v) => ({ ...(n as FJ), fingerCount: Math.max(2, Math.round(v)) }));
+      if (node.fingerWidth !== undefined) number('fingerWidth', 'Finger width', 'mm', (n, ctx) => ctx.num((n as FJ).fingerWidth ?? 12), (n, v) => ({ ...(n as FJ), fingerWidth: v }));
+      number('clearance', 'Kerf clearance', 'mm', (n, ctx) => ctx.num((n as FJ).clearance ?? 0), (n, v) => ({ ...(n as FJ), clearance: v }));
+      out.push({
+        kind: 'choice', key: 'startWithTab', label: 'Plate A starts',
+        options: [{ value: 'tab', label: 'Tab' }, { value: 'slot', label: 'Slot' }],
+        get: n => self<FJ>(n).startWithTab === false ? 'slot' : 'tab',
+        set: (n, v) => replace(n, i, { ...self<FJ>(n), startWithTab: v !== 'slot' }),
+      });
+      return out;
+    }
+    case 'dogbone': {
+      type DB = Extract<ModelNode, { kind: 'dogbone' }>;
+      number('bitDiameter', 'Bit diameter', 'mm', (n, ctx) => ctx.num((n as DB).bitDiameter), (n, v) => ({ ...(n as DB), bitDiameter: v }));
+      out.push({
+        kind: 'choice', key: 'style', label: 'Relief style',
+        options: [{ value: 'classic-dogbone', label: 'Classic dogbone' }, { value: 't-bone', label: 'T-bone' }, { value: 'minimal', label: 'Minimal' }],
+        get: n => self<DB>(n).style ?? 'classic-dogbone',
+        set: (n, v) => {
+          const next = { ...self<DB>(n), style: v as 'classic-dogbone' | 't-bone' | 'minimal' };
+          if (v !== 't-bone') delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      if ((node.style ?? 'classic-dogbone') === 't-bone') {
+        out.push({
+          kind: 'choice', key: 'flip', label: 'Flush wall',
+          options: [{ value: 'auto', label: 'Longer wall' }, { value: 'flip', label: 'Adjacent wall' }],
+          get: n => self<DB>(n).flip ? 'flip' : 'auto',
+          set: (n, v) => {
+            const next = { ...self<DB>(n) };
+            if (v === 'flip') next.flip = true; else delete next.flip;
+            return replace(n, i, next);
+          },
+        });
+      }
+      return out;
+    }
     default:
       return null;
   }

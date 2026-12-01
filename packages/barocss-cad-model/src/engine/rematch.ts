@@ -25,7 +25,7 @@ export const SAME_DIRECTION = Math.cos(Math.PI / 180);
 export const CLEARLY_NEARER = 2;
 
 const named = (n: ModelNode): { key: 'edges' | 'open' | 'faces'; edge: boolean } | null =>
-  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? { key: 'edges', edge: true } : n.kind === 'shell' ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' ? { key: 'faces', edge: false } : null;
+  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? { key: 'edges', edge: true } : n.kind === 'dogbone' ? (n.edges?.length ? { key: 'edges', edge: true } : n.faces?.length ? { key: 'faces', edge: false } : null) : n.kind === 'shell' ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' ? { key: 'faces', edge: false } : null;
 
 /** Face and edge signatures by name. The planar mode keeps only unmerged native faces. */
 export function signaturesOf(body: BodyResult, nativeFaces: boolean | 'plane' | 'individual' = false): { faces: Map<string, Signature>; edges: Map<string, Signature> } {

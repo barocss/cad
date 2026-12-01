@@ -372,6 +372,42 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   relief: z.unknown().optional(),
 });
 
+export const TabAndSlotNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('tab-and-slot'),
+  plateA: BodyRefSchema,
+  edges: z.tuple([z.string().min(1)]),
+  plateB: BodyRefSchema,
+  faces: z.tuple([z.string().min(1)]),
+  length: DimSchema,
+  height: DimSchema,
+  count: z.number().int().min(1).optional(),
+  pitch: DimSchema.optional(),
+  edgeOffset: DimSchema.optional(),
+  clearance: DimSchema.optional(),
+  through: z.boolean().optional(),
+  slotDepth: DimSchema.optional(),
+});
+
+export const FingerJointNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('finger-joint'),
+  plateA: BodyRefSchema,
+  plateB: BodyRefSchema,
+  fingerCount: z.number().int().min(2).optional(),
+  fingerWidth: DimSchema.optional(),
+  clearance: DimSchema.optional(),
+  startWithTab: z.boolean().optional(),
+});
+
+export const DogboneNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('dogbone'),
+  parent: BodyRefSchema,
+  edges: z.array(z.string().min(1)).optional(),
+  faces: z.array(z.string().min(1)).optional(),
+  bitDiameter: DimSchema,
+  style: z.enum(['classic-dogbone', 't-bone', 'minimal']).optional(),
+  flip: z.boolean().optional(),
+});
+
 export const SkeletonNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('skeleton'),
   points: z.array(Dim3Schema).min(2).max(1024),
@@ -487,6 +523,9 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   DeleteFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
+  TabAndSlotNodeSchema,
+  FingerJointNodeSchema,
+  DogboneNodeSchema,
   SkeletonNodeSchema,
   FrameMemberNodeSchema,
 ]);
