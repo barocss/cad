@@ -405,10 +405,15 @@ test('Quick-Fit Configure mode parses URL params, evaluates all presets in kerne
   assert.equal('unknown_param' in adapter.parameters, false);
 
   const shareUrl = buildQuickFitShareUrl('https://studio.barocss.dev/', 'adapter', adapter.parameters);
+  assert.ok(shareUrl, 'Named preset should produce a share URL');
   const roundTripped = parseQuickFitUrl(new URL(shareUrl).search);
   assert.equal(roundTripped.active, true);
   assert.equal(roundTripped.preset, 'adapter');
   assert.equal(roundTripped.paramOverrides.plate_width, 90);
+
+  // Current/local documents must decline URL sharing instead of emitting preset-less links (#1062).
+  assert.equal(buildQuickFitShareUrl('https://studio.barocss.dev/', 'current', adapter.parameters), null);
+  assert.equal(buildQuickFitShareUrl('https://studio.barocss.dev/', null, adapter.parameters), null);
 
   const evAdapter = evaluateDoc(adapter, 0);
   assert.ok(evAdapter.ok);

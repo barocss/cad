@@ -1652,6 +1652,9 @@ export function useStudioSessionController() {
       if (url.searchParams.has('mode')) {
         url.searchParams.delete('mode');
         url.searchParams.delete('preset');
+        for (const key of [...url.searchParams.keys()]) {
+          if (key.startsWith('p.')) url.searchParams.delete(key);
+        }
         window.history.replaceState({}, '', url.toString());
       }
     } catch { /* ignore history restrictions */ }
@@ -1663,8 +1666,16 @@ export function useStudioSessionController() {
     }
   }, [quickFitPreset, selectQuickFitPreset]);
 
-  const copyQuickFitShareLink = useCallback(() => {
+  const copyQuickFitShareLink = useCallback((): boolean => {
     const shareUrl = buildQuickFitShareUrl(window.location.href, quickFitPreset, docNow.current.parameters);
+    if (!shareUrl) {
+      setToast({
+        title: 'Share link unavailable',
+        hint: 'Preset links only. Export .bcad or STEP to share this part.',
+        detail: '',
+      });
+      return false;
+    }
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(shareUrl).then(() => {
         setToast({ title: 'Share link copied', hint: 'Quick-Fit URL copied to clipboard.', detail: '' });
@@ -1674,6 +1685,7 @@ export function useStudioSessionController() {
     } else {
       setToast({ title: 'Quick-Fit URL', hint: shareUrl, detail: '' });
     }
+    return true;
   }, [docNow, quickFitPreset, setToast]);
 
   const quickFitBooted = useRef(false);
