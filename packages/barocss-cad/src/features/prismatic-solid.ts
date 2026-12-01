@@ -219,6 +219,17 @@ export function prismaticContains(s: PrismaticSolid, p: Point): boolean {
 
 const PS_GRID_BIAS = 33554432;
 const PS_GRID_STRIDE = 67108864;
+function hypotWithin2(dx: number, dy: number, eps: number): boolean {
+  if (dx === 0 && dy === 0) return eps >= 0;
+  const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+  if (ax > eps || ay > eps) return false;
+  if (eps > 1e-100 && eps < 1e100) {
+    const d2 = dx * dx + dy * dy, eps2 = eps * eps;
+    if (d2 < eps2 * 0.9999999999) return true;
+    if (d2 > eps2 * 1.0000000001) return false;
+  }
+  return Math.hypot(dx, dy) <= eps;
+}
 class PointSet {
   readonly points: XY[] = [];
   private readonly grid = new Map<number, number[]>();
@@ -234,8 +245,8 @@ class PointSet {
     if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
       const g = this.grid.get((gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS));
       if (g) for (let k = 0; k < g.length; k++) {
-        const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
-        if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+        const v = g[k], q = pts[v];
+        if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
       }
       return -1;
     }
@@ -245,8 +256,8 @@ class PointSet {
         for (let j = y0; j <= y1; j++) {
           const g = this.grid.get(base + j);
           if (g) for (let k = 0; k < g.length; k++) {
-            const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
-            if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+            const v = g[k], q = pts[v];
+            if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
           }
         }
       }
@@ -260,8 +271,8 @@ class PointSet {
           ? this.grid.get((cx + PS_GRID_BIAS) * PS_GRID_STRIDE + (cy + PS_GRID_BIAS))
           : this.fallbackGrid.get(cx + ',' + cy);
         if (g) for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
-          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+          const v = g[k], q = pts[v];
+          if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
         }
       }
     }
@@ -278,8 +289,8 @@ class PointSet {
       const g = this.grid.get(key);
       if (g) {
         for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
-          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+          const v = g[k], q = pts[v];
+          if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
         }
         const v = pts.length; pts.push([px, py]); g.push(v); return v;
       }
@@ -331,48 +342,124 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
   const P = set.points;
 
   // 2. Pieces: rings split at every global point on them; one canonical (lo → hi) curve per piece.
+  // Pre-sort P by x for O(log V) range queries in split() when P is large enough to amortize sorting.
+  const pCount = P.length;
+  const useSorted = pCount >= 24;
+  let pOrder: Int32Array | null = null;
+  let pxSorted: Float64Array | null = null;
+  let pySorted: Float64Array | null = null;
+  if (useSorted) {
+    pOrder = new Int32Array(pCount);
+    for (let i = 0; i < pCount; i++) pOrder[i] = i;
+    pOrder.sort((a, b) => P[a][0] - P[b][0] || a - b);
+    pxSorted = new Float64Array(pCount);
+    pySorted = new Float64Array(pCount);
+    for (let i = 0; i < pCount; i++) { const pt = P[pOrder[i]]; pxSorted[i] = pt[0]; pySorted[i] = pt[1]; }
+  }
+
   const pieces: { seg: CurveSegment2; lo: number; hi: number }[] = [], between = new Map<number, number[]>();
+  const tol4 = 4 * tol;
   const piece = (seg: CurveSegment2, a: number, b: number) => {
-    const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * PS_GRID_STRIDE + hi, list = between.get(key), mid = segAt(seg, 0.5);
-    let k = list ? list.find(i => segDistance(pieces[i].seg, mid) <= 4 * tol) : undefined;
-    if (k === undefined) {
+    const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * PS_GRID_STRIDE + hi, list = between.get(key);
+    let k = -1;
+    if (list !== undefined) {
+      let mid: XY | undefined;
+      for (let li = 0; li < list.length; li++) {
+        const idx = list[li], existing = pieces[idx].seg;
+        if (seg.kind === 'line' && existing.kind === 'line') { k = idx; break; }
+        if (mid === undefined) mid = segAt(seg, 0.5);
+        if (segDistance(existing, mid) <= tol4) { k = idx; break; }
+      }
+    }
+    if (k < 0) {
       k = pieces.length;
       pieces.push({ seg: a === lo ? seg : segReverse(seg), lo, hi });
       if (list) list.push(k); else between.set(key, [k]);
     }
     return { piece: k, forward: a === lo };
   };
-  const split = (ring: readonly CurveSegment2[]) => ring.flatMap(s => {
-    const a = set.find(segStart(s)), b = set.find(segEnd(s));
-    if (a < 0 || b < 0) throw new BrepError('GEOMETRY', 'a ring vertex is missing from the arrangement');
-    const stops = [{ u: 0, v: a }];
-    let sMinX = -Infinity, sMinY = -Infinity, sMaxX = Infinity, sMaxY = Infinity;
-    if (s.kind === 'line') {
-      sMinX = (s.a[0] < s.b[0] ? s.a[0] : s.b[0]) - tol;
-      sMaxX = (s.a[0] > s.b[0] ? s.a[0] : s.b[0]) + tol;
-      sMinY = (s.a[1] < s.b[1] ? s.a[1] : s.b[1]) - tol;
-      sMaxY = (s.a[1] > s.b[1] ? s.a[1] : s.b[1]) + tol;
-    } else if (s.kind === 'arc') {
-      sMinX = s.c[0] - s.r - tol; sMaxX = s.c[0] + s.r + tol;
-      sMinY = s.c[1] - s.r - tol; sMaxY = s.c[1] + s.r + tol;
-    }
-    for (let v = 0; v < P.length; v++) {
-      if (v === a || v === b) continue;
-      const p = P[v];
-      if (p[0] < sMinX || p[0] > sMaxX || p[1] < sMinY || p[1] > sMaxY) continue;
-      if (segDistance(s, p) > tol) continue;
-      const u = paramOf(s, p);
-      if (u > 0 && u < 1) stops.push({ u, v });
-    }
-    stops.sort((x, y) => x.u - y.u); stops.push({ u: 1, v: b });
+  const split = (ring: readonly CurveSegment2[]) => {
     const out: { piece: number; forward: boolean; tag?: string }[] = [];
-    for (let k = 0; k + 1 < stops.length; k++) {
-      const s0 = stops[k], s1 = stops[k + 1]; if (s0.v === s1.v) continue;
-      const sub: CurveSegment2 = s.kind === 'line' ? { ...s, a: P[s0.v], b: P[s1.v] } : s.kind === 'arc' ? { ...s, t0: s.t0 + s.sweep * s0.u, sweep: s.sweep * (s1.u - s0.u) } : noCurves();
-      out.push({ ...piece(sub, s0.v, s1.v), tag: s.tag });
+    for (let si = 0; si < ring.length; si++) {
+      const s = ring[si];
+      const a = set.find(segStart(s)), b = set.find(segEnd(s));
+      if (a < 0 || b < 0) throw new BrepError('GEOMETRY', 'a ring vertex is missing from the arrangement');
+      let sMinX = -Infinity, sMinY = -Infinity, sMaxX = Infinity, sMaxY = Infinity;
+      if (s.kind === 'line') {
+        sMinX = (s.a[0] < s.b[0] ? s.a[0] : s.b[0]) - tol;
+        sMaxX = (s.a[0] > s.b[0] ? s.a[0] : s.b[0]) + tol;
+        sMinY = (s.a[1] < s.b[1] ? s.a[1] : s.b[1]) - tol;
+        sMaxY = (s.a[1] > s.b[1] ? s.a[1] : s.b[1]) + tol;
+      } else if (s.kind === 'arc') {
+        sMinX = s.c[0] - s.r - tol; sMaxX = s.c[0] + s.r + tol;
+        sMinY = s.c[1] - s.r - tol; sMaxY = s.c[1] + s.r + tol;
+      }
+      let stops: { u: number; v: number }[] | null = null;
+      if (useSorted) {
+        const pxS = pxSorted!, pyS = pySorted!, ord = pOrder!;
+        let loIdx = 0, hiIdx = pCount;
+        while (loIdx < hiIdx) {
+          const mid = (loIdx + hiIdx) >>> 1;
+          if (pxS[mid] < sMinX) loIdx = mid + 1; else hiIdx = mid;
+        }
+        for (let i = loIdx; i < pCount; i++) {
+          if (pxS[i] > sMaxX) break;
+          const py = pyS[i];
+          if (py < sMinY || py > sMaxY) continue;
+          const v = ord[i];
+          if (v === a || v === b) continue;
+          const p = P[v];
+          if (segDistance(s, p) > tol) continue;
+          const u = paramOf(s, p);
+          if (u > 0 && u < 1) {
+            if (stops === null) stops = [{ u: 0, v: a }];
+            stops.push({ u, v });
+          }
+        }
+      } else {
+        for (let v = 0; v < pCount; v++) {
+          if (v === a || v === b) continue;
+          const p = P[v];
+          if (p[0] < sMinX || p[0] > sMaxX || p[1] < sMinY || p[1] > sMaxY) continue;
+          if (segDistance(s, p) > tol) continue;
+          const u = paramOf(s, p);
+          if (u > 0 && u < 1) {
+            if (stops === null) stops = [{ u: 0, v: a }];
+            stops.push({ u, v });
+          }
+        }
+      }
+      if (stops === null) {
+        if (a !== b) {
+          const sub: CurveSegment2 = s.kind === 'line' ? { ...s, a: P[a], b: P[b] } : s.kind === 'arc' ? { ...s } : noCurves();
+          const pcRes = piece(sub, a, b);
+          out.push({ piece: pcRes.piece, forward: pcRes.forward, tag: s.tag });
+        }
+      } else {
+        stops.sort((x, y) => x.u - y.u);
+        stops.push({ u: 1, v: b });
+        for (let k = 0; k + 1 < stops.length; k++) {
+          const s0 = stops[k], s1 = stops[k + 1]; if (s0.v === s1.v) continue;
+          const sub: CurveSegment2 = s.kind === 'line' ? { ...s, a: P[s0.v], b: P[s1.v] } : s.kind === 'arc' ? { ...s, t0: s.t0 + s.sweep * s0.u, sweep: s.sweep * (s1.u - s0.u) } : noCurves();
+          const pcRes = piece(sub, s0.v, s1.v);
+          out.push({ piece: pcRes.piece, forward: pcRes.forward, tag: s.tag });
+        }
+      }
     }
     return out;
-  });
+  };
+  const curveCache = new Map<number, Curve>();
+  const levelCount = levels.length;
+  const cachedCurveAt = (k: number, level: number): Curve => {
+    const ck = k * levelCount + level;
+    let c = curveCache.get(ck);
+    if (!c) {
+      const pc = pieces[k];
+      c = segmentCurve(profileSegment(pc.seg, P[pc.lo], P[pc.hi]), levels[level], 'c');
+      curveCache.set(ck, c);
+    }
+    return c;
+  };
   const curveOf = (k: number, z: number, cid: string) => { const pc = pieces[k]; return segmentCurve(profileSegment(pc.seg, P[pc.lo], P[pc.hi]), z, cid); };
 
   // 3. Faces.
@@ -437,10 +524,10 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       const rings = [region.outer, ...region.holes].map(r => { const parts = split(r); return up ? parts : [...parts].reverse().map(x => ({ piece: x.piece, forward: !x.forward })); });
       // Bounds from the control points (each curve lies in their hull), so pcurves stay in [0, 1]².
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const ring of rings) for (const { piece: k } of ring) for (const q of curveOf(k, z, 'b').controlPoints) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+      for (const ring of rings) for (const { piece: k } of ring) for (const q of cachedCurveAt(k, level).controlPoints) { if (q[0] < x0) x0 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[0] > x1) x1 = q[0]; if (q[1] > y1) y1 = q[1]; }
       const uv = (q: Point): Point => up ? [(q[0] - x0) / (x1 - x0), (q[1] - y0) / (y1 - y0), 0] : [(q[1] - y0) / (y1 - y0), (q[0] - x0) / (x1 - x0), 0];
       const loops = rings.map((ring, g) => ({ kind: (g === 0 ? 'outer' : 'inner') as 'outer' | 'inner', uses: ring.map(({ piece: k, forward }) => {
-        const e = curveOf(k, z, 'p');
+        const e = cachedCurveAt(k, level);
         return hUse(k, forward, level, f, up ? 'upFace' : 'downFace', { ...e, id: 'pcurve', controlPoints: e.controlPoints.map(uv) });
       }) }));
       // Naming uses the authored stored height, not geometric proximity to another cap.
@@ -494,7 +581,19 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     const st = struts.get(u.key)!, w = f.wall!, v = (level: number) => (levels[level] - w.za) / (w.zb - w.za);
     u.pcurve = pc([u.u!, v(st.lo), 0], [u.u!, v(st.hi), 0]);
   }
-  const finalUses = new Map<string, Use[]>(); for (const f of faces) for (const l of f.loops) for (const u of l.uses) finalUses.set(u.key, [...(finalUses.get(u.key) ?? []), u]);
+  const finalUses = new Map<string, Use[]>();
+  for (let fi = 0; fi < faces.length; fi++) {
+    const fLoops = faces[fi].loops;
+    for (let li = 0; li < fLoops.length; li++) {
+      const fUses = fLoops[li].uses;
+      for (let ui = 0; ui < fUses.length; ui++) {
+        const u = fUses[ui];
+        let list = finalUses.get(u.key);
+        if (!list) finalUses.set(u.key, list = []);
+        list.push(u);
+      }
+    }
+  }
   const vertexIds = new Map<string, string>(), vertices: { id: string; point: Point }[] = [];
   const vertexOf = (v: string, root: string) => {
     let vid = vertexIds.get(root);
@@ -505,7 +604,13 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
   const edgeIds = new Map<string, string>(), edges: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [];
   const authoredCircle = authoredPrismaticCircles.get(solid);
   const authoredEdges = authoredCircle ? new Map<string, number>() : undefined;
-  const edgeBase = (list: Use[]) => [...new Set(list.map(u => faces[u.face].name!))].sort().join('|');
+  const edgeBase = (list: Use[]) => {
+    if (list.length === 2) {
+      const n0 = faces[list[0].face].name!, n1 = faces[list[1].face].name!;
+      return n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+    }
+    return [...new Set(list.map(u => faces[u.face].name!))].sort().join('|');
+  };
   for (const [key, list] of finalUses) {
     const fwd = list.find(u => u.sense === 'forward')!, eid = `${id}_e${edges.length}`;
     edgeIds.set(key, eid);
@@ -513,7 +618,8 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     if (key.startsWith('s')) { const s = struts.get(key)!; curve = lineCurve(eid, [P[s.p][0], P[s.p][1], levels[s.lo]], [P[s.p][0], P[s.p][1], levels[s.hi]]); }
     else {
       const [k, level] = key.slice(1).replace(/[ab]$/, '').split('_').map(Number);
-      curve = curveOf(k, levels[level], eid);
+      const cached = curveCache.get(k * levelCount + level);
+      curve = cached ? { ...cached, id: eid } : curveOf(k, levels[level], eid);
       const segment = pieces[k].seg;
       if (authoredCircle && segment.kind === 'arc' && segment.r === authoredCircle.radius
         && segment.c[0] === authoredCircle.center[0] && segment.c[1] === authoredCircle.center[1]) authoredEdges?.set(eid, segment.r);
@@ -536,9 +642,17 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
   }
 
   // 4d. Shells: faces connected through edges. Positive shells are bodies; negative ones are cavities.
-  const froot = faces.map((_, i) => i), ff = (i: number): number => { while (froot[i] !== i) i = froot[i] = froot[froot[i]]; return i; };
+  const froot = new Int32Array(faces.length);
+  for (let i = 0; i < faces.length; i++) froot[i] = i;
+  const ff = (i: number): number => { while (froot[i] !== i) i = froot[i] = froot[froot[i]]; return i; };
   for (const list of finalUses.values()) froot[ff(list[0].face)] = ff(list[1].face);
-  const shells = new Map<number, number[]>(); faces.forEach((_, i) => shells.set(ff(i), [...(shells.get(ff(i)) ?? []), i]));
+  const shells = new Map<number, number[]>();
+  for (let i = 0; i < faces.length; i++) {
+    const r = ff(i);
+    let list = shells.get(r);
+    if (!list) shells.set(r, list = []);
+    list.push(i);
+  }
   const groups = [...shells.values()].map(fs => ({ faces: fs, volume: fs.reduce((v, i) => v + faces[i].volume, 0) }));
   const outers = groups.filter(g => g.volume > 0), bodies = outers.map(g => ({ outer: g, cavities: [] as typeof groups }));
   for (const cavity of groups.filter(g => g.volume <= 0)) {
@@ -566,18 +680,33 @@ const byPosition = (a: Point, b: Point) => a[0] - b[0] || a[1] - b[1] || a[2] - 
 /** Unique names: a base used once is the name; a base used k > 1 times is `base#1` … `base#k` by position. */
 function nameFaces(faces: { base: string; key: Point; name?: string }[]): void {
   const groups = new Map<string, typeof faces>();
-  for (const f of faces) groups.set(f.base, [...(groups.get(f.base) ?? []), f]);
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    let list = groups.get(f.base);
+    if (!list) groups.set(f.base, list = []);
+    list.push(f);
+  }
   for (const [base, list] of groups) {
     if (list.length === 1) { list[0].name = base; continue; }
-    [...list].sort((a, b) => byPosition(a.key, b.key)).forEach((f, k) => { f.name = `${base}#${k + 1}`; });
+    list.sort((a, b) => byPosition(a.key, b.key));
+    for (let k = 0; k < list.length; k++) list[k].name = `${base}#${k + 1}`;
   }
 }
 /** Edge names from their face names; several edges between the same two faces are numbered by midpoint. */
 export function nameEdges(edges: { curve: Curve; name?: string }[]): void {
   const groups = new Map<string, typeof edges>();
-  for (const e of edges) groups.set(e.name!, [...(groups.get(e.name!) ?? []), e]);
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i], name = e.name!;
+    let list = groups.get(name);
+    if (!list) groups.set(name, list = []);
+    list.push(e);
+  }
   const mid = (c: Curve): Point => { const p = c.controlPoints, a = p[0], b = p[p.length - 1], m = p[Math.floor(p.length / 2)]; return [(a[0] + b[0] + m[0]) / 3, (a[1] + b[1] + m[1]) / 3, (a[2] + b[2] + m[2]) / 3]; };
-  for (const [base, list] of groups) if (list.length > 1) [...list].sort((a, b) => byPosition(mid(a.curve), mid(b.curve))).forEach((e, k) => { e.name = `${base}#${k + 1}`; });
+  for (const [base, list] of groups) {
+    if (list.length <= 1) continue;
+    list.sort((a, b) => byPosition(mid(a.curve), mid(b.curve)));
+    for (let k = 0; k < list.length; k++) list[k].name = `${base}#${k + 1}`;
+  }
 }
 
 /** The share of 16 points on a circle of radius rho about p that lie in the region. */
