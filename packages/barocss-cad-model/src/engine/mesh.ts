@@ -324,7 +324,93 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     return dot(pa[0], pb[0]) > 1 - 1e-9 && Math.abs(pa[1] - pb[1]) < 1e-6 * Math.max(1, Math.abs(pa[1]));
   };
   const parent = new Map(brep.faces.map(f => [f.id, f.id])), find = (f: string): string => { while (parent.get(f) !== f) f = parent.get(f)!; return f; };
-  const sameNamed = (a: string, b: string) => baseName(nameOf.get(a)) !== '' && baseName(nameOf.get(a)) === baseName(nameOf.get(b));
+  // Vertex normal of a B-rep face at a position, to hide smooth (tangent) joints and avoid merging sharp creases.
+  const normalAt = (faceId: string, p: Vec3): Vec3 | null => {
+    const f = meshFace.get(faceId)!;
+    // (A mesh region's edges are its creases, drawn: no search through its vertices.)
+    if (f.kind === 'facet') return null;
+    for (let v = f.vertexOffset; v < f.vertexOffset + f.vertexCount; v++) if (P[v * 3] === p[0] && P[v * 3 + 1] === p[1] && P[v * 3 + 2] === p[2]) return [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]];
+    return null;
+  };
+  const CREASE_COS = Math.cos(Math.PI / 9);
+  const meshEdgeById = new Map(mesh.edges.map(e => [e.edgeId, e.points]));
+  const nativeEdges = new Map(brep.edges.map(e => [e.id, e]));
+  const faceByIdEarly = new Map(brep.faces.map(f => [f.id, f]));
+  const sameAnalyticCylinder = (a: string, b: string): boolean => {
+    try {
+      const ga = faceGeometry(faceByIdEarly.get(a)!), gb = faceGeometry(faceByIdEarly.get(b)!);
+      if (ga.kind !== 'cylinder' || gb.kind !== 'cylinder') return false;
+      const tol = 1e-5 * Math.max(1, ga.r);
+      return Math.abs(ga.r - gb.r) <= tol && Math.abs(dot(ga.a, gb.a)) > 1 - 1e-6 && len(cross(sub(gb.c, ga.c), ga.a)) <= tol;
+    } catch { return false; }
+  };
+  const sharpPairs = new Set<string>();
+  const sharpCreaseEdges = new Set<string>();
+  {
+    interface PairEdge { id: string; v0: string; v1: string; sharp: boolean; nonFlat: boolean }
+    const byPair = new Map<string, PairEdge[]>();
+    for (const [edgeId, fs] of facesOfEdge) {
+      if (fs.length !== 2 || fs[0] === fs[1]) continue;
+      if (coplanar(fs[0], fs[1]) || sameAnalyticCylinder(fs[0], fs[1])) continue;
+      const pts = meshEdgeById.get(edgeId);
+      if (!pts || pts.length < 6) continue;
+      const count = pts.length / 3;
+      // Sample interior stations when available to avoid degenerate normals at cone/sphere poles;
+      // for 2-vertex edges, require both endpoints to disagree before calling the edge sharp.
+      let minCos = Infinity, maxCos = -Infinity, regular = 0;
+      const probes = count >= 3
+        ? [1, Math.floor(count / 2), count - 2]
+        : [0, 1];
+      for (const idx of probes) {
+        const k = idx * 3;
+        const pt: Vec3 = [pts[k], pts[k + 1], pts[k + 2]];
+        const na = normalAt(fs[0], pt), nb = normalAt(fs[1], pt);
+        if (!na || !nb) continue;
+        const la = len(na), lb = len(nb);
+        if (la < 0.5 || lb < 0.5) continue;
+        regular++;
+        const d = dot(na, nb) / (la * lb);
+        if (d < minCos) minCos = d;
+        if (d > maxCos) maxCos = d;
+      }
+      if (!regular) continue;
+      const sharp = count >= 3 ? minCos <= CREASE_COS : (regular === 2 && maxCos <= CREASE_COS);
+      const nonFlat = minCos <= 1 - 1e-8;
+      const pairKey = fs[0] < fs[1] ? `${fs[0]}\0${fs[1]}` : `${fs[1]}\0${fs[0]}`;
+      if (sharp) { sharpPairs.add(pairKey); sharpCreaseEdges.add(edgeId); }
+      const src = nativeEdges.get(edgeId);
+      if (src) {
+        let list = byPair.get(pairKey);
+        if (!list) { list = []; byPair.set(pairKey, list); }
+        list.push({ id: edgeId, v0: src.vertices[0], v1: src.vertices[1], sharp, nonFlat });
+      }
+    }
+    for (const list of byPair.values()) {
+      if (list.length < 2 || !list.some(e => e.sharp)) continue;
+      const byVertex = new Map<string, PairEdge[]>();
+      const queue: PairEdge[] = [];
+      for (const item of list) {
+        for (const v of [item.v0, item.v1]) {
+          let incident = byVertex.get(v);
+          if (!incident) { incident = []; byVertex.set(v, incident); }
+          incident.push(item);
+        }
+        if (item.sharp) queue.push(item);
+      }
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi];
+        for (const v of [cur.v0, cur.v1]) {
+          for (const next of byVertex.get(v) ?? []) {
+            if (!next.nonFlat || sharpCreaseEdges.has(next.id)) continue;
+            sharpCreaseEdges.add(next.id);
+            queue.push(next);
+          }
+        }
+      }
+    }
+  }
+  const sameNamed = (a: string, b: string) => baseName(nameOf.get(a)) !== '' && baseName(nameOf.get(a)) === baseName(nameOf.get(b))
+    && !sharpPairs.has(a < b ? `${a}\0${b}` : `${b}\0${a}`);
   for (const [, fs] of facesOfEdge) if (fs.length === 2 && fs[0] !== fs[1] && (coplanar(fs[0], fs[1]) || sameNamed(fs[0], fs[1]))) parent.set(find(fs[0]), find(fs[1]));
   const groups = new Map<string, string[]>();
   for (const f of brep.faces) { const r = find(f.id), l = groups.get(r); if (l) l.push(f.id); else groups.set(r, [f.id]); }
@@ -438,19 +524,10 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     }
   }
 
-  // Vertex normal of a B-rep face at a position, to hide smooth (tangent) joints on exact analytic/NURBS faces.
-  const normalAt = (faceId: string, p: Vec3): Vec3 | null => {
-    const f = meshFace.get(faceId)!;
-    // (Facet-to-facet seams use per-segment triangle dihedral filtering via facetCrease below.)
-    if (f.kind === 'facet') return null;
-    for (let v = f.vertexOffset; v < f.vertexOffset + f.vertexCount; v++) if (P[v * 3] === p[0] && P[v * 3 + 1] === p[1] && P[v * 3 + 2] === p[2]) return [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]];
-    return null;
-  };
   const facetCrease = createFacetCreaseFilter(mesh, meshFace, facesOfEdge, find);
   // (The display edges by the pair of faces they run between, in the order made: a piece's mate is looked for among its
   // pair's alone — the first that fits, as a walk over all of them finds it; PERF3 C17.)
   const edges: DisplayEdge[] = [], lines: number[] = [], segmentEdge: number[] = [], byPair = new Map<number, DisplayEdge[]>(), F = brep.faces.length + 1;
-  const nativeEdges = new Map(brep.edges.map(e => [e.id, e]));
   const nativeFinishFamily = brep.source.family === 'polyhedral-boolean' || brep.source.family === 'drafted-extrusion';
   const nativeSolid = (brep.source.family === 'prismatic-solid' || nativeFinishFamily) &&
     brep.bodies.length === 1 && brep.bodies[0].kind === 'solid'
@@ -473,7 +550,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       if (kept && kept.length === 0) continue; // smooth interior facet seam
     } else {
       const mid = pts[Math.floor(pts.length / 2)], na = normalAt(fs[0], mid), nb = normalAt(fs[1], mid);
-      if (na && nb && dot(na, nb) > Math.cos(Math.PI / 9)) continue; // tangent joint
+      if (!sharpCreaseEdges.has(e.edgeId) && na && nb && dot(na, nb) > CREASE_COS) continue; // tangent joint
     }
     const emitSegments = (edgeIndex: number) => {
       if (kept) {

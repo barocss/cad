@@ -347,6 +347,69 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const loftRimCrossings = new Map<string, Map<string, Point>>();
     const sphereSeams = createSphericalSeamBinder(brep, toward);
     const sphericalMeridians = new Map<string, NonNullable<ReturnType<typeof sphereSeams.meridian>>[]>();
+    const exactGeom = (g: ReturnType<typeof faceGeometry>) => g.kind === 'plane' || g.kind === 'cylinder';
+    // Preserve sharp miter creases whose dihedral angle tapers smoothly to 0° at a tangent apex
+    // (e.g. adjacent cylindrical or conic fillets meeting along a multi-segment corner miter).
+    const sharpCreaseEdges = new Set<string>();
+    {
+      interface PairEdge { id: string; v0: string; v1: string; sharp: boolean; nonFlat: boolean }
+      const byPair = new Map<string, PairEdge[]>();
+      for (const edge of brep.edges) {
+        const fs = facesOf.get(edge.id) ?? [];
+        if (fs.length !== 2 || fs[0] === fs[1]) continue;
+        const pts = polylineOf.get(edge.id);
+        if (!pts || pts.length < 6) continue;
+        const fa = faceById.get(fs[0])!, fb = faceById.get(fs[1])!;
+        if (meshy(fa) || meshy(fb)) continue;
+        const ga = geomOf(fs[0]), gb = geomOf(fs[1]);
+        if (ga.kind === 'plane' && gb.kind === 'plane' && Math.abs(dot(ga.n, gb.n)) > 1 - 1e-9 && Math.abs(dot(sub(ga.o, gb.o), ga.n)) < 1e-6 * size) continue;
+        const within = exactGeom(ga) && exactGeom(gb) ? Math.PI / 180 : 1.5 * Math.PI / 2 / perQuarter;
+        const cosWithin = Math.cos(within);
+        const planeToSampled = (ga.kind === 'plane' && gb.kind === 'other') || (ga.kind === 'other' && gb.kind === 'plane');
+        const count = pts.length / 3;
+        let minCos = Infinity, regular = 0;
+        for (let probe = 0; probe <= 4; probe++) {
+          const k = Math.floor((count - 1) * probe / 4) * 3;
+          const pt: Point = [pts[k], pts[k + 1], pts[k + 2]];
+          const na = normalOn(ga, fs[0], pt), nb = normalOn(gb, fs[1], pt);
+          if (!na || !nb || len(na) < .5 || len(nb) < .5) continue;
+          regular++;
+          const alignment = dot(unit(na), unit(nb));
+          const eff = planeToSampled ? alignment : Math.abs(alignment);
+          if (eff < minCos) minCos = eff;
+        }
+        if (!regular) continue;
+        const sharp = minCos <= cosWithin, nonFlat = minCos <= 1 - 1e-8;
+        if (sharp) sharpCreaseEdges.add(edge.id);
+        const key = fs[0] < fs[1] ? `${fs[0]}\0${fs[1]}` : `${fs[1]}\0${fs[0]}`;
+        let list = byPair.get(key);
+        if (!list) { list = []; byPair.set(key, list); }
+        list.push({ id: edge.id, v0: edge.vertices[0], v1: edge.vertices[1], sharp, nonFlat });
+      }
+      for (const list of byPair.values()) {
+        if (list.length < 2 || !list.some(e => e.sharp)) continue;
+        const byVertex = new Map<string, PairEdge[]>();
+        const queue: PairEdge[] = [];
+        for (const item of list) {
+          for (const v of [item.v0, item.v1]) {
+            let incident = byVertex.get(v);
+            if (!incident) { incident = []; byVertex.set(v, incident); }
+            incident.push(item);
+          }
+          if (item.sharp) queue.push(item);
+        }
+        for (let qi = 0; qi < queue.length; qi++) {
+          const cur = queue[qi];
+          for (const v of [cur.v0, cur.v1]) {
+            for (const next of byVertex.get(v) ?? []) {
+              if (!next.nonFlat || sharpCreaseEdges.has(next.id)) continue;
+              sharpCreaseEdges.add(next.id);
+              queue.push(next);
+            }
+          }
+        }
+      }
+    }
 
     for (const edge of brep.edges) {
       const fs = facesOf.get(edge.id) ?? [];
@@ -416,7 +479,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           // on this mixed joint make a sharp fold. The analytic cylinder normal above is unsigned.
           const planeToSampled = (ga.kind === 'plane' && gb.kind === 'other') || (ga.kind === 'other' && gb.kind === 'plane');
           const alignment = na && nb ? dot(unit(na), unit(nb)) : 0;
-          if (kind === 'edge' && na && nb && (planeToSampled ? alignment : Math.abs(alignment)) > Math.cos(within)) {
+          if (kind === 'edge' && !sharpCreaseEdges.has(edge.id) && na && nb && (planeToSampled ? alignment : Math.abs(alignment)) > Math.cos(within)) {
             if (!facets && alignment > Math.cos(within) && ga.kind === 'other' && gb.kind === 'other') {
               const meridian = sphereSeams.meridian(edge, faceById.get(fs[0])!, faceById.get(fs[1])!);
               if (meridian) for (const faceId of fs) {
@@ -426,7 +489,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
               }
             }
             // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
-            if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
+            const planeEdgeOn = planeToSampled
+              && Math.abs(dot(ga.kind === 'plane' ? ga.n : (gb as Extract<ReturnType<typeof faceGeometry>, { kind: 'plane' }>).n, toward)) < 1e-6;
+            if ((exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) || planeEdgeOn) kind = 'silhouette';
             else if (tryCircularSetup(false, () => circularSilhouette(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!))) { kind = 'silhouette'; exactCircleProbe = circularSilhouette.exactProbe(edge.curve); nativeCircularSil = true; }
             else if (ga.kind === 'other' && gb.kind === 'other' && extrusionSilhouette(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!)) kind = 'silhouette';
             else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
