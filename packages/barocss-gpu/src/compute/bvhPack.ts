@@ -42,6 +42,27 @@ export function f32Down(x: number): number {
 /** The smallest f32 not below x. */
 export function f32Up(x: number): number { return -f32Down(-x); }
 
+interface PackedBvhViews {
+  readonly nf: Float32Array;
+  readonly ni: Int32Array;
+  readonly tf: Float32Array;
+  readonly tu: Uint32Array;
+}
+const bvhViewCache = new WeakMap<PackedBvh, PackedBvhViews>();
+function viewsOf(p: PackedBvh): PackedBvhViews {
+  let v = bvhViewCache.get(p);
+  if (!v || v.nf.buffer !== p.nodes || v.tf.buffer !== p.triangles) {
+    v = {
+      nf: new Float32Array(p.nodes),
+      ni: new Int32Array(p.nodes),
+      tf: new Float32Array(p.triangles),
+      tu: new Uint32Array(p.triangles),
+    };
+    bvhViewCache.set(p, v);
+  }
+  return v;
+}
+
 /** The hierarchy (built here when given a mesh) packed for the GPU. Refused, typed, when deeper than the shaders' stack. */
 export function packBvh(source: TriangleBvh | { positions: ArrayLike<number>; indices: ArrayLike<number> }): PackedBvh {
   const bvh: TriangleBvh = 'box' in source ? source : triangleBvh(source.positions, source.indices);
@@ -64,7 +85,9 @@ export function packBvh(source: TriangleBvh | { positions: ArrayLike<number>; in
     else { ni[w + 3] = -1 - bvh.start[n]; ni[w + 7] = bvh.count[n]; if (depthOf[n] > depth) depth = depthOf[n]; }
   }
   if (depth + 1 > BVH_STACK) throw new GpuInputError('GPU_BVH_DEPTH', `the hierarchy is ${depth} deep; the GPU traversal's stack holds ${BVH_STACK}`);
-  return { nodes, triangles, nodeCount: bvh.nodes, triangleCount: tri, depth };
+  const packed: PackedBvh = { nodes, triangles, nodeCount: bvh.nodes, triangleCount: tri, depth };
+  bvhViewCache.set(packed, { nf, ni, tf, tu });
+  return packed;
 }
 
 // ---- The CPU mirror (the shaders' algorithm on the packed words) ----------------------------------------------------------
@@ -76,7 +99,7 @@ const stack = new Int32Array(BVH_STACK);
  * source triangle `skip`; Infinity for none. The same slab test and order as the kernel's `rayHit`, on the packed data.
  */
 export function packedRayHit(p: PackedBvh, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, minT = 1e-6, skip = -1, detTol = 1e-14): number {
-  const nf = new Float32Array(p.nodes), ni = new Int32Array(p.nodes), tf = new Float32Array(p.triangles), tu = new Uint32Array(p.triangles);
+  const { nf, ni, tf, tu } = viewsOf(p);
   const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz, fx = dx === 0, fy = dy === 0, fz = dz === 0;
   let best = Infinity, top = 0; stack[top++] = 0;
   while (top) {
@@ -133,7 +156,7 @@ function triangle2(tf: Float32Array, q: number, px: number, py: number, pz: numb
 }
 /** The squared distance from a point to the surface when under `bound2` (else `bound2`): branch and bound, the nearer child first. */
 export function packedNearestDistance2(p: PackedBvh, x: number, y: number, z: number, bound2 = Infinity): number {
-  const nf = new Float32Array(p.nodes), ni = new Int32Array(p.nodes), tf = new Float32Array(p.triangles);
+  const { nf, ni, tf } = viewsOf(p);
   let best = bound2, top = 0; stack[top++] = 0;
   while (top) {
     const n = stack[--top], w = BVH_NODE_WORDS * n;
