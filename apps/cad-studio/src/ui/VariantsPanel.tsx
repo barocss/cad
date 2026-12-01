@@ -9,6 +9,9 @@ import type { Input, InputValue } from '@barocss/cad-model/engine/schema/variabi
 import { runVariabilityTool, variabilityView } from '@barocss/cad-model/chat/variability';
 import { MASTER, valueSets, type VariantsState } from '../state/useVariants';
 import { Icon } from './atoms';
+import { AuditDisclosure } from './AuditDisclosure';
+import { InfoTip } from './InfoTip';
+import { cadContractAttrs } from './cadContract';
 import { DockSection } from '../layout/DockSection';
 import { CONTROL, FIELD, NUM, TICK } from './panelStyles';
 import { Button } from '@/components/ui/button';
@@ -36,7 +39,10 @@ export function VariantsPanel({ doc, variants, onCommit, onError, onClose }: {
   const set = (input: Input, x: InputValue) => setWorking({ ...working, [input.name]: x });
   // (G12c: a dock section — its header folds it, its chip the set shown; closed from the toolbar or Close.)
   return <aside className="card props" aria-label="Variants panel"><DockSection id="variants" title="Variants" summary={showing ?? active}>
-    {!v && <div className="empty" role="status">No inputs yet. An input names what it drives (a part's parameter, a feature, a placed part, a mate); the agent's assembly.inputs adds them.</div>}
+    {!v && <div className="empty cad-scope-row" role="status" {...cadContractAttrs({ status: 'empty' })}>
+      <span>No variant inputs yet.</span>
+      <InfoTip title="Variant inputs" desc="Drive parameters, features, parts, or mates via assembly.inputs." auditId="variants-empty-help" />
+    </div>}
     {v && <>
       {showing && <div className="mb-2 rounded-md border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] px-2 py-1.5 text-[11px]" role="status" aria-label="Variant shown">
         Showing <b>{showing}</b>{error ? ', last valid preview' : ', regenerated from the master'}. Modelling waits until the master is shown.{' '}
@@ -79,8 +85,9 @@ export function VariantsPanel({ doc, variants, onCommit, onError, onClose }: {
       </div>}
       {error && !inputErrors.some(Boolean) && <div className="hud-error" role="alert">{error}</div>}
       {/* (One line a mate, its reason — often long — behind Details.) */}
-      {problems.map(p => <details key={p.mate} className="text-[11px]" role="status" aria-label={`Unmet mate ${p.mate}`}>
-        <summary className="warn cursor-pointer select-none">Mate {p.mate} unmet in this variant</summary><div className="text-muted-foreground">{p.reason}</div></details>)}
+      {problems.map(p => <AuditDisclosure key={p.mate} auditId={`variant-mate-${p.mate}`} kind="scope" ariaLabel={`Unmet mate ${p.mate}`} summary={<span className="warn">Mate {p.mate} unmet</span>}>
+        <div className="cad-audit-item" role="status">{p.reason}</div>
+      </AuditDisclosure>)}
     </>}
     <div className="flex justify-end pt-1"><Button variant="ghost" size="xs" aria-label="Close Variants" onClick={onClose}>Close</Button></div>
   </DockSection></aside>;

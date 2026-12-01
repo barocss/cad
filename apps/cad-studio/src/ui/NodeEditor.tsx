@@ -33,6 +33,7 @@ import { ToolIconButton } from '@/components/ui/tool-button';
 import { Icon } from './atoms';
 import { AuditDisclosure } from './AuditDisclosure';
 import { InfoTip } from './InfoTip';
+import { splitFieldLabel } from './fieldLabel';
 import { collectNodeEditorNotes } from './nodeEditorNotes';
 import { FillPatternHints } from './FillPatternHints';
 import { FeatureFailureNotice } from './FeatureFailureNotice';
@@ -441,6 +442,9 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           ? f.options.find(option => option.value === loftGuideChoice)?.value : undefined;
         const refusedHistoryField = current?.error?.historyField === f.key;
         const extrudeFailure = node?.kind === 'extrude' && f.key === 'draft' && refusedHistoryField ? current?.error : undefined;
+        const parsedLabel = splitFieldLabel(f.label);
+        const currentNumeric = f.kind === 'number' ? Number(typed[f.key] ?? f.get(draft)) : NaN;
+        const isZeroAuto = f.kind === 'number' && !!parsedLabel.zeroMeaning && currentNumeric === 0;
         return (
         <div key={f.key} className="field">
           {f.key === 'csk' && countersinkProblem && <div id={countersinkErrorId} role="status" className="col-span-2 hud-error">{countersinkProblem}</div>}
@@ -449,8 +453,28 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           </div>}
           {opposedLength && <div id={opposedId} role="status" className="col-span-2 hud-error">{opposedLength}</div>}
           {extrudeFailure && <span className="col-span-2"><FeatureFailureNotice id={historyErrorId} error={extrudeFailure} /></span>}
-          <span>{f.label}</span>
-          {f.kind === 'number' ? <span className="num"><input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || (f.key === 'csk' && !!countersinkProblem) || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)} />{f.unit && <em>{f.unit}</em>}
+          <span className="cad-scope-row">
+            <span>{parsedLabel.displayLabel}</span>
+            {(parsedLabel.zeroMeaning || parsedLabel.hint) && (
+              <InfoTip
+                title={parsedLabel.displayLabel}
+                desc={parsedLabel.zeroMeaning ? `0 = ${parsedLabel.zeroMeaning}` : parsedLabel.hint!}
+                auditId={`field-hint-${f.key}`}
+              />
+            )}
+          </span>
+          {f.kind === 'number' ? <span className="num" data-cad-zero-mode={parsedLabel.zeroMeaning ? (isZeroAuto ? 'auto' : 'explicit') : undefined}><input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || (f.key === 'csk' && !!countersinkProblem) || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)} />{f.unit && <em>{f.unit}</em>}
+            {parsedLabel.zeroMeaning && !ordinaryLocked && !(f as BindableField).param?.(draft) && !isZeroAuto && (
+              <button
+                type="button"
+                className="ghost tiny"
+                title={`Reset to 0 (${parsedLabel.zeroMeaning})`}
+                aria-label={`Reset ${parsedLabel.displayLabel} to ${parsedLabel.zeroMeaning}`}
+                onClick={() => changeNumber(f, '0')}
+              >
+                {parsedLabel.zeroMeaning === 'none' ? 'None' : 'Auto'}
+              </button>
+            )}
             {names.length > 0 && 'bind' in f && <select className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={(f as BindableField).param(draft) ?? ''}
               onChange={e => {
                 retireEvaluation();

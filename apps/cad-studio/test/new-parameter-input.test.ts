@@ -30,10 +30,11 @@ test('name guidance matches actual underscore and length admission, preserving d
   assert.equal(newParameterInput('a'.repeat(32), '0', {}).ok, true);
   const duplicate = newParameterInput('Width', '2', { Width: 1 }); assert.ok(!duplicate.ok); assert.match(duplicate.message, /already/);
 });
-test('empty panel asks for name and number and retains binding guidance in a closed disclosure', () => {
+test('empty panel stays concise and retains binding guidance in InfoTip', () => {
   const html = renderToString(createElement(ParametersPanel, { doc: emptyDoc(), onChange() {}, onError() {}, onClose() {} }));
-  assert.match(html, /Enter a parameter name and a number/);
-  assert.match(html, /<summary>Use parameters in features<\/summary>/);
-  assert.match(html, /editor \(ƒ\)/); assert.doesNotMatch(html, /<details[^>]* open/);
+  assert.match(html, /No parameters yet\./);
+  assert.match(html, /data-cad-status="empty"/);
+  assert.match(html, /data-cad-audit-id="parameters-usage-help"/);
+  assert.match(html, /ƒ/);
   assert.match(html, /aria-label="New parameter value"/);
 });

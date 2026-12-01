@@ -26,6 +26,8 @@ import { approvedRequirementComparison } from '@barocss/cad-model/versions/appro
 import type { PrepareFaceRepair } from './SavedFaceReferenceRepair';
 import { MergeConflictChoices } from './MergeConflictChoices';
 import { DrawingDimensionComparison } from './DrawingDimensionComparison';
+import { InfoTip } from '../ui/InfoTip';
+import { cadContractAttrs } from '../ui/cadContract';
 import {
   applyManualParameterOverrides,
   buildConflictPreviewDocs,
@@ -203,7 +205,10 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
   if (!view.store) return <aside className="card props" aria-label="Versions panel"><DockSection id="versions" title="Project & versions" summary="no project" onCollapse={onCollapse} expandOn={candidate?.review.localRun ?? checkpointReview?.localRun}>
     {candidateSection}
     {checkpoint}
-    <div className="empty" role="status">Open a project to save into it and keep versions. A project is a folder of .bcad files; its versions are kept beside them in .barocss.</div>
+    <div className="empty cad-scope-row" role="status" {...cadContractAttrs({ status: 'empty' })}>
+      <span>Open a project folder to track versions.</span>
+      <InfoTip title="Project folder" desc="Versions are kept in .barocss beside your .bcad files." auditId="versions-project-help" />
+    </div>
     <div className="flex flex-wrap gap-1 py-1">
       {canPickFolder() && <Button variant="default" aria-label="Open folder" onClick={() => void project.openFolder()}>Open folder…</Button>}
       {canPickFolder() && project.recent && <Button variant="ghost" aria-label={`Reopen ${project.recent}`} onClick={() => void project.reopen()}>Reopen {project.recent}</Button>}
@@ -299,7 +304,7 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
       <TextInput aria-label="Version name" placeholder="Name (optional)" value={versionName} onChange={e => setVersionName(e.target.value)} onKeyDown={stop} />
       <Button type="submit" variant="default" aria-label="Make version">Make version</Button>
     </form>
-    {!log && <div className="py-0.5 text-[11px] text-muted-foreground" role="status">No versions yet: Make version saves the document and keeps this state.</div>}
+    {!log && <div className="cad-scope-row py-0.5 text-[11px] text-muted-foreground" role="status" {...cadContractAttrs({ status: 'empty' })}><span>No versions yet.</span><InfoTip title="Make version" desc="Saves the current document as a version snapshot." auditId="versions-empty-help" /></div>}
     <ul className="m-0 list-none p-0" aria-label="Versions">{list.map(v => <li key={v.id} className={ROW} aria-label={`Version ${v.name ?? v.id}`}>
       <span title={`${v.id} · ${when(v.at)}${v.note ? ` · ${v.note}` : ''}`}>{v.name ?? <span className="text-muted-foreground">{v.parents.length > 1 ? v.note ?? 'merge' : when(v.at)}</span>}{v.name && v.parents.length > 1 && <span className="text-muted-foreground"> · merge</span>}</span>
       {v.id === head && <span className="shrink-0 rounded-full border border-[var(--accent)] px-1.5 text-[10px] leading-4 text-[var(--accent)]">latest</span>}
@@ -407,8 +412,7 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
       </div>}
     </>}
     {onExportReleaseBundle && <div className="mt-2 border-t border-[var(--line)] pt-2" aria-label="Release Evidence Bundle">
-      <div className="card-title">RELEASE HANDOFF</div>
-      <div className="py-0.5 text-[11px] text-muted-foreground">Package .bcad, STEP, 2D SVG/PDF, BOM CSV &amp; SHA-256 signed certificate in one click.</div>
+      <div className="card-title cad-scope-row"><span>RELEASE HANDOFF</span><InfoTip title="Release bundle" desc="Packages .bcad, STEP, SVG/PDF, BOM CSV, and SHA-256 certificate." auditId="release-bundle-help" /></div>
       <Button
         type="button"
         variant="default"

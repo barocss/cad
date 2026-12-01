@@ -3,6 +3,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BomPanelData } from '@barocss/cad-model/bom/bom';
 import { designBriefNotes, designBriefNotesCsv } from '@barocss/cad-model/bom/designBriefNotes';
 import { Button } from '@/components/ui/button';
+import { AuditDisclosure } from './AuditDisclosure';
 import { downloadBytes } from './files';
 
 /** Read-only, explicit consumer of existing design intent. No note authoring or approval promotion. */
@@ -23,7 +24,9 @@ export function BomBriefNotes({ doc, data, name, isCurrent, onError }: {
     <label className="flex items-center gap-1.5"><input type="checkbox" aria-label="Include design-brief notes" checked={included}
       onChange={e => { if (isCurrent()) setConsent(e.currentTarget.checked ? { doc, data, name } : null); }} />Include design-brief notes</label>
     {included && <>
-      <p className="muted small">Existing design intent only, not verified part instructions or manufacturing approval. Notes belong to the part definition; occurrence IDs identify each recipient. This session option does not change the document.</p>
+      <AuditDisclosure auditId="bom-brief-disclaimer" kind="disclaimer" summary="Scope & approval notice">
+        <p className="cad-audit-item">Existing design intent only, not verified part instructions or manufacturing approval. Notes belong to the part definition; occurrence IDs identify each recipient. This session option does not change the document.</p>
+      </AuditDisclosure>
       {result && !result.ok && <p role="alert">{result.error}</p>}
       {result?.ok && <>
         {result.lines.map(line => <div key={line.itemNo} aria-label={`Design-brief notes item ${line.itemNo}`} className="mt-2">

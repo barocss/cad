@@ -6,6 +6,8 @@ import { GravityExperimentDefinition } from '@barocss/cad-model/api/experimentDe
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
+import { AuditDisclosure } from './AuditDisclosure';
+import { InfoTip } from './InfoTip';
 import { CONTROL, FIELD } from './panelStyles';
 import { downloadBytes } from './files';
 
@@ -296,9 +298,8 @@ export function GravityExperimentPanel({ doc, joints }: { doc: StudioDoc; joints
         </div>)}
       </div>
       {comparisonMismatch ? <div className="muted">Torque difference not shown. Recorded {comparisonMismatch} differ.</div>
-        : torqueDifference !== null && Number.isFinite(torqueDifference) ? <div className="kv muted">Recorded torque difference (current − pinned): {torqueDifference} N·mm</div>
+        : torqueDifference !== null && Number.isFinite(torqueDifference) ? <div className="kv muted cad-scope-row"><span>Recorded torque difference (current − pinned): {torqueDifference} N·mm</span><InfoTip title="Comparison scope" desc="Recorded values only; does not establish cause, accuracy, or compatibility." auditId="gravity-comparison-scope" auditKind="disclaimer" /></div>
         : <div className="muted">Torque difference not shown. The difference is outside the finite numeric range.</div>}
-      <p className="muted">Recorded values only. The difference does not establish a cause, accuracy, measured validation or producer compatibility.</p>
     </details>}
     {preview && <div aria-label="Static gravity calculation result">
       <div className="kv muted">{entry?.historical ? 'Historical record; not recalculated.' : failure || !current ? 'Previous calculation result.' : 'Current calculation result.'}</div>
@@ -312,9 +313,10 @@ export function GravityExperimentPanel({ doc, joints }: { doc: StudioDoc; joints
       <div className="kv muted">{preview.coordinateFrame}</div>
       <div className="kv muted">Positive angle follows the joint axis direction [{preview.axis.direction.join(', ')}] by the right-hand rule.</div>
       <ul className="muted">{preview.assumptions.map((assumption, index) => <li key={index}>{assumption}</li>)}</ul>
-      <details>
-        <summary>Recorded material inputs</summary>
-        <p className="muted">Recorded mass inputs and catalogue declarations. These do not establish agreement, authenticity, measured properties or native inertia provenance.</p>
+      <AuditDisclosure auditId="gravity-material-inputs" kind="provenance" summary="Recorded material inputs">
+        <AuditDisclosure auditId="gravity-provenance-limits" kind="disclaimer" summary="Provenance scope">
+          <p className="cad-audit-item">Recorded mass inputs and catalogue declarations. These do not establish agreement, authenticity, measured properties or native inertia provenance.</p>
+        </AuditDisclosure>
         {materialUnavailable ? <div className="muted">Recorded material inputs cannot be displayed.</div>
           : materialPreview === null ? <div className="muted">Not recorded.</div>
           : materialPreview.bodies.length === 0 ? <div className="muted">No body entries recorded.</div>
@@ -339,10 +341,12 @@ export function GravityExperimentPanel({ doc, joints }: { doc: StudioDoc; joints
               <div className="kv muted">Catalogue row estimate: {snapshot.rowEstimate === null ? 'Not recorded' : String(snapshot.rowEstimate)}</div>
               <div className="kv muted">Basis: {snapshot.basis}</div>
             </>}
-            <div className="kv muted">Inertia source: {inertiaSource ?? 'Not recorded'}</div>
-            {inertiaSource === 'callback-override' && <div className="muted">The density records the mass input. It does not establish the callback inertia's native provenance.</div>}
+            <div className="kv muted cad-scope-row">
+              <span>Inertia source: {inertiaSource ?? 'Not recorded'}</span>
+              {inertiaSource === 'callback-override' && <InfoTip title="Callback inertia" desc="Density records mass input only; callback inertia provenance is external." auditId="gravity-callback-inertia-scope" auditKind="provenance" />}
+            </div>
           </div>)}
-      </details>
+      </AuditDisclosure>
     </div>}
     </details>
   </aside>;

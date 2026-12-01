@@ -7,6 +7,8 @@ import { newParameterInput, type NewParameterInput } from './newParameterInput';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { addParameters, parameterUses, removeParameter, renameParameter as renamedDoc, withParameters } from '@barocss/cad-model/engine/parameters';
 import { Icon } from './atoms';
+import { InfoTip } from './InfoTip';
+import { cadContractAttrs } from './cadContract';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -62,8 +64,8 @@ export function ParametersPanel({ doc, onChange, onError, onClose }: {
   const current = Object.entries(configs).find(([, vs]) => Object.keys(params).every(k => vs[k] === params[k]) && Object.keys(vs).every(k => k in params))?.[0];
   const row = 'flex items-center gap-1 py-0.5';
   return <aside className="card props" aria-label="Parameters panel">
-    <div className="card-title">PARAMETERS <button className="tool tiny" aria-label="Close parameters" onClick={onClose}><Icon name="close" small /></button></div>
-    {!Object.keys(params).length && <div className="empty">Enter a parameter name and a number.</div>}
+    <div className="card-title"><span className="cad-scope-row">PARAMETERS <InfoTip title="Using parameters" desc="Bind any feature field via ƒ in the feature editor, then edit here." auditId="parameters-usage-help" /></span><button className="tool tiny" aria-label="Close parameters" onClick={onClose}><Icon name="close" small /></button></div>
+    {!Object.keys(params).length && <div className="empty" {...cadContractAttrs({ status: 'empty' })}>No parameters yet.</div>}
     {Object.entries(params).map(([name, value]) => <div key={name} className={row}>
       <Input className="min-w-0 flex-1 mono" aria-label={`Name of ${name}`} defaultValue={name} key={'n' + name}
         onBlur={e => { if (!rename(name, e.currentTarget.value)) e.currentTarget.value = name; }}
@@ -79,10 +81,6 @@ export function ParametersPanel({ doc, onChange, onError, onClose }: {
       <Button aria-label="Add parameter" onClick={add}>Add</Button>
     </div>
     {addError && <p id={addErrorId} role="status" className="warn small">{addError.message}</p>}
-    <details className="muted small" onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
-      <summary>Use parameters in features</summary>
-      Bind a feature’s value to a parameter in its editor (ƒ), then change the named value here.
-    </details>
     {Object.keys(params).length > 0 && <>
       <div className="card-title" style={{ marginTop: 10 }}>CONFIGURATIONS</div>
       {Object.keys(configs).map(c => <div key={c} className={row}>
