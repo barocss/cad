@@ -3,6 +3,7 @@ import { ViewerError } from './viewer-error.js';
 import type { Camera } from './camera.js';
 import { invert, normalize, srgbToLinear, sub, type Mat4, type Vec3 } from './math.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SPOT, MAX_SHADOWS, POINT_SHADOW_START, POINT_SHADOW_FACES, OUTPUT_BYTES } from './shaders.js';
+import type { SurfaceAnalysisOptions } from './viewer-types.js';
 
 /** sRGB colour, 0–1 per channel, or a CSS hex string. */
 export type Color = Vec3 | string;
@@ -131,7 +132,7 @@ export interface GridFrame { cell: number; major: number; fade: number; height: 
  * cut-away sides. The caps in a colour (sRGB). `normal` and `offset`: the first plane's.
  */
 export interface ClipFrame { normal: Vec3; offset: number; cap: Vec3; planes: readonly { normal: Vec3; offset: number }[]; cutout?: boolean }
-export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly Light[], env: Environment, shadow: ShadowFrame | null = null, viewport: readonly number[] = [1, 1, 1, 0], grid: GridFrame | null = null, clip: ClipFrame | null = null, into: Float32Array | null = null, shadows?: readonly (ShadowFrame | null)[]): Float32Array {
+export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly Light[], env: Environment, shadow: ShadowFrame | null = null, viewport: readonly number[] = [1, 1, 1, 0], grid: GridFrame | null = null, clip: ClipFrame | null = null, into: Float32Array | null = null, shadows?: readonly (ShadowFrame | null)[], surfaceAnalysis?: Readonly<Required<SurfaceAnalysisOptions>> | null): Float32Array {
   // (`into`: a block kept for it, cleared and written again — G13.)
   const f = into ? (into.fill(0), into) : new Float32Array(FRAME_BYTES / 4), u = new Uint32Array(f.buffer);
   f.set(viewProjection, 0);
@@ -200,6 +201,13 @@ export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly
   }
   u[shadowStart + MAX_SHADOWS * 20] = shadowMask;
   u[shadowStart + MAX_SHADOWS * 20 + 1] = pointActive ? pointCaster + 1 : 0;
+  if (surfaceAnalysis && surfaceAnalysis.mode === 'zebra') {
+    const axisCode = surfaceAnalysis.axis === 'vertical' ? 1 : surfaceAnalysis.axis === 'diagonal' ? 2 : 0;
+    const stripesFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.stripeCount * 256)));
+    const contrastFixed = Math.max(0, Math.min(0xffff, Math.round(surfaceAnalysis.contrast * 65535)));
+    u[shadowStart + MAX_SHADOWS * 20 + 2] = (1 | (axisCode << 8)) >>> 0;
+    u[shadowStart + MAX_SHADOWS * 20 + 3] = (stripesFixed | (contrastFixed << 16)) >>> 0;
+  }
   const spotParamsStart = shadowStart + MAX_SHADOWS * 20 + 4;
   for (let i = 0; i < spots.length; i++) {
     const frame = activeShadows[MAX_DIRECTIONAL + i], radius = spots[i].shadowRadius ?? 0;

@@ -2,7 +2,7 @@
 // options, image textures, geometry kept on the CPU and its GPU buffers, meshes and their object blocks.
 import { ViewerError } from './viewer-error.js';
 import type { MeshCost } from './viewer.js';
-import { boxOfPositions, transformBox, unionBox, type Box3 } from './bounds.js';
+import { boxOfPositions, growBox, transformBox, type Box3 } from './bounds.js';
 import { prepareScalars, segmentInstances, pointInstances, rasterOrigin, vertexColors, fillVertexColors, type PreparedGeometry } from './geometry.js';
 import { BufferUsage, type BindGroup, type Buffer, type Device, type Texture } from './gpu.js';
 import { linear, parseColor, type Color } from './lights.js';
@@ -461,7 +461,26 @@ export class Mesh {
   get bounds(): Box3 | null {
     if (this.worldBox === undefined) {
       const g = this.geometry.bounds;
-      this.worldBox = !g ? null : this.instances ? this.instances.matrices.reduce<Box3 | null>((b, m) => unionBox(b, transformBox(multiply(this._transform, m), g)), null) : transformBox(this._transform, g);
+      if (!g) {
+        this.worldBox = null;
+      } else if (!this.instances) {
+        this.worldBox = transformBox(this._transform, g);
+      } else {
+        const mats = this.instances.matrices;
+        const base = this._transform;
+        const isIdentity =
+          base[0] === 1 && base[1] === 0 && base[2] === 0 && base[3] === 0 &&
+          base[4] === 0 && base[5] === 1 && base[6] === 0 && base[7] === 0 &&
+          base[8] === 0 && base[9] === 0 && base[10] === 1 && base[11] === 0 &&
+          base[12] === 0 && base[13] === 0 && base[14] === 0 && base[15] === 1;
+        let out: Box3 | null = null;
+        for (let i = 0; i < mats.length; i++) {
+          const box = transformBox(isIdentity ? mats[i] : multiply(base, mats[i]), g);
+          if (!out) out = box;
+          else growBox(out, box);
+        }
+        this.worldBox = out;
+      }
     }
     return this.worldBox;
   }

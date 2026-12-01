@@ -157,8 +157,14 @@ function deriveNormalMatrix(world: ArrayLike<number>): Float64Array {
   const c1 = f * g - d * i;
   const c2 = d * h - e * g;
   const det = a * c0 + b * c1 + c * c2;
-  check(Number.isFinite(det) && Math.abs(det) > 1e-12, CODE.NUMERICAL, 'World matrix upper 3x3 is singular or nonfinite');
+  const basisScale = Math.hypot(a, b, c) * Math.hypot(d, e, f) * Math.hypot(g, h, i);
   const inv = 1 / det;
+  check(
+    Number.isFinite(det) && Number.isFinite(basisScale) && basisScale > 0 &&
+    Math.abs(det) > 1e-12 * basisScale && Number.isFinite(inv),
+    CODE.NUMERICAL,
+    'World matrix upper 3x3 is singular or nonfinite',
+  );
   const out = new Float64Array(9);
   out[0] = c0 * inv;
   out[1] = c1 * inv;
@@ -257,10 +263,12 @@ export function buildSceneBvh(source: SceneBvhSource, options: SceneBvhOptions =
         CODE.INPUT, `BVH entry "${entry.nodeId}" requires valid triangle geometry`);
       check(entry.worldMatrix && entry.worldMatrix.length === 16, CODE.INPUT, `BVH entry "${entry.nodeId}" requires a 16-element worldMatrix`);
       const worldMatrix = Float64Array.from(entry.worldMatrix);
+      for (let m = 0; m < 16; m++) check(Number.isFinite(worldMatrix[m]), CODE.NUMERICAL, `BVH entry "${entry.nodeId}" worldMatrix[${m}] must be finite`);
       const normalMatrix = entry.normalMatrix
         ? Float64Array.from(entry.normalMatrix)
         : deriveNormalMatrix(worldMatrix);
       check(normalMatrix.length === 9, CODE.INPUT, `BVH entry "${entry.nodeId}" normalMatrix must have 9 elements`);
+      for (let m = 0; m < 9; m++) check(Number.isFinite(normalMatrix[m]), CODE.NUMERICAL, `BVH entry "${entry.nodeId}" normalMatrix[${m}] must be finite`);
       normalized.push({
         internal: {
           drawOrder: drawOrder++,
@@ -825,8 +833,9 @@ function finalizeHit(hit: PendingHit, origin: Vec3, direction: Vec3): EngineRayH
   });
 }
 
-// Reusable traversal stack (safe for synchronous JS execution; dynamically extended only if depth > 128).
+// Reusable traversal stacks (safe for synchronous JS execution; dynamically extended only if depth > 128).
 const DEFAULT_STACK = new Int32Array(128);
+const DEFAULT_STACK_DIST = new Float64Array(128);
 
 /**
  * Raycast against a prebuilt `SceneBvh` using near-child-first AABB pruning.
@@ -867,19 +876,26 @@ export function raycastSceneBvh(
   const entries = bvh._entries;
 
   if (statsOut) statsOut.aabbsTested++;
-  if (intersectAabb(nodeBounds, 0, ox, oy, oz, dx, dy, dz, invX, invY, invZ, near, far) === Infinity) {
+  const rootT = intersectAabb(nodeBounds, 0, ox, oy, oz, dx, dy, dz, invX, invY, invZ, near, far);
+  if (rootT === Infinity) {
     return null;
   }
 
-  const stack = bvh.stats.maxDepth + 2 <= DEFAULT_STACK.length ? DEFAULT_STACK : new Int32Array(bvh.stats.maxDepth + 2);
+  const needStack = bvh.stats.maxDepth + 2;
+  const stack = needStack <= DEFAULT_STACK.length ? DEFAULT_STACK : new Int32Array(needStack);
+  const stackDist = needStack <= DEFAULT_STACK_DIST.length ? DEFAULT_STACK_DIST : new Float64Array(needStack);
   let stackTop = 0;
-  stack[stackTop++] = 0;
+  stack[stackTop] = 0;
+  stackDist[stackTop++] = rootT;
 
   let best: PendingHit | null = null;
   let maxDist = far;
 
   while (stackTop > 0) {
     const nodeIndex = stack[--stackTop];
+    const nodeT = stackDist[stackTop];
+    // Prune previously queued far subtrees once a nearer hit has tightened maxDist (preserving exact distance ties).
+    if (nodeT > maxDist + AABB_EPSILON) continue;
     if (statsOut) statsOut.nodesVisited++;
 
     const rc = rightOrCount[nodeIndex];
@@ -908,16 +924,22 @@ export function raycastSceneBvh(
       // Push farther child first so the nearer child is popped and tested first.
       if (tLeft !== Infinity && tRight !== Infinity) {
         if (tLeft <= tRight) {
-          stack[stackTop++] = rightChild;
-          stack[stackTop++] = leftChild;
+          stack[stackTop] = rightChild;
+          stackDist[stackTop++] = tRight;
+          stack[stackTop] = leftChild;
+          stackDist[stackTop++] = tLeft;
         } else {
-          stack[stackTop++] = leftChild;
-          stack[stackTop++] = rightChild;
+          stack[stackTop] = leftChild;
+          stackDist[stackTop++] = tLeft;
+          stack[stackTop] = rightChild;
+          stackDist[stackTop++] = tRight;
         }
       } else if (tLeft !== Infinity) {
-        stack[stackTop++] = leftChild;
+        stack[stackTop] = leftChild;
+        stackDist[stackTop++] = tLeft;
       } else if (tRight !== Infinity) {
-        stack[stackTop++] = rightChild;
+        stack[stackTop] = rightChild;
+        stackDist[stackTop++] = tRight;
       }
     }
   }

@@ -77,6 +77,11 @@ export function packBvh(source: TriangleBvh | { positions: ArrayLike<number>; in
   // (Depth by walking the links: a node's children are deeper by one.)
   const depthOf = new Int32Array(Math.max(1, bvh.nodes));
   let depth = 0;
+  if (bvh.nodes === 0) {
+    // Empty leaf sentinel so neither CPU mirror nor WGSL shader ever treats node 0 as an internal self-loop.
+    ni[3] = -1;
+    ni[7] = 0;
+  }
   for (let n = 0; n < bvh.nodes; n++) {
     const w = BVH_NODE_WORDS * n, b = 6 * n, l = bvh.left[n];
     nf[w] = f32Down(B[b]); nf[w + 1] = f32Down(B[b + 1]); nf[w + 2] = f32Down(B[b + 2]);
@@ -93,24 +98,61 @@ export function packBvh(source: TriangleBvh | { positions: ArrayLike<number>; in
 // ---- The CPU mirror (the shaders' algorithm on the packed words) ----------------------------------------------------------
 
 const stack = new Int32Array(BVH_STACK);
+const stackDist = new Float64Array(BVH_STACK);
+
+function nodeRayEntry(
+  nf: Float32Array, w: number,
+  ox: number, oy: number, oz: number,
+  ix: number, iy: number, iz: number,
+  fx: boolean, fy: boolean, fz: boolean,
+  best: number,
+): number {
+  let lo = -Infinity, hi = Infinity, t0: number, t1: number;
+  if (fx) { if (ox < nf[w] || ox > nf[w + 4]) return Infinity; } else { t0 = (nf[w] - ox) * ix; t1 = (nf[w + 4] - ox) * ix; lo = Math.min(t0, t1); hi = Math.max(t0, t1); }
+  if (fy) { if (oy < nf[w + 1] || oy > nf[w + 5]) return Infinity; } else { t0 = (nf[w + 1] - oy) * iy; t1 = (nf[w + 5] - oy) * iy; lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
+  if (fz) { if (oz < nf[w + 2] || oz > nf[w + 6]) return Infinity; } else { t0 = (nf[w + 2] - oz) * iz; t1 = (nf[w + 6] - oz) * iz; lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
+  if (!(hi >= Math.max(lo, 0)) || lo > best) return Infinity;
+  return lo;
+}
 
 /**
  * The nearest crossing of o + t·d beyond `minT` (Möller–Trumbore, a determinant within `detTol` of zero passed), skipping
  * source triangle `skip`; Infinity for none. The same slab test and order as the kernel's `rayHit`, on the packed data.
  */
 export function packedRayHit(p: PackedBvh, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, minT = 1e-6, skip = -1, detTol = 1e-14): number {
+  if (p.nodeCount === 0 || p.triangleCount === 0) return Infinity;
   const { nf, ni, tf, tu } = viewsOf(p);
   const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz, fx = dx === 0, fy = dy === 0, fz = dz === 0;
-  let best = Infinity, top = 0; stack[top++] = 0;
+  let best = Infinity;
+  const rootT = nodeRayEntry(nf, 0, ox, oy, oz, ix, iy, iz, fx, fy, fz, best);
+  if (rootT === Infinity) return Infinity;
+  let top = 0;
+  stack[top] = 0;
+  stackDist[top++] = rootT;
   while (top) {
-    const n = stack[--top], w = BVH_NODE_WORDS * n;
-    let lo = -Infinity, hi = Infinity, t0: number, t1: number;
-    if (fx) { if (ox < nf[w] || ox > nf[w + 4]) continue; } else { t0 = (nf[w] - ox) * ix; t1 = (nf[w + 4] - ox) * ix; lo = Math.min(t0, t1); hi = Math.max(t0, t1); }
-    if (fy) { if (oy < nf[w + 1] || oy > nf[w + 5]) continue; } else { t0 = (nf[w + 1] - oy) * iy; t1 = (nf[w + 5] - oy) * iy; lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
-    if (fz) { if (oz < nf[w + 2] || oz > nf[w + 6]) continue; } else { t0 = (nf[w + 2] - oz) * iz; t1 = (nf[w + 6] - oz) * iz; lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
-    if (!(hi >= Math.max(lo, 0)) || lo > best) continue;
+    const n = stack[--top];
+    if (stackDist[top] > best) continue;
+    const w = BVH_NODE_WORDS * n;
     const link = ni[w + 3];
-    if (link >= 0) { stack[top++] = link; stack[top++] = link + 1; continue; }
+    if (link >= 0) {
+      const r = link + 1;
+      const tl = nodeRayEntry(nf, BVH_NODE_WORDS * link, ox, oy, oz, ix, iy, iz, fx, fy, fz, best);
+      const tr = nodeRayEntry(nf, BVH_NODE_WORDS * r, ox, oy, oz, ix, iy, iz, fx, fy, fz, best);
+      if (tl !== Infinity && tr !== Infinity) {
+        if (tl <= tr) {
+          stack[top] = r; stackDist[top++] = tr;
+          stack[top] = link; stackDist[top++] = tl;
+        } else {
+          stack[top] = link; stackDist[top++] = tl;
+          stack[top] = r; stackDist[top++] = tr;
+        }
+      } else if (tl !== Infinity) {
+        stack[top] = link; stackDist[top++] = tl;
+      } else if (tr !== Infinity) {
+        stack[top] = r; stackDist[top++] = tr;
+      }
+      continue;
+    }
     for (let i = -1 - link, e = i + ni[w + 7]; i < e; i++) {
       const q = BVH_TRIANGLE_WORDS * i;
       if (tu[q + 3] === skip) continue;
@@ -156,6 +198,7 @@ function triangle2(tf: Float32Array, q: number, px: number, py: number, pz: numb
 }
 /** The squared distance from a point to the surface when under `bound2` (else `bound2`): branch and bound, the nearer child first. */
 export function packedNearestDistance2(p: PackedBvh, x: number, y: number, z: number, bound2 = Infinity): number {
+  if (p.nodeCount === 0 || p.triangleCount === 0) return bound2;
   const { nf, ni, tf } = viewsOf(p);
   let best = bound2, top = 0; stack[top++] = 0;
   while (top) {

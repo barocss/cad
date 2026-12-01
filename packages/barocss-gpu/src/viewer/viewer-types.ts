@@ -35,6 +35,61 @@ export const pixelRatioOf = (ratio: number): number => {
   return ratio;
 };
 
+/** CAD surface continuity inspection mode (`'none'` = standard PBR, `'zebra'` = view-space reflection stripes). */
+export type SurfaceAnalysisMode = 'none' | 'zebra';
+
+/** Orientation of virtual reflection light strips in camera view space. */
+export type SurfaceAnalysisAxis = 'horizontal' | 'vertical' | 'diagonal';
+
+/**
+ * CAD surface continuity analysis settings (Zebra stripes / reflection lines).
+ * When `mode` is `'none'` (default), the standard PBR surface shader runs untouched.
+ */
+export interface SurfaceAnalysisOptions {
+  /** Analysis mode: `'none'` (default PBR) or `'zebra'` (view-space reflection stripes). */
+  mode?: SurfaceAnalysisMode;
+  /** Number of light/dark stripe cycles across the reflection hemisphere (default 16, clamped to 1–128). */
+  stripeCount?: number;
+  /** Stripe orientation in camera view space: `'horizontal'` (default), `'vertical'`, or `'diagonal'`. */
+  axis?: SurfaceAnalysisAxis;
+  /** Stripe contrast in 0–1 (default 0.92). */
+  contrast?: number;
+}
+
+export const DEFAULT_SURFACE_ANALYSIS: Readonly<Required<SurfaceAnalysisOptions>> = Object.freeze({
+  mode: 'none',
+  stripeCount: 16,
+  axis: 'horizontal',
+  contrast: 0.92,
+});
+
+export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefined): Readonly<Required<SurfaceAnalysisOptions>> => {
+  if (input == null) return DEFAULT_SURFACE_ANALYSIS;
+  if (typeof input !== 'object') throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis must be an object or null');
+  const mode = input.mode ?? 'none';
+  if (mode !== 'none' && mode !== 'zebra') {
+    throw new ViewerError('MATERIAL_INVALID', `Unsupported surfaceAnalysis mode: ${String(mode)}`);
+  }
+  const axis = input.axis ?? 'horizontal';
+  if (axis !== 'horizontal' && axis !== 'vertical' && axis !== 'diagonal') {
+    throw new ViewerError('MATERIAL_INVALID', `Unsupported surfaceAnalysis axis: ${String(axis)}`);
+  }
+  const rawStripes = input.stripeCount ?? 16;
+  if (typeof rawStripes !== 'number' || !Number.isFinite(rawStripes) || rawStripes <= 0) {
+    throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis.stripeCount must be a positive finite number');
+  }
+  const rawContrast = input.contrast ?? 0.92;
+  if (typeof rawContrast !== 'number' || !Number.isFinite(rawContrast)) {
+    throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis.contrast must be a finite number');
+  }
+  return Object.freeze({
+    mode,
+    stripeCount: Math.max(1, Math.min(128, rawStripes)),
+    axis,
+    contrast: Math.max(0, Math.min(1, rawContrast)),
+  });
+};
+
 export interface ViewerOptions {
   /** 4× multisampling (default true). */
   antialias?: boolean;
@@ -51,6 +106,8 @@ export interface ViewerOptions {
   camera?: Partial<Pick<Camera, 'projection' | 'position' | 'target' | 'up' | 'fovY'>>;
   /** A ground grid (default none). */
   grid?: boolean | GridOptions;
+  /** CAD surface continuity analysis mode (Zebra stripes / reflection lines; default none). */
+  surfaceAnalysis?: SurfaceAnalysisOptions | null;
   /** Follow the canvas's CSS size (default true); false: the application sets the backing size with setSize. */
   autoResize?: boolean;
   /** GPU errors the browser reports outside any check (default: console.error). */
