@@ -116,7 +116,8 @@ test('all previous single-opening and uniform Shell native bytes stay unchanged'
     'box.top': '0eed3d7c72948d3b0e381983393185ea82510b71d3dc3fe64d6548e7ba0a511e',
   };
   const all = { 'box.side0': 2, 'box.side1': 5, 'box.side2': 4, 'box.side3': 3, 'box.bottom': 4, 'box.top': 6 };
-  const hash = feature => createHash('sha256').update(JSON.stringify(evaluateCadPart(doc(feature)).outputs[0].brep)).digest('hex');
+  const legacyBytes = b => JSON.stringify(b, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v);
+  const hash = feature => createHash('sha256').update(legacyBytes(evaluateCadPart(doc(feature)).outputs[0].brep)).digest('hex');
   for (const [opening, expected] of Object.entries(hashes)) {
     const kept = { ...all }; delete kept[opening];
     assert.equal(hash({ id: 'wall', kind: 'shell-walls', target: 'box', opening, walls: kept }), expected);

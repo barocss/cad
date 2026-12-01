@@ -1,5 +1,6 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { createCylindricalBoreCheck, readTiltedRectangularPlateBore } from '../brep/cylindrical-bore.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { circleOf } from '../brep/brep-tessellate.js';
@@ -905,7 +906,14 @@ export function mapCapStation(brep: Brep, station: number, height: (x: number, y
       ? { ...edge, curve: { ...edge.curve, controlPoints: edge.curve.controlPoints.map(moved) } } : edge),
     faces: brep.faces.map(face => {
       if (face.surface.kind !== 'surface' || !face.surface.controlPoints.some(row => row.some(point => point[2] === station))) return face;
-      return { ...face, surface: { ...face.surface, controlPoints: face.surface.controlPoints.map(row => row.map(moved)) } };
+      const surface = { ...face.surface, controlPoints: face.surface.controlPoints.map(row => row.map(moved)) };
+      let analytic = face.analytic;
+      if (analytic?.kind === 'plane') {
+        analytic = planeDescriptorFromBilinear(surface, face.sense);
+      } else if (analytic?.kind === 'cylinder' && analytic.origin[2] === station) {
+        analytic = { ...analytic, origin: moved(analytic.origin) };
+      }
+      return { ...face, surface, ...(analytic ? { analytic } : {}) };
     }),
   };
 }

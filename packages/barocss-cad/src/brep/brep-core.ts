@@ -16,6 +16,10 @@ import { strictGeometry } from './brep-check-geometry.js';
 import { facetPatchProblem, facetVectorArea } from '../mesh/facet-patch.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
+import { validateAnalyticDescriptor, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
+import { mergeLineageTables, validateLineageTable, type BrepLineageTable } from './brep-lineage.js';
+export type { AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind } from './analytic-descriptor.js';
+export type { BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution } from './brep-lineage.js';
 
 export interface BrepVertex { readonly id: string; readonly point: Point; readonly tolerance: number }
 /** An edge runs along `curve` over its whole domain, from vertices[0] (domain start) to vertices[1] (domain end). */
@@ -32,7 +36,7 @@ export interface BrepCoedge {
 export interface BrepLoop { readonly id: string; readonly face: string; readonly kind: 'outer' | 'inner'; readonly coedges: readonly string[] }
 /** `sense: 'forward'` means the outward normal is ∂S/∂u × ∂S/∂v. */
 /** `name` (optional) is a persistent name: it follows the authored feature that made the face, not its id. */
-export interface BrepFace { readonly id: string; readonly shell: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly string[]; readonly name?: string }
+export interface BrepFace { readonly id: string; readonly shell: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly string[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
 export interface BrepShell { readonly id: string; readonly body: string; readonly faces: readonly string[]; readonly closed: boolean }
 export interface BrepBody { readonly id: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly string[] }
 export interface Brep {
@@ -41,6 +45,8 @@ export interface Brep {
   readonly source: { readonly family: string; readonly id: string };
   readonly bodies: readonly BrepBody[]; readonly shells: readonly BrepShell[]; readonly faces: readonly BrepFace[];
   readonly loops: readonly BrepLoop[]; readonly coedges: readonly BrepCoedge[]; readonly edges: readonly BrepEdge[]; readonly vertices: readonly BrepVertex[];
+  /** Optional serializable topology evolution table (TNP v2) recording operation-level face/edge lineage. */
+  readonly lineage?: BrepLineageTable;
 }
 
 export interface BrepBodyTopology {
@@ -194,6 +200,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
 
   // D417: exact bounded proof of an edge/surface contradiction, including faces without pcurves.
   for (const face of brep.faces) { const contradiction = faceBoundaryContradiction(brep, face); if (contradiction) add('geometry', contradiction); }
+  if (brep.lineage !== undefined) { const why = validateLineageTable(brep.lineage); if (why) add('topology', `lineage: ${why}`); }
 
   // Persistent names, where present, are unique among faces and among edges.
   for (const list of [brep.faces, brep.edges] as const) {
@@ -209,6 +216,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     need(shells, f.shell, `face ${f.id}`);
     if (f.surface.kind === 'facets') { const why = facetPatchProblem(f.surface); if (why) add('geometry', `face ${f.id} facets: ${why}`); }
     else try { validateSurface(f.surface); } catch (e) { add('geometry', `face ${f.id} surface: ${(e as Error).message}`); }
+    if (f.analytic !== undefined) { const why = validateAnalyticDescriptor(f.analytic); if (why) add('geometry', `face ${f.id} analytic: ${why}`); }
     if (f.loops.filter(l => loops.get(l)?.kind === 'outer').length !== 1) add('topology', `face ${f.id} needs exactly one outer loop`);
     for (const l of f.loops) { const loop = need(loops, l, `face ${f.id}`); if (loop && loop.face !== f.id) add('reference', `loop ${l} does not point back to face ${f.id}`); }
   }
@@ -367,7 +375,7 @@ export function assertValidBrep(brep: Brep): BrepCheckReport {
 // pairs twins by edge and fills tolerances.
 
 export interface BrepLoopInput { readonly kind: 'outer' | 'inner'; readonly uses: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed'; readonly pcurve?: Curve | null }[] }
-export interface BrepFaceInput { readonly id: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly BrepLoopInput[]; readonly name?: string }
+export interface BrepFaceInput { readonly id: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly BrepLoopInput[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
 export interface BrepShellInput { readonly id: string; readonly faces: readonly BrepFaceInput[]; readonly closed: boolean }
 export interface BrepBuildInput {
   readonly source: Brep['source'];
@@ -377,6 +385,7 @@ export interface BrepBuildInput {
   readonly bodies: readonly { readonly id: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly BrepShellInput[] }[];
   /** Entity tolerance; defaults to CadNumericPolicy.linearTolerance at the geometry's scale. */
   readonly tolerance?: number;
+  readonly lineage?: BrepLineageTable;
 }
 
 export function buildBrep(input: BrepBuildInput): Brep {
@@ -399,7 +408,7 @@ export function buildBrep(input: BrepBuildInput): Brep {
           l.uses.forEach((u, ci) => mutable.push({ id: ids[ci], edge: u.edge, sense: u.sense, loop: loopId, next: ids[(ci + 1) % ids.length], prev: ids[(ci - 1 + ids.length) % ids.length], twin: null, pcurve: u.pcurve ?? null }));
           loops.push({ id: loopId, face: faceId, kind: l.kind, coedges: ids });
         });
-        faces.push({ id: faceId, shell: shellId, surface: f.surface, sense: f.sense, loops: loopIds, ...(f.name === undefined ? {} : { name: f.name }) });
+        faces.push({ id: faceId, shell: shellId, surface: f.surface, sense: f.sense, loops: loopIds, ...(f.name === undefined ? {} : { name: f.name }), ...(f.analytic === undefined ? {} : { analytic: f.analytic }) });
       }
       shells.push({ id: shellId, body: b.id, faces: faceIds, closed: s.closed });
     }
@@ -415,6 +424,7 @@ export function buildBrep(input: BrepBuildInput): Brep {
     format: 'barocss-brep', version: 0, lengthUnit: 'mm', source: input.source, bodies, shells, faces, loops, coedges,
     edges: input.edges.map(e => ({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] as const, tolerance: Math.max(tol, e.tolerance ?? 0), ...(e.name === undefined ? {} : { name: e.name }) })),
     vertices: input.vertices.map(v => ({ id: v.id, point: [v.point[0], v.point[1], v.point[2]] as Point, tolerance: Math.max(tol, v.tolerance ?? 0) })),
+    ...(input.lineage === undefined ? {} : { lineage: input.lineage }),
   };
 }
 
@@ -423,7 +433,9 @@ export const lineCurve = (id: string, a: Point, b: Point): Curve => ({ kind: 'cu
 
 /** Several B-reps (with disjoint ids) as one B-rep holding all of their bodies. */
 export function mergeBreps(breps: readonly Brep[], source: Brep['source']): Brep {
+  const lineage = mergeLineageTables(...breps.map(b => b.lineage));
   return { format: 'barocss-brep', version: 0, lengthUnit: 'mm', source,
     bodies: breps.flatMap(b => b.bodies), shells: breps.flatMap(b => b.shells), faces: breps.flatMap(b => b.faces), loops: breps.flatMap(b => b.loops),
-    coedges: breps.flatMap(b => b.coedges), edges: breps.flatMap(b => b.edges), vertices: breps.flatMap(b => b.vertices) };
+    coedges: breps.flatMap(b => b.coedges), edges: breps.flatMap(b => b.edges), vertices: breps.flatMap(b => b.vertices),
+    ...(lineage ? { lineage } : {}) };
 }

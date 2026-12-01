@@ -422,7 +422,9 @@ export { sewSolid, sewError, isSewError, type SewSolidRequest } from './brep/sew
 export { CadNumericPolicy, chartRoundingBoundMM } from './numeric-policy.js';
 export { checkBrep, assertValidBrep, buildBrep, coedgeVertices, isFacetFace, lineCurve, mergeBreps, nurbsOf, BrepError } from './brep/brep-core.js';
 export type { BrepErrorReason } from './brep/brep-core.js';
-export type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdge, BrepVertex, BrepCheckReport, BrepBodyTopology, BrepBuildInput, BrepFaceInput, BrepLoopInput, BrepShellInput } from './brep/brep-core.js';
+export type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdge, BrepVertex, BrepCheckReport, BrepBodyTopology, BrepBuildInput, BrepFaceInput, BrepLoopInput, BrepShellInput, AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind, BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution } from './brep/brep-core.js';
+export { analyticPlane, analyticCylinder, analyticCone, analyticSphere, analyticTorus, analyticOfFace, flipAnalyticDescriptor, transformAnalyticDescriptor, validateAnalyticDescriptor } from './brep/analytic-descriptor.js';
+export { validateLineageTable, mergeLineageTables, appendLineage, renameLineageTable, deriveOperationLineage, attachBooleanLineage, attachOperationLineage, stripPieceSuffix, traceEntityLineage, ancestorsOfEntity, resolveEntityAcrossLineage } from './brep/brep-lineage.js';
 export { measureBrepEdgeContinuity } from './brep/edge-continuity.js';
 export type { BrepEdgeContinuityRefusal, BrepEdgeContinuityResult, BrepEdgeCurvatureResult, BrepEdgeContinuityOptions } from './brep/edge-continuity.js';
 export { BrepEditor, BrepEulerError } from './brep/brep-euler.js';

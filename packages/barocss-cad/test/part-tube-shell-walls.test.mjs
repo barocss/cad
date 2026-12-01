@@ -104,7 +104,8 @@ test('D2095 top-side and previous uniform tube native bytes are unchanged', () =
     'box.side0': '24a0c3e2d02c1f506a3b01bf4e656bdf7ae008e3fef7a515fa442b5de96f9639',
     'box.side2': 'cfe40ddda8014584c6edc40ac78fa5c8c56ed8a4d4d99095215da40b19ed7f2a',
   };
-  const hash = feature => createHash('sha256').update(JSON.stringify(evaluateCadPart(doc(feature)).outputs[0].brep)).digest('hex');
+  const legacyBytes = b => JSON.stringify(b, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v);
+  const hash = feature => createHash('sha256').update(legacyBytes(evaluateCadPart(doc(feature)).outputs[0].brep)).digest('hex');
   for (const [vertical, expected] of Object.entries(hashes)) {
     const kept = Object.fromEntries(pairs.slice(0, 2).flat().filter(name => name !== vertical).map((name, i) => [name, [3, 5, 4][i]]));
     kept['box.bottom'] = 2;

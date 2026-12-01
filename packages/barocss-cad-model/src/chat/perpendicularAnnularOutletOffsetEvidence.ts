@@ -10,7 +10,7 @@ const pointNear = (a: Point, b: Point, tolerance: number = CadNumericPolicy.line
 /** Keep every owner, orientation, loop walk and native entity ID exact. */
 function incidence(brep: Brep) {
   return { source: brep.source, bodies: brep.bodies, shells: brep.shells, loops: brep.loops,
-    faces: brep.faces.map(({ surface: _surface, ...face }) => face),
+    faces: brep.faces.map(({ surface: _surface, analytic: _analytic, ...face }) => face),
     edges: brep.edges.map(({ curve: _curve, ...edge }) => edge),
     coedges: brep.coedges.map(({ pcurve: _pcurve, ...use }) => use),
     vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex) };

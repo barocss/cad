@@ -120,7 +120,8 @@ test('mixed right and oblique saved pair reports both native setbacks in either 
     for (const face of evidence.chamferResize.faces) { near(face.before, 6); near(face.after, 8); }
     assert.ok(checkBrep(evidence.brep, { strict: true }).valid);
     near(brepMassProperties(evidence.brep, 1).volume, 20488);
-    assert.equal(digestOf(evidence.brep), '82d6d8538085e3a22ed5de24387a49b95dc050212b6a150b150047c1eed81c58');
+    const legacy = JSON.parse(JSON.stringify(evidence.brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v));
+    assert.equal(digestOf(legacy), '82d6d8538085e3a22ed5de24387a49b95dc050212b6a150b150047c1eed81c58');
     const original = partBreps(base)[0].brep;
     for (const id of ['e1', 'e2', 'e5', 'e6', 'e7']) {
       const a = faceGeometry(original.faces.find(face => face.name === `n1.side[${id}]`)!);

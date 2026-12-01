@@ -372,16 +372,16 @@ function completeCylinderChart(face: BrepFace, table: Topology, context: ConvexR
     const use = uses.get(loop.coedges[k]);
     if (!use || use.loop !== loop.id || use.next !== loop.coedges[(k + 1) % 4] || use.prev !== loop.coedges[(k + 3) % 4]) return null;
     const edge = edges.get(use.edge); if (!edge) return null;
-    if (reconstruction) {
+    if (reconstruction || !use.pcurve) {
       charge(24);
-      const { table } = reconstruction, pair = table.uses.get(edge.id);
+      const ownerTable = reconstruction?.table ?? table, pair = ownerTable.uses.get(edge.id);
       if (pair?.length !== 2) return null;
       const peer = pair.find(entry => entry.coedge !== use);
       if (!peer) return null;
-      const { coedge: twin, loop: other } = peer, otherFace = table.faces.get(other.face);
+      const { coedge: twin, loop: other } = peer, otherFace = ownerTable.faces.get(other.face);
       const next = uses.get(loop.coedges[(k + 1) % 4]), nextEdge = next && edges.get(next.edge);
-      if (use.twin !== twin.id || twin.twin !== use.id || twin.sense === use.sense || use.pcurve || twin.pcurve
-        || !otherFace || otherFace === face || !table.faceLoops.get(otherFace)?.has(other.id)
+      if (use.twin !== twin.id || twin.twin !== use.id || twin.sense === use.sense || (reconstruction && (use.pcurve || twin.pcurve))
+        || !otherFace || otherFace === face || !ownerTable.faceLoops.get(otherFace)?.has(other.id)
         || !next || !nextEdge || edge.vertices[use.sense === 'forward' ? 1 : 0] !== nextEdge.vertices[next.sense === 'forward' ? 0 : 1]) return null;
     }
     const c = edge.curve, matches: { side: number; direction: 1 | -1; distance?: number }[] = [];

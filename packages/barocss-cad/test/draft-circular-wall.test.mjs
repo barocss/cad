@@ -121,6 +121,6 @@ test('legacy planar and four-side Draft native bytes remain unchanged', () => {
     [{ id: 'd', kind: 'draft', target: 'e', faces: ['e.side0', 'e.side1', 'e.side2', 'e.side3'], angle: 10, neutral: 11 }, 'f34ecc77d15959f2b180cde09139c20ce952a301bcd4381fb3bb5bfc4d9024c6'],
   ]) {
     const output = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [...stock, feature] }).outputs[0];
-    assert.equal(createHash('sha256').update(JSON.stringify(output.brep)).digest('hex'), hash);
+    assert.equal(createHash('sha256').update(JSON.stringify(output.brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), hash);
   }
 });

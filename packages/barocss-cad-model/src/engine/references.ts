@@ -29,6 +29,7 @@ import { rememberedEvaluate } from './evalMemo';
 import { joinedBossFillets } from './joinedBossPattern';
 import type { BodyResult, EvalResult } from './evaluate';
 import { hasSplitShellCapAmbiguity, isSplitCapFace, matchSignature, rankAlike, signaturesOf, type Signature } from './rematch';
+import { resolveVerifyViaLineage } from './lineageResolve';
 import type { DisplayEdge, Vec3 } from './mesh';
 import { hasRotatedPivotBinding, rotatedPivotStockMode } from './pivotStock';
 import { splitShellFaceChecker } from './splitShellFace';
@@ -301,6 +302,13 @@ function mateSignature(f: MateFace): Signature {
   return { kind: f.outer ? 'cylinder' : 'bore', at: f.point, dir: d, size: 0, radius: f.radius };
 }
 
+/** The evaluated body or bodies owning `ref`'s candidate geometry. */
+function bodiesOf(ref: Ref, finals: readonly BodyResult[], parents: ReadonlyMap<string, BodyResult | undefined>): readonly BodyResult[] {
+  return ref.drawingBodyKey !== undefined ? finals.filter(b => b.key === ref.drawingBodyKey)
+    : ref.node === null ? finals
+    : [ref.parent ? parents.get(parentKey(ref.node, ref.parent)) : undefined].filter((b): b is BodyResult => !!b);
+}
+
 /** The faces' (or edges') signatures a reference is matched among. */
 function candidatesOf(ref: Ref, finals: readonly BodyResult[], parents: ReadonlyMap<string, BodyResult | undefined>, tables: Tables): Map<string, Signature> | null {
   if (ref.part !== undefined) {
@@ -309,7 +317,7 @@ function candidatesOf(ref: Ref, finals: readonly BodyResult[], parents: Readonly
     for (const [name, f] of Object.entries(t)) if (!frameFace(name)) out.set(name, mateSignature(f));
     return out;
   }
-  const bodies = ref.drawingBodyKey !== undefined ? finals.filter(b => b.key === ref.drawingBodyKey) : ref.node === null ? finals : [ref.parent ? parents.get(parentKey(ref.node, ref.parent)) : undefined].filter((b): b is BodyResult => !!b);
+  const bodies = bodiesOf(ref, finals, parents);
   if (!bodies.length) return ref.drawingBodyKey !== undefined ? new Map() : null;
   const out = new Map<string, Signature>();
   for (const b of bodies) { const s = signaturesOf(b, ref.nativeFace); for (const [n, sig] of ref.edge ? s.edges : s.faces) out.set(n, sig); }
@@ -454,8 +462,13 @@ export async function verifyReferences(doc: StudioDoc, finals: readonly BodyResu
       const live = ref.node !== null && ref.parent ? parents.get(parentKey(ref.node, ref.parent)) : undefined;
       const edges = live?.mesh.edges.filter(edge => edge.nativeLine && edge.names.length === 1 && edge.names[0] === ref.name);
       m = edges?.length === 1 ? ref.name : [];
+    } else if (splitCap) {
+      m = cands.has(ref.name) && !ambiguous ? ref.name : [];
     } else {
-      m = splitCap ? (cands.has(ref.name) && !ambiguous ? ref.name : []) : matchSignature(fromSig(ref.sig), cands, ref.edge);
+      // 1st priority: kernel B-Rep topology lineage (TNP v2); geometric signature matching is fallback.
+      const refBodies = ref.part !== undefined ? [] : bodiesOf(ref, finals, parents);
+      const lineageMatch = resolveVerifyViaLineage(refBodies, ref.name, fromSig(ref.sig), cands, ref.edge, matchSignature);
+      m = lineageMatch !== null ? lineageMatch : matchSignature(fromSig(ref.sig), cands, ref.edge);
     }
     // The bounded wrap and offset use their original named faces.
     if ((node?.kind === 'cylindrical-wrap' || node?.kind === 'offset-face' || node?.kind === 'replace-face' || node?.kind === 'delete-face') && m !== ref.name) m = [];

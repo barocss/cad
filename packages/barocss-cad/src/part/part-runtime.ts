@@ -2,6 +2,7 @@
 // Extracted from part-model.ts so feature-family modules (part-band, part-finish, part-shell, part-sheet,
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { BrepError, isFacetFace, nurbsOf, type Brep } from '../brep/brep-core.js';
+import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import { booleanPolyhedra } from '../brep/polyhedral-boolean.js';
@@ -191,7 +192,14 @@ export function explodeFacets(b: Brep, at: string, what: string): Brep {
   catch (cause) { if (isMeshBrepError(cause)) throw new CadPartError('GEOMETRY', at, cause.message); throw cause; }
 }
 
-export const brepOf = (part: Part, id: string): Brep => part.brep ??= part.solid.kind === 'upright' ? brepFromPrismatic(part.solid.solid, { id }) : part.solid.brep;
+export const rawBrepOf = (part: Part, id: string): Brep => part.solid.kind === 'upright' ? brepFromPrismatic(part.solid.solid, { id }) : part.solid.brep;
+export const brepOf = (part: Part, id: string): Brep => {
+  if (!part.brep) part.brep = resolvePartBrepLineage(part, rawBrepOf(part, id), id, rawBrepOf);
+  else if (part.lineageOp && !part.brep.lineage?.entries.some(e => e.opId === part.lineageOp!.opId && e.opKind === part.lineageOp!.opKind)) {
+    part.brep = resolvePartBrepLineage(part, part.brep, id, rawBrepOf);
+  }
+  return part.brep;
+};
 
 /** A solid's volume by its exact surfaces (quadrature where curved): the flange's collision test. */
 export const exactVolume = (s: Solid) => s.kind === 'upright' ? prismaticVolume(s.solid) : brepMassProperties(s.brep, 1).volume;

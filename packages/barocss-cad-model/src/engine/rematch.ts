@@ -15,6 +15,7 @@ import type { BodyResult, EvalResult } from './evaluate';
 import type { Signature, Vec3 } from '../doc/refTypes';
 export type { Signature };
 import { splitShellFaceChecker } from './splitShellFace';
+import { hasUntaggedSketchSegmentCountChange, resolveRematchViaLineage, toStoredSig, type StoredSig } from './lineageResolve';
 
 export interface Rematch { node: number; from: string; to: string }
 
@@ -109,9 +110,13 @@ function sameNames(a: Map<string, Signature>, b: Map<string, Signature>, edge: b
  */
 export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (doc: StudioDoc) => Promise<EvalResult | null>): Promise<{ doc: StudioDoc; changes: Rematch[] } | { error: string }> {
   // From the first node the edit changed on: names before it cannot have moved.
+  // When parameters changed, every downstream feature could have resized so scan from node 0.
   let first = 0;
-  while (first < next.nodes.length && first < prev.nodes.length && JSON.stringify(next.nodes[first]) === JSON.stringify(prev.nodes[first])) first++;
+  if (JSON.stringify(prev.parameters) === JSON.stringify(next.parameters)) {
+    while (first < next.nodes.length && first < prev.nodes.length && JSON.stringify(next.nodes[first]) === JSON.stringify(prev.nodes[first])) first++;
+  }
   const changes: Rematch[] = [], nodes = [...next.nodes];
+  let anyUpdated = false;
   const checkSplitShellFace = splitShellFaceChecker();
   for (let k = first; k < nodes.length; k++) {
     const node = nodes[k], what = named(node), was = node.id ? nodeIndexOf(prev.nodes, node.id) : -1;
@@ -156,7 +161,15 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
     }
     const old = what.edge ? sa.edges : sa.faces, now = what.edge ? sb.edges : sb.faces;
     const stableNames = sameNames(old, now, what.edge);
-    const list = (node as Record<string, unknown>)[what.key] as string[], out: string[] = [], rematched: Record<string, string> = { ...(node as { rematched?: Record<string, string> }).rematched };
+    const untaggedSketchRenumbered = hasUntaggedSketchSegmentCountChange(prev, next, k);
+    const list = (node as Record<string, unknown>)[what.key] as string[], out: string[] = [];
+    const existingRematched = (node as { rematched?: Record<string, string> }).rematched;
+    const rematched: Record<string, string> = { ...existingRematched };
+    const existingSigs = (node as { sigs?: Record<string, StoredSig> }).sigs;
+    const nextSigs: Record<string, StoredSig> | undefined = existingSigs ? { ...existingSigs } : undefined;
+    let listChanged = false;
+    let sigsChanged = false;
+    let rematchedChanged = false;
     for (const name of list) {
       const authored = rematched[name] ?? name;
       const splitOpening = checkSplitShellFace(next, node, authored);
@@ -166,6 +179,10 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
         if (name !== authored)
           return { error: `[BAD_REFERENCE] Shell: confirm the opening on the original face "${authored}" before editing the Split.` };
         out.push(name);
+        if (nextSigs && nextSigs[name] && !rematched[name]) {
+          const live = now.get(name);
+          if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
+        }
         continue;
       }
       if (node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face') {
@@ -181,20 +198,90 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
         if (hasSplitShellCapAmbiguity(nodes, node, after, name)) return { error: `[BAD_REFERENCE] Feature ${k}: the Split cap "${name}" is ambiguous on its body after this edit.` };
         if (!now.has(name)) return { error: `[BAD_REFERENCE] Feature ${k}: the Split cap "${name}" is gone from its body after this edit.` };
         out.push(name);
+        if (nextSigs && nextSigs[name] && !rematched[name]) {
+          const live = now.get(name);
+          if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
+        }
         continue;
       }
-      if (stableNames) { out.push(name); continue; }
       const sig = old.get(name);
+      // 1st priority: kernel B-Rep topology lineage (TNP v2).
+      const lineageHit = sig
+        ? resolveRematchViaLineage(before.lineage, after.lineage, name, sig, now, what.edge, untaggedSketchRenumbered, matchSignature)
+        : null;
+      if (lineageHit) {
+        if (lineageHit.kind === 'deleted') {
+          return { error: `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).` };
+        }
+        if (lineageHit.kind === 'ambiguous') {
+          return { error: `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${lineageHit.candidates.join(', ')}; name the one you mean.` };
+        }
+        const m = lineageHit.match;
+        if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
+        if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
+          return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
+        out.push(m);
+        if (m !== name) {
+          listChanged = true;
+          changes.push({ node: k, from: name, to: m });
+          if (rematched[name]) {
+            rematched[m] = rematched[name];
+            delete rematched[name];
+            rematchedChanged = true;
+          }
+        }
+        if (nextSigs) {
+          const oldStored = nextSigs[name];
+          if (m !== name) delete nextSigs[name];
+          if (rematched[m]) {
+            if (oldStored) { nextSigs[m] = oldStored; sigsChanged = true; }
+          } else {
+            const live = now.get(m);
+            if (live && (oldStored || m !== name)) { nextSigs[m] = toStoredSig(live); sigsChanged = true; }
+          }
+        }
+        continue;
+      }
+      if (stableNames) {
+        out.push(name);
+        if (nextSigs && nextSigs[name] && !rematched[name]) {
+          const live = now.get(name);
+          if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
+        }
+        continue;
+      }
       if (!sig) { out.push(name); continue; }
+      // Fallback: geometric signature matching (`CLEARLY_NEARER = 2`).
       const m = matchSignature(sig, now, what.edge);
       if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
       if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
         return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
       if (typeof m !== 'string') return { error: m.length ? `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${m.join(', ')}; name the one you mean.` : `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).` };
       out.push(m);
-      if (m !== name) { changes.push({ node: k, from: name, to: m }); rematched[m] = rematched[name] ?? name; delete rematched[name]; }
+      if (m !== name) {
+        listChanged = true;
+        changes.push({ node: k, from: name, to: m });
+        rematched[m] = rematched[name] ?? name;
+        delete rematched[name];
+        rematchedChanged = true;
+        if (nextSigs && nextSigs[name]) {
+          nextSigs[m] = nextSigs[name];
+          delete nextSigs[name];
+          sigsChanged = true;
+        }
+      } else if (nextSigs && nextSigs[name] && !rematched[name]) {
+        const live = now.get(name);
+        if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
+      }
     }
-    if (changes.some(c => c.node === k)) nodes[k] = { ...node, [what.key]: out, rematched } as ModelNode;
+    if (listChanged || sigsChanged || rematchedChanged) {
+      const updated = { ...node, [what.key]: out } as ModelNode & { rematched?: Record<string, string>; sigs?: Record<string, StoredSig> };
+      if (Object.keys(rematched).length) updated.rematched = rematched;
+      else if (rematchedChanged) delete updated.rematched;
+      if (nextSigs && sigsChanged) updated.sigs = nextSigs;
+      nodes[k] = updated;
+      anyUpdated = true;
+    }
   }
-  return { doc: changes.length ? prefixDoc({ ...next, nodes }, nodes.length) : next, changes };
+  return { doc: anyUpdated ? prefixDoc({ ...next, nodes }, nodes.length) : next, changes };
 }

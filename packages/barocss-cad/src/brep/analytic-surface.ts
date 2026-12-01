@@ -1,5 +1,5 @@
 import { type Revolution } from '../nurbs/surfaces/surface-revolution.js';
-import { BrepError, nurbsOf as surfaceOfFace, type BrepFace } from './brep-core.js';
+import { BrepError, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type BrepFace } from './brep-core.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf } from './brep-tessellate.js';
 import type { CurveRegion2, CurveSegment2, XY } from './curved-arrangement.js';
@@ -39,6 +39,8 @@ export interface GFace {
   isolatedSeam?: boolean;
   /** The source face's id. */
   id: string;
+  /** First-class analytic descriptor carried from the source BrepFace when present. */
+  analytic?: AnalyticSurfaceDescriptor;
   /** Whole, natively bound cylinder joins inherited from an Exact Sweep, including their planar peers. */
   nativeRulings?: readonly Curve[];
   /** Original tool contact subranges enclosed on this finite, coefficient-bound stock wall. */
@@ -246,8 +248,82 @@ export function normalOut(f: GFace, x: P3): P3 {
   return scale(radial, s.s * f.out);
 }
 
+function analyticConsistentWithFace(face: BrepFace, tol: number): boolean {
+  const d = face.analytic;
+  if (!d) return false;
+  if (face.surface.kind !== 'surface') return true;
+  const S = face.surface, sign = face.sense === 'forward' ? 1 : -1;
+  const checkTol = Math.max(tol, 1e-7);
+  if (d.kind === 'plane') {
+    const n = unit(d.normal);
+    if (S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2) {
+      const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][];
+      if (Math.abs(dot(sub(p00, d.origin), n)) > checkTol
+        || Math.abs(dot(sub(p01, d.origin), n)) > checkTol
+        || Math.abs(dot(sub(p10, d.origin), n)) > checkTol
+        || Math.abs(dot(sub(p11, d.origin), n)) > checkTol) return false;
+      const cr = cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)));
+      const crLen = len(cr);
+      if (crLen > 1e-12 && dot(scale(cr, sign / crLen), n) < 0.9) return false;
+      return true;
+    }
+    const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+    const um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
+    const centre = evaluateSurface(S, um, vm);
+    if (Math.abs(dot(sub(centre, d.origin), n)) > checkTol) return false;
+    const du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
+    const cr = cross(sub(evaluateSurface(S, um + du, vm), centre), sub(evaluateSurface(S, um, vm + dv), centre));
+    const crLen = len(cr);
+    if (crLen > 1e-12 && dot(scale(cr, sign / crLen), n) < 0.9) return false;
+    return true;
+  }
+  if (d.kind === 'cylinder') {
+    const a = unit(d.axis);
+    const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+    const um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
+    const centre = evaluateSurface(S, um, vm);
+    const off = sub(centre, d.origin);
+    const radVec = sub(off, scale(a, dot(off, a)));
+    const radLen = len(radVec);
+    if (Math.abs(radLen - d.radius) > Math.max(checkTol, 1e-4 * d.radius)) return false;
+    const du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
+    const cr = cross(sub(evaluateSurface(S, um + du, vm), centre), sub(evaluateSurface(S, um, vm + dv), centre));
+    const crLen = len(cr);
+    if (crLen > 1e-12 && radLen > 1e-12 && dot(scale(cr, sign / crLen), scale(radVec, 1 / radLen)) * d.outward < 0.9) return false;
+    return true;
+  }
+  return true;
+}
+
 export function surfaceOf(face: BrepFace, tol: number): Surf {
-  const S = surfaceOfFace(face, 'analytic Boolean'), sign = face.sense === 'forward' ? 1 : -1, [u0, u1] = surfaceDomain(S).u, [v0, v1] = surfaceDomain(S).v;
+  const S = surfaceOfFace(face, 'analytic Boolean'), sign = face.sense === 'forward' ? 1 : -1;
+  if (face.analytic && analyticConsistentWithFace(face, tol)) {
+    const d = face.analytic;
+    if (d.kind === 'plane') {
+      if (S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2) {
+        const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = unit(sub(p10, p00));
+        const rawN = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign);
+        const n: P3 = [rawN[0] === 0 ? 0 : rawN[0], rawN[1] === 0 ? 0 : rawN[1], rawN[2] === 0 ? 0 : rawN[2]];
+        if (Math.abs(dot(sub(p11, p00), n)) <= tol) return { kind: 'plane', o: p00, n, e1, e2: unit(cross(n, e1)) };
+      }
+      const n = unit(d.normal);
+      const e1 = d.xAxis && len(d.xAxis) > 1e-12 && Math.abs(dot(unit(d.xAxis), n)) < 1e-6 ? unit(d.xAxis) : canonicalFrame(n).e1;
+      return { kind: 'plane', o: d.origin, n, e1, e2: unit(cross(n, e1)) };
+    }
+    if (d.kind === 'cylinder' && S.degreeV === 1 && S.controlPoints[0]?.length === 2) {
+      const base: Curve = { kind: 'curve', id: 'base', degree: S.degreeU, knots: S.knotsU, controlPoints: S.controlPoints.map(r => r[0]), weights: S.weights.map(w => w[0]) };
+      const circle = circleOf(base);
+      const { a, e1, e2 } = canonicalFrame(d.axis);
+      const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+      const centre = evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2);
+      const c = circle ? circle.c : d.origin;
+      const r = circle ? circle.r : d.radius;
+      const off = sub(centre, c);
+      return { kind: 'cylinder', c, a, e1, e2, r, s: d.outward, ref: Math.atan2(dot(off, e2), dot(off, e1)) };
+    }
+    return nurbsOf(S, sign as 1 | -1);
+  }
+  const [u0, u1] = surfaceDomain(S).u, [v0, v1] = surfaceDomain(S).v;
   const centre = evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2), du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
   const nParam = unit(cross(sub(evaluateSurface(S, (u0 + u1) / 2 + du, (v0 + v1) / 2), centre), sub(evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2 + dv), centre)));
   const outward = scale(nParam, sign);
@@ -255,7 +331,9 @@ export function surfaceOf(face: BrepFace, tol: number): Surf {
     // (The normal from the corners, ∂u × ∂v at the centre: a difference quotient over a sliver's width loses
     // digits, and a tilted plane no longer closes the shell.)
     const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = unit(sub(p10, p00));
-    const n = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign), e2 = cross(n, e1);
+    const rawN = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign);
+    const n: P3 = [rawN[0] === 0 ? 0 : rawN[0], rawN[1] === 0 ? 0 : rawN[1], rawN[2] === 0 ? 0 : rawN[2]];
+    const e2 = cross(n, e1);
     if (Math.abs(dot(sub(p11, p00), n)) > tol) throw new BrepError('GEOMETRY', `analytic Boolean: face ${face.id} is a twisted bilinear patch`);
     return { kind: 'plane', o: p00, n, e1, e2: unit(e2) };
   }
@@ -283,6 +361,12 @@ export function surfaceOf(face: BrepFace, tol: number): Surf {
  */
 export type FaceGeometry = { readonly kind: 'plane'; readonly o: P3; readonly n: P3 } | { readonly kind: 'cylinder'; readonly c: P3; readonly a: P3; readonly r: number; readonly out: 1 | -1 } | { readonly kind: 'other' };
 export function readFaceGeometry(face: BrepFace, scaleMM = 1): FaceGeometry {
+  if (face.analytic && analyticConsistentWithFace(face, linearToleranceMM(scaleMM) * 10)) {
+    const d = face.analytic;
+    if (d.kind === 'plane') return { kind: 'plane', o: d.origin, n: unit(d.normal) };
+    if (d.kind === 'cylinder') return { kind: 'cylinder', c: d.origin, a: canonicalFrame(d.axis).a, r: d.radius, out: d.outward };
+    return { kind: 'other' };
+  }
   // (A facet face: a plane when the whole region is flat — sketches, mates, glue and sections keep working on a
   // flat mesh face — else other. Never thrown on.)
   if (face.surface.kind === 'facets') {

@@ -147,10 +147,10 @@
           "kind": "fillet",
           "target": "c",
           "edges": [
-            "l.side1|t.side0#1",
-            "l.side3|t.side0#1",
-            "l.bottom|t.side0#1",
-            "l.top|t.side0#1"
+            "l.side1|t.side0#2",
+            "l.side3|t.side0#2",
+            "l.bottom|t.side0#2",
+            "l.top|t.side0#2"
           ],
           "radius": 2
         }

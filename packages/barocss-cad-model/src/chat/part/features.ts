@@ -876,7 +876,23 @@ async function setParametersTool(state: ChatState, args: Record<string, unknown>
     for (const name of (remove ?? []) as string[]) doc = removeParameter(doc, name);
   } catch (e) { if (isRefusal(e, ...PARAMETER_CODES)) return fail(state, e.message, { kept: 'the part is unchanged' }); throw e; }
   const parameters = Object.entries(doc.parameters).map(([name, value]) => ({ name, value, uses: parameterUses(doc.nodes, name) }));
-  return accept(state, doc, evaluate, options, `parameters: ${[add && `${Object.keys(add).length} added`, set && `${Object.keys(set).length} set`, rename && `${Object.keys(rename).length} renamed`, bind && `${(bind as unknown[]).length} bound`, remove && `${(remove as unknown[]).length} removed`].filter(Boolean).join(', ')}`, { parameters });
+  let candidate = doc;
+  let extra: Record<string, unknown> = { parameters };
+  let refresh = false;
+  if (set || bind) {
+    const rm = await rematchNames(state.doc, doc, evaluate);
+    if ('error' in rm) return fail(state, rm.error, { kept: 'the part is unchanged' });
+    candidate = rm.doc;
+    refresh = true;
+    if (rm.changes.length) {
+      extra = {
+        ...extra,
+        rematched: rm.changes.map(c => ({ feature: c.node, was: c.from, now: c.to })),
+        note_rematched: 'these stored names were updated from topology lineage or geometry after the parameter change; check them',
+      };
+    }
+  }
+  return accept(state, candidate, evaluate, options, `parameters: ${[add && `${Object.keys(add).length} added`, set && `${Object.keys(set).length} set`, rename && `${Object.keys(rename).length} renamed`, bind && `${(bind as unknown[]).length} bound`, remove && `${(remove as unknown[]).length} removed`].filter(Boolean).join(', ')}`, extra, refresh);
 }
 async function setFrameStockTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   const asked = rowsAsked(args, 'kerf');

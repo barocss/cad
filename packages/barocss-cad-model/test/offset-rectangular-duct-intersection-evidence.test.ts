@@ -29,7 +29,8 @@ function native(offset = 1, sizes = dimensions): Brep {
 
 test('native x1 review preserves the actual D1767 digest and measures signed apertures, normals and independent volume', t => {
   const brep = native(), before = structuredClone({ brep, dimensions });
-  assert.equal(digestOf(brep), '8b3e9b605bc365439a7aaa655f3430d2ee475a02175f29b179a6b51d76ac5b5e');
+  const legacy = JSON.parse(JSON.stringify(brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v));
+  assert.equal(digestOf(legacy), '8b3e9b605bc365439a7aaa655f3430d2ee475a02175f29b179a6b51d76ac5b5e');
   const evidence = offsetRectangularDuctIntersectionEvidence(brep, dimensions, 1);
   assert.ok(evidence);
   assert.deepEqual(evidence.caps.map(cap => cap.side), [-1, 1]);

@@ -52,7 +52,7 @@ const tiltedCentroid = [
 ];
 const incidence = brep => ({
   bodies: brep.bodies, shells: brep.shells, loops: brep.loops,
-  faces: brep.faces.map(({ surface, ...f }) => [f, surface.id]),
+  faces: brep.faces.map(({ surface, analytic: _analytic, ...f }) => [f, surface.id]),
   vertices: brep.vertices.map(({ point: _point, ...v }) => v),
   edges: brep.edges.map(({ curve, ...e }) => [e, curve.id]),
   coedges: brep.coedges.map(({ pcurve, ...c }) => [c, pcurve?.id]),
@@ -637,7 +637,11 @@ for (const [name, sign] of [['b.top', 1], ['b.bottom', -1]]) {
       const move = ([x, y, before]) => [x, y, before === z ? z + sign * distance : before];
       assert.deepEqual(result.vertices, source.vertices.map(v => ({ ...v, point: move(v.point) })));
       assert.deepEqual(result.edges, source.edges.map(e => ({ ...e, curve: { ...e.curve, controlPoints: e.curve.controlPoints.map(move) } })));
-      assert.deepEqual(result.faces, source.faces.map(f => ({ ...f, surface: { ...f.surface, controlPoints: f.surface.controlPoints.map(row => row.map(move)) } })));
+      assert.deepEqual(result.faces, source.faces.map(f => ({
+        ...f,
+        surface: { ...f.surface, controlPoints: f.surface.controlPoints.map(row => row.map(move)) },
+        ...(f.analytic && 'origin' in f.analytic ? { analytic: { ...f.analytic, origin: move(f.analytic.origin) } } : {}),
+      })));
       assert.equal(result.faces.find(f => f.name === fixedName), source.faces.find(f => f.name === fixedName));
       for (const face of result.faces) {
         const before = source.faces.find(original => original.id === face.id);

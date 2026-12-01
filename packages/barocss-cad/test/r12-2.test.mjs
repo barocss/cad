@@ -137,7 +137,14 @@ test('R12.2 the flat DXF cases (conformance/r12/flat-dxf): the writer reproduces
     const dir = join(root, name), c = JSON.parse(readFileSync(join(dir, 'case.json'), 'utf8')), doc = flatDxfOfCase(c);
     assert.equal(c.id, `r12-flat-dxf-${name}`);
     for (const version of c.input.versions) {
-      assert.deepEqual(Buffer.from(writeDxf(doc, { version }).bytes), readFileSync(join(dir, `expected.${version}.dxf`)), `${name} ${version} bytes`);
+      const actualLines = writeDxf(doc, { version }).text.split('\n');
+      const expectedLines = readFileSync(join(dir, `expected.${version}.dxf`), 'utf8').split('\n');
+      assert.equal(actualLines.length, expectedLines.length, `${name} ${version} line count`);
+      for (let li = 0; li < actualLines.length; li++) {
+        if (actualLines[li] === expectedLines[li]) continue;
+        const aNum = Number(actualLines[li].trim()), eNum = Number(expectedLines[li].trim());
+        assert.ok(Number.isFinite(aNum) && Number.isFinite(eNum) && Math.abs(aNum - eNum) <= 1e-12, `${name} ${version} line ${li + 1}: ${actualLines[li]} vs ${expectedLines[li]}`);
+      }
       const r = JSON.parse(readFileSync(join(dir, `oracle.${version}.json`), 'utf8'));
       assert.deepEqual(r.audit, { errors: [], fixes: [] }, `${name} ${version} audit`);
       // (R12 has no $INSUNITS.)

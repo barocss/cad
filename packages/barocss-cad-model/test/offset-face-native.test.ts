@@ -80,7 +80,7 @@ for (const sign of [1, -1]) test(`one original ${sign === 1 ? 'upper' : 'lower'}
   const source = annularStock(), saved = structuredClone(source), original = bodyOf(source), ctx = context(source, 2, sign);
   freezeDoc(source);
   const identity = (brep: Brep) => ({ bodies: brep.bodies, shells: brep.shells, loops: brep.loops, coedges: brep.coedges,
-    faces: brep.faces.map(({ surface, ...face }) => [face, surface.id]),
+    faces: brep.faces.map(({ surface, analytic: _analytic, ...face }) => [face, surface.id]),
     edges: brep.edges.map(({ curve, ...edge }) => [edge, curve.id]), vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex) });
   const check = (doc: StudioDoc, distance: number) => {
     const native = bodyOf(doc), mass = brepMassProperties(native, 1), area = Math.PI * (12 ** 2 - 4 ** 2);

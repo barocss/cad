@@ -16,7 +16,7 @@ const octagon = { name: 'octagon', points: [[4, 0], [16, 0], [20, 4], [20, 12], 
 const close = (a, b, label, tolerance = 1e-9) => assert.ok(Number.isFinite(a) && Math.abs(a - b) <= tolerance, `${label}: ${a} vs ${b}`);
 const pointClose = (a, b, label) => a.forEach((v, k) => close(v, b[k], `${label} ${k}`));
 const owners = brep => ({ source: brep.source, bodies: brep.bodies, shells: brep.shells, loops: brep.loops,
-  faces: brep.faces.map(({ surface, ...record }) => ({ ...record, surface: surface.id })),
+  faces: brep.faces.map(({ surface, analytic: _analytic, ...record }) => ({ ...record, surface: surface.id })),
   edges: brep.edges.map(({ curve, ...record }) => ({ ...record, curve: curve.id })),
   coedges: brep.coedges.map(({ pcurve, ...record }) => ({ ...record, pcurve: pcurve?.id ?? null })),
   vertices: brep.vertices.map(({ point: _point, ...record }) => record) });
@@ -139,6 +139,7 @@ test('default hex Offset native bytes are unchanged for both signed axis and obl
   let index = 0;
   for (const face of ['n1.side0', 'n1.side1']) for (const distance of [1, -1]) {
     const input = document({ points: [[0, 0], [18, 0], [24, 8], [18, 16], [0, 16], [-6, 8]] }, distance, { face });
-    assert.equal(createHash('sha256').update(JSON.stringify(evaluateCadPart(input).outputs[0].brep)).digest('hex'), hashes[index++]);
+    const brep = evaluateCadPart(input).outputs[0].brep;
+    assert.equal(createHash('sha256').update(JSON.stringify(brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), hashes[index++]);
   }
 });

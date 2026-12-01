@@ -47,7 +47,7 @@ test('D443 immutable graph and complete canonical native output retain their cap
   assert.equal(hash(plain), '82a6a31b874d158b8d799bc35798ac0b4706c0c44f3f3efeaf475cb8de367fcd');
   assert.equal(hash(wrap(plain)), '4cf2dde3679f70694c9323bd37e9123ffdda962a6249cb13c6a9f53b8d0033ed');
   const a = importStep(plain), b = importStep(wrap(plain));
-  assert.equal(hash(JSON.stringify(a)), '6d5d7736e3dd507c82971d19f4e981ffa7fe245bb7e06d3de0276880b7c87252');
+  assert.equal(hash(JSON.stringify(a, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)), '6d5d7736e3dd507c82971d19f4e981ffa7fe245bb7e06d3de0276880b7c87252');
   assert.deepEqual(b, a);
   assert.equal(checkBrep(b, { strict: true }).valid, true);
 });

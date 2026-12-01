@@ -6,7 +6,8 @@
 // their original circle and stable chord frame can be proved. Qualified original minor and major
 // circular sectors have exact joins at their two radial walls. Other non-tangent curved joints and
 // drafts steep enough to collapse a wall are refused.
-import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type Brep } from '../brep/brep-core.js';
+import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { dot } from '../core/vec3.js';
@@ -104,7 +105,7 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
   const orient = (uses: Use[], outward: Point) => dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0 ? uses
     : [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as Use['sense'] }));
   const senseFor = (surface: Surface, outward: Point): 'forward' | 'reversed' => dot(surfaceNormalAtCentre(surface), outward) >= 0 ? 'forward' : 'reversed';
-  const faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; loops: { kind: 'outer'; uses: Use[] }[] }[] = [];
+  const faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; analytic?: AnalyticSurfaceDescriptor; loops: { kind: 'outer'; uses: Use[] }[] }[] = [];
   // (Tagged: by the authored segment, a clockwise loop having been reversed; a circle's halves both its one tag.)
   const tags = input.sideTags, authored = (i: number) => loop0.reversed ? built.length - 1 - i : i;
   const names = built.length > 1 ? bottom.map((_, i) => tags ? sideName(tag, authored(i), tags) : `${tag}.side${i}`) : [`${tags ? sideName(tag, 0, tags) : `${tag}.side0`}#1`, `${tags ? sideName(tag, 0, tags) : `${tag}.side0`}#2`];
@@ -117,7 +118,26 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
       ? { kind: 'surface', id: `${id}_f${i}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[b.controlPoints[0], t.controlPoints[0]], [b.controlPoints[1], t.controlPoints[1]]], weights: [[1, 1], [1, 1]] }
       : { kind: 'surface', id: `${id}_f${i}`, degreeU: b.degree, degreeV: 1, knotsU: b.knots, knotsV: [0, 0, 1, 1], controlPoints: b.controlPoints.map((p, k) => [p, t.controlPoints[k]]), weights: b.weights.map(w => [w, w]) };
     const uses = orient([{ edge: `${id}_be${i}`, sense: 'forward' }, { edge: `${id}_se${(i + 1) % n}`, sense: 'forward' }, { edge: `${id}_te${i}`, sense: 'reversed' }, { edge: `${id}_se${i}`, sense: 'reversed' }], outward);
-    faces.push({ id: `${id}_f${i}`, name: names[i], surface, sense: senseFor(surface, outward), loops: [{ kind: 'outer', uses }] });
+    const sense = senseFor(surface, outward);
+    let analytic: AnalyticSurfaceDescriptor | undefined;
+    if (s.kind === 'line') {
+      analytic = planeDescriptorFromBilinear(surface, sense);
+    } else if (s.kind === 'arc' && top[i].kind === 'arc') {
+      const tArc = top[i] as Extract<ProfileSegment, { kind: 'arc' }>, r0 = s.radius, r1 = tArc.radius, dz = z1 - z0;
+      const midAngle = s.startAngle + s.sweep / 2;
+      const radialOut: 1 | -1 = Math.cos(midAngle) * outward[0] + Math.sin(midAngle) * outward[1] >= 0 ? 1 : -1;
+      if (Math.abs(r1 - r0) <= 1e-12 * Math.max(1, r0, r1)) {
+        analytic = analyticCylinder([s.center[0], s.center[1], z0], [0, 0, 1], r0, radialOut);
+      } else {
+        const halfAngle = Math.atan2(Math.abs(r1 - r0), dz);
+        if (halfAngle > 0 && halfAngle < Math.PI / 2) {
+          analytic = r1 > r0
+            ? analyticCone([s.center[0], s.center[1], z0], [0, 0, 1], r0, halfAngle, radialOut)
+            : analyticCone([s.center[0], s.center[1], z1], [0, 0, -1], r1, halfAngle, radialOut);
+        }
+      }
+    }
+    faces.push({ id: `${id}_f${i}`, name: names[i], surface, sense, ...(analytic ? { analytic } : {}), loops: [{ kind: 'outer', uses }] });
   }
   for (const [z, which, prefix, curves] of [[z0, 'bottom', 'be', bc], [z1, 'top', 'te', tc]] as const) {
     const pts = curves.flatMap(c => c.controlPoints), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 1;
@@ -125,7 +145,7 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
     const surface: Surface = { kind: 'surface', id: `${id}_${which}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[[x0, y0, z], [x0, y1, z]], [[x1, y0, z], [x1, y1, z]]], weights: [[1, 1], [1, 1]] };
     const outward: Point = [0, 0, which === 'top' ? 1 : -1];
     const uses = orient(curves.map((_, i) => ({ edge: `${id}_${prefix}${i}`, sense: 'forward' as const })), outward);
-    faces.push({ id: `${id}_${which}`, name: `${tag}.${which}`, surface, sense: senseFor(surface, outward), loops: [{ kind: 'outer', uses }] });
+    faces.push({ id: `${id}_${which}`, name: `${tag}.${which}`, surface, sense: senseFor(surface, outward), analytic: analyticPlane([x0, y0, z], outward), loops: [{ kind: 'outer', uses }] });
   }
   const brep = buildBrep({ source: { family: 'drafted-extrusion', id }, vertices, edges, bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
   // Edge names from their faces, as for any body.

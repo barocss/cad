@@ -461,7 +461,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       let closed = false, k = 0;
       for (; k < maxSteps; k++) {
         spend();
-        const pa = uvA[uvA.length - 1], pb = uvB[uvB.length - 1], x = pts[pts.length - 1], c = cross(normalOf(A, pa), normalOf(B, pb));
+        const pa = uvA[uvA.length - 1], pb = uvB[uvB.length - 1], x = pts[pts.length - 1];
+        const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb), c = cross(nA0, nB0);
         // The surfaces turn tangent: the curve ends here (its direction is undefined).
         if (len(c) < 1e-4) break;
         // (Along the march's own direction: through a point where the surfaces touch — a cylinder inside a ball, tangent
@@ -480,7 +481,15 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         for (let tries = 0; tries < 6 && !next; tries++, step /= 2) {
           const guess = add(x, scale(t, step));
           const r = onBoth(A, B, project(A, guess, pa), project(B, guess, pb), { o: guess, n: t });
-          if (r && len(sub(r.x, guess)) < step && withinTolerance(r)) { next = r; taken = step; }
+          if (!r || !(len(sub(r.x, guess)) < step) || !withinTolerance(r)) continue;
+          // Do not bridge a singular C0 cusp where a surface normal flips abruptly (e.g. stepping past a cone apex),
+          // while allowing smooth tight bends (e.g. springs and helical gears) to march normally.
+          const nA1 = normalOf(A, r.pa), nB1 = normalOf(B, r.pb);
+          if (dot(nA0, nA1) < 0.5 || dot(nB0, nB1) < 0.5) {
+            const rc = cross(nA1, nB1);
+            if (len(rc) >= 1e-4 && Math.abs(dot(unit(rc), t)) < 0.7) continue;
+          }
+          next = r; taken = step;
         }
         // No step down to 1/32 corrects onto both surfaces: the chain ends at its last point, each of which is on both
         // (checked below). Its loose end is the stitch's to close or refuse (a pipe tee's fillet tool where the ball goes

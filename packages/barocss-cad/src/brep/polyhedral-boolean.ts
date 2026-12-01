@@ -16,6 +16,8 @@
 // keeps its input face's persistent name (numbered `#k` when a name is split), and edges are named by
 // their two faces, as for prismatic solids.
 import { buildBrep, checkBrep, lineCurve, BrepError, type Brep } from './brep-core.js';
+import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
+import { attachBooleanLineage } from './brep-lineage.js';
 import { arrangementRegions, exactOrient2, exactPoint2, exactToXY, type ExactPoint2 } from './planar-arrangement.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { nameEdges } from '../features/prismatic-solid.js';
@@ -364,10 +366,11 @@ export function booleanPolyhedra(a: Brep, b: Brep, operation: PolyhedralBooleanO
     return w === 'in' ? 'flip' : null;
   };
   const kept = pieces.flatMap(p => { const k = keep(p); return k ? [{ ...p, name: p.face.name, loops: k === 'flip' ? p.loops.map(l => [...l].reverse()) : p.loops, normal: k === 'flip' ? vscale(p.face.normal, { n: -1n, d: 1n }) : p.face.normal }] : []; });
-  const result = stitch(kept, options.id ?? `boolean-${operation}`), report = checkBrep(result);
+  const opId = options.id ?? `boolean-${operation}`;
+  const result = stitch(kept, opId), report = checkBrep(result);
   // Solids that touch only along an edge or at a vertex give a non-manifold result; refuse it plainly.
   if (!report.valid) throw new BrepError('TOPOLOGY', `polyhedral Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report);
-  return result;
+  return attachBooleanLineage(result, a, b, opId, operation);
 }
 
 function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string): Brep {
@@ -444,8 +447,12 @@ function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string)
     vertices: [...points.entries()].map(([vid2, p]) => ({ id: vid2, point: p })),
     edges: edgeList,
     bodies: bodies.map(bd => ({ id: bd.id, kind: 'solid' as const, shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true,
-      faces: g.members.map(fi => ({ id: 'f' + fi, name: faceNames[fi], surface: planeSurface('p' + fi, faces[fi].normal, loopsOf[fi].flat().map(vnum)), sense: 'forward' as const,
-        loops: faceUses[fi].map((uses, li) => ({ kind: li === 0 ? 'outer' as const : 'inner' as const, uses })) })) })) })) });
+      faces: g.members.map(fi => {
+        const surf = planeSurface('p' + fi, faces[fi].normal, loopsOf[fi].flat().map(vnum));
+        const analytic = planeDescriptorFromBilinear(surf, 'forward');
+        return { id: 'f' + fi, name: faceNames[fi], surface: surf, sense: 'forward' as const, analytic,
+          loops: faceUses[fi].map((uses, li) => ({ kind: li === 0 ? 'outer' as const : 'inner' as const, uses })) };
+      }) })) })) });
 }
 /** The cuts faces fa and fb make in each other: along their planes' line, or along each other's edges when coplanar. */
 function cutPair(fa: PFace, fb: PFace): void {

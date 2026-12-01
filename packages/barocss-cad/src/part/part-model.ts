@@ -16,6 +16,7 @@
 //                    survives parameter edits that keep the topology.
 //   references       `id` (all parts of a feature) or `id/k` (part k: the sides of a split)
 import { BrepError, checkBrep, isFacetFace, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
+import { LINEAGE_PART_FEATURE_KINDS, PATTERN_PART_FEATURE_KINDS, resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, prismaticFromProfile, isPrismaticSolidError, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { unitNamedField } from '../document/unit-named.js';
 import { sampleRing, isCurvedArrangementError, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
@@ -73,7 +74,7 @@ import { boundaryBindingRefusal } from './part-boundary-refusal-internal.js';
 import {
   CadPartError, CadPartLimits, stepSizeProblem, isRecord, isMeshArray, meshArrayOk, resolvedDefinition, resolvedDefinitionTracked,
   splitBodies, empty, lineOnly, planarBrep, FACET_EXPLODE_TRIANGLES,
-  facetLimit, setFacetLimit, profiling, setProfiling, brepOf, exactVolume, faceVertices,
+  facetLimit, setFacetLimit, profiling, setProfiling, rawBrepOf, brepOf, exactVolume, faceVertices,
   obliqueHalf, facetBody, facetTriangles, splitFacets, booleanImpl, setBooleanDispatcher,
   unionAll, volumeOfSolid, affine, moveAll, rotation, rotate, sweepBrep,
 } from './part-runtime.js';
@@ -90,18 +91,36 @@ import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoop
 // ---- representation ------------------------------------------------------------------------------
 
 const representation = (s: Solid): CadPartOutput['representation'] => s.kind === 'upright' ? 'upright' : s.brep.faces.some(isFacetFace) ? 'faceted' : planarBrep(s.brep) ? 'planar' : 'curved';
+function attachPartLineageSpec(f: CadPartFeature & Record<string, unknown>, deps: readonly string[], results: ReadonlyMap<string, Result>, result: Result): Result {
+  if (result.kind !== 'solid' || !result.parts.length || !LINEAGE_PART_FEATURE_KINDS.has(f.kind)) return result;
+  const pickRef = (refVal: unknown): Part[] => {
+    if (typeof refVal !== 'string') return [];
+    const [rid, partIdx] = refVal.split('/');
+    const r = results.get(rid);
+    if (!r || r.kind !== 'solid') return [];
+    if (partIdx !== undefined) { const p = r.parts[Number(partIdx)]; return p && !empty(p.solid) ? [p] : []; }
+    return r.parts.filter(p => !empty(p.solid));
+  };
+  const explicit = [...pickRef(f.target), ...pickRef(f.tool)];
+  const inputs = explicit.length ? explicit : [...new Set(deps)].flatMap(d => { const r = results.get(d); return r?.kind === 'solid' ? r.parts.filter(p => !empty(p.solid)) : []; });
+  if (!inputs.length) return result;
+  const generatedSourceEdges = (f.kind === 'fillet' || f.kind === 'chamfer') && Array.isArray(f.edges) ? f.edges.filter((e): e is string => typeof e === 'string') : undefined;
+  const pattern = PATTERN_PART_FEATURE_KINDS.has(f.kind) || undefined;
+  const spec = { opId: f.id, opKind: f.kind, inputs, ...(generatedSourceEdges?.length ? { generatedSourceEdges } : {}), ...(pattern ? { pattern } : {}) };
+  return { kind: 'solid', parts: result.parts.map(p => ({ ...p, lineageOp: spec })) };
+}
 function partOutputId(feature: CadPartFeature, count: number, part: Part, index: number): string {
   if (feature.kind === 'frame' && feature.bends !== undefined) return `${feature.id}/${part.member?.frame?.member ?? index}`;
   return count === 1 ? feature.id : `${feature.id}/${index}`;
 }
 
 function namedFaceTargetBrep(t: Tools, target: unknown, part: Part): Brep {
-  if (part.solid.kind !== 'upright') return part.solid.brep;
+  if (part.solid.kind !== 'upright') return brepOf(part, part.solid.brep.source.id);
   const { result, author } = t.ref(target, 'target');
   if (result.kind !== 'solid' || !author) return t.fail('REFERENCE', 'A named face needs a solid target.');
   const id = partOutputId(author, result.parts.length, part, result.parts.indexOf(part)).replace('/', '_');
   // Another consumer may already have converted this upright part under its own id.
-  return part.brep?.source.id === id ? part.brep : brepOf({ solid: part.solid }, id);
+  return part.brep?.source.id === id ? part.brep : resolvePartBrepLineage(part, rawBrepOf(part, id), id, rawBrepOf);
 }
 
 /** A feature run after its stored names are checked on each target part (O19, D277). */
@@ -357,7 +376,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
         // Named results belong to their feature: equal geometry under another id has different persistent names.
         const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
         const reused = lookup(key, inputs);
-        result = reused ?? compute();
+        result = reused ?? attachPartLineageSpec(f, deps, results, compute());
         (reused ? reusedIds : evaluated).push(at);
         remember(key, inputs, result);
       }
@@ -1064,6 +1083,7 @@ function makeOutput(id: string, source: CadPartFeature, part: Part): CadPartOutp
   const brep = brepOf(part, id.replace('/', '_'));
   const output: CadPartOutput = Object.freeze({
     id, feature: source.id, representation: representation(part.solid), brep, bodyCount: brep.bodies.length,
+    ...(brep.lineage ? { lineage: brep.lineage } : {}),
     ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {})
   });
   outputState.set(output, { part, flats: new Map() });
