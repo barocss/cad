@@ -17,7 +17,8 @@ test('Print panel reports the corrected final sample, unchanged top, contours an
       top: Math.min(model.height, (layer.k + 1) * model.layerHeight.value), supports: true, printed: true };
     const html = renderToStaticMarkup(createElement(PrintPanel, { options: { layer: layer.k, layerHeight: Number(height), supports: true, printed: true },
       onOptions() {}, onDirection() {}, state: { stage: 'ready', display, count: model.count } }));
-    assert.ok(html.includes(`Layer ${count} of ${count} · bed Z ${z} mm · 1 closed contours`));
+    assert.ok(html.includes(`bed Z ${z} mm · 1 closed contours`));
+    assert.ok(html.includes(`aria-label="Selected print layer">${count} of ${count}</span>`));
     assert.ok(html.includes('Top 6.000 mm'));
     assert.match(html, new RegExp(`aria-label="Print layer"[^>]*max="${Number(count) - 1}"`));
     assert.match(html, /NOT FOR PRODUCTION/); assert.match(html, /Display mesh estimate/);

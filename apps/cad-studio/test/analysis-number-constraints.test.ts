@@ -45,7 +45,8 @@ test('Print layer height retains finite-positive native constraints and exact de
   (toggle.onChange as (event: unknown) => void)({ target: { checked: true } }); assert.deepEqual(patches.pop(), { layerHeight: 0.2 });
   props.options.layerHeight = undefined;
   const html = renderToStaticMarkup(createElement(PrintPanel, props));
-  assert.match(html, /aria-label="Print layer height \(mm\)"[^>]*disabled=""[^>]*value="0.2"/);
+  assert.doesNotMatch(html, /aria-label="Print layer height \(mm\)"/);
+  assert.match(html, /aria-label="Auto print layer height"[^>]*>auto 0\.2 mm<\/span>/);
   assert.deepEqual(doc, before);
 });
 
