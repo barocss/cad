@@ -27,7 +27,10 @@ interface Options {
 function sameOwner(a: StepOwner, b: StepOwner): boolean { return b.fresh && b.hasBody && a.doc === b.doc && a.evaluated === b.evaluated && a.shown === b.shown && a.name === b.name; }
 function profile(text: string): string {
   const schema = /FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'/.exec(text)?.[1] ?? '';
-  return schema.startsWith('AP242_') ? 'STEP AP242 · tessellated or mixed geometry · mm' : schema.startsWith('AUTOMOTIVE_DESIGN') ? 'STEP AP214 · B-rep geometry · mm' : 'STEP geometry · mm';
+  const assembly = text.includes('NEXT_ASSEMBLY_USAGE_OCCURRENCE');
+  if (schema.startsWith('AP242_')) return assembly ? 'STEP AP242 · assembly · mm' : 'STEP AP242 · tessellated or mixed geometry · mm';
+  if (schema.startsWith('AUTOMOTIVE_DESIGN')) return assembly ? 'STEP AP214 · B-rep assembly · mm' : 'STEP AP214 · B-rep geometry · mm';
+  return 'STEP geometry · mm';
 }
 export function createStepPreparation(options: Options) {
   let generation = 0, captured: StepOwner | null = null, bytes: Uint8Array | null = null;

@@ -12,7 +12,7 @@ import { faceTableFrom, rememberFaceTable } from '../assembly/faces';
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, checkOutput, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, stepProductNameHasLoss } from '@barocss/cad';
+import { BarocssError, checkOutput, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
 import { bodyMesh, canonicalSweepCapSamples, withoutNativeFaces, type DisplayEdge, type DisplayMesh } from './mesh';
 import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
 import { arcSweepDisplayMesh } from './arcSweepDisplay';
@@ -26,11 +26,11 @@ import type { Datum } from './schema/references';
 import { bodyKeyOf, partSnapshot } from './part';
 import { bodyKey } from '../doc/graph';
 import { isAnnularReplacementSource } from '../doc/validateFaceEditSources';
-import { placedBase, placedDoc } from './placedDoc';
+import { effectiveInstanceDoc, placedBase, placedDoc } from './placedDoc';
 import type { BodyRef, ModelNode, PartInstance, Side, StudioDoc } from '../doc/types';
-import { placementOf } from './placement';
+import { placementOf, rotationMatrix } from './placement';
 import { bodyKeyFor, bodyNodeOf, featureId, nodeIndexOf, serialOf } from '../doc/ids';
-import { registerPartBox, type PartBox } from './assemblyCut';
+import { cutsOf, registerPartBox, type PartBox } from './assemblyCut';
 import { boundsOf } from './bounds';
 import { evaluationKey } from './evalMemo';
 import { fastenerLinkNotes } from './fastenerLinks';
@@ -774,6 +774,8 @@ export interface StudioStepOptions {
   rootScope?: StudioStepRootScope;
   /** auto, tessellated or planar (STEP export option, R3.5). */
   meshes?: 'auto' | 'tessellated' | 'planar';
+  /** Optional STEP schema override for assembly exports ('AP214' default for B-rep; 'AP242' auto when tessellated). */
+  schema?: StepSchema;
   /** The file's time (ISO 8601, seconds), so a test or a doc writes the same bytes each time; left out: now (R7 finding). */
   timestamp?: string;
 }
@@ -823,7 +825,7 @@ export const stepDirectGeometryLoss = 'Direct curves and surfaces are not includ
 
 // These losses describe this exporter, not STEP's full format capabilities. They do not affect bytes or revision.
 function stepProfileLosses(doc: StudioDoc): string[] {
-  let history = false, parameters = false, directGeometry = false, labels = false, appearance = false, assembly = false, pmi = false, datums = false;
+  let history = false, parameters = false, directGeometry = false, bodyLabels = false, appearance = false, pmi = false, datums = false;
   const visit = (part: StudioDoc) => {
     history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh');
     parameters ||= Object.keys(part.parameters ?? {}).length > 0;
@@ -831,11 +833,10 @@ function stepProfileLosses(doc: StudioDoc): string[] {
     pmi ||= !!part.drawing;
     datums ||= !!part.references?.datums.length;
     for (const look of Object.values(part.bodies ?? {})) {
-      labels ||= !!look.name;
+      bodyLabels ||= !!look.name;
       appearance ||= !!(look.color || look.material || Object.keys(look.faces ?? {}).length);
     }
     for (const occurrence of part.instances ?? []) if (!occurrence.hidden) {
-      assembly = true; labels ||= !!occurrence.name;
       for (const look of Object.values(occurrence.looks ?? {})) appearance ||= !!(look.color || look.material || Object.keys(look.faces ?? {}).length);
       visit(occurrence.doc);
     }
@@ -845,8 +846,7 @@ function stepProfileLosses(doc: StudioDoc): string[] {
     ...(history ? ['Native feature history is not included; STEP contains the resulting geometry.'] : []),
     ...(parameters ? ['Native parameters and expressions are not included.'] : []),
     ...(directGeometry ? [stepDirectGeometryLoss] : []),
-    ...(assembly ? ['Visible placed parts are flattened at their placements; assembly hierarchy and shared definitions are not included.'] : []),
-    ...(labels ? ['User body and occurrence labels are not included; the file/product name and generated face names are separate.'] : []),
+    ...(bodyLabels ? ['User body and occurrence labels are not included; the file/product name and generated face names are separate.'] : []),
     ...(appearance ? ['Body, face and occurrence colours and materials are not included.'] : []),
     ...(pmi ? ['Drawing sheets, dimensions, annotations and semantic PMI are not included.'] : []),
     ...(datums ? ['Named reference datums and their coordinate systems are not included.'] : []),
@@ -855,61 +855,198 @@ function stepProfileLosses(doc: StudioDoc): string[] {
 
 /**
  * The part (and its shown instances) as one STEP file (R7.3c: the model level's one STEP function; the kernel's is
- * exportStep(breps, options)). Bodies with the `infill` role (O60: a print lattice) are left out — STEP stays the exact
- * part — and `omitted` says so; 3MF and the mass keep them. A band surface's sheet (B2) is left out likewise, named in `omitted`. No body to write is refused (NO_BODY); the kernel's own
- * refusal while writing is passed through.
+ * exportStep(breps, options) for single parts and exportStepAssembly(...) for multi-level assemblies). Bodies with the
+ * `infill` role (O60: a print lattice) are left out — STEP stays the exact part — and `omitted` says so; 3MF and the
+ * mass keep them. A band surface's sheet (B2) is left out likewise, named in `omitted`. No body to write is refused
+ * (NO_BODY); the kernel's own refusal while writing is passed through.
  */
 export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): StudioStep {
-  const { name, meshes, rootScope = 'all' } = options;
+  const { name, meshes, rootScope = 'all', schema } = options;
   if (rootScope !== 'all' && rootScope !== 'visible') throw refusal('VALUE', 'Select a valid STEP root body scope.');
-  const breps: Brep[] = [], left: string[] = [], sheets: string[] = [];
+  const rootBreps: Brep[] = [], left: string[] = [], sheets: string[] = [];
   const scope: StudioStepScope = { rootBodies: 0, hiddenRootBodies: 0, placedBodies: 0, occurrences: 0, nativeBodies: 0 };
   let excludedHiddenRootBodies = 0;
-  const take = (d: StudioDoc, outputs: CadPartSnapshot['outputs'], prefix: string) => {
-    for (const o of outputs) {
+
+  const collectOwnOutputs = (d: StudioDoc, keyPrefix: string, displayPrefix: string, isRoot: boolean): { breps: Brep[]; outputs: number; nativeBodies: number } => {
+    const own: Brep[] = [];
+    let outputs = 0, nativeBodies = 0;
+    for (const o of snapshotOf(d).outputs) {
       const at = keyed(o.id, d.nodes), r = at.ref;
-      if (r && d.nodes[r.node]?.kind === 'band-surface') sheets.push(`${prefix}${bodyKeyOf(o.id, d.nodes)}`);
-      else if (r && roleOf(d.nodes[r.node])) left.push(`${prefix}${bodyKeyOf(o.id, d.nodes)}`);
+      if (r && d.nodes[r.node]?.kind === 'band-surface') sheets.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
+      else if (r && roleOf(d.nodes[r.node])) left.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
       else {
         const look = r && /^b\d+(_.+)?$/.test(at.key) ? bodyKey(bodyLookRef(d.nodes, r), d.nodes) : at.key;
         const hidden = !!d.bodies?.[look]?.hidden;
-        if (rootScope === 'visible' && hidden) { excludedHiddenRootBodies++; continue; }
+        if (isRoot && rootScope === 'visible' && hidden) { excludedHiddenRootBodies++; continue; }
         const label = d.bodies?.[look]?.name;
-        requireStepGeometry(o.brep, `${prefix}${label ? label + ' ' : ''}(${at.key})`, !!r && d.nodes[r.node]?.kind === 'scale');
-        breps.push(o.brep);
-        scope.rootBodies++; scope.nativeBodies += o.brep.bodies.length;
-        if (hidden) scope.hiddenRootBodies++;
+        requireStepGeometry(o.brep, `${displayPrefix}${label ? label + ' ' : ''}(${keyPrefix}${at.key})`, !!r && d.nodes[r.node]?.kind === 'scale');
+        own.push(o.brep);
+        outputs++;
+        nativeBodies += o.brep.bodies.length;
+        if (isRoot) {
+          scope.rootBodies++;
+          scope.nativeBodies += o.brep.bodies.length;
+          if (hidden) scope.hiddenRootBodies++;
+        }
       }
     }
+    return { breps: own, outputs, nativeBodies };
   };
-  take(doc, snapshotOf(doc).outputs, '');
-  // (O10: a copy's body by its origin node — its role and key the instance's own, not a placement transform's.)
-  for (const inst of doc.instances ?? []) if (!inst.hidden) {
-    const placed = placedDoc(inst, doc), base = placedBase(inst, doc);
-    let included = false;
-    for (const o of placedOutputs(inst, placed, doc)) {
-      const at = originNode(o.id, placed, base);
-      if (at !== undefined && roleOf(base.nodes[at])) left.push(`${inst.id}/${bodyKeyFor(base.nodes, at)}`);
-      else {
-        const key = at === undefined ? o.id : bodyKeyFor(base.nodes, at);
-        const look = at === undefined ? key : bodyKey(bodyLookRef(base.nodes, { node: at, side: 'solid' }), base.nodes);
-        const label = base.bodies?.[look]?.name;
-        requireStepGeometry(o.brep, `${inst.name || inst.id} / ${label ? label + ' ' : ''}(${inst.id}/${key})`, at !== undefined && base.nodes[at]?.kind === 'scale');
-        breps.push(o.brep);
-        included = true;
-        scope.placedBodies++; scope.nativeBodies += o.brep.bodies.length;
+
+  rootBreps.push(...collectOwnOutputs(doc, '', '', true).breps);
+
+  // Build hierarchical STEP assembly definitions without flattening when visible placed occurrences exist.
+  const definitions: StepAssemblyDefinition[] = [];
+  const usedDefIds = new Set<string>();
+  const allocDefId = (preferred: string): string => {
+    const base = preferred || 'part';
+    if (!usedDefIds.has(base)) { usedDefIds.add(base); return base; }
+    let k = 2;
+    while (usedDefIds.has(`${base}#${k}`)) k++;
+    const unique = `${base}#${k}`;
+    usedDefIds.add(unique);
+    return unique;
+  };
+  const rootDefId = allocDefId(name || 'assembly');
+
+  interface CachedDef {
+    readonly definitionId: string | null;
+    readonly placedBodies: number;
+    readonly nativeBodies: number;
+  }
+  const defCache = new Map<string, CachedDef>();
+  const allUniqueBreps: Brep[] = [...rootBreps];
+
+  const collectOccurrence = (inst: PartInstance, parent: StudioDoc, pathPrefix: string, displayPrefix: string): CachedDef => {
+    if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) {
+      throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
+    }
+    const cuts = cutsOf(inst, parent);
+    if (cuts.length > 0) {
+      // Assembly cuts modify this specific occurrence's geometry relative to its shared base definition.
+      const base = placedBase(inst, parent);
+      const cutOwn = collectOwnOutputs(base, pathPrefix, displayPrefix, false);
+      if (!cutOwn.breps.length) return { definitionId: null, placedBodies: 0, nativeBodies: 0 };
+      const defId = allocDefId(`${inst.part?.id ?? inst.id}_cut`);
+      const defName = inst.part?.source ?? inst.name ?? defId;
+      definitions.push({
+        id: defId,
+        name: defName,
+        ...(inst.part?.rev ? { revision: inst.part.rev } : {}),
+        breps: cutOwn.breps,
+        occurrences: [],
+      });
+      allUniqueBreps.push(...cutOwn.breps);
+      return { definitionId: defId, placedBodies: cutOwn.outputs, nativeBodies: cutOwn.nativeBodies };
+    }
+
+    const effective = effectiveInstanceDoc(inst, parent);
+    const docHash = revisionOf(effective);
+    const shareKey = inst.part?.id ? `part:${inst.part.id}\0${inst.part.rev}\0${docHash}` : `doc:${docHash}`;
+    const cached = defCache.get(shareKey);
+    if (cached) return cached;
+
+    const own = collectOwnOutputs(effective, pathPrefix, displayPrefix, false);
+    const childOccurrences: StepAssemblyOccurrence[] = [];
+    let childPlacedBodies = 0;
+    let childNativeBodies = 0;
+
+    for (const child of effective.instances ?? []) {
+      if (child.hidden) continue;
+      const sub = collectOccurrence(child, effective, `${pathPrefix}${child.id}/`, `${displayPrefix}${child.name || child.id} / `);
+      if (sub.definitionId && sub.placedBodies > 0) {
+        const m = rotationMatrix(child.rotation);
+        childOccurrences.push({
+          id: child.id,
+          name: child.name || child.id,
+          definitionId: sub.definitionId,
+          placement: {
+            matrix: [m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]],
+            offset: [child.position[0], child.position[1], child.position[2]],
+          },
+        });
+        childPlacedBodies += sub.placedBodies;
+        childNativeBodies += sub.nativeBodies;
       }
     }
-    if (included) scope.occurrences++;
+
+    const totalPlacedBodies = own.outputs + childPlacedBodies;
+    const totalNativeBodies = own.nativeBodies + childNativeBodies;
+    if (totalPlacedBodies === 0) {
+      const emptyResult: CachedDef = { definitionId: null, placedBodies: 0, nativeBodies: 0 };
+      defCache.set(shareKey, emptyResult);
+      return emptyResult;
+    }
+
+    const defId = allocDefId(inst.part?.id ?? inst.id);
+    const defName = inst.part?.source ?? (inst.part?.id ? inst.name || inst.part.id : inst.name || defId);
+    definitions.push({
+      id: defId,
+      name: defName,
+      ...(inst.part?.rev ? { revision: inst.part.rev } : {}),
+      breps: own.breps,
+      occurrences: childOccurrences,
+    });
+    allUniqueBreps.push(...own.breps);
+
+    const entry: CachedDef = { definitionId: defId, placedBodies: totalPlacedBodies, nativeBodies: totalNativeBodies };
+    defCache.set(shareKey, entry);
+    return entry;
+  };
+
+  const rootOccurrences: StepAssemblyOccurrence[] = [];
+  for (const inst of doc.instances ?? []) {
+    if (inst.hidden) continue;
+    const sub = collectOccurrence(inst, doc, `${inst.id}/`, `${inst.name || inst.id} / `);
+    if (sub.definitionId && sub.placedBodies > 0) {
+      const m = rotationMatrix(inst.rotation);
+      rootOccurrences.push({
+        id: inst.id,
+        name: inst.name || inst.id,
+        definitionId: sub.definitionId,
+        placement: {
+          matrix: [m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]],
+          offset: [inst.position[0], inst.position[1], inst.position[2]],
+        },
+      });
+      scope.placedBodies += sub.placedBodies;
+      scope.nativeBodies += sub.nativeBodies;
+      scope.occurrences++;
+    }
   }
-  if (!breps.length) {
+
+  if (!rootBreps.length && !rootOccurrences.length) {
     if (excludedHiddenRootBodies) throw refusal('NO_BODY', 'There are no visible root or placed bodies to export.');
     throw refusal('NO_BODY', sheets.length && !left.length ? `Only band sheets: STEP of band sheets is not supported yet, and there is no other body to export (${sheets.join(', ')}).` : left.length ? 'Only infill bodies: STEP carries the exact part, and there is none to export.' : 'There is no body to export.');
   }
   if (rootScope === 'visible') scope.excludedHiddenRootBodies = excludedHiddenRootBodies;
-  const nativeNameLosses = stepNativeNameLosses(breps);
+
+  const nativeNameLosses = stepNativeNameLosses(allUniqueBreps);
   // (O9: the header names the source revision the file was made from.)
-  const source = revisionOf(doc), text = exportStep(breps, { name, description: ['BaroCSS CAD part', `source revision ${source}`], ...(meshes ? { meshes } : {}), ...(options.timestamp ? { timestamp: options.timestamp } : {}) });
+  const source = revisionOf(doc);
+  const text = rootOccurrences.length > 0
+    ? exportStepAssembly(
+        {
+          rootId: rootDefId,
+          definitions: [
+            { id: rootDefId, name, breps: rootBreps, occurrences: rootOccurrences },
+            ...definitions,
+          ],
+        },
+        {
+          name,
+          description: ['BaroCSS CAD part', `source revision ${source}`],
+          ...(meshes ? { meshes } : {}),
+          ...(schema ? { schema } : {}),
+          ...(options.timestamp ? { timestamp: options.timestamp } : {}),
+        },
+      )
+    : exportStep(rootBreps, {
+        name,
+        description: ['BaroCSS CAD part', `source revision ${source}`],
+        ...(meshes ? { meshes } : {}),
+        ...(options.timestamp ? { timestamp: options.timestamp } : {}),
+      });
   const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc), ...stepNameLosses(name), ...nativeNameLosses];
   // This inspects only our writer's fixed record; text() removes newlines from names.
   // A quoted product name therefore cannot forge a whole bbox record.

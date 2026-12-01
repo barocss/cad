@@ -53,6 +53,27 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
           if ('error' in d) { if (d.error !== 'stopped') setToast({ title: 'Could not read this mesh', hint: d.error, detail: '' }); return; }
           if (!d.closed || d.degenerate || d.duplicates || d.selfIntersections) { setRepairAsk({ owner: ownership, mode: 'import', name, format: 'STEP', unit: 'mm', positions, indices, diagnosis: d, steps: DEFAULT_REPAIR, result: null }); return; }
         }
+        // Preserve multi-level STEP assembly definitions, instances and placements without flattening (#805).
+        setStage('reading the assembly');
+        const assembly = await engine.stepAssembly(step, name);
+        if (!ownership.isCurrent()) return;
+        setStage(null);
+        if (assembly && 'error' in assembly) {
+          if (assembly.error !== 'stopped') setToast({ title: 'Could not open this file', hint: `The kernel can’t read it as STEP: ${assembly.error}. Your part is unchanged.`, detail: assembly.error });
+          return;
+        }
+        if (assembly) {
+          onOpened(assembly.doc, name, () => {
+            const placedCount = assembly.leafOccurrenceCount || assembly.solidCount;
+            const defCount = assembly.partDefinitionCount;
+            setToast({
+              title: 'STEP assembly opened',
+              hint: `${placedCount} placed part${placedCount === 1 ? '' : 's'} (${defCount} definition${defCount === 1 ? '' : 's'}), ${assembly.schema}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(assembly.volume, Math.round(assembly.volume).toLocaleString('en-US'))} mm³ in all. Assembly hierarchy, shared definitions and placements preserved; colours and body labels omitted.`,
+              detail: '',
+            });
+          });
+          return;
+        }
         // Read it before replacing the current part: a file the kernel cannot read keeps the part. Read
         // solid by solid, so that a file holding several opens as that many bodies.
         setStage('reading the solids');
