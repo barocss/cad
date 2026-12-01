@@ -228,7 +228,7 @@ test('outside text strokes expose face containment and actionable placement help
   if (result.ok) return;
   assert.equal(result.error.code, 'GEOMETRY');
   assert.equal(result.error.title, 'Text relief extends outside the selected face');
-  assert.match(result.error.hint, /Baseline X.*Baseline Y.*Em size/);
+  assert.match(result.error.hint, /Baseline X\/Y or Em size/);
   assert.match(result.error.detail, /^profile relief (?:component|exact containment) leaves the selected cap or target material$/);
   assert.deepEqual(doc, before);
 });

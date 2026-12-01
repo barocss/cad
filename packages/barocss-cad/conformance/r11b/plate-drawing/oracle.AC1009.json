@@ -95,7 +95,7 @@
     "layer": "TEXT",
     "rotationDeg": 0,
     "style": "BC_TEXT",
-    "text": "64 ±0.1",
+    "text": "64 \u00b10.1",
     "type": "TEXT"
    }
   ],
@@ -372,7 +372,7 @@
     "layer": "TEXT",
     "rotationDeg": 0,
     "style": "BC_TEXT",
-    "text": "Ø8 H7",
+    "text": "\u00d88 H7",
     "type": "TEXT"
    }
   ],
@@ -711,7 +711,7 @@
     "layer": "TEXT",
     "rotationDeg": 0,
     "style": "BC_TEXT",
-    "text": "90°",
+    "text": "90\u00b0",
     "type": "TEXT"
    }
   ],
@@ -943,7 +943,7 @@
     "layer": "TEXT",
     "rotationDeg": 0,
     "style": "BC_BOLD",
-    "text": "PLATE 64 × 32",
+    "text": "PLATE 64 \u00d7 32",
     "type": "TEXT"
    },
    {
@@ -1474,11 +1474,11 @@
   {
    "a": [
     187.5,
-    106.13809573402366
+    98.13809573402366
    ],
    "b": [
     187.5,
-    98.13809573402366
+    106.13809573402366
    ],
    "layer": "HIDDEN",
    "type": "LINE"
@@ -2808,7 +2808,7 @@
    "layer": "TEXT",
    "rotationDeg": 0,
    "style": "BC_TEXT",
-   "text": "MATERIAL: AL 6061 (Ø ± °)",
+   "text": "MATERIAL: AL 6061 (\u00d8 \u00b1 \u00b0)",
    "type": "TEXT"
   },
   {
@@ -3445,7 +3445,7 @@
    "layer": "TEXT",
    "rotationDeg": 0,
    "style": "BC_TEXT",
-   "text": "SECTION A–A",
+   "text": "SECTION A\u2013A",
    "type": "TEXT"
   }
  ],

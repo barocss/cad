@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { friendly, friendlyCause } from '../src/engine/errors';
 const title='Shell does not support this face';
 const suffix=' is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet';
-const hint=(face:string)=>`Shell cannot offset face ${face} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`;
+const hint=(face:string)=>`Shell cannot offset face ${face} here (not a Wall thickness error). Cancel and Shell before finishing features.`;
 test('exact unsupported native Shell face is distinguished from Wall thickness without inventing its owner',()=>{
  for(const face of ['n2.face#1','imported.face7','face-42']) for(const prefix of ['', 'shell: ']) {
   const detail=`[SHELL_FACE_KIND] ${prefix}face ${face}${suffix}`;

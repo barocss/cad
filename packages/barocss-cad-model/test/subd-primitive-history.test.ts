@@ -33,7 +33,7 @@ test('creation refuses malformed counts, dimensions and overflowing coordinates 
     const cmd = primitives.find(c => c.id === kind)!, ctx = context(emptyDoc()), defaults = cmd.defaults!(ctx);
     const patches: Values[] = [{ nu: 1e12 }, { nu: 4.5 }, { nu: Infinity }, { r: NaN }, { x: '' }, { x: Number.MAX_VALUE }, { r: -1 }];
     for (const patch of patches)
-      assert.throws(() => cmd.build!(ctx, { ...defaults, ...patch }), /SubD primitive/);
+      assert.throws(() => cmd.build!(ctx, { ...defaults, ...patch }), { code: 'PRIMITIVE_SIZE' });
   }
 });
 test('legacy, manual cage edits and malformed unbounded recipes never regain primitive editing', () => {

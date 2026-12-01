@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
-import { emptyDoc, type ModelNode } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, type ModelNode } from '@barocss/cad-model/doc';
 import { splitFieldLabel } from '../src/ui/fieldLabel';
 import { NodeEditor } from '../src/ui/NodeEditor';
 import { MeshCircleInspector } from '../src/ui/MeshCircleInspector';

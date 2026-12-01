@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { rectanglePart, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { runTool, type ChatState } from '../src/chat/tools';
-import { commands } from '../src/app/commands';
+import { commands, givenValues, type Ctx } from '../src/app/commands';
 import { SAMPLE_SIZES, withSampleRows } from './person-file';
 
 const evaluate = async (doc: StudioDoc) => evaluateDoc(doc, 1);
@@ -68,6 +68,23 @@ test('O20: a fastener keeps a given length; one its size does not come in is ref
   assert.match(JSON.stringify(ok.state.doc), /20/);
 });
 
+test('O20: draft, extrude, linear-pattern, offset-face and sweep-curve keep given values over derived defaults', async () => {
+  const doc = cube(), s = await stateOf(doc), b = s.bodies[0].key;
+  const draftNode = await added(doc, { command: 'draft', faces: ['n1.side0'], values: { pull: 'z', neutralMode: 'fixed', neutral: -2, deg: 5 } }) as { neutral?: number; angle?: number };
+  assert.equal(draftNode.neutral, -2);
+  assert.equal(draftNode.angle, 5);
+  const pat = await runTool(s, 'run_command', { command: 'linear-pattern', bodies: [b], values: { distanceMode: 'span', spacing: 15, span: 50, count: 3 } }, evaluate);
+  assert.ok(!pat.isError, pat.content);
+  assert.equal(pat.state.bodies[0].mesh.bounds.max[0], 60);
+  const ctx: Ctx = { doc, bodies: s.bodies, selection: { faces: [], edges: [], bodies: [0] } };
+  const offset = commands.find(c => c.id === 'offset-face')!;
+  assert.equal(givenValues(offset, ctx, { d: 2, offsetMode: 'to-plane', planeBody: b, planeFace: 'n1.top' }, { offsetMode: 'distance', planeFace: 'n1.top' }).planeFace, 'n1.top');
+  const extrude = commands.find(c => c.id === 'extrude')!;
+  assert.equal(givenValues(extrude, ctx, { h: 8, depth: 'to-face', endBody: b, endFace: 'n1.top' }, { depth: 'distance', endFace: 'n1.top' }).endFace, 'n1.top');
+  const sweep = commands.find(c => c.id === 'sweep-curve')!;
+  assert.equal(givenValues(sweep, ctx, { representation: 'faceted', op: 'new' }, { representation: 'faceted', op: 'join' }).op, 'join');
+});
+
 test('O20: the audit — every command with a derive is one of those tested here', () => {
-  assert.deepEqual(commands.filter(c => c.derive).map(c => c.id).sort(), ['fastener', 'hole', 'mirror', 'move', 'split']);
+  assert.deepEqual(commands.filter(c => c.derive).map(c => c.id).sort(), ['draft', 'extrude', 'fastener', 'hole', 'linear-pattern', 'mirror', 'move', 'offset-face', 'split', 'sweep-curve']);
 });

@@ -256,6 +256,28 @@ export function placeShortLinearText(groups: MarkGroup[], dimensions: readonly R
       if (ownRulerClash && amount > 0 && (!aboveTop || box[3] + LINEAR_LABEL_CLEAR <= v.box[1])
         && !labelBlocked(box, relevant, layout.frame, true)) best = alternate;
     }
+    if (!best && plain && r.dim.auto && !r.dim.basic && !r.dim.tol && !payload.groups.length && !inside) {
+      const rulerInk = payload.fixed.filter(m => (m.kind === 'line' && m.role === 'dimension') || (m.kind === 'fill' && m.head));
+      const rulerBox = joinedLabelRect(rulerInk);
+      const liftAxis = dot2(textUp(axis), outward) >= 0 ? textUp(axis) : outward;
+      const liftClear = LINEAR_LABEL_CLEAR * (Math.abs(liftAxis[0]) + Math.abs(liftAxis[1]));
+      const liftAmt = Math.max(0, labelProjection(rulerBox, liftAxis)[1] + liftClear - labelProjection(payload.box, liftAxis)[0]);
+      const baseLift: XY = [liftAxis[0] * liftAmt, liftAxis[1] * liftAmt];
+      const lifted = shiftedLabelRect(payload.box, baseLift), le = labelProjection(lifted, axis), hf = labelProjection(joinedLabelRect(heads), axis);
+      const extSpan = Math.max(2 * p.arrowLength, Math.abs(labelProjection(rulerBox, axis)[1] - labelProjection(rulerBox, axis)[0]) / 2);
+      const sideCandidates: XY[] = [
+        add(baseLift, axis, labelBoundary(Math.min(0, hf[0] - axisClear - le[1]), false, lifted, axis, liftAxis, relevant)),
+        add(baseLift, axis, labelBoundary(Math.max(0, hf[1] + axisClear - le[0]), true, lifted, axis, liftAxis, relevant)),
+      ];
+      for (const cand of sideCandidates) {
+        const shift = Math.abs(dot2(cand, axis));
+        const sq = dot2(cand, cand);
+        if (!Number.isFinite(sq) || shift > extSpan + (le[1] - le[0]) || sq >= bestDistance - LABEL_NUMERIC_EPS) continue;
+        if (!labelBlocked(shiftedLabelRect(payload.box, cand), relevant, layout.frame, true)) {
+          best = cand; bestConnector = null; bestDistance = sq;
+        }
+      }
+    }
     if (best) { commitLabelTranslation(payload, best); if (bestConnector) payload.own.marks.push(bestConnector); }
     else if (aboveTop && plain && r.dim.auto && r.dim.count !== undefined && !r.dim.basic && !payload.groups.length && r.dim.tol?.kind === 'symmetric') {
       const crossesExtension = payload.fixed.some(m => m.kind === 'line' && m.role === 'extension'

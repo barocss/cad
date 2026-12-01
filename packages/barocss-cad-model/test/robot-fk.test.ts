@@ -122,7 +122,7 @@ test('the preview: instances moved on copies, the evaluated bodies untouched; no
   const r = await evaluate(inst.doc); assert.ok(r.ok);
   const { placeBody } = await import('../src/engine/evaluate'), { rotationMatrix } = await import('../src/engine/placement');
   const placed = r.bodies.map(b => placeBody({ ...b, mesh: { ...b.mesh, positions: b.mesh.positions.slice(), normals: b.mesh.normals.slice(), edgeLines: b.mesh.edgeLines.slice() } }, rotationMatrix(inst.rotation), inst.position));
-  const before = Float32Array.from(placed[0].mesh.positions), t = treeOf(doc);
+  const before = placed[0].mesh.positions.slice(), t = treeOf(doc);
   const home = posedInstances([{ id: 'arm', bodies: placed }], forwardKinematics(t, {}));
   assert.equal(home[0].bodies, placed, 'at home the same bodies');
   const turned = posedInstances([{ id: 'arm', bodies: placed }], forwardKinematics(t, { 'base~arm': Math.PI }));
