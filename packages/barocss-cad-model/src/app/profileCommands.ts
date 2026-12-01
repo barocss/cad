@@ -14,6 +14,7 @@ import type { BodyRef, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '
 import type { Vec3 } from '../engine/mesh';
 import { toLocal, toWorld } from '../sketch/plane';
 import { boundParameters, framedLoftSections, loftSections, pickedSketches, planeOf, profileMiddle, twoGuideLoftSections } from './profiles';
+import { resolveSelectionLoftSections } from './faceLoft';
 import { copyLoftGuide } from './loftGuides';
 import { ruledTurnCommand, smoothScrewCommand, smoothTurnCommand } from './ruledTurnCommand';
 import { faceProfile } from './faceProfile';
@@ -582,14 +583,47 @@ function loftGuideField(ctx: Ctx, second = false): Field {
 
 export const loftCommand: Command = {
   id: 'loft', label: 'Loft', icon: 'cad-loft', group: 'create', keywords: 'taper transition blend sections ruled',
-  hint: 'A solid through two or more sketches on parallel planes (Shift-click to pick them)',
-  available: ctx => { const picked = ctx.selection.sketches ?? []; if (picked.length < 2) return no('Pick two or more finished sketches on parallel planes (Shift-click).'); const s = attempt(() => loftSections(loftSourceNodes(ctx), picked, ctx.doc.parameters)); return 'error' in s ? no(s.error) : ok; },
-  fields: (ctx, values) => [loftGuideField(ctx),
-    ...([2, 3].includes(ctx.selection.sketches?.length ?? 0) ? [loftGuideField(ctx, true)] : []),
-    ...(!values?.guide && !values?.guideB && (ctx.selection.sketches?.length ?? 0) >= 3
-      ? [{ key: 'smooth', label: 'Smooth (through the middle sections)', kind: 'choice' as const, options: [{ value: 'no', label: 'Ruled' }, { value: 'yes', label: 'Smooth' }] }] : [])],
+  hint: 'A solid through two or more solid flat faces or sketches on planes (Shift-click to pick them)',
+  available: ctx => {
+    if (ctx.selection.faces.length) {
+      const s = attempt(() => resolveSelectionLoftSections(ctx, loftSourceNodes(ctx), ctx.doc.parameters)!);
+      return 'error' in s ? no(s.error) : ok;
+    }
+    const picked = ctx.selection.sketches ?? [];
+    if (picked.length < 2) return no('Pick two or more solid flat faces or finished sketches (Shift-click).');
+    const s = attempt(() => loftSections(loftSourceNodes(ctx), picked, ctx.doc.parameters));
+    return 'error' in s ? no(s.error) : ok;
+  },
+  fields: (ctx, values) => {
+    const faceCount = ctx.selection.faces.length;
+    const sketchCount = ctx.selection.sketches?.length ?? 0;
+    if (faceCount > 0) {
+      return faceCount + sketchCount >= 3
+        ? [{ key: 'smooth', label: 'Smooth (through the middle sections)', kind: 'choice' as const, options: [{ value: 'no', label: 'Ruled' }, { value: 'yes', label: 'Smooth' }] }]
+        : [];
+    }
+    return [loftGuideField(ctx),
+      ...([2, 3].includes(sketchCount) ? [loftGuideField(ctx, true)] : []),
+      ...(!values?.guide && !values?.guideB && sketchCount >= 3
+        ? [{ key: 'smooth', label: 'Smooth (through the middle sections)', kind: 'choice' as const, options: [{ value: 'no', label: 'Ruled' }, { value: 'yes', label: 'Smooth' }] }] : [])];
+  },
   defaults: () => ({ smooth: 'no', guide: '', guideB: '' }),
   steps: (ctx, values) => {
+    if (ctx.selection.faces.length) {
+      const resolved = attempt(() => resolveSelectionLoftSections(ctx, loftSourceNodes(ctx), ctx.doc.parameters)!);
+      if ('error' in resolved) {
+        return [{ label: 'Sections', text: resolved.error, done: false }];
+      }
+      const order = resolved.sections.map(sec => sec.label);
+      const modeText = resolved.mode === 'framed'
+        ? `Ruled · ${order.length} angled sections`
+        : `${order.length >= 3 && values.smooth === 'yes' ? 'Smooth' : 'Ruled'} · ${order.length} sections`;
+      return [
+        ...boundStep(ctx),
+        { label: 'Sections', text: order.join(' → ') + (resolved.mode === 'z' ? ' (station order)' : ' (picked order)'), done: true },
+        { label: 'Mode', text: modeText, done: order.length >= 2 },
+      ];
+    }
     if (values.guideB) {
       const picked = ctx.selection.sketches ?? [];
       const sections = attempt(() => twoGuideLoftSections(loftSourceNodes(ctx), picked, ctx.doc.parameters));
@@ -622,6 +656,21 @@ export const loftCommand: Command = {
     ];
   },
   build: (ctx, v) => {
+    if (ctx.selection.faces.length) {
+      const s = resolveSelectionLoftSections(ctx, loftSourceNodes(ctx), ctx.doc.parameters)!;
+      if ('error' in s) throw refusal('LOFT_SECTIONS', s.error);
+      let doc = ctx.doc;
+      const at: number[] = [];
+      for (const sec of s.sections) { doc = withNode(doc, sec.node); at.push(doc.nodes.length - 1); }
+      return withNode(doc, {
+        kind: 'loft',
+        sections: s.mode === 'framed'
+          ? s.sections.map((sec, k) => ({ sketch: at[k], frame: sec.frame }))
+          : s.sections.map((sec, k) => ({ sketch: at[k], z: sec.z })),
+        ...(s.from.length ? { from: s.from } : {}),
+        ...(s.mode === 'z' && v.smooth === 'yes' && s.sections.length > 2 ? { smooth: true } : {}),
+      });
+    }
     if (v.guideB !== undefined && v.guideB !== '') {
       const picked = ctx.selection.sketches ?? [];
       if ((picked.length !== 2 && picked.length !== 3) || v.smooth === 'yes')

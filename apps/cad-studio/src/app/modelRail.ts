@@ -6,6 +6,7 @@ const findCmd = (id: string) => commands.find(command => command.id === id)!;
 const sketch = findCmd('sketch');
 const extrude = findCmd('extrude');
 const revolve = findCmd('revolve');
+const loft = findCmd('loft');
 const hole = findCmd('hole');
 const fillet = findCmd('fillet');
 const chamfer = findCmd('chamfer');
@@ -70,13 +71,19 @@ export interface ContextualActionChip {
 export function contextualActionChips(ctx: Ctx, current: boolean): ContextualActionChip[] {
   if (!current || ctx.direct?.length) return [];
   const { faces, edges, bodies, vertices, sketches } = ctx.selection;
-  if (sketches?.length) return [];
 
   const chips: ContextualActionChip[] = [];
   const pushIfAvailable = (cmd: Command | undefined, label = cmd?.label ?? '') => {
     if (!cmd) return;
     if (cmd.available(ctx).ok) chips.push({ command: cmd, label });
   };
+
+  if (sketches?.length) {
+    if (faces.length >= 1 && !edges.length && !bodies.length && !vertices?.length) {
+      pushIfAvailable(loft, 'Loft');
+    }
+    return chips;
+  }
 
   // Two vertices or vertex+edge across two bodies -> Snap Move
   if (vertices?.length) {
@@ -87,10 +94,13 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Two faces across two bodies -> Align
-  if (!edges.length && !bodies.length && faces.length === 2 && faces[0].body !== faces[1].body) {
-    pushIfAvailable(align, 'Align');
-    return chips;
+  // Two faces across two bodies -> Align; two or more flat faces -> Loft
+  if (!edges.length && !bodies.length && faces.length >= 2) {
+    if (faces.length === 2 && faces[0].body !== faces[1].body) {
+      pushIfAvailable(align, 'Align');
+    }
+    pushIfAvailable(loft, 'Loft');
+    if (chips.length) return chips;
   }
 
   // Single face selected -> Sketch, Hole, Offset face, Shell

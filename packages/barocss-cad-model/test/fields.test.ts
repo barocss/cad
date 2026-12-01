@@ -27,6 +27,7 @@ function full(): StudioDoc {
   const nodes = base.nodes.map((n, i) => i === 3 ? { ...n, ...extras } as ModelNode : n);
   const values: { [K in DocField]-?: NonNullable<StudioDoc[K]> } = {
     format: 'barocss-cad-model', schema: 3, nextId: base.nextId!, units: 'mm', parameters: { w: 40 },
+    drivenDimensions: { box_height: { kind: 'edge-length', target: { body: { node: 1, side: 'solid' }, edge: 'n1.side0|n1.side1' } } },
     rowSources: { version: 1, rows: [] },
     printPreview: { version: 1, layer: 0, layerHeight: 0.15, supports: false, printed: true },
     configurations: { big: { w: 60 } }, variability: { version: 1, inputs: [{ name: 'width', type: 'number', unit: 'mm', default: 40, bindings: [{ to: 'parameter', part: 'base', parameter: 'w' }] }], variants: [{ name: 'wide', values: { width: 60 } }] }, pendingParts: { p: { doc: rectanglePart(5, 5, 5), rev: 'A', name: 'P' } },

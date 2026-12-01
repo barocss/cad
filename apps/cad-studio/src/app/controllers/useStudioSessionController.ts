@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Values } from '@barocss/cad-model/app/commands';
+import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { bodyName, lookOf, withLook } from '@barocss/cad-model/app/bodies';
 import { setInstanceLook } from '@barocss/cad-model/assembly';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
@@ -7,9 +7,10 @@ import { placeReference, readReferences } from '@barocss/cad-model/chat/referenc
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
-import { emptyDoc, prefixDoc, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, prefixDoc, type DrivenDimensionSpec, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
 import { withParameters } from '@barocss/cad-model/engine/parameters';
+import { evaluateDrivenDimensionsFromBodies, type ParameterUsage } from '@barocss/cad-model/engine/drivenDimensions';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
 import type { BodyResult, ProjectedCurveResult } from '@barocss/cad-model/engine/evaluate';
@@ -18,6 +19,7 @@ import { defaultRender, type RenderSettings } from '@barocss/cad-model/engine/re
 import { resolveShopRows } from '@barocss/cad-model/engine/shopRows';
 import { loadUserLibraries, setLibraryStore } from '@barocss/cad-model/library/libraries';
 import { processProfile } from '@barocss/cad-model/library/materials';
+import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
 import { sketchDxf } from '@barocss/cad-model/sketch/dxf';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { pickPlacedPart } from '../../assembly/groundSelection';
@@ -246,6 +248,13 @@ export function useStudioSessionController() {
   const { chatRowFiles, chatSelection } = aiRefs;
 
   const engine = useMemo(() => new EngineClient(), []);
+  const [pendingSketchLaunch, setPendingSketchLaunch] = useState<{
+    cmd: Command;
+    initial?: Values;
+    empty: boolean;
+    expectedDoc: StudioDoc;
+    sketchIndex?: number;
+  } | null>(null);
   const workerFailureHandler = useRef<((error: FriendlyError) => void) | null>(null);
   useEffect(() => {
     const unsubscribe = engine.onFailure(error => workerFailureHandler.current?.(error));
@@ -452,7 +461,7 @@ export function useStudioSessionController() {
   const followsParts = shownDoc.nodes.some(n => n.kind === 'frame' && !!n.follows && 'part' in n.follows);
   const rootContextKey = useMemo(() => { try { return contentKey(shownDoc); } catch { return shownDoc; } }, [shownDoc]);
   const curvePathKey = useMemo(() => { try { return curvePatternInputKey(shownDoc, marker ?? shownDoc.nodes.length); } catch { return shownDoc; } }, [shownDoc.nodes, shownDoc.direct, marker]);
-  const evaluated = useMemo(() => prefixDoc(shownDoc, marker ?? shownDoc.nodes.length), [shownDoc.nodes, shownDoc.parameters, shownDoc.frames?.sections, rootContextKey, curvePathKey, followsParts ? shownDoc.instances : null, marker]);
+  const evaluated = useMemo(() => prefixDoc(shownDoc, marker ?? shownDoc.nodes.length), [shownDoc.nodes, shownDoc.parameters, shownDoc.drivenDimensions, shownDoc.frames?.sections, rootContextKey, curvePathKey, followsParts ? shownDoc.instances : null, marker]);
 
   const noticeSource = notice?.documentSource, placedNotice = noticeSource?.placed;
   const sketchNoticeExpired = notice?.sketchGeneration !== undefined && (!sketch || sketchGeneration.current !== notice.sketchGeneration);
@@ -728,90 +737,96 @@ export function useStudioSessionController() {
     [doc, jointTree, domainPackOverrides, invokedDomainPacks],
   );
 
-  const start = useCallback((cmd: Command, initial?: Values) => {
+  const autoFinishSketchForLaunchRef = useRef<((cmd: Command, initial?: Values) => boolean) | null>(null);
+
+  const start = useCallback((cmd: Command, initial?: Values): boolean => {
     const ownerPack = domainPackForCommand(cmd.id);
     if (ownerPack) activateDomainPack(ownerPack);
+    if (autoFinishSketchForLaunchRef.current?.(cmd, initial)) return true;
     return launchStudioCommand(cmd, initial, {
-    model: { doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady, hasPlacedSelection: instanceSel.length > 0, variant: variants.showing },
-    owner: {
-      begin: () => { const request = ++projectionRequest.current; cancelNativeReview(); return request; },
-      canChangeDocument, cutIntent: () => cutSourceIntent.current,
-      canUseEarlierCut: () => marker === null && !inPlaceNow.current && fresh && !busy,
-      canStartLinkedInset: () => markerNow.current === null && !inPlaceNow.current && fresh && !busy,
-    },
-    view: {
-      closePalette: () => setPalette(false), notice: setToast,
-      closeWorkspaceDrafts: c => {
-        discardRouteRef.current(); setRoutePanelOpen(false);
-        if (c.action !== 'assembly-cut') setCutDraft(null);
-        setPalette(false); setRendering(false); setPlaying(false); setDrawing(false);
+      model: {
+        doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady,
+        hasPlacedSelection: instanceSel.length > 0, variant: variants.showing,
       },
-      clearInputNotice: c => setToast(current => (current?.inputPick === c ? null : current)),
-    },
-    entry: {
-      derived: request => ({
-        readOwner: () => ({
-          doc: docNow.current, evaluated: evaluatedRef.current, selection: footprintState.current.selection,
-          open: openIntent.current, worker: workerSessionNow.current, scope: workOwnership.current.scope,
-          generation: workOwnership.current.generation, sketchRevision: sketchGeneration.current, commandActive: !!activeStore.get(),
-        }),
-        projection: { request, currentRequest: () => projectionRequest.current, ready: () => footprintState.current.ready },
-        midpoint: { ready: () => footprintState.current.midpointReady, review: midpointSketch.start },
-        engine, canChangeDocument, notice: setToast,
-        editor: {
-          discardFeatureDraft, setSketch, clearPreview: () => setPreviewBodies(null),
-          clearHistoryEditor: () => setEditNode(null), frame: (min, max, plane) => viewport.current?.frameSketch(min, max, plane),
+      owner: {
+        begin: () => { const request = ++projectionRequest.current; cancelNativeReview(); return request; },
+        canChangeDocument, cutIntent: () => cutSourceIntent.current,
+        canUseEarlierCut: () => marker === null && !inPlaceNow.current && fresh && !busy,
+        canStartLinkedInset: () => markerNow.current === null && !inPlaceNow.current && fresh && !busy,
+      },
+      view: {
+        closePalette: () => setPalette(false), notice: setToast,
+        closeWorkspaceDrafts: c => {
+          discardRouteRef.current(); setRoutePanelOpen(false);
+          if (c.action !== 'assembly-cut') setCutDraft(null);
+          setPalette(false); setRendering(false); setPlaying(false); setDrawing(false);
         },
-      }),
-      switchHeldCage: () => {
-        const editor = cageEdRef.current;
-        if (!editor.session) return false;
-        const owner = docNow.current, n = subdNodeOf(ctx);
-        if (n === null) return true;
-        const target = owner.nodes[n];
-        setPalette(false);
-        if (editor.session.node === n) editor.begin(n);
-        else workspaceModeExit.switchWhenReady(() => {
-          if (docNow.current !== owner || docNow.current.nodes[n] !== target) return;
-          if (!cageEdRef.current.begin(n, true)) return;
-          discardRouteRef.current(); setRoutePanelOpen(false); setCutDraft(null);
-          setRendering(false); setPlaying(false); setDrawing(false);
-          setSelection(emptySel); setEditNode(null);
-        }, { readFeature: () => cageEdRef.current.session, title: 'Discard cage draft and edit another cage?' });
-        return true;
+        clearInputNotice: c => setToast(current => (current?.inputPick === c ? null : current)),
       },
-      sketch: next => { discardFeatureDraft(); setSketch(next.sketch); setPreviewBodies(null); viewport.current?.frameSketch(...next.bounds, next.sketch.plane); },
-      sketch3D: () => { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); },
-      steps: () => { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
-      showHiddenUnderCursor: () => viewActionsRef.current.restoreHiddenUnderCursor(),
-      peekHiddenUnderCursor: () => viewActionsRef.current.togglePeekHidden(),
-      isolateSelection: () => viewActionsRef.current.toggleIsolateSelection(),
-      cut: () => { cancel(); openCut(null); }, interference: checkInterference,
-      cage: n => { if (cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } },
-      measureReady: () => measureNativeReady.current,
-      measure: targets => { setMeasure(targets); setSelection(emptySel); setEditNode(null); },
-      immediate: candidate => {
-        engine.evaluate(candidate, revision.current++).then(result => {
-          if (!result) return;
-          if (result.ok) commit(candidate); else setToast(result.error);
-        });
-      },
-      feature: ({ command, cutSource }) => ({
-        launch: { command, ctx, doc, shownDoc, selection, cutSource, hasDirectSelection: directSel.length > 0, nativePlaneReady: footprintState.current.midpointReady || footprintState.current.insetReady, snapStep },
-        evaluated, viewport, rememberOpener,
-        prepareFillet: () => { commandPreview.retire(); commandApply.clearApply(); },
-        join: {
-          available: marker === null && shownDoc === doc, readScope: () => joinViewNow.current,
-          captureOwner: () => {
-            const open = openIntent.current;
-            return () => openIntent.current === open && !project.opening() && ownsEvaluatedSource()
-              && shownDocNow.current === doc && bodiesRef.current === bodies;
+      entry: {
+        derived: request => ({
+          readOwner: () => ({
+            doc: docNow.current, evaluated: evaluatedRef.current, selection: footprintState.current.selection,
+            open: openIntent.current, worker: workerSessionNow.current, scope: workOwnership.current.scope,
+            generation: workOwnership.current.generation, sketchRevision: sketchGeneration.current, commandActive: !!activeStore.get(),
+          }),
+          projection: { request, currentRequest: () => projectionRequest.current, ready: () => footprintState.current.ready },
+          midpoint: { ready: () => footprintState.current.midpointReady, review: midpointSketch.start },
+          engine, canChangeDocument, notice: setToast,
+          editor: {
+            discardFeatureDraft, setSketch, clearPreview: () => setPreviewBodies(null),
+            clearHistoryEditor: () => setEditNode(null), frame: (min, max, plane) => viewport.current?.frameSketch(min, max, plane),
           },
+        }),
+        switchHeldCage: () => {
+          const editor = cageEdRef.current;
+          if (!editor.session) return false;
+          const owner = docNow.current, n = subdNodeOf(ctx);
+          if (n === null) return true;
+          const target = owner.nodes[n];
+          setPalette(false);
+          if (editor.session.node === n) editor.begin(n);
+          else workspaceModeExit.switchWhenReady(() => {
+            if (docNow.current !== owner || docNow.current.nodes[n] !== target) return;
+            if (!cageEdRef.current.begin(n, true)) return;
+            discardRouteRef.current(); setRoutePanelOpen(false); setCutDraft(null);
+            setRendering(false); setPlaying(false); setDrawing(false);
+            setSelection(emptySel); setEditNode(null);
+          }, { readFeature: () => cageEdRef.current.session, title: 'Discard cage draft and edit another cage?' });
+          return true;
         },
-      }),
-      select: setSelection, activate: setActive,
-    },
-  });
+        sketch: next => { discardFeatureDraft(); setSketch(next.sketch); setPreviewBodies(null); viewport.current?.frameSketch(...next.bounds, next.sketch.plane); },
+        sketch3D: () => { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); },
+        steps: () => { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
+        showHiddenUnderCursor: () => viewActionsRef.current.restoreHiddenUnderCursor(),
+        peekHiddenUnderCursor: () => viewActionsRef.current.togglePeekHidden(),
+        isolateSelection: () => viewActionsRef.current.toggleIsolateSelection(),
+        cut: () => { cancel(); openCut(null); }, interference: checkInterference,
+        cage: n => { if (cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } },
+        measureReady: () => measureNativeReady.current,
+        measure: targets => { setMeasure(targets); setSelection(emptySel); setEditNode(null); },
+        immediate: candidate => {
+          engine.evaluate(candidate, revision.current++).then(result => {
+            if (!result) return;
+            if (result.ok) commit(candidate); else setToast(result.error);
+          });
+        },
+        feature: ({ command, cutSource }) => ({
+          launch: { command, ctx, doc, shownDoc, selection, cutSource, hasDirectSelection: directSel.length > 0, nativePlaneReady: footprintState.current.midpointReady || footprintState.current.insetReady, snapStep },
+          evaluated, viewport, rememberOpener,
+          prepareFillet: () => { commandPreview.retire(); commandApply.clearApply(); },
+          join: {
+            available: marker === null && shownDoc === doc, readScope: () => joinViewNow.current,
+            captureOwner: () => {
+              const open = openIntent.current;
+              return () => openIntent.current === open && !project.opening() && ownsEvaluatedSource()
+                && shownDocNow.current === doc && bodiesRef.current === bodies;
+            },
+          },
+        }),
+        select: setSelection, activate: setActive,
+      },
+    });
   }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
 
   const sheetRuleSource = {
@@ -1424,6 +1439,13 @@ export function useStudioSessionController() {
     live: liveMeasurement,
     view: { showActive: fresh && !rendering && !sketch, showPin: pinView, nativeReady: pinReady, meshCircleReady: pinReady && !exploded && !assembly.draft && !stepsDisp && !isolatedInstances, pickFilter },
     mass: { show: massPinView, idle: massPinIdle, material, selected: selection.bodies, current: fresh && shownDoc === doc && marker === null && !inPlace && !doc.instances?.length && !workerFailure, canPin: massPinView && massPinIdle && !busy && !selection.faces.length && !selection.edges.length && !selection.vertices?.length },
+    onSaveDrivenDimension: (name, spec: DrivenDimensionSpec) => {
+      if (!canChangeDocument()) return;
+      const nextDoc: StudioDoc = { ...doc, drivenDimensions: { ...(doc.drivenDimensions ?? {}), [name]: spec } };
+      if (commit(nextDoc, false)) {
+        setToast({ title: `Driven dimension ${name} saved`, hint: 'Use =name or the ƒ selector in feature expressions.', detail: '' });
+      }
+    },
   });
   const sketchTool = sketch?.tool;
   const usesNativeCrossings = sketchTool === 'rectangle' || sketchTool === 'polygon' || sketchTool === 'arc' || sketchTool === 'circle' || sketchTool === 'carc';
@@ -1774,6 +1796,86 @@ export function useStudioSessionController() {
     edit: { current: parameterEdit, nextRequest: () => ++parameterRequest.current, stage: setParameterEdit },
     evidence: evaluationEvidence, canChangeDocument, commit: next => { commit(next, false); }, notice: setToast,
   });
+  const drivenState = useMemo(() => evaluateDrivenDimensionsFromBodies(doc, bodies, resolveSketchDims), [doc, bodies]);
+  const effectiveParameters = useMemo(() => Object.keys(drivenState.values).length ? { ...doc.parameters, ...drivenState.values } : doc.parameters, [doc.parameters, drivenState.values]);
+  const [highlightedUsage, setHighlightedUsage] = useState<{ parameter: string; nodeIndex: number } | null>(null);
+  const submitDriven = useCallback((next: Pick<StudioDoc, 'drivenDimensions' | 'nodes'>) => {
+    if (!canChangeDocument()) return;
+    const nextDoc: StudioDoc = { ...doc, nodes: next.nodes };
+    if (next.drivenDimensions && Object.keys(next.drivenDimensions).length) nextDoc.drivenDimensions = next.drivenDimensions;
+    else delete nextDoc.drivenDimensions;
+    commit(nextDoc, false);
+  }, [doc, canChangeDocument, commit]);
+  const selectParameterUsage = useCallback((usage: ParameterUsage, parameterName: string) => {
+    setHighlightedUsage({ parameter: parameterName, nodeIndex: usage.nodeIndex });
+    if (usage.bodyKey) {
+      const bi = bodies.findIndex(b => b.key === usage.bodyKey);
+      if (bi >= 0) {
+        setSelection({ ...emptySel, bodies: [bi] });
+        setToast({ title: `${parameterName} used by ${usage.label}`, hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`, detail: '' });
+        return;
+      }
+    }
+    if (doc.nodes[usage.nodeIndex]?.kind === 'sketch') {
+      setSelection({ ...emptySel, sketches: [usage.nodeIndex] });
+      setToast({ title: `${parameterName} used by ${usage.label}`, hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`, detail: '' });
+      return;
+    }
+    setEditNode(usage.nodeIndex);
+  }, [bodies, doc.nodes, setEditNode, setSelection, setToast]);
+
+  autoFinishSketchForLaunchRef.current = (cmd, initial) => {
+    if (!sketch) return false;
+    if (cmd.id === 'sketch' || cmd.action === 'sketch' || cmd.id === 'sketch3d' || cmd.id === 'sketch-at-midpoint' || cmd.id === 'project-to-sketch') {
+      return false;
+    }
+    setPalette(false);
+    sketchSession.finishSketch({
+      onFinished: outcome => {
+        setPendingSketchLaunch({
+          cmd,
+          initial,
+          empty: outcome.empty,
+          expectedDoc: outcome.nextDoc,
+          sketchIndex: outcome.sketchIndex,
+        });
+      },
+    });
+    return true;
+  };
+
+  useEffect(() => {
+    if (!pendingSketchLaunch || sketch || doc !== pendingSketchLaunch.expectedDoc || doc !== docNow.current) return;
+    if (!pendingSketchLaunch.empty && (!fresh || busy)) return;
+    if (workEditRefusal(workOwnership.current, acceptanceScope, workCompletion.current)) return;
+    const pending = pendingSketchLaunch;
+    setPendingSketchLaunch(null);
+    const launched = startRef.current(pending.cmd, pending.initial);
+    if (pending.empty) {
+      setToast({
+        title: 'Empty sketch discarded',
+        hint: launched ? `${pending.cmd.label} started.` : `${pending.cmd.label} was not started without a profile or face.`,
+        detail: '',
+      });
+      return;
+    }
+    if (pending.sketchIndex !== undefined) {
+      const idx = pending.sketchIndex;
+      setToast({
+        title: launched ? `Sketch ${idx + 1} auto-finished · ${pending.cmd.label}` : `Sketch ${idx + 1} auto-finished`,
+        hint: launched ? 'Jump straight back to edit the sketch anytime.' : `${pending.cmd.label} needs an additional section or selection.`,
+        detail: '',
+        action: {
+          label: 'Edit Sketch',
+          run: () => {
+            setToast(null);
+            cancel();
+            sketchSession.sketchActions.editSketch(idx, docNow.current);
+          },
+        },
+      });
+    }
+  }, [pendingSketchLaunch, sketch, doc, fresh, busy, acceptanceScope, docState.workCompletionVersion, workOwnership, workCompletion, cancel, docNow, sketchSession.sketchActions, setToast]);
   const versionActions = createStudioVersionActions({
     bodies, owner: { doc: docNow, open: openIntent, projectOpening: project.opening },
     review: { canPrepareFace: marker === null && shownDoc === doc && !cutDraft, attach: approvalAttachmentsEnabled ? approvalAttachments.attach : undefined, openChat: () => setChat(true), evaluate: evaluateVersion },
@@ -2068,7 +2170,7 @@ export function useStudioSessionController() {
     documentEntry, recovery, recoveryActions,
     startInPlace, finishInPlaceSession, cancelInPlaceSession,
     flatPattern, loadBendTable, setFlatView,
-    variants, rebuildStore, parameterActions,
+    variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, selectParameterUsage, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,

@@ -100,10 +100,10 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     return true;
   };
 
-  const finishSketch = () => {
+  const finishSketch = (options?: Parameters<typeof sketchActions.finishSketch>[0]) => {
     if (circleChord.input.read(sketch)) return;
     clearConstraintInspection(constraintInspection, sketch);
-    sketchActions.finishSketch();
+    sketchActions.finishSketch(options);
   };
 
   const twoPointSnap = useTwoPointSnap(doc, sketch, docNow, sketchGeneration, viewport);

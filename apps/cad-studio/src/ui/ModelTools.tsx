@@ -13,7 +13,13 @@ import {
 } from '../app/workspaceIa';
 import type { SketchState } from '../viewport/Viewport';
 import { Icon, Kbd } from './atoms';
+import { commandIconName } from './commandIcons';
 import { CommandButtons, ToolButton, commandStates } from './ToolButton';
+
+const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'revolve', 'loft', 'sweep-curve'] as const;
+const SKETCH_LAUNCH_FEATURES = SKETCH_LAUNCH_FEATURE_IDS
+  .map(id => commands.find(c => c.id === id))
+  .filter((c): c is Command => Boolean(c));
 
 interface ModelToolsProps {
   workspace?: StudioWorkspace;
@@ -310,5 +316,17 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, clearSketc
     {(sketch.done ?? []).some(d => d.construction) && <ToolIconButton state={sketch.hideConstruction ? 'on' : 'idle'} data-tip={sketch.hideConstruction ? 'Show construction' : 'Hide construction'} data-tip-desc="Hidden reference shapes stay with the sketch. They are excluded from snapping and Trim." aria-label={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
       onClick={() => setSketch(s => s && { ...s, hideConstruction: !s.hideConstruction })}><Icon name={sketch.hideConstruction ? 'visibility_off' : 'visibility'} /></ToolIconButton>}
     <ToolIconButton data-tip="Clear profile" data-tip-desc="Remove every shape drawn in this sketch" aria-label="Clear profile" onClick={clearSketchProfile}><Icon name="ink_eraser" /></ToolIconButton>
+    <div className="sep" />
+    {SKETCH_LAUNCH_FEATURES.map(cmd => (
+      <ToolIconButton
+        key={cmd.id}
+        data-tip={`${cmd.label} (finishes sketch)`}
+        data-tip-desc="Auto-finish this sketch and start tool"
+        aria-label={cmd.label}
+        onClick={() => command.startTool(cmd)}
+      >
+        <Icon name={commandIconName(cmd.id, cmd.icon)} />
+      </ToolIconButton>
+    ))}
   </>;
 }

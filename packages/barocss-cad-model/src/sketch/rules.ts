@@ -840,6 +840,7 @@ export {
   isConvertibleToReference,
   isValidReferenceDimension,
   removeReferenceDimension,
+  renameReferenceDimension,
   resolveReferenceDimension,
   type ReferenceDimensionKind,
   type ReferenceEditResult,

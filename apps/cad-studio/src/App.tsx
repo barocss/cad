@@ -51,7 +51,7 @@ function StudioShell() {
     instanceSel, directSel, selBodies, workspace, rendering, drawing, sketch, setSketch, sketchModeButton,
     leftPanelTab, openLeftTab, activeDomainPacks, toggleDomainPack,
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
-    active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout,
+    active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout, drivenState,
     open, save, saveShared, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
     sketchSession, workspaceModeExit, libraryOpen, setLibraryOpen,
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
@@ -304,6 +304,7 @@ function StudioShell() {
   const hud = active && (
     <Hud
       filletEndpoints={filletEndpointLocations}
+      extraParameters={drivenState.values}
       store={activeStore}
       onChange={changeHudValue}
       onExpressionDraft={setHudExpressionDraft}

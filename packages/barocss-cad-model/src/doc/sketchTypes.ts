@@ -69,4 +69,6 @@ export interface SketchReferenceDimension {
   kind: ReferenceDimensionKind;
   aId: string;
   bId: string;
+  /** Optional parameter name exposing this driven dimension to downstream feature expressions. */
+  name?: string;
 }

@@ -53,7 +53,13 @@ import { assertRouteBundleDocument } from './routeBundle';
 import { bodyMesh } from './mesh';
 import { insetOutlineProblem } from './insetOutline';
 import { faceProfile } from '../app/faceProfile';
-import { sketchShapes } from '../sketch/reopen';
+import { sketchShapes, resolveSketchDims } from '../sketch/reopen';
+import {
+  collectReferencedParameterNames,
+  evaluateModelDrivenFromSnapshot,
+  measureSketchReferenceFromNode,
+  planDrivenDimensions,
+} from './drivenDimensions';
 import { offsetShape } from '../sketch/offset';
 import { profileOf } from '../sketch/loops';
 import { bandProfile } from '../sketch/band';
@@ -145,7 +151,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (node.association !== undefined) throw associationError('linked sketches require document-prefix resolution before kernel conversion.');
       if (node.profile === 'band') throw refusal('VALUE', 'A band sketch must be resolved first (bandProfile).');
       const profile: Record<string, unknown> = { ...node };
-      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association;
+      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references;
       if (node.planeRef !== undefined) profile.planeRef = id(node.planeRef);
       if (profile.profile === 'loop') delete profile.slot;
       return { ...at, ...profile } as CadPartFeature;
@@ -648,7 +654,7 @@ function associationSource(doc: StudioDoc, index: number): number {
 function associativeProfile(doc: StudioDoc, index: number, prefix: readonly CadPartFeature[]): SketchNode {
   const source = associationSource(doc, index), node = doc.nodes[index] as Extract<ModelNode, { kind: 'sketch' }>, a = node.association!;
   let snapshot: CadPartSnapshot;
-  try { snapshot = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: doc.parameters, features: [...prefix] }); }
+  try { snapshot = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: params, features: [...prefix] }); }
   catch (cause) { throw associationError(`the source prefix could not be evaluated: ${cause instanceof Error ? cause.message : String(cause)}`); }
   const outputs = snapshot.outputs.filter(o => o.id === featureId(doc.nodes, source));
   if (outputs.length !== 1 || outputs[0].representation === 'faceted' || outputs[0].brep.bodies.length !== 1) throw associationError('the source must resolve to one exact solid.');
@@ -777,7 +783,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   bearingDependencyKey(doc);
   const ownershipError = documentBeadOwnershipError(doc);
   if (ownershipError) throw new CadPartError('PARAMETER', null, ownershipError);
-  doc = withIds(doc); current = doc.nodes; library = new Map((doc.frames?.sections ?? []).map(r => [r.id, r.section])); bearingRows = new Map((doc.bearings?.rows ?? []).map(r => [r.id, r])); oringRows = new Map((doc.orings?.rows ?? []).map(r => [r.id, r])); driveRows = new Map((doc.drives?.rows ?? []).map(r => [r.id, r])); connectorRows = new Map((doc.connectors?.rows ?? []).map(r => [r.id, r])); fitTables = doc.fits?.tables ?? []; fitFaces = doc.fits?.faces ?? []; ringRows = new Map((doc.rings?.rows ?? []).map(r => [r.id, r])); params = doc.parameters ?? {}; partsNow = doc.instances ?? [];
+  const drivenPlan = planDrivenDimensions(doc, limit);
+  const workingParams: Record<string, number> = { ...(doc.parameters ?? {}) };
+  const unresolvedDriven = new Set<string>();
+  let resolvedDrivenCount = 0;
+  doc = withIds(doc); current = doc.nodes; library = new Map((doc.frames?.sections ?? []).map(r => [r.id, r.section])); bearingRows = new Map((doc.bearings?.rows ?? []).map(r => [r.id, r])); oringRows = new Map((doc.orings?.rows ?? []).map(r => [r.id, r])); driveRows = new Map((doc.drives?.rows ?? []).map(r => [r.id, r])); connectorRows = new Map((doc.connectors?.rows ?? []).map(r => [r.id, r])); fitTables = doc.fits?.tables ?? []; fitFaces = doc.fits?.faces ?? []; ringRows = new Map((doc.rings?.rows ?? []).map(r => [r.id, r])); params = workingParams; partsNow = doc.instances ?? [];
   const gone = new Set<number>(), features: CadPartFeature[] = [], prefixEnds = new Map<number, number>();
   const pocketSketches = new Map<number, SketchNode>();
   let hasText = false;
@@ -790,8 +800,12 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     return featuresOf(snapshot, index, CadPartLimits.features - features.length);
   };
   const pass = (i: number, r: BodyRef) => features.push({ id: id(i), kind: 'translate', target: ref(r), offset: [0, 0, 0] } as CadPartFeature);
-  doc.nodes.forEach((node, i) => {
-    if (i >= limit) return;
+  const processNode = (node: ModelNode, i: number): void => {
+    for (const pName of collectReferencedParameterNames(node)) {
+      if (unresolvedDriven.has(pName)) {
+        throw refusal('BAD_REFERENCE', `Driven dimension "${pName}" is unavailable because its source geometry is suppressed or missing.`);
+      }
+    }
     if (hasText && features.length > CadPartLimits.features) checkTextExpansion(features);
     prefixEnds.set(i, features.length);
     if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
@@ -945,6 +959,58 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (gone.has(parent.node)) { gone.add(i); return; }
     if (node.suppressed) { pass(i, parent); return; }
     features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+  };
+  const resolveDrivenAfter = (i: number, node: ModelNode): void => {
+    const due = drivenPlan.byNode.get(i);
+    if (!due?.length) return;
+    let prefixSnap: CadPartSnapshot | null = null;
+    for (const entry of due) {
+      if (entry.spec.kind === 'sketch-reference') {
+        if (node.kind !== 'sketch' || node.suppressed || gone.has(i)) {
+          unresolvedDriven.add(entry.name);
+          continue;
+        }
+        try {
+          const resolvedSketch = resolveSketchDims(node, workingParams);
+          const value = measureSketchReferenceFromNode(resolvedSketch, entry.spec.ref);
+          if (value === null || !Number.isFinite(value)) {
+            unresolvedDriven.add(entry.name);
+            continue;
+          }
+          workingParams[entry.name] = value;
+          resolvedDrivenCount++;
+        } catch {
+          unresolvedDriven.add(entry.name);
+        }
+        continue;
+      }
+      if (entry.producers.some(p => gone.has(p))) {
+        unresolvedDriven.add(entry.name);
+        continue;
+      }
+      if (!prefixSnap) {
+        if (hasText) checkTextExpansion(features);
+        prefixSnap = evaluateCadPart({
+          format: 'barocss-cad-part',
+          version: 1,
+          units: 'mm',
+          parameters: { ...workingParams },
+          features: [...features],
+        });
+      }
+      const value = evaluateModelDrivenFromSnapshot(doc, entry, prefixSnap);
+      if (value === null || !Number.isFinite(value)) {
+        unresolvedDriven.add(entry.name);
+        continue;
+      }
+      workingParams[entry.name] = value;
+      resolvedDrivenCount++;
+    }
+  };
+  doc.nodes.forEach((node, i) => {
+    if (i >= limit) return;
+    processNode(node, i);
+    resolveDrivenAfter(i, node);
   });
   // Derived weld bodies follow authored nodes. Each retry sends the complete remaining per-frame manifest.
   const active = beadsOf(limit < doc.nodes.length ? prefixDoc(doc, limit) : doc, gone).filter(b => !refusedBeads.has(b.key));
@@ -957,7 +1023,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     } else features.push(f);
   }
   if (hasText) checkTextExpansion(features);
-  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: doc.parameters, features };
+  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: resolvedDrivenCount > 0 ? workingParams : doc.parameters, features };
 }
 
 // ——— FRk2 (D166), the outer lane's side: an O118 weld record → the kernel's `weld-bead` feature. A record whose kind is

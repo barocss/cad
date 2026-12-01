@@ -4,7 +4,23 @@
 import { commands as all, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { paletteOrder } from './paletteRank';
 
-export function paletteList(q: string, ctx: Ctx, commands: readonly Command[] = all): { c: Command; a: ReturnType<Command['available']> }[] {
-  const av = new Map(commands.map(c => [c, c.available(ctx)]));
+const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
+
+export function paletteList(
+  q: string,
+  ctx: Ctx,
+  commands: readonly Command[] = all,
+  autoFinishSketch?: { hasGeometry: boolean },
+): { c: Command; a: ReturnType<Command['available']> }[] {
+  const av = new Map(commands.map(c => {
+    const base = c.available(ctx);
+    if (base.ok || !autoFinishSketch || c.action === 'sketch' || c.id === 'sketch' || c.id === 'sketch3d') {
+      return [c, base] as const;
+    }
+    if (AUTO_FINISH_SKETCH_LAUNCH.has(c.id)) {
+      return [c, { ok: true as const }] as const;
+    }
+    return [c, base] as const;
+  }));
   return paletteOrder(commands.map(c => ({ c, ok: av.get(c)!.ok })), q).map(({ c }) => ({ c, a: av.get(c)! }));
 }

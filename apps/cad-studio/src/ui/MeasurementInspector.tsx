@@ -1,4 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
+import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { CONTROL, FIELD } from './panelStyles';
 import { orderedInterference, type InterferenceOrder } from './interferenceOrder';
@@ -17,12 +18,24 @@ import { measureSecondaryText, useMeasureSecondaryUnit } from './measureSecondar
 import { measureAxesBasis } from '../app/measureProvenance';
 import type { MeasureTarget } from '../app/measureTargets';
 import type { InterferenceReport } from '../app/checkInterference';
-interface MeasurementInspectorProps { pickFilter: MeasurePickFilter; targets: MeasureTarget[]; items: ({ pick: MeasurePick; mesh: DisplayMesh } | null)[]; measured: ReturnType<typeof measureBetween> | null; approximateDistance?: boolean; onClose(): void; onPin?(): void; onMeshCircle?(): void }
-export function MeasurementInspector({ pickFilter, targets, items, measured, approximateDistance, onClose, onPin, onMeshCircle }: MeasurementInspectorProps) {
+interface MeasurementInspectorProps { pickFilter: MeasurePickFilter; targets: MeasureTarget[]; items: ({ pick: MeasurePick; mesh: DisplayMesh } | null)[]; measured: ReturnType<typeof measureBetween> | null; approximateDistance?: boolean; onClose(): void; onPin?(): void; onMeshCircle?(): void; canSaveDriven?: boolean; onSaveDriven?(name: string): { ok: true } | { error: string } }
+export function MeasurementInspector({ pickFilter, targets, items, measured, approximateDistance, onClose, onPin, onMeshCircle, canSaveDriven, onSaveDriven }: MeasurementInspectorProps) {
+  const [drivenName, setDrivenName] = useState('');
+  const [drivenError, setDrivenError] = useState<string | null>(null);
   const secondary = useMeasureSecondaryUnit();
   const extra = (value: number, dimension: 'length' | 'area' = 'length') => {
     const text = secondary.unit === 'inch' ? measureSecondaryText(value, dimension) : null;
     return text ? ` (${text})` : '';
+  };
+  const submitDriven = () => {
+    if (!onSaveDriven) return;
+    const res = onSaveDriven(drivenName);
+    if (!('ok' in res) || !res.ok) {
+      setDrivenError('error' in res ? res.error : 'Invalid driven dimension');
+      return;
+    }
+    setDrivenError(null);
+    setDrivenName('');
   };
   return <aside className="card props" aria-label="Measurement" tabIndex={-1} aria-keyshortcuts="Alt+M">
         <div className="card-title">MEASURE <ToolIconButton size="tiny" aria-label="Done measuring" data-tip="Done measuring" data-tip-key="Esc" data-tip-focus="" onClick={onClose}><Icon name="close" small /></ToolIconButton></div>
@@ -55,6 +68,22 @@ export function MeasurementInspector({ pickFilter, targets, items, measured, app
           <div className="kv">ΔX ΔY ΔZ <b>{measured.b.map((v, k) => measureQuantityText(v - measured.a[k], 2)).join(', ')} mm{secondary.unit === 'inch' && ` (${measured.b.map((v, k) => measureSecondaryText(v - measured.a[k]) ?? 'unavailable').join(', ')})`}</b></div>
         </>}
         {onPin && <Button size="sm" variant="ghost" data-measure-focus onClick={onPin}>Pin measurement</Button>}
+        {canSaveDriven && onSaveDriven && (
+          <div className="flex flex-col gap-1 py-1">
+            <div className="flex items-center gap-1">
+              <Input
+                className="min-w-0 flex-1 h-7 text-xs mono"
+                aria-label="Driven dimension name"
+                placeholder="Name as parameter (e.g. gap)"
+                value={drivenName}
+                onChange={e => { setDrivenError(null); setDrivenName(e.target.value); }}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); submitDriven(); } e.stopPropagation(); }}
+              />
+              <Button size="sm" variant="secondary" type="button" onClick={submitDriven}>Save driven</Button>
+            </div>
+            {drivenError && <div className="warn small" role="status">{drivenError}</div>}
+          </div>
+        )}
         {!items.some(item => !item) && <div className="empty">{targets.length < 2 ? measurePickHint(pickFilter, targets.length ? 'to' : 'from') : 'Click again to start over.'}</div>}
       </aside>;
 }

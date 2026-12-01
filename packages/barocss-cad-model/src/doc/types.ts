@@ -50,6 +50,20 @@ export interface RouteBundle {
   tie: { id: string; anchorMM: [number, number, number] };
   members: [RouteBundleMember, RouteBundleMember];
 }
+export interface DrivenFaceRef {
+  body: BodyRef;
+  face: string;
+}
+
+export interface DrivenEdgeRef {
+  body: BodyRef;
+  edge: string;
+}
+
+export type DrivenDimensionSpec =
+  | { kind: 'face-distance'; a: DrivenFaceRef; b: DrivenFaceRef; mode?: 'normal' | 'min' }
+  | { kind: 'edge-length'; target: DrivenEdgeRef };
+
 export interface StudioDoc {
   format: 'barocss-cad-model';
   /** 4: explicit route bundles; 3: stable body keys (schema 1 and 2 files are refused on read, D365). */
@@ -58,6 +72,8 @@ export interface StudioDoc {
   nextId?: number;
   units: 'mm';
   parameters: Record<string, number>;
+  /** Named read-only model measurements (e.g., face-to-face distance, edge length) usable in downstream expressions. */
+  drivenDimensions?: Record<string, DrivenDimensionSpec>;
   /** Conversation file evidence, separate from strict row source/estimate fields. */
   rowSources?: { version: 1; rows: RowSupply[] };
   libraries?: { library: CadLibraryManifest; authoredBy: 'agent' | 'person'; confirmed?: boolean }[];
@@ -144,7 +160,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

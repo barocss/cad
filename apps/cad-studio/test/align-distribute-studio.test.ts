@@ -140,9 +140,9 @@ test('moveRenderAppearance preserves appearances across arbitrary-normal Align r
   assert.equal(transferred.render?.appearances[newKey]?.color, '#e67e22');
   assert.equal(transferred.render?.appearances[rampKey]?.color, '#336699');
 
-  // Contextual chips offer Snap Move for 2 vertices or 2 edges on different bodies, and Align for 2 faces on different bodies
+  // Contextual chips offer Snap Move for 2 vertices or 2 edges on different bodies, and Align (plus Loft for planar faces) for 2 faces on different bodies
   const twoFaceChips = contextualActionChips(ctx, true).map(c => c.command.id);
-  assert.deepEqual(twoFaceChips, ['align']);
+  assert.deepEqual(twoFaceChips, ['align', 'loft']);
   const twoEdgeChips = contextualActionChips({ doc, bodies: eval1.bodies, selection: { faces: [], edges: [{ body: 1, edge: 0 }, { body: 0, edge: 0 }], bodies: [] } }, true).map(c => c.command.id);
   assert.deepEqual(twoEdgeChips, ['snap-move']);
   const twoVertexChips = contextualActionChips({ doc, bodies: eval1.bodies, selection: { faces: [], edges: [], bodies: [], vertices: [{ body: 1, at: [70, 10, 0] }, { body: 0, at: [0, 0, 0] }] } }, true).map(c => c.command.id);

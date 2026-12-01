@@ -7,7 +7,7 @@ import { loadPersonRows } from '../chat/rows';
 import { receivePersonRowFiles } from '../engine/rowFiles';
 import type { RowKind } from '../engine/rowDefinitions';
 import { bodyKey, withNode } from '../doc/graph';
-import type { LoftSection, ModelNode, StudioDoc } from '../doc/types';
+import type { LoftSection, ModelNode, SketchNode, StudioDoc } from '../doc/types';
 import type { LoftInput, LoftSectionFrame } from '@barocss/cad';
 import { checkNode } from '../chat/features';
 import { MATERIALS } from '../library/materials';
@@ -24,12 +24,17 @@ import { cylindricalWrapCarrier } from '../engine/cylindricalWrap';
 import { captureSignatures } from '../engine/references';
 import { bindParameter } from '../engine/parameters';
 import { fontSourceError, type FontSource } from '../engine/font/source';
+import { resolveSelectionLoftSections } from '../app/faceLoft';
 
 /** A closed sketch at a legacy height or in an explicit world-mm section frame, never both. */
 export type StudioLoftSection = { readonly sketch: Sketch } & (
   | { readonly z: number; readonly frame?: never }
   | { readonly frame: LoftSectionFrame; readonly z?: never }
 );
+/** A planar solid face selector (optionally naming a body) or a height-positioned sketch for direct face-to-face loft. */
+export type StudioFaceLoftSection =
+  | { readonly face: (body: BodyQuery) => FaceQuery; readonly body?: string }
+  | { readonly sketch: Sketch; readonly z: number };
 /** Loft guides use copied world-mm values. */
 export interface StudioLoftOptions { readonly guide?: LoftInput['guide']; readonly guides?: LoftInput['guides']; readonly smooth?: boolean }
 
@@ -354,17 +359,102 @@ export class StudioPart extends Part<StudioDoc> {
    * A lateral frame shift must reconstruct its origin and the rectangle corners exactly in the common frame.
    * Only a successfully evaluated document is returned; a refusal leaves this part and the inputs unchanged.
    */
-  loft(sections: readonly StudioLoftSection[], options: StudioLoftOptions = {}): this {
-    if (!Array.isArray(sections) || sections.length < 2) throw refuse('VALUE', 'a loft needs at least two sketch sections');
+  loft(sections: readonly StudioFaceLoftSection[], options?: StudioLoftOptions): this;
+  loft(sections: readonly StudioLoftSection[], options?: StudioLoftOptions): this;
+  loft(sections: readonly (StudioLoftSection | StudioFaceLoftSection)[], options: StudioLoftOptions = {}): this {
+    if (!Array.isArray(sections) || sections.length < 2) throw refuse('VALUE', 'a loft needs at least two sketch or flat-face sections');
     if (options === null || typeof options !== 'object' || Array.isArray(options)
       || Object.keys(options).some(k => k !== 'guide' && k !== 'guides' && k !== 'smooth')) throw refuse('VALUE', 'loft options are guide, guides and smooth');
     if (options.smooth !== undefined && typeof options.smooth !== 'boolean') throw refuse('VALUE', 'loft smooth must be true or false');
     let copied: StudioLoftOptions;
     try { copied = structuredClone(options); } catch { throw refuse('VALUE', 'loft options must be plain copied values'); }
     let doc = this.document;
+    const hasFace = sections.some(s => s !== null && typeof s === 'object' && !Array.isArray(s) && 'face' in s);
+    if (hasFace) {
+      if (copied.guide !== undefined || copied.guides !== undefined) {
+        throw refuse('VALUE', 'loft guide options are only supported for sketch sections');
+      }
+      const evalBodies = bodiesOf(doc);
+      const facePicks: { body: number; face: number }[] = [];
+      const sketchPicks: number[] = [];
+      for (const section of sections) {
+        if (section === null || typeof section !== 'object' || Array.isArray(section)) {
+          throw refuse('VALUE', 'a loft section takes a Sketch or flat face selector');
+        }
+        if ('face' in section) {
+          if (typeof section.face !== 'function') throw refuse('VALUE', 'a face loft section requires a face selector function');
+          const allBodies = this.bodies();
+          const bodyKeyName = section.body ?? this.focus ?? (allBodies.length === 1 ? allBodies[0] : undefined);
+          if (!bodyKeyName || !allBodies.includes(bodyKeyName)) {
+            throw refuse('BODY_UNKNOWN', bodyKeyName ? `no body ${bodyKeyName} in the part` : 'specify body when the part has multiple bodies');
+          }
+          const bodyIdx = evalBodies.findIndex(b => b.key === bodyKeyName);
+          if (bodyIdx < 0) throw refuse('BODY_UNKNOWN', `no evaluated body ${bodyKeyName}`);
+          const picked = section.face(this.backend.select(doc, bodyKeyName));
+          if (!picked || typeof picked.list !== 'function') throw refuse('VALUE', 'face selector must return a FaceQuery');
+          if (picked.count !== 1) throw refuse(picked.count ? 'SELECTION_ONE' : 'SELECTION_EMPTY', 'each face loft section must pick one flat face');
+          const [faceInfo] = picked.list();
+          if (faceInfo.kind !== 'plane') throw refuse('FACE_NOT_FLAT', `face ${faceInfo.name} is curved: direct Loft requires flat planar faces`);
+          const faceIdx = evalBodies[bodyIdx].mesh.faces.findIndex(f => f.name === faceInfo.name || f.nativePlaneName === faceInfo.name);
+          if (faceIdx < 0) throw refuse('SELECTION_UNKNOWN', `no face named ${faceInfo.name} on body ${bodyKeyName}`);
+          facePicks.push({ body: bodyIdx, face: faceIdx });
+        } else {
+          if (!(section.sketch instanceof Sketch)) throw refuse('VALUE', 'a loft section takes a finished Sketch');
+          const framed = Object.prototype.hasOwnProperty.call(section, 'frame'), height = Object.prototype.hasOwnProperty.call(section, 'z');
+          if (framed === height || Object.keys(section).some(k => k !== 'sketch' && k !== 'frame' && k !== 'z')) throw refuse('VALUE', 'a loft section takes sketch and exactly one of frame or z');
+          if (framed) throw refuse('VALUE', 'mixed face/sketch loft uses sketch plane or z height rather than explicit frame');
+          const z = section.z;
+          if (typeof z !== 'number' || !Number.isFinite(z)) throw refuse('VALUE', 'a loft section z must be a finite number of mm');
+          const baseNode = { kind: 'sketch', ...section.sketch.data } as SketchNode & Record<string, unknown>;
+          const basePlane = baseNode.plane ?? { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+          const shiftedPlane = z === 0 ? basePlane : {
+            origin: [
+              basePlane.origin[0] + basePlane.normal[0] * z,
+              basePlane.origin[1] + basePlane.normal[1] * z,
+              basePlane.origin[2] + basePlane.normal[2] * z,
+            ] as [number, number, number],
+            normal: basePlane.normal,
+            xAxis: basePlane.xAxis,
+          };
+          const node = { ...baseNode, plane: shiftedPlane };
+          const why = checkNode(node, doc.nodes, doc.parameters, doc.frames?.sections, doc.instances ?? []);
+          if (why) throw refuse('VALUE', `the loft sketch: ${why}`);
+          const sketch = doc.nodes.length;
+          doc = withNode(doc, node as ModelNode);
+          sketchPicks.push(sketch);
+        }
+      }
+      const resolved = resolveSelectionLoftSections(
+        { bodies: evalBodies, selection: { faces: facePicks, edges: [], bodies: [], sketches: sketchPicks } },
+        doc.nodes,
+        doc.parameters,
+      );
+      if (!resolved || 'error' in resolved) {
+        throw refuse('VALUE', resolved && 'error' in resolved ? resolved.error : 'could not resolve flat-face loft sections');
+      }
+      const at: number[] = [];
+      for (const sec of resolved.sections) {
+        doc = withNode(doc, sec.node);
+        at.push(doc.nodes.length - 1);
+      }
+      const index = doc.nodes.length;
+      const loft: ModelNode = {
+        kind: 'loft',
+        sections: resolved.mode === 'framed'
+          ? resolved.sections.map((sec, k) => ({ sketch: at[k], frame: sec.frame }))
+          : resolved.sections.map((sec, k) => ({ sketch: at[k], z: sec.z })),
+        ...(resolved.mode === 'z' && copied.smooth && resolved.sections.length > 2 ? { smooth: true } : {}),
+      };
+      const why = checkNode(loft, doc.nodes, doc.parameters, doc.frames?.sections, doc.instances ?? []);
+      if (why) throw refuse('VALUE', `the loft: ${why}`);
+      doc = withNode(doc, loft);
+      bodiesOf(doc);
+      return this.next(doc, bodyKey({ node: index, side: 'solid' }, doc.nodes));
+    }
+
     const stored: LoftSection[] = [];
     for (const section of sections) {
-      if (section === null || typeof section !== 'object' || Array.isArray(section) || !(section.sketch instanceof Sketch)) throw refuse('VALUE', 'a loft section takes a finished Sketch');
+      if (section === null || typeof section !== 'object' || Array.isArray(section) || !('sketch' in section) || !(section.sketch instanceof Sketch)) throw refuse('VALUE', 'a loft section takes a finished Sketch');
       const framed = Object.prototype.hasOwnProperty.call(section, 'frame'), height = Object.prototype.hasOwnProperty.call(section, 'z');
       if (framed === height || Object.keys(section).some(k => k !== 'sketch' && k !== 'frame' && k !== 'z')) throw refuse('VALUE', 'a loft section takes sketch and exactly one of frame or z');
       const z = framed ? undefined : section.z;

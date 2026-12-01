@@ -30,7 +30,7 @@ export function canonical(v: unknown): string {
   return `{${Object.keys(o).filter(k => o[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${canonical(o[k])}`).join(',')}}`;
 }
 /** Authored inputs read by part conversion and evaluation (engine/part.ts and engine/evaluate.ts). */
-const MODEL_FIELDS = ['nodes', 'parameters', 'outputs', 'fits', 'bearings', 'orings', 'rings', 'drives', 'connectors'] as const;
+const MODEL_FIELDS = ['nodes', 'parameters', 'drivenDimensions', 'outputs', 'fits', 'bearings', 'orings', 'rings', 'drives', 'connectors'] as const;
 /** Geometry and evaluated domain rows, recursively for placed parts; no body looks or workflow records. */
 export function modelContent<T extends RevisionDocLike>(doc: T): Record<string, unknown> {
   const raw = doc as unknown as Record<string, unknown>;

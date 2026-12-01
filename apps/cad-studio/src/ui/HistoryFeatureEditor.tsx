@@ -32,7 +32,7 @@ import { NodeEditor } from './NodeEditor';
 type Editor = ComponentProps<typeof NodeEditor>;
 type ApplyOptions = Parameters<typeof createHistoryFeatureApply>[0];
 interface Props {
-  model: ApplyOptions['model'] & { commandDoc: StudioDoc; workerSession: number };
+  model: ApplyOptions['model'] & { commandDoc: StudioDoc; workerSession: number; effectiveParameters?: Readonly<Record<string, number>> };
   owner: ApplyOptions['owner'] & { hasDraft(): boolean; ownsEvaluatedSource(): boolean; bodies(): Ctx['bodies'] };
   commands: { ctx: Ctx; discardFeatureDraft(): void; closeForCommand(): void;
     setActive: Dispatch<SetStateAction<Active | null>>; editSketch(index: number): void; replaceAxis?(): void; editPivotFace?(): void };
@@ -47,7 +47,7 @@ interface Props {
 /** Base-part History composition and saved-command admission. */
 export function HistoryFeatureEditor({ model, owner, commands, inset, editor, worker,
   changes, onNotice: setToast }: Props) {
-  const { doc, evaluated, commandDoc, editNode, fresh, busy, workerSession } = model;
+  const { doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters } = model;
   const { ctx, discardFeatureDraft, closeForCommand, setActive, editSketch, replaceAxis, editPivotFace } = commands;
   const { ownsEvaluatedSource } = owner;
   const { canChangeDocument } = changes;
@@ -68,7 +68,7 @@ export function HistoryFeatureEditor({ model, owner, commands, inset, editor, wo
       ownsSource: () => owner.document() === doc && owner.evaluated() === evaluated
         && owner.worker() === workerSession && owner.marker() === null && !owner.variant() });
   };
-  return <NodeEditor {...editor} nodes={doc.nodes} parameters={doc.parameters} doc={doc} index={editNode}
+  return <NodeEditor {...editor} nodes={doc.nodes} parameters={effectiveParameters ?? doc.parameters} doc={doc} index={editNode}
     onApply={createHistoryFeatureApply({ model, owner, worker, changes: { ...changes, applyRoundedInsetEdit: inset.detach } })}
     bearingAssembly={{ root: doc, owner: 'base' }}
     readAlignTargets={doc.nodes[editNode]?.kind === 'align' ? editor.readAlignTargets : undefined}

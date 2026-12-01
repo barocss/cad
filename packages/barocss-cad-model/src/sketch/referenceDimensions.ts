@@ -42,6 +42,8 @@ const samePair = (a1: string, b1: string, a2: string, b2: string): boolean =>
 const finitePoint = (point: readonly number[] | undefined): point is P2 =>
   Array.isArray(point) && point.length === 2 && Number.isFinite(point[0]) && Number.isFinite(point[1]);
 
+const REF_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+
 export function isValidReferenceDimension(ref: unknown): ref is SketchReferenceDimension {
   if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return false;
   const r = ref as Record<string, unknown>;
@@ -49,7 +51,8 @@ export function isValidReferenceDimension(ref: unknown): ref is SketchReferenceD
     && (r.kind === 'distance' || r.kind === 'dx' || r.kind === 'dy')
     && typeof r.aId === 'string' && SIDE_ID.test(r.aId)
     && typeof r.bId === 'string' && SIDE_ID.test(r.bId)
-    && r.aId !== r.bId;
+    && r.aId !== r.bId
+    && (r.name === undefined || (typeof r.name === 'string' && REF_NAME.test(r.name)));
 }
 
 function ensurePolygonIds(s: Polygon): Polygon {
@@ -179,6 +182,21 @@ export function removeReferenceDimension(s: Polygon, refId: string): Polygon {
   if (remaining.length) out.references = remaining;
   else delete out.references;
   return out;
+}
+
+/** Assign or clear the driven parameter name of a reference dimension without changing constraints or geometry. */
+export function renameReferenceDimension(s: Polygon, refId: string, name?: string): Polygon {
+  const trimmed = name?.trim();
+  if (trimmed !== undefined && trimmed !== '' && !REF_NAME.test(trimmed)) return s;
+  let changed = false;
+  const next = (s.references ?? []).map(r => {
+    if (r.id !== refId) return r;
+    changed = true;
+    const copy: SketchReferenceDimension = { id: r.id, kind: r.kind, aId: r.aId, bId: r.bId };
+    if (trimmed) copy.name = trimmed;
+    return copy;
+  });
+  return changed ? { ...s, references: next } : s;
 }
 
 /** Whether a constraint list row ID represents a numeric driving dimension convertible to a reference dimension. */
