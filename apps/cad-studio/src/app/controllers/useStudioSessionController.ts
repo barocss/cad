@@ -155,6 +155,7 @@ import { useStudioPreferences } from '../useStudioPreferences';
 import { useStudioProfilePresentation } from '../useStudioProfilePresentation';
 import { useStudioReferenceReview } from '../useStudioReferenceReview';
 import { useStudioShapePlacement } from '../useStudioShapePlacement';
+import { usePlaceOnFaceController } from '../usePlaceOnFaceController';
 import { useStudioSheetPatterns } from '../useStudioSheetPatterns';
 import {
   isInitialStarterWorkspace,
@@ -495,8 +496,24 @@ export function useStudioSessionController() {
     () => new Map(Array.from(instanceBodies, ([id, entry]) => [id, entry.bodies] as const)),
     [instanceBodies],
   );
+  const selectedPlaceInstanceId = singleTop(instanceSel);
+  const selectedPlaceInstance = selectedPlaceInstanceId
+    ? (() => {
+      const inst = doc.instances?.find(item => item.id === selectedPlaceInstanceId && !item.hidden);
+      const entry = instanceBodies.get(selectedPlaceInstanceId);
+      return inst && entry?.bodies.length ? { id: inst.id, name: inst.name, bodies: entry.bodies } : undefined;
+    })()
+    : undefined;
+  const placedInstanceTargets = (doc.instances ?? [])
+    .filter(item => !item.hidden)
+    .flatMap(item => {
+      const entry = instanceBodies.get(item.id);
+      return entry?.bodies.length ? [{ id: item.id, bodies: entry.bodies }] : [];
+    });
   const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel,
-    rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' } };
+    rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' },
+    ...(selectedPlaceInstance ? { selectedInstance: selectedPlaceInstance } : {}),
+    ...(placedInstanceTargets.length ? { placedInstances: placedInstanceTargets } : {}) };
   const { evaluatedRef, source: evaluatedSource, ownsEvaluatedSource } = useStudioEvaluatedSource(
     { doc, evaluated, workerSession, marker }, { docNow, workOwnership, workerSessionNow, markerNow });
   const interference = useInterferenceCheck(evaluatedSource, ownsEvaluatedSource, engine,
@@ -1220,6 +1237,7 @@ export function useStudioSessionController() {
     onSendOutbox: setChatOutbox,
   });
 
+  const placeOnFaceKeyRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
   useStudioKeyboard({
     dialog: {
       blocked: help || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
@@ -1251,6 +1269,7 @@ export function useStudioSessionController() {
     },
     cageKey: cageInputActive ? cageEd.onKey : undefined,
     skeletonKey: sketch3dInputActive ? event => skel.onKey(event, (readFeature, close) => workspaceModeExit.switchWhenReady(close, { readFeature })) : undefined,
+    placeOnFaceKey: event => placeOnFaceKeyRef.current?.(event) ?? false,
     measurement: {
       active: !!measure, canFocus: !rendering && !drawing && !sketch && !active && !!(measure || pinnedFaces.pair),
       focus: () => { layout.setDockSheet(true); setMeasurementFocus(true); }, clear: () => setMeasure(null),
@@ -1270,6 +1289,8 @@ export function useStudioSessionController() {
     display: { inspectionVisibleKeys: inspection.visibleKeys, bodyDrag: !!bodyDrag, section: !!section, sketch: !!sketch, sectionBodies, sectionExactShown, sectionExact, animatedAt },
   });
   const { drawnBodies, shownBodies, animatedOffsets, bodyColors, hiddenBodies, faceColors, proposalTint, placeSkip } = appearance;
+  const placeOnFace = usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, shownBodies });
+  placeOnFaceKeyRef.current = placeOnFace.handleKey;
   useStudioViewportDevHooks({
     model: { doc, bodies, fresh: bodiesFor === evaluated, massReady },
     view: { bodies: shownBodies, colors: bodyColors, viewport },
@@ -1859,7 +1880,7 @@ export function useStudioSessionController() {
     start, startTool, cancel, apply, uploadFont, applyHoleOptions, changeHudValue, setHudExpressionDraft, applyHud,
     changeFillet, removeFilletEdge, locateFilletEdge, filletEndpointLocations, displayedFilletEndpoints,
     filletPickedEdgeHighlight, replacementEndpointLocations, historyEndpointLocations, publishFilletStations,
-    toolDragStart, toolDragEnd, onSpot,
+    toolDragStart, toolDragEnd, onSpot, placeOnFace,
     sketchSession, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
     editNode, setEditNode, nodeEditorDraft, reportNodeEditorDraft, openFromHistory, closeHistoryEditor,
     openHistoryFeature, readFeatureTransitionDraft, historyControls, historyLayout,

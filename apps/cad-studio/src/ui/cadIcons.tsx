@@ -335,6 +335,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-pattern-rect': <>{[[4.5, 4.5], [13.5, 4.5], [4.5, 13.5], [13.5, 13.5]].map(([x, y], k) => <rect key={`${x},${y}`} x={x} y={y} width="6" height="6" rx="1" className={k === 0 ? 'ac' : undefined} style={k === 0 ? acTone : tone(0.22)} strokeOpacity={k ? 0.65 : 1} />)}</>,
   // Delete face: a block with its top face marked for removal.
   'cad-delete-face': <>{block(0, 0, 0, 1, 1, 0.85)}{face(isoPath([[0, 0, 0.85], [1, 0, 0.85], [1, 1, 0.85], [0, 1, 0.85]]), 0, true)}{ac('M9.2 6.8l5.6 4.4M14.8 6.8l-5.6 4.4')}</>,
+  // Place on face: a sloped/vertical surface with a block snapping flush along its outward normal.
+  'cad-place-on-face': <>{face('M3.5 18.5L11.5 5.5l8 4-8 13z', TONE.right)}{line('M3.5 18.5L11.5 5.5l8 4-8 13z')}{face('M12.5 9.2l4.2 2.1-2.1 4.2-4.2-2.1z', 0, true)}{ac('M12.5 9.2l4.2 2.1-2.1 4.2-4.2-2.1z')}{arrow([17.5, 5.2], [14.5, 8.6])}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

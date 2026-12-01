@@ -14,6 +14,7 @@ const shell = findCmd('shell');
 const mirror = findCmd('mirror');
 const align = findCmd('align');
 const distribute = findCmd('distribute');
+const placeOnFace = findCmd('place-on-face');
 const union = findCmd('union');
 const difference = findCmd('difference');
 const intersect = findCmd('intersect');
@@ -117,11 +118,12 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Single body selected -> Shell, Mirror
+  // Single body selected -> Shell, Mirror, Place on face
   if (!faces.length && !edges.length && pickedBodies.length === 1) {
     if (!ctx.bodies[pickedBodies[0]]) return [];
     pushIfAvailable(shell, 'Shell');
     pushIfAvailable(mirror, 'Mirror');
+    pushIfAvailable(placeOnFace, 'Place on face');
     return chips;
   }
 

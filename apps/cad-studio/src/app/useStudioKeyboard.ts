@@ -66,6 +66,7 @@ interface KeyboardBindings {
   };
   cageKey?: (event: KeyboardEvent) => boolean;
   skeletonKey?: (event: KeyboardEvent) => boolean;
+  placeOnFaceKey?: (event: KeyboardEvent) => boolean;
   measurement: { active: boolean; canFocus: boolean; focus: () => void; clear: () => void };
   escape: {
     hasDirectCandidate: () => boolean;
@@ -214,6 +215,7 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     }
     return;
   }
+  if (bindings.placeOnFaceKey?.(event)) return;
   if (lower === 'f' && !event.shiftKey) {
     const picked = selectedBodies(selection).map(i => bodies[i]).filter(body => body && !lookOf(doc, body).hidden);
     model.fit(picked.length ? {

@@ -504,6 +504,23 @@ export function editFieldsCore(
         },
       });
       break;
+    case 'place-on-face':
+      number('gap', 'Gap / Embed', 'mm', n => (n as typeof node).gap, (n, gap) => ({ ...(n as typeof node), gap }));
+      number('spinDeg', 'Spin', '°', n => (n as typeof node).spinDeg, (n, spinDeg) => ({ ...(n as typeof node), spinDeg }));
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Normal',
+        options: [{ value: 'no', label: 'Outward' }, { value: 'yes', label: 'Flipped' }],
+        get: n => self<typeof node>(n).flip ? 'yes' : 'no',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'yes') next.flip = true; else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
     case 'scale':
       number('k', 'Factor', undefined, n => (n as typeof node).factor, (n, factor) => ({ ...(n as typeof node), factor }));
       [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm',

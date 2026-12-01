@@ -6,6 +6,7 @@ import { SWEEP_CURVE } from '@barocss/cad-model/app/profileCommands';
 import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
 import { DRAFT_EDIT } from '@barocss/cad-model/app/draftEdit';
 import { PIVOT_FACE } from '@barocss/cad-model/app/pivotFaceCommand';
+import { awaitingPlaceOnFaceTarget, PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { awaitingMirrorPlane, currentIndependentExtrudePreview, selectedExtrudeJoin, type Active } from '../app/commandState';
 import { filletSectionNumberProblem } from '../app/featureNumberInput';
@@ -46,8 +47,8 @@ export function commandApplyReadiness(active: Active, scope: ModelScope): ApplyR
   const replaceAxis = id === REVOLVE_AXIS_EDIT;
   const sweep = id === SWEEP_CURVE;
   const needsCurrentModel = active.fillet || toFace || region || replaceAxis || sweep
-    || ['split', 'align', 'distribute', 'mirror', 'delete-face', OFFSET_FACE_EDIT, DRAFT_EDIT, PIVOT_FACE].includes(id);
-  const staleDoc = (id === 'align' || id === 'distribute') && ctx.instanceSelection?.length
+    || ['split', 'align', 'distribute', PLACE_ON_FACE, 'mirror', 'delete-face', OFFSET_FACE_EDIT, DRAFT_EDIT, PIVOT_FACE].includes(id);
+  const staleDoc = (id === 'align' || id === 'distribute' || id === PLACE_ON_FACE) && (ctx.instanceSelection?.length || ctx.selectedInstance)
     ? ctx.doc.nodes !== scope.commandDoc.nodes
     : ctx.doc !== scope.commandDoc;
   if (needsCurrentModel && (staleDoc || !scope.modelCurrent)) {
@@ -58,6 +59,7 @@ export function commandApplyReadiness(active: Active, scope: ModelScope): ApplyR
   }
   if (active.upload || !scope.bearingRootCurrent) return { kind: 'blocked', clearRepeat: false };
   if (awaitingExtrudeEndFace(id, values) || awaitingOffsetPlane(id, values) || awaitingRevolveAxis(id, values) || awaitingMirrorPlane(id, values)
+    || (id === PLACE_ON_FACE && awaitingPlaceOnFaceTarget(values))
     || hasFilletInteriorProblem(active) || filletSectionNumberProblem(active) || hasActiveHudExpressionDraft(active)) return { kind: 'blocked', clearRepeat: true };
   if (active.preview === 'busy') return { kind: 'wait' };
   const preview = currentIndependentExtrudePreview(active);

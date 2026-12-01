@@ -119,6 +119,14 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'sew': return `Sew ${node.names.length} surfaces`;
     case 'fillet': return (node.radii ? `Fillet R${n(node.radii[0].radius)}→${n(node.radii[node.radii.length - 1].radius)}` : node.radius !== undefined ? `Fillet R${n(node.radius)}` : 'Fillet') + (node.section?.kind === 'conic' ? ` conic ρ${fmt(node.section.rho)}` : node.section?.kind === 'g2' ? ' G2' : '');
     case 'align': return 'Align';
+    case 'place-on-face': {
+      const parts = ['Place on face'];
+      if (node.targetFaceName) parts.push(node.targetFaceName);
+      if (node.gap) parts.push(`${node.gap > 0 ? '+' : ''}${fmt(node.gap)} mm`);
+      if (node.spinDeg) parts.push(`${fmt(node.spinDeg)}°`);
+      if (node.flip) parts.push('flip');
+      return parts.join(' · ');
+    }
     case 'union': return node.bossPattern ? 'Joined boss pattern' : 'Union';
     case 'intersect': return 'Intersect';
     case 'difference': return 'Subtract';

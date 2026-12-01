@@ -18,6 +18,8 @@ import { bodyName } from '@barocss/cad-model/app/bodies';
 import { isReferencePlaneEdit } from '@barocss/cad-model/app/offsetPlanePick';
 import { isExtrudeToFace } from '@barocss/cad-model/app/extrudeEndFacePick';
 import { REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app/revolveAxisEdit';
+import { PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
+import type { PlaceOnFaceHudActions } from '../app/usePlaceOnFaceController';
 import { useEffect, useRef, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { evaluateNumericExpressionDetailed, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
 import { useStoreValue, type ValueStore } from '../state/valueStore';
@@ -57,6 +59,7 @@ interface Props {
   onFramePreview?(owner: Active): void;
   onFile?(key: string, file: File): void;
   onHoleOptions(owner: Active, patch: Values): boolean;
+  placeOnFaceActions?: PlaceOnFaceHudActions;
   errorDiagnostic?: ResolvedFeatureDiagnostic | null;
   onApplySafeRepair?(repair: SafeLimitRepair, resolved: ResolvedFeatureDiagnostic): void;
   onAskAiRepair?(resolved: ResolvedFeatureDiagnostic): void;
@@ -65,7 +68,7 @@ interface Props {
 
 /** The floating command HUD: few fields, keyboard-first, with the kernel’s answer inline. (G12f: its fields, choices and
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
-export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity }: Props) {
+export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity }: Props) {
   const active = useStoreValue(store);
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
@@ -301,6 +304,25 @@ export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApp
           return onHoleOptions(active, { type, d, depth, cd, ch, csd });
         }} /> : null}
       {active.cmd.id === 'fill-feature-pattern' && <FillPatternHints />}
+      {active.cmd.id === PLACE_ON_FACE && placeOnFaceActions && (
+        <div className="hud-steps" role="group" aria-label="Place on face quick controls">
+          <div className="flex flex-wrap items-center gap-1">
+            <Button variant="ghost" size="xs" type="button" aria-label="Spin -90 degrees"
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+              onClick={() => placeOnFaceActions.spinBy(-90)}>-90°</Button>
+            <Button variant="ghost" size="xs" type="button" aria-label="Spin +90 degrees"
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+              onClick={() => placeOnFaceActions.spinBy(90)}>+90°</Button>
+            <Button variant="ghost" size="xs" type="button" aria-pressed={active.values.flip === 'yes'}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+              onClick={() => placeOnFaceActions.toggleFlip()}>{active.values.flip === 'yes' ? 'Flipped' : 'Flip'}</Button>
+            <Button variant="ghost" size="xs" type="button" aria-pressed={!!active.placing}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+              onClick={() => placeOnFaceActions.toggleTracking()}>{active.placing ? 'Dragging…' : 'Pick surface'}</Button>
+          </div>
+          <div className="small muted">R: +90° · F: Flip · C: Clamp · Alt+Scroll: Spin</div>
+        </div>
+      )}
       {active.preview === 'error' && active.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(active) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && active.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && active.error.code === 'DRAFT_ANGLE') && !(active.error.historyField && (interiorProblems[active.error.historyField as FilletInteriorKey] || active.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? active.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
       <div className="hud-actions">
         {active.cmd.id === 'mirror' && <Button variant="ghost" aria-pressed={pickingMirrorPlane}

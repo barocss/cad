@@ -14,6 +14,7 @@ import { awaitingOffsetPlane } from '@barocss/cad-model/app/offsetPlanePick';
 import { awaitingExtrudeEndFace } from '@barocss/cad-model/app/extrudeEndFacePick';
 import { awaitingRevolveAxis } from '@barocss/cad-model/app/revolveAxisEdit';
 import { awaitingAlignTarget } from '@barocss/cad-model/app/alignCommand';
+import { awaitingPlaceOnFaceTarget, PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
 import { currentExtrudeJoin, prepareExtrudeJoin, resolveExtrudeJoin } from '@barocss/cad-model/app/profileCommands';
 import { awaitingMirrorPlane, extrudeJoinContext, historyHandleIsCurrent, historyPreviewNeedsOwner, missingCommandField, selectedExtrudeJoin, type Active, type ExtrudeJoinReceipt } from '../app/commandState';
@@ -79,10 +80,24 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
       }
       const joining = selectedExtrudeJoin(active);
       if ((awaitingExtrudeEndFace(active.cmd.id, active.values) && !joining) || awaitingOffsetPlane(active.cmd.id, active.values) || awaitingRevolveAxis(active.cmd.id, active.values)
-        || awaitingMirrorPlane(active.cmd.id, active.values) || (active.cmd.id === 'align' && awaitingAlignTarget(active.values))) {
+        || awaitingMirrorPlane(active.cmd.id, active.values) || (active.cmd.id === 'align' && awaitingAlignTarget(active.values))
+        || (active.cmd.id === PLACE_ON_FACE && awaitingPlaceOnFaceTarget(active.values))) {
         previewFor.current = null;
         setPreviewBodies(null);
         setActive(a => a === active ? { ...a, preview: 'input', error: undefined } : a);
+        return;
+      }
+      if (active.cmd.id === PLACE_ON_FACE && active.ctx.selectedInstance) {
+        try {
+          active.cmd.build!(active.ctx, active.values);
+        } catch (e) {
+          setPreviewBodies(null);
+          setActive(a => a === active ? { ...a, preview: 'error', error: commandBuildFailure(active.cmd.id, e, active.ctx) } : a);
+          return;
+        }
+        previewFor.current = JSON.stringify(active.values);
+        setPreviewBodies(null);
+        setActive(a => a === active ? { ...a, preview: 'ok', error: undefined } : a);
         return;
       }
       let live = true; const ticket = lifetime.current.capture();

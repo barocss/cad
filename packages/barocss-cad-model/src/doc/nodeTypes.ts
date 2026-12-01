@@ -185,6 +185,23 @@ export interface AlignNode {
   lineUp: 'touch' | 'centre';
 }
 
+export interface PlaceOnFaceNode {
+  kind: 'place-on-face';
+  version: 1;
+  parent: BodyRef;
+  sourceOrigin: [number, number, number];
+  sourceNormal: [number, number, number];
+  sourceTangent?: [number, number, number];
+  targetPoint: [number, number, number];
+  targetNormal: [number, number, number];
+  targetTangent?: [number, number, number];
+  gap: number;
+  spinDeg: number;
+  flip?: boolean;
+  clampToFace?: boolean;
+  targetFaceName?: string;
+}
+
 export interface MeshRepairRecord { steps: MeshRepairSteps; result: { positions: string; indices: string; fill: string }; report: MeshRepairReport }
 /** A gear meshing with an earlier one (node `gear`). */
 export interface GearMesh { gear: number; direction?: number; centerDistance?: Dim; phase?: number }
@@ -213,6 +230,7 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   | { kind: 'rotate'; parent: BodyRef; axis: Axis; angle: number; pivot?: [Dim, Dim, Dim]; made?: Made }
   | { kind: 'mirror'; parent: BodyRef; plane: 'xy' | 'xz' | 'yz'; keep?: boolean; made?: Made }
   | AlignNode
+  | PlaceOnFaceNode
   | { kind: 'scale'; parent: BodyRef; factor: number; pivot?: [Dim, Dim, Dim] }
   | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number }
   | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; span: number; count: number }

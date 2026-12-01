@@ -6,6 +6,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { circularPatternSpanProblem } from './circularPatternSpan';
 import { alignFeatures } from './alignPlacement';
+import { placeOnFaceDocumentProblem, placeOnFaceFeatures } from './placeOnFace';
 import { resolveAttachedRib } from './attachedRib';
 import { followsRotatedPivotStock } from './pivotStock';
 import { alignDocumentProblem } from './alignRecipe';
@@ -149,6 +150,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       return { ...at, kind: 'extrude', sketch: id(node.sketch), height: node.height, ...(node.from === undefined ? {} : { from: node.from }), ...(node.draft ? { draft: node.draft } : {}) };
     case 'region-extrude': throw coded('BAD_REFERENCE', 'Extrude region requires the current source sketch.');
     case 'align': throw coded('BAD_REFERENCE', 'Align requires the current native document prefix.');
+    case 'place-on-face': throw coded('BAD_REFERENCE', 'Place on face requires the current native document prefix.');
     case 'face-end-extrude': throw coded('BAD_REFERENCE', 'Extrude to face requires the current native document prefix.');
     case 'revolve':
       if (node.axisRef !== undefined) throw refusal('BAD_REFERENCE', 'A linked Revolve axis requires the current native document prefix.');
@@ -662,6 +664,8 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   if (regionProblem) throw coded('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   const alignProblem = alignDocumentProblem(doc);
   if (alignProblem) throw coded('BAD_REFERENCE', alignProblem);
+  const placeOnFaceProblem = placeOnFaceDocumentProblem(doc as unknown as Record<string, unknown>);
+  if (placeOnFaceProblem) throw coded('VALUE', placeOnFaceProblem);
   const faceEndProblem = faceEndExtrudeProblem(doc);
   if (faceEndProblem) throw coded('BAD_REFERENCE', `Extrude to face: ${faceEndProblem}`);
   const cutDepthProblem = throughCutProblem(doc);
@@ -743,6 +747,16 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         if (gone.has(node.parent.node)) gone.add(i);
         else pass(i, node.parent);
       } else features.push(...alignFeatures(doc, node, i, features));
+      return;
+    }
+    if (node.kind === 'place-on-face') {
+      if (node.suppressed) {
+        if (gone.has(node.parent.node)) gone.add(i);
+        else pass(i, node.parent);
+      } else {
+        if (gone.has(node.parent.node)) throw refusal('BAD_REFERENCE', 'Place on face: the source body is suppressed or missing.');
+        features.push(...placeOnFaceFeatures(doc, node, i, features, ref(node.parent)));
+      }
       return;
     }
     if (node.kind === 'face-end-extrude') {
