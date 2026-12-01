@@ -8,7 +8,7 @@ import { SWEEP_CURVE } from '@barocss/cad-model/app/profileCommands';
 import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
 import { DRAFT_EDIT } from '@barocss/cad-model/app/draftEdit';
 import type { ValueStore } from '../state/valueStore';
-import { extrudeJoinContext, type Active } from './commandState';
+import { extrudeJoinContext, type Active, type HudExpressionDraft } from './commandState';
 import { currentExtrudeJoin } from '@barocss/cad-model/app/profileCommands';
 import type { StudioNotice } from './studioNotice';
 import { SHARED_HOLE_LAYOUT_EDIT } from './sharedHoleLayout';
@@ -16,6 +16,7 @@ import { filletApplyCurrent } from './filletFamily';
 import { filletSectionNumberProblem } from './featureNumberInput';
 import { hasFilletInteriorProblem } from './filletInteriorInput';
 import { canUseHolePresets } from './holePresets';
+import { hasActiveHudExpressionDraft, withHudExpressionDraft } from './hudExpressionDraft';
 
 interface Options {
   commandDoc: StudioDoc;
@@ -44,6 +45,14 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
     return true;
   };
   // The HUD subscribes to values it edits without a parent render.
+  const setHudExpressionDraft = (key: string, draft: HudExpressionDraft | null, owner?: Active) => {
+    const current = activeStore.get();
+    if (!current) return;
+    if (owner && (current.cmd !== owner.cmd || current.ctx !== owner.ctx)) return;
+    if (draft) { clearApply(); clearRepeat(); }
+    const next = withHudExpressionDraft(current, key, draft);
+    if (next !== current) setActive(next);
+  };
   const changeHudValue = (key: string, value: number | string, owner?: Active) => {
     const current = activeStore.get();
     if (!current) return;
@@ -64,14 +73,16 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
       retire();
     }
     typed();
+    const cleared = withHudExpressionDraft(current, key, null);
     const values = patchValues(current.cmd, current.ctx, current.values, { [key]: value });
-    if (hasFilletInteriorProblem({ ...current, values }) || filletSectionNumberProblem({ ...current, values })) { clearApply(); clearRepeat(); }
+    if (hasFilletInteriorProblem({ ...cleared, values }) || filletSectionNumberProblem({ ...cleared, values })) { clearApply(); clearRepeat(); }
     publishValues(values);
-    setActive({ ...current, values, preview: current.upload === 'error' ? 'error' : 'busy' });
+    setActive({ ...cleared, values, preview: current.upload === 'error' ? 'error' : 'busy' });
   };
   const applyHud = (owner: Active) => {
     const current = activeStore.get();
     if (!current || !filletApplyCurrent(owner, current)) return;
+    if (hasActiveHudExpressionDraft(current)) return;
     if ((owner.independentExtrude || current.independentExtrude) &&
       (owner.cmd !== current.cmd || owner.ctx !== current.ctx || owner.values !== current.values)) return;
     if (owner !== current && (owner.ownsSource || current.ownsSource || owner.cmd.id === 'mirror' || current.cmd.id === 'mirror' || owner.cmd.id === REVOLVE_AXIS_EDIT || current.cmd.id === REVOLVE_AXIS_EDIT
@@ -84,5 +95,5 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
       || (current.cmd.id === 'extrude' && owner.values.region !== current.values.region))) return;
     apply();
   };
-  return { applyHoleOptions, changeHudValue, applyHud };
+  return { applyHoleOptions, changeHudValue, setHudExpressionDraft, applyHud };
 }

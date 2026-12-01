@@ -48,7 +48,9 @@ import { editExtrudeTriangleLength, type FeatureTriangleRecoveries } from '../sk
 import { inspectHistoryOpposingLength } from '../sketch/historyOpposingLength';
 import type { FeatureFailure } from '../app/failedFeature';
 import { featureNumberBounds, featureNumberInvalid, featureNumberRange, historyNumberRule } from '../app/featureNumberInput';
-import { evaluateNumericExpression, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
+import { evaluateNumericExpressionDetailed, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
+import { evaluateExpressionDraft } from '../app/hudExpressionDraft';
+import type { HudExpressionDraft } from '../app/commandState';
 function invalidInteger(value: number, range: { min: number; max: number }): boolean {
   return !Number.isInteger(value) || value < range.min || value > range.max;
 }
@@ -59,7 +61,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   const [stationDraftOrigin, setStationDraftOrigin] = useState({nodes,index});
   // What is typed in a number box until it reads as a number (so a box can be cleared and retyped).
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const [exprDraft, setExprDraft] = useState<{ key: string; text: string } | null>(null);
+  const [exprDrafts, setExprDrafts] = useState<Record<string, HudExpressionDraft>>({});
   const [lengthProblem, setLengthProblem] = useState<string | null>(null);
   const recoveredLengths = useRef<FeatureTriangleRecoveries>(new WeakMap());
   const [modeProblem, setModeProblem] = useState<string | null>(null);
@@ -82,7 +84,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
     recoveredLengths.current = new WeakMap();
     return () => { request.current = null; };
   }, [nodes, index]);
-  useEffect(() => { setStationDraftOrigin({nodes,index}); setDraft(nodes); setTyped({}); setExprDraft(null); setEvaluation(null); setModeProblem(null); setLengthProblem(null); setReadingEnd(false); setLoftGuideChoice(null); }, [nodes, index]);
+  useEffect(() => { setStationDraftOrigin({nodes,index}); setDraft(nodes); setTyped({}); setExprDrafts({}); setEvaluation(null); setModeProblem(null); setLengthProblem(null); setReadingEnd(false); setLoftGuideChoice(null); }, [nodes, index]);
   const current = evaluation?.nodes === nodes && evaluation.index === index ? evaluation : null;
   useLayoutEffect(() => {
     const opener = current?.opener, error = current?.error;
@@ -225,12 +227,19 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   const staleOpposedLength = !sameOpposedLengthScope && Object.entries(typed).some(([field, raw]) => raw.trim()
     && inspectHistoryOpposingLength(stationDraftOrigin.nodes, draft, stationDraftOrigin.index, field, Number(raw))?.kind === 'conflict');
   const splitProblem = splitPlaneProblem(node);
-  const hasInvalidNumber = staleOpposedLength || opposedLengths.size > 0 || !!splitProblem || hasMissingNumber || invalidCounts.length > 0 || invalidDimensions.length > 0 || !!countersinkProblem || Object.keys(interiorProblems).length > 0;
+  const visibleExprDrafts = Object.fromEntries(
+    fields.flatMap(field => {
+      const entry = exprDrafts[field.key];
+      return entry ? [[field.key, evaluateExpressionDraft(entry, parameters)] as const] : [];
+    }),
+  );
+  const hasExprDraft = Object.keys(visibleExprDrafts).length > 0;
+  const hasInvalidNumber = staleOpposedLength || opposedLengths.size > 0 || !!splitProblem || hasMissingNumber || invalidCounts.length > 0 || invalidDimensions.length > 0 || !!countersinkProblem || Object.keys(interiorProblems).length > 0 || hasExprDraft;
   useLayoutEffect(() => {
-    if (!onDraft || (!changed && !Object.keys(typed).length)) return;
+    if (!onDraft || (!changed && !Object.keys(typed).length && !hasExprDraft)) return;
     onDraft({});
     return () => onDraft(null);
-  }, [onDraft, changed, draft, typed, nodes, index]);
+  }, [onDraft, changed, draft, typed, hasExprDraft, nodes, index]);
   useLayoutEffect(() => {
     if(!onFilletStations || !sameDraftScope || stationDraftOrigin.nodes !== nodes || stationDraftOrigin.index !== index || node?.kind !== 'fillet' || !node.radii)return;
     const fractions=node.radii.slice(1,-1).map((point,i)=>{
@@ -471,22 +480,44 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
               />
             )}
           </span>
-          {f.kind === 'number' ? <span className="num" data-cad-zero-mode={parsedLabel.zeroMeaning ? (isZeroAuto ? 'auto' : 'explicit') : undefined}><span className="num-box">{exprDraft?.key === f.key
-            ? <input autoFocus type="text" inputMode="text" aria-label={f.label} data-expression-input="true" value={exprDraft.text}
-                onChange={e => setExprDraft({ key: f.key, text: e.target.value })}
-                onBlur={() => {
-                  const evaluated = evaluateNumericExpression(exprDraft.text, parameters);
-                  setExprDraft(null);
-                  if (evaluated !== null) changeNumber(f, String(f.integerRange ? Math.round(evaluated) : evaluated));
-                }}
+          {f.kind === 'number' ? (() => {
+            const fieldExpr = visibleExprDrafts[f.key];
+            const exprError = fieldExpr?.error ?? null;
+            const exprErrorId = exprError ? `history-expr-error-${f.key}` : undefined;
+            const exprHint = fieldExpr && fieldExpr.ok && fieldExpr.value !== null
+              ? `= ${f.integerRange ? Math.round(fieldExpr.value) : fieldExpr.value}${f.unit ? ` ${f.unit}` : ''} · press Enter`
+              : null;
+            const exprHintId = exprHint ? `history-expr-hint-${f.key}` : undefined;
+            const setFieldExpr = (next: HudExpressionDraft | null) => {
+              setExprDrafts(prev => {
+                if (!next) {
+                  if (!(f.key in prev)) return prev;
+                  const copy = { ...prev };
+                  delete copy[f.key];
+                  return copy;
+                }
+                return { ...prev, [f.key]: next };
+              });
+            };
+            const commitFieldExpr = (raw: string) => {
+              const evaluated = evaluateNumericExpressionDetailed(raw, parameters);
+              if (!evaluated.ok) {
+                setFieldExpr({ text: raw, attempted: true });
+                return;
+              }
+              setFieldExpr(null);
+              changeNumber(f, String(f.integerRange ? Math.round(evaluated.value) : evaluated.value));
+            };
+            return <><span className="num" data-cad-zero-mode={parsedLabel.zeroMeaning ? (isZeroAuto ? 'auto' : 'explicit') : undefined}><span className="num-box">{fieldExpr
+            ? <input autoFocus type="text" inputMode="text" aria-label={f.label} aria-invalid={exprError ? true : undefined} aria-describedby={exprErrorId ?? exprHintId} data-expression-input="true" value={fieldExpr.draft.text}
+                onChange={e => setFieldExpr({ text: e.target.value })}
+                onBlur={() => commitFieldExpr(fieldExpr.draft.text)}
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
                     e.preventDefault(); e.stopPropagation();
-                    const evaluated = evaluateNumericExpression(exprDraft.text, parameters);
-                    setExprDraft(null);
-                    if (evaluated !== null) changeNumber(f, String(f.integerRange ? Math.round(evaluated) : evaluated));
+                    commitFieldExpr(fieldExpr.draft.text);
                   } else if (e.key === 'Escape') {
-                    e.preventDefault(); e.stopPropagation(); setExprDraft(null);
+                    e.preventDefault(); e.stopPropagation(); setFieldExpr(null);
                   }
                 }} />
             : <input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || rule === 'chamfer-angle' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || countersinkFieldInvalid || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)}
@@ -495,14 +526,16 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                   if (isExpressionTriggerKey(e.key)) {
                     e.preventDefault();
                     const base = e.key === '=' ? '' : String(typed[f.key] ?? f.get(draft));
-                    setExprDraft({ key: f.key, text: base + e.key });
+                    setFieldExpr({ text: base + e.key });
                   }
                 }}
                 onPaste={e => {
                   const pasted = e.clipboardData.getData('text');
                   if (!isExpressionText(pasted)) return;
-                  const evaluated = evaluateNumericExpression(pasted, parameters);
-                  if (evaluated !== null) { e.preventDefault(); changeNumber(f, String(f.integerRange ? Math.round(evaluated) : evaluated)); }
+                  e.preventDefault();
+                  const evaluated = evaluateNumericExpressionDetailed(pasted, parameters);
+                  if (evaluated.ok) { changeNumber(f, String(f.integerRange ? Math.round(evaluated.value) : evaluated.value)); }
+                  else { setFieldExpr({ text: pasted, attempted: true }); }
                 }} />}
             {f.unit && <em>{f.unit}</em>}</span>
             {parsedLabel.zeroMeaning && !ordinaryLocked && !(f as BindableField).param?.(draft) && !isZeroAuto && (
@@ -511,7 +544,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 className="ghost tiny"
                 title={`Reset to 0 (${parsedLabel.zeroMeaning})`}
                 aria-label={`Reset ${parsedLabel.displayLabel} to ${parsedLabel.zeroMeaning}`}
-                onClick={() => changeNumber(f, '0')}
+                onClick={() => { setFieldExpr(null); changeNumber(f, '0'); }}
               >
                 {parsedLabel.zeroMeaning === 'none' ? 'None' : 'Auto'}
               </button>
@@ -519,6 +552,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
             {names.length > 0 && 'bind' in f && <select className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={(f as BindableField).param(draft) ?? ''}
               onChange={e => {
                 retireEvaluation();
+                setFieldExpr(null);
                 const b = f as BindableField, name = e.target.value;
                 try {
                   const next = name ? b.bind(draft, name) : b.set(draft, b.get(draft));
@@ -531,6 +565,10 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 } catch (error) { onRefuse(error instanceof Error ? error.message.replace(/^\[\w+\] /, '') : String(error)); }
               }}>
               <option value="">ƒ</option>{names.map(n => <option key={n} value={n}>{n}</option>)}</select>}</span>
+            {exprError && <div id={exprErrorId} role="status" className="col-span-2 hud-error">{exprError}</div>}
+            {!exprError && exprHint && <span id={exprHintId} className="muted small col-span-2">{exprHint}</span>}
+            </>;
+          })()
             : f.kind === 'choice' ? <select disabled={ordinaryLocked} aria-label={f.label}
                 aria-invalid={refusedHistoryField || undefined} aria-describedby={refusedHistoryField ? historyErrorId : undefined}
                 value={selectedGuide ?? f.get(draft)} onChange={e => {
@@ -611,7 +649,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           setTyped({});
           onDiagnosticError?.(null);
         }} />}
-        {fields.length > 0 && <div className="row-actions"><button ref={applyButton} className="primary" disabled={!changed || ordinaryLocked || blockOppositeRadiusApply || incompleteInset || hasInvalidNumber || !!lengthProblem || (current !== null && (!current.error || node?.kind === 'extrude' && current.error.historyField === 'draft'))} onClick={event => apply(event.currentTarget)}>Apply</button><button ref={resetButton} className="ghost" disabled={(!changed && !hasInsetDraft && !incompleteInset && !hasInvalidNumber && !lengthProblem && !loftGuideChoice) || ordinaryLocked} onClick={() => { retireEvaluation(); setDraft(nodes); setTyped({}); setLengthProblem(null); setLoftGuideChoice(null); }}>Reset</button></div>}
+        {fields.length > 0 && <div className="row-actions"><button ref={applyButton} className="primary" disabled={!changed || ordinaryLocked || blockOppositeRadiusApply || incompleteInset || hasInvalidNumber || !!lengthProblem || (current !== null && (!current.error || node?.kind === 'extrude' && current.error.historyField === 'draft'))} onClick={event => apply(event.currentTarget)}>Apply</button><button ref={resetButton} className="ghost" disabled={(!changed && !hasInsetDraft && !incompleteInset && !hasInvalidNumber && !lengthProblem && !loftGuideChoice) || ordinaryLocked} onClick={() => { retireEvaluation(); setDraft(nodes); setTyped({}); setExprDrafts({}); setLengthProblem(null); setLoftGuideChoice(null); }}>Reset</button></div>}
       </div>
     </div>
   );

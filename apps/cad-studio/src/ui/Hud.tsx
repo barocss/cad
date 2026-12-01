@@ -18,11 +18,12 @@ import { bodyName } from '@barocss/cad-model/app/bodies';
 import { isReferencePlaneEdit } from '@barocss/cad-model/app/offsetPlanePick';
 import { isExtrudeToFace } from '@barocss/cad-model/app/extrudeEndFacePick';
 import { REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app/revolveAxisEdit';
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { evaluateNumericExpression, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
+import { useEffect, useRef, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { evaluateNumericExpressionDetailed, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
 import { useStoreValue, type ValueStore } from '../state/valueStore';
 import type { Field, Values } from '@barocss/cad-model/app/commands';
-import { activeKey, awaitingMirrorPlane, currentIndependentExtrudePreview, extrudeJoinContext, selectedExtrudeJoin, type Active } from '../app/commandState';
+import { activeKey, awaitingMirrorPlane, currentIndependentExtrudePreview, extrudeJoinContext, selectedExtrudeJoin, type Active, type HudExpressionDraft } from '../app/commandState';
+import { activeHudExpressionDrafts, withHudExpressionDraft } from '../app/hudExpressionDraft';
 import { commandNumberRule, featureNumberBounds, featureNumberInvalid, featureNumberRange, filletSectionNumberProblem } from '../app/featureNumberInput';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -49,6 +50,7 @@ interface Props {
   /** The running command (R1d): the HUD subscribes to it — its values, preview state and error — not the App. */
   store: ValueStore<Active | null>;
   onChange(key: string, value: number | string, owner?: Active): void; onApply(owner: Active): void; onCancel(): void;
+  onExpressionDraft?(key: string, draft: HudExpressionDraft | null, owner: Active): void;
   onFilletType?(type: FilletType): void; onRadiusMode?(mode: RadiusMode): void;
   onRemoveFilletEdge?(owner: Active, edge: Active['ctx']['selection']['edges'][number]): void;
   onLocateFilletEdge?(owner: Active, edge: Active['ctx']['selection']['edges'][number] | null): void;
@@ -63,13 +65,24 @@ interface Props {
 
 /** The floating command HUD: few fields, keyboard-first, with the kernel’s answer inline. (G12f: its fields, choices and
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
-export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity }: Props) {
+export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity }: Props) {
   const active = useStoreValue(store);
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
-  const [exprDraft, setExprDraft] = useState<{ owner: Active['cmd']; key: string; text: string } | null>(null);
-  useEffect(() => { setExprDraft(null); first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
+  useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
   // (Ended before the App unmounts it.)
   if (!active) return null;
+  const exprDrafts = activeHudExpressionDrafts(active);
+  const hasExprDraft = Object.keys(exprDrafts).length > 0;
+  const hasVisibleExprError = Object.values(exprDrafts).some(entry => !!entry.error);
+  const updateExprDraft = (key: string, draft: HudExpressionDraft | null) => {
+    if (onExpressionDraft) {
+      onExpressionDraft(key, draft, active);
+    } else {
+      store.set(current => current && current.cmd === active.cmd && current.ctx === active.ctx
+        ? withHudExpressionDraft(current, key, draft)
+        : current);
+    }
+  };
   const faceSelectionFeedback = filletFaceSelectionFeedback(active);
   const interiorProblems = filletInteriorProblems(active);
   const interiorInvalid = Object.keys(interiorProblems).length > 0;
@@ -101,7 +114,7 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     active.ctx.rectangularCutSource?.node ?? selectedCutPatternSource(active.ctx)) : null;
   const fields = shownFields(active.cmd.fields?.(extrudeJoinContext(active), active.values) ?? [], active.values).filter(f =>
     !(active.fillet?.type === 'edge' && active.fillet.radiusMode === 'constant' && (f.key === 'endRadius' || f.key.startsWith('station'))));
-  const applyBlocked = active.preview !== 'ok' || interiorInvalid || !!sectionProblem || draftAngleInvalid
+  const applyBlocked = active.preview !== 'ok' || interiorInvalid || !!sectionProblem || draftAngleInvalid || hasExprDraft
     || ((active.independentExtrude || selectedExtrudeJoin(active)) && !currentIndependentExtrudePreview(active));
   const captureFirst = (element: HTMLInputElement | HTMLSelectElement | null) => { first.current = element; };
   const changeValue = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -138,6 +151,13 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     const suggestion = independentOperation && value === 'new' && field.kind === 'choice'
       ? field.options.find(option => option.value.startsWith('join:'))?.label : undefined;
     const suggestionId = suggestion ? 'hud-extrude-join-suggestion' : undefined;
+    const fieldExpr = exprDrafts[field.key];
+    const exprError = fieldExpr?.error ?? null;
+    const exprErrorId = exprError ? `hud-expr-error-${field.key}` : undefined;
+    const exprHint = fieldExpr && fieldExpr.ok && fieldExpr.value !== null
+      ? `= ${field.kind === 'count' ? Math.round(fieldExpr.value) : fieldExpr.value}${field.kind === 'mm' ? ' mm' : field.kind === 'deg' ? '°' : ''} · press Enter`
+      : null;
+    const exprHintId = exprHint ? `hud-expr-hint-${field.key}` : undefined;
     let control: ReactNode;
     if (field.kind === 'choice') control = <NativeSelect className={FIELD} ref={ref} aria-label={field.label} data-key={field.key} data-kind="choice" value={String(value)} onChange={changeValue}
       title={loftGuide ? 'Copies curve; source edits do not update Loft' : undefined}
@@ -155,34 +175,43 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     else {
       const docParams = active.ctx.doc.parameters;
       const paramNames = Object.keys(docParams);
-      const editingExpr = exprDraft?.owner === active.cmd && exprDraft.key === field.key;
+      const editingExpr = !!fieldExpr;
       const commitExpression = (raw: string) => {
-        setExprDraft(null);
-        const evaluated = evaluateNumericExpression(raw, docParams);
-        if (evaluated !== null) onChange(field.key, field.kind === 'count' ? Math.round(evaluated) : evaluated, active);
+        const evaluated = evaluateNumericExpressionDetailed(raw, docParams);
+        if (!evaluated.ok) {
+          updateExprDraft(field.key, { text: raw, attempted: true });
+          return;
+        }
+        onChange(field.key, field.kind === 'count' ? Math.round(evaluated.value) : evaluated.value, active);
+        if (store.get()?.exprDrafts?.[field.key]) updateExprDraft(field.key, null);
       };
       const onNumberKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (isExpressionTriggerKey(event.key)) {
           event.preventDefault();
           const base = event.key === '=' ? '' : String(value ?? '');
-          setExprDraft({ owner: active.cmd, key: field.key, text: base + event.key });
+          updateExprDraft(field.key, { text: base + event.key });
         }
       };
       control = <span className="num"><span className="num-box">{editingExpr
-        ? <Input className={FIELD + ' pr-7!'} autoFocus type="text" inputMode="text" aria-label={field.label} data-key={field.key} data-kind={field.kind} data-expression-input="true" value={exprDraft.text}
-            onChange={e => setExprDraft({ owner: active.cmd, key: field.key, text: e.target.value })}
-            onBlur={() => commitExpression(exprDraft.text)}
+        ? <Input className={FIELD + ' pr-7!'} ref={ref} autoFocus type="text" inputMode="text" aria-label={field.label} aria-invalid={exprError ? true : undefined} aria-describedby={exprErrorId ?? exprHintId} data-key={field.key} data-kind={field.kind} data-expression-input="true" value={fieldExpr.draft.text}
+            onChange={e => updateExprDraft(field.key, { text: e.target.value })}
+            onBlur={() => commitExpression(fieldExpr.draft.text)}
             onKeyDown={e => {
-              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitExpression(exprDraft.text); }
-              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setExprDraft(null); }
+              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitExpression(fieldExpr.draft.text); }
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); updateExprDraft(field.key, null); }
             }} />
         : <Input className={FIELD + ' pr-7!'} ref={element => { if (ref) ref(element); element?.setCustomValidity(interiorProblem ?? ((radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? featureNumberRange(numberRule) + '.' : '')); }} type="number" aria-label={field.label} aria-invalid={invalidCount || invalidNumber || !!collapseError || !!interiorProblem || undefined} aria-describedby={[rangeId, interiorProblem ? interiorId : undefined, collapseError ? collapseId : undefined].filter(Boolean).join(' ') || undefined} data-key={field.key} data-kind={field.kind} step={field.kind === 'count' ? 1 : 'any'} min={numberRule === 'nonzero' ? undefined : bounds.min ?? field.min} max={bounds.max ?? field.max} value={String(value ?? '')} onChange={changeValue} onKeyDown={onNumberKeyDown}
             onPaste={e => {
               const pasted = e.clipboardData.getData('text');
               if (!isExpressionText(pasted)) return;
-              const evaluated = evaluateNumericExpression(pasted, docParams);
-              if (evaluated !== null) { e.preventDefault(); onChange(field.key, field.kind === 'count' ? Math.round(evaluated) : evaluated, active); }
+              e.preventDefault();
+              const evaluated = evaluateNumericExpressionDetailed(pasted, docParams);
+              if (evaluated.ok) {
+                onChange(field.key, field.kind === 'count' ? Math.round(evaluated.value) : evaluated.value, active);
+              } else {
+                updateExprDraft(field.key, { text: pasted, attempted: true });
+              }
             }} />}
         {field.kind === 'mm' && <em>mm</em>}{field.kind === 'deg' && <em>°</em>}{field.kind === 'ratio' && numberRule !== 'open-unit' && <em>×</em>}</span>
         {paramNames.length > 0 && <select className="param-bind" aria-label={`${field.label} parameter`} data-tip="Use parameter" data-tip-desc="Fill value from a named parameter" value=""
@@ -197,6 +226,8 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     }
     return <label key={field.key} className="field"><span>{field.label}</span>
       {range ? <span className="min-w-0">{control}<span id={rangeId} role={(radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? 'status' : undefined} className={(radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? 'hud-error small block' : 'muted small block'}>{range}</span></span> : control}
+      {exprError && <span className="hud-error col-span-2" id={exprErrorId} role="status">{exprError}</span>}
+      {!exprError && exprHint && <span className="muted small col-span-2" id={exprHintId}>{exprHint}</span>}
       {interiorProblem && <span className="hud-error col-span-2" id={interiorId} role="status">{interiorProblem}</span>}
       {shapeError && <span className="col-span-2"><FeatureFailureNotice error={shapeError} id={shapeErrorId} /></span>}
       {collapseError && <span className="col-span-2"><FeatureFailureNotice error={collapseError} id={collapseId} /></span>}
@@ -204,10 +235,15 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
       {suggestion && <span className="muted small col-span-2" id={suggestionId}>Suggested · {suggestion}</span>}
     </label>;
   };
+  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : active.preview;
+  const statusContract = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'stale'
+    : active.preview === 'ok' ? 'ready' : active.preview === 'error' ? 'invalid' : active.preview === 'busy' ? 'busy' : 'empty';
+  const statusLabel = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'formula'
+    : active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : 'pick face') : 'refused';
   return (
     <div className="card hud" role="dialog" aria-label={active.fillet ? 'Fillet' : active.cmd.label}>
       <div className="hud-title"><Icon name={commandIconName(active.cmd.id, active.cmd.icon)} small className="accent" />{active.fillet ? 'Fillet' : active.cmd.label}
-        <span className="grow" /><span className={'status ' + active.preview} {...cadContractAttrs({ status: active.preview === 'ok' ? 'ready' : active.preview === 'error' ? 'invalid' : active.preview === 'busy' ? 'busy' : 'empty' })}>{active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : 'pick face') : 'refused'}</span></div>
+        <span className="grow" /><span className={'status ' + statusClass} {...cadContractAttrs({ status: statusContract })}>{statusLabel}</span></div>
       {active.cmd.place && <div className="hud-steps"><div className={'hud-step' + (active.placing ? '' : ' done')}>
         <Icon name={active.placing ? 'radio_button_unchecked' : 'check_circle'} small /><b>Place</b><span>{active.placing ? 'Click ground or face to place' : 'Drag arrows to size'}</span></div></div>}
       {active.cmd.steps && <div className="hud-steps">

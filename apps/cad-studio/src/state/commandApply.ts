@@ -10,6 +10,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { awaitingMirrorPlane, currentIndependentExtrudePreview, selectedExtrudeJoin, type Active } from '../app/commandState';
 import { filletSectionNumberProblem } from '../app/featureNumberInput';
 import { hasFilletInteriorProblem } from '../app/filletInteriorInput';
+import { hasActiveHudExpressionDraft } from '../app/hudExpressionDraft';
 import { SHARED_HOLE_LAYOUT_EDIT } from '../app/sharedHoleLayout';
 import type { ValueStore } from './valueStore';
 
@@ -54,7 +55,7 @@ export function commandApplyReadiness(active: Active, scope: ModelScope): ApplyR
   }
   if (active.upload || !scope.bearingRootCurrent) return { kind: 'blocked', clearRepeat: false };
   if (awaitingExtrudeEndFace(id, values) || awaitingOffsetPlane(id, values) || awaitingRevolveAxis(id, values) || awaitingMirrorPlane(id, values)
-    || hasFilletInteriorProblem(active) || filletSectionNumberProblem(active)) return { kind: 'blocked', clearRepeat: true };
+    || hasFilletInteriorProblem(active) || filletSectionNumberProblem(active) || hasActiveHudExpressionDraft(active)) return { kind: 'blocked', clearRepeat: true };
   if (active.preview === 'busy') return { kind: 'wait' };
   const preview = currentIndependentExtrudePreview(active);
   if (active.preview !== 'ok' || ((independentExtrude || joining) && !preview)) {
@@ -84,8 +85,8 @@ export function createCommandApplyQueue() {
       const check = () => {
         const active = activeStore.get();
         if (!pending) return;
-        if (pending.cmd !== active?.cmd || (pending.values && (pending.ctx !== active.ctx || pending.values !== active.values))) {
-          if (pending.values) clearRepeat();
+        if (pending.cmd !== active?.cmd || hasActiveHudExpressionDraft(active) || (pending.values && (pending.ctx !== active.ctx || pending.values !== active.values))) {
+          if (pending.values || (active && hasActiveHudExpressionDraft(active))) clearRepeat();
           clearApply();
         } else if (active.preview === 'error') apply();
       };
