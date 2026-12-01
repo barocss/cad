@@ -2,6 +2,8 @@ import { useRef, useState, type ComponentProps, type MouseEvent, type PointerEve
 import { Button } from '@/components/ui/button';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { Icon, Kbd } from './atoms';
+import { DesignHealthPill, type DesignHealthPillProps } from './DesignHealthPill';
+import { ExportMenu, type ExportMenuExchange } from './ExportMenu';
 import { TemplatePicker } from './TemplatePicker';
 import { ToolsTray } from './ToolsTray';
 
@@ -9,7 +11,7 @@ type ButtonClick = (event: MouseEvent<HTMLButtonElement>) => void;
 type PanelToggle = { open: boolean; toggle(): void };
 type TemplateActions = Pick<ComponentProps<typeof TemplatePicker>, 'doc' | 'onTemplate' | 'onNotice'>;
 
-interface StudioTopBarProps {
+export interface StudioTopBarProps {
   file: {
     name: string;
     dirty: boolean;
@@ -48,22 +50,18 @@ interface StudioTopBarProps {
     route?: { open: boolean; disabled: boolean; show(): void };
   };
   template: TemplateActions;
-  exchange: {
-    stl(): void;
-    threeMf(): Promise<void>;
-    step(): Promise<void>;
-    editableCopy?: { run(): Promise<void>; disabled: boolean };
-    iges?: () => Promise<void>;
-  };
+  exchange: ExportMenuExchange;
+  health?: DesignHealthPillProps;
 }
 
-export function StudioTopBar({ file, workspace, history, panels, template, exchange }: StudioTopBarProps) {
+export function StudioTopBar({ file, workspace, history, panels, template, exchange, health }: StudioTopBarProps) {
   const partInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileOpenFocus = useRef<HTMLElement | null>(null);
-  // The template picker can remount when ToolsTray moves it into or out of the overflow menu.
+  // The template picker and export menu can remount when ToolsTray moves them into or out of the overflow menu.
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templateName, setTemplateName] = useState('');
+  const [exportOpen, setExportOpen] = useState(false);
   const { sketchPlane, rendering, drawing, sketchButton, focus } = workspace;
   const sketching = sketchPlane !== undefined;
   const modeling = !sketching && !rendering && !drawing;
@@ -76,6 +74,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <input value={file.name} onChange={event => file.rename(event.target.value)} size={Math.max(8, file.name.length)} />
       {file.dirty && <span className="dot" aria-label="Unsaved changes" />}
     </label>
+    {health && <DesignHealthPill {...health} />}
     <div className="grow" />
     <div className="mode" role="group" aria-label="Mode" data-workspace-mode>
       <Button size="sm" variant={modeling ? 'default' : 'ghost'} className={modeling ? 'on' : ''}
@@ -116,17 +115,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <ToolIconButton key="tool8b" state={versions.open ? 'on' : 'idle'} aria-label="Project and versions" data-tip="Project & versions"
         data-tip-desc="Open a folder (or keep a project in this browser) to save into it, keep versions, branch and compare"
         onClick={versions.toggle} hidden={hideModelTools}><Icon name="history" /></ToolIconButton>,
-      <ToolIconButton key="tool9" aria-label="Export STL" data-tip="Export STL" data-tip-desc="A mesh for printing"
-        onClick={exchange.stl}><Icon name="download" /></ToolIconButton>,
-      <ToolIconButton key="tool10" aria-label="Export 3MF" data-tip="Export 3MF" data-tip-desc="For a slicer: bodies, materials, colours, the print orientation"
-        onClick={() => void exchange.threeMf()}><Icon name="print" /></ToolIconButton>,
-      <ToolIconButton key="tool11" aria-label="Export STEP" data-tip="Export STEP" data-tip-desc="The exact solids, for other CAD"
-        onClick={() => void exchange.step()}><Icon name="deployed_code_update" /></ToolIconButton>,
-      exchange.editableCopy && <ToolIconButton key="editable-step-copy" aria-label="Review editable STEP copy" data-tip="Review editable STEP copy"
-        data-tip-desc="Check a separate BCAD copy before saving" disabled={exchange.editableCopy.disabled}
-        onClick={() => void exchange.editableCopy?.run()}><Icon name="file_copy" /></ToolIconButton>,
-      exchange.iges && <ToolIconButton key="tool12" aria-label="Export IGES" data-tip="Export IGES" data-tip-desc="The visible curves and surfaces"
-        onClick={exchange.iges}><Icon name="polyline" /></ToolIconButton>,
+      <ExportMenu key="tool9" exchange={exchange} state={{ open: exportOpen, setOpen: setExportOpen }} />,
       route && <ToolIconButton key="route-bundle" state={route.open ? 'on' : 'idle'} aria-label="Route bundle" data-tip="Route bundle"
         data-tip-desc="Link two curve control points and their copied sweeps" disabled={route.disabled} onClick={route.show}>
         <Icon name="conversion_path" />
