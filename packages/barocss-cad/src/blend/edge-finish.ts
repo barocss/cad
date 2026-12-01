@@ -45,8 +45,8 @@ import type { Point, Surface } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import {
-  chamferLegs, convexAt, cornerProfile, faceReach, finishSize, fitsFaces, geoOf, intoFaces, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
-  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type Use,
+  chamferLegs, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
+  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
 } from './edge-finish-reach.js';
 
 export { halfRingFilletReferenceRims } from '../brep/exact-ring-intersect.js';
@@ -126,10 +126,12 @@ function contactLeavesFaceDiagnostic(edgeName: string | undefined, size: number)
     ? { diagnosticCode: 'CONTACT_LEAVES_FACE', entityIds: [edgeName], measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' }
     : { diagnosticCode: 'CONTACT_LEAVES_FACE', measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' };
 }
-function radiusExceedsFaceDiagnostic(edgeName: string, measured: number, limit: number): KernelDiagnostic {
+function radiusExceedsFaceDiagnostic(entityIds: string | readonly string[], measured: number, limit: number, recoveryHint?: string): KernelDiagnostic {
+  const ids = typeof entityIds === 'string' ? [entityIds] : entityIds;
+  const hint = recoveryHint ?? 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.';
   return Number.isFinite(limit) && limit > 0
-    ? { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: [edgeName], measured, limit: +limit.toFixed(6), unit: 'mm', recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.' }
-    : { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: [edgeName], measured, unit: 'mm', recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.' };
+    ? { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: ids, measured, limit: +limit.toFixed(6), unit: 'mm', recoveryHint: hint }
+    : { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: ids, measured, unit: 'mm', recoveryHint: hint };
 }
 function vertexBlendDiagnostic(edgeName: string | undefined): KernelDiagnostic {
   return edgeName
@@ -454,6 +456,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const e = body.edges.find(x => x.id === eid)!, [E0, E1] = ends(e), L = len(sub(E1.x, E0.x));
     if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`);
   }
+  if (kind === 'fillet' && !options.radii) {
+    validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom);
+  }
   // R10.3a (D92): two finished edges meeting at an inside corner of the face they share, where the edge between their
   // other faces (not finished) turns the other way to the fillet — convex for a concave fillet (a lug's corner standing
   // on a tube), concave for a convex one: the ball rolls round that edge from one to the other, and they are one chain.
@@ -583,21 +588,17 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // concave (a concave one adds material, so every boundary of the face bounds it). Where the binding limit is a
     // smooth edge onto another surface (a round already made), a fillet is the rolling ball's (R10.4a, D97); a
     // chamfer has none, and is refused.
-    if (e.curve.degree === 1 && e.curve.controlPoints.length === 2 && uses.every(u => u.geometry.kind === 'plane')) {
+    if (kind === 'chamfer' && e.curve.degree === 1 && e.curve.controlPoints.length === 2 && uses.every(u => u.geometry.kind === 'plane')) {
       const [E0, E1] = ends(e), sides = intoFaces(e, uses, E0.x, E0.out), convex = convexAt(sides);
-      const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w)))), half = alpha / 2;
-      const backs: [number, number] = kind === 'chamfer'
-        ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, options.chamfer, e.name ?? e.id)
-        : [size / Math.tan(half), size / Math.tan(half)];
+      const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+      const backs = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, options.chamfer, e.name ?? e.id);
       const lim = { smooth: Infinity };
       const walls = uses.map((u, k) => planeReach(body, u.face.id, e, E0.x, E1.x, sides[k].w, scaleMM, convex, lim));
       const over = walls.findIndex((w, k) => backs[k] > w + 1e3 * tol);
       if (over >= 0) {
-        if (kind === 'fillet' && walls.every((w, k) => backs[k] <= w + 1e3 * tol || lim.smooth <= w + 1e3 * tol)) throw new Overflow(e.id);
-        const minWall = Math.min(walls[0], walls[1]);
-        const limit = kind === 'chamfer' ? walls[over] : minWall * Math.tan(half);
-        const measured = kind === 'chamfer' ? backs[over] : size;
-        refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${kind} ${+measured.toFixed(6)} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, radiusExceedsFaceDiagnostic(e.name ?? e.id, measured, limit));
+        const limit = walls[over];
+        const measured = backs[over];
+        refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: chamfer ${+measured.toFixed(6)} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, radiusExceedsFaceDiagnostic(e.name ?? e.id, measured, limit));
       }
     }
     // How far the tool may run past each end: past the end of the body, else not at all. Where another
@@ -773,6 +774,135 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
 }
 
 type Edge = Brep['edges'][number];
+function straightEndRuns(
+  e: Edge,
+  uses: readonly Use[],
+  E0: { v: string; x: Point; out: Point },
+  E1: { v: string; x: Point; out: Point },
+  convex: boolean,
+  chain: ReadonlyMap<string, Edge>,
+  atVertex: ReadonlyMap<string, Edge[]>,
+  facesOf: (edge: Edge) => string[],
+  continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
+  geom: (fid: string) => Geo,
+): [number, number] {
+  const endPair = [E0, E1];
+  const eFaces = facesOf(e);
+  const runs: [number, number] = [0, 0];
+  for (let i = 0; i < 2; i++) {
+    const end = endPair[i];
+    if (continues(e, end).some(o => chain.has(o.id))) { runs[i] = 0; continue; }
+    const incident = atVertex.get(end.v) ?? [];
+    let hasMeeting = false;
+    for (const o of incident) {
+      if (o.id === e.id || !chain.has(o.id)) continue;
+      if (facesOf(o).some(f => eFaces.includes(f))) { hasMeeting = true; break; }
+    }
+    if (hasMeeting) { runs[i] = 1; continue; }
+    const own0 = outwardNormal(uses[0].geometry, end.x) ?? normalOf(uses[0].geometry, end.x);
+    const own1 = outwardNormal(uses[1].geometry, end.x) ?? normalOf(uses[1].geometry, end.x);
+    const others = new Set<string>();
+    for (const o of incident) {
+      for (const f of facesOf(o)) {
+        if (eFaces.includes(f)) continue;
+        const n = outwardNormal(geom(f), end.x);
+        if (!n || (!(own0 && len(sub(own0, n)) < 1e-9) && !(own1 && len(sub(own1, n)) < 1e-9))) others.add(f);
+      }
+    }
+    if (!others.size) { runs[i] = 0; continue; }
+    let worst = Infinity;
+    let missingNormal = false;
+    for (const f of others) {
+      const n = outwardNormal(geom(f), end.x);
+      if (!n) { missingNormal = true; break; }
+      const d = -dot(n, end.out);
+      if (d < worst) worst = d;
+    }
+    if (missingNormal) { runs[i] = 0; continue; }
+    if (convex) runs[i] = worst > 1e-6 ? 1 / Math.max(worst, 0.25) : 0;
+    else runs[i] = worst < -1e-6 ? 1 : 0;
+  }
+  return runs;
+}
+
+function validateStraightPlanarFillets(
+  body: Brep,
+  chain: ReadonlyMap<string, Edge>,
+  skip: ReadonlySet<string>,
+  generalEdges: readonly string[] | undefined,
+  size: number,
+  tol: number,
+  scaleMM: number,
+  usesOf: ReadonlyMap<string, Use[]>,
+  atVertex: ReadonlyMap<string, Edge[]>,
+  ends: Ends,
+  facesOf: (edge: Edge) => string[],
+  continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
+  geom: (fid: string) => Geo,
+): void {
+  let bestRefusal: { message: string; diagnostic: KernelDiagnostic; limit: number } | null = null;
+  let overflowEdgeId: string | null = null;
+  const byFace = new Map<string, PlaneFilletCandidate[]>();
+
+  for (const e of chain.values()) {
+    if (skip.has(e.id)) continue;
+    const uses = usesOf.get(e.id) ?? [];
+    if (uses.length !== 2) continue;
+    if (e.curve.degree !== 1 || e.curve.controlPoints.length !== 2 || !uses.every(u => u.geometry.kind === 'plane')) continue;
+    const [E0, E1] = ends(e);
+    const sides = intoFaces(e, uses, E0.x, E0.out);
+    if (dot(sides[0].w, sides[1].w) < -1 + 1e-9) continue;
+    const convex = convexAt(sides);
+    const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+    const half = alpha / 2;
+    const setbackFactor = 1 / Math.tan(half);
+    const back = size * setbackFactor;
+
+    if (!generalEdges?.includes(e.id)) {
+      const lim = { smooth: Infinity };
+      const w0 = planeReach(body, uses[0].face.id, e, E0.x, E1.x, sides[0].w, scaleMM, convex, lim);
+      const w1 = planeReach(body, uses[1].face.id, e, E0.x, E1.x, sides[1].w, scaleMM, convex, lim);
+      if (back > w0 + 1e3 * tol || back > w1 + 1e3 * tol) {
+        if ((back <= w0 + 1e3 * tol || lim.smooth <= w0 + 1e3 * tol) && (back <= w1 + 1e3 * tol || lim.smooth <= w1 + 1e3 * tol)) {
+          if (!overflowEdgeId) overflowEdgeId = e.id;
+        } else {
+          const minWall = Math.min(w0, w1);
+          const limit = minWall * Math.tan(half);
+          const message = `edge ${e.name}: fillet ${+size.toFixed(6)} mm is too large for walls of ${+w0.toFixed(6)} and ${+w1.toFixed(6)} mm`;
+          if (!bestRefusal || limit < bestRefusal.limit) {
+            bestRefusal = { message, diagnostic: radiusExceedsFaceDiagnostic([e.name ?? e.id], size, limit), limit };
+          }
+        }
+      }
+    }
+
+    const run = straightEndRuns(e, uses, E0, E1, convex, chain, atVertex, facesOf, continues, geom);
+    for (let k = 0; k < 2; k++) {
+      const faceId = uses[k].face.id;
+      let list = byFace.get(faceId);
+      if (!list) { list = []; byFace.set(faceId, list); }
+      list.push({ edge: e, faceId, p0: E0.x, p1: E1.x, w: sides[k].w, setbackFactor, run });
+    }
+  }
+
+  for (const face of body.faces) {
+    const cands = byFace.get(face.id);
+    if (!cands || cands.length < 2) continue;
+    const conflict = findCompetingFilletOnPlane(body, face, cands, size, tol, scaleMM);
+    if (conflict && (!bestRefusal || conflict.limit < bestRefusal.limit)) {
+      const hint = `Use a fillet radius of at most ${+conflict.limit.toFixed(6)} mm so competing fillets do not exceed face ${conflict.faceName}.`;
+      bestRefusal = {
+        message: conflict.message,
+        diagnostic: radiusExceedsFaceDiagnostic(conflict.entityIds, size, conflict.limit, hint),
+        limit: conflict.limit,
+      };
+    }
+  }
+
+  if (bestRefusal) refuseFillet('RADIUS_EXCEEDS_FACE', bestRefusal.message, bestRefusal.diagnostic);
+  if (overflowEdgeId) throw new Overflow(overflowEdgeId);
+}
+
 function radialRimTangents(edge: Edge, uses: readonly Use[], atVertex: Map<string, Edge[]>,
   facesOf: (edge: Edge) => string[], geometry: (face: string) => Geo, stations: readonly Point[], scaleMM: number,
 ): [Point, Point] | undefined {

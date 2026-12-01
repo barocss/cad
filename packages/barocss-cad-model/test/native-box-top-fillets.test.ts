@@ -37,14 +37,18 @@ test('four upper box rounds bind each original rim by native wall and cap twins 
   }
 });
 
-test('four-top proof permits a shifted cardinal box but refuses opposite-round contact and changed topology', () => {
+test('four-top proof permits a shifted cardinal box but refuses opposite-round contact, over-consumption, and changed topology', () => {
   const shifted = nativeBoxTopFilletsOf(fixture(2, [1, 0, 3, 2], [-10, 3]));
   assert.ok(shifted);
   close(shifted[0].centre[0], 0); close(shifted[0].centre[2], 6);
-  for (const radius of [4, 4.01, 8]) {
-    const source = fixture(radius);
-    assert.ok(checkBrep(source.brep, { strict: true }).valid);
-    assert.equal(nativeBoxTopFilletsOf(source), undefined);
+  const tangentContact = fixture(4);
+  assert.ok(checkBrep(tangentContact.brep, { strict: true }).valid);
+  assert.equal(nativeBoxTopFilletsOf(tangentContact), undefined);
+  const changedTopology = fixture(2, [1, 0, 3]);
+  assert.ok(checkBrep(changedTopology.brep, { strict: true }).valid);
+  assert.equal(nativeBoxTopFilletsOf(changedTopology), undefined);
+  for (const radius of [4.01, 8]) {
+    assert.throws(() => fixture(radius), (err: { code?: string }) => err?.code === 'RADIUS_EXCEEDS_FACE');
   }
 });
 
