@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
+import { CadViewport } from '@barocss/cad-react/sdk';
 import type { Viewer, ViewerGeometryRef, ViewerState } from '@barocss/viewer';
 import { createViewerController } from '../controller.js';
 import { Button } from './components/ui/button';
@@ -14,10 +15,21 @@ import { AssemblyTree } from './AssemblyTree';
 import { AssemblyInspector, AssemblyPoints } from './AssemblyInspector';
 import type { AssemblyInspection, AssemblyPoint } from './AssemblyInspector';
 import { NamedViewsPanel } from './NamedViewsPanel';
-import { DrawingPreviewPanel } from './DrawingPreviewPanel';
+import { DrawingPreviewPanel, type DrawingEntitySelection } from './DrawingPreviewPanel';
 import { DocumentInspector } from './DocumentInspector';
 import type { DocumentInspection } from './DocumentInspector';
 import type { GeometryInspection } from './GeometryMetrics';
+import { ReviewPanel } from './review/ReviewPanel';
+import {
+  createSampleReviewDocument,
+  evaluateParameterPreview,
+  evaluateProposalDiff,
+  isStudioReviewBytes,
+  loadStudioReviewBundle,
+  type ParameterPreviewResult,
+  type ProposalGeometryDelta,
+  type StudioReviewDocument,
+} from './review/studioReview';
 
 type Body = {
   id: string;
@@ -126,6 +138,21 @@ export function App() {
   const [replacementId, setReplacementId] = useState<string | null>(null);
   const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
   const [compactPanel, setCompactPanel] = useState<CompactPanel | null>(null);
+  const [studioReview, setStudioReview] = useState<StudioReviewDocument | null>(null);
+  const [studioStatus, setStudioStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const [studioSearch, setStudioSearch] = useState('');
+  const [inspectorTab, setInspectorTab] = useState<'review' | 'properties'>('review');
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState<'before' | 'after'>('before');
+  const [proposalDelta, setProposalDelta] = useState<ProposalGeometryDelta | null>(null);
+  const [proposalLoading, setProposalLoading] = useState(false);
+  const [parameterOverrides, setParameterOverrides] = useState<Record<string, number>>({});
+  const [parameterPreview, setParameterPreview] = useState<ParameterPreviewResult | null>(null);
+  const [parameterLoading, setParameterLoading] = useState(false);
+  const [drawingSelection, setDrawingSelection] = useState<DrawingEntitySelection | null>(null);
+  const studioEpochRef = useRef(0);
+  const proposalEpochRef = useRef(0);
+  const paramEpochRef = useRef(0);
 
   useEffect(() => {
     const query = window.matchMedia(compactQuery);
@@ -176,6 +203,150 @@ export function App() {
       if (controllerRef.current === api) controllerRef.current = null;
     };
   }, []);
+
+  const clearStudioReview = () => {
+    studioEpochRef.current++;
+    proposalEpochRef.current++;
+    paramEpochRef.current++;
+    setStudioReview(null);
+    setStudioStatus(null);
+    setStudioSearch('');
+    setSelectedProposalId(null);
+    setPreviewMode('before');
+    setProposalDelta(null);
+    setProposalLoading(false);
+    setParameterOverrides({});
+    setParameterPreview(null);
+    setParameterLoading(false);
+    setDrawingSelection(null);
+  };
+
+  const openStudioReviewInput = async (input: Uint8Array | string, label: string) => {
+    const epoch = ++studioEpochRef.current;
+    try {
+      const loaded = await loadStudioReviewBundle(input, label);
+      if (epoch !== studioEpochRef.current) return;
+      if (model.ready) api()?.closeDocument();
+      api()?.cancelCandidate();
+      const firstOpen = loaded.proposals.find(p => p.status === 'open') ?? loaded.proposals[0] ?? null;
+      setStudioReview(loaded);
+      setStudioSearch('');
+      setSelectedProposalId(firstOpen?.id ?? null);
+      setPreviewMode('before');
+      setProposalDelta(null);
+      setParameterOverrides({});
+      setParameterPreview(null);
+      setDrawingSelection(null);
+      setInspectorTab('review');
+      setStudioStatus({
+        text: `Loaded ${loaded.label} (${loaded.proposals.length} proposal${loaded.proposals.length === 1 ? '' : 's'}, ${loaded.requirementsSummary.pass}/${loaded.requirementsSummary.total} specs passing).`,
+        error: false,
+      });
+    } catch (error) {
+      if (epoch !== studioEpochRef.current) return;
+      setStudioStatus({
+        text: `Studio review not opened: ${error instanceof Error ? error.message : String(error)}`,
+        error: true,
+      });
+    }
+  };
+
+  const openDocumentFile = async (file: File) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (isStudioReviewBytes(bytes, file.name)) {
+        await openStudioReviewInput(bytes, file.name);
+        return;
+      }
+    } catch {
+      // Fall back to standard native CAD document/assembly loader.
+    }
+    clearStudioReview();
+    void api()?.openDocument(file);
+  };
+
+  const openReviewSample = () => {
+    admissionOriginRef.current = null;
+    setAdmissionTarget(null);
+    const sampleDoc = createSampleReviewDocument();
+    void openStudioReviewInput(JSON.stringify(sampleDoc), 'mounting-plate-review.bcad');
+  };
+
+  useEffect(() => {
+    if (!studioReview || !selectedProposalId) {
+      setProposalDelta(null);
+      setProposalLoading(false);
+      return;
+    }
+    const epoch = ++proposalEpochRef.current;
+    setProposalLoading(true);
+    void evaluateProposalDiff(studioReview, selectedProposalId)
+      .then(delta => {
+        if (epoch !== proposalEpochRef.current) return;
+        setProposalDelta(delta);
+        setProposalLoading(false);
+      })
+      .catch(error => {
+        if (epoch !== proposalEpochRef.current) return;
+        setProposalDelta(null);
+        setProposalLoading(false);
+        setStudioStatus({
+          text: `Proposal diff failed: ${error instanceof Error ? error.message : String(error)}`,
+          error: true,
+        });
+      });
+  }, [studioReview, selectedProposalId]);
+
+  const handleParameterChange = (name: string, value: number) => {
+    if (!studioReview) return;
+    const param = studioReview.parameters.find(p => p.name === name);
+    if (!param) return;
+    const nextOverrides = { ...parameterOverrides };
+    if (value === param.baselineValue) {
+      delete nextOverrides[name];
+    } else {
+      nextOverrides[name] = value;
+    }
+    setParameterOverrides(nextOverrides);
+    if (Object.keys(nextOverrides).length === 0) {
+      paramEpochRef.current++;
+      setParameterPreview(null);
+      setParameterLoading(false);
+      return;
+    }
+    const epoch = ++paramEpochRef.current;
+    setParameterLoading(true);
+    void evaluateParameterPreview(studioReview, nextOverrides)
+      .then(result => {
+        if (epoch !== paramEpochRef.current) return;
+        setParameterPreview(result);
+        setParameterLoading(false);
+      })
+      .catch(error => {
+        if (epoch !== paramEpochRef.current) return;
+        setParameterLoading(false);
+        setStudioStatus({
+          text: `Parameter preview failed: ${error instanceof Error ? error.message : String(error)}`,
+          error: true,
+        });
+      });
+  };
+
+  const handleResetParameters = () => {
+    paramEpochRef.current++;
+    setParameterOverrides({});
+    setParameterPreview(null);
+    setParameterLoading(false);
+  };
+
+  const handleDrawingEntitySelect = (selection: DrawingEntitySelection | null) => {
+    setDrawingSelection(selection);
+    if (!selection?.item || studioReview || !state) return;
+    const match = state.documentBodies.find(entry => entry.binding.bodyId === selection.item);
+    if (match) {
+      api()?.select(match.ref);
+    }
+  };
 
   const api = () => controllerRef.current;
   const toggleCompactPanel = (panel: CompactPanel, event: MouseEvent<HTMLButtonElement>) => {
@@ -244,45 +415,80 @@ export function App() {
   const canApplyAppearance = Boolean(appearanceRef && state &&
     state.visibleGeometry.some(ref => sameRef(ref, appearanceRef)) && !sameRef(selected, appearanceRef));
 
+  const hasParamOverrides = Object.keys(parameterOverrides).length > 0;
+  const activeStudioEvaluation = studioReview
+    ? hasParamOverrides && parameterPreview
+      ? parameterPreview.evaluation
+      : previewMode === 'after' && proposalDelta?.afterEvaluation
+        ? proposalDelta.afterEvaluation
+        : studioReview.evaluation
+    : null;
+  const studioFilter = studioSearch.trim().toLowerCase();
+  const filteredStudioFeatures = studioReview
+    ? studioReview.features.filter(feature => !studioFilter ||
+      [feature.id, feature.kind, feature.label].join(' ').toLowerCase().includes(studioFilter))
+    : [];
+  const activeDocumentTitle = studioReview?.label || model.active?.label || 'No document';
+  const activeStatusText = studioReview && studioStatus
+    ? studioStatus.text
+    : model.deviceStatus === 'WebGPU device recreated'
+      ? `${model.deviceStatus} · ${model.status}`
+      : model.deviceStatus || model.status;
+  const activeStatusError = studioReview && studioStatus
+    ? studioStatus.error
+    : model.statusError || model.deviceStatus === 'WebGPU device lost'
+      || model.deviceStatus === 'WebGPU recovery failed';
+
   return <>
-    <div className="viewer-app" data-compact={compact}>
+    <div className="viewer-app" data-compact={compact} data-review-mode={Boolean(studioReview)}>
       <header className="app-header">
         <div className="app-titlebar">
-          <a className="app-brand" href="/" aria-label="CAD Viewer home">
+          <a className="app-brand" href="/" aria-label="BaroCSS Review home">
             <svg className="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="m12 2 8.66 5v10L12 22l-8.66-5V7L12 2Z" />
               <path d="m3.34 7 8.66 5 8.66-5M12 12v10M7.7 9.5 16.3 4.5" />
-            </svg><span>CAD Viewer</span>
+            </svg><span>BaroCSS Review</span>
           </a>
           <div className="document-tab"><Icon name="document" />
-            <span id="document-tab-title" title={model.active?.label || 'No document'}>{model.active?.label || 'No document'}</span>
+            <span id="document-tab-title" title={activeDocumentTitle}>{activeDocumentTitle}</span>
           </div>
           <span className="readonly-label"><Icon name="lock" />Read only</span>
         </div>
         <div className="app-toolbar">
           <div className="toolbar-group file-actions" aria-label="Document actions">
-            <input ref={documentFileRef} id="document-file" type="file" accept=".json,.igs,.iges,application/json" hidden
+            <input ref={documentFileRef} id="document-file" type="file" accept=".bcad,.json,.igs,.iges,application/json" hidden
               onChange={event => {
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = '';
-                if (file) void api()?.openDocument(file); else api()?.cancelDocumentPick();
+                if (file) void openDocumentFile(file); else api()?.cancelDocumentPick();
               }} />
             <Button id="open-document" className="button-primary toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="default" size="sm"
-              aria-label="Open CAD file" title="Open CAD file" disabled={!canOpen} onClick={openDocumentPicker}>
+              aria-label="Open CAD or .bcad file" title="Open CAD or .bcad file" disabled={!canOpen && model.startupState === 'starting'} onClick={openDocumentPicker}>
               <Icon name="open" />
             </Button>
             <Button id="close-document" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm"
-              aria-label="Close CAD file" title="Close CAD file" disabled={!model.ready}
-              onClick={() => { if (api()?.closeDocument()) document.getElementById('open-document')?.focus(); }}>
+              aria-label="Close CAD file" title="Close CAD file" disabled={!model.ready && !studioReview}
+              onClick={() => {
+                if (studioReview) {
+                  clearStudioReview();
+                  document.getElementById('open-document')?.focus();
+                  return;
+                }
+                if (api()?.closeDocument()) document.getElementById('open-document')?.focus();
+              }}>
               <Icon name="close" />
             </Button>
             <Button id="open-sample" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm" aria-label="Document sample" title="Open document sample"
-              disabled={!canOpen} onClick={() => { admissionOriginRef.current = null; setAdmissionTarget(null); void api()?.openSample(); }}>
+              disabled={!canOpen} onClick={() => { clearStudioReview(); admissionOriginRef.current = null; setAdmissionTarget(null); void api()?.openSample(); }}>
               <Icon name="cube" />
             </Button>
             <Button id="open-assembly-sample" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm" aria-label="Assembly sample" title="Open assembly sample"
-              disabled={!canOpen} onClick={() => { admissionOriginRef.current = null; setAdmissionTarget(null); void api()?.openSample('assembly'); }}>
+              disabled={!canOpen} onClick={() => { clearStudioReview(); admissionOriginRef.current = null; setAdmissionTarget(null); void api()?.openSample('assembly'); }}>
               <Icon name="assembly" />
+            </Button>
+            <Button id="open-review-sample" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm" aria-label="Review .bcad sample" title="Open .bcad review sample"
+              onClick={openReviewSample}>
+              <Icon name="check" />
             </Button>
           </div>
           <div className="toolbar-spacer" />
@@ -320,12 +526,50 @@ export function App() {
       <main className="workspace">
         <aside ref={documentPanelRef} id="compact-document-panel" className="document-panel" tabIndex={-1}
           data-compact-open={compact && compactPanel === 'document'} hidden={compact && compactPanel !== 'document'}
-          onKeyDown={event => closeCompactPanel('document', event)} aria-label={isAssembly ? 'Assembly instances' : 'Document bodies'}>
+          onKeyDown={event => closeCompactPanel('document', event)} aria-label={studioReview ? 'Studio document structure' : isAssembly ? 'Assembly instances' : 'Document bodies'}>
           <div className="panel-heading document-heading">
-            <span className="panel-label">{isAssembly ? 'Assembly' : 'Document'}</span>
-            <h1 id="document-title">{model.active?.label || 'Untitled session'}</h1>
-            <p id="document-subtitle">{model.active ? `${model.active.id} · revision ${model.active.revision}` : 'No document open'}</p>
+            <span className="panel-label">{studioReview ? 'Studio Review' : isAssembly ? 'Assembly' : 'Document'}</span>
+            <h1 id="document-title">{studioReview?.label || model.active?.label || 'Untitled session'}</h1>
+            <p id="document-subtitle">{studioReview
+              ? `schema v${studioReview.metadata.schema} · ${studioReview.metadata.units} · ${studioReview.metadata.documentDigest.slice(0, 12)}`
+              : model.active ? `${model.active.id} · revision ${model.active.revision}` : 'No document open'}</p>
           </div>
+          {studioReview ? <>
+            <div className="body-toolbar">
+              <label className="search-field" htmlFor="body-search"><Icon name="search" />
+                <Input id="body-search" type="search" className="h-auto min-w-0 border-0 bg-transparent p-0 text-xs shadow-none focus-visible:ring-0"
+                  aria-label="Find a feature" placeholder="Find a feature" autoComplete="off"
+                  value={studioSearch} onChange={event => setStudioSearch(event.target.value)} />
+              </label>
+              <div className="body-toolbar-meta">
+                <span id="body-count">{activeStudioEvaluation?.bodyMetrics.length ?? 0} bodies · {studioReview.features.length} features</span>
+              </div>
+            </div>
+            <div id="body-list" className="body-list" aria-label="Studio bodies and features">
+              <section className="studio-tree-section">
+                <div className="asset-heading"><span>Bodies</span><small>{activeStudioEvaluation?.bodyMetrics.length ?? 0}</small></div>
+                {(activeStudioEvaluation?.bodyMetrics ?? []).map(body => {
+                  const highlighted = Boolean(drawingSelection?.item && (drawingSelection.item === body.key || drawingSelection.item.includes(body.key)));
+                  return (
+                    <div key={body.key} className="studio-tree-row" data-studio-body={body.key} data-highlighted={highlighted}>
+                      <span>{body.label}</span>
+                      <small>{body.volume !== null ? `${body.volume.toFixed(1)} mm³` : body.key}</small>
+                    </div>
+                  );
+                })}
+              </section>
+              <section className="studio-tree-section">
+                <div className="asset-heading"><span>Features</span><small>{filteredStudioFeatures.length} / {studioReview.features.length}</small></div>
+                {filteredStudioFeatures.map(feature => (
+                  <div key={feature.id} className="studio-tree-row" data-studio-feature={feature.id}>
+                    <span>{feature.label}{feature.suppressed ? ' (suppressed)' : ''}</span>
+                    <small>{feature.id}</small>
+                  </div>
+                ))}
+                {filteredStudioFeatures.length === 0 && <p className="list-empty">No matching features.</p>}
+              </section>
+            </div>
+          </> : <>
           <div className="body-toolbar">
             <label className="search-field" htmlFor="body-search"><Icon name="search" />
               <Input id="body-search" type="search" className="h-auto min-w-0 border-0 bg-transparent p-0 text-xs shadow-none focus-visible:ring-0"
@@ -375,6 +619,7 @@ export function App() {
             })}
             {!isAssembly && model.active && assetIds.length === 0 && <p className="list-empty">No matching bodies.</p>}
           </div>
+          </>}
         </aside>
 
         <section className="viewport-panel" aria-label="Model workspace">
@@ -437,13 +682,44 @@ export function App() {
           </div>
           <div ref={stageRef} id="viewport-stage" className="viewport-stage">
             <canvas ref={canvasRef} id="viewport" tabIndex={model.ready ? 0 : -1} data-measuring={model.measurement.active}
+              hidden={Boolean(studioReview)}
               aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight F Shift+F Escape"
               title="Arrow keys: orbit · Shift+arrows: pan · +/−: zoom"
               aria-label={model.measurement.active ? 'Distance tool. Click two points in the same asset. Press Escape to cancel.'
                 : 'CAD model. Drag to orbit, Shift-drag to pan, and scroll to zoom.'} />
-            {model.deviceStatus !== 'WebGPU device lost' && model.deviceStatus !== 'WebGPU recovery failed'
+            {studioReview && activeStudioEvaluation && (
+              <div className="review-viewport-host" data-review-viewport="active">
+                <CadViewport
+                  meshes={activeStudioEvaluation.displayMeshes}
+                  background={[0.026, 0.033, 0.045]}
+                  mmToSceneUnit={0.02}
+                  interactive={true}
+                  onError={error => setStudioStatus({ text: `3D preview: ${error.message}`, error: false })}
+                />
+                {(hasParamOverrides || (previewMode === 'after' && selectedProposalId)) && (
+                  <div className="review-viewport-banner" role="status">
+                    <span>
+                      {hasParamOverrides
+                        ? `Quick-Fit Preview (${Object.keys(parameterOverrides).length} parameter override${Object.keys(parameterOverrides).length === 1 ? '' : 's'})`
+                        : `Proposal ${selectedProposalId} — After preview`}
+                    </span>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        if (hasParamOverrides) handleResetParameters();
+                        else setPreviewMode('before');
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {!studioReview && model.deviceStatus !== 'WebGPU device lost' && model.deviceStatus !== 'WebGPU recovery failed'
               && <MeasurementOverlay {...model.measurementOverlay} />}
-            {model.deviceStatus === 'WebGPU recovery failed' && <div id="device-failure" className="empty-state device-failure">
+            {!studioReview && model.deviceStatus === 'WebGPU recovery failed' && <div id="device-failure" className="empty-state device-failure">
               <div className="empty-content" role="alert">
                 <h2>The display stopped</h2>
                 <p>The graphics device was lost and could not be restarted. Your files are unchanged. Reload the page to view again.</p>
@@ -451,14 +727,19 @@ export function App() {
                 <Button id="device-reload" className="button-primary" variant="default" size="sm" onClick={() => window.location.reload()}>Reload page</Button>
               </div>
             </div>}
-            <div id="empty-state" className="empty-state" hidden={model.ready}>
+            <div id="empty-state" className="empty-state" hidden={model.ready || Boolean(studioReview)}>
               <div className="empty-content" role={model.startupState === 'failed' ? 'alert' : undefined}>
                 <svg className="empty-document-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M9 4h10l5 5v19H9V4Z" /><path d="M19 4v6h5M13 16h7m-7 5h7" /></svg>
                 <h2>{model.startupState === 'starting' ? 'Starting Viewer…' : model.startupState === 'failed'
                   ? model.startupFailure : 'No CAD file open'}</h2>
-                {model.startupState === 'available' && <Button id="empty-open" className="button-primary" variant="default" size="sm" disabled={!canOpen} onClick={openDocumentPicker}>
-                  Open CAD file<Icon name="arrow" />
-                </Button>}
+                <div className="flex flex-wrap justify-center gap-2">
+                  {model.startupState === 'available' && <Button id="empty-open" className="button-primary" variant="default" size="sm" disabled={!canOpen} onClick={openDocumentPicker}>
+                    Open CAD / .bcad<Icon name="arrow" />
+                  </Button>}
+                  <Button id="empty-open-review" variant="outline" size="sm" onClick={openReviewSample}>
+                    Open .bcad review sample
+                  </Button>
+                </div>
               </div>
             </div>
           </div>
@@ -467,7 +748,76 @@ export function App() {
         <aside ref={inspectorPanelRef} id="compact-inspector-panel" className="inspector-panel" tabIndex={-1}
           data-compact-open={compact && compactPanel === 'inspector'} hidden={compact && compactPanel !== 'inspector'}
           onKeyDown={event => closeCompactPanel('inspector', event)} aria-label="Model inspector">
-          <div className="inspector-heading"><h2>Properties</h2></div>
+          <div className="inspector-heading"><h2>{studioReview ? 'Review & Properties' : 'Properties'}</h2></div>
+          {studioReview && (
+            <div className="inspector-mode-tabs" role="tablist" aria-label="Inspector mode">
+              <button
+                id="inspector-tab-review"
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'review'}
+                className={`review-tab${inspectorTab === 'review' ? ' is-active' : ''}`}
+                onClick={() => setInspectorTab('review')}
+              >
+                <span>Review</span>
+              </button>
+              <button
+                id="inspector-tab-properties"
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'properties'}
+                className={`review-tab${inspectorTab === 'properties' ? ' is-active' : ''}`}
+                onClick={() => setInspectorTab('properties')}
+              >
+                <span>2D &amp; Geometry</span>
+              </button>
+            </div>
+          )}
+          {studioReview && inspectorTab === 'review' ? (
+            <ReviewPanel
+              review={studioReview}
+              selectedProposalId={selectedProposalId}
+              previewMode={previewMode}
+              proposalDelta={proposalDelta}
+              proposalLoading={proposalLoading}
+              parameterOverrides={parameterOverrides}
+              parameterPreview={parameterPreview}
+              parameterLoading={parameterLoading}
+              onSelectProposal={id => { setSelectedProposalId(id); setPreviewMode('before'); }}
+              onPreviewModeChange={setPreviewMode}
+              onParameterChange={handleParameterChange}
+              onResetParameters={handleResetParameters}
+              onDrawingEntitySelect={setDrawingSelection}
+            />
+          ) : studioReview && activeStudioEvaluation ? (
+            <>
+              <section className="inspector-section">
+                <div className="section-heading"><h3>Mass &amp; Bounds</h3></div>
+                <dl className="delta-metrics">
+                  <dt>Total volume</dt>
+                  <dd>{activeStudioEvaluation.totalVolumeMM3.toFixed(1)} mm³</dd>
+                  <dt>Mass (Al)</dt>
+                  <dd>{activeStudioEvaluation.totalMassG.toFixed(2)} g</dd>
+                  {activeStudioEvaluation.bounds && (
+                    <>
+                      <dt>Envelope</dt>
+                      <dd>
+                        {activeStudioEvaluation.bounds.size.map(v => v.toFixed(1)).join(' × ')} mm
+                      </dd>
+                    </>
+                  )}
+                </dl>
+              </section>
+              <DrawingPreviewPanel
+                state={null}
+                items={activeStudioEvaluation.projectionItems}
+                disabled={false}
+                label={studioReview.label}
+                onEntitySelect={handleDrawingEntitySelect}
+                selectedEntityId={drawingSelection?.item ?? null}
+              />
+            </>
+          ) : <>
           <NamedViewsPanel key={`${model.active?.kind}:${model.active?.id}:${model.active?.revision}`} names={model.namedViews}
             disabled={!model.ready || model.reviewBusy || model.namedBusy} measurementActive={model.measurement.active}
             error={model.namedViewError} onSave={name => api()?.saveNamedView(name) ?? Promise.resolve(false)}
@@ -517,23 +867,31 @@ export function App() {
               onClick={() => api()?.applyAppearance()}>Apply appearance</Button>
             <span id="appearance-note" className="sr-only">{model.appearanceNote}</span>
           </section>
-          <DrawingPreviewPanel state={state} disabled={!model.ready} label={model.active?.label} />
+          <DrawingPreviewPanel
+            state={state}
+            disabled={!model.ready}
+            label={model.active?.label}
+            onEntitySelect={handleDrawingEntitySelect}
+            selectedEntityId={selectedSource?.binding?.bodyId ?? drawingSelection?.item ?? null}
+          />
+          </>}
         </aside>
       </main>
 
       <footer className="statusbar">
         <div className="status-main"><span className="status-indicator" aria-hidden="true" />
           <span id="status" role="status" aria-live={model.startupState === 'failed' ? 'off' : 'polite'}
-            data-level={model.statusError || model.deviceStatus === 'WebGPU device lost'
-              || model.deviceStatus === 'WebGPU recovery failed' ? 'error' : 'info'}
-            tabIndex={model.statusError || model.deviceStatus ? 0 : undefined}
-            title={model.deviceStatus === 'WebGPU device recreated' ? `${model.deviceStatus} · ${model.status}` : model.deviceStatus || model.status}>
-            {model.deviceStatus === 'WebGPU device recreated' ? `${model.deviceStatus} · ${model.status}` : model.deviceStatus || model.status}</span>
+            data-level={activeStatusError ? 'error' : 'info'}
+            tabIndex={activeStatusError || model.deviceStatus ? 0 : undefined}
+            title={activeStatusText}>
+            {activeStatusText}</span>
         </div>
         <span id="export-status" className="export-status" role="status" aria-live="polite">{model.exportStatus}</span>
-        <span id="session-meta" className="session-meta">{model.ready
-          ? `${state?.visibleGeometry.length ?? 0} visible · ${model.admitted.length} loaded · mm`
-          : model.startupState === 'starting' ? 'Starting' : model.startupState === 'failed' ? 'Unavailable' : 'Ready'}</span>
+        <span id="session-meta" className="session-meta">{studioReview
+          ? `${studioReview.proposals.length} proposals · ${studioReview.requirementsSummary.pass}/${studioReview.requirementsSummary.total} specs · ${studioReview.metadata.units}`
+          : model.ready
+            ? `${state?.visibleGeometry.length ?? 0} visible · ${model.admitted.length} loaded · mm`
+            : model.startupState === 'starting' ? 'Starting' : model.startupState === 'failed' ? 'Unavailable' : 'Ready'}</span>
       </footer>
     </div>
 
