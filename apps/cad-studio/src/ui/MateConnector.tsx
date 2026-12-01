@@ -6,7 +6,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 
 /** Options describe a geometry reference; the core remains the authority for their validity. */
 export function ConnectorEditor({ label, face, value, onChange }: { label: string; face?: MateFace; value?: Connector; onChange(value: Connector | null): void }) {
-  const points = face?.kind === 'line' ? ['start', 'mid', 'end'] : face?.kind === 'circle' && face.ends ? ['centre', 'start', 'mid', 'end'] : face?.kind === 'cone' ? ['centre', 'start', 'end', 'apex'] : face?.kind === 'cylinder' ? ['centre', 'start', 'end'] : ['centre'];
+  const points = face?.kind === 'line' || face?.kind === 'curve' ? ['start', 'mid', 'end'] : face?.kind === 'slot' ? ['centre', 'start', 'mid', 'end'] : face?.kind === 'circle' && face.ends ? ['centre', 'start', 'mid', 'end'] : face?.kind === 'cone' ? ['centre', 'start', 'end', 'apex'] : face?.kind === 'cylinder' ? ['centre', 'start', 'end'] : ['centre'];
   return <fieldset aria-label={`${label} connector`} className="grid gap-1 border-0 p-0">
     <legend className="muted">{label} connector</legend>
     <label className={FIELD}><span>Connector</span><input className={TICK} type="checkbox" aria-label={`${label} use connector`} checked={value !== undefined} onChange={e => onChange(e.target.checked ? {} : null)} /></label>

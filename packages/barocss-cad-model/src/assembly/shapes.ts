@@ -6,7 +6,8 @@
 // the kernel's linear tolerance at the part's scale; anything else stays unmateable.
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, type Brep } from '@barocss/cad';
 import { clean } from '../engine/placement';
-import type { MateFace, Vec3 } from './mates';
+import type { FaceTable, MateFace, Vec3 } from './mates';
+import { segmentsLength, type CurveSegment } from './pathCurve';
 
 type P = readonly number[];
 const sub = (a: P, b: P): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -146,13 +147,45 @@ export function edgeShape(pts: readonly Vec3[], closed: boolean): MateFace | nul
   if (!ring || !ring.n || ring.r <= tol) return null;
   return { kind: 'circle', point: snap(ring.c), axis: snapUnit(ring.n), radius: clean(ring.r), ...(closed ? {} : { ends: [snap(a), snap(b)] as [Vec3, Vec3] }) };
 }
+/** A general NURBS B-rep edge (spline / freeform curve) as a mateable `curve` face. */
+export function nurbsEdgeShape(edge: Brep['edges'][number], closed: boolean): MateFace | null {
+  const c = edge.curve;
+  if (!c || c.controlPoints.length < 2) return null;
+  const seg: Extract<CurveSegment, { kind: 'nurbs' }> = {
+    kind: 'nurbs',
+    degree: c.degree,
+    knots: [...c.knots],
+    controlPoints: c.controlPoints.map(p => [p[0], p[1], p[2]] as Vec3),
+    weights: [...c.weights],
+  };
+  const length = segmentsLength([seg]);
+  if (!(length > 1e-7)) return null;
+  const p0 = seg.controlPoints[0];
+  return { kind: 'curve', point: snap(p0), segments: [seg], ...(closed ? { closed: true } : {}), length: clean(length) };
+}
+function segmentEnds(seg: CurveSegment): [Vec3, Vec3] {
+  if (seg.kind === 'line' || seg.kind === 'arc') return [seg.start, seg.end];
+  return [seg.controlPoints[0], seg.controlPoints[seg.controlPoints.length - 1]];
+}
+function reverseSegment(seg: CurveSegment): CurveSegment {
+  if (seg.kind === 'line') return { kind: 'line', start: [...seg.end], end: [...seg.start] };
+  if (seg.kind === 'arc') return { ...seg, start: [...seg.end], end: [...seg.start], sweep: -seg.sweep };
+  const t0 = seg.knots[0], t1 = seg.knots[seg.knots.length - 1];
+  return {
+    kind: 'nurbs',
+    degree: seg.degree,
+    knots: [...seg.knots].reverse().map(k => t0 + t1 - k),
+    controlPoints: [...seg.controlPoints].reverse().map(p => [...p] as Vec3),
+    weights: [...seg.weights].reverse(),
+  };
+}
 /** An edge's name with its pieces' and faces' piece marks taken off (`n1.bottom|n1.side0#2` → `n1.bottom|n1.side0`), or null for a seam (a face meeting itself). */
 export function edgeKey(name: string): string | null {
   const sides = name.split('|').map(s => s.replace(/(#\d+)+$/, ''));
   return sides.length === 2 && sides[0] === sides[1] ? null : sides.join('|');
 }
 const samePoint = (a: Vec3, b: Vec3, tol: number) => len(sub(a, b)) <= tol;
-/** Two pieces of one edge name that are one circle or one line (merged), or null when they are not. */
+/** Two pieces of one edge name that are one circle, one line, or one connected curve (merged), or null when they are not. */
 export function mergeEdges(x: MateFace, y: MateFace): MateFace | null {
   if (x.kind === 'circle' && y.kind === 'circle') {
     const tol = tolFor(x.radius);
@@ -173,7 +206,204 @@ export function mergeEdges(x: MateFace, y: MateFace): MateFace | null {
     const ends = [0, x.length, a, b], lo = Math.min(...ends), hi = Math.max(...ends);
     return { kind: 'line', point: snap(addTo(x.point, scale(x.axis, lo))), axis: x.axis, length: clean(hi - lo) };
   }
+  if (x.kind === 'curve' && y.kind === 'curve' && !x.closed && !y.closed) {
+    const tol = tolFor(Math.max(x.length, y.length));
+    const [xs, xe] = [segmentEnds(x.segments[0])[0], segmentEnds(x.segments[x.segments.length - 1])[1]];
+    const [ys, ye] = [segmentEnds(y.segments[0])[0], segmentEnds(y.segments[y.segments.length - 1])[1]];
+    let segs: CurveSegment[] | null = null;
+    if (samePoint(xe, ys, tol)) segs = [...x.segments, ...y.segments];
+    else if (samePoint(ye, xs, tol)) segs = [...y.segments, ...x.segments];
+    else if (samePoint(xe, ye, tol)) segs = [...x.segments, ...[...y.segments].reverse().map(reverseSegment)];
+    else if (samePoint(xs, ys, tol)) segs = [...[...y.segments].reverse().map(reverseSegment), ...x.segments];
+    if (!segs) return null;
+    const s0 = segmentEnds(segs[0])[0], s1 = segmentEnds(segs[segs.length - 1])[1];
+    return { kind: 'curve', point: snap(s0), segments: segs, ...(samePoint(s0, s1, tol) ? { closed: true } : {}), length: clean(x.length + y.length) };
+  }
   return null;
+}
+
+/**
+ * Detect straight slots and circular-arc slots from B-rep faces (semicircular end walls paired with
+ * parallel planar side walls or concentric cylindrical walls). Returns `<featureId>.slot` entries.
+ */
+export function detectSlotsFromFaces(
+  table: FaceTable,
+  facePoints: ReadonlyMap<string, readonly Vec3[]>,
+): Record<string, Extract<MateFace, { kind: 'slot' }>> {
+  type CylEntry = { name: string; feat: string; f: Extract<MateFace, { kind: 'cylinder' }>; pts: readonly Vec3[] };
+  type PlaneEntry = { name: string; feat: string; f: Extract<MateFace, { kind: 'plane' }>; pts: readonly Vec3[] };
+  const cyls: CylEntry[] = [];
+  const planes: PlaneEntry[] = [];
+  for (const [name, f] of Object.entries(table)) {
+    if (name.startsWith('origin:') || name.startsWith('datum:') || name.includes('|')) continue;
+    const dotIdx = name.indexOf('.');
+    const feat = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+    const pts = facePoints.get(name) ?? [];
+    if (f.kind === 'cylinder' && f.span) cyls.push({ name, feat, f, pts });
+    else if (f.kind === 'plane') planes.push({ name, feat, f, pts });
+  }
+  const innerCyls = cyls.filter(c => !c.f.outer);
+  const usedCaps = new Set<string>();
+  const rawSlots: { feat: string; slot: Extract<MateFace, { kind: 'slot' }> }[] = [];
+
+  const sameAxis = (a: Vec3, b: Vec3) => Math.abs(dot(a, b)) > 1 - 1e-6;
+  const alignAxis = (a: Vec3, ref: Vec3): Vec3 => dot(a, ref) >= 0 ? a : scale(a, -1);
+  const spanInAxis = (c: CylEntry, ax: Vec3): [number, number] => {
+    const sign = dot(c.f.axis, ax) >= 0 ? 1 : -1;
+    const base = dot(c.f.point, ax);
+    const s0 = base + sign * c.f.span![0], s1 = base + sign * c.f.span![1];
+    return [Math.min(s0, s1), Math.max(s0, s1)];
+  };
+  const sameSpan = (a: [number, number], b: [number, number], tol: number) =>
+    Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol;
+  const pointOnZ = (p: Vec3, ax: Vec3, z: number): Vec3 => addTo(p, scale(ax, z - dot(p, ax)));
+  const isSemicircle = (c: CylEntry, outwardDir: Vec3, tol: number): boolean => {
+    if (!c.pts.length) return false;
+    let minD = Infinity, maxD = -Infinity;
+    for (const p of c.pts) {
+      const v = sub(p, c.f.point);
+      const d = dot(v, outwardDir);
+      minD = Math.min(minD, d); maxD = Math.max(maxD, d);
+    }
+    // Semicircle vertices stay on the outward half (dot >= -tol) and reach near +radius.
+    return minD >= -tol && maxD >= c.f.radius * 0.5;
+  };
+
+  // 1. Arc slots: concentric pair (outer:true R_in, outer:false R_out) + two inner semicircular end caps.
+  for (const wallIn of cyls) {
+    if (!wallIn.f.outer) continue;
+    const ax = wallIn.f.axis;
+    const spIn = spanInAxis(wallIn, ax);
+    for (const wallOut of innerCyls) {
+      if (wallOut.f.radius <= wallIn.f.radius + 1e-4) continue;
+      if (!sameAxis(ax, wallOut.f.axis)) continue;
+      const spOut = spanInAxis(wallOut, ax);
+      const rMid = (wallIn.f.radius + wallOut.f.radius) * 0.5;
+      const rSlot = (wallOut.f.radius - wallIn.f.radius) * 0.5;
+      const tol = Math.max(1e-3, 1e-3 * Math.max(rMid, rSlot));
+      if (!sameSpan(spIn, spOut, tol)) continue;
+      const cDelta = sub(wallOut.f.point, wallIn.f.point);
+      const cPerp = sub(cDelta, scale(ax, dot(cDelta, ax)));
+      if (len(cPerp) > tol) continue;
+      const origin = pointOnZ(wallIn.f.point, ax, spIn[0]);
+      // Find two semicircular end caps with radius ≈ rSlot at distance rMid from origin.
+      const caps = innerCyls.filter(c => {
+        if (c === wallOut || usedCaps.has(c.name)) return false;
+        if (!sameAxis(ax, c.f.axis) || Math.abs(c.f.radius - rSlot) > tol) return false;
+        if (!sameSpan(spanInAxis(c, ax), spIn, tol)) return false;
+        const p = pointOnZ(c.f.point, ax, spIn[0]);
+        return Math.abs(len(sub(p, origin)) - rMid) <= tol;
+      });
+      if (caps.length < 2) continue;
+      // Pick the two caps belonging to the same feature if possible, else first valid pair.
+      const ordered = [...caps].sort((a, b) => (a.feat === wallIn.feat ? 0 : 1) - (b.feat === wallIn.feat ? 0 : 1));
+      const c1 = ordered[0], c2 = ordered[1];
+      const p1 = pointOnZ(c1.f.point, ax, spIn[0]), p2 = pointOnZ(c2.f.point, ax, spIn[0]);
+      if (len(sub(p2, p1)) <= tol) continue;
+      const e0 = unit(sub(p1, origin)), e1 = cross(ax, e0);
+      const v2 = unit(sub(p2, origin));
+      let ccw = Math.atan2(dot(v2, e1), dot(v2, e0));
+      if (ccw <= 1e-12) ccw += 2 * Math.PI;
+      // Use outer wall vertices to determine whether the slot spans CCW (+ccw) or CW (-(2π - ccw)).
+      let ccwHits = 0, cwHits = 0;
+      for (const pt of wallOut.pts) {
+        const rel = sub(pointOnZ(pt, ax, spIn[0]), origin);
+        if (len(rel) < 1e-9) continue;
+        let a = Math.atan2(dot(rel, e1), dot(rel, e0));
+        if (a < 0) a += 2 * Math.PI;
+        if (a > 1e-3 && a < ccw - 1e-3) ccwHits++;
+        else if (a > ccw + 1e-3 && a < 2 * Math.PI - 1e-3) cwHits++;
+      }
+      const sweep = cwHits > ccwHits ? -(2 * Math.PI - ccw) : ccw;
+      const slotSpan: [number, number] = [0, clean(spIn[1] - spIn[0])];
+      usedCaps.add(c1.name); usedCaps.add(c2.name);
+      rawSlots.push({
+        feat: c1.feat,
+        slot: {
+          kind: 'slot',
+          slotKind: 'arc',
+          point: snap(p1),
+          end: snap(p2),
+          axis: snapUnit(ax),
+          radius: clean(rSlot),
+          length: clean(rMid * Math.abs(sweep)),
+          center: snap(origin),
+          arcRadius: clean(rMid),
+          sweep,
+          span: slotSpan,
+        },
+      });
+    }
+  }
+
+  // 2. Straight slots: two inner semicircular end caps + two parallel planar side walls.
+  for (let i = 0; i < innerCyls.length; i++) {
+    const c1 = innerCyls[i];
+    if (usedCaps.has(c1.name)) continue;
+    const ax = c1.f.axis;
+    const sp1 = spanInAxis(c1, ax);
+    for (let j = i + 1; j < innerCyls.length; j++) {
+      const c2 = innerCyls[j];
+      if (usedCaps.has(c2.name)) continue;
+      if (!sameAxis(ax, c2.f.axis)) continue;
+      const r = c1.f.radius;
+      const tol = Math.max(1e-3, 1e-3 * r);
+      if (Math.abs(c2.f.radius - r) > tol) continue;
+      if (!sameSpan(sp1, spanInAxis(c2, ax), tol)) continue;
+      const p1 = pointOnZ(c1.f.point, ax, sp1[0]);
+      const p2 = pointOnZ(c2.f.point, ax, sp1[0]);
+      const diff = sub(p2, p1), dist = len(diff);
+      if (dist <= tol) continue;
+      const u = scale(diff, 1 / dist);
+      // Both cylinders must be outward semicircles facing away from the slot interior.
+      if (!isSemicircle(c1, scale(u, -1), tol) || !isSemicircle(c2, u, tol)) continue;
+      const n = cross(ax, u);
+      let hasPosWall = false, hasNegWall = false;
+      for (const pl of planes) {
+        const pn = alignAxis(pl.f.normal, n);
+        if (len(cross(pn, n)) > 1e-4) continue;
+        // Signed offset of plane from centerline along +n.
+        const signedDist = dot(sub(pl.f.point, p1), n);
+        if (Math.abs(Math.abs(signedDist) - r) > tol) continue;
+        // Check that plane points span the centerline segment and overlap the axial span.
+        let minU = Infinity, maxU = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const pt of pl.pts) {
+          const along = dot(sub(pt, p1), u), zz = dot(pt, ax);
+          minU = Math.min(minU, along); maxU = Math.max(maxU, along);
+          minZ = Math.min(minZ, zz); maxZ = Math.max(maxZ, zz);
+        }
+        if (minU > tol || maxU < dist - tol || maxZ < sp1[0] + tol || minZ > sp1[1] - tol) continue;
+        if (signedDist > 0) hasPosWall = true;
+        else hasNegWall = true;
+      }
+      if (!hasPosWall || !hasNegWall) continue;
+      usedCaps.add(c1.name); usedCaps.add(c2.name);
+      const slotSpan: [number, number] = [0, clean(sp1[1] - sp1[0])];
+      rawSlots.push({
+        feat: c1.feat,
+        slot: {
+          kind: 'slot',
+          slotKind: 'straight',
+          point: snap(p1),
+          end: snap(p2),
+          axis: snapUnit(ax),
+          radius: clean(r),
+          length: clean(dist),
+          span: slotSpan,
+        },
+      });
+      break;
+    }
+  }
+
+  const out: Record<string, Extract<MateFace, { kind: 'slot' }>> = {};
+  const counts = new Map<string, number>();
+  for (const { feat, slot } of rawSlots) {
+    const k = (counts.get(feat) ?? 0) + 1;
+    counts.set(feat, k);
+    out[k === 1 ? `${feat}.slot` : `${feat}.slot#${k}`] = slot;
+  }
+  return out;
 }
 
 /** A loop's points in order (each coedge's edge points, reversed when it runs backward). */

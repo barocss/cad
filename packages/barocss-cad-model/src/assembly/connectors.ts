@@ -1,14 +1,59 @@
 // O24(b): a stored connector selects a point and frame on a persistent geometry reference. Only the
 // options are stored. The frame is derived in part coordinates, then projected to the classic mate's rows.
 import type { MateFace, MateRef } from './mates';
+import { evaluatePathAtRatio } from './pathCurve';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { isRefusal, refusal } from '../engine/refusal';
 
-import type { Connector } from '../doc/domainTypes';
+import type { Connector, PathOrientation } from '../doc/domainTypes';
 export type { Connector } from '../doc/domainTypes';
 export interface ConnectorFrame { kind: 'frame'; point: Vec3; normal: Vec3; x: Vec3 }
 const POINTS = ['centre', 'start', 'mid', 'end', 'apex'];
 const KEYS = ['point', 'offset', 'turn', 'flip'];
+const PATH_ORIENTATIONS: readonly PathOrientation[] = ['free', 'tangent', 'up-locked'];
+
+/** Validate path mate options (`pathDistance`, `pathRatio`, `orientation`, `upVector`). */
+export function validatePathOptions(kind: unknown, value: object): void {
+  if (kind !== 'path') return;
+  const o = value as Record<string, unknown>;
+  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits'].find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
+  if (forbidden) throw refusal('VALUE', `A path mate cannot carry ${forbidden}; use pathDistance (mm), pathRatio (0..1), orientation, upVector, or flip.`);
+  if (o.pathDistance !== undefined && o.pathDistance !== null && (typeof o.pathDistance !== 'number' || !Number.isFinite(o.pathDistance))) {
+    throw refusal('VALUE', 'pathDistance must be a finite number in mm.');
+  }
+  if (o.pathRatio !== undefined && o.pathRatio !== null && (typeof o.pathRatio !== 'number' || !Number.isFinite(o.pathRatio))) {
+    throw refusal('VALUE', 'pathRatio must be a finite number in [0, 1].');
+  }
+  if (o.pathDistance !== undefined && o.pathDistance !== null && o.pathRatio !== undefined && o.pathRatio !== null) {
+    throw refusal('VALUE', 'Specify either pathDistance (mm) or pathRatio (0..1), not both.');
+  }
+  if (o.orientation !== undefined && !PATH_ORIENTATIONS.includes(o.orientation as PathOrientation)) {
+    throw refusal('VALUE', 'Path orientation must be free, tangent, or up-locked.');
+  }
+  if (o.upVector !== undefined) {
+    const u = o.upVector;
+    if (!Array.isArray(u) || u.length !== 3 || !u.every(v => typeof v === 'number' && Number.isFinite(v)) || len(u as Vec3) <= 1e-9) {
+      throw refusal('VALUE', 'upVector must be a non-zero finite 3D vector [x, y, z].');
+    }
+  }
+}
+
+/** Validate slot mate options (`pathDistance`, `pathRatio`, `flip`). */
+export function validateSlotOptions(kind: unknown, value: object): void {
+  if (kind !== 'slot') return;
+  const o = value as Record<string, unknown>;
+  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'orientation', 'upVector'].find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
+  if (forbidden) throw refusal('VALUE', `A slot mate cannot carry ${forbidden}; use pathDistance (mm), pathRatio (0..1), or flip.`);
+  if (o.pathDistance !== undefined && o.pathDistance !== null && (typeof o.pathDistance !== 'number' || !Number.isFinite(o.pathDistance))) {
+    throw refusal('VALUE', 'pathDistance must be a finite number in mm.');
+  }
+  if (o.pathRatio !== undefined && o.pathRatio !== null && (typeof o.pathRatio !== 'number' || !Number.isFinite(o.pathRatio))) {
+    throw refusal('VALUE', 'pathRatio must be a finite number in [0, 1].');
+  }
+  if (o.pathDistance !== undefined && o.pathDistance !== null && o.pathRatio !== undefined && o.pathRatio !== null) {
+    throw refusal('VALUE', 'Specify either pathDistance (mm) or pathRatio (0..1), not both.');
+  }
+}
 
 /** The fixed connector joint has no distance, angle, limits or captured relative pose. Check raw fields before projection. */
 export function validateFastenedOptions(kind: unknown, value: object): void {
@@ -66,7 +111,7 @@ function unavailable(point: string, kind: string): never { throw refusal('CONNEC
 
 /** Resolve a reference's frame. Missing centroids/spans are refused, never replaced by arbitrary points. */
 export function connectorOf(face: MateFace, options: { at: Connector; name?: string }): ConnectorFrame {
-  const { name = '' } = options, at = readConnector(options.at), point = at.point ?? (face.kind === 'line' ? 'mid' : 'centre');
+  const { name = '' } = options, at = readConnector(options.at), point = at.point ?? (face.kind === 'line' || face.kind === 'curve' ? 'mid' : 'centre');
   let p: Vec3, z: Vec3, x: Vec3;
   switch (face.kind) {
     case 'plane':
@@ -103,6 +148,23 @@ export function connectorOf(face: MateFace, options: { at: Connector; name?: str
       }
       break;
     }
+    case 'curve': {
+      if (!['start', 'mid', 'end'].includes(point)) unavailable(point, face.kind);
+      const u = point === 'start' ? 0 : point === 'end' ? 1 : 0.5;
+      const sample = evaluatePathAtRatio(face.segments, u, 'tangent');
+      p = sample.point; z = sample.normal; x = sample.tangent;
+      break;
+    }
+    case 'slot': {
+      if (!['centre', 'start', 'mid', 'end'].includes(point)) unavailable(point, face.kind);
+      const u = point === 'start' ? 0 : point === 'end' ? 1 : 0.5;
+      const segs = face.slotKind === 'arc' && face.center && face.arcRadius !== undefined && face.sweep !== undefined
+        ? [{ kind: 'arc' as const, center: face.center, axis: face.axis, radius: face.arcRadius, start: face.point, end: face.end, sweep: face.sweep }]
+        : [{ kind: 'line' as const, start: face.point, end: face.end }];
+      const sample = evaluatePathAtRatio(segs, u, 'up-locked', face.axis);
+      p = sample.point; z = unit(face.axis); x = sample.tangent;
+      break;
+    }
   }
   if (at.flip) z = scale(z, -1);
   const angle = ((at.turn ?? 0) % 360) * Math.PI / 180;
@@ -119,7 +181,7 @@ export function documentConnectorError(doc: unknown): string | null {
   const d = doc as Record<string, unknown>;
   for (const item of Array.isArray(d.mates) ? d.mates : []) {
     if (!item || typeof item !== 'object') continue;
-    try { validateFastenedOptions(item.kind, item); validateBallOptions(item.kind, item); validateUniversalOptions(item.kind, item); validateCylindricalOptions(item.kind, item); } catch (e) { if (isRefusal(e)) return e.message; throw e; }
+    try { validateFastenedOptions(item.kind, item); validateBallOptions(item.kind, item); validateUniversalOptions(item.kind, item); validateCylindricalOptions(item.kind, item); validatePathOptions(item.kind, item); validateSlotOptions(item.kind, item); } catch (e) { if (isRefusal(e)) return e.message; throw e; }
     for (const side of ['a', 'b']) {
       const ref = item[side];
       if (!ref || typeof ref !== 'object' || ref.at === undefined) continue;

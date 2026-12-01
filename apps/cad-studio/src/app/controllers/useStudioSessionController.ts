@@ -647,13 +647,14 @@ export function useStudioSessionController() {
   const instanceGizmoSession = useMemo(() => ({}), [docGeneration, workerSession]);
   const instanceGizmoOpen = openIntent.current;
   const { instDrag, instancePreview: dragPreview, gizmo: instGizmo } = useInstanceGizmo({
-    doc, selectedId: selectedTopId, bodies, instanceBodies, freedom: assembly.freedom,
+    doc, selectedId: selectedTopId, bodies, instanceBodies, freedom: assembly.freedom, tableFor: assembly.tableFor,
     enabled: !active && !sketch && !rendering && !drawing && !measure && !assembly.draft && !exploded
       && (!selectedTopId || !stepsDisp?.hidden.has(selectedTopId)),
     documentSession: instanceGizmoSession, open: instanceGizmoOpen,
     sourceCurrent: () => docNow.current === doc && openIntent.current === instanceGizmoOpen
       && workerSessionNow.current === workerSession && !project.opening(),
     commit: commitInstances,
+    commitAssembly,
   });
   const [previewInstances, setPreviewInstances] = useState<readonly PartInstance[] | null>(null);
   const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances, previewInstances);

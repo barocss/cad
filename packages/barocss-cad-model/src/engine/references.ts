@@ -295,7 +295,9 @@ function unsigned(doc: StudioDoc): boolean {
 function mateSignature(f: MateFace): Signature {
   if (f.kind === 'plane') return { kind: 'plane', at: f.point, dir: f.normal, size: 0 };
   if (f.kind === 'sphere') return { kind: f.outer ? 'sphere' : 'socket', at: f.point, dir: null, size: 0, radius: f.radius };
+  if (f.kind === 'curve') return { kind: f.closed ? 'curve-closed' : 'curve', at: f.point, dir: null, size: f.length };
   const a = f.axis, k = Math.abs(a[0]) > 1e-12 ? 0 : Math.abs(a[1]) > 1e-12 ? 1 : 2, s = a[k] < 0 ? -1 : 1, d: Vec3 = [a[0] * s, a[1] * s, a[2] * s];
+  if (f.kind === 'slot') return { kind: f.slotKind === 'arc' ? 'slot-arc' : 'slot-straight', at: [(f.point[0] + f.end[0]) / 2, (f.point[1] + f.end[1]) / 2, (f.point[2] + f.end[2]) / 2], dir: d, size: f.length, radius: f.radius };
   if (f.kind === 'cone') return { kind: f.outer ? 'cone' : 'cone-seat', at: f.point, dir: f.axis, size: 0, radius: f.half };
   if (f.kind === 'line') return { kind: 'edge-line', at: [f.point[0] + a[0] * f.length / 2, f.point[1] + a[1] * f.length / 2, f.point[2] + a[2] * f.length / 2], dir: d, size: f.length };
   if (f.kind === 'circle') return { kind: 'edge-circle', at: f.point, dir: d, size: 0, radius: f.radius };

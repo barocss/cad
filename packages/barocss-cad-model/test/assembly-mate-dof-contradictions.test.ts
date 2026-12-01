@@ -30,7 +30,7 @@ function placedWorldFace(face: MateFace, inst: PartInstance | undefined): MateFa
   const R = rotationMatrix(inst.rotation), t = inst.position as Vec3;
   const point = add(applyMat(R, face.point), t);
   if (face.kind === 'plane') return { ...face, point, normal: unit(applyMat(R, face.normal)), ...(face.x ? { x: unit(applyMat(R, face.x)) } : {}) };
-  if (face.kind === 'sphere') return { ...face, point };
+  if (face.kind === 'sphere' || face.kind === 'curve') return { ...face, point };
   return { ...face, point, axis: unit(applyMat(R, face.axis)) };
 }
 

@@ -4,7 +4,7 @@ import { nextMateId } from '@barocss/cad-model/assembly/mateIds';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions } from '@barocss/cad-model/assembly/connectors';
+import { validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions } from '@barocss/cad-model/assembly/connectors';
 import { groundSelection } from './groundSelection';
 import { FaceClient } from './faceClient';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
@@ -12,11 +12,11 @@ import { faceOriginOf, flatFaceOf, hostOf, occurrenceProblem, pathTable, splitPa
 import { bodyDocOf } from '@barocss/cad-model/assembly/flexible';
 import { drivenRefusal, seedMateRefusal, unsettledRefusal } from '@barocss/cad-model/assembly/patterns';
 import { resolved } from '@barocss/cad-model/assembly/edit';
-import { BASE, mateKindsOf, lockRel, mateRefusal, solveAssembly, type FaceTable, type Freedom, type Mate, type MateKind, type MateRef, type Problem } from '@barocss/cad-model/assembly/mates';
+import { BASE, mateKindsOf, lockRel, mateRefusal, solveAssembly, type FaceTable, type Freedom, type Mate, type MateKind, type MateRef, type PathOrientation, type Problem } from '@barocss/cad-model/assembly/mates';
 
 /** A face clicked while adding a mate: on the base part (a body and face to highlight) or on an instance. */
 export interface MatePick { ref: MateRef; body?: number; face?: number }
-export interface MateDraft { kind: MateKind | 'auto'; distance: number; angle: number; flip: boolean; picks: MatePick[]; error?: string }
+export interface MateDraft { kind: MateKind | 'auto'; distance: number; angle: number; flip: boolean; orientation?: PathOrientation; picks: MatePick[]; error?: string }
 const EMPTY_TABLES = new Map<string, FaceTable>();
 const EMPTY_PROBLEMS: Problem[] = [];
 const EMPTY_FREEDOM: Record<string, Freedom> = {};
@@ -165,7 +165,14 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     let kinds: MateKind[];
     try { kinds = mateKindsOf({ a: first.ref, b: second.ref }, { a: fa, b: fb }); } catch (e) { return { ...d, picks: [d.picks[0]], error: String(e instanceof Error ? e.message : e) }; }
     const kind = d.kind === 'auto' ? kinds[0] ?? 'coincident' : d.kind;
-    const mate: Mate = { id: nextMateId(doc, mates.length + 1), kind, a: first.ref, b: second.ref, ...(kind === 'distance' ? { distance: d.distance } : {}), ...(kind === 'angle' ? { angle: d.angle } : {}), ...(kind !== 'concentric' && d.flip ? { flip: true } : {}) };
+    const mate: Mate = {
+      id: nextMateId(doc, mates.length + 1), kind, a: first.ref, b: second.ref,
+      ...(kind === 'distance' ? { distance: d.distance } : {}),
+      ...(kind === 'angle' ? { angle: d.angle } : {}),
+      ...(kind === 'path' ? { orientation: d.orientation ?? 'tangent', pathRatio: 0.5 } : {}),
+      ...(kind === 'slot' ? { pathRatio: 0.5 } : {}),
+      ...(kind !== 'concentric' && kind !== 'slot' && d.flip ? { flip: true } : {}),
+    };
     const why = mateRefusal(mate, fa, fb);
     if (why) return { ...d, picks: [d.picks[0]], error: why };
     const beforeProblems = new Set(solve(instances, mates).problems.map(p => p.mate));
@@ -226,21 +233,37 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     if (facesPending()) return FACES_PENDING;
     const old = mates.find(m => m.id === id);
     if (!old) return 'This mate is no longer in the assembly.';
-    const mate = { ...old, ...patch };
+    const mate: Mate = { ...old, ...patch };
+    if ('pathDistance' in patch) {
+      if (patch.pathDistance === undefined) delete mate.pathDistance;
+      else delete mate.pathRatio;
+    }
+    if ('pathRatio' in patch) {
+      if (patch.pathRatio === undefined) delete mate.pathRatio;
+      else delete mate.pathDistance;
+    }
+    if ('upVector' in patch && patch.upVector === undefined) delete mate.upVector;
     try {
       validateFastenedOptions(mate.kind, patch);
       validateBallOptions(mate.kind, patch);
       validateUniversalOptions(mate.kind, patch);
       validateCylindricalOptions(mate.kind, patch);
-      // Switching a classic mate to fastened drops only its old kind's scalar fields.
-      if (mate.kind === 'fastened' && old.kind !== 'fastened') { delete mate.distance; delete mate.angle; }
-      if (mate.kind === 'ball' && old.kind !== 'ball') { delete mate.distance; delete mate.angle; delete mate.flip; }
-      if (mate.kind === 'universal' && old.kind !== 'universal') { delete mate.distance; delete mate.angle; delete mate.flip; }
-      if (mate.kind === 'cylindrical' && old.kind !== 'cylindrical') { delete mate.distance; delete mate.angle; delete mate.flip; }
+      validatePathOptions(mate.kind, patch);
+      validateSlotOptions(mate.kind, patch);
+      // Switching mate kind drops old kind-only scalar fields.
+      if (mate.kind === 'fastened' && old.kind !== 'fastened') { delete mate.distance; delete mate.angle; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
+      if (mate.kind === 'ball' && old.kind !== 'ball') { delete mate.distance; delete mate.angle; delete mate.flip; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
+      if (mate.kind === 'universal' && old.kind !== 'universal') { delete mate.distance; delete mate.angle; delete mate.flip; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
+      if (mate.kind === 'cylindrical' && old.kind !== 'cylindrical') { delete mate.distance; delete mate.angle; delete mate.flip; delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
+      if (mate.kind === 'path' && old.kind !== 'path') { delete mate.distance; delete mate.angle; }
+      if (mate.kind === 'slot' && old.kind !== 'slot') { delete mate.distance; delete mate.angle; delete mate.orientation; delete mate.upVector; }
+      if (mate.kind !== 'path' && mate.kind !== 'slot' && (old.kind === 'path' || old.kind === 'slot')) { delete mate.pathDistance; delete mate.pathRatio; delete mate.orientation; delete mate.upVector; }
       validateFastenedOptions(mate.kind, mate);
       validateBallOptions(mate.kind, mate);
       validateUniversalOptions(mate.kind, mate);
       validateCylindricalOptions(mate.kind, mate);
+      validatePathOptions(mate.kind, mate);
+      validateSlotOptions(mate.kind, mate);
     } catch (e) { return String(e instanceof Error ? e.message : e); }
     const next = mates.map(m => m.id === id ? mate : m);
     const why = mateRefusal(mate, faceOf(mate.a), faceOf(mate.b));
@@ -256,7 +279,7 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
 
   return {
     mates, problems: facesUnavailable ? EMPTY_PROBLEMS : problems, tables, tableFor, freedom: facesUnavailable ? EMPTY_FREEDOM : freedom, draft, selected, currentDraft: () => draftRef.current,
-    start: () => { setDraftState({ kind: 'auto', distance: 10, angle: 90, flip: false, picks: [] }); setSelected(null); },
+    start: () => { setDraftState({ kind: 'auto', distance: 10, angle: 90, flip: false, orientation: 'tangent', picks: [] }); setSelected(null); },
     cancel: () => setDraftState(null),
     setDraft: patch => { if (draftRef.current) setDraftState({ ...draftRef.current, ...patch }); },
     select: setSelected,

@@ -8,7 +8,7 @@ import { nativeSectionCaps, type SectionCapEvidence } from '../app/sectionSketch
 import { nativeBodyTopology, type NativeBodyTopology } from './bodyTopology';
 import { provenanceOfTree, type ShopTreeProvenance } from './shopRows';
 import { resolveSkeletons } from '../frames/skeleton';
-import { faceTableFrom, rememberFaceTable } from '../assembly/faces';
+import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/faces';
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
@@ -353,7 +353,7 @@ function failed(revision: number, cause: unknown, t0: number, doc?: StudioDoc): 
 function partResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, quality: number, shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
   const counts = new Map<ModelNode, number>(); // (each frame's member count once this evaluation)
   const bodies: BodyResult[] = withFitNotes(snapshot.outputs.map(o => bodyOf(o, doc, revision, quality, counts)), doc, snapshot.outputs);
-  const faceTable = faceTableFrom(snapshot.outputs); rememberFaceTable(doc, faceTable);
+  const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
   return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
 }
 function refineSmoothTurns(bodies: BodyResult[], snapshot: CadPartSnapshot, doc: StudioDoc, scope?: number | 'screw'): void {

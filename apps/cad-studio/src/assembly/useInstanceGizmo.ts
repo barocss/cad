@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { alignMove, gizmoAxes, movedInstance, previewMatrix, turnedInstance, type InstanceDrag } from '@barocss/cad-model/assembly/drag';
-import type { Freedom } from '@barocss/cad-model/assembly/mates';
+import { BASE, projectInstanceOnPathOrSlot, solveAssembly, type FaceTable, type Freedom, type Mate } from '@barocss/cad-model/assembly/mates';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -18,17 +18,19 @@ interface Options {
   bodies: readonly BodyResult[];
   instanceBodies: ReadonlyMap<string, { key: string; bodies: readonly BodyResult[] }>;
   freedom: Readonly<Record<string, Freedom>>;
+  tableFor?: (part: string) => FaceTable | undefined;
   documentSession: object;
   open: object;
   sourceCurrent(): boolean;
   commit(instances: PartInstance[]): boolean;
+  commitAssembly?: (instances: PartInstance[], mates: Mate[]) => boolean;
 }
 
 let instanceGizmoSession = 0;
 
-// Preview a selected occurrence in world axes. A release commits through the normal assembly edit.
+// Preview a selected occurrence in world axes (or smoothly along its Path/Slot mate). A release commits through the normal assembly edit.
 export function useInstanceGizmo({
-  doc, selectedId, enabled, bodies, instanceBodies, freedom, documentSession, open, sourceCurrent, commit,
+  doc, selectedId, enabled, bodies, instanceBodies, freedom, tableFor, documentSession, open, sourceCurrent, commit, commitAssembly,
 }: Options) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const gestureNow = useRef<Gesture | null>(null);
@@ -75,7 +77,41 @@ export function useInstanceGizmo({
   const min = [0, 1, 2].map(axis => Math.min(...bounds.map(box => box.min[axis])));
   const max = [0, 1, 2].map(axis => Math.max(...bounds.map(box => box.max[axis])));
   const centre = min.map((value, axis) => (value + max[axis]) / 2) as Vec3;
-  const delta = instDrag?.id === selected.id && instDrag.drag.kind === 'move' ? instDrag.drag.delta : [0, 0, 0];
+  const delta: Vec3 = instDrag?.id === selected.id
+    ? instDrag.drag.kind === 'move'
+      ? instDrag.drag.delta
+      : instDrag.drag.kind === 'pose'
+        ? [instDrag.drag.to.position[0] - instDrag.drag.from.position[0], instDrag.drag.to.position[1] - instDrag.drag.from.position[1], instDrag.drag.to.position[2] - instDrag.drag.from.position[2]]
+        : [0, 0, 0]
+    : [0, 0, 0];
+
+  const hostPart = (p: string) => p.split('/')[0];
+  const pathSlotMates = (doc.mates ?? []).filter(m => (m.kind === 'path' || m.kind === 'slot') && hostPart(m.b.part) === selected.id);
+  const solvePathSlotDrag = (candidate: PartInstance): { instances: PartInstance[]; mates: Mate[]; solved: PartInstance } | null => {
+    if (!pathSlotMates.length || !tableFor) return null;
+    const mates = doc.mates ?? [];
+    const freeMates = mates.map(m => pathSlotMates.includes(m)
+      ? { ...m, pathDistance: undefined, pathRatio: undefined }
+      : m);
+    const list = (doc.instances ?? []).map(i => i.id === selected.id ? candidate : i);
+    const r = solveAssembly(list, freeMates, tableFor);
+    if (r.pending) return null;
+    const solved = r.instances.find(i => i.id === selected.id);
+    if (!solved) return null;
+    const syncedMates = mates.map(m => {
+      if (!pathSlotMates.includes(m)) return m;
+      if (m.pathDistance === undefined && m.pathRatio === undefined) return m;
+      const fa = tableFor(m.a.part)?.[m.a.face], fb = tableFor(m.b.part)?.[m.b.face];
+      if (!fa || !fb) return m;
+      const hostA = hostPart(m.a.part);
+      const instA = hostA === BASE ? null : r.instances.find(i => i.id === hostA);
+      const proj = projectInstanceOnPathOrSlot(solved, m, fa, fb, instA);
+      if (!proj) return m;
+      if (m.pathDistance !== undefined) return { ...m, pathDistance: Math.round(proj.s * 1000) / 1000 };
+      return { ...m, pathRatio: Math.round(proj.u * 10000) / 10000 };
+    });
+    return { instances: r.instances, mates: syncedMates, solved };
+  };
 
   const cancel = (gesture: Gesture) => {
     gestureNow.current = null;
@@ -91,15 +127,38 @@ export function useInstanceGizmo({
     return gesture;
   };
   const place = (gesture: Gesture, drag: InstanceDrag, done: boolean) => {
+    if (drag.kind === 'move' && pathSlotMates.length && tableFor) {
+      const candidate = movedInstance(selected, drag.delta);
+      const constrained = solvePathSlotDrag(candidate);
+      if (constrained) {
+        const poseDrag: InstanceDrag = {
+          kind: 'pose',
+          from: { position: [...selected.position] as Vec3, rotation: [...selected.rotation] as Vec3 },
+          to: { position: [...constrained.solved.position] as Vec3, rotation: [...constrained.solved.rotation] as Vec3 },
+        };
+        if (!done) {
+          setPreview({ id: selected.id, key: entry.key, drag: poseDrag, settling: false, gesture });
+          return;
+        }
+        cancel(gesture);
+        if (drag.delta.every(value => value === 0)) return;
+        const ok = commitAssembly ? commitAssembly(constrained.instances, constrained.mates) : commit(constrained.instances);
+        if (ok) {
+          setPreview({ id: selected.id, key: entry.key, drag: poseDrag, settling: true, documentSession, accepted: constrained.solved });
+        }
+        return;
+      }
+    }
     const placement = { id: selected.id, key: entry.key, drag };
     if (!done) {
       setPreview({ ...placement, settling: false, gesture });
       return;
     }
     cancel(gesture);
-    if (drag.kind === 'move' ? drag.delta.every(value => value === 0) : drag.degrees === 0) return;
+    if (drag.kind === 'move' ? drag.delta.every(value => value === 0) : drag.kind === 'turn' ? drag.degrees === 0 : false) return;
     const next = drag.kind === 'move' ? movedInstance(selected, drag.delta)
-      : turnedInstance(selected, drag.axis, drag.degrees, drag.centre);
+      : drag.kind === 'turn' ? turnedInstance(selected, drag.axis, drag.degrees, drag.centre)
+        : { ...selected, position: drag.to.position, rotation: drag.to.rotation };
     if (commit((doc.instances ?? []).map(instance => instance.id === selected.id ? next : instance))) {
       setPreview({ ...placement, settling: true, documentSession, accepted: next });
     }

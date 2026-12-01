@@ -101,7 +101,9 @@ const dirRow = (n: Vec3, t: Vec3): Row => { const c = cross(n, t); return [c[0],
 type Placed = { R: number[]; t: Vec3 };
 function worldFace(f: MateFace, at: Placed): MateFace {
   const point = add(apply(at.R, f.point), at.t);
-  return f.kind === 'plane' ? { kind: 'plane', point, normal: unit(apply(at.R, f.normal)) } : f.kind === 'sphere' ? { ...f, point } : { ...f, point, axis: unit(apply(at.R, f.axis)) };
+  if (f.kind === 'plane') return { kind: 'plane', point, normal: unit(apply(at.R, f.normal)) };
+  if (f.kind === 'sphere' || f.kind === 'curve') return { ...f, point };
+  return { ...f, point, axis: unit(apply(at.R, f.axis)) };
 }
 /** The rows a mate puts on b's twist relative to a (both faces in the world). */
 function mateRows(m: Mate, fa: MateFace, fb: MateFace, L: number): Row[] {
@@ -368,6 +370,10 @@ export function jointTree(input: TreeInput): JointTree {
 
 /** A pair's free motion from its mates' rows at the solved pose (b relative to a; the same freedom either way round). */
 function pairMotion(mates: readonly Mate[], tables: TreeInput['tables'], placed: Map<string, Placed>, L: number): PairMotion {
+  const pathOrSlot = mates.find(m => m.kind === 'path' || m.kind === 'slot');
+  if (pathOrSlot) {
+    return { unsupported: `a ${pathOrSlot.kind} mate (scrub pathRatio/pathDistance directly along the curve or slot)` };
+  }
   const universal = mates.find(m => m.kind === 'universal');
   if (universal) {
     if (mates.length !== 1) return { unsupported: 'an explicit universal combined with other mates; coupled decomposition is not supported' };
