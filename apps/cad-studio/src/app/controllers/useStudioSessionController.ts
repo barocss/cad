@@ -1714,8 +1714,11 @@ export function useStudioSessionController() {
     if (cardId === 'blank-sketch') {
       if (replaceDoc(emptyDoc(), 'new-part')) {
         setSurfacedParams([]);
-        const sketchCmd = commands.find(command => command.id === 'sketch');
-        if (sketchCmd) startRef.current(sketchCmd);
+        setToast(null);
+        requestAnimationFrame(() => {
+          const sketchCmd = commands.find(command => command.id === 'sketch');
+          if (sketchCmd) startRef.current(sketchCmd);
+        });
       }
     }
   };

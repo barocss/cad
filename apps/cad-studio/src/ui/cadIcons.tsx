@@ -310,6 +310,29 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-union': <><path d={BA + 'A6.5 6.5 0 1 0 12 6.23Z'} style={acTone} stroke="none" /><path d={BA + 'A6.5 6.5 0 1 0 12 6.23'} /></>,
   'cad-subtract': <><path d={BA + 'A6.5 6.5 0 0 1 12 6.23Z'} style={acTone} stroke="none" /><path d={BA + 'A6.5 6.5 0 0 1 12 6.23'} />{ghost('M12 6.23A6.5 6.5 0 1 1 12 17.77')}</>,
   'cad-intersect': <><path d="M12 6.23A6.5 6.5 0 0 0 12 17.77A6.5 6.5 0 0 0 12 6.23Z" style={acTone} stroke="none" />{circles.map(c => <g key={c.key} strokeOpacity={0.5}>{c}</g>)}<path d="M12 6.23A6.5 6.5 0 0 0 12 17.77A6.5 6.5 0 0 0 12 6.23Z" /></>,
+  // Distinct command icons (#1073) replacing shared fallbacks.
+  // Rib: a vertical triangular stiffening web between a floor and a back wall.
+  'cad-rib': <>{block(0, 0, 0, 1, 1, 0.22)}{block(0, 0, 0.22, 0.22, 1, 0.95)}{face(isoPath([[0.22, 0.5, 0.22], [0.9, 0.5, 0.22], [0.22, 0.5, 0.88]]), 0, true)}{ac(isoPath([[0.22, 0.5, 0.22], [0.9, 0.5, 0.22], [0.22, 0.5, 0.88]]))}</>,
+  // Sew: two adjacent surface sheets stitched along a glowing seam.
+  'cad-sew': <>{face('M3 16L9 5l4 2-6 11z', TONE.left)}{face('M13 7l8-2-6 11-8 2z', TONE.right)}{line('M3 16L9 5l4 2 8-2-6 11-8 2z')}{ac('M13 7l-6 11M8.2 10.2l3.6 1.8M6.2 13.8l3.6 1.8')}</>,
+  // Thicken: a curved surface sheet given solid wall thickness along an arrow.
+  'cad-thicken': <>{ghost('M4 16c4-3 10-3 16 0')}{face('M4 12c4-3 10-3 16 0v4c-6-3-12-3-16 0z', 0, true)}{line('M4 12c4-3 10-3 16 0v4c-6-3-12-3-16 0z')}{arrow([12, 9.5], [12, 3.2])}</>,
+  // Replace face: a solid whose top is replaced by a curved target surface.
+  'cad-replace-face': <>{block(0.05, 0.05, 0, 0.95, 0.95, 0.55)}{face('M3.5 9.2c4.5-3.2 12.5-3.2 17 0l-8.5 4.2z', 0, true)}{ac('M3.5 9.2c4.5-3.2 12.5-3.2 17 0')}{arrow([12, 2.8], [12, 7.2])}</>,
+  // Assembly cut: two stacked components cut through by a shared bore.
+  'cad-assembly-cut': <>{block(0, 0, 0, 1, 1, 0.38)}{block(0, 0, 0.5, 1, 1, 0.88)}<g transform="translate(0 1.4)">{ellipse([0.5, 0.5, 0.88], 0.24, { style: dark })}{ellipse([0.5, 0.5, 0.88], 0.24, { className: 'ac' })}</g>{ac('M12 10.5v6.5')}</>,
+  // Band surface: a smooth ribbon bridging two opposite curves.
+  'cad-band-surface': <>{face('M3.5 16.5C7 9 13 9 20.5 7.5L17.5 14C12 15.5 8 16 6.5 19.5z', 0, true)}{ac('M3.5 16.5C7 9 13 9 20.5 7.5M6.5 19.5C8 16 12 15.5 17.5 14')}{line('M3.5 16.5L6.5 19.5M20.5 7.5L17.5 14')}</>,
+  // Smooth screw: a twisted helical loft shaft.
+  'cad-smooth-screw': <>{cylinder(0.5, 0.34, -0.05, 0.95)}{ac('M7.8 18.2c3-2.4 5.6-2.4 8.4-4.8M7.8 13.8c3-2.4 5.6-2.4 8.4-4.8M7.8 9.4c3-2.4 5.6-2.4 8.4-4.8')}</>,
+  // Fill pattern: staggered instances filling a rectangular region.
+  'cad-pattern-fill': <>{ghost('M3.5 4.5h17v15h-17z')}{[[7, 8], [12, 8], [17, 8], [9.5, 12], [14.5, 12], [7, 16], [12, 16], [17, 16]].map(([x, y], k) => <circle key={`${x},${y}`} cx={x} cy={y} r="1.4" className={k === 0 ? 'ac acf' : undefined} fill={k === 0 ? undefined : 'currentColor'} stroke="none" />)}</>,
+  // Curve pattern: copies arrayed along a curved path.
+  'cad-pattern-curve': <>{ghost('M4 18C6 7 15 6 20 13')}{[[4.5, 16], [8.5, 9.5], [14.5, 8.2], [19.5, 12.2]].map(([x, y], k) => <rect key={`${x},${y}`} x={x - 1.9} y={y - 1.9} width="3.8" height="3.8" rx="0.8" className={k === 0 ? 'ac' : undefined} style={k === 0 ? acTone : tone(0.24)} />)}</>,
+  // Rectangular pattern: a 2 × 2 grid of copies.
+  'cad-pattern-rect': <>{[[4.5, 4.5], [13.5, 4.5], [4.5, 13.5], [13.5, 13.5]].map(([x, y], k) => <rect key={`${x},${y}`} x={x} y={y} width="6" height="6" rx="1" className={k === 0 ? 'ac' : undefined} style={k === 0 ? acTone : tone(0.22)} strokeOpacity={k ? 0.65 : 1} />)}</>,
+  // Delete face: a block with its top face marked for removal.
+  'cad-delete-face': <>{block(0, 0, 0, 1, 1, 0.85)}{face(isoPath([[0, 0, 0.85], [1, 0, 0.85], [1, 1, 0.85], [0, 1, 0.85]]), 0, true)}{ac('M9.2 6.8l5.6 4.4M14.8 6.8l-5.6 4.4')}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

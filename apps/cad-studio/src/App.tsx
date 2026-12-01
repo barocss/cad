@@ -389,7 +389,7 @@ function StudioShell() {
         <StudioStageOverlays c={stageController} variantExplorerOpen={variantExplorer.open} />
         <VariantExplorerOverlay
           controller={variantExplorer}
-          showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost}
+          showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0}
         />
         <VariantParameterScrubber controller={variantExplorer} />
       </div>

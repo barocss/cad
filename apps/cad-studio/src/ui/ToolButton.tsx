@@ -35,15 +35,16 @@ interface ListProps {
   states: readonly CommandState[];
   sig: string;
   activeId: string | null;
+  showLabel?: boolean;
   onStart(c: Command): void;
   onDragStart(c: Command, e: React.DragEvent): void;
   onDragEnd(c: Command, e: React.DragEvent): void;
 }
 /** Two button lists' props alike: the same commands, availability (by its signature), active command and handlers. */
 const sameList = (a: ListProps, b: ListProps) =>
-  a.list === b.list && a.sig === b.sig && a.activeId === b.activeId && a.onStart === b.onStart && a.onDragStart === b.onDragStart && a.onDragEnd === b.onDragEnd;
+  a.list === b.list && a.sig === b.sig && a.activeId === b.activeId && a.showLabel === b.showLabel && a.onStart === b.onStart && a.onDragStart === b.onDragStart && a.onDragEnd === b.onDragEnd;
 function buttonsOf(p: ListProps) {
-  return p.list.map((c, i) => <ToolButton key={c.id} c={c} ok={p.states[i].ok} reason={p.states[i].reason} on={p.activeId === c.id} onStart={p.onStart} onDragStart={p.onDragStart} onDragEnd={p.onDragEnd} />);
+  return p.list.map((c, i) => <ToolButton key={c.id} c={c} ok={p.states[i].ok} reason={p.states[i].reason} on={p.activeId === c.id} showLabel={p.showLabel} onStart={p.onStart} onDragStart={p.onDragStart} onDragEnd={p.onDragEnd} />);
 }
 /**
  * A group of command buttons (R1c (2)): made again only when a command's availability or the active command changes — the

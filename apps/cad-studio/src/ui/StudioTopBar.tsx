@@ -126,11 +126,11 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
     <ToolsTray items={[
       <ToolIconButton key="tool0" state={chat.open ? 'on' : 'idle'} aria-label="AI Copilot" data-tip="AI Copilot" data-tip-key="⌘L" data-tip-desc="Toggle AI Copilot pane"
         onClick={chat.toggle}><Icon name="chat" /></ToolIconButton>,
-      <ToolIconButton key="tool1" aria-label="Undo" data-tip={history.undo.text} data-tip-key="⌘Z" disabled={history.undo.disabled}
+      <ToolIconButton key="tool1" className="tool-group-start" aria-label="Undo" data-tip={history.undo.text} data-tip-key="⌘Z" disabled={history.undo.disabled}
         onPointerDown={focus.remember} onClick={event => history.replay(false, event)}><Icon name="undo" /></ToolIconButton>,
       <ToolIconButton key="tool2" aria-label="Redo" data-tip={history.redo.text} data-tip-key="⇧⌘Z" disabled={history.redo.disabled}
         onPointerDown={focus.remember} onClick={event => history.replay(true, event)}><Icon name="redo" /></ToolIconButton>,
-      <ToolIconButton key="tool3" aria-label="New part" data-tip="New part" onPointerDown={focus.remember}
+      <ToolIconButton key="tool3" className="tool-group-start" aria-label="New part" data-tip="New part" onPointerDown={focus.remember}
         onClick={file.newPart}><Icon name="add_box" /></ToolIconButton>,
       <TemplatePicker key="tool4" {...template} state={{ templatesOpen, setTemplatesOpen, templateName, setTemplateName }} open={file.open} />,
       quickFit && <ToolIconButton key="tool-quickfit" state={quickFit.active ? 'on' : 'idle'} aria-label="Quick-Fit Configure" data-tip="Quick-Fit"
@@ -141,7 +141,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <ToolIconButton key="tool6" state={parameters.open ? 'on' : 'idle'} aria-label="Parameters" data-tip="Parameters"
         data-tip-desc="Named parameters and configurations"
         onClick={parameters.toggle} hidden={hideModelTools}><Icon name="function" /></ToolIconButton>,
-      <ToolIconButton key="tool7" aria-label="Open" data-tip="Open" data-tip-desc="Open .bcad, STEP, STL, OBJ, IGES, DXF, DWG"
+      <ToolIconButton key="tool7" className="tool-group-start" aria-label="Open" data-tip="Open" data-tip-desc="Open .bcad, STEP, STL, OBJ, IGES, DXF, DWG"
         onPointerDown={focus.remember} onClick={event => { fileOpenFocus.current = focus.take(event); fileInput.current?.click(); }}>
         <Icon name="folder_open" />
       </ToolIconButton>,
