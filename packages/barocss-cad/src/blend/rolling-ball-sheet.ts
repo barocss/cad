@@ -100,22 +100,44 @@ export function normalOn(s: Sheet, u: number, v: number): Point {
   const inv = s.sense / (Math.hypot(nx, ny, nz) || 1);
   return [nx * inv, ny * inv, nz * inv];
 }
-/** (u, v) of the surface point nearest x: from `hint`, else the nearest of a 24 × 24 grid; Gauss–Newton. */
-export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
-  const x0 = x[0], x1 = x[1], x2 = x[2];
-  let u = clampU(s, hint?.[0] ?? 0), v = clampV(s, hint?.[1] ?? 0);
-  if (!hint) {
-    let best = Infinity;
+const _invertGridCache = new WeakMap<Sheet, Float64Array>();
+function invertSeedGrid(s: Sheet): Float64Array {
+  let grid = _invertGridCache.get(s);
+  if (!grid) {
+    grid = new Float64Array(25 * 25 * 3);
     const u0 = s.u0, duSpan = s.u1 - u0, v0 = s.v0, dvSpan = s.v1 - v0;
+    let idx = 0;
     for (let i = 0; i <= 24; i++) {
       const uu = u0 + duSpan * i / 24;
       for (let j = 0; j <= 24; j++) {
         const vv = v0 + dvSpan * j / 24;
         sheetRawAtInto(s, uu, vv, _rbP0);
-        const dx = _rbP0[0] - x0, dy = _rbP0[1] - x1, dz = _rbP0[2] - x2;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < best) { best = d2; u = uu; v = vv; }
+        grid[idx++] = _rbP0[0];
+        grid[idx++] = _rbP0[1];
+        grid[idx++] = _rbP0[2];
       }
+    }
+    _invertGridCache.set(s, grid);
+  }
+  return grid;
+}
+/** (u, v) of the surface point nearest x: from `hint`, else the nearest of a 24 × 24 grid; Gauss–Newton. */
+export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
+  const x0 = x[0], x1 = x[1], x2 = x[2];
+  let u = clampU(s, hint?.[0] ?? 0), v = clampV(s, hint?.[1] ?? 0);
+  if (!hint) {
+    const grid = invertSeedGrid(s);
+    let best = Infinity, bestI = -1, bestJ = -1, idx = 0;
+    for (let i = 0; i <= 24; i++) {
+      for (let j = 0; j <= 24; j++) {
+        const dx = grid[idx++] - x0, dy = grid[idx++] - x1, dz = grid[idx++] - x2;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best) { best = d2; bestI = i; bestJ = j; }
+      }
+    }
+    if (bestI >= 0) {
+      u = s.u0 + (s.u1 - s.u0) * bestI / 24;
+      v = s.v0 + (s.v1 - s.v0) * bestJ / 24;
     }
   }
   const tolU = 1e-15 * (s.u1 - s.u0 + 1), tolV = 1e-15 * (s.v1 - s.v0 + 1);
