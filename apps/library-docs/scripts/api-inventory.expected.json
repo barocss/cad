@@ -3780,7 +3780,7 @@
       "surfaceAt [value]": "|src/chat/part/image.ts:function|DrTIsgSRoh9d-LlfAvvZlCQFlNfC6E7FnjT__ChOCq8"
     },
     "@barocss/cad-model ./chat/part/modelCandidate": {
-      "reviewModelCandidate [value]": "|src/chat/part/modelCandidate.ts:function|nPGCYYvb10yDMT4T2sWyCWQJRNRw-8Jm4sOdYHaicgo"
+      "reviewModelCandidate [value]": "|src/chat/part/modelCandidate.ts:function|gjJeaQ035xbwJLIthHNnv6jykOFZANwMxcGkcJkBmJA"
     },
     "@barocss/cad-model ./chat/part/nativeContinuity": {
       "NATIVE_CONTINUITY_HANDLERS [value]": "|src/chat/part/nativeContinuity.ts:const|aCcRn4E02REKfxbNYoCPViFPSXVuRX58OP7bY9QE14Y"
@@ -3798,20 +3798,21 @@
       "Decider [type]": "|src/chat/part/proposals.ts:interface|z5xmEJiSCkrJ_uHNP8LJietW0LTuaeIReHx9K2qBqn4",
       "PROPOSAL_HANDLERS [value]": "|src/chat/part/proposals.ts:const|zFBZOEJcgWYT7WbrcsoS29qouXqWNa_5cl-gWIgH4Z4",
       "ProposalPart [type]": "|src/chat/part/proposals.ts:interface|3Cslqr2pw8TuE4hu-uNr4pW2Ha4Y2kRtMubO4HNYRG4",
-      "acceptProposalWith [value]": "|src/chat/part/proposals.ts:function|1RFOKQGOGtl_r6kfzWcrm-XlL7SG0a6UfCuqUHpC90M",
-      "agentMayNotAccept [value]": "|src/chat/part/proposals.ts:function|QC_3W9AOZkW3uAXSZGgLN1wff27crcAP-_pA13H_PTE",
+      "acceptProposalWith [value]": "|src/chat/part/proposals.ts:function|EUn-t6134Le5XNezUJmVU6rzvC5fjr-6icFfudNd1ko",
+      "agentMayNotAccept [value]": "|src/chat/part/proposals.ts:function|j19O0bevoiEitPJj0MvvbjMLSJQn3naJT4MpDpheZNU",
       "autonomy [value]": "|src/chat/part/proposals.ts:function|G3uVbARDcRaJblo4FybUnynvkK18imgSl0pQSNUQlZU",
       "changesPart [value]": "|src/chat/part/proposals.ts:function|6D7klSFdsmWQm3mwVHBsA9qWTvKdxaOEBxdsShqEYZw",
       "countsOf [value]": "|src/chat/part/proposals.ts:function|8zQ5XsehwJYHeGdTaofCbyGun-m6HGoqFMipRhLOX1E",
+      "createProposalHandlers [value]": "|src/chat/part/proposals.ts:function|vn3bGazEsaMe3iPvEu4q0v2L04j-JH0vnaSiOSxu0nI",
       "leaveOutClosure [value]": "|src/chat/part/proposals.ts:function|VKCjGC1I_sWS28xgNm3VJ3ZVPCs6Qt3K5Y5mDZFrq94",
-      "partialDoc [value]": "|src/chat/part/proposals.ts:function|RzK5bsEl2NavxpAtxyO-0Gq62wioq3csMvmE70t-Tzg",
+      "partialDoc [value]": "|src/chat/part/proposals.ts:function|J_gH6O_jsEHH-dJqlR70BTIR2t1hj7TX3LwtBXrrGCA",
       "previewProposalWith [value]": "|src/chat/part/proposals.ts:function|3NO-zdn6DKxdlXdGmmC3ZEjq9R90O96ihZP78SGwtfU",
       "proposalNeededAtL2 [value]": "|src/chat/part/proposals.ts:function|Dmbkzjj7AO6_WKt2yE2oaTmxm6r7_YUNBUfn4YzfggI",
-      "proposalOfWith [value]": "|src/chat/part/proposals.ts:function|QiVQFndqTpx_PuRlG8634YU7FyWeTq91pHyGceWZAa0",
+      "proposalOfWith [value]": "|src/chat/part/proposals.ts:function|FTSmY0XxKyehsmh18vd0Q3pZ1temrhlcp5APZX7YyHQ",
       "proposalParts [value]": "|src/chat/part/proposals.ts:function|7kUwopbZqdy-TjuSa2-bTR_GFKW5OkynrCMUM8WwKAI",
       "proposeNestedFaceReferenceRepair [value]": "|src/chat/part/proposals.ts:function|LlyM6qMGBO-pCGicMB-gJIfCV8wcpSh4s3YCPcQO3JQ",
-      "proposeWith [value]": "|src/chat/part/proposals.ts:function|zqK2ccBTRt-uq5ohWfGAMBnEaeL6P4SipNaYqLLPM-4",
-      "rebaseProposalWith [value]": "|src/chat/part/proposals.ts:function|UtFXpv-2uLUCbxWlQlFb1zwK4ciP4ZqA4v63Oq3u6-c",
+      "proposeWith [value]": "|src/chat/part/proposals.ts:function|Ra8kA33Cc3yCy2-_2OYz3VeD8YzPh22Lknfd-ZHwM8w",
+      "rebaseProposalWith [value]": "|src/chat/part/proposals.ts:function|IG2dAgibJk-2dJGjlgjUOlPR6Z1wc0IKXUq0eG9eT2o",
       "toggledLeaveOut [value]": "|src/chat/part/proposals.ts:function|GVP_xOpFoxEQzcZ_o62bN6TeND8mcVRRCvtqb_oD6wg"
     },
     "@barocss/cad-model ./chat/part/query": {
@@ -3820,6 +3821,47 @@
     },
     "@barocss/cad-model ./chat/part/requirements": {
       "REQUIREMENT_HANDLERS [value]": "|src/chat/part/requirements.ts:const|zFBZOEJcgWYT7WbrcsoS29qouXqWNa_5cl-gWIgH4Z4"
+    },
+    "@barocss/cad-model ./chat/part/reviewPolicies": {
+      "BUILTIN_PROPOSAL_REVIEW_POLICIES [value]": "|src/chat/part/reviewPolicies.ts:const|Ov_nyHqnrTOheH-IDAAJe1jUh8B7tZLGntbqD8PcFGk",
+      "createDefaultProposalReviewRegistry [value]": "|src/chat/part/reviewPolicies.ts:function|I2Ukw4rdwNQqHqo4JdyL1iNw5sowuKRSv0_H9nAPFK8",
+      "createOperationApprovalPolicy [value]": "|src/chat/part/reviewPolicies.ts:function|JqaMLBfS3L97O9YvV1lqB7MkdJBbfBrVj0Ku9CJu4WM",
+      "createPairedOffsetReviewPolicy [value]": "|src/chat/part/reviewPolicies.ts:function|uR-vOt7wS3HupfbmjjjZ_UVoK4jYxqtf9_fwRekUSI4",
+      "createPartReviewPolicy [value]": "|src/chat/part/reviewPolicies.ts:function|Mi1Y9DXTpIELj_IaN10QCnlUfAeJcZ7Vfkmjsz5EoGU",
+      "createRacetrackReviewPolicy [value]": "|src/chat/part/reviewPolicies.ts:function|9ZujKi6olmgIk3z0kqHZRthq6gGqlns_v9FKcwJMgGc",
+      "defaultProposalReviewRegistry [value]": "|src/chat/part/reviewPolicies.ts:const|uM1i6IzALRNEWNCMHmm3Cg1ireYaxWYBrsbv9oz_z1s"
+    },
+    "@barocss/cad-model ./chat/part/reviewRegistry": {
+      "AssemblyEvidencePayload [type]": "|src/chat/part/reviewRegistry.ts:interface|mMJtA7-jpDh98J32dMWiAwc2iBqShp8KOD8MEidnOeE",
+      "CollectedEvidence [type]": "|src/chat/part/reviewRegistry.ts:type|bgxLs0X7jJEQ3YjN7mRJnfY5hwCx5exqNVW3I5XPrjA",
+      "DEFAULT_EVIDENCE_FAILURE [value]": "|src/chat/part/reviewRegistry.ts:const|KRV5Cb__C6-AsmANOVDTwHtUgGlBq1FL-wR6hK67kdU",
+      "EvidenceCollectionOutcome [type]": "|src/chat/part/reviewRegistry.ts:type|UutjxTQNrBrNWlm-rdoHlB6FtwRVBEGjQBnEWWpHj6k",
+      "EvidenceProvider [type]": "|src/chat/part/reviewRegistry.ts:interface|ACHDKFBMpdjypyhFEq_DaBHHaPjg48dsEB9n57VoMVs",
+      "EvidenceResult [type]": "|src/chat/part/reviewRegistry.ts:type|x3Do0WztKRuqXXZGlM1PnipPL5Qf6OsYZZ-taVXQ4-4",
+      "MatchedProposalPolicy [type]": "|src/chat/part/reviewRegistry.ts:interface|SSVqRdVgwvMlJC83ZQiXcY31dGc3r1ngryBS-LQVBdQ",
+      "ModelCandidatePin [type]": "|src/chat/part/reviewRegistry.ts:interface|51y_3uX7__BVgxMVj9kMuSKFdGt6k4o7gHwkTeqEacc",
+      "NativeBodyEntry [type]": "|src/chat/part/reviewRegistry.ts:interface|uhDy_E02JZcRsSUsOtHd6uBq3xHqY6_cSgtxiQ5X3Dc",
+      "PartEvidencePayload [type]": "|src/chat/part/reviewRegistry.ts:interface|nowgR9tWaWFwsPmjML_wyUd2AnoI5gLjJbrDY4SL2KE",
+      "ProposalAcceptRefusalContext [type]": "|src/chat/part/reviewRegistry.ts:interface|6zf9S0ZglKFxjYxNVhWM10z0R2133Uhu3YhCS7Fscfs",
+      "ProposalApprovalContext [type]": "|src/chat/part/reviewRegistry.ts:interface|nlRjiLjG30kom6Hy32juGuxFp5MTC1V4QNE3t_FHG8o",
+      "ProposalEvidenceContext [type]": "|src/chat/part/reviewRegistry.ts:interface|qn4PX6b1_4XPsGkU_sS-d_DNXXOEGlko2qs3fBMy2MI",
+      "ProposalMatch [type]": "|src/chat/part/reviewRegistry.ts:interface|eQkRVI4rac7tyjrLcOhk9KcbV5naGRYv2bdQU8inAaE",
+      "ProposalMatchContext [type]": "|src/chat/part/reviewRegistry.ts:interface|tKBcPuWu2f-0syW8NC_FitrNW5yUBPpQ6IY35Yj8VEg",
+      "ProposalPartialDocContext [type]": "|src/chat/part/reviewRegistry.ts:interface|Yl7FWdFTq1BFir2h7p-U-cbQMyj64HcIn-xaErStuKY",
+      "ProposalRebaseContext [type]": "|src/chat/part/reviewRegistry.ts:interface|aCuEiF36RZJEUpmWUdrwYl9hYA1MQ8op-C4LQTxxzVI",
+      "ProposalRebaseOutcome [type]": "|src/chat/part/reviewRegistry.ts:type|0X3jLVrntg5fkgKbkD-HUFxye9o7ZZBIjbeQPGmmQoU",
+      "ProposalRebasePlan [type]": "|src/chat/part/reviewRegistry.ts:interface|bsRsVNGGFBnabjUJLw5Cz0ZlhD1GVkHEkB1zULVLx2o",
+      "ProposalReviewPolicy [type]": "|src/chat/part/reviewRegistry.ts:interface|XSFLriLilunxrd6U9CeSxD6oe55cjR8qP8oUEuYpOnU",
+      "ProposalReviewRegistry [type+value]": "|src/chat/part/reviewRegistry.ts:class|3Lk7Z5FpdwkYe0YbaFtZK2Obmsx3s5gs7km2qRfrf2Q",
+      "ProposalReviewScope [type]": "|src/chat/part/reviewRegistry.ts:type|nnpEjaHeaaT585S4EPOhq3xc1-k1ngOaYfHQFunkPpQ",
+      "ProposalSummaryContext [type]": "|src/chat/part/reviewRegistry.ts:interface|d1NAD_Hq7bNUvXPGC-FIs5PhIkx_PAqG7pirHfowjJc",
+      "createProposalReviewRegistry [value]": "|src/chat/part/reviewRegistry.ts:function|yxS8zjIdkk7SpQqZBYTrBcpjbNhghOuijjBeRYeXYD0",
+      "defineProposalReviewPolicy [value]": "|src/chat/part/reviewRegistry.ts:function|MKwZC0VHQgZ6lN-5SmYmSZUq_5egNzCV-h3EC3OIPYQ",
+      "hasExactKeys [value]": "|src/chat/part/reviewRegistry.ts:function|9Gi4Qajq5pEhVAx1iv7z2c7MKs-aLyYn81Mo12SkHo8",
+      "isRevisionHex [value]": "|src/chat/part/reviewRegistry.ts:function|pvcQ9DtyKrbB3abtAZNnTJtGRHjl1ck5bIS10O_nDbc",
+      "isSha256Hex [value]": "|src/chat/part/reviewRegistry.ts:function|pvcQ9DtyKrbB3abtAZNnTJtGRHjl1ck5bIS10O_nDbc",
+      "singleOffsetFaceCommand [value]": "|src/chat/part/reviewRegistry.ts:function|JT1OdwyWj4FfrBioR4pq08p2NXth5tm40MfaXfH7kwQ",
+      "singleOpenOp [value]": "|src/chat/part/reviewRegistry.ts:function|KCbKN5V2INgF_MNgqKZB8sbcNuqDvELD79yFKeIteN0"
     },
     "@barocss/cad-model ./chat/part/reviewedExtrude": {
       "extrudeReviewedDraft [value]": "|src/chat/part/reviewedExtrude.ts:function|vwkqQks5RfjI47iODsFNVrBqjBdOCLHEzlE0NP9OEzE",
@@ -4122,7 +4164,7 @@
       "TOOLS [value]": "|src/chat/toolDefinitions.ts:const|EeLqsQD0IItqmahiPT1nAMXDdz16fAD_5Zyo3PuwGas",
       "ToolOutcome [type]": "|src/chat/toolKit.ts:interface|hmqXyk7LRJsRSgzXDA5NiApokIbKe9y1JyGy0KGdRbs",
       "acceptProposal [value]": "|src/chat/tools.ts:function|ZMzawIhdHfGihyqA0ImpsyDNjcsH_HwTp5DHQ7bcnSQ",
-      "agentMayNotAccept [value]": "|src/chat/part/proposals.ts:function|QC_3W9AOZkW3uAXSZGgLN1wff27crcAP-_pA13H_PTE",
+      "agentMayNotAccept [value]": "|src/chat/part/proposals.ts:function|j19O0bevoiEitPJj0MvvbjMLSJQn3naJT4MpDpheZNU",
       "autonomy [value]": "|src/chat/part/proposals.ts:function|G3uVbARDcRaJblo4FybUnynvkK18imgSl0pQSNUQlZU",
       "describeBodies [value]": "|src/chat/toolKit.ts:function|3Pli7njRci4iGblfW7JlM8sCpYsP9y01FdyNdkaB7pw",
       "dispatchTool [value]": "|src/chat/tools.ts:function|RHF8KyqoqMTxEdjs1ggS57045qCZbCWokVzuTgYZh5Y",
@@ -4132,7 +4174,7 @@
       "layerSketches [value]": "|src/chat/part/image.ts:function|J_en0EfSrOrRiarWPgZPCnQhMAqU5n3x-1CGbKMf34g",
       "leaveOutClosure [value]": "|src/chat/part/proposals.ts:function|VKCjGC1I_sWS28xgNm3VJ3ZVPCs6Qt3K5Y5mDZFrq94",
       "moveOps [value]": "|src/chat/tools.ts:function|R0NCKiLYHHK3hnSreXcs2UGKozpdKtumibcQc0depHI",
-      "partialDoc [value]": "|src/chat/part/proposals.ts:function|RzK5bsEl2NavxpAtxyO-0Gq62wioq3csMvmE70t-Tzg",
+      "partialDoc [value]": "|src/chat/part/proposals.ts:function|J_gH6O_jsEHH-dJqlR70BTIR2t1hj7TX3LwtBXrrGCA",
       "previewProposal [value]": "|src/chat/tools.ts:function|rYC0NZlRm-CAl7cIbfZ9pebw3vzwxonABS1vCN3fCCc",
       "proposalOf [value]": "|src/chat/tools.ts:function|EVV4iZ0b0LZJdj2eJ4b8jWFVuMzoWk440pBs5GE8rlU",
       "proposalParts [value]": "|src/chat/part/proposals.ts:function|7kUwopbZqdy-TjuSa2-bTR_GFKW5OkynrCMUM8WwKAI",

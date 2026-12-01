@@ -9,26 +9,6 @@ import { deleteFeatures, featureDependents, renumber } from '../features';
 import { factsOf } from '../observe';
 import { treeDiff } from '../transactions';
 import { approvalOf, diffLine, DIRECT_GEOMETRY_APPROVAL, nextProposalId, PLAN_CHARS, PROMPT_CHARS, proposalIsStale, proposalRevisionOf, riskOf, riskRank, withHistory } from '../proposals';
-import { directReviewRevision, isDirectSheetOperation } from '../directProposalReview';
-import { attachedRibProposal } from '../attachedRibProposalReview';
-import { lockedPlateProposal } from '../lockedPlateProposalReview';
-import { cornerBatchProposal, rebindReviewedFilletBatch, reviewedCornerBatchEvidence, savedChamferResizeProposal } from '../cornerProposalReview';
-import { REBASED_SHELL_APPROVAL, rebindReviewedCornerShell } from '../cornerShellProposalRebase';
-import { boredWallProposal } from '../modelProposalReview';
-import { pairedElbowInletProposal, pairedElbowOutletProposal } from '../pairedElbowOutletProposalReview';
-import { pairedElbowInletPlaneProposal, pairedElbowOutletPlaneProposal } from '../pairedElbowOutletPlaneProposalReview';
-import { pairedTiltedInletProposal, pairedTiltedOppositeCapProposal, pairedTiltedOutletProposal } from '../pairedTiltedOutletProposalReview';
-import { trapezoidalCavityProposal } from '../trapezoidalCavityProposalReview';
-import { racetrackBoreProposal } from '../racetrackBoreProposalReview';
-import { racetrackAccessProposal } from '../racetrackAccessProposalReview';
-import { placedHeightProposal } from '../placedHeightProposalReview';
-import { racetrackPathProposal } from '../racetrackPathProposalReview';
-import { racetrackCavityWidthProposal } from '../racetrackCavityWidthProposalReview';
-import { racetrackCavityDepthProposal } from '../racetrackCavityDepthProposalReview';
-import { rectangularDuctProposal } from '../rectangularDuctProposalReview';
-import { perpendicularAnnularOutletProposal } from '../perpendicularAnnularOutletProposalReview';
-import { rectangularDuctIntersectionProposal } from '../rectangularDuctIntersectionProposalReview';
-import { DIRECT_SNAPSHOT_APPROVAL, isDirectThickenOperation, isRuledThickenOperation } from '../directThickenProposal';
 import type { ChecksDelta, FollowUpRepairSource, Proposal, Risk } from '../../engine/schema/proposals';
 import { checkSpec, expectedOf, meets, modelHash, runCheck } from '../spec';
 import { isThickenWallQuery } from '../thickenWall';
@@ -40,18 +20,10 @@ import { digestOf, requirementEvidenceRevision } from '../../util/digest';
 import { nestedParameterChecks, nestedParameterOps } from '../nestedParameterProposal';
 import { hasNestedFaceRepair, nestedFaceRepairOp, replayNestedFaceRepair, type NestedFaceRepair } from '../nestedFaceRepair';
 import { BROWSER_PROPOSAL_AUTHOR } from '../browserProposalTargets';
-import { boxVertexFootprintDimension } from './agentBoxVertexFootprint';
-import { isSavedSweepPathOperation, SWEEP_PATH_APPROVAL, sweepPathNeedsApproval } from './sweepPathEdit';
-import { isSweepCavityDepthOperation, isSweepCavityWidthOperation, SWEEP_CAVITY_DEPTH_APPROVAL, SWEEP_CAVITY_WIDTH_APPROVAL, sweepCavityDepthNeedsApproval, sweepCavityWidthNeedsApproval } from './sweepCavityWidthEdit';
+import { defaultProposalReviewRegistry } from './reviewPolicies';
+import type { ProposalReviewRegistry } from './reviewRegistry';
 
 const browserApproval = 'A browser proposal needs approval by the user in Studio.';
-function savedFeatureApproval(p: Proposal) {
-  if (p.ops.some(isSavedSweepPathOperation)) return sweepPathNeedsApproval;
-  if (p.ops.some(isSweepCavityDepthOperation)) return sweepCavityDepthNeedsApproval;
-  if (p.ops.some(isSweepCavityWidthOperation)) return sweepCavityWidthNeedsApproval;
-  const dimension = p.ops.map(boxVertexFootprintDimension).find(Boolean);
-  return dimension ? `A Box vertex ${dimension} proposal needs approval by the user in Studio.` : undefined;
-}
 
 /**
  * How far an agent may go on its own (D41), set per turn by the studio (`CAD_AUTONOMY`):
@@ -124,9 +96,9 @@ export async function proposalNeededAtL2(base: StudioDoc, cur: ChatState, evalua
   return broken.length ? `this leaves hard requirement${broken.length > 1 ? 's' : ''} ${broken.join(', ')} failing` : null;
 }
 /** Why an agent may not accept this proposal at this autonomy, or null (D41). */
-export function agentMayNotAccept(p: Proposal, level: number): string | null {
+export function agentMayNotAccept(p: Proposal, level: number, registry: ProposalReviewRegistry = defaultProposalReviewRegistry): string | null {
   if (p.by.agent === BROWSER_PROPOSAL_AUTHOR) return browserApproval;
-  const savedEdit = savedFeatureApproval(p);
+  const savedEdit = registry.savedApprovalRefusal(p);
   if (savedEdit) return savedEdit;
   if (level < 3) return `At autonomy L${level} the user accepts proposals in the studio: tell them ${p.id} is ready.`;
   if (p.risk.approval.length) return `${p.id} always needs the user's approval (${p.risk.approval.join(', ')}).`;
@@ -141,7 +113,8 @@ export function agentMayNotAccept(p: Proposal, level: number): string | null {
  * A proposal's change worked out on a copy (A4.2): the ops run as a person would apply them (no regression
  * guard: the checks' delta and the risk say what it does), the requirements checked before and after.
  */
-export async function proposalOfWith(dispatch: PartRun, state: ChatState, ops: unknown, evaluate: Evaluate): Promise<{ fail: ToolOutcome } | OpsRun & { checks?: ChecksDelta; risk: Risk; summary: string }> {
+export async function proposalOfWith(dispatch: PartRun, state: ChatState, ops: unknown, evaluate: Evaluate,
+  registry: ProposalReviewRegistry = defaultProposalReviewRegistry): Promise<{ fail: ToolOutcome } | OpsRun & { checks?: ChecksDelta; risk: Risk; summary: string }> {
   const nested = nestedParameterOps(ops);
   const faceRepair = hasNestedFaceRepair(ops);
   if (faceRepair && (dispatch !== replayNestedFaceRepair || !Array.isArray(ops) || ops.length !== 1 || state.partOf))
@@ -164,27 +137,22 @@ export async function proposalOfWith(dispatch: PartRun, state: ChatState, ops: u
   }
   const local = nested === undefined ? undefined : await nestedParameterChecks(state.doc, cur.doc, nested, evaluate);
   const risk = riskOf(state.doc, cur.doc, diff, broken.length, [...hardChanged, ...(local?.hardChanged ?? [])]);
-  if (run.ops.some(isDirectThickenOperation)) risk.approval.push(DIRECT_SNAPSHOT_APPROVAL);
-  if (run.ops.some(isSavedSweepPathOperation)) risk.approval.push(SWEEP_PATH_APPROVAL);
-  if (run.ops.some(isSweepCavityDepthOperation)) risk.approval.push(SWEEP_CAVITY_DEPTH_APPROVAL);
-  if (run.ops.some(isSweepCavityWidthOperation)) risk.approval.push(SWEEP_CAVITY_WIDTH_APPROVAL);
-  for (const dimension of new Set(run.ops.map(boxVertexFootprintDimension))) {
-    if (dimension) risk.approval.push(`Box vertex ${dimension} edit`);
+  for (const reason of registry.approvalReasons({ base: state.doc, candidate: cur.doc, ops: run.ops })) {
+    if (!risk.approval.includes(reason)) risk.approval.push(reason);
   }
   if (local?.needsReview || faceRepair) risk.level = 'high';
   const changes = nested !== undefined || faceRepair ? String(run.results[0]?.did ?? nested) : diffLine(diff);
   // run.results also contains skipped opIds; run.ops retains only executed operations.
   const executedResults = run.results.filter(result => result.skipped === undefined);
   const stepChanges = run.ops.flatMap((op, index) => op.tool === 'add_assembly_step' && typeof executedResults[index]?.did === 'string' ? [executedResults[index].did as string] : []);
-  const sheets = run.ops.flatMap((op, index) => (isDirectSheetOperation(op) || isRuledThickenOperation(op))
-    && typeof executedResults[index]?.did === 'string' ? [executedResults[index].did as string] : []);
+  const policyDetails = registry.summaryDetails({ ops: run.ops, executedResults });
   const appended = run.ops.length === 1 && cur.doc.nodes.length === state.doc.nodes.length + 1 ? cur.doc.nodes.at(-1) : undefined;
   const boundOutlet = appended?.kind === 'offset-face' && appended.target && cur.doc.nodes[appended.parent.node]?.kind === 'sweep-curve'
     ? `${appended.faces[0]} to ${appended.target.face} on ${appended.target.feature}` : undefined;
   const checkLabel = nested !== undefined ? 'root checks' : 'checks';
   const rootChecks = checks && `${checkLabel} ${checks.before.pass}/${checks.before.fail}/${checks.before.unknown} → ${checks.after.pass}/${checks.after.fail}/${checks.after.unknown}`;
-  const approvalChange = !changes && !sheets.length && risk.approval.length ? `${risk.approval.join(', ')} change` : '';
-  const summary = [changes || approvalChange, boundOutlet, ...stepChanges, ...sheets, rootChecks, local?.summary].filter(Boolean).join(', ') || 'no change';
+  const approvalChange = !changes && !policyDetails.length && risk.approval.length ? `${risk.approval.join(', ')} change` : '';
+  const summary = [changes || approvalChange, boundOutlet, ...stepChanges, ...policyDetails, rootChecks, local?.summary].filter(Boolean).join(', ') || 'no change';
   return { ...run, checks, risk, summary };
 }
 export const countsOf = (s: { pass: number; fail: number; unknown: number }) => ({ pass: s.pass, fail: s.fail, unknown: s.unknown });
@@ -197,11 +165,13 @@ export interface Decider { agent: string; model?: string }
  * the prompt, plan and requirements, and the model it made. A proposal made on a part changed since is refused as
  * stale: rebase it first and look again (D41). The replay's refusal, if any, is returned and nothing changes.
  */
-export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id: string, evaluate: Evaluate, o: { by?: Decider; leaveOut?: readonly string[] } = {}): Promise<{ state: ChatState; leftOut: string[] } | { error: string; stale?: true }> {
+export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id: string, evaluate: Evaluate,
+  o: { by?: Decider; leaveOut?: readonly string[] } = {},
+  registry: ProposalReviewRegistry = defaultProposalReviewRegistry): Promise<{ state: ChatState; leftOut: string[] } | { error: string; stale?: true }> {
   const p = state.doc.proposals?.find(q => q.id === id), by = o.by ?? { agent: 'user' };
   if (!p || p.status !== 'open') return { error: p ? `${id} is ${p.status} already.` : `No proposal ${id}.` };
   if (p.by.agent === BROWSER_PROPOSAL_AUTHOR && by.agent !== 'user') return { error: browserApproval };
-  const savedEdit = by.agent !== 'user' && savedFeatureApproval(p);
+  const savedEdit = by.agent !== 'user' && registry.savedApprovalRefusal(p);
   if (savedEdit) return { error: savedEdit };
   const nested = nestedParameterOps(p.ops);
   const faceRepair = hasNestedFaceRepair(p.ops);
@@ -209,14 +179,14 @@ export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id
     return { error: 'A nested face repair needs selection and approval by the user in Studio.' };
   if (nested !== undefined && by.agent !== 'user') return { error: 'A nested parameter proposal always needs the user’s approval in Studio.' };
   if (nested !== undefined && (p.ops.length !== 1 || state.partOf)) return { error: 'Use a root proposal with one nested parameter operation.' };
-  if (by.agent !== 'user' && p.risk.approval.includes(REBASED_SHELL_APPROVAL))
-    return { error: 'Rebased Shell openings need approval by the user in Studio.' };
+  const preReplayRefusal = by.agent !== 'user' && registry.acceptRefusal({ proposal: p, ops: p.ops, stage: 'pre-replay' });
+  if (preReplayRefusal) return { error: preReplayRefusal };
   const before = requirementEvidenceRevision(state.doc);
   if (proposalIsStale(p, before)) return { error: nested !== undefined || faceRepair ? staleNested(p) : `${id} has no current proposal revision: rebase it and look at the result before accepting.`, stale: true };
   const run = await runOps(faceRepair ? replayNestedFaceRepair : dispatch, { ...state, policy: undefined }, p.ops, evaluate);
   if ('fail' in run) return { error: errorOf(run.fail) };
-  if (by.agent !== 'user' && run.ops.some(isDirectThickenOperation))
-    return { error: 'A Direct Thicken proposal needs approval by the user in Studio.' };
+  const postReplayRefusal = by.agent !== 'user' && registry.acceptRefusal({ proposal: p, ops: run.ops, stage: 'post-replay' });
+  if (postReplayRefusal) return { error: postReplayRefusal };
   if (by.agent !== 'user' && approvalOf(state.doc, run.cur.doc).includes(DIRECT_GEOMETRY_APPROVAL))
     return { error: 'A Direct geometry proposal needs approval by the user in Studio.' };
   if ((nested !== undefined || faceRepair) && run.ops.length !== 1) return { error: 'The nested operation was already applied.' };
@@ -225,7 +195,7 @@ export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id
     const parts = proposalParts(state.doc, cur.doc), wrong = o.leaveOut.filter(x => !parts.some(q => q.id === x && q.kind !== 'deleted'));
     if (wrong.length) return { error: `${wrong.join(', ')}: not an added or changed feature of ${id} (${parts.filter(q => q.kind !== 'deleted').map(q => q.id).join(', ') || 'none'}).` };
     leftOut = leaveOutClosure(parts, o.leaveOut);
-    const partial = partialDoc(state.doc, cur.doc, parts, leftOut, p);
+    const partial = partialDoc(state.doc, cur.doc, parts, leftOut, p, registry);
     if ('error' in partial) return partial;
     const r = await evaluate(partial.doc);
     if (!r) return { error: 'The evaluation was superseded; try again.' };
@@ -258,7 +228,8 @@ export async function acceptProposalWith(dispatch: PartRun, state: ChatState, id
  * and the risk it had then, and recorded in the history. It stays open, to be looked at before it is accepted.
  */
 export async function rebaseProposalWith(dispatch: PartRun, state: ChatState, id: string, evaluate: Evaluate,
-  by: Decider = { agent: 'user' }, reviewHistory: readonly StudioDoc[] = []): Promise<{ state: ChatState; made: OpsRun & { checks?: ChecksDelta; risk: Risk; summary: string } } | { error: string }> {
+  by: Decider = { agent: 'user' }, reviewHistory: readonly StudioDoc[] = [],
+  registry: ProposalReviewRegistry = defaultProposalReviewRegistry): Promise<{ state: ChatState; made: OpsRun & { checks?: ChecksDelta; risk: Risk; summary: string } } | { error: string }> {
   const p = state.doc.proposals?.find(q => q.id === id);
   if (!p || p.status !== 'open') return { error: p ? `${id} is ${p.status} already.` : `No proposal ${id}.` };
   const revision = requirementEvidenceRevision(state.doc);
@@ -266,13 +237,10 @@ export async function rebaseProposalWith(dispatch: PartRun, state: ChatState, id
   if (nestedParameterOps(p.ops) !== undefined || hasNestedFaceRepair(p.ops)) return { error: staleNested(p) };
   const now = modelHash(state.doc);
   const canRefresh = by.agent === 'user' && !state.partOf;
-  const refreshed = canRefresh ? rebindReviewedFilletBatch(state.doc, p, reviewHistory) : undefined;
-  if (refreshed && 'error' in refreshed) return { error: refreshed.error };
-  const shell = canRefresh ? rebindReviewedCornerShell(state.doc, p, reviewHistory) : undefined;
-  if (shell && 'error' in shell) return { error: shell.error };
+  const rebound = canRefresh ? registry.rebase({ doc: state.doc, proposal: p, reviewHistory }) : undefined;
+  if (rebound && 'error' in rebound) return { error: rebound.error };
   // (O133: its ops' feature indices and the ids it made itself moved to the part as it is, when it says what they named.)
-  const rebound = refreshed ?? shell;
-  let ops = rebound ? [rebound.op] : p.ops;
+  let ops = rebound ? rebound.ops : p.ops;
   if (p.orders?.length === p.ops.length) {
     const moved = await moveOpsWith(dispatch, state, ops, p.orders, evaluate);
     if ('error' in moved) return { error: `${id} no longer applies: ${moved.error}` };
@@ -280,15 +248,11 @@ export async function rebaseProposalWith(dispatch: PartRun, state: ChatState, id
   } else if (p.base !== now && (p.merge || p.ops.some(op => typeof op.args?.index === 'number'))) {
     return { error: `${id} has no feature order for the earlier model. Make a new proposal on the current document.` };
   }
-  const made = await proposalOfWith(dispatch, state, ops, evaluate);
+  const made = await proposalOfWith(dispatch, state, ops, evaluate, registry);
   if ('fail' in made) return { error: `${id} no longer applies: ${errorOf(made.fail)}` };
-  if (refreshed && !reviewedCornerBatchEvidence(state.doc, made.cur.doc, refreshed.edit))
-    return { error: 'The rebased Fillets could not be verified on both original corner targets. Make a new proposal on the current model.' };
-  const sketchApproval = 'rebased sketch corner targets';
-  const approval = [
-    ...(refreshed || p.risk.approval.includes(sketchApproval) ? [sketchApproval] : []),
-    ...(shell || p.risk.approval.includes(REBASED_SHELL_APPROVAL) ? [REBASED_SHELL_APPROVAL] : []),
-  ];
+  const verifyError = rebound?.verify?.(made.cur.doc);
+  if (verifyError) return { error: verifyError };
+  const approval = [...(rebound?.approval ?? []), ...registry.preservedRebaseApprovals(p)];
   const risk = approval.length ? { ...made.risk, approval: [...new Set([...made.risk.approval, ...approval])] } : made.risk;
   const rebased = { original: p.rebased?.original ?? p.base, from: p.base, at: new Date().toISOString(), risk_was: p.rebased?.risk_was ?? p.risk };
   const q: Proposal = { ...p, base: now, base_evidence_revision: revision, ops: made.ops, orders: made.orders, risk, summary: made.summary, rebased, ...(made.checks ? { checks: made.checks } : {}) };
@@ -350,14 +314,15 @@ export function toggledLeaveOut(parts: readonly ProposalPart[], leaveOut: readon
  * renumbered to where those features are now), added ones deleted with the sketches only they use.
  */
 export function partialDoc(base: StudioDoc, after: StudioDoc, parts: readonly ProposalPart[], leaveOut: readonly string[],
-  proposal?: Pick<Proposal, 'ops' | 'orders'>): { doc: StudioDoc } | { error: string } {
-  if (leaveOut.length && proposal?.ops.some(isRuledThickenOperation))
-    return { error: 'The Ruled surface and its Thicken must be accepted together.' };
+  proposal?: Pick<Proposal, 'ops' | 'orders'>, registry: ProposalReviewRegistry = defaultProposalReviewRegistry): { doc: StudioDoc } | { error: string } {
+  if (leaveOut.length && proposal) {
+    const refusal = registry.partialDocRefusal({ proposal, leaveOut });
+    if (refusal) return { error: refusal };
+  }
   const out = new Set(leaveOut), nodes = [...after.nodes], boxSketches = new Set<string>();
   if (out.size && proposal) for (const [i, op] of proposal.ops.entries()) {
-    const dimension = boxVertexFootprintDimension(op);
     if (op.tool !== 'edit_feature' || (op.args?.part !== undefined && op.args.part !== 'base')
-      || (op.args?.retainBoxCommand !== true && dimension !== 'width' && dimension !== 'depth')) continue;
+      || (op.args?.retainBoxCommand !== true && !registry.retainsBoxSketch(op))) continue;
     const sketch = proposal.orders?.[i]?.[0];
     if (!sketch) return { error: 'The proposal has no saved sketch order for its Box edit.' };
     boxSketches.add(sketch);
@@ -402,13 +367,13 @@ export async function previewProposalWith(dispatch: PartRun, state: ChatState, i
 
 export async function proposeWith(dispatch: PartRun, state: ChatState, args: Record<string, unknown>, evaluate: Evaluate,
   repair?: { source: FollowUpRepairSource; check(candidate: StudioDoc, risk: Risk, checks?: ChecksDelta): Promise<string | undefined> },
-  author?: Decider): Promise<ToolOutcome> {
+  author?: Decider, registry: ProposalReviewRegistry = defaultProposalReviewRegistry): Promise<ToolOutcome> {
   // (A4.2: the change worked out and kept on the side, the part as it was; the user accepts or rejects it.)
   const title = typeof args.title === 'string' ? args.title.trim() : '';
   if (!title) return fail(state, 'A proposal takes a title.');
   const reqs = strings(args.requirements), known = new Set((state.doc.requirements ?? []).map(r => r.id)), unknown = reqs.filter(r => !known.has(r));
   if (unknown.length) return fail(state, `No requirement ${unknown.join(', ')}; requirements: ${[...known].join(', ') || 'none'}.`);
-  const made = await proposalOfWith(dispatch, state, args.ops, evaluate);
+  const made = await proposalOfWith(dispatch, state, args.ops, evaluate, registry);
   if ('fail' in made) return made.fail;
   const refusal = repair && await repair.check(made.cur.doc, made.risk, made.checks);
   if (refusal) return fail(state, refusal);
@@ -428,64 +393,55 @@ export function proposeNestedFaceReferenceRepair(state: ChatState, repair: Neste
     ops: [nestedFaceRepairOp(repair)],
   }, evaluate, undefined, { agent: 'user' });
 }
-const proposeTool: PartHandler = (state, args, evaluate, _options, dispatch) => proposeWith(dispatch, state, args, evaluate);
-async function acceptProposalTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, _options: CallOptions, dispatch: PartRun): Promise<ToolOutcome> {
-  if (state.partOf) return fail(state, 'A placed part always needs the user\'s approval. Propose the edit from the assembly and name the part in the operation.');
-  const id = String(args.id ?? ''), p = state.doc.proposals?.find(q => q.id === id);
-  if (!p || p.status !== 'open') return fail(state, p ? `${id} is ${p.status} already.` : `No proposal "${id}"; open: ${(state.doc.proposals ?? []).filter(q => q.status === 'open').map(q => q.id).join(', ') || 'none'}.`);
-  if (p.by.agent === BROWSER_PROPOSAL_AUTHOR) return fail(state, browserApproval);
-  if (nestedParameterOps(p.ops) !== undefined) return fail(state, 'A nested parameter proposal always needs the user’s approval in Studio.');
-  if (hasNestedFaceRepair(p.ops)) return fail(state, 'A nested face repair needs selection and approval by the user in Studio.');
-  const env = typeof process !== 'undefined' ? process.env : undefined, by = { agent: 'chat', ...(env?.CAD_MODEL ? { model: env.CAD_MODEL } : {}) };
-  const level = autonomy(state);
-  const stale = proposalIsStale(p, requirementEvidenceRevision(state.doc));
-  const early = level < 3 || p.risk.approval.length || savedFeatureApproval(p) ? agentMayNotAccept(p, level) : null;
-  if (early) {
-    if (level < 3 && stale) return fail(state,
-      `${id} is stale. Its source or requirements changed. Review the current document before making a new proposal. At autonomy L${level} the user accepts proposals in Studio.`,
-      { kept: `${id} stays open` });
-    return fail(state, early);
-  }
-  // (Stale: made again on the part as it is, and shown; accepting it is a second call, D41.)
-  if (stale) {
-    const r = await rebaseProposalWith(dispatch, state, id, evaluate, by);
+
+export function createProposalHandlers(registry: ProposalReviewRegistry = defaultProposalReviewRegistry): Readonly<Record<string, PartHandler>> {
+  const proposeTool: PartHandler = (state, args, evaluate, _options, dispatch) =>
+    proposeWith(dispatch, state, args, evaluate, undefined, undefined, registry);
+  async function acceptProposalTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, _options: CallOptions, dispatch: PartRun): Promise<ToolOutcome> {
+    if (state.partOf) return fail(state, 'A placed part always needs the user\'s approval. Propose the edit from the assembly and name the part in the operation.');
+    const id = String(args.id ?? ''), p = state.doc.proposals?.find(q => q.id === id);
+    if (!p || p.status !== 'open') return fail(state, p ? `${id} is ${p.status} already.` : `No proposal "${id}"; open: ${(state.doc.proposals ?? []).filter(q => q.status === 'open').map(q => q.id).join(', ') || 'none'}.`);
+    if (p.by.agent === BROWSER_PROPOSAL_AUTHOR) return fail(state, browserApproval);
+    if (nestedParameterOps(p.ops) !== undefined) return fail(state, 'A nested parameter proposal always needs the user’s approval in Studio.');
+    if (hasNestedFaceRepair(p.ops)) return fail(state, 'A nested face repair needs selection and approval by the user in Studio.');
+    const env = typeof process !== 'undefined' ? process.env : undefined, by = { agent: 'chat', ...(env?.CAD_MODEL ? { model: env.CAD_MODEL } : {}) };
+    const level = autonomy(state);
+    const stale = proposalIsStale(p, requirementEvidenceRevision(state.doc));
+    const early = level < 3 || p.risk.approval.length || registry.savedApprovalRefusal(p) ? agentMayNotAccept(p, level, registry) : null;
+    if (early) {
+      if (level < 3 && stale) return fail(state,
+        `${id} is stale. Its source or requirements changed. Review the current document before making a new proposal. At autonomy L${level} the user accepts proposals in Studio.`,
+        { kept: `${id} stays open` });
+      return fail(state, early);
+    }
+    // (Stale: made again on the part as it is, and shown; accepting it is a second call, D41.)
+    if (stale) {
+      const r = await rebaseProposalWith(dispatch, state, id, evaluate, by, [], registry);
+      if ('error' in r) return fail(state, r.error, { kept: `${id} stays open` });
+      const q = r.state.doc.proposals!.find(x => x.id === id)!;
+      return { state: r.state, content: json({ ok: true, rebased: id, accepted: false, note: 'The part changed since this was proposed: it was made again on the part as it is. Read what it does now; call accept_proposal again to accept it.', diff: r.made.diff, change: r.made.change, ...(r.made.broken.length ? { broken_references: r.made.broken } : {}), ...(q.checks ? { checks: q.checks } : {}), risk: q.risk, risk_was: q.rebased!.risk_was, may_accept: agentMayNotAccept(q, level, registry) ?? true }), isError: false, changed: true, summary: `rebased ${id}: ${q.summary}` };
+    }
+    const why = agentMayNotAccept(p, level, registry);
+    if (why) return fail(state, why);
+    const r = await acceptProposalWith(dispatch, state, id, evaluate, { by, leaveOut: strings(args.leave_out) }, registry);
     if ('error' in r) return fail(state, r.error, { kept: `${id} stays open` });
-    const q = r.state.doc.proposals!.find(x => x.id === id)!;
-    return { state: r.state, content: json({ ok: true, rebased: id, accepted: false, note: 'The part changed since this was proposed: it was made again on the part as it is. Read what it does now; call accept_proposal again to accept it.', diff: r.made.diff, change: r.made.change, ...(r.made.broken.length ? { broken_references: r.made.broken } : {}), ...(q.checks ? { checks: q.checks } : {}), risk: q.risk, risk_was: q.rebased!.risk_was, may_accept: agentMayNotAccept(q, level) ?? true }), isError: false, changed: true, summary: `rebased ${id}: ${q.summary}` };
+    return { state: r.state, content: json({ ok: true, accepted: id, ...(r.leftOut.length ? { left_out: r.leftOut } : {}), feature_count: r.state.doc.nodes.length, facts: factsOf(r.state.doc, r.state.bodies) }), isError: false, changed: true, summary: `accepted ${id}` };
   }
-  const why = agentMayNotAccept(p, level);
-  if (why) return fail(state, why);
-  const r = await acceptProposalWith(dispatch, state, id, evaluate, { by, leaveOut: strings(args.leave_out) });
-  if ('error' in r) return fail(state, r.error, { kept: `${id} stays open` });
-  return { state: r.state, content: json({ ok: true, accepted: id, ...(r.leftOut.length ? { left_out: r.leftOut } : {}), feature_count: r.state.doc.nodes.length, facts: factsOf(r.state.doc, r.state.bodies) }), isError: false, changed: true, summary: `accepted ${id}` };
-}
-async function listProposalsTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
-  const list = (state.doc.proposals ?? []).filter(p => args.all === true || p.status === 'open');
-  const revision = list.some(p => p.status === 'open') ? requirementEvidenceRevision(state.doc) : '';
-  return { state, content: json({ proposals: list.map(p => {
-    const { ops, ...details } = p;
-    const direct = directReviewRevision(p);
-    const model = state.partOf ? undefined
-      : placedHeightProposal(state.doc, p)?.revision
-        ?? racetrackBoreProposal(state.doc, p)?.revision ?? racetrackPathProposal(state.doc, p)?.revision
-        ?? racetrackCavityWidthProposal(state.doc, p)?.revision
-        ?? racetrackCavityDepthProposal(state.doc, p)?.revision
-        ?? racetrackAccessProposal(state.doc, p)?.revision
-        ?? trapezoidalCavityProposal(state.doc, p)?.revision
-        ?? boredWallProposal(state.doc, p)?.revision ?? cornerBatchProposal(state.doc, p)?.revision
-        ?? savedChamferResizeProposal(state.doc, p)?.revision ?? rectangularDuctProposal(state.doc, p)?.revision
-        ?? rectangularDuctIntersectionProposal(state.doc, p)?.revision ?? pairedElbowOutletProposal(state.doc, p)?.revision
-        ?? pairedElbowInletProposal(state.doc, p)?.revision ?? pairedElbowOutletPlaneProposal(state.doc, p)?.revision
-        ?? pairedElbowInletPlaneProposal(state.doc, p)?.revision ?? pairedTiltedOutletProposal(state.doc, p)?.revision
-        ?? pairedTiltedInletProposal(state.doc, p)?.revision ?? pairedTiltedOppositeCapProposal(state.doc, p)?.revision
-        ?? perpendicularAnnularOutletProposal(state.doc, p)?.revision ?? lockedPlateProposal(state.doc, p)?.revision
-        ?? attachedRibProposal(state.doc, p)?.revision;
-    return { ...details, ops: ops.length, stale: proposalIsStale(p, revision),
-      ...(p.status === 'open' ? { proposalRevision: proposalRevisionOf(p) } : {}),
-      ...(direct ? { directReviewRevision: direct } : {}),
-      ...(model ? { modelReviewRevision: model } : {}) };
-  }) }), isError: false, changed: false, summary: `${list.length} proposal${list.length === 1 ? '' : 's'}` };
+  async function listProposalsTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
+    const list = (state.doc.proposals ?? []).filter(p => args.all === true || p.status === 'open');
+    const revision = list.some(p => p.status === 'open') ? requirementEvidenceRevision(state.doc) : '';
+    return { state, content: json({ proposals: list.map(p => {
+      const { ops, ...details } = p;
+      const direct = registry.directReviewRevision(p);
+      const model = state.partOf ? undefined : registry.modelReviewRevision(state.doc, p);
+      return { ...details, ops: ops.length, stale: proposalIsStale(p, revision),
+        ...(p.status === 'open' ? { proposalRevision: proposalRevisionOf(p) } : {}),
+        ...(direct ? { directReviewRevision: direct } : {}),
+        ...(model ? { modelReviewRevision: model } : {}) };
+    }) }), isError: false, changed: false, summary: `${list.length} proposal${list.length === 1 ? '' : 's'}` };
+  }
+  return { propose: proposeTool, accept_proposal: acceptProposalTool, list_proposals: listProposalsTool };
 }
 
 /** The proposal group's handlers, by v1 tool name (R3). */
-export const PROPOSAL_HANDLERS: Readonly<Record<string, PartHandler>> = { propose: proposeTool, accept_proposal: acceptProposalTool, list_proposals: listProposalsTool };
+export const PROPOSAL_HANDLERS: Readonly<Record<string, PartHandler>> = createProposalHandlers();

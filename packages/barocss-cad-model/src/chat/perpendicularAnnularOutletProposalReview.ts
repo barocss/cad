@@ -5,8 +5,8 @@ import { featureId } from '../engine/ids';
 import { captureSignatures } from '../engine/references';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
-import { isObj } from '../util/guards';
 import { canonical, canonicalOf, revisionOf } from '../util/revision';
+import { singleOffsetFaceCommand } from './part/reviewRegistry';
 import { perpendicularAnnularOutletOffsetEvidence } from './perpendicularAnnularOutletOffsetEvidence';
 
 function scope(doc: StudioDoc) {
@@ -29,18 +29,15 @@ function scope(doc: StudioDoc) {
 
 /** Recognize a single signed Offset of the original annular outlet before replay. */
 export function perpendicularAnnularOutletProposal(doc: StudioDoc, proposal: Proposal) {
-  if (proposal.status !== 'open' || proposal.ops.length !== 1 || proposal.follow_up_repair) return;
-  const [{ tool, args }] = proposal.ops;
-  if (tool !== 'run_command' || !isObj(args) || args.command !== 'offset-face' ||
-    Object.keys(args).sort().join(',') !== 'command,expectedRevision,faces,values' ||
-    args.expectedRevision !== revisionOf(doc) || !isObj(args.values) ||
-    Object.keys(args.values).join(',') !== 'd') return;
-  const distance = args.values.d;
+  if (proposal.follow_up_repair) return;
+  const command = singleOffsetFaceCommand(doc, proposal, 'd');
+  if (!command) return;
+  const distance = command.values.d;
   if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0 ||
     Math.abs(distance) > CadNumericPolicy.coordinateAbs) return;
   const source = scope(doc);
-  if (!source || !Array.isArray(args.faces) || args.faces.length !== 1 || args.faces[0] !== source.face) return;
-  return { revision: digestOf(proposal), sourceRevision: args.expectedRevision, source: canonicalOf(doc), distance };
+  if (!source || command.faces.length !== 1 || command.faces[0] !== source.face) return;
+  return { revision: digestOf(proposal), sourceRevision: command.expectedRevision, source: canonicalOf(doc), distance };
 }
 
 export function reviewedPerpendicularAnnularOutletEvidence(base: StudioDoc, bodies: readonly BodyResult[], candidate: StudioDoc,

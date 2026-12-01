@@ -7,9 +7,9 @@ import { captureSignatures } from '../engine/references';
 import type { Proposal } from '../engine/schema/proposals';
 import { cross, dot, len, sub, unit } from '../engine/vec3';
 import { digestOf } from '../util/digest';
-import { isObj } from '../util/guards';
 import { canonical, canonicalOf, revisionOf } from '../util/revision';
 import { pairedElbowInletOffsetEvidence, pairedElbowOutletOffsetEvidence } from './pairedElbowOutletOffsetEvidence';
+import { singleOffsetFaceCommand } from './part/reviewRegistry';
 import { pairedDuctSection } from './rectangularDuctProposalReview';
 
 type End = 'start' | 'end';
@@ -44,17 +44,13 @@ function donorFace(source: NonNullable<ReturnType<typeof scope>>, face: unknown)
 }
 
 function planeProposal(doc: StudioDoc, proposal: Proposal, end: End) {
-  if (proposal.status !== 'open' || proposal.ops.length !== 1) return;
-  const [{ tool, args }] = proposal.ops;
-  if (tool !== 'run_command' || !isObj(args) || args.command !== 'offset-face' ||
-    Object.keys(args).sort().join(',') !== 'command,expectedRevision,faces,values' ||
-    args.expectedRevision !== revisionOf(doc) || !isObj(args.values) ||
-    Object.keys(args.values).join(',') !== 'offsetMode' || args.values.offsetMode !== 'to-plane') return;
+  const command = singleOffsetFaceCommand(doc, proposal, 'offsetMode');
+  if (!command || command.values.offsetMode !== 'to-plane') return;
   const source = scope(doc, end);
-  if (!source || !Array.isArray(args.faces) || args.faces.length !== 2 || args.faces[0] !== source.face ||
-    !donorFace(source, args.faces[1])) return;
-  return { revision: digestOf(proposal), sourceRevision: args.expectedRevision, source: canonicalOf(doc),
-    sourceFace: source.face, referenceFace: args.faces[1] };
+  if (!source || command.faces.length !== 2 || command.faces[0] !== source.face ||
+    !donorFace(source, command.faces[1])) return;
+  return { revision: digestOf(proposal), sourceRevision: command.expectedRevision, source: canonicalOf(doc),
+    sourceFace: source.face, referenceFace: command.faces[1] };
 }
 
 /** Bind one original five-span cap and a separate current rectangular donor before native replay. */

@@ -5,9 +5,9 @@ import { featureId } from '../engine/ids';
 import { captureSignatures } from '../engine/references';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
-import { isObj } from '../util/guards';
 import { canonical, canonicalOf, revisionOf } from '../util/revision';
 import { pairedElbowInletOffsetEvidence, pairedElbowOutletOffsetEvidence } from './pairedElbowOutletOffsetEvidence';
+import { singleOffsetFaceCommand } from './part/reviewRegistry';
 import { pairedDuctSection } from './rectangularDuctProposalReview';
 import { directInspectionRevision, sweepSourceRevision } from './sweepSource';
 
@@ -39,19 +39,15 @@ function scope(doc: StudioDoc, inlet: boolean) {
 
 /** Bind one signed offset of an admitted original straight mouth before replaying geometry. */
 function pairedElbowProposal(doc: StudioDoc, proposal: Proposal, inlet: boolean) {
-  if (proposal.status !== 'open' || proposal.ops.length !== 1) return;
-  const [{ tool, args }] = proposal.ops;
-  if (tool !== 'run_command' || !isObj(args) || args.command !== 'offset-face' ||
-    Object.keys(args).sort().join(',') !== 'command,expectedRevision,faces,values' ||
-    args.expectedRevision !== revisionOf(doc) || !isObj(args.values) ||
-    Object.keys(args.values).join(',') !== 'd') return;
-  const distance = args.values.d;
+  const command = singleOffsetFaceCommand(doc, proposal, 'd');
+  if (!command) return;
+  const distance = command.values.d;
   if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) return;
   const source = scope(doc, inlet);
-  if (!source || !Array.isArray(args.faces) || args.faces.length !== 1 || args.faces[0] !== source.face) return;
+  if (!source || command.faces.length !== 1 || command.faces[0] !== source.face) return;
   const directRevision = source.rail ? directInspectionRevision(doc) : undefined;
   return { revision: digestOf(directRevision ? { proposal, directRevision } : proposal), directRevision,
-    sourceRevision: args.expectedRevision, source: canonicalOf(doc), distance };
+    sourceRevision: command.expectedRevision, source: canonicalOf(doc), distance };
 }
 
 /** Bind one signed offset of the original outlet, before replaying any geometry. */
