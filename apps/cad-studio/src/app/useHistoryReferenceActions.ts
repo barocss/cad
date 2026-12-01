@@ -43,11 +43,12 @@ export function useHistoryReferenceActions({ model, owner, worker, command, noti
     return result.bodies.flatMap((body, index) => {
       if (!body.ref || body.ref.node === node.parent.node) return [];
       const hidden = !!lookOf(doc, body).hidden;
-      if (hidden && (node.target.body.node !== body.ref.node || node.target.body.side !== body.ref.side)) return [];
+      const targetFace = 'plane' in node.target ? null : node.target;
+      if (hidden && (!targetFace || targetFace.body.node !== body.ref.node || targetFace.body.side !== body.ref.side)) return [];
       const name = bodyName(doc, body);
       return body.mesh.faces.flatMap(face => {
         const binding = alignFaceBinding(source, { body: index, face: face.index });
-        if (!binding || (hidden && binding.face !== node.target.face)) return [];
+        if (!binding || (hidden && binding.face !== targetFace?.face)) return [];
         return [{ target: { ...binding, body: refOf(body) }, bodyName: name, ...(hidden ? { hidden: true as const } : {}) }];
       });
     });

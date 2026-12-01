@@ -20,6 +20,7 @@ const union = findCmd('union');
 const difference = findCmd('difference');
 const intersect = findCmd('intersect');
 const interference = findCmd('interference');
+const planeAlongPath = findCmd('plane-along-path');
 
 /** Backward-compatible primary model commands (always Sketch + Extrude). */
 export const primaryModelCommands = [sketch, extrude] as const;
@@ -117,6 +118,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     if (!edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])) return [];
     pushIfAvailable(fillet, 'Fillet');
     pushIfAvailable(chamfer, 'Chamfer');
+    if (edges.length === 1) pushIfAvailable(planeAlongPath, 'Plane along path');
     return chips;
   }
 

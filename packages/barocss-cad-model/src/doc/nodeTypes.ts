@@ -193,7 +193,7 @@ export interface SketchBand { version: 1; id: string; sources: string[]; offset?
 /** Driving lengths and axis locks for a secondary material loop, in its native side order. */
 export interface RegionLengths { sides: string[]; points: [number, number][]; lengths: Record<number, number>; hv: { h: number[]; v: number[] } }
 export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; on?: BodyRef; construction?: unknown[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; on?: BodyRef; construction?: unknown[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export type SketchNode =
   | ({ kind: 'sketch'; profile: 'rectangle'; min: [Dim, Dim]; max: [Dim, Dim] } & OnPlane)
   | ({ kind: 'sketch'; profile: 'circle'; center: [Dim, Dim]; radius: Dim } & OnPlane)
@@ -236,12 +236,34 @@ export interface AlignFace {
   sign: 1 | -1;
 }
 
+export type PlaneAlongPathSource =
+  | { kind: 'curve'; curve: SweepCurvePath }
+  | { kind: 'direct'; objectId: string }
+  | { kind: 'sketch'; sketch: number; segment?: number }
+  | { kind: 'skeleton'; skeleton: number; segment?: number }
+  | { kind: 'edge'; parent: BodyRef; edge: string };
+
+/** Construction plane perpendicular to a 2D/3D path curve via Rotation-Minimizing Frame (RMF). */
+export interface PlaneAlongPathNode {
+  kind: 'plane-along-path';
+  name?: string;
+  source: PlaneAlongPathSource;
+  /** Normalized arc-length ratio in [0, 1] (mutually exclusive with distanceMm). */
+  t?: number;
+  /** Exact arc-length distance in mm (mutually exclusive with t). */
+  distanceMm?: Dim;
+  /** Measure t or distanceMm from path end instead of start. */
+  fromEnd?: boolean;
+  /** Flip plane normal (-T(s)) and local X (-X_rmf(s)), preserving right-handedness. */
+  flip?: boolean;
+}
+
 export interface AlignNode {
   kind: 'align';
   version: 1;
   parent: BodyRef;
   source: AlignFace;
-  target: AlignFace & { body: BodyRef };
+  target: (AlignFace & { body: BodyRef }) | { plane: number };
   gap: number;
   lineUp: 'touch' | 'centre';
   orientation?: AlignOrientation;
@@ -309,7 +331,7 @@ export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<st
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
   | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }
@@ -392,7 +414,7 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   | { kind: 'separate'; parent: BodyRef }
   | { kind: 'decimate'; parent: BodyRef; ratio?: number; triangles?: number; maxError?: number; featureAngle?: number }
   | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string }
-  | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; countersink?: number; csk?: number };
+  | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; countersink?: number; csk?: number; plane?: DocPlane; planeRef?: number };
 
 /** A fillet's section between its contacts (R10.5b, D103): a conic of rho in (0, 1), or G2 (tension in (0, 1), default 0.5). */
 export type FilletSection = { kind: 'conic'; rho: number } | { kind: 'g2'; tension?: number };

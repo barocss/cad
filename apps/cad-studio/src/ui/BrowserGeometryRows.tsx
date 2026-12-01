@@ -1,10 +1,35 @@
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, MouseEvent, SetStateAction } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import { sweepPath } from '@barocss/cad-model/app/profileCommands';
+import { featureLabel } from '@barocss/cad-model/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { constructionPlaneIndices } from '@barocss/cad-model/engine';
 import { emptySel } from '../app/studioConstants';
 import { Icon } from './atoms';
+
+interface ConstructionPlaneBrowserRowsProps {
+  doc: StudioDoc;
+  editNode: number | null;
+  locked: boolean;
+  onEdit(index: number, event: MouseEvent<HTMLButtonElement>): void;
+}
+
+export function ConstructionPlaneBrowserRows({ doc, editNode, locked, onEdit }: ConstructionPlaneBrowserRowsProps) {
+  const indices = constructionPlaneIndices(doc.nodes);
+  if (!indices.length) return null;
+  return <>
+    <div className="ol-head">Construction planes</div>
+    {indices.map(index => {
+      const label = featureLabel(doc.nodes[index], index, doc.nodes);
+      const active = editNode === index ? ' sel' : '';
+      return <div key={'cp' + index} className={'ol-row' + active}>
+        <span className="ol-eye"><Icon name="cad-sketch" small /></span>
+        <button className={'ol' + active} disabled={locked} title={label} onClick={event => onEdit(index, event)}>{label}</button>
+      </div>;
+    })}
+  </>;
+}
 
 interface SketchBrowserRowsProps {
   indices: readonly number[];

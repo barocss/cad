@@ -1,6 +1,6 @@
 // Pure document-level schema types for barocss-cad-model.
 import type { BearingRow, CadLibraryManifest, ConnectorRow, DriveRow, ORingRow } from '@barocss/cad';
-import type { BodyLook, BodyRef, DocPlane, DrivenSketchNode, FrameSectionRow, FrameStockRow, InstanceLook, ModelNode, NodeExtras, RoundedRectangleInsetNode, SketchNode, StockRow } from './nodeTypes';
+import type { BodyLook, BodyRef, DocPlane, DrivenSketchNode, FrameSectionRow, FrameStockRow, InstanceLook, ModelNode, NodeExtras, PlaneAlongPathNode, RoundedRectangleInsetNode, SketchNode, StockRow } from './nodeTypes';
 import type { DirectGeometry, RenderCamera, RenderSettings } from './renderTypes';
 import type { DrawingSettings } from './drawingTypes';
 import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, Variability } from './workflowTypes';
@@ -149,7 +149,9 @@ export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema:
 
 export const isSketchNode = (node: ModelNode): node is (SketchNode | DrivenSketchNode | RoundedRectangleInsetNode) & NodeExtras =>
   node.kind === 'sketch' || node.kind === 'driven-sketch' || node.kind === 'rounded-rectangle-inset';
-export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton';
+export const isConstructionPlaneNode = (node: ModelNode): node is PlaneAlongPathNode & NodeExtras =>
+  node.kind === 'plane-along-path';
+export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && node.kind !== 'plane-along-path';
 
 /** The refusals of a frame's following geometry. */
 export type FrameGeometryCode = 'FRAME_SKELETON_UNKNOWN' | 'FRAME_SKELETON_POINT' | 'FRAME_SKETCH_UNKNOWN' | 'FRAME_SKETCH_CURVED' | 'FRAME_PART_SCOPE' | 'FRAME_PART_UNKNOWN' | 'FRAME_PART_FEATURE_GONE';

@@ -433,7 +433,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           onChange={target => {
             retireEvaluation();
             setDraft(current => current.map((item, k) => k === index && item.kind === 'align' ? { ...item, target } : item));
-          }} /> : <div className="field"><span>Target face</span><span>{node.target.face}</span></div>}
+          }} /> : <div className="field"><span>{'plane' in node.target ? 'Target plane' : 'Target face'}</span><span>{'plane' in node.target ? `Plane #${node.target.plane + 1}` : node.target.face}</span></div>}
       </>}
       {drillTotalDepth !== null && Number.isFinite(drillTotalDepth) && <div className="field"><span>Total depth</span><span>{drillTotalDepth.toFixed(3)} mm · 118° point</span></div>}
       {cutSource && <div className="field"><span>Cut source</span><span>{cutSource}</span></div>}

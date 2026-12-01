@@ -76,6 +76,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
   const dia = (r: Dim) => typeof r === 'number' ? fmt(r * 2) : isDimLinear(r) && Math.abs((r.scale ?? 1) - 0.5) <= 1e-12 && !r.offset ? r.parameter : formatDim(r, fmt);
   if ('made' in node && node.made) return shapeLabel(node.made);
   switch (node.kind) {
+    case 'plane-along-path': {
+      const loc = node.distanceMm !== undefined ? `${n(node.distanceMm)} mm` : `t=${fmt(node.t ?? 0.5)}`;
+      const flags = [node.fromEnd ? 'from end' : '', node.flip ? 'flipped' : ''].filter(Boolean).join(', ');
+      const title = node.name ? `Plane ${node.name}` : 'Plane along path';
+      return `${title} · ${loc}${flags ? ` (${flags})` : ''}`;
+    }
     case 'text': return `Text · ${node.text}`;
     case 'cylindrical-wrap': return 'Cylindrical wrap';
     case 'offset-face': return (node.target ? 'Offset face to plane' : `Offset face ${node.distance > 0 ? '+' : ''}${node.distance} mm`) + offsetFaceLabelSuffix(node.faces[0]);

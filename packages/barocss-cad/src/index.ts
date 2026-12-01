@@ -572,3 +572,16 @@ export type {
   CurveBodyPatternPlan,
   CurveBodyPatternPlanOptions,
 } from './features/curve-body-pattern.js';
+
+export {
+  evaluatePlaneAlongPath,
+  measureCurveArcLength,
+  PlaneAlongPathError,
+  PlaneAlongPathDiagnosticCode,
+} from './nurbs/curves/plane-along-path.js';
+export type {
+  PlaneAlongPathOptions,
+  PlaneAlongPathResult,
+  CurveArcLengthPanel,
+  CurveArcLengthTable,
+} from './nurbs/curves/plane-along-path.js';

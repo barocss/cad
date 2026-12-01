@@ -70,8 +70,17 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'rounded-rectangle-inset': throw refusal('BAD_REFERENCE', 'Rounded inset: flattening the stored recipe is not supported.');
     case 'driven-sketch': throw refusal('BAD_REFERENCE', 'Driven sketch: flattening named recipes is not supported.');
     case 'face-end-extrude': throw refusal('BAD_REFERENCE', 'Extrude to face: flattening a placed recipe is not supported.');
+    case 'plane-along-path': {
+      const src = node.source;
+      if (src.kind === 'direct') throw refusal('BAD_REFERENCE', 'Plane along path: flattening a direct-curve plane is not supported.');
+      if (src.kind === 'sketch') return { ...node, source: { ...src, sketch: src.sketch + k } };
+      if (src.kind === 'skeleton') return { ...node, source: { ...src, skeleton: src.skeleton + k } };
+      if (src.kind === 'edge') return { ...node, source: { ...src, parent: ref(src.parent), edge: name(src.edge) } };
+      return node;
+    }
     case 'sketch': return {
       ...node, ...(node.on ? { on: ref(node.on) } : {}),
+      ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
       ...(node.pocketFloor ? { pocketFloor: { ...node.pocketFloor, sourceFeature: id(node.pocketFloor.sourceFeature), face: name(node.pocketFloor.face) } } : {}),
     };
     case 'text': case 'import': case 'mesh': case 'thread': case 'thicken': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
@@ -122,6 +131,20 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.thirdOpening === undefined ? {} : { thirdOpening: name(node.thirdOpening) }),
       ...(node.fourthOpening === undefined ? {} : { fourthOpening: name(node.fourthOpening) }),
       walls: Object.fromEntries(Object.entries(node.walls).map(([face, thickness]) => [name(face), thickness])) };
+    case 'align': return {
+      ...node,
+      parent: ref(node.parent),
+      source: { ...node.source, feature: id(node.source.feature), face: name(node.source.face) },
+      target: 'plane' in node.target
+        ? { plane: node.target.plane + k }
+        : { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) },
+    };
+    case 'hole': return {
+      ...node,
+      parent: ref(node.parent),
+      ...(node.face ? { face: name(node.face) } : {}),
+      ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
+    };
     default: return { ...node, parent: ref(node.parent) };
   }
 }

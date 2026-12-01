@@ -38,6 +38,7 @@ import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendi
 import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { validateCurve } from '../core/math.js';
+import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 
 import { SIDE_TAG, type SideTags } from '../document/side-names.js';
 
@@ -88,7 +89,7 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
 import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartSnapshot, Solid, Part, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
@@ -339,7 +340,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     };
     const solids = (r: unknown, what: string, allowEmpty = false): Part[] => {
       const { id, part, result } = ref(r, what);
-      if (result.kind !== 'solid') fail('REFERENCE', `${what}: ${id} is a sketch, not a solid`);
+      if (result.kind !== 'solid') fail('REFERENCE', `${what}: ${id} is a ${result.kind}, not a solid`);
       const parts = (result as Extract<Result, { kind: 'solid' }>).parts, picked = part === null ? parts : [parts[part]];
       if (!allowEmpty && picked.every(p => empty(p.solid))) fail('SELECTION', `${what}: ${r} is empty`);
       const used = consumed.get(id); if (part === null) consumed.set(id, 'all'); else if (used !== 'all') consumed.set(id, (used ?? new Set()).add(part));
@@ -422,14 +423,109 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     const f = feature as CadPartFeature & Record<string, unknown>;
     // A feature whose resolved definition and inputs are unchanged is reused.
     try {
-      if (f.kind === 'sketch') {
-        const cached = admittedFrozen.has(f) ? lookupSketchMemo(f, doc.parameters) : undefined;
+      if (f.kind === 'plane-along-path') {
+        const rawPath = f.path;
+        if (!isRecord(rawPath)) fail('INPUT', 'path must be a NURBS curve or { target, edge }');
+        const hasT = f.t !== undefined;
+        const hasDist = f.distance !== undefined || f.distanceMm !== undefined;
+        if (f.distance !== undefined && f.distanceMm !== undefined) fail('INPUT', 'specify at most one of distance or distanceMm');
+        if (hasT === hasDist) fail('INPUT', 'specify exactly one of t or distanceMm');
+        const tVal = hasT ? f.t : undefined;
+        if (tVal !== undefined && (typeof tVal !== 'number' || !Number.isFinite(tVal) || tVal < 0 || tVal > 1)) {
+          fail('PARAMETER', 't must be a finite number in [0, 1]');
+        }
+        const distDim = f.distanceMm !== undefined ? f.distanceMm : f.distance;
+        const distVal = distDim !== undefined ? dim(distDim as CadPartDim, 'distance', false) : undefined;
+        if (distVal !== undefined && distVal < 0) fail('PARAMETER', 'distance must be non-negative');
+        const fromEnd = f.fromEnd === undefined ? false : f.fromEnd;
+        const flip = f.flip === undefined ? false : f.flip;
+        if (typeof fromEnd !== 'boolean') fail('INPUT', 'fromEnd must be a boolean');
+        if (typeof flip !== 'boolean') fail('INPUT', 'flip must be a boolean');
+
+        let curve: Curve;
+        const pathObj = rawPath as Record<string, unknown>;
+        if ('target' in pathObj || 'edge' in pathObj) {
+          if (typeof pathObj.target !== 'string' || typeof pathObj.edge !== 'string' || !pathObj.edge) {
+            fail('INPUT', 'edge path must be { target, edge }');
+          }
+          const targetId = pathObj.target as string;
+          const edgeName = pathObj.edge as string;
+          const owner = ref(targetId, 'path target');
+          if (owner.result.kind !== 'solid') fail('REFERENCE', `path target: ${owner.id} is a ${owner.result.kind}, not a solid`);
+          const solidResult = owner.result as Extract<Result, { kind: 'solid' }>;
+          const parts = owner.part === null ? solidResult.parts : [solidResult.parts[owner.part]];
+          if (parts.length !== 1 || empty(parts[0].solid)) fail('SELECTION', `path target: ${targetId} must resolve to one nonempty solid`);
+          const targetBrep = brepOf(parts[0], owner.id);
+          let matches = targetBrep.edges.filter(e => e.name === edgeName || e.id === edgeName);
+          if (!matches.length) matches = targetBrep.edges.filter(e => e.name !== undefined && e.name.split('#')[0] === edgeName);
+          if (matches.length !== 1) fail('REFERENCE', matches.length ? `edge ${edgeName} is ambiguous on ${targetId}` : `no edge ${edgeName} on ${targetId}`);
+          curve = matches[0].curve;
+        } else {
+          curve = {
+            kind: 'curve',
+            id: `${at}_path`,
+            degree: pathObj.degree as number,
+            knots: pathObj.knots as number[],
+            controlPoints: pathObj.controlPoints as Point[],
+            weights: pathObj.weights as number[],
+          };
+          try { validateCurve(curve); } catch (cause) { fail('INPUT', `path: ${cause instanceof Error ? cause.message : String(cause)}`); }
+        }
+
+        const key = featureMemoKey(at, f, doc, pendingMemos);
+        const inputs = deps.map(d => results.get(d)!);
+        const reused = lookup(key, inputs);
+        if (reused) {
+          result = reused;
+          reusedIds.push(at);
+        } else {
+          let evaluatedPlane: ReturnType<typeof evaluatePlaneAlongPath>;
+          try {
+            evaluatedPlane = evaluatePlaneAlongPath(curve, {
+              ...(tVal !== undefined ? { t: tVal } : {}),
+              ...(distVal !== undefined ? { distanceMm: distVal } : {}),
+              fromEnd,
+              flip,
+            });
+          } catch (cause) {
+            if (cause instanceof PlaneAlongPathError) {
+              fail(cause.code === 'RANGE' ? 'PARAMETER' : cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^Plane along path:\s*/, ''));
+            }
+            throw cause;
+          }
+          const plane: CadPartSketchPlane = {
+            origin: evaluatedPlane.origin,
+            normal: evaluatedPlane.normal,
+            xAxis: evaluatedPlane.xAxis,
+          };
+          result = {
+            kind: 'plane',
+            plane,
+            frame: frameOf(plane, xyz, fail),
+            parameter: evaluatedPlane.parameter,
+            arcLength: evaluatedPlane.arcLength,
+            totalLength: evaluatedPlane.totalLength,
+            ratio: evaluatedPlane.ratio,
+          };
+          evaluated.push(at);
+        }
+        remember(key, inputs, result);
+      } else if (f.kind === 'sketch') {
+        const cached = f.planeRef === undefined && admittedFrozen.has(f) ? lookupSketchMemo(f, doc.parameters) : undefined;
         if (cached) { result = lookup(cached.key, []) ?? cached.sketch; remember(cached.key, [], result); } else {
           const usedParams = new Map<string, number>();
           const dimTrack: Tools['dim'] = (v, what, positive) => { const x = dim(v, what, positive); if (isRecord(v) && typeof (v as { parameter?: unknown }).parameter === 'string') usedParams.set((v as { parameter: string }).parameter, x); return x; };
           const xyTrack: Tools['xy'] = (p, what) => { if (!Array.isArray(p) || p.length !== 2) fail('INPUT', `${what} must be [x, y]`); return [dimTrack(p![0], what), dimTrack(p![1], what)]; };
           const xyzTrack: Tools['xyz'] = (p, what) => { if (!Array.isArray(p) || p.length !== 3) fail('INPUT', `${what} must be [x, y, z]`); return [dimTrack(p![0], what), dimTrack(p![1], what), dimTrack(p![2], what)]; };
-          const frame = f.plane === undefined ? undefined : frameOf(f.plane as CadPartSketchPlane, xyzTrack, fail);
+          if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'sketch cannot specify both plane and planeRef');
+          let frame: Frame | undefined;
+          if (f.planeRef !== undefined) {
+            const planeOwner = ref(f.planeRef, 'planeRef');
+            if (planeOwner.part !== null || planeOwner.result.kind !== 'plane') fail('REFERENCE', `planeRef: ${String(f.planeRef)} is not a construction plane`);
+            frame = (planeOwner.result as Extract<Result, { kind: 'plane' }>).frame;
+          } else if (f.plane !== undefined) {
+            frame = frameOf(f.plane as CadPartSketchPlane, xyzTrack, fail);
+          }
           const loops = (key: 'regions' | 'holes') => {
             const list = f[key] as unknown;
             if (list === undefined) return {};
@@ -441,8 +537,9 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
           const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
           const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
           const sketch: Result = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
-          const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, []) ?? sketch; remember(key, [], result);
-          pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
+          const inputs = deps.map(d => results.get(d)!);
+          const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, inputs) ?? sketch; remember(key, inputs, result);
+          if (f.planeRef === undefined) pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
       } else {
         const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
         // (O19: stored names checked against what they named before the feature builds on them, D277.)
@@ -960,6 +1057,67 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       if (csk !== null && !(csk / 2 > r)) fail('INPUT', 'a countersink must be wider than the hole');
       if (csk !== null && depth !== null && !(depth > csk / 2 - r))
         fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the 90° countersink depth (${csk / 2 - r} mm)`);
+      if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'hole cannot specify both plane and planeRef');
+      let holePlaneFrame: Frame | null = null;
+      if (f.planeRef !== undefined) {
+        const planeOwner = ref(f.planeRef, 'planeRef');
+        if (planeOwner.part !== null || planeOwner.result.kind !== 'plane') fail('REFERENCE', `planeRef: ${String(f.planeRef)} is not a construction plane`);
+        holePlaneFrame = (planeOwner.result as Extract<Result, { kind: 'plane' }>).frame;
+      } else if (f.plane !== undefined) {
+        holePlaneFrame = frameOf(f.plane as CadPartSketchPlane, xyz, fail);
+      }
+      if (holePlaneFrame) {
+        const pf = holePlaneFrame;
+        const n: Point = [pf.m[2], pf.m[5], pf.m[8]];
+        const o = pf.o;
+        return () => carrySheet(many(target.map(p => {
+          const targetBrep = brepOf(p, at);
+          let lo = Infinity, hi = -Infinity;
+          const takePt = (pt: readonly number[]) => {
+            const proj = dot(sub(pt, o), n);
+            if (proj < lo) lo = proj;
+            if (proj > hi) hi = proj;
+          };
+          for (const v of targetBrep.vertices) takePt(v.point);
+          for (const e of targetBrep.edges) for (const pt of e.curve.controlPoints) takePt(pt);
+          if (!Number.isFinite(lo) || !Number.isFinite(hi)) fail('GEOMETRY', 'target has no finite extent along the hole plane normal');
+          let faceAt: number | null = null;
+          let faceSide: 'min' | 'max' | null = null;
+          if (named !== null) {
+            const match = targetBrep.faces.find(x => x.name === named || (x.name ?? '').split('#')[0] === named);
+            if (!match) return fail('REFERENCE', `no face ${named} on the target`);
+            const g = faceGeometry(match);
+            if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
+            faceAt = dot(sub(g.o, o), n);
+            faceSide = dot(g.n, n) > 0 ? 'max' : 'min';
+            if (given !== undefined && given !== faceSide) return fail('INPUT', `side ${given} does not match ${named}`);
+          }
+          const side = faceSide ?? given ?? 'max';
+          const face = faceAt !== null ? faceAt : side === 'max' ? hi : lo;
+          const over = depth !== null ? Math.min(1, 0.01 * depth) : 1;
+          const [h0, h1] = depth === null ? [lo - 1, hi + 1] : side === 'max' ? [face - depth, face + over] : [face - over, face + depth];
+          const cylinder = prismaticFromProfile({ outer: [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }], height: h1 - h0, from: h0, tag: at });
+          const toolBrep = transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: pf.m, offset: o });
+          const out = boolean(p.solid, { kind: 'brep', brep: toolBrep }, 'difference', at);
+          const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
+          if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) on plane misses the target`);
+          if (csk === null) return out;
+          const R = csk / 2, e = Math.min(0.5, R), tVal = R - r, down = side === 'max' ? -1 : 1;
+          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, tVal] }, { kind: 'line', start: [0, tVal] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+          const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
+          const P = pf.m as unknown as number[];
+          const mul = (A: readonly number[], B: readonly number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
+          const localCenter: Point = [c[0], c[1], face];
+          const worldOffset: Point = [
+            P[0] * localCenter[0] + P[1] * localCenter[1] + P[2] * localCenter[2] + o[0],
+            P[3] * localCenter[0] + P[4] * localCenter[1] + P[5] * localCenter[2] + o[1],
+            P[6] * localCenter[0] + P[7] * localCenter[1] + P[8] * localCenter[2] + o[2],
+          ];
+          const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset: worldOffset }, name => name.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
+          return boolean(out, { kind: 'brep', brep: placedCone }, 'difference', at);
+        })), target);
+      }
+      const axis = f.axis === undefined ? 'z' : axisOf(f.axis);
       return () => carrySheet(many(target.map(p => {
         const box = bounds(p.solid);
         // (The face drilled into: when `face` is named and `axis` is omitted, derive the drilling direction from the

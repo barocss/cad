@@ -69,9 +69,22 @@ export interface CadPartSketchPlane { readonly origin: CadPartPoint3; readonly n
  * With them every wall a body makes of the sketch is named `<id>.side[<tag>]` (a vertex inserted or a segment removed
  * leaves the others' names); without, by position as before (`side<i>`, `region<r>.side<i>`, `hole<h>.side<i>`).
  */
-type Placed = { readonly plane?: CadPartSketchPlane; readonly regions?: readonly (readonly CadPartLoopSegment[])[]; readonly holes?: readonly (readonly CadPartLoopSegment[])[]; readonly sideTags?: CadPartSideTags };
+export type CadPartPlaneAlongPathSource =
+  | RawNurbsPath
+  | { readonly target: string; readonly edge: string };
+
+type Placed = { readonly plane?: CadPartSketchPlane; readonly planeRef?: string; readonly regions?: readonly (readonly CadPartLoopSegment[])[]; readonly holes?: readonly (readonly CadPartLoopSegment[])[]; readonly sideTags?: CadPartSideTags };
 export type CadPartSideTags = SideTags;
 export type CadPartFeature = Base & (
+  | {
+      readonly kind: 'plane-along-path';
+      readonly path: CadPartPlaneAlongPathSource;
+      readonly t?: number;
+      readonly distance?: CadPartDim;
+      readonly distanceMm?: CadPartDim;
+      readonly fromEnd?: boolean;
+      readonly flip?: boolean;
+    }
   | ({ readonly kind: 'sketch'; readonly profile: 'rectangle'; readonly min: CadPartPoint2; readonly max: CadPartPoint2 } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'circle'; readonly center: CadPartPoint2; readonly radius: CadPartDim } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'polygon'; readonly points: readonly CadPartPoint2[] } & Placed)
@@ -134,7 +147,7 @@ export type CadPartFeature = Base & (
    * `face` (D148): the planar face it is drilled into, by name — the depth and the countersink measured from that face's
    * plane rather than the target's extreme on `side` (a boss's top inside a shell); its normal along ±axis gives the side.
    */
-  | { readonly kind: 'hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth?: CadPartDim; readonly axis?: CadPartAxis; readonly side?: 'min' | 'max'; /** A 90° countersink: its diameter at the face (wider than the hole). */ readonly countersink?: CadPartDim; readonly face?: string }
+  | { readonly kind: 'hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth?: CadPartDim; readonly axis?: CadPartAxis; readonly side?: 'min' | 'max'; /** A 90° countersink: its diameter at the face (wider than the hole). */ readonly countersink?: CadPartDim; readonly face?: string; readonly plane?: CadPartSketchPlane; readonly planeRef?: string }
   /** Fixed 118° point below the required full-diameter depth, strictly blind in an original rectangular stock. */
   | { readonly kind: 'blind-drill-hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth: CadPartDim; readonly face: string }
   | { readonly kind: 'translate'; readonly target: string; readonly offset: CadPartPoint3 }
@@ -806,7 +819,10 @@ export interface BevelGearPlacement extends PlacedBevelGear { readonly meshesWit
 export type SweepStep = { kind: 'straight'; length: number } | { kind: 'bend'; radius: number; angle: number; toward: 'x' | '-x' | 'y' | '-y' };
 /** x ↦ m·x + o from a sketch's own XY (Z along its normal) into the part. */
 export type Frame = { readonly m: BrepAffine['matrix']; readonly o: Point };
-export type Result = { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly authoredCircle?: AuthoredCircle; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags } | { readonly kind: 'solid'; readonly parts: readonly Part[] };
+export type Result =
+  | { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly authoredCircle?: AuthoredCircle; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags }
+  | { readonly kind: 'plane'; readonly plane: CadPartSketchPlane; readonly frame: Frame; readonly parameter: number; readonly arcLength: number; readonly totalLength: number; readonly ratio: number }
+  | { readonly kind: 'solid'; readonly parts: readonly Part[] };
 
 /**
  * `facetExplodeTriangles`: the F0 planar-path limit for this evaluation (FACET_PREVIEW_TRIANGLES for a preview; default

@@ -7,7 +7,7 @@ import { evaluateDoc, placeBody } from '../src/engine/evaluate';
 import { captureSignatures } from '../src/engine/references';
 
 const targets = ['n1.side1|n1.top', 'n1.bottom|n1.side1'];
-const sketch: Extract<SketchNode, { profile: 'loop' }> & { id: string } = { id: 'n0', kind: 'sketch', profile: 'loop', segments: [
+const sketch: Omit<Extract<SketchNode, { profile: 'loop' }>, 'planeRef'> & { id: string } = { id: 'n0', kind: 'sketch', profile: 'loop', segments: [
   { kind: 'line', start: [0, 0] },
   { kind: 'arc', start: [8, 0], center: [0, 0], direction: 'ccw' },
   { kind: 'line', start: [0, 8] },

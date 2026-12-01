@@ -11,6 +11,7 @@
 import { CadPartLimits } from '@barocss/cad';
 import { withNode } from '../doc/graph';
 import { featureId } from '../doc/ids';
+import { featureLabel } from '../doc/labels';
 import type { AlignFace, AlignOrientation, Axis, ModelNode, PartInstance, StudioDoc } from '../doc/types';
 import { boundsOf } from '../engine/bounds';
 import { evaluatePlaced, type BodyResult } from '../engine/evaluate';
@@ -18,6 +19,7 @@ import type { DisplayMesh } from '../engine/mesh';
 import { hostOf } from '../engine/occurrences';
 import { placedBase, placedDoc } from '../engine/placedDoc';
 import { placementOf } from '../engine/placement';
+import { constructionPlaneIndices } from '../engine/planeAlongPath';
 import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';
 import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps, type Mat3 } from '../util/rotation';
@@ -532,8 +534,8 @@ function targetValuesFromDatum(datum: FaceDatum): Values {
 
 export const alignCommand: Command = {
   id: 'align', label: 'Align', icon: 'cad-align', group: 'modify', shortcut: 'A',
-  keywords: 'place on put mate snap floor ground drop touch stack flush coplanar spin rotate oblique cylinder cone concentric multi align min center max left right front back top bottom anchor bounds',
-  hint: 'Align 2+ bodies/parts along X/Y/Z, mate planar/oblique/cylindrical/conical faces with spin and gap, or drop a body on the floor',
+  keywords: 'place on put mate snap floor ground drop touch stack flush coplanar spin rotate oblique cylinder cone concentric multi align min center max left right front back top bottom anchor bounds plane construction',
+  hint: 'Align 2+ bodies/parts along X/Y/Z, mate planar/oblique/cylindrical/conical faces or construction planes with spin and gap, or drop a body on the floor',
   available: ctx => {
     const multi = multiSelection(ctx, 2);
     if (multi) return 'error' in multi ? no(multi.error) : ok;
@@ -543,9 +545,22 @@ export const alignCommand: Command = {
     const multi = multiSelection(ctx, 2);
     if (multi && !('error' in multi)) return multiAlignFields(values);
     const s = source(ctx);
+    const planes = constructionPlaneIndices(ctx.doc.nodes);
     const axialTarget = s !== null && s.kind !== 'plane' && (values?.tkind === 'cylinder' || values?.tkind === 'cone');
     return [
-      { key: 'target', label: 'Onto', kind: 'choice', options: [...(s ? [{ value: 'face', label: 'A face' }] : []), { value: 'floor', label: 'The floor (Z 0)' }] },
+      {
+        key: 'target', label: 'Onto', kind: 'choice',
+        options: [
+          ...(s ? [{ value: 'face', label: 'A face' }] : []),
+          ...(s && s.kind === 'plane' && planes.length ? [{ value: 'plane', label: 'Construction plane' }] : []),
+          { value: 'floor', label: 'The floor (Z 0)' },
+        ],
+      },
+      {
+        key: 'planeIndex', label: 'Plane', kind: 'choice',
+        options: planes.map(i => ({ value: String(i), label: featureLabel(ctx.doc.nodes[i], i, ctx.doc.nodes) })),
+        when: v => v.target === 'plane',
+      },
       {
         key: 'orientation',
         label: 'Orientation',
@@ -562,7 +577,7 @@ export const alignCommand: Command = {
         options: axialTarget
           ? [{ value: 'touch', label: 'Coaxial only' }, { value: 'centre', label: 'Coaxial, middles lined up' }]
           : [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }],
-        when: v => v.target === 'face',
+        when: v => v.target === 'face' || v.target === 'plane',
       },
       { key: 'spinDeg', label: 'Spin', kind: 'deg', min: -360, max: 360, step: 15, when: v => !!s && (v.target === 'face' || v.target === 'floor') },
       { key: 'gap', label: 'Gap', kind: 'mm', min: -CadPartLimits.length, max: CadPartLimits.length },
@@ -571,11 +586,14 @@ export const alignCommand: Command = {
   defaults: (ctx): Values => {
     const multi = multiSelection(ctx, 2);
     if (multi && !('error' in multi)) return { axis: 'x', mode: 'min', reference: 'anchor' };
+    const planes = constructionPlaneIndices(ctx.doc.nodes);
+    const planeDefault = planes.length ? String(planes[planes.length - 1]) : '';
     const pair = sourceFacePair(ctx);
     if (pair?.target) {
       const bothAxial = pair.source.kind !== 'plane' && pair.target.kind !== 'plane';
       return {
         ...targetValuesFromDatum(pair.target),
+        planeIndex: planeDefault,
         orientation: bothAxial ? 'coplanar' : 'flush',
         align: 'centre',
         spinDeg: 0,
@@ -584,6 +602,7 @@ export const alignCommand: Command = {
     }
     return {
       target: pair?.source ? 'face' : 'floor',
+      planeIndex: planeDefault,
       orientation: pair?.source && pair.source.kind !== 'plane' ? 'coplanar' : 'flush',
       align: 'centre',
       spinDeg: 0,
@@ -638,6 +657,22 @@ export const alignCommand: Command = {
     const defaultOrientation: AlignOrientation = s && t && s.kind !== 'plane' && t.kind !== 'plane' ? 'coplanar' : 'flush';
     const orientation = parseOrientation(v.orientation, defaultOrientation);
     const sourceBinding = s && s.kind === 'plane' ? alignFaceBinding(ctx, ctx.selection.faces[0]) : null;
+    if (v.target === 'plane') {
+      const planeIdx = Number(v.planeIndex);
+      if (!sourceBinding) throw refusal('ALIGN_PICK', 'Select a named flat face on a solid to align onto the construction plane.');
+      if (!Number.isInteger(planeIdx) || ctx.doc.nodes[planeIdx]?.kind !== 'plane-along-path' || ctx.doc.nodes[planeIdx]?.suppressed) {
+        throw refusal('ALIGN_PICK', 'Choose an active construction plane.');
+      }
+      return withNode(ctx.doc, {
+        kind: 'align',
+        version: 1,
+        parent: refOf(body),
+        source: sourceBinding,
+        target: { plane: planeIdx },
+        gap,
+        lineUp: v.align === 'centre' ? 'centre' : 'touch',
+      });
+    }
     const targetBinding = v.target === 'face' && t?.kind === 'plane' && Number.isInteger(targetPick.body) && Number.isInteger(targetPick.face)
       ? alignFaceBinding(ctx, targetPick)
       : null;

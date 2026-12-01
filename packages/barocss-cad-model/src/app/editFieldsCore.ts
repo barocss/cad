@@ -62,6 +62,71 @@ export function editFieldsCore(
   const number = makeNumberAdder(i, out);
 
   switch (node.kind) {
+    case 'plane-along-path': {
+      out.push({
+        kind: 'choice',
+        key: 'mode',
+        label: 'Position by',
+        options: [{ value: 'ratio', label: 'Ratio (0–1)' }, { value: 'distance', label: 'Distance (mm)' }],
+        get: n => self<typeof node>(n).distanceMm !== undefined ? 'distance' : 'ratio',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'distance') {
+            delete next.t;
+            next.distanceMm = cur.distanceMm ?? 0;
+          } else {
+            delete next.distanceMm;
+            next.t = cur.t ?? 0.5;
+          }
+          return replace(n, i, next);
+        },
+      });
+      if (node.distanceMm !== undefined) {
+        number('distanceMm', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distanceMm ?? 0), (n, v) => {
+          const cur = n as typeof node;
+          const next = { ...cur, distanceMm: Math.max(0, v) };
+          delete next.t;
+          return next;
+        });
+      } else {
+        number('t', 'Ratio t', undefined, n => (n as typeof node).t ?? 0.5, (n, v) => {
+          const cur = n as typeof node;
+          const next = { ...cur, t: Math.min(1, Math.max(0, v)) };
+          delete next.distanceMm;
+          return next;
+        });
+      }
+      out.push({
+        kind: 'choice',
+        key: 'fromEnd',
+        label: 'Measure from',
+        options: [{ value: 'start', label: 'Start' }, { value: 'end', label: 'End' }],
+        get: n => self<typeof node>(n).fromEnd ? 'end' : 'start',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'end') next.fromEnd = true;
+          else delete next.fromEnd;
+          return replace(n, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Normal',
+        options: [{ value: 'forward', label: 'Along tangent (+T)' }, { value: 'flipped', label: 'Flipped (−T)' }],
+        get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'flipped') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    }
     case 'driven-sketch': case 'sketch': return sketchFields(nodes, i, '', parameters);
     case 'region-extrude':
       number('h', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));

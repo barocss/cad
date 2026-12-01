@@ -15,6 +15,7 @@ import type { StudioDoc } from '../doc/types';
 import { isRefusal, refusal, refused } from './refusal';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { regionExtrudeProblem } from './regionExtrude';
+import { planeAlongPathDocumentProblem } from './planeAlongPath';
 import { assertRouteBundleDocument } from './routeBundle';
 import { assertSavedDrawingDocument } from './savedDrawing';
 import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
@@ -33,6 +34,8 @@ export function encodeStudioFile(doc: StudioDoc): Uint8Array {
   if (inspectionProblem) throw refused(inspectionProblem);
   const regionProblem = regionExtrudeProblem(doc, true);
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
+  const planeProblem = planeAlongPathDocumentProblem(doc);
+  if (planeProblem) throw refusal('BAD_REFERENCE', planeProblem);
   return encodeDocument(doc);
 }
 

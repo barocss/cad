@@ -12,6 +12,7 @@ import {
 import type { ResolvedFeatureDiagnostic } from '../app/featureDiagnostic';
 import type { EdgeCurvatureMeasurement } from '@barocss/cad-model/engine/edgeCurvature';
 import { CurvatureComb } from './CurvatureComb';
+import { ConstructionPlanesOverlay, type ConstructionPlaneVisual } from './constructionPlanes';
 import { projectOverlaySegment } from './curvatureCombSegments';
 import type { CurvatureOverlay } from '../app/useEdgeCurvature';
 import type { MarkHandlers } from '../ui/SketchMarks';
@@ -123,6 +124,7 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   inspectionTransaction?: { token: object; camera: RenderCamera } | null;
   onInspectionCamera?(camera: RenderCamera): void;
   curvatureComb?: CurvatureOverlay | null;
+  constructionPlanes?: readonly ConstructionPlaneVisual[];
   filletEndpoints?: FilletEndpoints | null;
   filletPickedEdgeHighlight?: FilletPickedEdgeHighlight | null;
   continuityLocation?: EdgeCurvatureMeasurement | null;
@@ -1046,6 +1048,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
 
     if (props.curvatureComb && !props.modelUnavailable)
       items.push(<CurvatureComb key="curvature-comb" overlay={props.curvatureComb} projectSegment={(a, b) => projectOverlaySegment(cam, a, b, w, h)} />);
+    if (props.constructionPlanes?.length && !props.sketch && !props.modelUnavailable)
+      items.push(<ConstructionPlanesOverlay key="construction-planes" planes={props.constructionPlanes} cam={cam} w={w} h={h} />);
     if (props.filletEndpoints && 'start' in props.filletEndpoints && !props.modelUnavailable) {
       const ends = props.filletEndpoints;
       items.push(<g key="fillet-endpoints" aria-label="Fillet endpoints" pointerEvents="none">{[{label:'Start',at:ends.start},{label:'End',at:ends.end},...(ends.stations ?? [])].map(({label,at}) => {

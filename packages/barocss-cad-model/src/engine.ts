@@ -8,5 +8,6 @@ export * from './engine/flatten';
 export * from './engine/rematch';
 export * from './engine/refusal';
 export * from './engine/vec3';
+export * from './engine/planeAlongPath';
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';

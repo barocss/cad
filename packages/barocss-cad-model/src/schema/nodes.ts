@@ -30,6 +30,7 @@ import {
 
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
+  planeRef: NonNegativeIntSchema.optional(),
   regions: LoopsSchema.optional(),
   holes: LoopsSchema.optional(),
   on: BodyRefSchema.optional(),
@@ -209,6 +210,8 @@ export const HoleNodeSchema = NodeExtrasSchema.extend({
   axis: AxisSchema.optional(),
   side: z.enum(['min', 'max']).optional(),
   depth: DimSchema.optional(),
+  plane: DocPlaneSchema.optional(),
+  planeRef: NonNegativeIntSchema.optional(),
 });
 
 export const BlindDrillHoleNodeSchema = NodeExtrasSchema.extend({
@@ -488,10 +491,39 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameMemberNodeSchema,
 ]);
 
+const RawNurbsCurveSchema = z.object({
+  degree: z.number().int().min(1).max(5),
+  knots: z.array(FiniteNumberSchema).min(4),
+  controlPoints: z.array(Vec3Schema).min(2).max(64),
+  weights: z.array(PositiveNumberSchema).min(2).max(64),
+}).strict();
+
+export const PlaneAlongPathSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('curve'), curve: RawNurbsCurveSchema }).strict(),
+  z.object({ kind: z.literal('direct'), objectId: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('sketch'), sketch: NonNegativeIntSchema, segment: NonNegativeIntSchema.optional() }).strict(),
+  z.object({ kind: z.literal('skeleton'), skeleton: NonNegativeIntSchema, segment: NonNegativeIntSchema.optional() }).strict(),
+  z.object({ kind: z.literal('edge'), parent: BodyRefSchema, edge: z.string().min(1) }).strict(),
+]);
+
+export const PlaneAlongPathNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('plane-along-path'),
+  name: z.string().optional(),
+  source: PlaneAlongPathSourceSchema,
+  t: FiniteNumberSchema.min(0).max(1).optional(),
+  distanceMm: DimSchema.optional(),
+  fromEnd: z.boolean().optional(),
+  flip: z.boolean().optional(),
+}).refine(
+  node => (node.t !== undefined) !== (node.distanceMm !== undefined),
+  'plane-along-path requires either t or distanceMm, not both',
+);
+
 /** Union of all core parametric feature node schemas. */
 export const CoreModelNodeSchema = z.union([
   SketchNodeSchema,
   OffsetFaceNodeSchema,
+  PlaneAlongPathNodeSchema,
   NonSketchFeatureNodeSchema,
 ]);
 
