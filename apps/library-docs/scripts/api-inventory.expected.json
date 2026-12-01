@@ -8490,7 +8490,7 @@
       "withBeadRetry [value]": "|src/engine/part.ts:function|NIAntcZDphkPOs-d32M3IXGwNs2y-H91koUB0Rb_vJw"
     },
     "@barocss/cad-model ./engine/pivotStock": {
-      "PivotStockMode [type]": "|src/engine/pivotStock.ts:type|0iKj8ucLhjzQOexZXlPycg-qiLQ_Pf6iLvj7fH1nGB4",
+      "PivotStockMode [type]": "|src/engine/pivotStock.ts:type|PFc1IOb7-SfPfVzrko4Y2M0cyP0Pa3ZXse403iVYNtk",
       "followsRotatedPivotStock [value]": "|src/engine/pivotStock.ts:function|OMcG8tBmdR4jG_XkCp8EklsP-lDX_x6W389sOMGCC0g",
       "hasRotatedPivotBinding [value]": "|src/engine/pivotStock.ts:function|BLAsw385TC8jg3BBJcm6jvEJvvEwQGaWzCDTGn6xVbM",
       "pivotPolygonCap [value]": "|src/engine/pivotStock.ts:function|RL8jm7Uxpm1yrlpo0O6YXYOQkZ4Xyyjn8kfsyUOGAGI",
