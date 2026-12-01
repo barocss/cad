@@ -1,9 +1,10 @@
 import { CadNumericPolicy, CadPartError, checkOutput, evaluateCadPart, type CadPartFeature } from '@barocss/cad';
-import type { DocPlane, ModelNode, StudioDoc } from './doc';
-import { featureId } from './ids';
+import type { DocPlane, ModelNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { nativeStraightEdgeMatches } from './nativeStraightEdge';
 
-export type RevolveAxisRef = { version: 1; sourceFeature: string; edge: string; side: number };
+import type { RevolveAxisRef } from '../doc/refTypes';
+export type { RevolveAxisRef } from '../doc/refTypes';
 export type RevolveNode = Extract<ModelNode, { kind: 'revolve' }>;
 type XY = [number, number];
 

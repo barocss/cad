@@ -1,4 +1,4 @@
-import { NODE_EXTRA_FIELDS } from './doc';
+import { NODE_EXTRA_FIELDS } from '../doc/types';
 import { isObj, isVec3 } from '../util/guards';
 
 export const boxShellWalls = [

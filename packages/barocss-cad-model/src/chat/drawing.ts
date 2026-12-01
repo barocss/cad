@@ -3,25 +3,11 @@ import { firstProblem, isRefusal } from '../engine/refusal';
 // The agent's drawing tools (R14.5, O6): the same Auto layout, issue list and tolerance suggestions the Drawing
 // workspace offers, on the document's drawing. Reading tools change nothing; the others change the drawing, which an
 // agent can only propose (`propose` with them as ops; D41): the user accepts it in the studio.
-import { drawingDocument, drawingSource, drawingScopeOf, drawingSourceRevision, checkDrawingScope, changeDrawingScope, drawsMadeOnly, type DrawingScope } from '../drawing/scope';
-import { elementNotes, partElements, withElementNotes, withElements } from '../drawing/elementCallouts';
-import { followedStale, staleText } from '../frames/skeleton';
-import { fitForReview, fitMiss, withFit } from '../drawing/fits';
-import { weldList, type WeldJoint } from '../frames/welds';
-import { evaluatePart } from '../engine/evaluate';
-import { baseBodyFaces, brepsFor } from '../engine/evaluate';
-import type { StudioDoc } from '../engine/doc';
-import { projectViews } from '../drawing/project';
-import { tableContent } from '../drawing/tables';
-import { bomPanelDataOf } from '../bom/bom';
-import type { Bom } from '../bom/core';
-import { drawingHoleCallouts } from '../drawing/callout';
-import { printableCallouts } from '../drawing/printableCallouts';
-import { sectionsCut } from '../drawing/section';
-import { sheetSections } from '../drawing/sheet';
-import { sectionTextClearanceSource, sectionTextClearanceScope } from '../drawing/sectionTextClearanceScope';
-import { threadsOf } from '../app/threads';
-import { fastenerSizesOf } from '../engine/fastenerSizeRows';
+import { checkDrawingScope, changeDrawingScope, drawingScopeOf, type DrawingScope } from '../drawing/scope';
+import { elementNotes, withElementNotes } from '../drawing/elementCallouts';
+import type { StudioDoc } from '../doc/types';
+import { drawingCalloutsOf, drawingInputs, readDrawingInputs } from '../drawing/inputs';
+export { drawingCalloutsOf, drawingInputs };
 import { autoDimensions } from '../drawing/auto';
 import { autoLayout, frontByInformation } from '../drawing/layout';
 import { reorient } from '../drawing/reorient';
@@ -29,7 +15,7 @@ import { forSheet, mergeSheet, sheetCount, sheetName, sheetSize } from '../drawi
 import { autoLayoutSheets, setIssuesOn, sheetsIssues } from '../drawing/sheetSet';
 import { applyFix, drawingIssues, fixRound, fixRoundsOutcome, fixRoundsStart, issueContext, type DrawingFix, type DrawingIssue, type DrawingIssueCode, type SheetInputs } from '../drawing/issues';
 import { acceptAll, applySuggestion, toleranceSuggestions } from '../drawing/tolerance';
-import { precisionOk, readDrawing, sectionsOf, VIEW_IDS, type DrawingSettings, type ViewId } from '../drawing/types';
+import { precisionOk, readDrawing, VIEW_IDS, type DrawingSettings, type ViewId } from '../drawing/types';
 import { INCH_FRACTION_DENOMINATORS, inchFractionOk } from '../drawing/standard';
 import { SCALES, scaleLabel } from '../drawing/views';
 import { DRAWING_DIMENSIONS, DRAWING_TOLERANCE_STACK, STACK_READ_TOOLS, isStackRead, readDrawingStack } from './drawingToleranceStack';
@@ -71,78 +57,6 @@ export const DRAWING_TOOLS = [
     input_schema: { type: 'object', properties: { ...manufacturingDrawingProperties, scope: { oneOf: [{ type: 'object', properties: { kind: { const: 'part' }, part: { type: 'string' }, body: { type: 'object', properties: { key: { type: 'string' }, feature: { type: 'string' }, kind: { enum: ['extrude', 'revolve'] } }, required: ['key', 'feature', 'kind'], additionalProperties: false } }, required: ['kind'], additionalProperties: false }, { type: 'object', properties: { kind: { const: 'assembly' } }, required: ['kind'], additionalProperties: false }] }, sheet: { type: 'string', enum: ['A4', 'A3'] }, scale: { anyOf: [{ type: 'number' }, { type: 'string', enum: ['auto'] }] }, projection: { type: 'string', enum: ['third', 'first'] }, standard: { type: 'string', enum: ['iso', 'asme', 'none'] }, front: { type: 'string', enum: ['y-', 'x+', 'y+', 'x-'] }, views: { type: 'array', items: { type: 'string', enum: ['front', 'top', 'right', 'iso'] } }, tolerancing: { type: 'string', enum: ['plus-minus', 'geometric'] }, title: { type: 'string' }, units: { type: 'string', enum: ['mm', 'inch'] }, dual: { type: 'boolean' }, precision: { type: 'object', properties: { mm: { type: 'integer' }, inch: { type: 'integer' } }, additionalProperties: false }, inchFraction: { anyOf: [{ type: 'integer', enum: [2, 4, 8, 16, 32, 64] }, { type: 'string', enum: ['none'] }] } }, additionalProperties: false },
   },
 ];
-
-/** What the drawing is built from: the part's views, its drawing settings, callouts, threads and sections (O148 X1). */
-export function drawingInputs(doc: StudioDoc, settings: DrawingSettings = readDrawing(doc.drawing)): SheetInputs | string {
-  return readDrawingInputs(doc, settings);
-}
-
-type DrawingReadInputs = SheetInputs & { fitForReview(edge: string, diameter: number): string | undefined };
-
-function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, includeBom = true): DrawingReadInputs | string {
-  const sourceDoc = doc;
-  let authored = doc;
-  try { authored = drawingSource(doc, settings); doc = drawingDocument(doc, settings); } catch (cause) { return String(cause instanceof Error ? cause.message : cause); }
-  // (O174: a part's drawing is what the part makes — its bought elements out of its views and sections; an assembly's keeps
-  // them, and a sheet with balloons, O175.)
-  const made = drawsMadeOnly(settings);
-  const selectedScope = drawingScopeOf(settings);
-  const b = brepsFor(doc, { made, ...(selectedScope.kind === 'part' && selectedScope.body ? { body: selectedScope.body } : {}) });
-  if ('error' in b) return `The part could not be evaluated: ${b.error}`;
-  const r = projectViews(b.breps, b.prefixes, { tangentEdges: !!settings.tangent, ...(settings.orientation ? { orientation: settings.orientation } : {}) });
-  if (!r.ok) return r.empty ? 'There is no body to draw yet.' : `The views could not be projected: ${r.error}`;
-  const sections = sheetSections(sectionsCut(doc, sectionsOf(settings), settings.orientation, made)), elements = partElements(doc);
-  let bom: Bom | undefined;
-  try { if (includeBom) bom = bomOf(doc, settings); }
-  catch (cause) {
-    if (!isRefusal(cause, 'BOM_EVALUATION')) throw cause;
-    return cause.message;
-  }
-  const scope = drawingScopeOf(settings), source = drawingSourceRevision(scope.kind === 'assembly' ? doc : authored, scope);
-  // The projected BRep and the unfiltered part evaluation must agree on one made native body.
-  let svgSectionTextClearance = false;
-  if (sections.length && sectionTextClearanceSource(sourceDoc, settings) && b.breps.length === 1
-    && b.breps[0].bodies.length === 1 && b.breps[0].bodies[0].kind === 'solid') {
-    const evaluated = evaluatePart(doc, 0, 8, 'read');
-    svgSectionTextClearance = evaluated.ok && sectionTextClearanceScope(sourceDoc, doc, settings, evaluated.bodies);
-  }
-  const holes = drawingHoleCallouts(doc, r.views);
-  return { views: r.views, settings, fitForReview: (edge, diameter) => fitForReview(doc, edge, diameter), locationOwner: holes.owner, fastenerSizes: fastenerSizesOf(doc), elements, callout: Object.assign(withElements(doc, withFit(doc, holes.callout), elements), { holeKind: holes.holeKind, patternQuantity: holes.patternQuantity, stalePatternSpacing: holes.stalePatternSpacing }), fitMiss: fitMiss(doc), followedChanged: followedStale(authored).map(staleText), meta: { svgSectionTextClearance, title: settings.title ?? 'part', date: new Date().toISOString().slice(0, 10), source, threads: threadsOf(doc.nodes, fastenerSizesOf(doc)), tableContent: (tb, context) => tableContent(tb, { doc: tb.from === 'fits' ? sourceDoc : doc, ...(bom ? { bom } : {}), ...(context ? { drawing: { ...context, wholeSettings: readDrawing(sourceDoc.drawing) } } : {}) }), ...(settings.weldSymbols ? { welds: weldJointsOf(doc) } : {}), ...(bom ? { bom } : {}), ...(bom && settings.balloons ? { bodyFaces: baseBodyFaces(doc) } : {}) }, ...(sections.length ? { sections } : {}) };
-}
-
-const isCircularDimension = (dimension: DrawingSettings['dimensions'][number]) => dimension.kind === 'diameter' || dimension.kind === 'radius';
-
-/** Read the printable marks for all authored callouts from one drawing projection. */
-export function drawingCalloutsOf(doc: StudioDoc) {
-  const settings = readDrawing(doc.drawing);
-  if (!settings.dimensions.some(isCircularDimension)) return [];
-  const inputs = readDrawingInputs(doc, settings, false);
-  if (typeof inputs === 'string') return { error: inputs };
-  const scope = drawingScopeOf(settings);
-  return Array.from({ length: sheetCount(settings) }, (_, index) => {
-    const local = { ...forSheet(settings, index), scope };
-    if (!local.dimensions.some(isCircularDimension)) return [];
-    const sheet = issueContext({ ...inputs, settings: local }).sheet;
-    const fits = new Map<string, string>();
-    for (const resolved of sheet.dimensions) {
-      if (!resolved.ok || resolved.kind !== 'diameter') continue;
-      const fit = inputs.fitForReview(resolved.dim.edge, resolved.value);
-      if (fit) fits.set(JSON.stringify([resolved.dim.id, resolved.dim.view]), fit);
-    }
-    return printableCallouts(sheet).map(callout => {
-      const fit = fits.get(JSON.stringify([callout.id, callout.view]));
-      return { ...callout, sheet: index + 1, sheetName: sheetName(settings, index), ...(fit ? { fit } : {}) };
-    });
-  }).flat();
-}
-
-/** O147 B2: the BOM, when a table or the balloons read it (each document evaluated on its own, synchronously). */
-function bomOf(doc: StudioDoc, settings: DrawingSettings): Bom | undefined {
-  if (!settings.balloons && !(settings.tables ?? []).some(t => t.from === 'bom')) return undefined;
-  return bomPanelDataOf(doc, d => evaluatePart(d, 0, 8, 'read'), settings.title ?? 'part').bom;
-}
-/** FRd2 (O119): the frame's weld joints for the symbols (the part evaluated for its members). */
-function weldJointsOf(doc: StudioDoc): readonly WeldJoint[] { const e = evaluatePart(doc, 0); return e.ok ? weldList(doc, e.bodies).joints : []; }
 
 type Outcome = { doc: StudioDoc; content: Record<string, unknown>; changed: boolean; summary: string } | { error: string };
 

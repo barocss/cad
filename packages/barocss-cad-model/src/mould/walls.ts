@@ -5,7 +5,7 @@
 // face out on one side). Bosses are an outer and an inner exact cylinder on one axis. Inside corners are concave
 // fillets (exact cylinders around less than half a turn, facing their axis) and sharp concave edges between planes.
 // Thick sections are where the local thickness passes the nominal over the adjacent-wall ratio.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { wallSamples } from '../analysis/analysis';

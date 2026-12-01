@@ -1,6 +1,6 @@
 import { surfaceDomain, type Curve } from '@barocss/cad';
 import { sweepPath } from '../app/profileCommands';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { DirectGeometry, DirectObject } from '../engine/direct';
 import { loadDirect } from '../engine/directModule';
 import { digestOf } from '../util/digest';

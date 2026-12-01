@@ -8,7 +8,7 @@
 // mates unmet, a part joined to nothing, a loop — or a key the tree lacks folds rigid, and the problem is reported by
 // `instanceJointsOf`, never dropped. v1: the joints of the immediate sub-assembly only; a deeper sub-assembly's own
 // occurrences keep their own `joints`. Cam couplings inside are read (a follower takes its leader's value); gear pairs are not built here, so a gear's follower holds its pose.
-import type { PartInstance, StudioDoc } from '../engine/doc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { clean, eulerOf, placementOf, type Mat3 } from '../engine/placement';
 import { BASE } from './mates';

@@ -9,7 +9,8 @@ import { readConnector, validateBallOptions, validateFastenedOptions, validateUn
 import { checkPartDelete } from '../frames/skeleton';
 import { firstProblem } from '../engine/refusal';
 import { tslotInterfaces } from '../frames/interfaces';
-import { placedBase, placedDoc, type PartInstance, type StudioDoc } from '../engine/doc';
+import { placedBase, placedDoc } from '../engine/placedDoc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import { placeBody, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { tableOf, tablesFor, withDatums } from '../assembly/faces';
 import { hostOf, nestedParts, occurrenceProblem, splitPart } from '../engine/occurrences';

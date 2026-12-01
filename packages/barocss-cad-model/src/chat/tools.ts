@@ -2,7 +2,7 @@
 // the HUD and built by the same `build`), raw feature nodes for what has no command (sketched profiles,
 // revolves, sweeps, lofts), the feature editor's fields, delete, measure, select and a part summary.
 // Each change is evaluated by the engine before it is kept; the result is what the model reads back.
-import { type DocPlane, type PartInstance, type StudioDoc } from '../engine/doc';
+import type { DocPlane, PartInstance, StudioDoc } from '../doc/types';
 type Vec3T = [number, number, number];
 import { CAGE_TOOL_NAMES, runCageTool } from './cageTools';
 import { DRAWING_TOOL_NAMES, runDrawingTool } from './drawing';

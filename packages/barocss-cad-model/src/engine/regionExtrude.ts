@@ -2,7 +2,7 @@ import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { loopOf } from '../sketch/loops';
 import { xyPlane } from '../sketch/plane';
 import { resolveSketchDims } from '../sketch/reopen';
-import { NODE_EXTRA_FIELDS, type ModelNode, type RegionExtrudeNode, type SketchNode } from './doc';
+import { NODE_EXTRA_FIELDS, type ModelNode, type RegionExtrudeNode, type SketchNode } from '../doc/types';
 import { refusal } from './refusal';
 
 const recipeFields = new Set(['kind', 'sketch', 'sourceFeature', 'plane', 'boundary', 'height']);

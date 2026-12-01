@@ -1,6 +1,6 @@
 import { CadNumericPolicy, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, type Brep, type CadPartFeature, type CadPartOutput, type Point } from '@barocss/cad';
-import type { BodyRef, Dim, ModelNode, StudioDoc } from './doc';
-import { featureId } from './ids';
+import type { BodyRef, Dim, ModelNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import type { Sig } from './references';
 import { refusal } from './refusal';
 

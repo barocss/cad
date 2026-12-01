@@ -1,5 +1,4 @@
-/** Authored opt-in only. Participants and owned geometry are computed for each evaluation. */
-export interface BeadOwnership { version: 1; policy: 'equal-length' }
+export type { BeadOwnership } from '../doc/rowTypes';
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** The same refusal for a file, a tool input and a direct evaluation. Undefined means absent. */

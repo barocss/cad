@@ -1,8 +1,8 @@
 import { type Ctx } from '../../app/commands';
 import { extrudeEndFaceValues } from '../../app/extrudeEndFacePick';
 import { extrudeCommand } from '../../app/profileCommands';
-import { type StudioDoc } from '../../engine/doc';
-import { featureId } from '../../engine/ids';
+import type { StudioDoc } from '../../doc/types';
+import { featureId } from '../../doc/ids';
 import { isRefusal } from '../../engine/refusal';
 import { resolveNames } from '../names';
 import { accept, checkValues, fail, type CallOptions, type ChatState, type Evaluate, type ToolOutcome } from '../toolKit';

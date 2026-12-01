@@ -4,11 +4,11 @@
 // document's revision), with a manifest of every file's SHA-256 and what is still open. No price: prices are the
 // moulder's. Open — an unstated material, quantity, pull or finish, a failing rule — is said, and the package is not
 // called complete while anything is.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { exportStudioStep, type BodyResult } from '../engine/evaluate';
 import { lookOf, partMaterial } from '../app/bodies';
 import { massBoundOf, massProperties } from '../analysis/analysis';
-import { materialData, processProfile } from '../library/materials';
+import { materialData, processProfile } from '../doc/materials';
 import { printability, type PrintabilityReport } from '../print/rules';
 import { documentRevision } from '../team/bundle';
 import { sha256Hex } from '../util/digest';

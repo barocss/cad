@@ -1,12 +1,12 @@
 import { sewSpec, type RawNurbsSurface } from '@barocss/cad/api';
-import type { Ctx } from '../app/commands';
-import type { ModelNode } from './doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { directNow } from './directModule';
 import { refusal } from './refusal';
 
 export const SEW_TOLERANCE_LABEL = 'Tolerance (0: automatic)';
 
 export interface SewSnapshot { surfaces: readonly RawNurbsSurface[]; names: readonly string[] }
+export interface SewSnapshotContext { readonly doc: StudioDoc; readonly direct?: readonly string[]; readonly sewSnapshot?: SewSnapshot }
 const fail = (message: string): never => { throw refusal('VALUE', `Sew: ${message}`); };
 
 function capture(snapshot: SewSnapshot): SewSnapshot {
@@ -23,7 +23,7 @@ function capture(snapshot: SewSnapshot): SewSnapshot {
 }
 
 /** Capture whole supports in selection order, without live source references. */
-export function sewSnapshot(ctx: Pick<Ctx, 'doc' | 'direct' | 'sewSnapshot'>): SewSnapshot {
+export function sewSnapshot(ctx: SewSnapshotContext): SewSnapshot {
   if (ctx.sewSnapshot) return capture(ctx.sewSnapshot);
   const ids = ctx.direct;
   if (!ids || ids.length < 2 || ids.length > 64 || new Set(ids).size !== ids.length) return fail('pick 2 to 64 distinct whole surfaces.');

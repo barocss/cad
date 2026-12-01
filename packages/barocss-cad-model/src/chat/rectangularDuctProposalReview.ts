@@ -3,10 +3,11 @@ import {
   type Brep, type BrepEdge, type Point,
 } from '@barocss/cad';
 import { sweepPath } from '../app/profileCommands';
-import { withNode, type ModelNode, type SketchNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { ModelNode, SketchNode, StudioDoc } from '../doc/types';
 import { loadDirect } from '../engine/directModule';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor, featureId } from '../engine/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
 import { isObj } from '../util/guards';

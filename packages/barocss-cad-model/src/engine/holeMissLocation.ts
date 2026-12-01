@@ -1,6 +1,6 @@
 import { CadPartError } from '@barocss/cad';
-import { holeCentres, HOLE_PLANE, type StudioDoc } from './doc';
-import { featureId } from './ids';
+import { holeCentres, HOLE_PLANE, type StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import type { FriendlyError } from './errors';
 
 /** Enrich only a native miss owned by this evaluation's authored hole and exact expanded copy. */

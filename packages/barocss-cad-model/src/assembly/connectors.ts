@@ -4,14 +4,8 @@ import type { MateFace, MateRef } from './mates';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { isRefusal, refusal } from '../engine/refusal';
 
-export interface Connector {
-  point?: 'centre' | 'start' | 'mid' | 'end' | 'apex';
-  offset?: Vec3;
-  /** Degrees about local Z, after flip. */
-  turn?: number;
-  /** Reverse Z by a half turn about X, before turn and offset. */
-  flip?: boolean;
-}
+import type { Connector } from '../doc/domainTypes';
+export type { Connector } from '../doc/domainTypes';
 export interface ConnectorFrame { kind: 'frame'; point: Vec3; normal: Vec3; x: Vec3 }
 const POINTS = ['centre', 'start', 'mid', 'end', 'apex'];
 const KEYS = ['point', 'offset', 'turn', 'flip'];

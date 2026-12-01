@@ -3,7 +3,7 @@
 // "generator" (an arc's circle, or a vertex as a circle of radius 0); the hull is the upper envelope of the sources' support functions
 // (+ the offset, which grows every generator's radius alike), so its outline is arcs of the winning generators joined by the common
 // outer tangents where the winner changes. Closed-form crossings and support values, no sampling.
-import type { LoopSegment, SketchBand, SketchNode } from '../engine/doc';
+import type { LoopSegment, SketchBand, SketchNode } from '../doc/types';
 import type { SketchShape, SketchState } from './types';
 import { loopOf, shapeNode } from './loops';
 import { tagsOf, withIds } from './entityIds';

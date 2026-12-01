@@ -2,7 +2,7 @@
 // opening cut there, the row's mating body seated in it, and the row's keep-out in front of it written to the part's
 // keep-outs (A6.3), where the part's bodies are checked against it.
 import { connectorFrame, connectorKeepOut } from '@barocss/cad';
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import type { Keepout, ReferenceSet } from '../engine/schema/references';
 import type { Command, Ctx } from './commands';
 

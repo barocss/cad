@@ -2,7 +2,7 @@
 // ids in id form (versions/idForm.ts), so a feature inserted early does not show every later one as edited; parameters
 // and configurations by name; mates, placed parts and the other listed records by id; every other field by name. The
 // geometry's difference is the worker's (chat/proposalDiff.ts), shown in the viewport.
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { canonical } from '../util/revision';
 import { idFormOf, nodeKey, withoutSigs } from './idForm';
 

@@ -2,7 +2,7 @@
 import { isCurrentRequirement, requirementEvidenceOf } from '../chat/requirementEvidence';
 import { expectedOf, checkSpec } from '../chat/spec';
 import { acceptProposal, runTool, type ChatState, type Evaluate } from '../chat/tools';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { EvalResult } from '../engine/evaluate';
 import type { Requirement } from '../engine/schema/spec';
 import { digestOf } from '../util/digest';

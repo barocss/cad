@@ -3,7 +3,7 @@
 // (chat/assembly.ts): its base on a flat face at a point, facing out of it, its rules checked against the wall measured
 // there. A refusal is the core's sentence, its bracketed code kept (§6), else LIBRARY_PART.
 import { BarocssError, bracketedCode, refuse, type Vec3 } from '@barocss/cad/api';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { faceTableOf } from '../assembly/faces';
 import { addLibraryPartToBody } from '../library/libraries';
 import { bodiesOf } from './core';

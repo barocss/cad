@@ -1,6 +1,7 @@
-import { prefixDoc, type StudioDoc } from './doc';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from './evaluate';
-import { bodyKeyFor, featureId, featureIdsOf } from './ids';
+import { bodyKeyFor, featureId, featureIdsOf } from '../doc/ids';
 import { referencesOf, type Problem } from './references';
 import { heldFinishGroupProblems, isHeldConstantFinishGroup } from './heldFinishGroup';
 import { independentExtrusionProfile } from './independentExtrusion';

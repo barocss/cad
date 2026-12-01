@@ -1,10 +1,10 @@
 // Every document of an assembly evaluated once (R4 C2: the BOM panel's and the BOM agent's walks, the same code,
 // gathered): the document, then each placed part's, depth first, a document met again not evaluated again. A
 // part with a linked bearing housing must evaluate, or its refusal is thrown as the BOM's.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { EvalResult } from '../engine/evaluate';
 import { bearingHousingRef } from '../engine/bearingContext';
-import type { Evaluate } from '../chat/toolKit';
+import type { Evaluate } from '../engine/evalMemo';
 import { refusal } from '../engine/refusal';
 import { cutDocOf } from './cuts';
 

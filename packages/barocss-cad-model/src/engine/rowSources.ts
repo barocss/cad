@@ -1,13 +1,12 @@
 // File evidence is separate from strict domain rows. A receipt is valid only for the exact row digest.
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { canonical } from '../util/revision';
 import { sha256Hex } from '../util/digest';
 import { isPersonRowFiles, ROWS_NOT_FROM_PERSON, type PersonRowFiles, type RowFileSource } from './rowFiles';
 
-import type { RowKind } from './rowDefinitions';
+import type { RowKind, RowSupply } from '../doc/rowTypes';
 import { coded } from './refusal';
-export { ROW_KINDS, type RowKind } from './rowDefinitions';
-export interface RowSupply { kind: RowKind; id: string; row?: number; file: RowFileSource; fingerprint: string }
+export { ROW_KINDS, type RowKind, type RowSupply } from '../doc/rowTypes';
 export type SuppliedRowDoc = StudioDoc & { rowSources?: { version: 1; rows: RowSupply[] } };
 // Permission to use a value is conversation-scoped. Its file evidence is target-scoped below.
 const authorized = new WeakMap<PersonRowFiles, Set<string>>();

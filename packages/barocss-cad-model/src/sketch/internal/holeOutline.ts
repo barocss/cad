@@ -1,4 +1,4 @@
-import type { HoleOutline, LoopSegment } from '../../engine/doc';
+import type { HoleOutline, LoopSegment } from '../../doc/types';
 import { arcOf, inferTangents, outlineSegments, type P2 } from '../profile';
 
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);

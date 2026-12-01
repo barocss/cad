@@ -1,7 +1,7 @@
 import { measureCurveCurvature, type EdgeCurvatureMeasurement } from './edgeCurvature';
 import { measureBrepEdgeContinuity, type BrepEdgeContinuityResult } from '@barocss/cad';
 import { partBreps } from './evaluate';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import type { DisplayEdge } from './mesh';
 
 export interface ContinuityEdge {

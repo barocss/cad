@@ -1,7 +1,8 @@
 import { CadNumericPolicy, checkBrep, faceGeometry, type Brep, type BrepFace, type Point } from '@barocss/cad';
-import { dropStaleMade, type StudioDoc } from '../engine/doc';
+import { dropStaleMade } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import type { Op, Proposal } from '../engine/schema/proposals';
 import { digestOf, requirementEvidenceRevision } from '../util/digest';
 import { isObj } from '../util/guards';

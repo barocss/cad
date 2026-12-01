@@ -1,4 +1,4 @@
-import type { FaceEndExtrudeNode } from '../engine/doc';
+import type { FaceEndExtrudeNode } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { Ctx, FaceSel, Values } from './commands';
 

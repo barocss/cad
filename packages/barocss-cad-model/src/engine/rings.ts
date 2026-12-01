@@ -2,12 +2,13 @@
 // gives it — the shaft's diameter, the groove's diameter and width — each row citing its source or marked an estimate,
 // none built in. A ring naming a row is checked against it by the kernel (ringSolid: the step's and the groove's sizes);
 // a ring with no row stays an estimate, said so. A row a ring uses stays (remove the ring first).
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 import { inheritedRowUsed } from './rowUsage';
 import { firstProblem, problem, type Problem } from './refusal';
 
-export interface StudioRingRow { id: string; designation?: string; shaftDiameter: number; grooveDiameter: number; grooveWidth: number; source?: string; estimate?: true }
+import type { StudioRingRow } from '../doc/rowTypes';
+export type { StudioRingRow } from '../doc/rowTypes';
 const FIELDS = new Set(['id', 'designation', 'shaftDiameter', 'grooveDiameter', 'grooveWidth', 'source', 'estimate']);
 const size = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 

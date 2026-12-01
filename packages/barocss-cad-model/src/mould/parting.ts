@@ -6,7 +6,7 @@
 // mesh edge's crossing bisected on the exact normal). Its pieces are chained into loops. A straddling face is split
 // along that isocline to mould as two halves by `splitStraddles` (tooling.ts: a `split-face` node, the kernel's D149);
 // here it is only reported, and the person can instead put the whole face in one half.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { draftField, exactNormals } from './draft';

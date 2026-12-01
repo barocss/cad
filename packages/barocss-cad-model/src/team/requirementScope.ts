@@ -1,6 +1,6 @@
 import { materialLooksDocOf } from '../assembly/looks';
 import { cutsOf } from '../engine/assemblyCut';
-import type { PartInstance, StudioDoc } from '../engine/doc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import { splitPart } from '../engine/occurrences';
 import { resolveShopRows, resolveShopTree } from '../engine/shopRows';
 

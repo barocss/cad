@@ -1,0 +1,146 @@
+// Pure document-level schema types for barocss-cad-model.
+import type { BearingRow, CadLibraryManifest, ConnectorRow, DriveRow, ORingRow } from '@barocss/cad';
+import type { BodyLook, BodyRef, DocPlane, DrivenSketchNode, FrameSectionRow, FrameStockRow, InstanceLook, ModelNode, NodeExtras, RoundedRectangleInsetNode, SketchNode, StockRow } from './nodeTypes';
+import type { DirectGeometry, RenderSettings } from './renderTypes';
+import type { DrawingSettings } from './drawingTypes';
+import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, Variability } from './workflowTypes';
+import type { BaselineLog, EcrLog, Interfaces, Mate, ReferenceSet, Requirement, RobotSettings } from './domainTypes';
+import type { BeadOwnership, RowSupply, StudioCastingRuleRow, StudioFastenerRow, StudioFastenerSizeRow, StudioFits, StudioMountRow, StudioRingRow } from './rowTypes';
+
+export * from './nodeTypes';
+
+/** A drawing's reference underlay (O68): polylines and texts in its plane's coordinates (mm). */
+export interface DocUnderlay { id: string; name: string; plane?: DocPlane; draft?: string; hidden?: boolean; polylines: [number, number][][]; texts: { at: [number, number]; text: string; height: number; angle: number }[]; counts: Record<string, number> }
+/** Saved print display controls. Omitted values remain omitted; they do not author a build direction. */
+export interface PrintPreviewSettings {
+  version: 1;
+  /** Zero-based layer index, independent of the current display's layer count. */
+  layer?: number;
+  /** The layer height, mm; absent keeps the existing 0.2 mm estimate. */
+  layerHeight?: number;
+  supports?: boolean;
+  printed?: boolean;
+}
+/** A fixed-topology route bound to one translated virtual tie, in world millimetres. */
+export interface RouteBundleMember {
+  id: string;
+  curveObjectId: string;
+  sourceKey: string;
+  geometryId: string;
+  handleKey: string;
+  sourceRevision: string;
+  sourceCanonical: string;
+  offsetMM: [number, number, number];
+  sweepFeatureId: string;
+  profileFeatureId: string;
+}
+export interface RouteBundle {
+  id: string;
+  version: 1;
+  kind: 'two-open-curves-one-translation-tie';
+  frame: 'world-mm';
+  tie: { id: string; anchorMM: [number, number, number] };
+  members: [RouteBundleMember, RouteBundleMember];
+}
+export interface StudioDoc {
+  format: 'barocss-cad-model';
+  /** 4: explicit route bundles; 3: stable body keys (schema 1 and 2 files are refused on read, D365). */
+  schema: 3 | 4;
+  /** The next feature serial to hand out (`n<nextId>`): ids are never used twice, see doc/ids.ts. */
+  nextId?: number;
+  units: 'mm';
+  parameters: Record<string, number>;
+  /** Conversation file evidence, separate from strict row source/estimate fields. */
+  rowSources?: { version: 1; rows: RowSupply[] };
+  libraries?: { library: CadLibraryManifest; authoredBy: 'agent' | 'person'; confirmed?: boolean }[];
+  process?: string;
+  printer?: string;
+  print?: { direction: [number, number, number] };
+  printPreview?: PrintPreviewSettings;
+  mould?: { version: 1; pull?: [number, number, number]; finish?: string; sides?: Record<string, '+' | '-'> };
+  machining?: { version: 1; stock?: StockRow[]; allowance?: number };
+  casting?: { version: 1; machined?: string[]; machiningAllowance?: number; shrink?: number; gate?: [number, number, number] };
+  fits?: StudioFits;
+  bearings?: { version: 1; rows: BearingRow[] };
+  orings?: { version: 1; rows: ORingRow[] };
+  drives?: { version: 1; rows: DriveRow[] };
+  connectors?: { version: 1; rows: ConnectorRow[] };
+  rings?: { version: 1; rows: StudioRingRow[] };
+  fasteners?: { version: 1; rows: StudioFastenerRow[] };
+  fastenerSizes?: { version: 1; rows: StudioFastenerSizeRow[] };
+  castingRules?: { version: 1; rows: StudioCastingRuleRow[] };
+  mounts?: { version: 1; rows: StudioMountRow[] };
+  frames?: { version: 1; stock?: FrameStockRow[]; kerf?: number; beadOwnership?: BeadOwnership; sections?: FrameSectionRow[]; welds?: { joint: string; kind?: 'fillet' | 'butt'; size?: number; allRound?: boolean; inner?: boolean; notes?: string }[] };
+  configurations?: Record<string, Record<string, number>>;
+  variability?: Variability;
+  pendingParts?: Record<string, { doc: StudioDoc; rev: string; name: string }>;
+  nodes: ModelNode[];
+  outputs: Record<string, BodyRef>;
+  render?: RenderSettings;
+  direct?: DirectGeometry;
+  routeBundles?: RouteBundle[];
+  instances?: PartInstance[];
+  drawing?: DrawingSettings;
+  bodies?: Record<string, BodyLook>;
+  mates?: Mate[];
+  instancePatterns?: InstancePattern[];
+  assemblyCuts?: AssemblyCut[];
+  assemblySteps?: AssemblyStep[];
+  robot?: RobotSettings;
+  underlays?: DocUnderlay[];
+  brief?: Brief;
+  questions?: QuestionLog;
+  references?: ReferenceSet;
+  drafts?: DraftSet;
+  interfaces?: Interfaces;
+  ecrs?: EcrLog;
+  baselines?: BaselineLog;
+  requirements?: Requirement[];
+  proposals?: Proposal[];
+  history?: HistoryEntry[];
+}
+
+/** A copy of another part placed by a rotation (degrees about X, then Y, then Z, through the origin) and a move. */
+export interface PartInstance {
+  id: string; name: string;
+  doc: StudioDoc;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  hidden?: boolean;
+  grounded?: boolean;
+  part?: { id: string; rev: string; source?: string };
+  joints?: Record<string, number>;
+  looks?: Record<string, InstanceLook>;
+  pattern?: { id: string; k: number };
+  savedPlacement?: { position: [number, number, number]; rotation: [number, number, number] };
+}
+
+export type InstancePattern = { id: string; seed: string; count: number; skip?: number[] }
+  & ({ kind: 'linear'; dir: [number, number, number]; spacing: number } | { kind: 'circular' | 'circular-fixed'; origin: [number, number, number]; axis: [number, number, number]; angle: number });
+
+export interface AssemblyCut {
+  id: string; name?: string;
+  profile: { kind: 'circle'; radius: number } | { kind: 'rectangle'; w: number; d: number };
+  at: [number, number, number]; dir: [number, number, number];
+  depth: number | 'through';
+  targets: string[];
+}
+
+export interface AssemblyStep {
+  id: string; name: string; note?: string;
+  add: string[];
+  view?: { eye: [number, number, number]; target: [number, number, number]; up: [number, number, number] };
+  explode?: number;
+}
+
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
+
+export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });
+
+export const isSketchNode = (node: ModelNode): node is (SketchNode | DrivenSketchNode | RoundedRectangleInsetNode) & NodeExtras =>
+  node.kind === 'sketch' || node.kind === 'driven-sketch' || node.kind === 'rounded-rectangle-inset';
+export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton';
+
+/** The refusals of a frame's following geometry. */
+export type FrameGeometryCode = 'FRAME_SKELETON_UNKNOWN' | 'FRAME_SKELETON_POINT' | 'FRAME_SKETCH_UNKNOWN' | 'FRAME_SKETCH_CURVED' | 'FRAME_PART_SCOPE' | 'FRAME_PART_UNKNOWN' | 'FRAME_PART_FEATURE_GONE';

@@ -1,4 +1,5 @@
-import { withNode, type Axis } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { Axis } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { centreOf, refOf, selectedBodies } from './bodyRef';
 import type { Command, Ctx } from './commands';

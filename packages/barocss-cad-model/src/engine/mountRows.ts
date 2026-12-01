@@ -5,37 +5,12 @@
 // rolling bearing: it may name a bearings row (R12c.4's envelope), whose bore must be the unit's shaft. The mount
 // command (app/mounts.ts) cuts what a row says into the face. A row says how a part is mounted, not what it can do
 // (ratings stay the actuator catalogue's). (Unreleased: a document without these rows has none — owner, 2026-10-23.)
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 import { firstProblem, problem, type Problem } from './refusal';
 
-export type MountType = 'motor' | 'servo' | 'bearing-unit';
-export type MountHoles =
-  /** Four holes on a square, `spacing` apart (a NEMA flange). */
-  | { pattern: 'square'; spacing: number; diameter: number }
-  /** Four holes on a rectangle, [along, across] apart (a servo's tabs, a pillow block's base). */
-  | { pattern: 'rect'; spacing: [number, number]; diameter: number }
-  /** `count` holes on a circle of diameter `pcd`, the first at `start` from the face's first axis. */
-  | { pattern: 'circle'; pcd: number; count: number; diameter: number; start?: number };
-export const MOUNT_FIELDS = ['holes', 'pilot', 'pilotDepth', 'shaft', 'shaftOffset', 'shaftHeight', 'body', 'clearance', 'bearing'] as const;
-type MountField = typeof MOUNT_FIELDS[number];
-export interface StudioMountRow {
-  id: string; type: MountType; designation?: string;
-  holes: MountHoles;
-  /** The register (spigot) on the mounting face, and how far it stands out (mm). */
-  pilot?: number; pilotDepth?: number;
-  /** The shaft's diameter, where it stands from the pattern's centre ([along, across], mm), and its axis above the face. */
-  shaft: number; shaftOffset?: [number, number]; shaftHeight: number;
-  /** A servo's body ([along, across], mm), centred on the pattern: cut through the face. */
-  body?: [number, number];
-  /** Added all round to the pilot, shaft and body cut-outs (mm). */
-  clearance: number;
-  /** A bearing unit's insert: a bearings row id (its bore must be shaft). */
-  bearing?: string;
-  source?: string; estimate?: true;
-  fieldSources?: Partial<Record<MountField, string>>;
-  unchecked?: MountField[];
-}
+import { MOUNT_FIELDS, type MountHoles, type StudioMountRow } from '../doc/rowTypes';
+export { MOUNT_FIELDS, type MountHoles, type MountType, type StudioMountRow } from '../doc/rowTypes';
 /** The limits a row is checked against (mm; a count of holes). */
 export const MOUNT_LIMITS = { hole: [1, 30], clearance: [0, 5], circleCount: [2, 12], length: 2000 } as const;
 const FIELDS: ReadonlySet<string> = new Set(['id', 'type', 'designation', ...MOUNT_FIELDS, 'source', 'estimate', 'fieldSources', 'unchecked']);

@@ -3,7 +3,7 @@ import { OUTPUT_TOOLS } from './outputDefinitions';
 import { requirementEvidenceOf } from './requirementEvidence';
 export { OUTPUT_TOOLS, OUTPUT_TOOL_NAMES } from './outputDefinitions';
 import type { Evaluate } from './tools';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { resolveShopRows, resolveShopTree, provenanceOfTree } from '../engine/shopRows';
 import { bomPanelData, purchaseCsv } from '../bom/bom';

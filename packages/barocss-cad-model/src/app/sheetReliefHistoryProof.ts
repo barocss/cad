@@ -1,6 +1,7 @@
 import { checkBrep, flatPatternOf, massPropertiesOf } from '@barocss/cad';
-import { prefixDoc, type StudioDoc } from '../engine/doc';
-import { bodyKeyFor } from '../engine/ids';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
+import { bodyKeyFor } from '../doc/ids';
 import { bodyMesh } from '../engine/mesh';
 import { partSnapshot } from '../engine/part';
 import { toSig } from '../engine/references';

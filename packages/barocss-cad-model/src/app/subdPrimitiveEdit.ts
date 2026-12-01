@@ -1,4 +1,5 @@
-import { prefixDoc, type StudioDoc, type ModelNode } from '../engine/doc';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc, ModelNode } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
 import { primitives } from './primitives';

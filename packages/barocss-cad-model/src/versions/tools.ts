@@ -3,7 +3,7 @@
 // project; without one, a log kept for the session, as checkpoints are). Each is the version model's verb
 // (versions/*.ts); a document it gives is taken as any change is (accept: evaluated, hard requirements kept). A merge's
 // conflicts come back as data, for the agent to merge again with an answer for each.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { splitPart } from '../engine/occurrences';
 import { accept, fail, json, type ChatState, type PartHandler, type CallOptions, type ToolOutcome } from '../chat/toolKit';
 import { BarocssError } from '@barocss/cad/api';

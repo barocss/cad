@@ -16,7 +16,8 @@
  */
 import { purchaseCell } from '../bom/csvCell';
 import { resolveDimension, type Resolved } from './dimensions';
-import { dimensionLine, withShownText, type Mark } from './sheet';
+import { dimensionLine, withShownText } from './sheetDimensions';
+import type { Mark } from './sheetTypes';
 import { sheetMap } from './sheets';
 import { formatLength, presetFor, type StandardPreset } from './standard';
 import type { TableContent } from './table';

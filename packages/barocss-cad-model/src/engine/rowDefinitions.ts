@@ -1,3 +1,2 @@
-// Row schema metadata has no document, tool or evaluator dependencies.
-export const ROW_KINDS = ['fits', 'bearings', 'orings', 'rings', 'drives', 'sections', 'stock', 'frame-stock', 'bend', 'connectors', 'fasteners', 'fastener-sizes', 'casting-rules', 'mounts'] as const;
-export type RowKind = typeof ROW_KINDS[number];
+// Compatibility re-export: row kinds now live in pure `doc/rowTypes.ts`.
+export { ROW_KINDS, type RowKind } from '../doc/rowTypes';

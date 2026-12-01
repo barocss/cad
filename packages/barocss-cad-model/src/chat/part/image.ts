@@ -1,6 +1,8 @@
 // The v2 `image` group's handlers (R3, moved verbatim from chat/tools.ts): an attached image's traced layers, and
 // a layer extruded or inflated into the part; the tracing geometry they share.
-import { featureLabel, withNode, type ModelNode } from '../../engine/doc';
+import { featureLabel } from '../../doc/labels';
+import { withNode } from '../../doc/graph';
+import type { ModelNode } from '../../doc/types';
 import { withImageDraft } from '../drafts';
 import { draftPhotoPairTool, measurePhotoPairTool } from '../photoPairTool';
 import type { ImageTrace, Pt } from '../trace';

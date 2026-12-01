@@ -1,6 +1,6 @@
 import { cageTopology, edgeLoop, SubdError, validateCage, type CageTopology } from '@barocss/cad';
 import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
-import type { StudioCage } from './cageEdit';
+import type { StudioCage } from './cageTypes';
 
 type Edge = readonly [number, number];
 type Rail = { positive: number; negative: number };

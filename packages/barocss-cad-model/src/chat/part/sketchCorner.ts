@@ -1,4 +1,4 @@
-import type { ModelNode, StudioDoc } from '../../engine/doc';
+import type { ModelNode, StudioDoc } from '../../doc/types';
 import { isRefusal } from '../../engine/refusal';
 import { chamferCorner, roundStraightCornerForEdit } from '../../sketch/corner';
 import { editChamferSetbacks, editTwoDistanceChamfer, savedChamferSetback, savedTwoDistanceChamfer } from '../../sketch/chamferEdit';

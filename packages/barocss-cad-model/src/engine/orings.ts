@@ -1,7 +1,7 @@
 // The user's O-ring rows (R12c.5, D159): each an ID and a cross-section citing its source or flagged an estimate — none
 // built in. A row a gland uses stays (remove the gland first).
 import { oringRowProblem, type ORingRow } from '@barocss/cad';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 
 /** Descendants inherit this row until a local same-ID row owns the branch. */

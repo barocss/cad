@@ -3,20 +3,12 @@
 // fastener placed in the assembly whose kind, size and length match a row is that row's bought line; one matching no row
 // is a bought line too, its item an estimate, said so. The fastener's shape still comes from the command's own sizes
 // (app/fasteners' FASTENER_SIZES, the owner's open item): a row names what is bought, not how it is drawn.
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 import { firstProblem, problem, type Problem } from './refusal';
 
-export type FastenerRowKind = 'hex-bolt' | 'socket-screw' | 'csk-screw' | 'hex-nut' | 'washer';
-export interface StudioFastenerRow {
-  id: string; kind: FastenerRowKind;
-  /** The thread size as the command names it ("M6"). */
-  size: string;
-  /** Length under the head (overall for a countersunk screw), mm; none for a nut or a washer. */
-  length?: number;
-  designation?: string; partNumber?: string; supplier?: string;
-  source?: string; estimate?: true;
-}
+import type { StudioFastenerRow } from '../doc/rowTypes';
+export type { FastenerRowKind, StudioFastenerRow } from '../doc/rowTypes';
 const KINDS: ReadonlySet<string> = new Set(['hex-bolt', 'socket-screw', 'csk-screw', 'hex-nut', 'washer']);
 const FIELDS = new Set(['id', 'kind', 'size', 'length', 'designation', 'partNumber', 'supplier', 'source', 'estimate']);
 const threadedKind = (k: string) => k !== 'hex-nut' && k !== 'washer';

@@ -1,6 +1,6 @@
 import type { Proposal } from '../../engine/schema/proposals';
 import type { BodyResult } from '../../engine/evaluate';
-import type { StudioDoc } from '../../engine/doc';
+import type { StudioDoc } from '../../doc/types';
 import { requirementEvidenceRevision } from '../../util/digest';
 import { directReviewKind, directReviewRevision } from '../directProposalReview';
 import { isDirectGuidedFillOperation } from '../directGuidedFillProposal';

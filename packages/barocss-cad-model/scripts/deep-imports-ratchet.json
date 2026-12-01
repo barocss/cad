@@ -294,33 +294,10 @@
       "@barocss/cad-model/engine/evaluate"
     ],
     "apps/cad-studio/src/App.tsx": [
-      "@barocss/cad-model/app/bodies",
-      "@barocss/cad-model/app/commands",
-      "@barocss/cad-model/app/cutList",
-      "@barocss/cad-model/assembly/mates",
-      "@barocss/cad-model/chat/names",
-      "@barocss/cad-model/chat/references",
-      "@barocss/cad-model/drawing/types",
       "@barocss/cad-model/engine/blobs",
       "@barocss/cad-model/engine/bounds",
-      "@barocss/cad-model/engine/directModule",
       "@barocss/cad-model/engine/doc",
-      "@barocss/cad-model/engine/errors",
-      "@barocss/cad-model/engine/evalMemo",
-      "@barocss/cad-model/engine/evaluate",
-      "@barocss/cad-model/engine/ids",
-      "@barocss/cad-model/engine/mesh",
-      "@barocss/cad-model/engine/references",
-      "@barocss/cad-model/engine/render",
       "@barocss/cad-model/engine/rowFiles",
-      "@barocss/cad-model/engine/shopRows",
-      "@barocss/cad-model/frames/nesting",
-      "@barocss/cad-model/library/libraries",
-      "@barocss/cad-model/library/materials",
-      "@barocss/cad-model/robot/ccd",
-      "@barocss/cad-model/robot/motion",
-      "@barocss/cad-model/robot/sweep",
-      "@barocss/cad-model/sketch/dxf",
       "@barocss/cad-model/sketch/plane"
     ],
     "apps/cad-studio/src/app/addToIsolation.ts": [
@@ -411,6 +388,59 @@
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/evaluate"
     ],
+    "apps/cad-studio/src/app/controllers/StudioInspectorColumn.tsx": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/engine/doc"
+    ],
+    "apps/cad-studio/src/app/controllers/StudioStageOverlays.tsx": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/app/cutList",
+      "@barocss/cad-model/drawing/types",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/frames/nesting"
+    ],
+    "apps/cad-studio/src/app/controllers/useStudioChatAndHealth.ts": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/chat/names",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/errors",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/references"
+    ],
+    "apps/cad-studio/src/app/controllers/useStudioRobotMotion.ts": [
+      "@barocss/cad-model/assembly/mates",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/mesh",
+      "@barocss/cad-model/robot/motion"
+    ],
+    "apps/cad-studio/src/app/controllers/useStudioSessionController.ts": [
+      "@barocss/cad-model/app/bodies",
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/chat/references",
+      "@barocss/cad-model/drawing/types",
+      "@barocss/cad-model/engine/blobs",
+      "@barocss/cad-model/engine/directModule",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/errors",
+      "@barocss/cad-model/engine/evalMemo",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/ids",
+      "@barocss/cad-model/engine/mesh",
+      "@barocss/cad-model/engine/parameters",
+      "@barocss/cad-model/engine/render",
+      "@barocss/cad-model/engine/shopRows",
+      "@barocss/cad-model/library/libraries",
+      "@barocss/cad-model/library/materials",
+      "@barocss/cad-model/sketch/dxf"
+    ],
+    "apps/cad-studio/src/app/controllers/useStudioSketchSession.ts": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/engine/direct",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/references"
+    ],
     "apps/cad-studio/src/app/cutPatternSource.ts": [
       "@barocss/cad-model/app/commands",
       "@barocss/cad-model/engine/doc",
@@ -493,6 +523,12 @@
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/errors",
       "@barocss/cad-model/engine/ids"
+    ],
+    "apps/cad-studio/src/app/featureDiagnostic.ts": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/mesh"
     ],
     "apps/cad-studio/src/app/featureNumberInput.ts": [
       "@barocss/cad-model/app/draftEdit",
@@ -622,6 +658,9 @@
       "@barocss/cad-model/engine/evaluate",
       "@barocss/cad-model/engine/ids",
       "@barocss/cad-model/library/materials"
+    ],
+    "apps/cad-studio/src/app/quickstartTemplates.ts": [
+      "@barocss/cad-model/engine/doc"
     ],
     "apps/cad-studio/src/app/recovery.ts": [
       "@barocss/cad-model/engine/doc"
@@ -820,6 +859,11 @@
       "@barocss/cad-model/engine/edgeContinuity",
       "@barocss/cad-model/engine/edgeCurvature"
     ],
+    "apps/cad-studio/src/app/useFeatureDiagnostic.ts": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate"
+    ],
     "apps/cad-studio/src/app/useHistoryFilletRadius.ts": [
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/evaluate"
@@ -992,6 +1036,15 @@
       "@barocss/cad-model/engine/evaluate",
       "@barocss/cad-model/engine/mesh"
     ],
+    "apps/cad-studio/src/chat/browserAiRunner.ts": [
+      "@barocss/cad-model/chat/groups",
+      "@barocss/cad-model/chat/merge",
+      "@barocss/cad-model/chat/tools",
+      "@barocss/cad-model/chat/toolset",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/util/guards"
+    ],
     "apps/cad-studio/src/chat/client.ts": [
       "@barocss/cad-model/chat/merge",
       "@barocss/cad-model/chat/tools",
@@ -1072,68 +1125,6 @@
     ],
     "apps/cad-studio/src/components/ai/proposal.tsx": [
       "@barocss/cad-model/engine/schema/proposals"
-    ],
-    "apps/cad-studio/src/engine/client.ts": [
-      "@barocss/cad-model/app/associativeInsetRelink",
-      "@barocss/cad-model/app/nativeMidpointPlane",
-      "@barocss/cad-model/assembly/faces",
-      "@barocss/cad-model/drawing/project",
-      "@barocss/cad-model/drawing/scope",
-      "@barocss/cad-model/drawing/types",
-      "@barocss/cad-model/engine/doc",
-      "@barocss/cad-model/engine/edgeContinuity",
-      "@barocss/cad-model/engine/editableStepCopy",
-      "@barocss/cad-model/engine/errors",
-      "@barocss/cad-model/engine/evaluate",
-      "@barocss/cad-model/engine/mesh",
-      "@barocss/cad-model/engine/meshWire",
-      "@barocss/cad-model/engine/nativeEdgeCurve",
-      "@barocss/cad-model/engine/nativeMassWire",
-      "@barocss/cad-model/engine/schema/proposals",
-      "@barocss/cad-model/engine/wireDoc",
-      "@barocss/cad-model/sketch/plane"
-    ],
-    "apps/cad-studio/src/engine/engine.worker.ts": [
-      "@barocss/cad-model/app/associativeInsetRelink",
-      "@barocss/cad-model/app/nativeMidpointPlane",
-      "@barocss/cad-model/app/profiles",
-      "@barocss/cad-model/chat/proposalDiff",
-      "@barocss/cad-model/chat/proposals",
-      "@barocss/cad-model/chat/racetrackAccessProposalReview",
-      "@barocss/cad-model/drawing/project",
-      "@barocss/cad-model/drawing/scope",
-      "@barocss/cad-model/drawing/section",
-      "@barocss/cad-model/drawing/types",
-      "@barocss/cad-model/engine/doc",
-      "@barocss/cad-model/engine/edgeContinuity",
-      "@barocss/cad-model/engine/editableStepCopy",
-      "@barocss/cad-model/engine/evaluate",
-      "@barocss/cad-model/engine/materialFootprint",
-      "@barocss/cad-model/engine/meshWire",
-      "@barocss/cad-model/engine/nativeEdgeCurve",
-      "@barocss/cad-model/engine/nativeMassWire",
-      "@barocss/cad-model/engine/part",
-      "@barocss/cad-model/engine/refusal",
-      "@barocss/cad-model/engine/schema/proposals",
-      "@barocss/cad-model/engine/wireDoc",
-      "@barocss/cad-model/sketch/internal/roundedInsetRecipe",
-      "@barocss/cad-model/sketch/plane",
-      "@barocss/cad-model/util/digest"
-    ],
-    "apps/cad-studio/src/engine/mouldView.ts": [
-      "@barocss/cad-model/engine/doc",
-      "@barocss/cad-model/engine/evaluate",
-      "@barocss/cad-model/engine/mesh",
-      "@barocss/cad-model/mould/parting",
-      "@barocss/cad-model/mould/tooling",
-      "@barocss/cad-model/mould/undercut"
-    ],
-    "apps/cad-studio/src/engine/proposalDrawingCallouts.ts": [
-      "@barocss/cad-model/chat/drawing",
-      "@barocss/cad-model/engine/doc"
-    ],
-    "apps/cad-studio/src/engine/stepMetadata.ts": [
-      "@barocss/cad-model/engine/doc"
     ],
     "apps/cad-studio/src/files/MeshFileDialogs.tsx": [
       "@barocss/cad-model/engine/doc",
@@ -1844,6 +1835,32 @@
       "@barocss/cad-model/engine/evaluate",
       "@barocss/cad-model/engine/ids"
     ],
+    "apps/cad-studio/src/state/store/aiSlice.ts": [
+      "@barocss/cad-model/chat/names",
+      "@barocss/cad-model/engine/rowFiles"
+    ],
+    "apps/cad-studio/src/state/store/commandSlice.ts": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate"
+    ],
+    "apps/cad-studio/src/state/store/documentSlice.ts": [
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/errors",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/references"
+    ],
+    "apps/cad-studio/src/state/store/selectionSlice.ts": [
+      "@barocss/cad-model/app/commands",
+      "@barocss/cad-model/engine/mesh"
+    ],
+    "apps/cad-studio/src/state/store/studioStore.tsx": [
+      "@barocss/cad-model/engine/doc"
+    ],
+    "apps/cad-studio/src/state/store/viewportSlice.ts": [
+      "@barocss/cad-model/engine/mesh",
+      "@barocss/cad-model/engine/render"
+    ],
     "apps/cad-studio/src/state/studioDocumentAdoption.ts": [
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/ids",
@@ -2327,8 +2344,6 @@
       "@barocss/cad-model/drawing/chamferDim",
       "@barocss/cad-model/drawing/circleSeparation",
       "@barocss/cad-model/drawing/controls",
-      "@barocss/cad-model/drawing/crossingBreak",
-      "@barocss/cad-model/drawing/currentSheetDimensionsCsv",
       "@barocss/cad-model/drawing/cylinderDiameter",
       "@barocss/cad-model/drawing/datumTargets",
       "@barocss/cad-model/drawing/detail",
@@ -2337,32 +2352,21 @@
       "@barocss/cad-model/drawing/edgeCondition",
       "@barocss/cad-model/drawing/extensionJog",
       "@barocss/cad-model/drawing/fixProtection",
-      "@barocss/cad-model/drawing/foreshorten",
       "@barocss/cad-model/drawing/holeTable",
       "@barocss/cad-model/drawing/inspectionItems",
-      "@barocss/cad-model/drawing/issues",
-      "@barocss/cad-model/drawing/layout",
       "@barocss/cad-model/drawing/noteTargets",
       "@barocss/cad-model/drawing/ordinate",
       "@barocss/cad-model/drawing/radialThickness",
-      "@barocss/cad-model/drawing/reorient",
       "@barocss/cad-model/drawing/revisionMarkers",
-      "@barocss/cad-model/drawing/scope",
       "@barocss/cad-model/drawing/sheet",
-      "@barocss/cad-model/drawing/sheetSet",
       "@barocss/cad-model/drawing/sheets",
       "@barocss/cad-model/drawing/standard",
-      "@barocss/cad-model/drawing/tolerance",
       "@barocss/cad-model/drawing/types",
       "@barocss/cad-model/drawing/views",
       "@barocss/cad-model/drawing/virtualSharp",
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/errors",
       "@barocss/cad-model/engine/evaluate",
-      "@barocss/cad-model/engine/fastenerSizeRows",
-      "@barocss/cad-model/engine/refusal",
-      "@barocss/cad-model/io/dxf",
-      "@barocss/cad-model/io/pdf",
       "@barocss/cad-model/io/svg"
     ],
     "apps/cad-studio/src/ui/DriveRows.tsx": [
@@ -2941,6 +2945,63 @@
       "@barocss/cad-model/drawing/types",
       "@barocss/cad-model/drawing/views"
     ],
+    "apps/cad-studio/src/ui/drawing/useDrawingExports.ts": [
+      "@barocss/cad-model/drawing/currentSheetDimensionsCsv",
+      "@barocss/cad-model/drawing/layout",
+      "@barocss/cad-model/drawing/reorient",
+      "@barocss/cad-model/drawing/scope",
+      "@barocss/cad-model/drawing/sheet",
+      "@barocss/cad-model/drawing/sheetSet",
+      "@barocss/cad-model/drawing/sheets",
+      "@barocss/cad-model/drawing/types",
+      "@barocss/cad-model/drawing/views",
+      "@barocss/cad-model/engine/errors",
+      "@barocss/cad-model/engine/refusal",
+      "@barocss/cad-model/io/dxf",
+      "@barocss/cad-model/io/pdf",
+      "@barocss/cad-model/io/svg"
+    ],
+    "apps/cad-studio/src/ui/drawing/useDrawingExtensionControls.ts": [
+      "@barocss/cad-model/drawing/crossingBreak",
+      "@barocss/cad-model/drawing/extensionJog",
+      "@barocss/cad-model/drawing/foreshorten",
+      "@barocss/cad-model/drawing/sheet",
+      "@barocss/cad-model/drawing/standard",
+      "@barocss/cad-model/drawing/types",
+      "@barocss/cad-model/drawing/views",
+      "@barocss/cad-model/io/svg"
+    ],
+    "apps/cad-studio/src/ui/drawing/useDrawingIssuesController.ts": [
+      "@barocss/cad-model/drawing/fixProtection",
+      "@barocss/cad-model/drawing/issues",
+      "@barocss/cad-model/drawing/sheet",
+      "@barocss/cad-model/drawing/sheetSet",
+      "@barocss/cad-model/drawing/sheets",
+      "@barocss/cad-model/drawing/tolerance",
+      "@barocss/cad-model/drawing/types",
+      "@barocss/cad-model/engine/errors",
+      "@barocss/cad-model/engine/fastenerSizeRows"
+    ],
+    "apps/cad-studio/src/ui/drawing/useDrawingOverlay.ts": [
+      "@barocss/cad-model/drawing/arcCenterline",
+      "@barocss/cad-model/drawing/arcLength",
+      "@barocss/cad-model/drawing/bisectorCenterline",
+      "@barocss/cad-model/drawing/centerMarkGroup",
+      "@barocss/cad-model/drawing/chamferDim",
+      "@barocss/cad-model/drawing/circleSeparation",
+      "@barocss/cad-model/drawing/cylinderDiameter",
+      "@barocss/cad-model/drawing/datumTargets",
+      "@barocss/cad-model/drawing/dimensions",
+      "@barocss/cad-model/drawing/edgeCondition",
+      "@barocss/cad-model/drawing/holeTable",
+      "@barocss/cad-model/drawing/radialThickness",
+      "@barocss/cad-model/drawing/sheet",
+      "@barocss/cad-model/drawing/standard",
+      "@barocss/cad-model/drawing/types",
+      "@barocss/cad-model/drawing/views",
+      "@barocss/cad-model/drawing/virtualSharp",
+      "@barocss/cad-model/io/svg"
+    ],
     "apps/cad-studio/src/ui/drawing/workspaceSnap.ts": [
       "@barocss/cad-model/drawing/centerOfMass",
       "@barocss/cad-model/drawing/datumTargets",
@@ -3069,6 +3130,9 @@
     "apps/cad-studio/src/viewport/CurvatureComb.tsx": [
       "@barocss/cad-model/engine/vec3"
     ],
+    "apps/cad-studio/src/viewport/ErrorDiagnosticOverlay.tsx": [
+      "@barocss/cad-model/engine/mesh"
+    ],
     "apps/cad-studio/src/viewport/PrintPanel.tsx": [
       "@barocss/cad-model/engine/mesh"
     ],
@@ -3189,6 +3253,7 @@
       "@barocss/cad-model/engine/direct",
       "@barocss/cad-model/engine/evaluate",
       "@barocss/cad-model/engine/mesh",
+      "@barocss/cad-model/engine/meshWire",
       "@barocss/cad-model/engine/render"
     ],
     "apps/cad-studio/src/viewport/instanceEvaluation.ts": [
@@ -3606,6 +3671,12 @@
     "apps/cad-studio/test/arcPathGap.test.ts": [
       "@barocss/cad-model/sketch/profile",
       "@barocss/cad-model/sketch/types"
+    ],
+    "apps/cad-studio/test/arch-915-store-worker-perf.test.ts": [
+      "@barocss/cad-model/assembly/mates",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/meshWire"
     ],
     "apps/cad-studio/test/assembly-cut.test.ts": [
       "@barocss/cad-model/assembly/cuts",
@@ -4259,6 +4330,10 @@
     "apps/cad-studio/test/failed-feature.test.ts": [
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/errors"
+    ],
+    "apps/cad-studio/test/feature-diagnostic.test.ts": [
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate"
     ],
     "apps/cad-studio/test/fill-pattern-candidate.test.ts": [
       "@barocss/cad-model/app/editFields",
@@ -5220,6 +5295,11 @@
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/evaluate"
     ],
+    "apps/cad-studio/test/quickstart-and-ai-runtime.test.ts": [
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/parameters"
+    ],
     "apps/cad-studio/test/quote-export-ownership.test.ts": [
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/evaluate"
@@ -5862,6 +5942,22 @@
       "@barocss/cad-model/engine/doc",
       "@barocss/cad-model/engine/evaluate"
     ],
+    "apps/cad-viewer/src/review/studioReview.ts": [
+      "@barocss/cad-model/chat/proposals",
+      "@barocss/cad-model/chat/spec",
+      "@barocss/cad-model/chat/tools",
+      "@barocss/cad-model/chat/transactions",
+      "@barocss/cad-model/engine/container",
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate",
+      "@barocss/cad-model/engine/ids",
+      "@barocss/cad-model/engine/migrate",
+      "@barocss/cad-model/engine/schema/proposals",
+      "@barocss/cad-model/engine/schema/spec",
+      "@barocss/cad-model/util/digest",
+      "@barocss/cad-model/versions/approvalEvidenceReport",
+      "@barocss/cad-model/versions/savedApprovalEvidence"
+    ],
     "apps/casual-studio/examples/centering-vise/build.ts": [
       "@barocss/cad-model/engine/container"
     ],
@@ -5878,6 +5974,10 @@
       "@barocss/cad-model/app/lookKey",
       "@barocss/cad-model/assembly/variability",
       "@barocss/cad-model/engine/doc"
+    ],
+    "apps/casual-studio/src/engineAdapter.ts": [
+      "@barocss/cad-model/engine/doc",
+      "@barocss/cad-model/engine/evaluate"
     ],
     "apps/casual-studio/src/fixtureViewport.ts": [
       "@barocss/cad-model/engine/evaluate"

@@ -1,7 +1,8 @@
 import { CadNumericPolicy, ExtrudedProfileLimits, queryScrewAxisClearance } from '@barocss/cad';
-import { usesOf, type ModelNode } from '../engine/doc';
+import { usesOf } from '../doc/graph';
+import type { ModelNode } from '../doc/types';
 import { canonical } from '../util/revision';
-import type { EditField } from './editFields';
+import type { EditField } from '../doc/editFieldTypes';
 import { smoothLoftHeightField } from './smoothLoftHeight';
 import { lineArcScrewSections, lineArcTurnSections, rotateLineArcSegments } from './lineArcScrew';
 

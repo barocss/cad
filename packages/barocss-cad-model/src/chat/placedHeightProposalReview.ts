@@ -1,5 +1,6 @@
 import { brepMassProperties, checkBrep, faceGeometry, transformBrep } from '@barocss/cad';
-import { placedBase, type PartInstance, type StudioDoc } from '../engine/doc';
+import { placedBase } from '../engine/placedDoc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { placementOf, type Mat3 } from '../engine/placement';
 import type { Proposal } from '../engine/schema/proposals';

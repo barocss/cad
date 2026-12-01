@@ -1,6 +1,6 @@
 import { brepMassProperties, CadNumericPolicy, checkBrep, type Brep, type Curve } from '@barocss/cad';
 import { racetrackPathPattern } from '../app/profileCommands';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { digestOf } from '../util/digest';

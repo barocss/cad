@@ -1,5 +1,5 @@
 import { booleanPolygons, CadNumericPolicy, checkBrep, coedgeVertices, prismaticFromProfile, type Brep, type Point, type PolygonWithHoles } from '@barocss/cad';
-import type { SketchNode, StudioDoc } from './doc';
+import type { SketchNode, StudioDoc } from '../doc/types';
 import { partBreps } from './evaluate';
 import { refusal } from './refusal';
 

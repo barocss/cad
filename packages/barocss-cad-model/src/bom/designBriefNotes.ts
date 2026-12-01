@@ -1,5 +1,5 @@
 // Explicit, read-only BOM consumer of design intent. No new document field or approval semantics.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { Field } from '../engine/schema/brief';
 import { canonical } from '../util/revision';
 import type { BomPanelData } from './bom';

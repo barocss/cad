@@ -1,5 +1,5 @@
 import { brepMassProperties, CadNumericPolicy, checkBrep, faceGeometry, type Brep } from '@barocss/cad';
-import type { DocPlane, SketchNode, StudioDoc } from '../engine/doc';
+import type { DocPlane, SketchNode, StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { digestOf } from '../util/digest';

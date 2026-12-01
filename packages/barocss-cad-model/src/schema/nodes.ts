@@ -1,0 +1,432 @@
+// Zod schemas for core ModelNode feature kinds and StudioDoc header structure.
+import { z } from 'zod';
+import {
+  AxisSchema,
+  BodyRefSchema,
+  Dim2Schema,
+  Dim3Schema,
+  DimSchema,
+  DocPlaneSchema,
+  FilletRadiiSchema,
+  FilletSectionSchema,
+  FiniteNumberSchema,
+  FontSourceSchema,
+  FrameAnchorSchema,
+  LoopSchema,
+  LoopsSchema,
+  MadeSchema,
+  MemberSectionSchema,
+  MirrorPlaneSchema,
+  NodeExtrasSchema,
+  NonNegativeIntSchema,
+  NonZeroVec3Schema,
+  PatternCountSchema,
+  PositiveNumberSchema,
+  SignedAxisSchema,
+  SweepStepSchema,
+  Vec2Schema,
+  Vec3Schema,
+} from './primitives';
+
+const OnPlaneFields = {
+  plane: DocPlaneSchema.optional(),
+  regions: LoopsSchema.optional(),
+  holes: LoopsSchema.optional(),
+  on: BodyRefSchema.optional(),
+  sideTags: z.object({
+    outer: z.array(z.string()),
+    regions: z.array(z.array(z.string())).optional(),
+    holes: z.array(z.array(z.string())).optional(),
+  }).optional(),
+};
+
+export const SketchRectangleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('rectangle'),
+  min: Dim2Schema,
+  max: Dim2Schema,
+  ...OnPlaneFields,
+});
+
+export const SketchCircleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('circle'),
+  center: Dim2Schema,
+  radius: DimSchema,
+  ...OnPlaneFields,
+});
+
+export const SketchPolygonNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('polygon'),
+  points: z.array(Dim2Schema).min(3),
+  ...OnPlaneFields,
+});
+
+export const SketchLoopNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('loop'),
+  segments: LoopSchema,
+  slot: z.object({ a: Vec2Schema, b: Vec2Schema, r: PositiveNumberSchema }).optional(),
+  ...OnPlaneFields,
+});
+
+export const SketchNodeSchema = z.union([
+  SketchRectangleNodeSchema,
+  SketchCircleNodeSchema,
+  SketchPolygonNodeSchema,
+  SketchLoopNodeSchema,
+]);
+
+export const ExtrudeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('extrude'),
+  sketch: NonNegativeIntSchema,
+  height: DimSchema,
+  from: DimSchema.optional(),
+  draft: FiniteNumberSchema.optional(),
+  cutDepth: z.literal('through').optional(),
+  made: MadeSchema.optional(),
+});
+
+export const RevolveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('revolve'),
+  sketch: NonNegativeIntSchema,
+  axis: z.enum(['x', 'y']),
+  origin: Dim2Schema.optional(),
+  angle: FiniteNumberSchema,
+  dir: Vec2Schema.optional(),
+  made: MadeSchema.optional(),
+});
+
+export const SweepNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sweep'),
+  sketch: NonNegativeIntSchema,
+  path: z.array(SweepStepSchema).min(1),
+});
+
+export const LoftSectionSchema = z.union([
+  z.object({ sketch: NonNegativeIntSchema, z: DimSchema }).strict(),
+  z.object({ sketch: NonNegativeIntSchema, frame: DocPlaneSchema }).strict(),
+]);
+
+export const LoftNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('loft'),
+  sections: z.array(LoftSectionSchema).min(2),
+  smooth: z.boolean().optional(),
+});
+
+export const TranslateNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('translate'),
+  parent: BodyRefSchema,
+  offset: Dim3Schema,
+  made: MadeSchema.optional(),
+});
+
+export const RotateNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('rotate'),
+  parent: BodyRefSchema,
+  axis: AxisSchema,
+  angle: FiniteNumberSchema,
+  pivot: Dim3Schema.optional(),
+  made: MadeSchema.optional(),
+});
+
+export const MirrorNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('mirror'),
+  parent: BodyRefSchema,
+  plane: MirrorPlaneSchema,
+  keep: z.boolean().optional(),
+  made: MadeSchema.optional(),
+});
+
+export const ScaleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('scale'),
+  parent: BodyRefSchema,
+  factor: PositiveNumberSchema,
+  pivot: Dim3Schema.optional(),
+});
+
+export const LinearPatternNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('linear-pattern'),
+  parent: BodyRefSchema,
+  axis: AxisSchema,
+  spacing: DimSchema,
+  count: PatternCountSchema,
+});
+
+export const CircularPatternNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('circular-pattern'),
+  parent: BodyRefSchema,
+  axis: AxisSchema,
+  angle: FiniteNumberSchema,
+  count: PatternCountSchema,
+  span: FiniteNumberSchema.optional(),
+  pivot: Dim3Schema.optional(),
+});
+
+export const UnionNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('union'),
+  left: BodyRefSchema,
+  right: BodyRefSchema,
+  made: MadeSchema.optional(),
+  bossPattern: z.literal(true).optional(),
+});
+
+export const IntersectNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('intersect'),
+  left: BodyRefSchema,
+  right: BodyRefSchema,
+});
+
+export const DifferenceNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('difference'),
+  parent: BodyRefSchema,
+  tool: BodyRefSchema,
+  made: MadeSchema.optional(),
+});
+
+export const HoleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('hole'),
+  parent: BodyRefSchema,
+  center: Dim2Schema,
+  radius: DimSchema,
+  axis: AxisSchema.optional(),
+  side: z.enum(['min', 'max']).optional(),
+  depth: DimSchema.optional(),
+});
+
+export const BlindDrillHoleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('blind-drill-hole'),
+  parent: BodyRefSchema,
+  center: Dim2Schema,
+  radius: DimSchema,
+  depth: DimSchema,
+  face: z.string().min(1),
+});
+
+export const FilletNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('fillet'),
+  parent: BodyRefSchema,
+  edges: z.array(z.string().min(1)).min(1),
+  radius: DimSchema,
+  radii: FilletRadiiSchema.optional(),
+  section: FilletSectionSchema.optional(),
+});
+
+export const ChamferNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('chamfer'),
+  parent: BodyRefSchema,
+  edges: z.array(z.string().min(1)).min(1),
+  distance: DimSchema,
+});
+
+export const ShellNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('shell'),
+  parent: BodyRefSchema,
+  thickness: DimSchema,
+  open: z.array(z.string().min(1)),
+  join: z.enum(['sharp', 'arc']).optional(),
+  floorThickness: PositiveNumberSchema.optional(),
+  ceilingThickness: PositiveNumberSchema.optional(),
+});
+
+export const DraftNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('draft'),
+  parent: BodyRefSchema,
+  faces: z.array(z.string().min(1)).min(1),
+  angle: FiniteNumberSchema,
+  pull: SignedAxisSchema.optional(),
+  neutral: DimSchema.optional(),
+  hingeEdge: z.string().min(1).optional(),
+});
+
+export const SplitNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('split'),
+  parent: BodyRefSchema,
+  at: DimSchema,
+  axis: AxisSchema,
+  normal: Vec3Schema.optional(),
+  outputSide: z.enum(['negative', 'positive']).optional(),
+});
+
+export const RibNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('rib'),
+  parent: BodyRefSchema,
+  min: Dim3Schema,
+  max: Dim3Schema,
+});
+
+export const RectangularReliefNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('rectangular-relief'),
+  parent: BodyRefSchema,
+  min: Dim2Schema,
+  max: Dim2Schema,
+  depth: DimSchema,
+  mode: z.enum(['emboss', 'engrave']),
+});
+
+export const TextNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('text'),
+  text: z.string(),
+  font: FontSourceSchema,
+  size: DimSchema,
+  height: DimSchema,
+  tolerance: FiniteNumberSchema,
+  tracking: DimSchema.optional(),
+  plane: DocPlaneSchema.optional(),
+});
+
+export const TextReliefNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('text-relief'),
+  parent: BodyRefSchema,
+  faces: z.tuple([z.string().min(1)]),
+  text: z.string(),
+  font: FontSourceSchema,
+  size: DimSchema,
+  at: Dim2Schema,
+  depth: DimSchema,
+  mode: z.enum(['emboss', 'engrave']),
+  tolerance: FiniteNumberSchema,
+  tracking: DimSchema.optional(),
+});
+
+export const OffsetPlaneRefSchema = z.object({
+  body: BodyRefSchema,
+  feature: z.string().min(1),
+  face: z.string().min(1),
+  normal: Vec3Schema,
+  localAnchor: Vec3Schema,
+  localSupport: FiniteNumberSchema,
+}).strict();
+
+export const OffsetFaceNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('offset-face'),
+  parent: BodyRefSchema,
+  faces: z.tuple([z.string().min(1)]),
+  distance: FiniteNumberSchema.optional(),
+  target: OffsetPlaneRefSchema.optional(),
+}).refine(
+  node => (node.distance !== undefined) !== (node.target !== undefined),
+  'offset-face requires either distance or target, not both',
+);
+
+export const ReplaceFaceNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('replace-face'),
+  parent: BodyRefSchema,
+  faces: z.tuple([z.string().min(1)]),
+  target: OffsetPlaneRefSchema,
+});
+
+export const DeleteFaceNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('delete-face'),
+  parent: BodyRefSchema,
+  faces: z.tuple([z.string().min(1)]),
+});
+
+export const SheetBaseNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-base'),
+  sketch: NonNegativeIntSchema,
+  thickness: DimSchema,
+  bendRadius: DimSchema,
+  kFactor: FiniteNumberSchema.optional(),
+  bendTable: z.unknown().optional(),
+  reverse: z.boolean().optional(),
+});
+
+export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-flange'),
+  parent: BodyRefSchema,
+  edges: z.tuple([z.string().min(1)]),
+  length: DimSchema,
+  angle: FiniteNumberSchema.optional(),
+  angleDegrees: FiniteNumberSchema.optional(),
+  bendRadius: DimSchema.optional(),
+  measure: z.enum(['outer', 'inner', 'tangent']).optional(),
+  position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
+  offsets: Dim2Schema.optional(),
+  relief: z.unknown().optional(),
+});
+
+export const SkeletonNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('skeleton'),
+  points: z.array(Dim3Schema).min(2).max(1024),
+  segments: z.array(z.tuple([NonNegativeIntSchema, NonNegativeIntSchema])).min(1),
+  name: z.string().optional(),
+  constraints: z.array(z.unknown()).optional(),
+});
+
+export const FrameMemberNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('frame-member'),
+  section: MemberSectionSchema,
+  start: Dim3Schema,
+  end: Dim3Schema,
+  anchor: FrameAnchorSchema.optional(),
+  offset: Dim2Schema.optional(),
+  roll: FiniteNumberSchema.optional(),
+  up: NonZeroVec3Schema.optional(),
+});
+
+/** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
+export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
+  ExtrudeNodeSchema,
+  RevolveNodeSchema,
+  SweepNodeSchema,
+  LoftNodeSchema,
+  TranslateNodeSchema,
+  RotateNodeSchema,
+  MirrorNodeSchema,
+  ScaleNodeSchema,
+  LinearPatternNodeSchema,
+  CircularPatternNodeSchema,
+  UnionNodeSchema,
+  IntersectNodeSchema,
+  DifferenceNodeSchema,
+  HoleNodeSchema,
+  BlindDrillHoleNodeSchema,
+  FilletNodeSchema,
+  ChamferNodeSchema,
+  ShellNodeSchema,
+  DraftNodeSchema,
+  SplitNodeSchema,
+  RibNodeSchema,
+  RectangularReliefNodeSchema,
+  TextNodeSchema,
+  TextReliefNodeSchema,
+  ReplaceFaceNodeSchema,
+  DeleteFaceNodeSchema,
+  SheetBaseNodeSchema,
+  SheetFlangeNodeSchema,
+  SkeletonNodeSchema,
+  FrameMemberNodeSchema,
+]);
+
+/** Union of all core parametric feature node schemas. */
+export const CoreModelNodeSchema = z.union([
+  SketchNodeSchema,
+  OffsetFaceNodeSchema,
+  NonSketchFeatureNodeSchema,
+]);
+
+/** Minimal structural validation for a StudioDoc envelope (schema v3 or v4). */
+export const StudioDocEnvelopeSchema = z.object({
+  format: z.literal('barocss-cad-model'),
+  schema: z.union([z.literal(3), z.literal(4)]),
+  units: z.literal('mm'),
+  nextId: NonNegativeIntSchema.optional(),
+  parameters: z.record(z.string(), FiniteNumberSchema),
+  nodes: z.array(z.object({ kind: z.string().min(1) }).passthrough()),
+  outputs: z.record(z.string(), BodyRefSchema),
+}).passthrough();
+
+export type CoreModelNode = z.infer<typeof CoreModelNodeSchema>;
+export type StudioDocEnvelope = z.infer<typeof StudioDocEnvelopeSchema>;
+
+/** Parse an unknown value against `CoreModelNodeSchema`, throwing a ZodError on mismatch. */
+export function parseCoreModelNode(input: unknown): CoreModelNode {
+  return CoreModelNodeSchema.parse(input);
+}
+
+/** Safely validate an unknown value against `CoreModelNodeSchema`. */
+export function safeParseCoreModelNode(input: unknown) {
+  return CoreModelNodeSchema.safeParse(input);
+}

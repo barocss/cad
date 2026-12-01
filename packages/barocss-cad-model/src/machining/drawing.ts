@@ -3,14 +3,14 @@
 // part's name, its material and its finish. Each item names the page it follows (Hubs' CNC guide and its technical
 // drawing page, read 2026-10-21). The STEP carries no semantic PMI (AP242): that is the kernel's STEP writer, queued
 // for the kernel lane, and not judged here — the drawing is the document a shop quotes and machines from.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partMaterial } from '../app/bodies';
 import type { BodyResult } from '../engine/evaluate';
-import { materialData, type WebSource } from '../library/materials';
-import { drawingInputs } from '../chat/drawing';
+import { materialData, type WebSource } from '../doc/materials';
+import { drawingInputs } from '../drawing/inputs';
 import { drawingIssues, issueContext } from '../drawing/issues';
 import { GENERAL_NOTE_PREFIX } from '../drawing/tolerance';
-import type { RuleStatus } from '../print/rules';
+import type { RuleStatus } from '../doc/reportTypes';
 
 const GUIDE = 'https://www.hubs.com/guides/cnc-machining/', DRAW = 'https://www.hubs.com/knowledge-base/how-prepare-technical-drawing-cnc-machining/', READ = '2026-10-21';
 const page = (url: string, label: string): WebSource => ({ url, read: READ, label });

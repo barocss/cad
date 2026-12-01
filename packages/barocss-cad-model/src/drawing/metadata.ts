@@ -2,29 +2,11 @@
 import { problem, type Problem } from '../engine/refusal';
 import type { TableContent } from './table';
 
-export const TITLE_FIELDS = [
-  ['organization', 'Organization'], ['number', 'Drawing number'], ['drawnBy', 'Drawn by'],
-  ['checkedBy', 'Checked by'], ['material', 'Material'], ['finish', 'Finish'],
-] as const;
+import { TITLE_FIELDS, type DrawingRevision, type DrawingTitleBlock, type TitleField } from '../doc/drawingTypes';
+
+export { TITLE_FIELDS };
+export type { DrawingRevision, DrawingTitleBlock, TitleField };
 export const TITLE_EXTRA_HEIGHT = 18;
-export type TitleField = typeof TITLE_FIELDS[number][0];
-export type DrawingTitleBlock = { template: 'basic' | 'extended' } & Partial<Record<TitleField, string>>;
-export interface DrawingRevision {
-  revision: string;
-  date: string;
-  description: string;
-  by?: string;
-  /** The engineering change order that made this revision (11 ④; a column of the table when any has one). */
-  eco?: string;
-  /** Live sheet summary tracking (default true when omitted). */
-  autoSheets?: boolean;
-  /** Live zone summary tracking (default true when omitted). */
-  autoZones?: boolean;
-  /** Explicit manual override for the SHEETS column; never overwritten by marker edits or auto toggle. */
-  manualSheets?: string;
-  /** Explicit manual override for the ZONES column; never overwritten by marker edits or auto toggle. */
-  manualZones?: string;
-}
 
 export interface RevisionTableLocationCell {
   readonly sheets: string | null;

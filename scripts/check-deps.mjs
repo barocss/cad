@@ -52,6 +52,9 @@ const PACKAGES = {
     excludeFromLayers: new Set(['index.ts', 'api.ts']),
     layers: {
       util: 0,
+      doc: 0,
+      schema: 0,
+      history: 1,
       engine: 1,
       sketch: 2,
       assembly: 2,

@@ -1,8 +1,8 @@
 import { lookKey, rootOf } from './lookKey';
-import { featureLabel } from '../engine/doc';
+import { featureLabel } from '../doc/labels';
 import { offsetPlaneWitness } from '../engine/offsetPlane';
 import { partBreps } from '../engine/evaluate';
-import type { BodyRef, OffsetPlaneRef } from '../engine/doc';
+import type { BodyRef, OffsetPlaneRef } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import type { Ctx, FaceSel, Field, Values } from './commands';
 import { extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick';

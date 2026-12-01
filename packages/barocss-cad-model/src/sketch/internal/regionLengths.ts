@@ -1,4 +1,4 @@
-import type { LoopSegment, RegionLengths } from '../../engine/doc';
+import type { LoopSegment, RegionLengths } from '../../doc/types';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);

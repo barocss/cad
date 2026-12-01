@@ -1,5 +1,5 @@
 import type { StepState } from '../assembly/steps';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { requirementEvidenceRevision, digestOf } from '../util/digest';
 import { isObj } from '../util/guards';
 import type { JsonSchema } from './contract';

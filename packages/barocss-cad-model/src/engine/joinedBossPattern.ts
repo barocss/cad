@@ -1,6 +1,7 @@
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
-import { withNode, type BodyRef, type Dim, type ModelNode, type SketchNode, type StudioDoc } from './doc';
-import { featureId } from './ids';
+import { withNode } from '../doc/graph';
+import type { BodyRef, Dim, ModelNode, SketchNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { toWorld, xyPlane } from '../sketch/plane';
 

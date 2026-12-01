@@ -7,7 +7,7 @@
 // placed and pending parts), what is pinned (an operation not yet committed) and what was put since the last sweep
 // (a grace generation: a holder not listed keeps its hash across one sweep, and is reported); the rest is dropped and
 // the worker's wire told (`onBlobsEvicted`). A dropped blob asked for again is logged as an error: a missed holder.
-import type { ModelNode, StudioDoc } from './doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 
 export type BlobArray = Float64Array | Float32Array | Uint32Array | Int32Array | Uint8Array;
 export type BlobType = 'f64' | 'f32' | 'u32' | 'i32' | 'u8';

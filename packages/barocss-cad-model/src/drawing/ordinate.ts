@@ -16,7 +16,7 @@ import type { BrepProjection } from '@barocss/cad';
 import { nextFreeId } from '../util/ids';
 import type { DrawingBodyMassSource } from './centerOfMass';
 import { inView, resolvePoint } from './dimensions';
-import { PENS, type Mark } from './sheet';
+import { PENS, type Mark } from './sheetTypes';
 import { lengthFormats, type StandardPreset } from './standard';
 import {
   SECTION_VIEWS,

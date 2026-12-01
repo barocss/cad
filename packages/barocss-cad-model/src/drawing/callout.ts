@@ -2,8 +2,9 @@
 // or how deep, and its counterbore or countersink — "4× Ø6.6 THRU", "M6×1 × 10 DEEP",
 // "Ø6.6 THRU  CBORE Ø11 × 6.5 DEEP", "Ø6.6 THRU  CSK Ø13 × 90°". Characters the PDF's fonts show.
 import type { ProjectedEdge } from '@barocss/cad';
-import { placedDoc, type ModelNode, type StudioDoc } from '../engine/doc';
-import { nodeIndexOf } from '../engine/ids';
+import { placedDoc } from '../engine/placedDoc';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { nodeIndexOf } from '../doc/ids';
 import { holeCalloutGroups, holeCalloutKey, holesOf } from './holeCircles';
 import type { DrawingDimension, DrawingViews, ViewId } from './types';
 import type { LengthFormat } from './standard';

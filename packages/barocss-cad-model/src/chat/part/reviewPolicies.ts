@@ -2,9 +2,9 @@
 // Parameterized builders consolidate the racetrack, duct, paired-offset, and saved-operation families so
 // `chat/part/proposals.ts` and `chat/part/modelCandidate.ts` remain free of geometry-family-pinned imports.
 import type { Brep } from '@barocss/cad';
-import type { StudioDoc } from '../../engine/doc';
+import type { StudioDoc } from '../../doc/types';
 import { partBreps, type BodyResult } from '../../engine/evaluate';
-import { bodyKeyFor, featureId } from '../../engine/ids';
+import { bodyKeyFor, featureId } from '../../doc/ids';
 import type { Op, Proposal } from '../../engine/schema/proposals';
 import { attachedRibProposal, reviewedAttachedRibEvidence } from '../attachedRibProposalReview';
 import { cornerBatchProposal, rebindReviewedFilletBatch, reviewedChamferResizeEvidence, reviewedCornerBatchEvidence, savedChamferResizeProposal } from '../cornerProposalReview';

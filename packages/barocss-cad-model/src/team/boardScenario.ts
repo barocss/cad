@@ -2,7 +2,7 @@
 // run in this process (the studio's tool path) or by `cad-cli board scenario.json` (a fresh process, its replay a
 // fresh reader too). The same scenario gives the same outcomes either way; its conformance case holds #2181's nine
 // steps (conformance/a7/candidates/).
-import { emptyDoc } from '../engine/doc';
+import { emptyDoc } from '../doc/types';
 import { dispatchTool, type ChatState, type Evaluate } from '../chat/tools';
 import type { Op } from '../engine/schema/proposals';
 import { freshnessOf, massResult, type Result } from './freshness';

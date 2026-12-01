@@ -2,7 +2,8 @@
 // taken from every body of that occurrence's placed document. The cut is the assembly's (StudioDoc.assemblyCuts); the part's own
 // document never changes, so every occurrence of one definition can be cut differently. placedBase (engine/doc.ts) applies it,
 // so the viewport, the exports, the drawings, the BOM and the clearance all read the same cut part.
-import { prefixDoc, type AssemblyCut, type ModelNode, type PartInstance, type StudioDoc } from './doc';
+import { prefixDoc } from '../doc/graph';
+import type { AssemblyCut, ModelNode, PartInstance, StudioDoc } from '../doc/types';
 import { clean, rotationMatrix } from './placement';
 import { boughtOf } from './elements';
 

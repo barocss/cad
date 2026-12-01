@@ -1,7 +1,7 @@
 import { brepMassProperties, CadNumericPolicy, checkBrep } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
 import { isVec3 } from '../util/guards';

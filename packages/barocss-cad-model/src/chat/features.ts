@@ -12,13 +12,27 @@ import { curveFeaturePatternProblem } from '../engine/curveFeaturePattern';
 // (engine/ids.ts), so they stay as they are.
 import { type BoundConstraint3D, type V3 } from '../frames/sketch3d';
 import { boundConstraints, boundRefusal, followersOf, SKELETON_CODES } from '../frames/skeleton';
-import { offsetFaceGroup, offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem, frameGeometry, cylindricalWrapNodeProblem, bandSurfaceNodeProblem, textNodeProblem, textReliefNodeProblem, leafBodies, parentsOf, prefixDoc, usesOf, type BodyRef, type GearMesh, type ModelNode, type PartInstance, type StudioDoc } from '../engine/doc';
+import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, usesOf } from '../doc/graph';
+import { NODE_EXTRA_FIELDS, type BodyRef, type GearMesh, type ModelNode } from '../doc/nodeTypes';
+import type { PartInstance, StudioDoc } from '../doc/types';
+import { offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem, textNodeProblem, textReliefNodeProblem } from '../doc/validate';
 import { BASE, mateLabel } from '../assembly/mates';
-import type { CentreRef, DimPoint, DrawingDimension } from '../drawing/types';
-import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodesOfName, renameFeatureIds, serialOf } from '../engine/ids';
+import type { CentreRef, DimPoint, DrawingDimension } from '../doc/drawingTypes';
+import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodesOfName, renameFeatureIds, serialOf } from '../doc/ids';
 import { checkBearingHousingRef } from '../engine/bearingContext';
 import { firstProblem, isRefusal, refusal } from '../engine/refusal';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
+import {
+  dimWithParametersSchema,
+  DocPlaneSchema,
+  FilletSectionSchema,
+  FiniteNumberSchema,
+  NonZeroVec3Schema,
+  PatternCountSchema,
+  PositiveIntSchema,
+  PositiveNumberSchema,
+  SideSchema,
+} from '../schema/primitives';
 import { isObj, isVec3 } from '../util/guards';
 
 type Spec = Record<string, string>;
@@ -91,10 +105,12 @@ const MEMBER_SECTIONS: Record<string, Spec> = {
   library: { id: 'library-row' },
 };
 const MEMBER_SECTION_HELP = 'a section {"kind": "rect-tube" | "round-tube" | "angle" | "channel" | "i-beam" | "tslot" | "sketch", …its dimensions} or {"kind": "library", "id"} (a row of the section library)';
-// (The section library's row ids that the node being checked may name: checkNode's.)
-let libraryIds: ReadonlySet<string> = new Set();
-// (FRf2: the placed parts a base frame may follow; null inside a placed part, which follows only its own features.)
-let partsCtx: readonly PartInstance[] | null = [];
+interface CheckContext {
+  readonly libraryIds: ReadonlySet<string>;
+  readonly parts: readonly PartInstance[] | null;
+}
+const EMPTY_CHECK_CONTEXT: CheckContext = { libraryIds: new Set(), parts: [] };
+const NODE_EXTRA_FIELD_SET: ReadonlySet<string> = new Set(NODE_EXTRA_FIELDS);
 const PROFILE: Record<string, Spec> = {
   rectangle: { min: 'dim2', max: 'dim2' },
   circle: { center: 'dim2', radius: 'dim' },
@@ -106,24 +122,7 @@ const ON_PLANE: Spec = { 'plane?': 'plane', 'regions?': 'loops', 'holes?': 'loop
 /** A body reference as the agent writes it (`node` an index), with the body's key (by its stable id). */
 const refText = (r: BodyRef, nodes: readonly ModelNode[]) => `{node ${r.node}, side ${r.side}} (body ${bodyKeyFor(nodes, r.node, r.side)})`;
 
-/**
- * Why a section library row is refused (FRc, O117), or null: an id, its section by dimensions (every one given; a sketch
- * or another row is no library row), and where its sizes come from — a source, or flagged as an estimate.
- */
-export function checkSectionRow(row: unknown, parameters: Record<string, number> = {}): string | null {
-  if (!isObj(row)) return 'a row is {id, name?, section, source | estimate: true}';
-  const id = typeof row.id === 'string' ? row.id.trim() : '';
-  if (!id) return 'a row needs an id';
-  const extra = Object.keys(row).find(k => !['id', 'name', 'section', 'source', 'estimate'].includes(k));
-  if (extra) return `${id}: no field "${extra}" (id, name, section, source, estimate)`;
-  if (row.name !== undefined && typeof row.name !== 'string') return `${id}: name is text`;
-  if (!isObj(row.section) || row.section.kind === 'sketch' || row.section.kind === 'library') return `${id}: section is one by its dimensions (rect-tube, round-tube, angle, channel, i-beam, tslot)`;
-  const why = checkValue(row.section, 'member-section', [], parameters, []);
-  if (why) return `${id}: ${why}`;
-  const source = typeof row.source === 'string' ? row.source.trim() : '';
-  if (!source && row.estimate !== true) return `${id}: say where the sizes come from (source: your shop, a page) or flag them (estimate: true); none is built in`;
-  return null;
-}
+export { checkSectionRow } from '../doc/sectionRow';
 
 /** A bounded authored rectangle must agree with the compact profile that builds its geometry. */
 function checkRectangleOutline(node: Record<string, unknown>): string | null {
@@ -166,7 +165,7 @@ function checkRectangleOutline(node: Record<string, unknown>): string | null {
 /** Why the node cannot be appended to `nodes`, or null. */
 export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters: Record<string, number>, sections: readonly { id: string }[] = [], parts: readonly PartInstance[] | null = []): string | null {
   if (!isObj(node)) return 'A feature is an object with a "kind".';
-  libraryIds = new Set(sections.map(r => r.id)); partsCtx = parts;
+  const ctx: CheckContext = { libraryIds: new Set(sections.map(r => r.id)), parts };
   const kind = String(node.kind);
   if (kind === 'import' || kind === 'mesh') return 'STEP, STL and OBJ files are opened from a file, not written in chat.';
   let spec: Spec;
@@ -187,13 +186,13 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   // (`id`, a feature's stable id, and `rematched` may come along from a document read back; the studio keeps them.)
   // (O142: bought or made, the person's override — true or false.)
   if ('bought' in node && typeof (node as { bought?: unknown }).bought !== 'boolean') return `${kind}: bought is true or false (unset: the BOM's default for its kind).`;
-  for (const key of Object.keys(node)) if (key !== 'kind' && !['id', 'rematched', 'sigs', 'held', 'suppressed', 'bought'].includes(key) && !fields.has(key)) return `${kind}: unknown field "${key}" (fields: ${[...fields.keys()].join(', ')}).`;
+  for (const key of Object.keys(node)) if (key !== 'kind' && !NODE_EXTRA_FIELD_SET.has(key) && !fields.has(key)) return `${kind}: unknown field "${key}" (fields: ${[...fields.keys()].join(', ')}).`;
   const leaves = leafBodies(nodes);
   if (kind === 'bearing' && node.housing !== undefined && node.housingRef !== undefined) return '[BEARING_HOUSING_REFERENCE] housing and housingRef are mutually exclusive';
   for (const [key, { type, optional }] of fields) {
     const v = node[key];
     if (v === undefined) { if (optional) continue; return `${kind}: "${key}" is required.`; }
-    const why = checkValue(v, type, nodes, parameters, leaves);
+    const why = checkValue(v, type, nodes, parameters, leaves, ctx);
     if (why) return `${kind}.${key}: ${why}`;
   }
   if (kind === 'loft' && Object.hasOwn(node, 'guides')) {
@@ -255,8 +254,10 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   return null;
 }
 
-function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], parameters: Record<string, number>, leaves: readonly BodyRef[]): string | null {
+function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], parameters: Record<string, number>, leaves: readonly BodyRef[], ctx: CheckContext = EMPTY_CHECK_CONTEXT): string | null {
+  const dimSchema = dimWithParametersSchema(parameters);
   const dim = (x: unknown) => typeof x === 'number' ? Number.isFinite(x) : isObj(x) && typeof x.parameter === 'string' && x.parameter in parameters;
+  const strictDim = (x: unknown) => dimSchema.safeParse(x).success;
   const pair = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every(dim);
   const loop = (x: unknown): string | null => {
     if (!Array.isArray(x) || x.length < 2) return 'a loop is a list of at least two segments';
@@ -272,14 +273,14 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
   switch (type) {
     case 'any': return null;
     case 'housing-ref': return firstProblem(checkBearingHousingRef(v));
-    case 'positive-index': return typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? null : 'a positive safe integer';
+    case 'positive-index': return PositiveIntSchema.safeParse(v).success ? null : 'a positive safe integer';
     case 'shaft-node': return typeof v === 'number' && Number.isInteger(v) && nodes[v]?.kind === 'shaft' ? null : 'an existing shaft node index';
     case 'body-node': return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < nodes.length && nodes[v].kind !== 'sketch' && nodes[v].kind !== 'driven-sketch' ? null : 'an existing body node index';
     case 'text': return typeof v === 'string' ? null : 'text';
-    case 'num': return typeof v === 'number' && Number.isFinite(v) ? null : 'a number';
-    case 'pos': return typeof v === 'number' && v > 0 ? null : 'a positive number';
+    case 'num': return FiniteNumberSchema.safeParse(v).success ? null : 'a number';
+    case 'pos': return PositiveNumberSchema.safeParse(v).success ? null : 'a positive number';
     case 'bool': return typeof v === 'boolean' ? null : 'true or false';
-    case 'count': return Number.isInteger(v) && (v as number) >= 2 ? null : 'a whole number of at least 2';
+    case 'count': return PatternCountSchema.safeParse(v).success ? null : 'a whole number of at least 2';
     case 'dim': return dim(v) ? null : 'a number (mm) or {"parameter": name} of a defined parameter';
     case 'dim2': return pair(v) ? null : 'two numbers [a, b]';
     case 'dim3': return Array.isArray(v) && v.length === 3 && v.every(dim) ? null : 'three numbers [x, y, z]';
@@ -288,20 +289,16 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'loop': return loop(v);
     case 'loops': { if (!Array.isArray(v)) return 'a list of loops'; for (const l of v) { const w = loop(l); if (w) return w; } return null; }
     case 'plane': {
-      return isObj(v) && isVec3(v.origin) && isVec3(v.normal) && isVec3(v.xAxis) ? null : 'a plane {origin, normal, xAxis}, each [x, y, z]';
+      return DocPlaneSchema.safeParse(v).success ? null : 'a plane {origin, normal, xAxis}, each [x, y, z]';
     }
     case 'radii': return Array.isArray(v) && v.length >= 2 && v.length <= 16 && v.every(p => isObj(p) && Array.isArray(p.at) && p.at.length === 3 && p.at.every(x => typeof x === 'number' && Number.isFinite(x)) && dim(p.radius) && (p.atEnd === undefined || p.atEnd === true) && (p.fraction === undefined || (!p.atEnd && typeof p.fraction === 'number' && p.fraction > 1e-9 && p.fraction < 1 - 1e-9))) ? null : '2 to 16 points {"at": [x, y, z] on the edges, "radius": r, "atEnd"?: true, "fraction"?: interior straight-edge fraction}';
     case 'section': {
-      const frac = (x: unknown) => typeof x === 'number' && x > 0 && x < 1;
-      if (isObj(v) && v.kind === 'conic' && frac(v.rho) && Object.keys(v).every(k => k === 'kind' || k === 'rho')) return null;
-      if (isObj(v) && v.kind === 'g2' && (v.tension === undefined || frac(v.tension)) && Object.keys(v).every(k => k === 'kind' || k === 'tension')) return null;
-      return '{"kind": "conic", "rho": 0–1 exclusive} or {"kind": "g2", "tension"?: 0–1 exclusive}';
+      return FilletSectionSchema.safeParse(v).success ? null : '{"kind": "conic", "rho": 0–1 exclusive} or {"kind": "g2", "tension"?: 0–1 exclusive}';
     }
-    case 'vec3': return isVec3(v) && v.some(n => n !== 0) ? null : 'three numbers [x, y, z], not all 0';
+    case 'vec3': return NonZeroVec3Schema.safeParse(v).success ? null : 'three numbers [x, y, z], not all 0';
     case 'points3': return Array.isArray(v) && v.length >= 2 && v.length <= 1024 && v.every(p => Array.isArray(p) && p.length === 3 && p.every(dim)) ? null : '2 to 1024 [x, y, z] points';
     case 'frame-segments': {
       const index = (x: unknown) => Number.isInteger(x) && (x as number) >= 0;
-      const strictDim = (x: unknown) => dim(x) && (typeof x === 'number' || isObj(x) && Object.keys(x).length === 1);
       const segment = (g: unknown) => {
         if (Array.isArray(g)) return g.length === 2 && Array.from(g).every(index);
         if (!isObj(g) || !index(g.from) || !index(g.to)) return false;
@@ -325,7 +322,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       // (FRf2, O125: a placed part's sketch by its stable id — the base part's frames only; the revision pinned when linked.)
       if (isObj(v) && typeof v.part === 'string') {
         if (typeof v.sketch !== 'string' || Object.keys(v).some(k => !['part', 'sketch', 'revision'].includes(k)) || (v.revision !== undefined && typeof v.revision !== 'string')) return 'a frame follows a placed part\'s sketch as {"part": id, "sketch": its feature id, "revision"?: the part\'s revision}';
-        const g = frameGeometry(nodes, { kind: 'frame', follows: v, points: [], segments: [] } as never, parameters, partsCtx);
+        const g = frameGeometry(nodes, { kind: 'frame', follows: v, points: [], segments: [] } as never, parameters, ctx.parts);
         return 'code' in g ? `[${g.code}] ${g.error}` : null;
       }
       if (!isObj(v) || Object.keys(v).length !== 1 || !(Number.isInteger(v.skeleton) || Number.isInteger(v.sketch))) return 'a frame follows {"skeleton": k} or {"sketch": k} (an earlier feature), or {"part": id, "sketch": feature id}';
@@ -340,7 +337,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
         if (!isObj(o) || !Number.isInteger(o.member) || (o.member as number) < 0) return 'each override names its "member" (the segment\'s index)';
         const extra = Object.keys(o).find(k => !['member', 'section', 'anchor', 'offset', 'roll', 'mirror'].includes(k));
         if (extra) return `an override has no "${extra}"`;
-        const why = (o.section !== undefined && checkValue(o.section, 'member-section', nodes, parameters, leaves)) || (o.anchor !== undefined && checkValue(o.anchor, SPECS.frame['anchor?'], nodes, parameters, leaves)) || (o.offset !== undefined && checkValue(o.offset, 'dim2', nodes, parameters, leaves)) || (o.roll !== undefined && checkValue(o.roll, 'num', nodes, parameters, leaves)) || (o.mirror !== undefined && checkValue(o.mirror, 'bool', nodes, parameters, leaves));
+        const why = (o.section !== undefined && checkValue(o.section, 'member-section', nodes, parameters, leaves, ctx)) || (o.anchor !== undefined && checkValue(o.anchor, SPECS.frame['anchor?'], nodes, parameters, leaves, ctx)) || (o.offset !== undefined && checkValue(o.offset, 'dim2', nodes, parameters, leaves, ctx)) || (o.roll !== undefined && checkValue(o.roll, 'num', nodes, parameters, leaves, ctx)) || (o.mirror !== undefined && checkValue(o.mirror, 'bool', nodes, parameters, leaves, ctx));
         if (why) return `override of member ${o.member}: ${why}`;
       }
       return null;
@@ -369,8 +366,8 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       for (const t of v) {
         if (!isObj(t) || !Number.isInteger(t.member) || (t.end !== 'start' && t.end !== 'end')) return 'each trim names its "member" and its "end" (start or end)';
         if ((t.plane === undefined) === (t.body === undefined)) return 'a trim takes a "plane" or a "body" (one of them)';
-        if (t.plane !== undefined) { const why = checkValue(t.plane, 'trim-plane', nodes, parameters, leaves); if (why) return why; }
-        if (t.body !== undefined) { const why = checkValue(t.body, 'ref', nodes, parameters, leaves); if (why) return `trim body: ${why}`; }
+        if (t.plane !== undefined) { const why = checkValue(t.plane, 'trim-plane', nodes, parameters, leaves, ctx); if (why) return why; }
+        if (t.body !== undefined) { const why = checkValue(t.body, 'ref', nodes, parameters, leaves, ctx); if (why) return `trim body: ${why}`; }
         if (Object.keys(t).some(k => !['member', 'end', 'plane', 'body'].includes(k))) return 'a trim has member, end and a plane or a body';
       }
       return null;
@@ -386,12 +383,12 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       for (const [key, t] of Object.entries(fields)) {
         const optional = key.endsWith('?'), k = optional ? key.slice(0, -1) : key;
         if (v[k] === undefined) { if (optional) continue; return `a ${String(v.kind)} section needs "${k}"`; }
-        const why = checkValue(v[k], t, nodes, parameters, leaves); if (why) return `section ${k}: ${why}`;
+        const why = checkValue(v[k], t, nodes, parameters, leaves, ctx); if (why) return `section ${k}: ${why}`;
       }
       const extra = Object.keys(v).find(k => k !== 'kind' && !(k in fields) && !(`${k}?` in fields));
       return extra ? `a ${String(v.kind)} section has no "${extra}"` : null;
     }
-    case 'library-row': return typeof v === 'string' && libraryIds.has(v) ? null : `[FRAME_SECTION_UNKNOWN] no row "${String(v)}" in the section library (rows: ${[...libraryIds].join(', ') || 'none — load them with features.frame_sections'})`;
+    case 'library-row': return typeof v === 'string' && ctx.libraryIds.has(v) ? null : `[FRAME_SECTION_UNKNOWN] no row "${String(v)}" in the section library (rows: ${[...ctx.libraryIds].join(', ') || 'none — load them with features.frame_sections'})`;
     case 'names': return Array.isArray(v) && v.every(n => typeof n === 'string') ? null : 'a list of face or edge names';
     case 'names1': return Array.isArray(v) && v.length > 0 && v.every(n => typeof n === 'string') ? null : 'a non-empty list of edge names';
     case 'sketch': {
@@ -447,8 +444,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       return null;
     }
     case 'ref': {
-      const sides = ['solid', 'negative', 'positive', 'instance1', 'instance2', 'instance3'];
-      if (!isObj(v) || !Number.isInteger(v.node) || !(sides.includes(String(v.side)) || /^part\d+$/.test(String(v.side)))) return 'a body reference {node, side: "solid"} (split halves: "negative" / "positive"; solids of a STEP file: "part0", "part1", …)';
+      if (!isObj(v) || !Number.isInteger(v.node) || !SideSchema.safeParse(v.side).success) return 'a body reference {node, side: "solid"} (split halves: "negative" / "positive"; solids of a STEP file: "part0", "part1", …)';
       const r = v as unknown as BodyRef;
       return leaves.some(l => l.node === r.node && l.side === r.side) ? null : `${refText(r, nodes)} is not a visible body${leaves.length ? ` (bodies now: ${leaves.map(l => refText(l, nodes)).join(', ')})` : ' (there are no bodies yet)'}`;
     }

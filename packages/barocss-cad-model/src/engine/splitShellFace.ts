@@ -1,6 +1,7 @@
 import { evaluateCadPart, resolveSplitTopologySource, splitTopologyEvolutionOf, type SplitTopologyEvolutionReceipt } from '@barocss/cad';
-import { prefixDoc, type ModelNode, type StudioDoc } from './doc';
-import { featureId } from './ids';
+import { prefixDoc } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { partSnapshot } from './part';
 
 /** Check one authored Shell opening against the native images on its own Split output. */

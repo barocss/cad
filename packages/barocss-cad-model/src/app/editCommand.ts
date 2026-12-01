@@ -5,7 +5,9 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // fields, app/editFields.ts) as a command, with arrows in the viewport where they act. Selecting a body
 // shows them; dragging one opens the edit with the usual preview, limits and Apply.
 import { bandSurfaceEditCommand } from './bandSurfaceCommand';
-import { dropStaleMade, featureLabel, parentsOf, prefixDoc, type ModelNode, type SketchNode, type StudioDoc } from '../engine/doc';
+import { dropStaleMade, parentsOf, prefixDoc } from '../doc/graph';
+import { featureLabel } from '../doc/labels';
+import type { ModelNode, SketchNode, StudioDoc } from '../doc/types';
 import { toWorld } from '../sketch/plane';
 import { refusal } from '../engine/refusal';
 import { editFields, isSketchAnchoredCut } from './editFields';
@@ -14,7 +16,7 @@ import { replaceRange } from '../chat/features';
 import { commands, type Command, type Ctx, type Field, type HandleSpec, type Selection, type Values } from './commands';
 import type { BodyResult } from '../engine/evaluate';
 import { closedFilletDisplayFace, closedFilletDragLimit } from '../engine/nativeFilletTorus';
-import { bodyKeyFor, featureId, nodeIndexOf } from '../engine/ids';
+import { bodyKeyFor, featureId, nodeIndexOf } from '../doc/ids';
 import { refOf } from './bodyRef';
 import { canonical } from '../util/revision';
 import { boundsOf } from '../engine/bounds';

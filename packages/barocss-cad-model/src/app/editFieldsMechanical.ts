@@ -1,0 +1,439 @@
+// Feature-editor fields for machine elements, gears, shafts, springs, cams, drives, sheet metal, and structural frames.
+import { frameGeometry } from '../doc/graph';
+import type { Dim, FrameCorners, FrameNotch, ModelNode } from '../doc/types';
+import type { BearingAssemblyInput } from '../engine/bearingContext';
+import { helixOf } from '../engine/part';
+import { EMPTY_DIM_CONTEXT, makeNumberAdder, replace, type EditScope, type Nodes, type RawEditField } from './editFieldContext';
+import { insideDistance, meanConeDistance, meshDistance } from './editFieldGearMath';
+import { frameAnchorField, frameSectionRowField, MEMBER_FIELD_LABELS, sketchFields } from './editFieldHelpers';
+import { flangeMeasureEdit } from './flangeMeasureEdit';
+import { flangePositionEdit } from './flangePositionEdit';
+import { flangeRadiusEdit } from './flangeRadiusEdit';
+import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
+import { bearingHousingOptions, bearingHousingPatch, bearingHousingValue } from './shaftCommands';
+
+/** Returns raw edit fields for mechanical / sheet-metal / structural-frame nodes, or null if handled by core. */
+export function editFieldsMechanical(
+  nodes: Nodes,
+  i: number,
+  bearingAssembly: BearingAssemblyInput | undefined,
+  scope: EditScope | undefined,
+  parameters: Record<string, number>,
+): RawEditField[] | null {
+  const node = nodes[i];
+  if (!node) return null;
+  const out: RawEditField[] = [];
+  const self = <T extends ModelNode>(n: Nodes) => n[i] as T;
+  const number = makeNumberAdder(i, out);
+
+  switch (node.kind) {
+    case 'rack': {
+      const k = (n: ModelNode) => n as typeof node;
+      if (!node.mesh) number('m', 'Module', 'mm', (n, ctx) => ctx.num(k(n).module), (n, v) => k(n).mesh ? n : ({ ...k(n), module: v }));
+      number('z', 'Teeth', undefined, n => k(n).teeth, (n, v) => ({ ...k(n), teeth: Math.round(v) }));
+      number('b', 'Face width', 'mm', (n, ctx) => ctx.num(k(n).faceWidth), (n, v) => ({ ...k(n), faceWidth: v }));
+      number('h', 'Height', 'mm', (n, ctx) => ctx.num(k(n).height), (n, v) => ({ ...k(n), height: v }));
+      number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(k(n).thicknessReduction ?? 0), (n, v) => ({ ...k(n), thicknessReduction: v }));
+      out.push({
+        kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'spur-rack@1', label: 'Filleted (the basic rack)' }, { value: 'spur-rack@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+        set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'spur-rack@0' | 'spur-rack@1' }; if (v !== 'spur-rack@1') delete next.rootFillet; return replace(n, i, next); },
+      });
+      const rootDefault = (n: Nodes) => {
+        const rack = self<typeof node>(n), parent = rack.mesh ? n[rack.mesh.gear] : undefined;
+        const module = rack.mesh ? parent?.kind === 'gear' ? parent.module : NaN : rack.module;
+        return 0.38 * (typeof module === 'number' ? module : parameters[module.parameter] ?? NaN);
+      };
+      if (node.generator === 'spur-rack@1') out.push({
+        kind: 'number', key: 'rf', label: 'Root fillet', unit: 'mm',
+        get: (n, ctx = EMPTY_DIM_CONTEXT) => self<typeof node>(n).rootFillet !== undefined ? ctx.num(self<typeof node>(n).rootFillet!) : rootDefault(n),
+        set: (n, v) => { const next = { ...self<typeof node>(n) }; if (Math.abs(v - rootDefault(n)) < 1e-12) delete next.rootFillet; else next.rootFillet = v; return replace(n, i, next); },
+      });
+      if (!node.mesh) number('ang', 'Angle', '°', n => k(n).angle ?? 0, (n, v) => ({ ...k(n), angle: v }));
+      else {
+        number('dir', 'Direction', '°', n => k(n).mesh!.direction ?? -90, (n, v) => ({ ...k(n), mesh: { ...k(n).mesh!, direction: v } }));
+        number('ph', 'Slide', 'mm', (n, ctx) => ctx.num(k(n).mesh!.phase ?? 0), (n, v) => ({ ...k(n), mesh: { ...k(n).mesh!, phase: v } }));
+      }
+      return out;
+    }
+    case 'internal-gear': {
+      const g = (n: ModelNode) => n as typeof node;
+      number('m', node.helixAngle ? 'Normal module' : 'Module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
+      number('helix', 'Helix angle β', '°', n => g(n).helixAngle ?? 0, (n, v) => { const next = { ...g(n) }; if (v) { next.helixAngle = v; next.hand ??= 'right'; } else { delete next.helixAngle; delete next.hand; } return next; });
+      if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
+      number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
+      number('rim', 'Rim Ø', 'mm', (n, ctx) => ctx.num(g(n).rim), (n, v) => ({ ...g(n), rim: v }));
+      number('shift', 'Profile shift x', undefined, n => g(n).profileShift ?? 0, (n, v) => { const next = { ...g(n) }; delete next.shiftDefault; if (v) next.profileShift = v; else delete next.profileShift; return next; });
+      number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      if (!node.helixAngle) {
+        out.push({
+          kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'internal-gear@1', label: 'Cut by a pinion-type cutter' }, { value: 'internal-gear@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+          set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'internal-gear@0' | 'internal-gear@1' }; if (v === 'internal-gear@1') next.cutter ??= { teeth: 24 }; else delete next.cutter; return replace(n, i, next); },
+        });
+        if (node.cutter) {
+          number('cz', 'Cutter teeth', undefined, n => g(n).cutter?.teeth ?? 24, (n, v) => ({ ...g(n), cutter: { ...g(n).cutter!, teeth: Math.round(v) } }));
+          number('cx', 'Cutter shift x0', undefined, n => g(n).cutter?.shift ?? 0, (n, v) => { const c = { ...g(n).cutter! }; if (v) c.shift = v; else delete c.shift; return { ...g(n), cutter: c }; });
+          number('cr', 'Cutter tip radius (0: the estimate)', 'mm', (n, ctx) => ctx.num(g(n).cutter?.tipRadius ?? 0), (n, v) => { const c = { ...g(n).cutter! }; if (v) c.tipRadius = v; else delete c.tipRadius; return { ...g(n), cutter: c }; });
+        }
+      }
+      return out;
+    }
+    case 'bearing': {
+      const value = (ns: Nodes) => { const n = ns[i] as Extract<ModelNode, { kind: 'bearing' }>; return n.housingRef ? bearingHousingValue(n.housingRef) : n.housing === undefined ? 'none' : String(n.housing); };
+      const options = bearingHousingOptions(nodes.slice(0, i), bearingAssembly, bearingAssembly ? undefined : scope?.context), current = value(nodes);
+      if (!options.some(o => o.value === current)) options.push({ value: current, label: `Current housing: ${current}` });
+      out.push({
+        kind: 'choice', key: 'housing', label: 'Housing', options, get: value, set: (ns, v) => {
+          const n = { ...ns[i] } as Extract<ModelNode, { kind: 'bearing' }>; delete n.housing; delete n.housingRef;
+          return replace(ns, i, { ...n, ...bearingHousingPatch(v) });
+        },
+      });
+      const own = bearingAssembly?.owner === 'base' ? bearingAssembly.root : bearingAssembly?.root.instances?.find(p => p.id === bearingAssembly.owner)?.doc;
+      const classes = [...new Set([...(bearingAssembly?.root.fits?.tables ?? []), ...(own?.fits?.tables ?? []), ...(scope?.fits?.tables ?? [])].flatMap(t => t.rows.map(r => r.class)))];
+      for (const [key, label, capital] of [['shaftClass', 'Shaft seat class', false], ['housingClass', 'Housing seat class', true]] as const) {
+        const current = (node as Extract<ModelNode, { kind: 'bearing' }>)[key], choices = [{ value: 'none', label: 'None' }, ...classes.filter(c => capital ? /^[A-Z]/.test(c) : /^[a-z]/.test(c)).map(c => ({ value: c, label: c }))];
+        if (current && !choices.some(c => c.value === current)) choices.push({ value: current, label: current });
+        out.push({
+          kind: 'choice', key, label, options: choices, get: ns => (ns[i] as Extract<ModelNode, { kind: 'bearing' }>)[key] ?? 'none', set: (ns, value) => {
+            const next = { ...ns[i] } as Extract<ModelNode, { kind: 'bearing' }>; if (value === 'none') delete next[key]; else next[key] = value;
+            return replace(ns, i, next);
+          },
+        });
+      }
+      return out;
+    }
+    case 'pin': {
+      for (const [key, property, label] of [
+        ['d', 'diameter', "Ø (0: the hole's)"], ['L', 'length', 'Length (0: shaft step diameter)'],
+      ] as const) number(key, label, 'mm', n => n.kind === 'pin' ? n[property] ?? 0 : NaN, (n, value) => {
+        if (n.kind !== 'pin') return n;
+        const next = { ...n };
+        if (value === 0) delete next[property]; else next[property] = value;
+        return next;
+      });
+      return out;
+    }
+    case 'shaft': {
+      const g = (n: ModelNode) => n as typeof node;
+      node.steps.forEach((_, k) => {
+        const step = (n: ModelNode, patch: Partial<typeof node.steps[number]>) => ({ ...g(n), steps: g(n).steps.map((s, j) => j === k ? { ...s, ...patch } : s) });
+        number(`d${k + 1}`, `Step ${k + 1} Ø`, 'mm', (n, ctx) => ctx.num(g(n).steps[k].diameter), (n, v) => step(n, { diameter: v }));
+        number(`l${k + 1}`, `Step ${k + 1} length`, 'mm', (n, ctx) => ctx.num(g(n).steps[k].length), (n, v) => step(n, { length: v }));
+        node.steps[k].keyseats?.forEach((_, j) => {
+          const seat = (n: ModelNode, patch: Record<string, number>) => step(n, { keyseats: g(n).steps[k].keyseats!.map((x, idx) => idx === j ? { ...x, ...patch } : x) });
+          number(`k${k + 1}.${j + 1}b`, `Keyseat (step ${k + 1}) width`, 'mm', n => g(n).steps[k].keyseats![j].width, (n, v) => seat(n, { width: v }));
+          number(`k${k + 1}.${j + 1}t`, `Keyseat (step ${k + 1}) depth`, 'mm', n => g(n).steps[k].keyseats![j].depth, (n, v) => seat(n, { depth: v }));
+          number(`k${k + 1}.${j + 1}l`, `Keyseat (step ${k + 1}) length`, 'mm', n => g(n).steps[k].keyseats![j].length, (n, v) => seat(n, { length: v }));
+          number(`keyseatOffset${k}.${j}`, `Keyseat ${j + 1} (step ${k + 1}) from step start`, 'mm', n => g(n).steps[k].keyseats![j].offset, (n, v) => seat(n, { offset: v }));
+        });
+        node.steps[k].grooves?.forEach((_, j) => {
+          const groove = (n: ModelNode, patch: Record<string, number>) => step(n, { grooves: g(n).steps[k].grooves!.map((x, idx) => idx === j ? { ...x, ...patch } : x) });
+          number(`g${k + 1}.${j + 1}d`, `Groove (step ${k + 1}) Ø`, 'mm', n => g(n).steps[k].grooves![j].diameter, (n, v) => groove(n, { diameter: v }));
+          number(`g${k + 1}.${j + 1}w`, `Groove (step ${k + 1}) width`, 'mm', n => g(n).steps[k].grooves![j].width, (n, v) => groove(n, { width: v }));
+          if (node.steps[k].grooves!.length === 1) number(`grooveOffset${k}.${j}`, `Groove ${j + 1} (step ${k + 1}) from step start`, 'mm', n => g(n).steps[k].grooves![j].at, (n, v) => groove(n, { at: v }));
+        });
+      });
+      number('r', 'Shoulder fillets', 'mm', n => g(n).steps.find(s => s.fillet)?.fillet ?? 0, (n, v) => ({ ...g(n), steps: g(n).steps.map((s, j) => { const x = { ...s }; if (v > 0 && j < g(n).steps.length - 1) x.fillet = v; else delete x.fillet; return x; }) }));
+      number('c', 'End chamfers', 'mm', n => g(n).chamfers?.[0] ?? 0, (n, v) => { const x = { ...g(n) }; if (v > 0) x.chamfers = [v, v]; else delete x.chamfers; return x; });
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      return out;
+    }
+    case 'sprocket': case 'pulley': case 'coupling': case 'belt': {
+      const g = (n: ModelNode) => n as Record<string, unknown> & ModelNode, has = (k: string) => (node as Record<string, unknown>)[k] !== undefined;
+      const keyed = (key: string, label: string, unit: 'mm' | '°' | undefined, k: string, drop = false) => number(key, label, unit, n => Number(g(n)[k] ?? 0), (n, v) => { const next = { ...g(n) }; if (drop && !(v > 0)) delete next[k]; else next[k] = v; return next as ModelNode; });
+      if (node.kind === 'sprocket') { keyed('teeth', 'Teeth', undefined, 'teeth'); keyed('tip', 'Tip Ø', 'mm', 'tip'); keyed('w', 'Tooth width', 'mm', 'width'); }
+      if (node.kind === 'pulley') { if (has('teeth')) keyed('teeth', 'Grooves (teeth)', undefined, 'teeth'); if (has('diameter')) keyed('d', 'Diameter', 'mm', 'diameter'); if (has('grooves')) keyed('n', 'Grooves', undefined, 'grooves'); if (has('width')) keyed('w', 'Face width', 'mm', 'width'); }
+      if (node.kind === 'sprocket' || node.kind === 'pulley') keyed('bore', 'Bore Ø (0: none)', 'mm', 'bore', true);
+      const chainLinksEditable = (n: Nodes): boolean => {
+        const belt = n[i];
+        if (belt?.kind !== 'belt' || !belt.row || belt.wheels.length !== 2 || belt.wheels[0] === belt.wheels[1]
+          || !belt.wheels.every(index => Number.isInteger(index) && index >= 0 && index < i && n[index]?.kind === 'sprocket' && (n[index] as Extract<ModelNode, { kind: 'sprocket' }>).row === belt.row)) return false;
+        if (!scope?.doc) return true;
+        const rows = scope.doc.drives?.rows.filter(row => row.id === belt.row) ?? [];
+        return rows.length === 1 && rows[0].kind === 'chain';
+      };
+      if (node.kind === 'belt' && chainLinksEditable(nodes)) out.push({ kind: 'choice', key: 'links', label: 'Links (a chain)', options: [{ value: 'whole', label: 'Whole' }, { value: 'even', label: 'Even' }], get: n => self<typeof node>(n).rounding ?? 'whole', set: (n, v) => chainLinksEditable(n) ? replace(n, i, { ...self<typeof node>(n), rounding: v as 'whole' | 'even' }) : [...n] });
+      if (node.kind !== 'belt') keyed('rot', 'Rotation', '°', 'rotation');
+      return out;
+    }
+    case 'cam': {
+      const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));
+      number('rb', 'Base circle radius', 'mm', n => g(n).base, (n, v) => ({ ...g(n), base: v }));
+      if (node.follower === 'roller') number('rr', 'Roller radius', 'mm', n => g(n).roller ?? 0, (n, v) => ({ ...g(n), roller: v }));
+      number('h', node.motion === 'oscillating' ? 'Swing' : 'Lift', node.motion === 'oscillating' ? '°' : 'mm', top, (n, v) => { const k = top(n) > 0 ? v / top(n) : 0; return { ...g(n), segments: g(n).segments.map(x => x.to === undefined ? x : { ...x, to: x.to * k }) }; });
+      number('t', 'Thickness', 'mm', n => g(n).thickness, (n, v) => ({ ...g(n), thickness: v }));
+      number('bore', 'Bore Ø (0: none)', 'mm', n => g(n).bore ?? 0, (n, v) => { const next = { ...g(n) }; if (v > 0) next.bore = v; else delete next.bore; return next; });
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      return out;
+    }
+    case 'spring': {
+      const g = (n: ModelNode) => n as typeof node;
+      number('d', 'Wire Ø', 'mm', (n, ctx) => ctx.num(g(n).wire), (n, v) => ({ ...g(n), wire: v }));
+      number('D', 'Mean coil Ø', 'mm', (n, ctx) => ctx.num(g(n).diameter), (n, v) => ({ ...g(n), diameter: v }));
+      number('n', 'Active coils', undefined, n => g(n).activeCoils, (n, v) => ({ ...g(n), activeCoils: v }));
+      if (node.type) {
+        number('p', 'Pitch (0: close-wound)', 'mm', (n, ctx) => ctx.num(g(n).pitch ?? 0), (n, v) => { const next = { ...g(n) }; if (v > 0) next.pitch = v; else delete next.pitch; return next; });
+        if (node.type === 'extension') {
+          out.push({ kind: 'choice', key: 'hooks', label: 'Hooks', options: [{ value: 'machine-loop', label: 'Machine loops' }, { value: 'crossover', label: 'Crossover' }], get: n => self<typeof node>(n).hooks ?? 'machine-loop', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hooks: v as 'machine-loop' | 'crossover' }) });
+          number('Fi', 'Initial tension (N, yours)', undefined, n => g(n).initialTension ?? 0, (n, v) => { const next = { ...g(n) }; if (v > 0) next.initialTension = v; else delete next.initialTension; return next; });
+        } else {
+          number('L0', 'Start leg', 'mm', n => (g(n).legLengths ?? [20, 20])[0], (n, v) => ({ ...g(n), legLengths: [v, (g(n).legLengths ?? [20, 20])[1]] }));
+          number('L1', 'End leg', 'mm', n => (g(n).legLengths ?? [20, 20])[1], (n, v) => ({ ...g(n), legLengths: [(g(n).legLengths ?? [20, 20])[0], v] }));
+        }
+      } else if (node.freeLength !== undefined) number('L0', 'Free length', 'mm', (n, ctx) => ctx.num(g(n).freeLength ?? 0), (n, v) => ({ ...g(n), freeLength: v }));
+      else number('p', 'Pitch', 'mm', (n, ctx) => ctx.num(g(n).pitch ?? 0), (n, v) => ({ ...g(n), pitch: v }));
+      if (!node.type) out.push({ kind: 'choice', key: 'ends', label: 'Ends', options: [{ value: 'closed-ground', label: 'Closed and ground' }, { value: 'closed', label: 'Closed' }, { value: 'open', label: 'Open' }], get: n => self<typeof node>(n).ends ?? 'closed-ground', set: (n, v) => replace(n, i, { ...self<typeof node>(n), ends: v as typeof node.ends }) });
+      out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand, set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      if (node.type === 'torsion') {
+        number('E', "Young's modulus E (MPa)", undefined, n => g(n).youngsModulus ?? 0, (n, v) => { const next = { ...g(n) }; delete next.youngsModulusEstimate; if (v > 0) next.youngsModulus = v; else delete next.youngsModulus; return next; });
+        number('M', 'Working moment (N·mm)', undefined, n => g(n).moment ?? 0, (n, v) => { const next = { ...g(n) }; if (v > 0) next.moment = v; else delete next.moment; return next; });
+      } else {
+        number('G', 'Shear modulus G (MPa)', undefined, n => g(n).shearModulus ?? 0, (n, v) => { const next = { ...g(n) }; delete next.shearModulusEstimate; if (v > 0) next.shearModulus = v; else delete next.shearModulus; return next; });
+        number('F', 'Working load (N)', undefined, n => g(n).load ?? 0, (n, v) => { const next = { ...g(n) }; if (v > 0) next.load = v; else delete next.load; return next; });
+      }
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      return out;
+    }
+    case 'worm-wheel': {
+      const g = (n: ModelNode) => n as typeof node;
+      number('m', 'Axial module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
+      number('starts', 'Worm starts', undefined, n => g(n).starts, (n, v) => ({ ...g(n), starts: Math.max(1, Math.min(4, Math.round(v))) }));
+      number('d1', 'Worm reference Ø', 'mm', (n, ctx) => ctx.num(g(n).diameter), (n, v) => ({ ...g(n), diameter: v }));
+      out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand, set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
+      number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
+      number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
+      number('ds', 'Spaces wider by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      return out;
+    }
+    case 'worm': {
+      const g = (n: ModelNode) => n as typeof node;
+      number('starts', 'Starts', undefined, n => g(n).starts, (n, v) => ({ ...g(n), starts: Math.max(1, Math.min(4, Math.round(v))) }));
+      const throated = (n: Nodes) => n[self<typeof node>(n).mesh.gear]?.kind === 'worm-wheel';
+      out.push({
+        kind: 'choice', key: 'form', label: 'Worm form', options: throated(nodes)
+          ? [{ value: 'ZA', label: 'ZA (required for a throated wheel)' }]
+          : [{ value: 'ZI', label: 'ZI (involute helicoid)' }, { value: 'ZA', label: 'ZA (straight axial sides)' }],
+        get: n => self<typeof node>(n).form,
+        set: (n, v) => throated(n) && v === 'ZI' ? [...n] : replace(n, i, { ...self<typeof node>(n), form: v as 'ZI' | 'ZA' }),
+      });
+      number('L', 'Length', 'mm', (n, ctx) => ctx.num(g(n).length), (n, v) => ({ ...g(n), length: v }));
+      number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
+      number('ds', 'Thinner by (axial)', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
+      number('dir', 'Direction', '°', n => g(n).mesh.direction ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh, direction: v } }));
+      number('ph', 'Phase', '°', n => g(n).mesh.phase ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh, phase: v } }));
+      return out;
+    }
+    case 'bevel-gear': {
+      const g = (n: ModelNode) => n as typeof node;
+      if (!node.mesh) {
+        number('m', 'Module (heel)', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
+        number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
+        number('zm', "Mate's teeth", undefined, n => g(n).mateTeeth, (n, v) => ({ ...g(n), mateTeeth: Math.round(v) }));
+        number('sigma', 'Shaft angle Σ', '°', n => g(n).shaftAngle ?? 90, (n, v) => { const next = { ...g(n) }; if (v === 90) delete next.shaftAngle; else next.shaftAngle = v; return next; });
+        number('beta', 'Spiral angle β', '°', n => g(n).spiral?.angle ?? 0, (n, v, ctx) => { const next = { ...g(n) }; if (v > 0) next.spiral = next.spiral ? { ...next.spiral, angle: v } : { hand: 'left', cutterRadius: meanConeDistance(next, ctx), cutterEstimate: true, angle: v }; else delete next.spiral; return next; });
+        if (node.spiral) {
+          out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }], get: n => self<typeof node>(n).spiral?.hand ?? 'left', set: (n, v) => replace(n, i, { ...self<typeof node>(n), spiral: { ...self<typeof node>(n).spiral!, hand: v as 'right' | 'left' } }) });
+          number('rc', 'Cutter radius', 'mm', (n, ctx) => ctx.num(g(n).spiral!.cutterRadius), (n, v) => { const s = { ...g(n).spiral!, cutterRadius: v }; delete s.cutterEstimate; return { ...g(n), spiral: s }; });
+        }
+      }
+      number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
+      number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
+      number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
+      if (!node.mesh) number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      else {
+        number('dir', 'Direction', '°', n => g(n).mesh!.direction ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, direction: v } }));
+        number('ph', 'Phase', '°', n => g(n).mesh!.phase ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, phase: v } }));
+      }
+      return out;
+    }
+    case 'gear': {
+      const g = (n: ModelNode) => n as typeof node, helix = helixOf(node, nodes);
+      number('m', helix ? 'Normal module' : 'Module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
+      if (!node.mesh) {
+        number('helix', 'Helix angle β', '°', n => g(n).helixAngle ?? 0, (n, v) => { const next = { ...g(n) }; if (v) { next.helixAngle = v; next.hand ??= 'right'; } else { delete next.helixAngle; delete next.hand; } return next; });
+        if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      }
+      number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
+      number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
+      number('shift', 'Profile shift x', undefined, n => g(n).profileShift ?? 0, (n, v) => { const next = { ...g(n) }; if (v) next.profileShift = v; else delete next.profileShift; return next; });
+      number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
+      number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
+      out.push({
+        kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'spur-gear@1', label: 'Cut by the rack' }, { value: 'spur-gear@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+        set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'spur-gear@0' | 'spur-gear@1' }; if (v !== 'spur-gear@1') delete next.toolTipRadius; return replace(n, i, next); },
+      });
+      if (node.generator === 'spur-gear@1') number('rho', 'Tool tip radius', 'mm', (n, ctx) => ctx.num(g(n).toolTipRadius ?? 0.38 * ctx.num(g(n).module)), (n, v, ctx) => { const next = { ...g(n) }; if (Math.abs(v - 0.38 * ctx.num(next.module)) < 1e-12) delete next.toolTipRadius; else next.toolTipRadius = v; return next; });
+      if (!node.mesh) number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      else {
+        const other = nodes[node.mesh.gear];
+        const nominal = (n: ModelNode, ctx: Parameters<typeof meshDistance>[3]) => other?.kind === 'gear' ? meshDistance(other, g(n), nodes, ctx) : other?.kind === 'internal-gear' ? insideDistance(other, g(n), nodes, ctx) : 0;
+        number('dir', 'Direction', '°', n => g(n).mesh!.direction ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, direction: v } }));
+        number('a', 'Centre distance', 'mm', (n, ctx) => ctx.num(g(n).mesh!.centerDistance ?? nominal(n, ctx)), (n, v, ctx) => { const mesh = { ...g(n).mesh! }; if (Math.abs(v - nominal(n, ctx)) < 1e-9) delete mesh.centerDistance; else mesh.centerDistance = v; return { ...g(n), mesh }; });
+        number('ph', 'Phase', '°', n => g(n).mesh!.phase ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, phase: v } }));
+      }
+      return out;
+    }
+    case 'sheet-base': case 'sheet-contour': {
+      type S = Extract<ModelNode, { kind: 'sheet-base' | 'sheet-contour' }>;
+      if (node.kind === 'sheet-base') out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      number('t', 'Thickness', 'mm', (n, ctx) => ctx.num((n as S).thickness), (n, v) => ({ ...(n as S), thickness: v }));
+      number('r', 'Bend radius', 'mm', (n, ctx) => ctx.num((n as S).bendRadius), (n, v) => ({ ...(n as S), bendRadius: v }));
+      if (node.kFactor !== undefined) number('k', 'K-factor', undefined, n => (n as S).kFactor!, (n, v) => ({ ...(n as S), kFactor: v }) as S);
+      if (node.kind === 'sheet-contour') {
+        type Contour = Extract<ModelNode, { kind: 'sheet-contour' }>;
+        number('w', 'Width', 'mm', (n, ctx) => ctx.num((n as Contour).width), (n, v) => ({ ...(n as Contour), width: v }));
+        node.path.forEach((_, p) => [0, 1].forEach(axis => {
+          number(`path${p}.${axis}`, `Path point ${p + 1} local ${'XY'[axis]}`, 'mm', (n, ctx) => ctx.num((n as Contour).path[p][axis]), (n, v) => {
+            const contour = n as Contour;
+            return {
+              ...contour, path: contour.path.map((point, index) => {
+                if (index !== p) return point;
+                const next: [Dim, Dim] = [...point]; next[axis] = v; return next;
+              }),
+            };
+          });
+        }));
+      }
+      return out;
+    }
+    case 'frame': {
+      out.push(frameAnchorField(i, 'frame'));
+      type F = Extract<ModelNode, { kind: 'frame' }>;
+      if (node.section.kind === 'library') out.push(frameSectionRowField(nodes, i, scope));
+      if (node.section.kind !== 'sketch' && node.section.kind !== 'library') for (const key of [...new Set([...Object.keys(node.section), ...(node.section.kind === 'channel' ? ['toeRadius', 'flangeSlope'] : [])])].filter(k => k !== 'kind' && k !== 'cells' && k !== 'openSlots')) {
+        number('s.' + key, MEMBER_FIELD_LABELS[key] ?? key, key === 'flangeSlope' ? undefined : 'mm', (n, ctx) => ctx.num(((n as F).section as unknown as Record<string, Dim>)[key] ?? 0), (n, v) => {
+          const f = n as F, estimates = f.estimates?.filter(e => e !== key);
+          const next: F = { ...f, section: { ...f.section, [key]: v } as F['section'] };
+          if (estimates?.length) next.estimates = estimates; else delete next.estimates;
+          return next;
+        });
+      }
+      number('roll', 'Roll', '°', n => (n as F).roll ?? 0, (n, v) => { const f = { ...(n as F) }; if (v) f.roll = v; else delete f.roll; return f; });
+      out.push({
+        kind: 'choice', key: 'corners', label: 'Corners', options: [{ value: 'mitre', label: 'Mitre' }, { value: 'butt', label: 'Butt' }, { value: 'none', label: 'None (overlap)' }],
+        get: n => { const c = self<F>(n).corners; return c ? c.default ?? 'mitre' : 'none'; },
+        set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, default: v as 'mitre' | 'butt' | 'none' } }); },
+      });
+      out.push({
+        kind: 'choice', key: 'multi', label: 'Three or more members', options: [{ value: 'order', label: 'Ordered trim' }, { value: 'none', label: 'None (overlap)' }],
+        get: n => self<F>(n).corners?.multi ?? 'none', set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, multi: v as 'order' | 'none' } }); },
+      });
+      out.push({
+        kind: 'choice', key: 'tee', label: 'T-joints', options: [{ value: 'butt', label: 'Butt' }, { value: 'cope', label: 'Cope' }, { value: 'none', label: 'None (overlap)' }],
+        get: n => self<F>(n).corners?.tee ?? 'none', set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, tee: v as 'butt' | 'cope' | 'none' } }); },
+      });
+      number('gap', 'Weld end gap', 'mm', (n, ctx) => ctx.num((n as F).corners?.gap ?? 0), (n, v) => {
+        const f = n as F; return { ...f, corners: { ...f.corners, gap: v } };
+      });
+      const geo = frameGeometry(nodes, node), gp = 'points' in geo ? geo.points : node.points, gs = 'segments' in geo ? geo.segments : node.segments;
+      gp.forEach((_, p) => {
+        const meet = gs.flatMap((g, k) => (Array.isArray(g) ? g[0] === p || g[1] === p : 'from' in g && (g.from === p || g.to === p)) ? [k] : []);
+        if (!meet.length || meet.length > 2) return;
+        const through = meet.length === 2 ? meet : gs.map((_, k) => k).filter(k => !meet.includes(k));
+        const options = [{ value: 'default', label: 'As the frame' }, { value: 'mitre', label: 'Mitre' }, ...through.map(k => ({ value: `butt:${k}`, label: `Butt, member ${k + 1} through` })), ...through.map(k => ({ value: `cope:${k}`, label: `Cope, member ${k + 1} through` })), { value: 'none', label: 'None (overlap)' }];
+        out.push({
+          kind: 'choice', key: `corner${p}`, label: `Corner at point ${p + 1}`, options,
+          get: n => { const e = self<F>(n).corners?.at?.find(x => x.point === p); return !e ? 'default' : e.kind === 'butt' || e.kind === 'cope' ? `${e.kind}:${e.through ?? through[0]}` : e.kind; },
+          set: (n, v) => {
+            const f = self<F>(n), rest = (f.corners?.at ?? []).filter(x => x.point !== p);
+            const old = f.corners?.at?.find(x => x.point === p), kept = old?.gap !== undefined ? { gap: old.gap } : {};
+            const entry = v === 'default' ? [] : v.startsWith('butt:') || v.startsWith('cope:') ? [{ point: p, kind: v.slice(0, 4) as 'butt' | 'cope', through: Number(v.slice(5)), ...kept, ...(v.startsWith('cope:') && old?.notch ? { notch: old.notch } : {}) }] : [{ point: p, kind: v as 'mitre' | 'none', ...kept }];
+            const at = [...rest, ...entry], corners = { ...(f.corners ?? {}), ...(at.length ? { at } : {}) };
+            if (!at.length) delete corners.at;
+            return replace(n, i, { ...f, corners });
+          },
+        });
+        type Entry = NonNullable<FrameCorners['at']>[number];
+        const entryOf = (f: F): Entry => f.corners?.at?.find(x => x.point === p) ?? { point: p, kind: meet.length === 2 ? f.corners?.default ?? 'mitre' : f.corners?.tee ?? 'none' };
+        const put = (f: F, entry: Entry): F => ({ ...f, corners: { ...f.corners, at: [...(f.corners?.at ?? []).filter(x => x.point !== p), entry] } });
+        number(`corner${p}.gap`, `Point ${p + 1} weld gap`, 'mm', (n, ctx) => ctx.num(entryOf(n as F).gap ?? (n as F).corners?.gap ?? 0), (n, v) => put(n as F, { ...entryOf(n as F), gap: v }));
+        out.push({
+          kind: 'choice', key: `corner${p}.notch`, label: `Point ${p + 1} notch`, options: [{ value: 'none', label: 'None' }, { value: 'holesaw', label: 'Hole saw' }, { value: 'v', label: 'V notch' }],
+          get: n => entryOf(self<F>(n)).notch?.kind ?? 'none', set: (n, v) => {
+            const f = self<F>(n), entry = { ...entryOf(f) };
+            if (v === 'none') delete entry.notch;
+            else {
+              entry.kind = 'cope'; entry.through ??= through[0];
+              if (v === 'holesaw') entry.notch = { kind: 'holesaw', diameter: 50, offset: 0 };
+              else if (v === 'v') entry.notch = { kind: 'v', depth: 10, angle: 90 };
+              else return [...n];
+            }
+            return replace(n, i, put(f, entry));
+          },
+        });
+        const notch = entryOf(node).notch;
+        const cutterField = (key: string, label: string, unit: 'mm' | '°', field: 'diameter' | 'offset' | 'depth' | 'angle') => number(`corner${p}.${key}`, `Point ${p + 1} ${label}`, unit, (n, ctx) => {
+          const cut = entryOf(n as F).notch; return cut ? ctx.num((cut as unknown as Record<string, Dim>)[field] ?? 0) : NaN;
+        }, (n, v) => {
+          const f = n as F, e = entryOf(f); return e.notch ? put(f, { ...e, notch: { ...e.notch, [field]: v } as FrameNotch }) : f;
+        });
+        if (notch?.kind === 'holesaw') { cutterField('notchDiameter', 'hole saw diameter', 'mm', 'diameter'); cutterField('notchOffset', 'hole saw offset', 'mm', 'offset'); }
+        if (notch?.kind === 'v') { cutterField('notchDepth', 'V depth', 'mm', 'depth'); cutterField('notchAngle', 'V included angle', '°', 'angle'); }
+      });
+      if (!node.follows) node.segments.forEach((g, segment) => {
+        if (Array.isArray(g) || !('center' in g)) return;
+        (['X', 'Y', 'Z'] as const).forEach((axis, c) => number(`arc${segment}.center.${axis.toLowerCase()}`, `Arc ${segment + 1} center ${axis}`, 'mm', (n, ctx) => {
+          const arc = (n as F).segments[segment]; return !Array.isArray(arc) && 'center' in arc ? ctx.num(arc.center[c]) : NaN;
+        }, (n, v) => {
+          const f = n as F, segments = f.segments.map((arc, j) => j === segment && !Array.isArray(arc) && 'center' in arc ? { ...arc, center: arc.center.map((x, k) => k === c ? v : x) as typeof arc.center } : arc);
+          return { ...f, segments };
+        }));
+      });
+      node.bends?.forEach((_, bend) => number(`bend${bend}.radius`, `Bend ${bend + 1} radius`, 'mm', (n, ctx) => ctx.num((n as F).bends![bend].radius), (n, v) => {
+        const f = n as F; return { ...f, bends: f.bends!.map((b, j) => j === bend ? { ...b, radius: v } : b) };
+      }));
+      if (!node.follows) node.points.forEach((_, p) => (['X', 'Y', 'Z'] as const).forEach((axis, c) => number(`p${p}.${axis.toLowerCase()}`, `Point ${p + 1} ${axis}`, 'mm', (n, ctx) => ctx.num((n as F).points[p][c]), (n, v) => {
+        const f = n as F, points = f.points.map((q, j) => j === p ? q.map((x, k) => k === c ? v : x) as F['points'][number] : q);
+        return { ...f, points };
+      })));
+      return out;
+    }
+    case 'skeleton': {
+      type S = Extract<ModelNode, { kind: 'skeleton' }>;
+      node.points.forEach((_, p) => (['X', 'Y', 'Z'] as const).forEach((axis, c) => number(`p${p}.${axis.toLowerCase()}`, `Point ${p + 1} ${axis}`, 'mm', (n, ctx) => ctx.num((n as S).points[p][c]), (n, v) => {
+        const f = n as S, points = f.points.map((q, j) => j === p ? q.map((x, k) => k === c ? v : x) as S['points'][number] : q);
+        return { ...f, points };
+      })));
+      return out;
+    }
+    case 'frame-member': {
+      out.push(frameAnchorField(i, 'frame-member'));
+      type M = Extract<ModelNode, { kind: 'frame-member' }>;
+      const sec = node.section;
+      if (sec.kind === 'library') out.push(frameSectionRowField(nodes, i, scope));
+      if (sec.kind !== 'sketch' && sec.kind !== 'library') for (const key of [...new Set([...Object.keys(sec), ...(sec.kind === 'channel' ? ['toeRadius', 'flangeSlope'] : [])])].filter(k => k !== 'kind' && k !== 'cells' && k !== 'openSlots')) {
+        number('s.' + key, MEMBER_FIELD_LABELS[key] ?? key, key === 'flangeSlope' ? undefined : 'mm', (n, ctx) => ctx.num(((n as M).section as unknown as Record<string, Dim>)[key] ?? 0), (n, v) => {
+          const m = n as M, estimates = m.estimates?.filter(e => e !== key);
+          const next: M = { ...m, section: { ...m.section, [key]: v } as M['section'] };
+          if (estimates?.length) next.estimates = estimates; else delete next.estimates;
+          return next;
+        });
+      }
+      if ([...node.start, ...node.end].every(v => typeof v === 'number')) number('len', 'Length', 'mm', n => { const m = n as M, [a, b] = [m.start as number[], m.end as number[]]; return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); }, (n, v) => {
+        const m = n as M, a = m.start as number[], b = m.end as number[], L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        return { ...m, end: [0, 1, 2].map(k => a[k] + (b[k] - a[k]) * v / L) as [number, number, number] };
+      });
+      number('roll', 'Roll', '°', n => (n as M).roll ?? 0, (n, v) => { const m = { ...(n as M) }; if (v) m.roll = v; else delete m.roll; return m; });
+      return out;
+    }
+    case 'sheet-corner-relief':
+      number('size', 'Size', 'mm', (n, ctx) => ctx.num((n as Extract<ModelNode, { kind: 'sheet-corner-relief' }>).size), (n, v) => ({ ...(n as Extract<ModelNode, { kind: 'sheet-corner-relief' }>), size: v }));
+      return out;
+    case 'sheet-flange': {
+      type F = Extract<ModelNode, { kind: 'sheet-flange' }>;
+      const radiusSource = flangeRadiusSourceEdit(scope?.doc, nodes, i); if (radiusSource) out.push(radiusSource);
+      const radius = flangeRadiusEdit(scope?.doc, nodes, i); if (radius) out.push(radius);
+      const position = flangePositionEdit(scope?.doc, nodes, i); if (position) out.push(position);
+      const measure = flangeMeasureEdit(scope?.doc, nodes, i); if (measure) out.push(measure);
+      number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as F).length), (n, v) => ({ ...(n as F), length: v }));
+      number('angle', 'Angle', '°', n => (n as F).angle ?? 90, (n, v) => ({ ...(n as F), angle: v }));
+      if (node.offsets) [0, 1].forEach(k => number('o' + k, k ? 'Offset at end' : 'Offset at start', 'mm', (n, ctx) => ctx.num((n as F).offsets![k]), (n, v) => { const o = [...(n as F).offsets!] as [Dim, Dim]; o[k] = v; return { ...(n as F), offsets: o }; }));
+      return out;
+    }
+    default:
+      return null;
+  }
+}

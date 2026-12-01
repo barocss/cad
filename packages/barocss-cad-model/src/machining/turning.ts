@@ -5,7 +5,7 @@
 // along the axis), an outside groove (a step smaller than both its neighbours: its width and depth), holes on the axis,
 // parallel to it, radial or at an angle (CNC2's holes), an inside groove (a bore step behind a narrower one), points (a
 // cone, its normals at one angle to the axis, reaching the axis: its included angle).
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { exactNormals } from '../mould/draft';

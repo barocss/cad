@@ -1,7 +1,8 @@
 import { applyExactSemicylinderFaceEdit, reevaluate, type Brep, type CadPartSnapshot, type Surface } from '@barocss/cad';
 import { canonical } from '../util/revision';
-import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, radialBoreDeleteFaces, type StudioDoc } from './doc';
-import { featureId } from './ids';
+import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, radialBoreDeleteFaces } from '../doc/validateFaceEdits';
+import type { StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { resolveOffsetPlaneDistance, resolveReplacementPlane } from './offsetPlane';
 
 /** Bind the two skin names to an exact replay in the current document's native snapshot. */

@@ -6,7 +6,7 @@
 // next level and at the end; a hole drilled by a plunge and a retract. The safe height (the stock's top along the axis
 // and 5 mm), the ramp's angle (3°) and the plunge-or-ramp choice are estimates, said. The tool is a whole shape (flat,
 // ball or bull with its corner radius, its flute length, its shank); the stock CNC7b's, as a solid, or its refusal.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { camPreview, NOT_FOR_PRODUCTION, type DrillPoint, type PocketPass } from './cam';
 import { chooseStock } from './stock';

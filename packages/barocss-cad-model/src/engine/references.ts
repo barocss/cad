@@ -20,10 +20,11 @@
 //   the feature holding it is held (suppressed, with the reason) so the rest builds, and the user picks.
 import { frameFace, type FaceTable, type MateFace } from '../assembly/mates';
 import { tablesFor } from '../assembly/faces';
-import type { DimPoint, DrawingNote } from '../drawing/types';
-import { checkDrawingBodyOwner } from '../drawing/scope';
-import { bodyKeyFor, featureId } from './ids';
-import { prefixDoc, type ModelNode, type StudioDoc } from './doc';
+import type { DimPoint, DrawingNote } from '../doc/drawingTypes';
+import { checkDrawingBodyOwner } from './drawingScopeCheck';
+import { bodyKeyFor, featureId } from '../doc/ids';
+import { prefixDoc } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { rememberedEvaluate } from './evalMemo';
 import { joinedBossFillets } from './joinedBossPattern';
 import type { BodyResult, EvalResult } from './evaluate';
@@ -34,18 +35,8 @@ import { splitShellFaceChecker } from './splitShellFace';
 
 /** A stored signature (rounded: positions to 1e-6 mm, directions to 1e-9, sizes to 1e-6). */
 /** `n`: the kernel names its display face or edge carried together, when more than one (Signature's `shared`). */
-export interface Sig { k: string; p: Vec3; d?: Vec3; s: number; r?: number; n?: number }
-const round = (x: number, q: number) => Math.round(x / q) * q;
-const r3 = (v: Vec3, q: number): Vec3 => [round(v[0], q), round(v[1], q), round(v[2], q)];
-export const toSig = (s: Signature): Sig => ({ k: s.kind, p: r3(s.at, 1e-6), ...(s.dir ? { d: r3(s.dir, 1e-9) } : {}), s: round(s.size, 1e-6), ...(s.radius !== undefined ? { r: round(s.radius, 1e-9) } : {}), ...(s.shared !== undefined ? { n: s.shared } : {}) });
-export const fromSig = (s: Sig): Signature => ({ kind: s.k, at: s.p, dir: s.d ?? null, size: s.s, ...(s.r !== undefined ? { radius: s.r } : {}), ...(s.n !== undefined ? { shared: s.n } : {}) });
-
-/** Exact rounded source geometry for a datum target; direction sign and shared-name metadata do not identify an endpoint. */
-export function sameDatumTargetSourceSig(a: Sig, b: Sig): boolean {
-  const same = (p: Vec3, q: Vec3, sign = 1) => p[0] === sign * q[0] && p[1] === sign * q[1] && p[2] === sign * q[2];
-  return a.k === b.k && same(a.p, b.p) && a.s === b.s && a.r === b.r
-    && (a.d === undefined || b.d === undefined ? a.d === b.d : same(a.d, b.d) || same(a.d, b.d, -1));
-}
+import { fromSig, roundVec3, sameDatumTargetSourceSig, toSig, type Sig } from '../doc/refTypes';
+export { fromSig, sameDatumTargetSourceSig, toSig, type Sig } from '../doc/refTypes';
 
 type Evaluate = (doc: StudioDoc) => Promise<EvalResult | null>;
 type Tables = (part: string) => FaceTable | undefined;
@@ -392,7 +383,7 @@ function matchHalfRingFilletRim(node: ModelNode, ref: Ref, match: string, body: 
     && node.edges.every(edge => rims.some(rim => rim.edges.includes(edge)));
   if (node.edges.length !== 1 && !bothRims) return match;
   const rim = rims.find(candidate => candidate.edges.includes(ref.name));
-  if (rim?.edges.includes(match) && r3(rim.center, 1e-6).every((coordinate, axis) => coordinate === sig.p[axis])) return ref.name;
+  if (rim?.edges.includes(match) && roundVec3(rim.center, 1e-6).every((coordinate, axis) => coordinate === sig.p[axis])) return ref.name;
   // A proposal from another cap would make both authored targets refer to that end.
   return bothRims ? [match] : match;
 }

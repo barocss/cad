@@ -9,8 +9,8 @@
 // along the pull, so a cup's inside (open above, on the part below) goes to the moving half as its core. Refused by
 // code, and what each waits for said: a face that straddles the pull waits for the kernel's face split (D149,
 // splitFaceAlongCurve); a sloped or curved parting line, or a riser off the axis planes, is IM7b's.
-import type { StudioDoc, Axis } from '../engine/doc';
-import { withNode } from '../engine/doc';
+import type { StudioDoc, Axis } from '../doc/types';
+import { withNode } from '../doc/graph';
 import { evaluateDoc, partBreps, type BodyResult } from '../engine/evaluate';
 import type { Vec3 } from '../engine/mesh';
 import { refOf } from '../app/bodyRef';

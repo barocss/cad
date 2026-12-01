@@ -1,6 +1,7 @@
 import { duplicateBody } from '../chat/features';
 import { circularPatternCountRange, circularPatternStep } from '../engine/circularPatternSpan';
-import { withNode, type Axis } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { Axis } from '../doc/types';
 import { bossPatternSupport, joinedBossPattern } from '../engine/joinedBossPattern';
 import { linearSpanPatternInput } from '../engine/linearSpanPattern';
 import { refusal } from '../engine/refusal';

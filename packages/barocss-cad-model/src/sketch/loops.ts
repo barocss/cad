@@ -1,7 +1,7 @@
 // A sketch's closed shapes as one profile: each shape a closed loop; loops inside another are holes, the
 // rest are separate regions of material (the first drawn is the main profile).
 import type { SketchShape } from './types';
-import type { LoopSegment as DocSegment, RegionLengths, SketchNode, SketchOutline } from '../engine/doc';
+import type { LoopSegment as DocSegment, RegionLengths, SketchNode, SketchOutline } from '../doc/types';
 import { outlineSegments, sampleOutline, sampleSlot, slotSegments, type P2 } from './profile';
 import { segmentDistance as segDist, insideRing as inside } from '../engine/geom2';
 import { sideTagsFor, withIds } from './entityIds';

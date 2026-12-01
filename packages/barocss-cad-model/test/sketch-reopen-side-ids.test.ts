@@ -121,6 +121,7 @@ test('D1096 restores authored Length only on the matching literal region', () =>
   assert.deepEqual(reopened.lengths, secondary.lengths);
   assert.deepEqual(reopened.hv, secondary.hv);
   assert.deepEqual(reopenFinish(node as unknown as Node).regionLengths, recipes);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { regionLengths: _, ...legacy } = node;
   assert.equal(polygon(legacy).lengths, undefined);
   const malformed = [
@@ -160,12 +161,14 @@ test('D1100 restores radius and tangency only on the exact literal native hole',
   assert.deepEqual(reopened(node).tangents, hole.tangents);
   assert.deepEqual(reopened(node).hv, hole.hv);
   assert.deepEqual(reopenFinish(node as unknown as Node).holeOutlines, recipes);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { radii: _unlocked, ...unlocked } = reopened(node);
   const remade = profileOf([{ kind: 'rectangle', a: [0, 0], b: [20, 10] }, unlocked]);
   assert.ok('node' in remade);
   assert.deepEqual(reopened(remade.node).tangents, hole.tangents);
   assert.deepEqual(reopened(remade.node).hv, hole.hv);
   assert.equal(reopened(remade.node).radii, undefined);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { holeOutlines: _, ...legacy } = node;
   assert.equal(reopened(legacy).radii, undefined);
   const recipe = recipes[0], outline = recipe.outline;

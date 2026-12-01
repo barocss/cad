@@ -1,11 +1,11 @@
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import type { BodyResult } from '../engine/evaluate';
 import { pivotPolygonCap, pivotStockEdge, pivotStockMode, type PivotStockMode } from '../engine/pivotStock';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import type { Command, Ctx } from './commands';
 import type { DraftPull } from './draftInputs';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import { pivotFaceAngleHandle } from './pivotFaceHandle';
 
 export const PIVOT_FACE = 'pivot-face';

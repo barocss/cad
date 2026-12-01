@@ -6,7 +6,8 @@
 // (CONTRACT_MOVED), its scope (OUT_OF_PART); then A7's validity and the part's contract — inside its envelope, its holes
 // on its patterns (the exact cylinder's axis through each position, at the diameter), within its mass budget.
 import { looksDocOf } from '../assembly/looks';
-import { placedBase, type PartInstance, type StudioDoc } from '../engine/doc';
+import { placedBase } from '../engine/placedDoc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import { placeBody, type BodyResult } from '../engine/evaluate';
 import { dispatchTool, type ChatState, type Evaluate } from '../chat/tools';
 import type { Op } from '../engine/schema/proposals';

@@ -1,6 +1,6 @@
 import { faceGeometry, type Brep, type BrepFace } from '@barocss/cad';
-import { featureId } from './ids';
-import type { StudioDoc } from './doc';
+import { featureId } from '../doc/ids';
+import type { StudioDoc } from '../doc/types';
 
 type FaceRole = 'x-min' | 'x-max' | 'y-min' | 'y-max' | 'bottom' | 'top' | 'bore'
   | 'first-end' | 'first-seat' | 'shoulder' | 'second-seat' | 'second-end';

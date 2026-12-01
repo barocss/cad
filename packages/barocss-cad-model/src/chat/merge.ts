@@ -25,8 +25,8 @@
 //   - or the person kept editing while it was merged, twice over: then every op waits, unrun (TURN_STILL_EDITING).
 // Ops not applied become one proposal on the merged part (their calls moved to it, `moveOps`), with their reasons;
 // the person previews, accepts or rejects it as any other.
-import { STUDIO_DOC_FIELDS, type BodyLook, type BodyRef, type ModelNode, type StudioDoc } from '../engine/doc';
-import { featureId, nextSerial, serialOf } from '../engine/ids';
+import { STUDIO_DOC_FIELDS, type BodyLook, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
+import { featureId, nextSerial, serialOf } from '../doc/ids';
 import { canonical } from '../util/revision';
 import { requirementEvidenceRevision } from '../util/digest';
 import { renumber } from './features';

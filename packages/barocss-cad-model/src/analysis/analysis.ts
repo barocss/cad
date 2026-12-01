@@ -3,13 +3,14 @@
 // mesh, whose chord error is stated), or by evaluating a probe (an intersection, a split) with the kernel.
 // Names, keys and numbers only: no mesh index.
 import { meshClearance, nearestDistance2, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
-import { withNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import { bodyMaterialOf } from '../app/bodyLook';
-import { draftField } from '../mould/draft';
-import { refOf } from '../app/bodyRef';
+import { draftField } from './draft';
+import { refOf } from '../doc/bodyRef';
 import { r3Signed as r3 } from '../util/round';
 import { KERNEL_DENSITY, massGOf } from '../app/mass';
 

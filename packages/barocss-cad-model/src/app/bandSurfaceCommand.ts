@@ -2,8 +2,10 @@
 // edge names (strict references, references.ts), and the kernel rebuilds the band whenever the bodies change.
 // The command's values carry the picks as JSON `BandSide` strings (`a`, `b`; '' while empty) so the HUD, the viewport highlight
 // (`bandPicksOf`) and the build all read the same thing. Thickening waits on exact thicken (#2258): there is no thickness value.
-import { bandSurfaceNodeProblem, BAND_MAX_EDGES, prefixDoc, withNode, type BandSide, type ModelNode, type StudioDoc } from '../engine/doc';
-import { bodyKeyFor } from '../engine/ids';
+import { bandSurfaceNodeProblem } from '../doc/validate';
+import { BAND_MAX_EDGES, type BandSide, type ModelNode, type StudioDoc } from '../doc/types';
+import { prefixDoc, withNode } from '../doc/graph';
+import { bodyKeyFor } from '../doc/ids';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { evaluateDoc, type BodyResult } from '../engine/evaluate';

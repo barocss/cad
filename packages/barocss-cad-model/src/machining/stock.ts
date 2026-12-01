@@ -4,8 +4,9 @@
 // holding its turned diameter plus twice the allowance, cut to its length plus twice the allowance. The allowance is the
 // user's (`allowance`); unset, 1 mm per face is taken, an estimate, and said. The choice is placed about the part —
 // centred on its box (a block), on its turning axis (a bar) — and exported as `stock.json` and a STEP of the stock body.
-import type { DocPlane, StockRow, StudioDoc } from '../engine/doc';
-import { emptyDoc, withNode } from '../engine/doc';
+import type { DocPlane, StockRow, StudioDoc } from '../doc/types';
+import { emptyDoc } from '../doc/types';
+import { withNode } from '../doc/graph';
 import type { BodyResult } from '../engine/evaluate';
 import type { Turning } from './turning';
 import { r6 } from '../util/round';

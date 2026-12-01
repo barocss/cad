@@ -1,5 +1,5 @@
 import { CadPartLimits } from '@barocss/cad';
-import { NODE_EXTRA_FIELDS } from './doc';
+import { NODE_EXTRA_FIELDS } from '../doc/types';
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const recipeFields = new Set(['kind', 'version', 'parent', 'source', 'target', 'gap', 'lineUp']);

@@ -1,20 +1,11 @@
 // Lightweight direct-geometry model lookup and pole editing shared by history/route tools without pulling
 // IGES, surface intersection, trimming, or higher-order NURBS surface builders into the main bundle.
 import { compileCadModel, type Curve, editSourceCurveControlPolygon, editSourceSurfaceControlNetWide, type Model, type Surface } from '@barocss/cad';
-import type { TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
 import { refusal } from './refusal';
 
-export interface DirectObject {
-  id: string; name: string; source: string; geometry: string; hidden?: boolean;
-  /** A surface's trims: loops in its (u, v) domain, each keeping what is outside it (a hole) or inside it. */
-  trims?: TrimLoop[];
-}
-export interface DirectGeometry {
-  /** Authored CAD sources by key. */
-  sources: Record<string, string>;
-  objects: DirectObject[];
-}
+import type { DirectGeometry, DirectObject } from '../doc/renderTypes';
+export type { DirectGeometry, DirectObject } from '../doc/renderTypes';
 export const emptyDirect = (): DirectGeometry => ({ sources: {}, objects: [] });
 
 const compiled = new Map<string, Model>();

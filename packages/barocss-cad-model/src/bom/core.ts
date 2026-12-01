@@ -4,13 +4,13 @@ import { toPartDocument } from '../engine/part';
 // part's name, material, mass, library origin and shape fingerprint, and the bought machine elements — and the
 // deterministic BOM derived from it. It imports nothing of the chat's tools, so the chat's drawings (chat/drawing.ts)
 // read it without a cycle through them.
-import type { PartInstance, StudioDoc } from '../engine/doc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import { massBoundOf, massProperties } from '../analysis/analysis';
 import { materialIdOf, partMaterial } from '../app/bodies';
 import { elementLines, madeBodies } from '../engine/elements';
 import { partCutList } from '../app/cutList';
-import { MATERIALS } from '../library/materials';
+import { MATERIALS } from '../doc/materials';
 import { beadAccounting, combineBeadAccounting, type BeadAccounting } from '../frames/beadAccounting';
 import { fastenerRowFor } from '../engine/fastenerRows';
 import { r6 } from '../util/round';
@@ -78,24 +78,8 @@ export interface BomView {
    */
   base?: { members: { item: number; section: string; length: number; material: string | null; pieces: string[]; mass: number; massBound?: number | null }[]; others: { key: string; name: string; material: string | null; mass: number; massBound?: number | null; lumps?: number }[]; mass: number; massBound?: number | null };
 }
-export interface BomLine {
-  item: string; parts: string[]; qty: number; material: string | null; mass: number; source: string | null;
-  /** O179: a part's mass partly from the mesh: how far the line's may be off (g; null: unknown) — the line an estimate. */
-  massBound?: number | null;
-  /** O8: the solids a part comes as, when a body of it is in several (lumps touching or apart). */
-  lumps?: number;
-  /** A bought element's line (O142): its kind, sizes, the user's row, whether an estimate, and whether the person's override made it bought. `parts`: `part:feature` each. */
-  kind?: string; size?: string; row?: string | null; estimate?: boolean; override?: boolean;
-  /** A made plate's line (FRk1): its kind and sizes, merged by kind, thickness, area and material; `parts` `part:feature` each. */
-  plate?: { kind: 'gusset' | 'end-cap'; thickness: number; area: number; volume: number }; /** Its catalogue number and supplier (a coupling's row). */ catalogue?: string;
-  /** A frame member's line (O169): its cut-list row's section and long-point length; `parts` `base:body` each. */
-  member?: { section: string; length: number };
-  /** D387: a sub-assembly's line; its nested parts' lines follow it, each with the `level` below it (1, 2, …) and the `parent` path it is in. */
-  assembly?: true; level?: number; parent?: string;
-  /** D387: a nested line's quantity in one sub-assembly (its qty is that times the sub-assembly line's, counted once over its occurrences). */
-  perParent?: number;
-}
-export interface Bom { lines: BomLine[]; totalQty: number; /** Valid body subtotal when beadAccounting is incomplete; not an approvable total. */ totalMass: number; /** O179: how far the total may be off (g; null: unknown), when any of it is from the mesh. */ totalMassBound?: number | null; beadAccounting?: BeadAccounting; /** The bought elements counted (their mass is their parts'). */ elementQty?: number; /** The plates counted (FRk1; their mass is their parts'). */ plateQty?: number }
+import type { Bom, BomLine } from '../doc/domainTypes';
+export type { Bom, BomLine } from '../doc/domainTypes';
 type BomEvaluate = (doc: StudioDoc) => EvalResult | null;
 
 /** @internal Read a single evaluation per effective document during one BOM calculation. */

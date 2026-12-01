@@ -1,8 +1,9 @@
 import { CadNumericPolicy } from '@barocss/cad';
 import type { FriendlyError } from '../engine/errors';
-import { featureLabel, type ModelNode, type StudioDoc } from '../engine/doc';
+import { featureLabel } from '../doc/labels';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { linearSpanPatternInput } from '../engine/linearSpanPattern';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { isDefaultPlane } from '../sketch/plane';
 
 type Result = { nodes: ModelNode[] } | { error: FriendlyError };

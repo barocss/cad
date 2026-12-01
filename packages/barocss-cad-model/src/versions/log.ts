@@ -6,7 +6,7 @@
 //   - Nothing reads the clock or the person: `at` and `by` are the caller's.
 //   - Reading a version gives its document as the working one; history is never rewound (saving it again is a new
 //     version on the head), so nothing made is lost.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { canonical, fnv64, revisionOf } from '../util/revision';
 import { problem, refusal, type VersionProblem } from './codes';
 import { withoutSigs } from './idForm';

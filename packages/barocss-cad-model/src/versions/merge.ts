@@ -9,11 +9,11 @@
 //     proposals and the history by id; every other field whole.
 //   - Conflicts are returned as data (code, where, each side's value). The caller merges again with a resolution per
 //     `where` — 'ours' or 'theirs' — until none is left. Nothing is chosen for the person.
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { assertRouteBundleDocument } from '../engine/routeBundle';
 import { assertSavedDrawingDocument } from '../engine/savedDrawing';
-import { prefixDoc } from '../engine/doc';
-import { nextSerial, serialOf, withIds } from '../engine/ids';
+import { prefixDoc } from '../doc/graph';
+import { nextSerial, serialOf, withIds } from '../doc/ids';
 import { BASE, type MateRef } from '../assembly/mates';
 import { renameIds } from '../chat/remap';
 import { canonical, revisionOf } from '../util/revision';

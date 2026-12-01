@@ -10,7 +10,7 @@
  * - Presentation-only fields (`hidden`, `diameter`) affect only symbol ink, never dependent dimensions.
  */
 import type { BrepProjection } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { dot } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';

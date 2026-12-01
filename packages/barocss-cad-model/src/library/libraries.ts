@@ -5,7 +5,8 @@ import { takenMateIds } from '../assembly/mateIds';
 // library part onto another by their interfaces: placed exactly (the frames facing), held by real mates on the
 // interfaces' faces.
 import { checkLibraryFit, instantiateLibraryPart, loadCadLibrary, placeByInterfaces, rayHit, triangleBvh, type CadLibrary, type CadLibraryInterface, type TriangleBvh } from '@barocss/cad';
-import { emptyDoc, withNode, type BodyRef, type ModelNode, type PartInstance, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type BodyRef, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
+import { withNode } from '../doc/graph';
 import { evaluateDoc } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { pointInBody } from '../app/measure';

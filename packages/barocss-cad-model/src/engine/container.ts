@@ -11,7 +11,7 @@
 // file's inline mesh arrays stay as they are.
 import { arrayOf, blobRefs, blobTypeOf, getBlob, missingBlobs, putKnownBlob, sha256, type BlobArray, type BlobType } from './blobs';
 import { readStudioDoc } from './migrate';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { isRefusal, refusal } from './refusal';
 import { regionExtrudeProblem } from './regionExtrude';
 import { assertRouteBundleDocument } from './routeBundle';

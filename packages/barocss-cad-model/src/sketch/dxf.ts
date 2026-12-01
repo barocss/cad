@@ -2,7 +2,7 @@
 // cutter or another CAD program. Each loop a closed LWPOLYLINE with its arcs as bulges (a lone circle a
 // CIRCLE): the outer loop and the regions on PROFILE, holes on HOLES, construction shapes on CONSTRUCTION.
 import { writeDxf, type DxfDocument, type DxfEntity, type DxfVersion, type DxfWriteResult, type DxfXY } from '@barocss/cad';
-import type { Dim, LoopSegment, SketchNode } from '../engine/doc';
+import type { Dim, LoopSegment, SketchNode } from '../doc/types';
 import { slotSegments, type P2 } from './profile';
 import type { SketchShape } from './types';
 import { refusal } from '../engine/refusal';

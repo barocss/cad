@@ -10,9 +10,10 @@ import {
   renderInspectionSheet,
   type InspectionMesh,
 } from '@barocss/cad-projection';
-import { withNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult, type EvalResult } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import { contentKey } from '../engine/evalMemo';
 import { sha256Hex } from '../util/sha256';
 import { refOf } from '../app/bodyRef';

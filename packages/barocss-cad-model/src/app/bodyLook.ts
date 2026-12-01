@@ -1,9 +1,8 @@
 // Body look and material lookup kept separate from command labels so analysis/CAM workers do not pull app/commands.
-import type { BodyLook, StudioDoc } from '../engine/doc';
+import type { BodyLook, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { lookKey, rootOf } from './lookKey';
-import { briefMaterial } from '../chat/brief';
-import { materialData, materialOf } from '../library/materials';
+import { briefMaterial, materialData, materialOf } from '../doc/materials';
 
 /** The colours offered for bodies (the theme's grey is no colour). */
 export const BODY_COLOURS = ['#d9534f', '#f0ad4e', '#e8d44d', '#5cb85c', '#3fb6a8', '#4a90d9', '#8e6bd8', '#d26fa9', '#8d6e63', '#5b6470'] as const;

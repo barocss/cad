@@ -1,7 +1,9 @@
 import { CadNumericPolicy } from '@barocss/cad';
-import { bodyKey, isPairedFiveSpanCapPlaneSource, withNode, type BodyRef, type OffsetPlaneRef, type StudioDoc } from '../engine/doc';
+import { bodyKey, withNode } from '../doc/graph';
+import { isPairedFiveSpanCapPlaneSource } from '../doc/validateFaceEdits';
+import type { BodyRef, OffsetPlaneRef, StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { offsetPlaneWitness } from '../engine/offsetPlane';
 import { captureSignatures } from '../engine/references';
 import type { Proposal } from '../engine/schema/proposals';

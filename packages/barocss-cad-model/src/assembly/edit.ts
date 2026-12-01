@@ -5,7 +5,7 @@ import { readConnector, validateBallOptions, validateFastenedOptions, validateUn
 // add_part, place_part, add_mate and edit_mate write, and set_frames' write. The tools (chat/assembly.ts,
 // chat/robot.ts) and the facade's assembly (api/assemblyCore.ts) call these. After a change the assembly is solved
 // again from the placements before it, as the studio does; a refusal is thrown, coded (ASSEMBLY_CODES).
-import { emptyDoc, type PartInstance, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type PartInstance, type StudioDoc } from '../doc/types';
 import { coded, refusal, type CadModelCode } from '../engine/refusal';
 import { nextInstanceId } from './takenIds';
 import { nextMateId } from './mateIds';

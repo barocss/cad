@@ -4,15 +4,9 @@
 // are the parent's rings clipped to the circle. Its dimensions resolve from the model as the parent's do (`detail:B`).
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
 import { SCALES } from './views';
-import type { XY } from './types';
+import type { DetailParent, DrawingDetail, XY } from '../doc/drawingTypes';
 
-/**
- * A detail (DR-1): its letter, the view or section it enlarges (`view`: front, top, right or `section:A`), the circle's
- * centre and radius in that view's coordinates (model mm), its scale (absolute, 5 = 5:1; absent: the smallest standard
- * scale at least twice the sheet's) and, placed by hand, its centre on the sheet (sheet mm; absent: laid out in free room).
- */
-export interface DrawingDetail { id: string; view: DetailParent; center: XY; radius: number; scale?: number; at?: XY }
-export type DetailParent = 'front' | 'top' | 'right' | `section:${string}`;
+export type { DetailParent, DrawingDetail };
 export const DETAIL_PARENTS = ['front', 'top', 'right'] as const;
 export const isDetailParent = (v: unknown): v is DetailParent => typeof v === 'string' && ((DETAIL_PARENTS as readonly string[]).includes(v) || /^section:[A-Z]{1,2}$/.test(v));
 

@@ -4,7 +4,7 @@
 // open end with no narrower step between to its far side — what the tool of its diameter must go in — and its depth over its diameter is that reach
 // over 2r. A tapped hole is the document's (`hole.thread`, cosmetic): its bore is matched by face name and checked
 // against the fastener table's tap drill (d − P), its size and its length.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { rayHit, triangleBvh } from '@barocss/cad';

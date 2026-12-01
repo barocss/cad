@@ -4,11 +4,11 @@
 // limits go into the bodies' notes; a class with no row ([FIT_TABLE_MISS], saying what to load), a class on the wrong
 // kind of face, or a clearance fit the geometry contradicts at MMC ([FIT_PAIR]) refuses the evaluation.
 import { checkFit, faceGeometry, fitTableProblem, isHoleClass, lookupFit, FitError, type Brep, type FitCheck, type FitTable } from '@barocss/cad';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 
 /** The document's fits: the tables loaded, the faces' classes (by face name) and the pairs declared. */
-export interface StudioFits { version: 1; tables?: FitTable[]; faces?: { face: string; class: string }[]; pairs?: { hole: string; shaft: string }[] }
+export type { StudioFits } from '../doc/rowTypes';
 type Note = { text: string; warning?: boolean };
 type Output = { readonly id: string; readonly brep: Brep };
 

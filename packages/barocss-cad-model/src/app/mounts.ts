@@ -5,7 +5,8 @@
 // (x, y, in the face's two axes) and turned a quarter at a time. What the row cannot do here is refused, typed:
 // [MOUNT_ROW] (no rows, no such row), [MOUNT_RANGE] (off the face, deeper than it, a bearing whose bore is not the
 // shaft), [MOUNT_FACE] (not a flat face square to X, Y or Z). The result reports the axis, for a mate or a frame (O12).
-import { withNode, type ModelNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { mountRowsOf, NO_MOUNTS, noMountRow, patternPoints, type StudioMountRow } from '../engine/mountRows';
 import type { BodyResult } from '../engine/evaluate';
 import { refOf } from './bodyRef';

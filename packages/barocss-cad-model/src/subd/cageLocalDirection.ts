@@ -1,5 +1,5 @@
 import { cageTopology, SubdError } from '@barocss/cad';
-import type { CageSession } from './cageEdit';
+import type { CageSession } from './cageTypes';
 export type CageLocalFrame = 'edge' | 'face' | 'face-u' | 'face-v';
 type Direction = [number, number, number];
 /** Scale before measuring to avoid overflow/underflow for finite nonzero vectors. */

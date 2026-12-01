@@ -1,13 +1,10 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { withIds } from '../engine/ids';
+import { withIds } from '../doc/ids';
 import { beadsOf, beadRefusal } from '../engine/part';
 
-/** Subtotals of valid reported bodies only. Incomplete never means the whole requested material. */
-export interface BeadAccounting {
-  complete: boolean; bodyCount: number; nominalVolume: number; ownedVolume: number;
-  sharedSeamCount: number; refusedJointIds: string[];
-}
+import type { BeadAccounting } from '../doc/rowTypes';
+export type { BeadAccounting } from '../doc/rowTypes';
 export function beadAccounting(doc: StudioDoc, bodies: readonly BodyResult[]): BeadAccounting | undefined {
   const requests = beadsOf(withIds(doc)).filter(b => !beadRefusal(doc, b.joint)?.quiet);
   if (!requests.length) return undefined;

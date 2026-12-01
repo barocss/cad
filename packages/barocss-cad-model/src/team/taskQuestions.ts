@@ -1,5 +1,5 @@
 import { answerBatch, checkBatch, readQuestions } from '../chat/questions';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { isObj } from '../util/guards';
 import type { UserToken } from './ecr';
 import { claimTaskUserToken, taskBaselineProblem, type TaskContext } from './taskExecution';

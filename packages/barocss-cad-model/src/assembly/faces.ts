@@ -5,10 +5,10 @@ import { evaluateCadPart, faceGeometry, type Brep } from '@barocss/cad';
 import { curvedFace, edgeKey, edgePoints, edgeShape, loopCurves, mergeEdges, planeMoment } from './shapes';
 import { withBeadRetry } from '../engine/part';
 import { contentKey } from '../engine/evalMemo';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { BASE, type FaceTable, type MateFace, type Vec3 } from './mates';
 import { clean } from '../engine/placement';
-import { datumWorld, readReferences } from '../chat/references';
+import { datumWorld, readReferences } from '../engine/datumReferences';
 import { flatOf, occurrenceProblem, pathTable, splitPart } from '../engine/occurrences';
 import { bodyDocOf } from './flexible';
 

@@ -5,45 +5,18 @@
 // stands, two by the frame they span — and the positions they demand are linear in the move, solved for the
 // smallest move from where it stands. A mate that disagrees with the ones before it is refused with the
 // reason; nothing is fitted or iterated, so a solved assembly stays put when it is solved again.
-import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, type Connector } from './connectors';
+import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions } from './connectors';
 import { isRefusal, refusal } from '../engine/refusal';
-import type { PartInstance } from '../engine/doc';
+import type { PartInstance } from '../doc/types';
 import { hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
-import type { Sig } from '../engine/references';
 import { dot, cross, add, sub, len } from '../engine/vec3';
 import { axisAngle, clean, DEG, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
 import type { Vec3 } from '../engine/vec3';
 export type { Vec3 };
-export type MateKind = 'coincident' | 'concentric' | 'distance' | 'angle' | 'tangent' | 'lock' | 'cam' | 'fastened' | 'ball' | 'universal' | 'cylindrical';
-/**
- * A face by its persistent B-rep name on a part: `base` (the document's own part), an instance id, or a part inside an
- * instance that is a sub-assembly: instance ids joined by `/` (`sub1/p2`), the face in that part's own naming. The mate
- * moves the first (top-level) instance.
- */
-/** `sig`: the face's geometry when it was picked; `was`: its name before a re-match (engine/references.ts). */
-export interface MateRef { part: string; face: string; at?: Connector; sig?: Sig; was?: string }
-/**
- * `coincident`: flat faces flush, facing each other (flip: facing the same way). `distance`: the same,
- * `distance` mm apart along the fixed face's normal. `concentric`: two round faces on one axis, the axes
- * either way round (flip unset: as the other mates or the part's stance have it), the same way (false)
- * or reversed (true). `angle`: flat faces `angle` degrees apart (0: facing each other as in coincident; flip:
- * measured from facing the same way), with no hold on position. `tangent`: a round face touching a flat face,
- * its axis parallel to the face and its radius in front of it (flip: behind it); or two round faces touching
- * along parallel axes, outside each other (a pin inside a hole: inside; flip swaps the two).
- * `cam` (O24 a): b's flat face kept on a's lobe as a turns (a cam and its flat-faced follower), or on a's flat face as a
- * slides (a follower pushing a valve) — no constraint for the solver (b's own mates place it, seated at the solved
- * pose); the joint tree couples b's slide to a's joint (robot/cam.ts).
- * Origin planes (`origin:xy`…) have no material side: a flat mate with one lines the planes up facing the
- * same way by default, and flip opposes them.
- */
-export interface Mate {
-  /** fastened aligns persistent connector origins, Z and X (0 DoF); ball aligns only origins (3 free turns). Universal holds origins and a.Z perpendicular to b.X (2 turns). Cylindrical aligns connector Z axes (1 turn, 1 slide). Lock keeps the current relative pose. */
-  id: string; kind: MateKind; a: MateRef; b: MateRef; distance?: number; angle?: number; flip?: boolean;
-  /** `lock`: b's placement in a's own coordinates, kept as it was when locked (its faces are unused, ''). */
-  rel?: { position: Vec3; rotation: Vec3 };
-}
+import type { Mate, MateKind, MateRef } from '../doc/domainTypes';
+export type { Mate, MateKind, MateRef } from '../doc/domainTypes';
 
 /**
  * A face's (or an edge's) exact geometry in its part's own coordinates. O24 (c): besides flat and round faces, a

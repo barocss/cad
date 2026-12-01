@@ -3,9 +3,9 @@
 // when an earlier sibling gains a feature or is hidden. An occurrence path (`sub1/p2`: instance ids, the first a part of
 // the assembly) with the face in p2's own naming does not move. This module maps one to the other, through the serials
 // flattenPlan reports, so the two cannot disagree.
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { flattenPlan } from './flatten';
-import { renameFeatureIds, featureIdsOf } from './ids';
+import { renameFeatureIds, featureIdsOf } from '../doc/ids';
 import type { FaceTable } from '../assembly/mates';
 import type { Brep } from '@barocss/cad';
 

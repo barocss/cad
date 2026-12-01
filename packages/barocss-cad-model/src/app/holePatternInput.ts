@@ -1,4 +1,4 @@
-import type { Dim, ModelNode } from '../engine/doc';
+import type { Dim, ModelNode } from '../doc/types';
 
 export function holeRowSpacingProblem(step: readonly [number, number], diameter: number): string | undefined {
   if (!step.every(Number.isFinite)) return 'Enter finite coordinates for the row step.';

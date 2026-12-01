@@ -5,24 +5,11 @@
 // and left unsized where a reading would use it (no thread drawn, no tap drill, the position tolerance an estimate).
 // A row says how a size is drawn; a fastener row (engine/fastenerRows, F9) says what is bought. (Unreleased, the document
 // schema tracks the latest: a document without these rows has none — owner, 2026-10-23.)
-import type { StudioDoc } from './doc';
-import type { FastenerSize } from '../app/fasteners';
+import type { StudioDoc } from '../doc/types';
+import { LENGTH_FIELDS, SIZE_FIELDS, type FastenerSize, type StudioFastenerSizeRow } from '../doc/rowTypes';
 import { firstProblem, problem, type Problem } from './refusal';
 
-export const SIZE_FIELDS = ['d', 'pitch', 's', 'k', 'm', 'dk', 'ks', 'socket', 'wd1', 'wd2', 'wh', 'cdk', 'ck', 'csocket', 'tap'] as const;
-export const LENGTH_FIELDS = ['lengths', 'capLengths', 'cskLengths'] as const;
-type SizeField = typeof SIZE_FIELDS[number] | typeof LENGTH_FIELDS[number] | 'clearance';
-export interface StudioFastenerSizeRow extends Record<typeof SIZE_FIELDS[number], number>, Record<typeof LENGTH_FIELDS[number], number[]> {
-  /** The thread size ("M6"); its number is `d`. */
-  id: string;
-  /** ISO 273 clearance holes: fine, medium, coarse (mm). */
-  clearance: [number, number, number];
-  source?: string; estimate?: true;
-  /** Where a field's value is from, when not the row's source. */
-  fieldSources?: Partial<Record<SizeField, string>>;
-  /** Fields not cross-checked against a second source (to verify before manufacture). */
-  unchecked?: SizeField[];
-}
+export { LENGTH_FIELDS, SIZE_FIELDS, type StudioFastenerSizeRow } from '../doc/rowTypes';
 const ALL_FIELDS: ReadonlySet<string> = new Set<string>([...SIZE_FIELDS, ...LENGTH_FIELDS, 'clearance']);
 const FIELDS: ReadonlySet<string> = new Set(['id', ...ALL_FIELDS, 'source', 'estimate', 'fieldSources', 'unchecked']);
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;

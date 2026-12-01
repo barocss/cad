@@ -7,10 +7,10 @@
 // The link frame (what RM4 writes the child link in): the base link's part frame; a link on a moving joint, at the
 // joint's point with Z along its axis and X the part's X square to it (else the part's Y); a fixed one, its part frame.
 import { symmetricEigen3 } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { lookOf, materialIdOf } from '../app/bodies';
-import { MATERIALS_DATA, materialData, materialOf, type WebSource } from '../library/materials';
+import { lookOf, materialIdOf } from '../app/bodyLook';
+import { MATERIALS_DATA, materialData, materialOf, type WebSource } from '../doc/materials';
 import { rotationMatrix } from '../engine/placement';
 import type { JointTree } from './joints';
 import { KERNEL_DENSITY } from '../app/mass';

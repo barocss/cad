@@ -1,4 +1,6 @@
-import { cylindricalWrapNodeProblem, withNode, type ModelNode, type StudioDoc } from '../engine/doc';
+import { cylindricalWrapNodeProblem } from '../doc/validate';
+import { withNode } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';

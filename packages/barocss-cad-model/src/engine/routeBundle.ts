@@ -1,7 +1,7 @@
 // PB0: two explicitly bound direct curves and copied sweeps, one translation tie.
 // These helpers return private candidates. Whole-document evaluation and commit belong to the caller.
 import type { Curve } from '@barocss/cad';
-import type { RouteBundle, RouteBundleMember, StudioDoc } from './doc';
+import type { RouteBundle, RouteBundleMember, StudioDoc } from '../doc/types';
 import { geometryOf, modelOf, movePole, polesOf, type DirectGeometry } from './directModel';
 import { canonical, fnv64 } from '../util/revision';
 import { isRefusal, refusal } from './refusal';

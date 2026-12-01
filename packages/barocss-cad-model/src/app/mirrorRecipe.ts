@@ -1,4 +1,5 @@
-import { withNode, type BodyRef, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { BodyRef, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import type { Values } from './commands';
 export function mirrorRecipeValues(values: Values): { plane: 'xy' | 'xz' | 'yz'; at: number } {

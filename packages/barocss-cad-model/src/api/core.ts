@@ -1,5 +1,5 @@
 // Facade adapters over the R7 MMGS core contract. Results are plain data; expensive work stays explicit.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { evaluateDoc, exportStudioStep, type BodyResult } from '../engine/evaluate';
 import { bodyMass } from '../app/mass';
 import { materialIdOf, withLook } from '../app/bodies';

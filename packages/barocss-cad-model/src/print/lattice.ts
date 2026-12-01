@@ -3,7 +3,8 @@
 // separate facet body named `lattice` — the shell's B-rep unchanged (option B: a lattice mesh is far past the kernel's
 // mesh Boolean). Its loose fragments dropped; each empty region it leaves (a sheet gyroid's two labyrinths) drained.
 import { marchingTetrahedra, meshVolume, VOXEL_CORNERS, VOXEL_TETRAHEDRA, voxelNode } from '@barocss/cad';
-import { withNode, type BodyRef, type ModelNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import { positionsArray } from '../engine/blobs';
 import type { Vec3 } from '../engine/mesh';

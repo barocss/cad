@@ -1,7 +1,8 @@
 import { booleanAnalytic, brepMassProperties, CadNumericPolicy, checkBrep, faceGeometry, type Brep, type Curve } from '@barocss/cad';
-import { withNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor, featureId } from '../engine/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { dot, len, sub, type Vec3 } from '../engine/vec3';
 import { digestOf } from '../util/digest';

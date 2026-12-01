@@ -1,0 +1,296 @@
+// Pure AST / feature-node schema types for barocss-cad-model documents.
+import type { FillFeaturePatternRegion, CurveFeaturePatternPath, ThickenOptions } from '@barocss/cad/api';
+import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
+import type { FontSource } from './fontSource';
+import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
+import type { BoundConstraint3D } from './renderTypes';
+import type { SketchLinearPattern, SketchReferenceDimension, SketchRule } from './sketchTypes';
+
+export type { BearingHousingRef } from './refTypes';
+
+export type Axis = 'x' | 'y' | 'z';
+export type Dim = number | { parameter: string };
+/** A loft section: a legacy height or an explicit world-mm frame, never both. */
+export type LoftSection = { sketch: number } & ({ z: Dim; frame?: never } | { frame: LoftSectionFrame; z?: never });
+/** A cam's motion laws (R12c.6a, D160): closed forms, the kernel's. */
+export type CamLawName = 'uniform' | 'harmonic' | 'cycloidal' | 'polynomial-345' | 'modified-trapezoid';
+/**
+ * What a frame follows (FRf, O121; FRf2, O125): a skeleton or a sketch of this document by index, or a placed part's
+ * sketch by its stable feature id — `revision` the part's A7 revision when the person linked it (its staleness).
+ */
+export type FrameFollows = { skeleton: number } | { sketch: number } | { part: string; sketch: string; revision?: string };
+/** The local feature a frame follows (a skeleton or sketch of this document), or null for a placed part's sketch. */
+export const followsIndex = (f: FrameFollows): number | null => 'part' in f ? null : 'skeleton' in f ? f.skeleton : f.sketch;
+/** A member's section (FR1, D123): the kernel's kinds with their dimensions, or a closed sketch by its node. */
+export type MemberSection =
+  | { kind: 'rect-tube'; width: Dim; height: Dim; wall: Dim; outerRadius: Dim; innerRadius?: Dim }
+  | { kind: 'round-tube'; diameter: Dim; wall: Dim }
+  | { kind: 'angle'; legX: Dim; legY: Dim; thickness: Dim; rootRadius: Dim; toeRadius: Dim }
+  | { kind: 'channel'; height: Dim; width: Dim; web: Dim; flange: Dim; rootRadius: Dim; toeRadius?: Dim; flangeSlope?: Dim }
+  | { kind: 'i-beam'; height: Dim; width: Dim; web: Dim; flange: Dim; rootRadius: Dim; toeRadius: Dim; flangeSlope: Dim }
+  | { kind: 'tslot'; size: Dim; cells: 1 | 2; openSlots?: number; opening: Dim; lip: Dim; undercut: Dim; depth: Dim; bore: Dim }
+  | { kind: 'sketch'; sketch: number }
+  /** FRc (O117): a row of the document's section library (`frames.sections`) by its id — resolved before the kernel. */
+  | { kind: 'library'; id: string };
+/** A section given by its dimensions: what a library row holds (FRc). */
+export type InlineSection = Exclude<MemberSection, { kind: 'sketch' } | { kind: 'library' }>;
+/** A row of the user's section library (FRc, O117): an id, a name, the section, and where its sizes come from — a source, or flagged as an estimate. */
+export interface FrameSectionRow { id: string; name?: string; section: InlineSection; source?: string; estimate?: true }
+/** FRk5 cutter dimensions; offset is mm along cross(through axis, branch inward). */
+export type FrameNotch = { kind: 'holesaw'; diameter: Dim; offset?: Dim } | { kind: 'v'; depth: Dim; angle: Dim };
+export interface FrameCorners {
+  /** Full joint clearance in mm; a per-point zero overrides this default. */
+  gap?: Dim;
+  default?: 'mitre' | 'butt' | 'none';
+  /** Three or more members ending at a point (FR3b, D126): an ordered trim (`order`) or left square (`none`, the default). */
+  multi?: 'order' | 'none';
+  /** Members ending on another's length (T-joints, FR3b): butted on its face, coped to its envelope, or left (`none`, the default). */
+  tee?: 'butt' | 'cope' | 'none';
+  at?: { point: number; kind: 'mitre' | 'butt' | 'cope' | 'order' | 'none'; through?: number; trim?: 'face' | 'envelope'; order?: number[]; gap?: Dim; notch?: FrameNotch }[];
+}
+/** A member's end trimmed to a plane or an earlier body (FR3b, D126; the kernel's `trims`). */
+export type FrameTrim = { member: number; end: 'start' | 'end' } & ({ plane: { origin: [number, number, number]; normal: [number, number, number] } } | { body: BodyRef });
+/** One member of a frame set apart (FR2, D124): its own section, anchor, offset, roll or mirror. */
+export interface FrameOverride { member: number; section?: MemberSection; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; mirror?: boolean }
+export type FrameAnchor = 'centroid' | 'origin' | 'bottom-left' | 'bottom' | 'bottom-right' | 'left' | 'center' | 'right' | 'top-left' | 'top' | 'top-right';
+/** `part<k>`: solid k of an imported STEP file that holds several (see the import node's `solids`). */
+export type Side = 'solid' | 'negative' | 'positive' | 'instance1' | 'instance2' | 'instance3' | `part${number}`;
+export interface BodyRef { node: number; side: Side }
+export interface FaceEndExtrudeNode {
+  kind: 'face-end-extrude';
+  sketch: number;
+  target: { body: BodyRef; feature: string; face: string };
+}
+
+/** A stock row (CNC7b): a block's three sides, or a bar's diameter (and the longest length it comes in), with its source (the shop's own, a page …). */
+export type StockRow = { id: string; kind: 'block'; size: [number, number, number]; source: string } | { id: string; kind: 'bar'; diameter: number; maxLength?: number; source: string };
+/** A frame stock row (FRb, O116): a length bars come in, how many if limited, the section it is (a cut list's section text; unset: any), with its source. */
+export interface FrameStockRow { id: string; length: number; count?: number; section?: string; source: string }
+export interface RegionExtrudeNode {
+  kind: 'region-extrude';
+  sketch: number;
+  sourceFeature: string;
+  plane: DocPlane;
+  height: Dim;
+  boundary: { side: string; ends: [[number, number], [number, number]] }[];
+}
+export interface DocPlane { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] }
+/** A standalone solid from a scalar run. Size is em height; tolerance is an explicit chord-error bound. */
+export interface TextNode { kind: 'text'; text: string; font: FontSource; size: Dim; height: Dim; tolerance: number; tracking?: Dim; plane?: DocPlane }
+/** Bounded +Z cap text modifier. The kernel derives the current top level from the selected parent face. */
+export interface TextReliefNode { kind: 'text-relief'; parent: BodyRef; faces: [string]; text: string; font: FontSource; size: Dim; at: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave'; tolerance: number; tracking?: Dim }
+/** One side of a band surface: a body and its kernel edge names, in pick order. */
+export interface BandSide { parent: BodyRef; edges: string[] }
+export const BAND_MAX_EDGES = 32;
+/** One rectangle on the original +Y wall's first native quarter; outward height must equal the source radius. */
+export interface CylindricalWrapNode { kind: 'cylindrical-wrap'; parent: BodyRef; faces: [string]; rectangle: { u: [number, number]; v: [number, number] }; height: Dim }
+/** Signed offset of one exact face on an existing solid. */
+export interface OffsetPlaneRef {
+  body: BodyRef;
+  feature: string;
+  face: string;
+  normal: [number, number, number];
+  localAnchor: [number, number, number];
+  localSupport: number;
+}
+export type OffsetFaceNode = { kind: 'offset-face'; parent: BodyRef; faces: [string] } &
+  ({ distance: number; target?: never } | { target: OffsetPlaneRef; distance?: never });
+export type ReplaceFaceNode = { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef };
+export type DeleteFaceNode = { kind: 'delete-face'; parent: BodyRef; faces: [string] };
+
+/** A sheet's K (R12.4, D120): one K-factor, or a bend table (the shop's, loaded from a file) giving each bend's. */
+export type SheetK = { kFactor: number; bendTable?: undefined } | { bendTable: BendTable; kFactor?: undefined };
+export type LoopSegment = { kind: 'line'; start: [Dim, Dim] } | { kind: 'arc'; start: [Dim, Dim]; center: [Dim, Dim]; direction: 'ccw' | 'cw' };
+/**
+ * The closed outline a polygon / loop profile was drawn from, with its constraints and driving dimensions
+ * (see sketch/rules.ts): lengths and radii by segment, tangent joints, arc pairs, kept H/V edges, rules.
+ */
+export interface SketchOutline {
+  points: [number, number][]; bulges?: number[]; lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
+  equalRadii?: [number, number][]; concentric?: [number, number][]; hv?: { h: number[]; v: number[] }; rules?: SketchRule[];
+  /** Read-only persistent reference dimensions bound by stable side IDs (never emit solver equations). */
+  references?: SketchReferenceDimension[];
+  /** Circles dimensioned from the outline (they are also the profile's holes or regions). */
+  circles?: { c: [number, number]; r: number }[];
+  /** 1D linear circle patterns derived from attached seed circles (#223). */
+  patterns?: SketchLinearPattern[];
+  /** Monotonic pattern ID counter so deleted pattern IDs are never reused. */
+  patternSeq?: number;
+  /** A spline outline's fit points and handle directions (degrees; null = automatic), kept while the points still are what it makes. */
+  spline?: { fit: [number, number][]; closed: boolean; handles?: (number | null)[] };
+  /** An ellipse outline's definition (centre, semi-axes in mm, the first axis's angle in degrees), kept while the points still are what it makes. */
+  ellipse?: { center: [number, number]; rx: number; ry: number; angle: number };
+}
+export interface BodyLook { name?: string; color?: string; hidden?: boolean; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string> }
+export type InstanceLook = Pick<BodyLook, 'color' | 'faces' | 'material' | 'hidden'>;
+export interface Made { command: string; values: Record<string, number | string>; nodes?: number }
+/** One explicit same-document planar face outline and its inward offset. */
+export interface PlanarFaceOutlineInsetAssociation {
+  kind: 'planar-face-outline-inset'; version: 1; source: BodyRef; sourceFeature: string; face: string; insetMM: number;
+}
+export interface SketchBand { version: 1; id: string; sources: string[]; offset?: Dim; width?: Dim }
+/** Driving lengths and axis locks for a secondary material loop, in its native side order. */
+export interface RegionLengths { sides: string[]; points: [number, number][]; lengths: Record<number, number>; hv: { h: number[]; v: number[] } }
+export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; on?: BodyRef; construction?: unknown[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+export type SketchNode =
+  | ({ kind: 'sketch'; profile: 'rectangle'; min: [Dim, Dim]; max: [Dim, Dim] } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'circle'; center: [Dim, Dim]; radius: Dim } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'polygon'; points: [Dim, Dim][] } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; slot?: { a: [number, number]; b: [number, number]; r: number } } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'band'; band: SketchBand } & OnPlane);
+
+/** Numeric authored geometry for the one-line named driving-length contract. */
+type NumericSketchValue<T> = T extends Dim ? number : T extends readonly unknown[] ? { [K in keyof T]: NumericSketchValue<T[K]> } : T extends object ? { [K in keyof T]: NumericSketchValue<T[K]> } : T;
+export type NumericDrivenSketchSeed = {
+  profile: 'loop'; segments: NumericSketchValue<LoopSegment>[];
+  outline: Omit<SketchOutline, 'spline' | 'ellipse'>;
+  sideTags: NonNullable<Extract<SketchNode, { profile: 'loop' }>['sideTags']>;
+  holes?: NumericSketchValue<LoopSegment>[][]; regions?: NumericSketchValue<LoopSegment>[][];
+  regionLengths?: RegionLengths[];
+  holeOutlines?: HoleOutline[];
+  construction?: unknown[];
+};
+export type DrivenSketchNode = {
+  kind: 'driven-sketch'; version: 1; seed: NumericDrivenSketchSeed;
+  bindings: [{ kind: 'line-length'; entity: string; value: { parameter: string } }];
+  plane?: DocPlane; on?: BodyRef;
+} & NodeExtras;
+
+export interface RoundedRectangleInsetNode {
+  kind: 'rounded-rectangle-inset';
+  version: 1;
+  sourceSketch: number;
+  sourceFeature: string;
+  insetMM: number;
+  sideMap: Record<string, string>;
+}
+
+export interface AlignFace {
+  feature: string;
+  face: string;
+  axis: Axis;
+  sign: 1 | -1;
+}
+
+export interface AlignNode {
+  kind: 'align';
+  version: 1;
+  parent: BodyRef;
+  source: AlignFace;
+  target: AlignFace & { body: BodyRef };
+  gap: number;
+  lineUp: 'touch' | 'centre';
+}
+
+export interface MeshRepairRecord { steps: MeshRepairSteps; result: { positions: string; indices: string; fill: string }; report: MeshRepairReport }
+/** A gear meshing with an earlier one (node `gear`). */
+export interface GearMesh { gear: number; direction?: number; centerDistance?: Dim; phase?: number }
+/** A bevel gear meshing with another (R12b.3): the gear, the direction about its axis (degrees), the phase. */
+export interface BevelMesh { gear: number; direction?: number; phase?: number }
+/** A rack meshing with an earlier spur gear (node `gear`); `phase` in mm along the rack. */
+export interface RackMesh { gear: number; direction?: number; centerDistance?: Dim; phase?: number }
+/** FRk4: authored segment indices stay stable when two straight runs form one tangent bend. */
+export type ModelFrameSegment = [number, number] | { from: number; to: number; through: number } | { from: number; to: number; center: [Dim, Dim, Dim] };
+export interface ModelFrameBend { point: number; radius: Dim }
+export const frameSegmentEnds = (segment: ModelFrameSegment): [number, number] => Array.isArray(segment) ? segment : [segment.from, segment.to];
+
+export type ModelNode = ModelNodeBase & NodeExtras;
+export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
+/** What the studio keeps on any node besides the feature itself. */
+export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<string, string>; sigs?: Record<string, Sig>; held?: string; bought?: boolean };
+export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
+export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
+
+type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+  | RegionExtrudeNode
+  | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }
+  | FaceEndExtrudeNode
+  | { kind: 'revolve'; sketch: number; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle: number; dir?: [number, number]; axisRef?: RevolveAxisRef; made?: Made }
+  | { kind: 'translate'; parent: BodyRef; offset: [Dim, Dim, Dim]; made?: Made }
+  | { kind: 'rotate'; parent: BodyRef; axis: Axis; angle: number; pivot?: [Dim, Dim, Dim]; made?: Made }
+  | { kind: 'mirror'; parent: BodyRef; plane: 'xy' | 'xz' | 'yz'; keep?: boolean; made?: Made }
+  | AlignNode
+  | { kind: 'scale'; parent: BodyRef; factor: number; pivot?: [Dim, Dim, Dim] }
+  | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number }
+  | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; span: number; count: number }
+  | { kind: 'linear-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number }
+  | { kind: 'fill-feature-pattern'; parent: BodyRef; source?: BodyRef; region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: number; spacing2: Dim; count2: number }
+  | { kind: 'curve-feature-pattern'; parent: BodyRef; source?: BodyRef; path: CurveFeaturePatternPath; spacing: Dim; count: number }
+  | { kind: 'rectangular-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number; axis2: Axis; spacing2: Dim; count2: number }
+  | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number }
+  | { kind: 'union'; left: BodyRef; right: BodyRef; made?: Made; bossPattern?: true }
+  | { kind: 'intersect'; left: BodyRef; right: BodyRef }
+  | { kind: 'difference'; parent: BodyRef; tool: BodyRef; made?: Made }
+  | { kind: 'rib'; parent: BodyRef; min: [Dim, Dim, Dim]; max: [Dim, Dim, Dim] }
+  | { kind: 'rectangular-relief'; parent: BodyRef; min: [Dim, Dim]; max: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave' }
+  | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; outputSide?: 'negative' | 'positive' }
+  | { kind: 'sweep'; sketch: number; path: ({ kind: 'straight'; length: Dim } | { kind: 'bend'; radius: Dim; angle: number; toward: 'x' | '-x' | 'y' | '-y' })[] }
+  | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; routeBundleMember?: { bundleId: string; memberId: string } }
+  | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
+  | { kind: 'import'; name: string; step: string; solids?: number }
+  | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
+  | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; made?: Made }
+  | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
+  | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }
+  | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim }
+  | ({ kind: 'sheet-base'; sketch: number; thickness: Dim; bendRadius: Dim; reverse?: boolean } & SheetK)
+  | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
+  | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
+  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' } }
+  | { kind: 'skeleton'; points: [Dim, Dim, Dim][]; segments: [number, number][]; name?: string; constraints?: BoundConstraint3D[] }
+  | { kind: 'frame'; follows?: FrameFollows; points: [Dim, Dim, Dim][]; segments: ModelFrameSegment[]; bends?: ModelFrameBend[]; section: MemberSection; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; mirror?: boolean; up?: [number, number, number]; overrides?: FrameOverride[]; corners?: FrameCorners; trims?: FrameTrim[]; estimates?: string[] }
+  | { kind: 'frame-member'; section: MemberSection; start: [Dim, Dim, Dim]; end: [Dim, Dim, Dim]; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; up?: [number, number, number]; estimates?: string[] }
+  | { kind: 'band-surface'; version: 1; a: BandSide; b: BandSide; flip?: true }
+  | { kind: 'thicken'; name: string; surface: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }; thickness: Dim; side?: 'normal' | 'reverse' | 'both'; mode?: ThickenOptions['mode'] }
+  | { kind: 'library'; name: string; library: CadLibraryOrigin; prefix: string; features: CadPartFeature[]; outputs: string[]; interfaces: CadLibraryInterface[]; warnings: string[]; placement?: { rotation: [number, number, number]; position: [number, number, number] }; addTo?: BodyRef; on?: { face: string; point: [number, number, number] }; context?: Record<string, number>; cut?: boolean }
+  | { kind: 'rack'; module: Dim; teeth: number; faceWidth: Dim; height: Dim; thicknessReduction?: Dim; origin: [number, number]; angle?: number; from?: number; mesh?: RackMesh; generator: 'spur-rack@0' | 'spur-rack@1'; rootFillet?: Dim }
+  | { kind: 'internal-gear'; module: Dim; helixAngle?: number; hand?: 'right' | 'left'; teeth: number; faceWidth: Dim; rim: Dim; profileShift?: number; thicknessReduction?: Dim; center: [number, number]; from?: number; rotation?: number; generator: 'internal-gear@0' | 'internal-gear@1'; shiftDefault?: boolean; cutter?: { teeth: number; shift?: number; tipRadius?: Dim } }
+  | { kind: 'bevel-gear'; module: Dim; teeth: number; mateTeeth: number; shaftAngle?: number; faceWidth: Dim; bore?: Dim; thicknessReduction?: Dim; center: [number, number]; from?: number; rotation?: number; mesh?: BevelMesh; generator: 'bevel-gear@0'; spiral?: { angle: number; hand: 'right' | 'left'; cutterRadius: Dim; cutterEstimate?: boolean } }
+  | { kind: 'worm-wheel'; module: Dim; starts: number; diameter: Dim; hand: 'right' | 'left'; teeth: number; faceWidth: Dim; bore?: Dim; thicknessReduction?: Dim; center: [number, number]; from?: number; rotation?: number; generator: 'worm-wheel@0' }
+  | { kind: 'spring'; type?: 'extension' | 'torsion'; wire: Dim; diameter: Dim; activeCoils: number; pitch?: Dim; freeLength?: Dim; hand: 'right' | 'left'; ends?: 'open' | 'closed' | 'closed-ground'; shearModulus?: number; shearModulusEstimate?: boolean; load?: number; hooks?: 'machine-loop' | 'crossover'; initialTension?: number; legLengths?: [number, number]; youngsModulus?: number; youngsModulusEstimate?: boolean; moment?: number; center: [number, number]; from?: number; rotation?: number; generator: 'spring@0' }
+  | { kind: 'cam'; follower: 'roller' | 'flat'; motion?: 'translating' | 'oscillating'; base: number; roller?: number; offset?: number; pivotDistance?: number; armLength?: number; faceOffset?: number; segments: { angle: number; to?: number; law?: CamLawName }[]; thickness: number; bore?: number; pressureAngleLimit?: number; center: [number, number]; from?: number; rotation?: number; generator: 'cam@0' }
+  | { kind: 'sprocket'; row: string; teeth: number; tip: number; width: number; seat?: number; bore?: number; center: [number, number]; from?: number; rotation?: number; generator: 'sprocket@0' }
+  | { kind: 'pulley'; row: string; teeth?: number; diameter?: number; grooves?: number; width?: number; crown?: number; bore?: number; center: [number, number]; from?: number; rotation?: number; generator: 'pulley@0' }
+  | { kind: 'belt'; row: string; wheels: [number, number]; rounding?: 'whole' | 'even'; generator: 'belt@0' }
+  | { kind: 'coupling'; row: string; center: [number, number]; from?: number; rotation?: number; generator: 'coupling@0' }
+  | { kind: 'shaft'; steps: { diameter: Dim; length: Dim; fillet?: number; undercut?: { width: number; depth: number }; grooves?: { diameter: number; width: number; at: number }[]; keyseats?: { width: number; depth: number; length: number; offset: number; ends?: 'square' | 'end-mill' | 'disc'; cutterRadius?: number; angle?: number }[] }[]; chamfers?: [number, number]; holes?: { diameter: number; at: number; angle?: number }[]; center: [number, number]; from?: number; rotation?: number; generator: 'shaft@0' }
+  | { kind: 'oring-gland'; parent: BodyRef; face: string; gland: 'piston' | 'rod' | 'face'; ring: string; diameter: number; width: number; at?: number; depth?: number; center?: [number, number, number]; seal?: number; sealClass?: string; grooveClass?: string }
+  | { kind: 'oring'; gland: number }
+  | { kind: 'connector-opening'; parent: BodyRef; face: string; row: string; center: [number, number, number]; rotation?: number }
+  | { kind: 'connector-body'; opening: number }
+  | { kind: 'gusset'; frame: number; point: number; members?: [number, number]; along?: 1 | -1; legs: [number, number]; thickness: number; clip?: number; offset?: number }
+  | { kind: 'end-cap'; frame: number; member: number; end: 'start' | 'end'; fit: 'over' | 'inset'; thickness: number }
+  | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
+  | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
+  | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }
+  | { kind: 'retaining-ring'; shaft: number; groove: number; thickness: number; outerDiameter: number; row?: string }
+  | { kind: 'pin'; shaft: number; hole: number; diameter?: number; length?: number; fit?: boolean }
+  | { kind: 'worm'; starts: number; form: 'ZI' | 'ZA'; length: Dim; bore?: Dim; thicknessReduction?: Dim; mesh: BevelMesh; generator: 'worm@0' }
+  | { kind: 'gear'; module: Dim; helixAngle?: number; hand?: 'right' | 'left'; teeth: number; faceWidth: Dim; profileShift?: number; bore?: Dim; thicknessReduction?: Dim; center: [number, number]; from?: number; rotation?: number; mesh?: GearMesh; generator: 'spur-gear@0' | 'spur-gear@1'; toolTipRadius?: Dim }
+  | { kind: 'subd'; name: string; cage: { positions: number[]; faces: number[][]; creases?: [number, number][] }; mirror?: 'x' | 'y' | 'z'; made?: Made }
+  | { kind: 'sew'; names: string[]; surfaces: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }[]; tolerance?: number }
+  | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; pull?: Axis | '-x' | '-y' | '-z'; neutral?: Dim; hingeEdge?: string }
+  | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
+  | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
+  | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left' }
+  | { kind: 'split-face'; parent: BodyRef; face: string; pull: [number, number, number]; names?: string[] }
+  | { kind: 'fillet'; parent: BodyRef; edges: string[]; radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[]; section?: FilletSection }
+  | { kind: 'separate'; parent: BodyRef }
+  | { kind: 'decimate'; parent: BodyRef; ratio?: number; triangles?: number; maxError?: number; featureAngle?: number }
+  | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string }
+  | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; countersink?: number; csk?: number };
+
+/** A fillet's section between its contacts (R10.5b, D103): a conic of rho in (0, 1), or G2 (tension in (0, 1), default 0.5). */
+export type FilletSection = { kind: 'conic'; rho: number } | { kind: 'g2'; tension?: number };
+export type HolePattern = { count: number; step: [number, number] } | { count: number; about: [number, number] };
+/** The stored centre coordinate order for a hole along each axis. */
+export const HOLE_PLANE = { x: ['y', 'z'], y: ['x', 'z'], z: ['x', 'y'] } as const satisfies Record<Axis, readonly [Axis, Axis]>;
+/** The centres of a hole's copies (just its centre without a pattern). */
+export function holeCentres(center: readonly number[], p?: HolePattern): [number, number][] {
+  const c: [number, number] = [Number(center[0]), Number(center[1])], r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+  if (!p || p.count <= 1) return [c];
+  if ('step' in p) return Array.from({ length: p.count }, (_, j) => [r6(c[0] + p.step[0] * j), r6(c[1] + p.step[1] * j)]);
+  const dx = c[0] - p.about[0], dy = c[1] - p.about[1];
+  return Array.from({ length: p.count }, (_, j) => { const a = 2 * Math.PI * j / p.count, cs = Math.cos(a), sn = Math.sin(a); return [r6(p.about[0] + dx * cs - dy * sn), r6(p.about[1] + dx * sn + dy * cs)]; });
+}

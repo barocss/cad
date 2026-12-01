@@ -9,7 +9,7 @@
 // bound); an end face (across the axis) bounds nothing; anything else is refused (CAM_PROFILE_UNSUPPORTED). A
 // sliding driver (a follower pushing a valve) is linear — q_b = q_a (w_a·u) / (w_b·u) — and couples as a gear does.
 import { curveDomain, evaluateCadPart, evaluateCurve, faceGeometry } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { withBeadRetry } from '../engine/part';
 import { faceKey } from '../assembly/faces';
 import { refusal } from '../engine/refusal';

@@ -4,7 +4,8 @@ import { nextMateId } from '../assembly/mateIds';
 // agent's add_part, place_part, add_mate and set_frames make), and the variability (O11), the robot's joint tree and
 // frames (O12), the placed parts' meshes. A core refusal is the core's BarocssError, passed through as it is (§7).
 import { BarocssError, bracketedCode, type Vec3 } from '@barocss/cad/api';
-import { emptyDoc, placedDoc, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type StudioDoc } from '../doc/types';
+import { placedDoc } from '../engine/placedDoc';
 import { BASE, lockRel, solveAssembly, type Mate, type MateKind } from '../assembly/mates';
 import { tablesFor } from '../assembly/faces';
 import { variantOf } from '../assembly/variability';

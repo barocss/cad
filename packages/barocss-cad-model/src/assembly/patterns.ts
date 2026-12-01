@@ -2,7 +2,7 @@
 // is the document's (`instancePatterns`); its occurrences are instances regenerated from the seed after every edit
 // (expandPatterns), driven — grounded, so no mate moves them — and sharing the seed's part definition, so the BOM, the
 // revisions and every export see one part placed `count` times. A mate may hold an occurrence as its fixed side.
-import type { InstancePattern, PartInstance, StudioDoc } from '../engine/doc';
+import type { InstancePattern, PartInstance, StudioDoc } from '../doc/types';
 import { firstProblem, refusal, type CadModelCode } from '../engine/refusal';
 import { axisAngle, clean, DEG, eulerOf, matMul, placementOf, type Mat3 } from '../engine/placement';
 import { takenInstanceIds } from './takenIds';

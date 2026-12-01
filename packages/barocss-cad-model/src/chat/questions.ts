@@ -3,7 +3,7 @@
 // gap get_brief reports on a required field, or a hard requirement whose value was assumed — and anything else is
 // refused, to be made an assumption. The user answers in the studio's Specify panel (or skips: nothing is blocked);
 // an answer is written into the brief or the requirement as the user's, confirmed, and sent to the chat as one message.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { badValue, briefGaps, readBrief, REQUIRED } from './brief';
 import { BRIEF_FIELDS, PROCESSES } from '../engine/schema/brief';
 import type { Brief, BriefKey, Field } from '../engine/schema/brief';

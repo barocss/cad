@@ -1,28 +1,14 @@
 import { resolveShopTree } from '../engine/shopRows';
 import { canonical, canonicalOf, fnv64, revisionOf } from '../util/revision';
-import { frameGeometry, type StudioDoc } from '../engine/doc';
+import { frameGeometry } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import type { DrawingSettings } from './types';
-import { problem, refusal, refused, type Problem } from '../engine/refusal';
-export interface DrawingBodySelector { key: string; feature: string; kind: 'extrude' | 'revolve' }
-export type DrawingScope = { kind: 'part'; part?: string; body?: DrawingBodySelector } | { kind: 'assembly' };
+import { refusal, refused } from '../engine/refusal';
+import { checkDrawingBodyOwner, checkDrawingScope } from '../engine/drawingScopeCheck';
+import type { DrawingScope } from '../doc/drawingScopeTypes';
+export type { DrawingBodySelector, DrawingScope } from '../doc/drawingScopeTypes';
+export { checkDrawingBodyOwner, checkDrawingScope } from '../engine/drawingScopeCheck';
 
-/** What is wrong with a drawing's scope: none, or its one problem. */
-export function checkDrawingScope(value: unknown): Problem[] {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return [problem('DRAWING_SCOPE', 'scope is {kind: part, part?: id} or {kind: assembly}')];
-  const s = value as Record<string, unknown>;
-  if (s.kind !== 'part' && s.kind !== 'assembly') return [problem('DRAWING_SCOPE', 'kind is part or assembly')];
-  if (Object.keys(s).some(k => k !== 'kind' && !(s.kind === 'part' && (k === 'part' || k === 'body')))) return [problem('DRAWING_SCOPE', 'unknown scope field')];
-  if (s.part !== undefined && (typeof s.part !== 'string' || !s.part.trim())) return [problem('DRAWING_SCOPE', 'part is a nonempty instance id')];
-  if (s.body !== undefined) {
-    const b = s.body as Record<string, unknown>;
-    if (s.part !== undefined || !b || typeof b !== 'object' || Array.isArray(b)
-      || Object.keys(b).some(k => !['key', 'feature', 'kind'].includes(k))
-      || typeof b.feature !== 'string' || !/^n(0|[1-9]\d*)$/.test(b.feature)
-      || b.key !== `b${b.feature.slice(1)}` || !['extrude', 'revolve'].includes(String(b.kind)))
-      return [problem('DRAWING_SCOPE', 'body requires an exact base-part key, stable feature id and supported extrude/revolve owner')];
-  }
-  return [];
-}
 /** Restrict the new body subset only; existing whole-part and assembly sheets keep their contracts. */
 export function assertDrawingBodySettings(s: DrawingSettings): void {
   const scope = drawingScopeOf(s);
@@ -32,16 +18,6 @@ export function assertDrawingBodySettings(s: DrawingSettings): void {
     || s.tables?.some(t => t.from !== undefined) || s.balloons || s.weldSymbols
     || s.dimensions.some(d => !['front', 'top', 'right', 'iso'].includes(d.view)))
     throw refusal('DRAWING_SCOPE', 'Selected-body drawings support one ordinary sheet only: no sections, details, breaks, sourced tables, BOM, balloons or weld symbols.');
-}
-/** No positional fallback: saved identity must still name the same supported source feature. */
-export function checkDrawingBodyOwner(doc: StudioDoc, body: DrawingBodySelector): Problem[] {
-  const invalid = checkDrawingScope({ kind: 'part', body });
-  if (invalid.length) return invalid;
-  const matches = doc.nodes.filter(n => n.id === body.feature);
-  const node = matches[0];
-  if (matches.length !== 1 || !node || node.kind !== body.kind || node.held || node.suppressed)
-    return [problem('DRAWING_SCOPE', 'The selected body source is missing, replaced, held or suppressed; explicitly select a current supported body.')];
-  return [];
 }
 
 /** Old BOM/balloon sheets retain their assembly meaning. Ordinary drawings default to the base part. */

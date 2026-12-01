@@ -4,18 +4,16 @@
 // samples/rows/casting-rules.json is an example, taken from the pages each row names, to check against your foundry.
 // A process with no rows judges nothing it would read from them: each such rule unknown, and the report says why
 // ([CASTING_RULE_ROW]).
-import type { StudioDoc } from './doc';
-import { CAST_FAMILIES, MATERIALS_DATA, processProfile, type CastFamily, type CastingAllowances, type MachiningClass, type ProcessProfile, type ProcessThreshold, type WebSource } from '../library/materials';
+import type { StudioDoc } from '../doc/types';
+import { CAST_FAMILIES, MATERIALS_DATA, processProfile, type CastFamily, type CastingAllowances, type ProcessProfile, type ProcessThreshold, type WebSource } from '../doc/materials';
 import { isObj } from '../util/guards';
 import { firstProblem, problem, type Problem } from './refusal';
 
 type CastingProcess = 'die-casting' | 'sand-casting';
 const CASTING_PROCESSES: readonly CastingProcess[] = ['die-casting', 'sand-casting'];
 
-export type StudioCastingRuleRow =
-  | { id: string; process: CastingProcess; key: string; value: number; unit: string; description: string; source: string; page?: WebSource }
-  | { id: string; process: CastingProcess; allowance: 'shrink'; family: CastFamily; label: string; bands: { upToFt: number | null; inPerFt: number }[]; page: WebSource }
-  | { id: string; process: CastingProcess; allowance: 'machining'; class: MachiningClass; label: string; bands: { upToIn: number; in: number }[]; page: WebSource };
+import type { StudioCastingRuleRow } from '../doc/rowTypes';
+export type { StudioCastingRuleRow } from '../doc/rowTypes';
 
 /** Whether the document has rows for a casting process. */
 export const hasCastingRules = (doc: Pick<StudioDoc, 'castingRules'>, process: string) => !!doc.castingRules?.rows.some(r => r.process === process);

@@ -7,7 +7,7 @@
 // inside a hole and a file that is not DXF.
 // What it gives is a draft: its dimensions read from the drawing are the user's to confirm (drafts.ts).
 import { CadNumericPolicy } from '@barocss/cad';
-import type { LoopSegment } from '../engine/doc';
+import type { LoopSegment } from '../doc/types';
 import { dxfBulge } from './dxfBulge';
 import { readUnderlay, UNDERLAY_TOP, type Underlay } from './dxfUnderlay';
 import { createDxfVisibility } from './dxfVisibility';
@@ -64,19 +64,8 @@ function requireProfilePlane(type: string, groups: readonly [number, string][]):
   }
 }
 
-/** The file as (code, value) pairs. */
-export function pairsOf(text: string): [number, string][] {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  if (lines.length && lines[lines.length - 1] === '') lines.pop();
-  if (lines.length % 2) throw refusal('DXF_MALFORMED', 'an odd number of lines: a group code without its value');
-  const out: [number, string][] = [];
-  for (let i = 0; i < lines.length; i += 2) {
-    const code = Number(lines[i].trim());
-    if (!Number.isInteger(code)) throw refusal('DXF_MALFORMED', `line ${i + 1}: "${lines[i].trim().slice(0, 20)}" is not a group code`);
-    out.push([code, lines[i + 1].trim()]);
-  }
-  return out;
-}
+import { pairsOf } from './dxfPairs';
+export { pairsOf };
 const num = (v: string, what: string): number => { const x = Number(v); if (!Number.isFinite(x)) throw refusal('DXF_MALFORMED', `${what}: "${v.slice(0, 20)}" is not a number`); return x; };
 function bulgeEdge(a: P, b: P, bulge: number, type: string): Edge {
   const arc = dxfBulge(a, b, bulge, type);

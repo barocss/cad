@@ -9,7 +9,8 @@ import type { Mat3, V3 } from './inertia';
 import type { JointTree } from './joints';
 import { problem, type Problem } from '../engine/refusal';
 
-export interface FrameSettings { link: string; position?: readonly number[]; rotation?: readonly number[]; kind?: 'tool' | 'sensor' }
+import type { FrameSettings } from '../doc/domainTypes';
+export type { FrameSettings } from '../doc/domainTypes';
 /** A frame resolved on the tree: its local pose and its world pose at the solved pose (R columns its axes, o mm). */
 export interface ToolFrame { name: string; link: string; kind?: 'tool' | 'sensor'; position: V3; rotation: V3; R: Mat3; o: V3 }
 export type FrameCode = 'FRAME_LINK_MISSING' | 'FRAME_LINK_STALE' | 'FRAME_NAME' | 'FRAME_POSE';

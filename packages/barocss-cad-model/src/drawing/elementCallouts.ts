@@ -4,7 +4,7 @@
 // groove's width and the ring's row ("Ø19 × 1.3 · ring r20 (the maker's sheet)"). The text goes after the dimension's
 // own (a hole's callout, D155's fit), as D155 puts its fit. The values are the kernel's reports and the user's rows.
 import { partElements as evaluatedElements } from '../engine/evaluate';
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { sizeOf, type BodyElement, type ElementRow } from '../engine/elements';
 import { inView } from './dimensions';
 import { toSheet, type SheetLayout } from './views';

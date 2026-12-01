@@ -1,7 +1,7 @@
 // The user's bearing rows (R12c.4, D158): catalogue rows of envelopes and abutment values, each citing its source or
 // flagged an estimate — none built in. A row a bearing uses stays (remove the bearing first).
 import { bearingRowProblem, type BearingRow } from '@barocss/cad';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 
 /** A placed child inherits this row unless its own same-id row shadows it for

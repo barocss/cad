@@ -7,7 +7,7 @@ import { resolveShopTree } from '../engine/shopRows';
 // checked against the assembly (every instance counted once, the totals), with a library part's source named.
 import { hostOf } from '../engine/occurrences';
 import { meshClearance } from '@barocss/cad';
-import type { PartInstance, StudioDoc } from '../engine/doc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { Evaluate } from '../chat/tools';
 import { massProperties } from '../analysis/analysis';
@@ -21,7 +21,7 @@ import { r6 } from '../util/round';
 import { evaluateTree } from '../assembly/instances';
 import { looksDocOf, looksOf, lookTargetsOf } from '../assembly/looks';
 import { withCutNodes, assemblyCutProblems } from '../assembly/cuts';
-import { placedBase } from '../engine/doc';
+import { placedBase } from '../engine/placedDoc';
 import { massGOf } from '../app/mass';
 import { materialOf } from '../library/materials';
 import { briefMaterial } from '../chat/brief';

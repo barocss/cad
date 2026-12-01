@@ -1,6 +1,6 @@
 // One ingestion rule; the existing domain validators keep ownership of row semantics.
 import { bendTableProblem, type BendTable } from '@barocss/cad';
-import type { StudioDoc, StockRow, FrameStockRow } from '../engine/doc';
+import type { StudioDoc, StockRow, FrameStockRow } from '../doc/types';
 import { editFitTables } from '../engine/fits';
 import { editBearingRows } from '../engine/bearings';
 import { editORingRows } from '../engine/orings';

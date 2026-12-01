@@ -3,8 +3,8 @@
 // patch, "done", or "rebase" — the last patch made again on the current revision, explicitly) and the Verifier's rules
 // (checks of the view it is given: the total mass, a body's box). Live roles (model adapters) take their place in the
 // comparison the owner is to approve (O30).
-import type { StudioDoc } from '../engine/doc';
-import { emptyDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
+import { emptyDoc } from '../doc/types';
 import type { ChatState, Evaluate } from '../chat/tools';
 import type { Op } from '../engine/schema/proposals';
 import type { ArchitectRole, Interfaces, Lease, PartAgentRole, PartsRun } from './parts';

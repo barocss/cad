@@ -7,7 +7,7 @@ import { CadNumericPolicy, evaluateCadPart, outputOf, faceGeometry, projectBrepH
 import { clipProjectionOutside, clipRingsOutside, type ViewBreak } from './breaks';
 import { bodyKeyOf, toPartDocument, withBeadRetry } from '../engine/part';
 import { boughtOutputIds } from '../engine/evaluate';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { sectionFrame, type Orientation } from './views';
 export { sectionDepth } from './views';
 import type { DrawingSection, SectionViewId, XY } from './types';

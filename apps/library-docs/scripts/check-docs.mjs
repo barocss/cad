@@ -74,10 +74,10 @@ for (const script of ['agent-tools.mjs', 'refusals.mjs', 'api-inventory.mjs']) {
   const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), script), '--check'], { encoding: 'utf8' });
   if (r.status !== 0) problems.push((r.stderr || r.stdout || `${script} --check failed`).trim());
 }
-// (The .bcad page names every field the document model lists: engine/doc.ts's STUDIO_DOC_FIELDS.)
-const docSource = readFileSync(resolve(docs, '../../../packages/barocss-cad-model/src/engine/doc.ts'), 'utf8');
+// (The .bcad page names every field the document model lists: doc/types.ts's STUDIO_DOC_FIELDS.)
+const docSource = readFileSync(resolve(docs, '../../../packages/barocss-cad-model/src/doc/types.ts'), 'utf8');
 const fields = /export const STUDIO_DOC_FIELDS = \[([^\]]*)\]/.exec(docSource)?.[1].match(/'[^']+'/g)?.map(f => f.slice(1, -1)) ?? [];
-if (!fields.length) problems.push('engine/doc.ts: STUDIO_DOC_FIELDS not found');
+if (!fields.length) problems.push('doc/types.ts: STUDIO_DOC_FIELDS not found');
 const documentPage = readFileSync(join(docs, 'reference/document.md'), 'utf8');
 for (const f of fields) if (!documentPage.includes(`\`${f}\``)) problems.push(`reference/document.md: the field \`${f}\` is not named`);
 // (The cad-model page's module map names every top-level folder of the package's src.)

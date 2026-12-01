@@ -1,6 +1,6 @@
 // The robot tools (RM1, O14): the assembly read as a joint tree, and its settings (the base link, joint limits and
 // ratings). A change to the settings is the assembly's, so like a mate it is the user's to accept (D41: proposed).
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { ToolDefinition } from './api';
 import { BASE } from '../assembly/mates';

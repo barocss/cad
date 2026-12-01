@@ -19,7 +19,7 @@
  *   without dropping the row or presenting stale coordinates as current.
  */
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 type HoleNode = Extract<ModelNode, { kind: 'hole' }>;
 import { dot } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';

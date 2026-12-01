@@ -1,5 +1,5 @@
-import type { ModelNode } from '../engine/doc';
-import type { EditField } from './editFields';
+import type { ModelNode } from '../doc/types';
+import type { EditField } from '../doc/editFieldTypes';
 
 export const smoothLoftHeightKey = 'smoothLoftHeight';
 

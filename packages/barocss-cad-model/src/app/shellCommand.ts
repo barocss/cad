@@ -1,4 +1,4 @@
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import { refusal } from '../engine/refusal';
 import { oneBody, refOf, selectedBodies } from './bodyRef';
 import { boxShellSelection, buildBoxWallShell } from './boxShellSelection';

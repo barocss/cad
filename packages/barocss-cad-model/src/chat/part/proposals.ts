@@ -1,9 +1,11 @@
 // The v2 `proposals` group's handlers and the proposal machinery (R3, moved from chat/tools.ts): the autonomy gate, a
 // change worked out on a copy, accepted, rebased or previewed, and its parts. The tools' runner comes in as `run`;
 // chat/tools keeps the public functions' signatures as thin wrappers.
-import { fmt, prefixDoc, type ModelNode, type StudioDoc } from '../../engine/doc';
+import { fmt } from '../../doc/labels';
+import { prefixDoc } from '../../doc/graph';
+import type { ModelNode, StudioDoc } from '../../doc/types';
 import type { BodyResult } from '../../engine/evaluate';
-import { featureId } from '../../engine/ids';
+import { featureId } from '../../doc/ids';
 import { changesFixedSpanCountAndLength } from '../../app/patternHoleSpacing';
 import { deleteFeatures, featureDependents, renumber } from '../features';
 import { factsOf } from '../observe';

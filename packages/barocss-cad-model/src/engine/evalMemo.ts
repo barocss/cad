@@ -7,7 +7,7 @@ import { provenanceOfTree, resolveShopTree } from './shopRows';
 // replaced by short stand-ins: an imported STEP text by an id (exact: a small map of the texts seen), a mesh's or a
 // cage's numbers by their length and a 64-bit digest. Whole JSON cost 69 ms a lookup with a 30 MB STEP import and
 // 53 ms with a 200k-triangle inline mesh; a batch looks up about one part per op and per reference.
-import type { ModelNode, StudioDoc } from './doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import type { EvalResult } from './evaluate';
 import { evaluatedPart } from './wireDoc';
 import { bearingDependencyKey } from './bearingContext';

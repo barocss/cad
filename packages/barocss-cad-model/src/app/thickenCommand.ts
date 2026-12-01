@@ -1,5 +1,5 @@
 import type { Command } from './commands';
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import { thickenNode, thickenSnapshot } from '../engine/thicken';
 import { THICKEN_HINT } from './thickenHint';
 

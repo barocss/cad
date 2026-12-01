@@ -8,7 +8,8 @@ import { refusal } from './refusal';
 type At = (u: number, v: number) => readonly number[];
 
 type UV = [number, number];
-export interface TrimLoop { uv: UV[]; keep: 'outside' | 'inside' }
+import type { TrimLoop } from '../doc/renderTypes';
+export type { TrimLoop } from '../doc/renderTypes';
 
 const sub3 = (a: readonly number[], b: readonly number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len3 = (a: readonly number[]) => Math.hypot(a[0], a[1], a[2]);

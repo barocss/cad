@@ -6,7 +6,7 @@
 // height, rotation and plain string (MTEXT's inline codes stripped). The underlay never becomes a region, a hole, a
 // sketch entity or a dimension: the profile reader reads regions from the top level's LINE, ARC, CIRCLE, LWPOLYLINE and
 // POLYLINE alone, as before. A spline given by fit points only is left out and listed (its interpolation is the writer's).
-import { pairsOf } from './dxfRead';
+import { pairsOf } from './dxfPairs';
 import { dxfBulge } from './dxfBulge';
 import { createDxfVisibility } from './dxfVisibility';
 import { refusal } from '../engine/refusal';

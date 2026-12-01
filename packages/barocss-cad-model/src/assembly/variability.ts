@@ -3,9 +3,10 @@
 // part a placed instance uses, a mate's value) and solves the mates again; the master is never written, and with
 // every value at its default the master itself comes back. Inputs do not refer to inputs and bindings only write, so
 // no cycle can form; a mate loop reached through a mate input is the solver's own problem, passed through.
-import { emptyDoc, placedBase, type ModelNode, type PartInstance, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
+import { placedBase } from '../engine/placedDoc';
 import { evaluatePart } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { insertLibraryPart, libraries } from '../library/libraries';
 import { solveDoc } from './edit';
 import type { Mate, Problem } from './mates';

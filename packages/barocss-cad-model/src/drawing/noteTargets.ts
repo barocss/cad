@@ -1,12 +1,12 @@
 // Source-bound Note endpoints are display references, not datum/manufacturing symbols.
 import type { BrepProjection } from '@barocss/cad';
-import { sameDatumTargetSourceSig, toSig, type Sig } from '../engine/references';
-import type { Vec3 } from '../engine/mesh';
-import type { DrawingNote, DrawingSettings, DrawingViews, XY } from './types';
+import { sameDatumTargetSourceSig, toSig, type Sig, type Vec3 } from '../doc/refTypes';
+import type { DrawingNote, DrawingSettings, NoteTarget, XY } from '../doc/drawingTypes';
+import type { DrawingViews } from './types';
 import { viewBreaksOf } from './breaks';
 import { drawingScopeOf } from './scope';
 
-export interface NoteTarget { edge: string; at: 'end'; near: Vec3; endpoint: 'min' | 'max'; sig: Sig; was?: string }
+export type { NoteTarget };
 export type NoteTargetFailureCode = 'NOTE_TARGET_INVALID' | 'NOTE_TARGET_LOST' | 'NOTE_TARGET_AMBIGUOUS' | 'NOTE_TARGET_UNSUPPORTED' | 'NOTE_TARGET_UNVERIFIED';
 export type NoteTargetFailure = { ok: false; code: NoteTargetFailureCode; reason: string };
 export type NoteTargetResolution = { ok: true; at: Vec3; edge: string } | NoteTargetFailure;

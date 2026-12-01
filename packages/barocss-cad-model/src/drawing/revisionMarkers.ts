@@ -15,9 +15,10 @@
  *   `REVISION_MARKER_ORPHAN` for explicit cleanup.
  */
 import type { Mark } from './sheet';
-import type { DrawingRevision } from './metadata';
-import type { DrawingRevisionMarker, DrawingSettings, XY } from './types';
+import type { DrawingRevision, DrawingRevisionMarker, DrawingSettings, RevisionMarkerSheetEntry, XY } from '../doc/drawingTypes';
 import { MARGIN, SHEETS } from './views';
+
+export type { RevisionMarkerSheetEntry };
 
 export const FIRST_SHEET_ID = 'S1';
 export const REVISION_MARKER_RADIUS_MM = 3.8;
@@ -32,12 +33,6 @@ export const BORDER_GRIDS: Readonly<Record<'A4' | 'A3', BorderGridSpec>> = {
   A4: { rows: 4, cols: 6 },
   A3: { rows: 6, cols: 8 },
 };
-
-export interface RevisionMarkerSheetEntry {
-  readonly id: string;
-  readonly number: number;
-  readonly size: 'A4' | 'A3';
-}
 
 export interface ResolvedRevisionMarkerOk {
   readonly ok: true;

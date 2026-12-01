@@ -2,8 +2,8 @@
 // BodyRef.node, a sketch, a gear's mate …: the ones chat/features' `renumber` rewrites) replaced by the serial of the
 // feature they name. Two states of a part then compare feature by feature: inserting a feature early in the tree moves
 // every later index, but no id. Compare and merge work in this form and turn back with `indexForm`.
-import type { ModelNode, StudioDoc } from '../engine/doc';
-import { featureId, serialOf, withIds } from '../engine/ids';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { featureId, serialOf, withIds } from '../doc/ids';
 import { renumber } from '../chat/features';
 import { canonical } from '../util/revision';
 

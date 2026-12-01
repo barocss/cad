@@ -1,6 +1,6 @@
 // A new part cannot take an occurrence id still named by an assembly or drawing reference.
-import type { ModelNode, StudioDoc } from '../engine/doc';
-import { dimensionEdgeNames } from '../drawing/dimensionReferences';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { dimensionEdgeNames } from '../doc/drawingReferences';
 import { hostOf } from '../engine/occurrences';
 import { nextFreeId } from '../util/ids';
 

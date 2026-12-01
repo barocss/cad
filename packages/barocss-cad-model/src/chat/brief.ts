@@ -4,7 +4,7 @@
 // is what a clarifying question may be about (A6.2). A field the user stated is never overwritten by an assumption.
 // A stated process the studio has rules for becomes the part's process; a stated library material is the material of
 // every body that has none of its own (an assumed one is not applied: its mass stays assumed, said so).
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { MATERIALS_DATA, processProfile } from '../library/materials';
 import type { Process, Field, Envelope, Brief, BriefKey, Gap, BriefError } from '../engine/schema/brief';
 import { BRIEF_FIELDS, BRIEF_VERSION, PROCESSES } from '../engine/schema/brief';

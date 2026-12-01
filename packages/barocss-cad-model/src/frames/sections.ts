@@ -2,9 +2,11 @@
 // (a source, or flagged as an estimate; none is built in, D122) — that a frame or member names by id
 // (`{kind: 'library', id}`), resolved before the kernel (engine/part.ts). A row edited moves every frame on it; a row a
 // frame uses is not removed.
-import { featureLabel, type FrameSectionRow, type MemberSection, type StudioDoc } from '../engine/doc';
+import { featureLabel } from '../doc/labels';
+import type { FrameSectionRow, MemberSection } from '../doc/nodeTypes';
+import type { StudioDoc } from '../doc/types';
 import { inheritedRowUsed } from '../engine/rowUsage';
-import { checkSectionRow } from '../chat/features';
+import { checkSectionRow } from '../doc/sectionRow';
 
 export type { FrameSectionRow };
 export type SectionEdit = { doc: StudioDoc; added: string[]; replaced: string[]; removed: string[] } | { error: string };
@@ -47,4 +49,4 @@ export function editSections(doc: StudioDoc, rows: readonly unknown[] = [], remo
 }
 
 /** A row's section in words, for the library's list: `RHS 40×40×3` and the like. */
-export { sectionLabel } from '../engine/doc';
+export { sectionLabel } from '../doc/labels';

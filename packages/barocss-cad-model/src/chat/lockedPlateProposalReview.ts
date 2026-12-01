@@ -1,5 +1,5 @@
 import { inspectTwoThroughBorePlate, type Brep } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';

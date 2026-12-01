@@ -1,5 +1,6 @@
 import { faceGeometry, type Brep } from '@barocss/cad';
-import { prefixDoc, type StudioDoc } from '../engine/doc';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { partSnapshot } from '../engine/part';
 import { sameDatumTargetSourceSig, toSig } from '../engine/references';
 import { canonical } from '../util/revision';

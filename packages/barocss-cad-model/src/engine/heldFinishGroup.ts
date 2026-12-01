@@ -1,4 +1,4 @@
-import type { Dim, ModelNode, StudioDoc } from './doc';
+import type { Dim, ModelNode, StudioDoc } from '../doc/types';
 import type { DisplayEdge } from './mesh';
 import type { Problem } from './references';
 

@@ -1,5 +1,6 @@
 import { checkBrep, stepGeometryRecipeKey, type Brep } from '@barocss/cad';
-import { emptyDoc, rectanglePart, withNode, type StudioDoc } from './doc';
+import { emptyDoc, type StudioDoc } from '../doc/types';
+import { rectanglePart, withNode } from '../doc/graph';
 import { exportStudioStep, partBreps } from './evaluate';
 import { addParameters, bindParameter } from './parameters';
 import { stepLengthUnit } from './stepUnits';

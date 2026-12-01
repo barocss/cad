@@ -1,10 +1,10 @@
 // IM8b (O108): a casting's pattern — the part with its machining allowance on the faces marked machined (each flat face
 // moved out by it, the studio's offset-face), then scaled up by the shrinkage about the part's box centre (the studio's
 // scale); written as a document (its STEP is the pattern's) and `pattern.json`, the factors, their bands and pages.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { materialIdOf } from '../app/bodies';
-import { materialData } from '../library/materials';
+import { materialData } from '../doc/materials';
 import { castingProfileOf, hasCastingRules, noCastingRules } from '../engine/castingRuleRows';
 import { dispatchTool, type ChatState } from '../chat/tools';
 import { machinedFaces, machiningOf, machiningView, partExtent, shrinkByDimension, shrinkOf, shrinkView, type MachiningAllowance, type ShrinkAllowance } from './allowances';

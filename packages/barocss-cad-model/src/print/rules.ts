@@ -2,15 +2,15 @@
 // direction: chosen by AM4 or given). Each rule says pass, warn (recommended, not met), fail (feasible, not met),
 // unknown (what it needs is not there — an orientation, a printer, a set material — said why) or n/a (the process does
 // not have it: powder does not tip). Values and limits come with each, the limits' sources from the profile.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { faceTableOf } from '../assembly/faces';
 import { interference, wallThickness } from '../analysis/analysis';
 import { bodyName, materialIdOf } from '../app/bodies';
-import { materialData, printerProfile, processProfile, type MouldFinish, type ProcessProfile } from '../library/materials';
+import { materialData, printerProfile, processProfile, type MouldFinish, type ProcessProfile } from '../doc/materials';
 import { overhangOf, type Vec3 } from './overhang';
-import { draftField, type DraftFace } from '../mould/draft';
+import { draftField, type DraftFace } from '../analysis/draft';
 import { castability, type CastingSummary } from '../casting/report';
 import { splitStraddles, toolingPlan } from '../mould/tooling';
 import { undercuts, type UndercutRegion } from '../mould/undercut';
@@ -29,11 +29,8 @@ import { lumpMesh, lumpName, lumpTriangles } from '../engine/lumps';
 import { r3, r6 } from '../util/round';
 import { boundsOf } from '../engine/bounds';
 
-export type RuleStatus = 'pass' | 'warn' | 'fail' | 'unknown' | 'n/a';
-export interface PrintRule {
-  readonly id: string; readonly level: 'feasible' | 'recommended'; readonly status: RuleStatus; readonly message: string;
-  readonly value?: number; readonly limit?: number; readonly unit?: string; readonly source?: string; readonly entities?: readonly string[]; readonly why?: string;
-}
+import type { PrintRule, RuleStatus } from '../doc/reportTypes';
+export type { PrintRule, RuleStatus } from '../doc/reportTypes';
 /**
  * The manufacturability report for the part's process (IM1, O77: printing, injection moulding; machining to come):
  * `process` the one judged by, null when none is chosen (none assumed); for moulding, `direction` is the pull and `mould`

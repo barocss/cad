@@ -14,7 +14,7 @@ import { insetOutlineProblem } from './insetOutline';
 
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
 import type { Vec3 } from './vec3';
-import type { Axis } from './doc';
+import type { Axis } from '../doc/types';
 export type { Vec3 };
 
 /** Canonical quality-8 geometry of one native member of a merged display face. */

@@ -7,7 +7,7 @@
 //     diameter, width and depth, the stretch, the squeeze (free and stretched) and the fill (of the stretched section,
 //     as it is judged), and the ranges they are judged by, with their source.
 // Every value is the model's (the user's rows, the kernel's report); the column titles are our own words, no standard's.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import { elementLines, type BodyElement } from '../engine/elements';
 import type { TableContent } from './table';

@@ -8,7 +8,7 @@
 // edge. Holes are CNC2's: a floor only a hole's bores rise from is the hole's bottom, not a cavity's.
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
 import { besideEdge, wallsOf } from '../mould/walls';
 import { concaveSpan, extent } from './holes';

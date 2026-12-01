@@ -14,7 +14,7 @@
 //     redo moves on and never reuses: a candidate is accepted only on the token it was built on, so one built before
 //     an undo can never become valid again by accident — even when the content it was built on is back.
 // The board's clock is logical (ticks), so a run is the same to the byte.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { encodeStudioFile, readStudioFile } from '../engine/container';
 import { personRowsRefusal } from '../engine/rowSources';
 import { BATCHABLE_TOOLS, dispatchTool, type ChatState, type Evaluate } from '../chat/tools';

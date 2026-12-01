@@ -1,5 +1,5 @@
 import { CadPartLimits } from '@barocss/cad';
-import type { Axis } from '../engine/doc';
+import type { Axis } from '../doc/types';
 import { linearSpanSpacing } from '../engine/linearSpanPattern';
 import type { Vec3 } from '../engine/mesh';
 import type { HandleSpec } from './commands';

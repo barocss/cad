@@ -1,5 +1,5 @@
 import type { Command } from './commands';
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import { SEW_TOLERANCE_LABEL, sewNode, sewSnapshot } from '../engine/sew';
 
 export const sewCommand: Command = {

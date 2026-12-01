@@ -1,8 +1,8 @@
 import { CadNumericPolicy, faceGeometry, type Brep } from '@barocss/cad';
-import type { SketchNode } from '../engine/doc';
+import type { SketchNode } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { segmentDistance, signedArea } from '../engine/geom2';
-import { cutAfter } from '../engine/ids';
+import { cutAfter } from '../doc/ids';
 import type { DisplayFace, DisplayMesh, Vec3 } from '../engine/mesh';
 import { nativeCircleOf } from '../engine/nativeCircle';
 import { dot, len, sub } from '../engine/vec3';

@@ -1,5 +1,5 @@
 import { CadPartLimits } from '@barocss/cad';
-import { NODE_EXTRA_FIELDS, type ModelNode } from './doc';
+import { NODE_EXTRA_FIELDS, type ModelNode } from '../doc/types';
 
 const fields = new Set(['kind', 'parent', 'axis', 'span', 'count']);
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

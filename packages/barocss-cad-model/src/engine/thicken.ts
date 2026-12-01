@@ -1,14 +1,14 @@
 import { thickenSpec, type RawNurbsSurface, type ThickenOptions } from '@barocss/cad/api';
-import type { Ctx } from '../app/commands';
-import type { ModelNode } from './doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { directNow } from './directModule';
 import { refusal } from './refusal';
 
 export interface ThickenSnapshot { surface: RawNurbsSurface; name: string }
+export interface ThickenSnapshotContext { readonly doc: StudioDoc; readonly direct?: readonly string[]; readonly thickenSnapshot?: ThickenSnapshot }
 const fail = (message: string): never => { throw refusal('VALUE', `Thicken: ${message}`); };
 
 /** Capture one whole surface. The result has no live source reference. */
-export function thickenSnapshot(ctx: Pick<Ctx, 'doc' | 'direct' | 'thickenSnapshot'>): ThickenSnapshot {
+export function thickenSnapshot(ctx: ThickenSnapshotContext): ThickenSnapshot {
   if (ctx.thickenSnapshot) {
     const spec = thickenSpec(ctx.thickenSnapshot.surface, { t: 1 });
     return { surface: spec.surface, name: ctx.thickenSnapshot.name };

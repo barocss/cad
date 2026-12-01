@@ -1,5 +1,5 @@
-import type { StudioDoc } from '../engine/doc';
-import { bodyKeyFor } from '../engine/ids';
+import type { StudioDoc } from '../doc/types';
+import { bodyKeyFor } from '../doc/ids';
 import type { Requirement } from '../engine/schema/spec';
 import { documentRevision } from '../team/bundle';
 import { nestedRequirementScope } from '../team/requirementScope';

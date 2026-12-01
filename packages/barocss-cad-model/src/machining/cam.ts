@@ -5,7 +5,7 @@
 // README §4 forbids production G-code, and every file this writes says so first (an SVG's first line, the JSON's first key). Slots and steps (open on a
 // side) are listed, not previewed. The tool's diameter is given or an estimate; the stepover and step-down are
 // estimates of the tool's diameter (40 %, 50 %), said.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { featuresOf, type Feature } from './features';

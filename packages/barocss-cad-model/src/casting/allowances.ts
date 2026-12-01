@@ -3,9 +3,9 @@
 // dimension's band in inches) or the user's own (`doc.casting`). The dimension is the part's largest extent; one
 // shrinkage scales the whole pattern (a uniform scale keeps exact planes and cylinders exact; a per-dimension one would
 // not). The machining allowance goes on the faces the user marks as machined, flat ones only.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { machiningClassOf, type CastFamily, type ProcessProfile } from '../library/materials';
+import { machiningClassOf, type CastFamily, type ProcessProfile } from '../doc/materials';
 import { r6 } from '../util/round';
 import { MM_PER_FOOT, MM_PER_INCH } from '../util/units';
 import { boundsOf } from '../engine/bounds';

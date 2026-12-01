@@ -4,11 +4,12 @@
 // both pieces) or plugs (the pin made one with the lower piece, a bore in the upper) — each bore at the given radial
 // fit and `length/2 + fit` deep, each placed at least d/2 + fit + wall inside the cut face. Built from existing
 // features only (split, hole, sketch + extrude, union), appended as one change.
-import { withNode, type BodyRef, type ModelNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
-import { printerProfile, processProfile } from '../library/materials';
-import { refOf } from '../app/bodyRef';
+import { bodyKeyFor } from '../doc/ids';
+import { printerProfile, processProfile } from '../doc/materials';
+import { refOf } from '../doc/bodyRef';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 

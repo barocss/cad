@@ -1,6 +1,6 @@
 import { isEditableBox } from '../app/editCommand';
 import { holeDiameterRequirementMm, meets } from '../chat/spec';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { Predicate } from '../engine/schema/spec';
 import { compileTaskPlan, taskAxis, taskDimensionEdit, taskHeightParameter, taskTarget, type RectangleFootprint, type TaskPlan, type TaskPlanRequest } from './taskPlan';
 

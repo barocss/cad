@@ -3,7 +3,8 @@ import { sha256Hex } from '../util/digest';
 import { refusal } from './refusal';
 
 export interface RowFileInput { name: string; text: string; turn: number }
-export interface RowFileSource { filename: string; suppliedBy: 'person'; turn: number; sha256: string }
+import type { RowFileSource } from '../doc/rowTypes';
+export type { RowFileSource } from '../doc/rowTypes';
 export interface PersonRowFile { id: string; text: string; source: RowFileSource }
 export interface PersonRowFiles { readonly files: readonly PersonRowFile[] }
 const issued = new WeakSet<PersonRowFiles>();

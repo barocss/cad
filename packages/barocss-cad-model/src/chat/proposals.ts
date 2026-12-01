@@ -8,7 +8,7 @@
 // accept, reject), with which agent and model, the prompt capped, the model hash it produced. No transcripts or
 // images. It is held under a budget (a tenth of the file limit): the oldest entries are folded into a summary
 // when it is exceeded, and that is recorded. It is saved with the part — the studio says so and can strip it.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { TreeDiff } from './transactions';
 import { digestOf } from '../util/digest';
 import type { Risk, HistoryEntry, Proposal } from '../engine/schema/proposals';
