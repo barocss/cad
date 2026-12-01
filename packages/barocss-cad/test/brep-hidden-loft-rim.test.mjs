@@ -3,7 +3,7 @@ import test from 'node:test';
 import { checkBrep, evaluateCadPart, evaluateCurve, projectBrepHiddenLines, transformBrep } from '../dist/index.js';
 
 const part = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
-const view = { toward: [275, -420, 235], up: [0, 0, 1] };
+const view = { toward: [40, -480, 235], up: [0, 0, 1] };
 const options = { segmentsPerQuarter: 12 };
 const loft = () => evaluateCadPart(part([
   { id: 'a', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8 },
@@ -29,8 +29,8 @@ test('the original smooth circle-square-circle Loft rim meets both native horizo
   const solid = loft(), drawing = projectBrepHiddenLines([solid], view, options);
   assert.ok(checkBrep(solid, { strict: true }).valid);
   const junctions = [
-    { rimName: 'L.bottom|L.side0', silhouette: 'L.side0~sil1', isStart: false, root: 0.5336188549258809, front: 0.52, rear: 0.55 },
-    { rimName: 'L.bottom|L.side2', silhouette: 'L.side2~sil0', isStart: true, root: 0.22189427896660036, front: 0.24, rear: 0.20 },
+    { rimName: 'L.bottom|L.side1', silhouette: 'L.side1~sil1', isStart: false, root: 0.6536243531651489, front: 0.64, rear: 0.67 },
+    { rimName: 'L.bottom|L.side3', silhouette: 'L.side3~sil0', isStart: true, root: 0.4403690666770017, front: 0.46, rear: 0.42 },
   ];
   for (const { rimName, silhouette, isStart, root, front, rear } of junctions) {
     const { curve } = solid.edges.find(e => e.name === rimName);
@@ -49,7 +49,7 @@ test('the original smooth circle-square-circle Loft rim meets both native horizo
 });
 
 test('a foreign solid still hides a front-facing Loft rim witness', () => {
-  const solid = loft(), drawing = projectBrepHiddenLines([solid], view, options), rim = 'L.bottom|L.side0';
+  const solid = loft(), drawing = projectBrepHiddenLines([solid], view, options), rim = 'L.bottom|L.side1';
   const witness = evaluateCurve(solid.edges.find(e => e.name === rim).curve, 0.52);
   const box = evaluateCadPart(part([
     { id: 'p', kind: 'sketch', profile: 'rectangle', min: [-0.5, -0.5], max: [0.5, 0.5] },
