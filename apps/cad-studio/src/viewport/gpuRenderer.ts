@@ -44,6 +44,7 @@ import {
   bodyHatchOpacity,
   bodyHighlightLevel,
   bodySurfaceOpacity,
+  captureBodyState,
   composeInstanceMatrix,
   displayModeStatus,
   growBounds,
@@ -53,11 +54,20 @@ import {
   isInstanceFaded,
   lineDisplayMode,
   mixColor,
+  paintPaletteKey,
   proposalChips,
   resolveInstanceMotion,
+  sameBodyState,
+  sameColorMap,
   sameMatrix4,
+  sameNumberMap,
+  sameNumberSet,
+  sameStringArray,
   sameStringSet,
+  sameVec3,
+  vec3Key,
   viewportPixelRatio,
+  type BodyStateSnapshot,
   type DisplayModeStatus,
   type EdgeRef,
   type FaceRef,
@@ -121,9 +131,33 @@ interface PlacedInstance {
   id: string; sigs: MeshSignature[]; threadLines: Float32Array | undefined; surfaces: Mesh[]; edges: Mesh[]; threads: Mesh | null;
   shapes: (Shape | null)[]; shareT: Float64Array[]; sharing: boolean[]; edgeBody: number[]; edgeSharing: boolean[]; bodies: BodyResult[];
 }
+const WHITE: Vec3 = [1, 1, 1];
+const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
+
 /** Copies' one tessellation (G10): a reference copy's display mesh, the inverse of its placement, the geometries made from it and the meshes drawing them. */
 interface Shape { key: string; ref: DisplayMesh; inverse: Float64Array; surface: Geometry; edges: Geometry | null; owners: number; colorKey: string | null }
-interface Body { result: BodyResult; surface: Mesh; edges: Mesh | null; highlights: Mesh[]; geometries: Geometry[]; sig: MeshSignature; state: string; tile?: number; runs: FaceRuns; painted: Painted | null }
+interface Body {
+  result: BodyResult; surface: Mesh; edges: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
+  sig: MeshSignature; state: BodyStateSnapshot | '' | null; tile?: number; runs: FaceRuns; painted: Painted | null;
+  highlightEdgeState?: ReadonlyMap<number, number> | null; highlightTheme?: GpuViewportTheme | null;
+}
+interface InstancePaintState {
+  mesh: DisplayMesh;
+  base: Vec3;
+  picked: ReadonlySet<number>;
+  selection: Vec3;
+  faces: ReadonlyMap<number, Vec3> | null;
+}
+interface SilhouetteEntry {
+  source: DisplayMesh;
+  mode: DisplayModeStatus['effective'] | null;
+  opacity: number;
+  edgeR: number;
+  edgeG: number;
+  edgeB: number;
+  clipped: boolean;
+  line: Mesh | null;
+}
 
 /** Owned upload inputs. Callers can reuse or mutate their buffers after a previous set. */
 interface MeshSignature { key: string; mesh: DisplayMesh }
@@ -134,14 +168,25 @@ function copyMesh(m: DisplayMesh): DisplayMesh {
 }
 function signature(r: BodyResult): MeshSignature { return { key: r.key, mesh: copyMesh(r.mesh) }; }
 const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+  if (a === b) return true;
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x === y ? (x === 0 && 1 / x !== 1 / y) : !(Number.isNaN(x) && Number.isNaN(y))) return false;
+  }
   return true;
 };
 /** Compare every uploaded value and pick/paint mapping; unchanged inputs allocate no new snapshot. */
 function sameMesh(saved: MeshSignature, result: BodyResult): boolean {
   const a = saved.mesh, b = result.mesh;
-  return saved.key === result.key && sameValues(a.bounds.min, b.bounds.min) && sameValues(a.bounds.max, b.bounds.max)
+  return saved.key === result.key
+    && a.positions.length === b.positions.length
+    && a.normals.length === b.normals.length
+    && a.indices.length === b.indices.length
+    && a.faceOfVertex.length === b.faceOfVertex.length
+    && a.edgeLines.length === b.edgeLines.length
+    && a.edgeOfSegment.length === b.edgeOfSegment.length
+    && sameValues(a.bounds.min, b.bounds.min) && sameValues(a.bounds.max, b.bounds.max)
     && sameValues(a.positions, b.positions) && sameValues(a.normals, b.normals) && sameValues(a.indices, b.indices)
     && sameValues(a.faceOfVertex, b.faceOfVertex) && sameValues(a.edgeLines, b.edgeLines) && sameValues(a.edgeOfSegment, b.edgeOfSegment);
 }
@@ -175,11 +220,11 @@ export class GpuRenderer implements ViewRenderer {
   /** Colour maps by image (null while one loads), and the tiling each instance surface has. */
   private maps = new Map<string, ImageTexture | null>();
   private instanceTiles = new WeakMap<Mesh, { tile?: number }>();
-  /** What each instance surface's vertex colours show (the display mesh and its colours' key). */
-  private instancePainted = new WeakMap<Mesh, { mesh: DisplayMesh; key: string }>();
-  /** The effective mode last applied to instance materials (render may resolve a mode before setState). */
-  private instanceIsolationKey: string | undefined;
-  private silhouettes?: Map<Mesh, { source: DisplayMesh; style: string; line: Mesh | null }>;
+  /** What each instance surface's vertex colours show (the display mesh and its structural paint snapshot). */
+  private instancePainted = new WeakMap<Mesh, InstancePaintState>();
+  /** The isolation list last applied to instance materials (render may resolve a mode before setState). */
+  private instanceIsolation: readonly string[] | null | undefined;
+  private silhouettes?: Map<Mesh, SilhouetteEntry>;
   private fadedInstance(id: string): boolean { return isInstanceFaded(this.view, id); }
   private instanceDisplayMode: DisplayModeStatus['effective'] = 'shaded-with-edges';
   private threads: Mesh | null = null;
@@ -294,7 +339,10 @@ export class GpuRenderer implements ViewRenderer {
     }
     // A key only narrows the candidates. Exact owned input values decide whether a resource can remain.
     const pool = new Map<string, Body[]>();
-    for (const b of this.bodies) pool.set(b.sig.key, [...(pool.get(b.sig.key) ?? []), b]);
+    for (const b of this.bodies) {
+      const bucket = pool.get(b.sig.key);
+      if (bucket) bucket.push(b); else pool.set(b.sig.key, [b]);
+    }
     const was = this.bodies;
     this.bodies = results.map((result, bi) => {
       const candidates = pool.get(result.key), at = candidates?.findIndex(b => sameMesh(b.sig, result)) ?? -1;
@@ -574,14 +622,23 @@ export class GpuRenderer implements ViewRenderer {
   private applyClip(): void {
     if (!this.clip) return;
     const bodies = this.clip.bodies, cut = new Set<Mesh>(), spacing = this.clip.hatch ?? 0;
-    for (const b of this.bodies) for (const m of [b.surface, b.edges, ...b.highlights]) if (m) { m.clipped = bodies; cut.add(m); }
+    for (const b of this.bodies) {
+      b.surface.clipped = bodies; cut.add(b.surface);
+      if (b.edges) { b.edges.clipped = bodies; cut.add(b.edges); }
+      for (let i = 0; i < b.highlights.length; i++) { const h = b.highlights[i]; h.clipped = bodies; cut.add(h); }
+    }
     // (G19.3: each surface's cap hatched at its angle by its turn — the bodies', then the placed parts'.)
     let turn = 0;
     for (const b of this.bodies) { b.surface.cap = true; b.surface.capHatch = spacing > 0 && bodies ? { angle: hatchAngle(turn), spacing } : null; turn++; }
     for (const it of this.instances) {
       const clipped = !this.sectionExcludes(it.id);
-      for (const m of [...it.surfaces, ...it.edges, ...(it.threads ? [it.threads] : [])]) { m.clipped = clipped; cut.add(m); }
-      for (const m of it.surfaces) { m.cap = clipped; m.capHatch = spacing > 0 && clipped ? { angle: hatchAngle(turn), spacing } : null; turn++; }
+      for (let i = 0; i < it.surfaces.length; i++) {
+        const m = it.surfaces[i];
+        m.clipped = clipped; cut.add(m);
+        m.cap = clipped; m.capHatch = spacing > 0 && clipped ? { angle: hatchAngle(turn), spacing } : null; turn++;
+      }
+      for (let i = 0; i < it.edges.length; i++) { const m = it.edges[i]; m.clipped = clipped; cut.add(m); }
+      if (it.threads) { it.threads.clipped = clipped; cut.add(it.threads); }
     }
     // (A curved face's silhouette cut as its surface is — G8: left out here, it was set false and back each frame.)
     if (this.silhouettes) for (const [surface, entry] of this.silhouettes) if (entry.line) { entry.line.clipped = surface.clipped; cut.add(entry.line); }
@@ -656,7 +713,7 @@ export class GpuRenderer implements ViewRenderer {
     const shade = [base, mixColor(base, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(base, this.theme.selection, SELECTION_MIX)], shades = new Map<number, Vec3[]>();
     for (const [f, c] of faces ?? []) shades.set(f, [c, mixColor(c, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(c, this.theme.selection, SELECTION_MIX)]);
     // (The same colours as last time: only the faces whose hover or selection changed are written.)
-    const key = JSON.stringify([base, faces ? [...faces] : null, this.theme.selection, this.theme.selectionHover]);
+    const key = paintPaletteKey(base, faces, this.theme.selection, this.theme.selectionHover);
     b.painted = paintFaces(b.surface.geometry, b.runs, b.painted, key, faceState, shade, shades);
   }
 
@@ -672,6 +729,8 @@ export class GpuRenderer implements ViewRenderer {
     this.view = view;
     this.displayMode = this.resolveDisplayMode(view);
     const mode = this.displayMode.effective, lineOnly = lineDisplayMode(mode);
+    const isolated = !!view.isolatedInstances?.length, contactBase = this.contactLinks.has(BASE);
+    let anyBodyChanged = false;
     this.bodies.forEach((b, bi) => {
       const faceState = faceStateOf(view, bi);
       // A closed smooth body can have no native edge lines. Tint its faces so a body pick remains visible.
@@ -680,34 +739,42 @@ export class GpuRenderer implements ViewRenderer {
       // Hovered and selected edges: their segments again, wider and in the accent colour.
       const edgeState = edgeStateOf(view, bi);
       // (Only a body whose look changed is painted again: a hover repaints one body, not all.)
-      const t = view.transforms?.get(bi), faces = view.faceColors?.get(bi);
-      const state = JSON.stringify([mode, [...faceState], [...edgeState], view.bodyColors?.get(bi) ?? null, faces ? [...faces] : null,
-        view.ghostBodies.has(bi), !!view.isolatedInstances?.length, !!view.hiddenBodies?.has(bi), view.selectedBodies.includes(bi) ? 2 : view.hoverBody === bi ? 1 : 0, t ? Array.from(t) : view.offsets.get(bi) ?? null]);
-      if (state === b.state) return;
-      b.state = state;
-      this.paint(b, faceState, view.bodyColors?.get(bi), faces);
+      const t = view.transforms?.get(bi), bodyColor = view.bodyColors?.get(bi), faces = view.faceColors?.get(bi);
+      const ghost = view.ghostBodies.has(bi), hidden = !!view.hiddenBodies?.has(bi);
+      const bodyPick: 0 | 1 | 2 = view.selectedBodies.includes(bi) ? 2 : view.hoverBody === bi ? 1 : 0;
+      const offset = t ? undefined : view.offsets.get(bi);
+      if (typeof b.state === 'object' && b.state !== null && sameBodyState(b.state, mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset)) return;
+      b.state = captureBodyState(mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset);
+      anyBodyChanged = true;
+      this.paint(b, faceState, bodyColor, faces);
       // (Its cap as the CPU's section painted its cut face: selected, the body's own colour or the base mixed with the accent; G2b.)
-      b.surface.capColor = mixColor(this.settings ? [1, 1, 1] : view.bodyColors?.get(bi) ?? this.theme.base, ACCENT, SELECT_MIX);
-      this.dropHighlights(b);
-      if (edgeState.size) {
-        const lines = b.result.mesh.edgeLines, edgeOf = b.result.mesh.edgeOfSegment;
-        const hovered: number[] = [], picked: number[] = [];
-        for (let segment = 0; segment < lines.length / 6; segment++) {
-          const state = edgeState.get(edgeOf[2 * segment]);
-          if (!state) continue;
-          const positions = state === 2 ? picked : hovered;
-          for (let k = 0; k < 6; k++) positions.push(lines[6 * segment + k]);
-        }
-        for (const [positions, color, lineWidth] of [
-          [hovered, this.theme.selectionHover, HOVERED_EDGE_WIDTH],
-          [picked, this.theme.selection, PICKED_EDGE_WIDTH],
-        ] as const) {
-          if (!positions.length) continue;
-          const geometry = this.viewer.createGeometry({ positions, topology: 'lines' });
-          b.highlights.push(this.viewer.add(geometry, { material: { color, unlit: true, lineWidth }, pickable: false, castShadow: false }));
+      b.surface.capColor = mixColor(this.settings ? WHITE : bodyColor ?? this.theme.base, ACCENT, SELECT_MIX);
+      const highlightChanged = edgeState.size > 0
+        ? (!b.highlightEdgeState || b.highlightTheme !== this.theme || !sameNumberMap(b.highlightEdgeState, edgeState))
+        : b.highlights.length > 0;
+      if (highlightChanged) {
+        this.dropHighlights(b);
+        if (edgeState.size) {
+          const lines = b.result.mesh.edgeLines, edgeOf = b.result.mesh.edgeOfSegment;
+          const hovered: number[] = [], picked: number[] = [];
+          for (let segment = 0; segment < lines.length / 6; segment++) {
+            const state = edgeState.get(edgeOf[2 * segment]);
+            if (!state) continue;
+            const positions = state === 2 ? picked : hovered;
+            for (let k = 0; k < 6; k++) positions.push(lines[6 * segment + k]);
+          }
+          for (const [positions, color, lineWidth] of [
+            [hovered, this.theme.selectionHover, HOVERED_EDGE_WIDTH],
+            [picked, this.theme.selection, PICKED_EDGE_WIDTH],
+          ] as const) {
+            if (!positions.length) continue;
+            const geometry = this.viewer.createGeometry({ positions, topology: 'lines' });
+            b.highlights.push(this.viewer.add(geometry, { material: { color, unlit: true, lineWidth }, pickable: false, castShadow: false }));
+          }
+          b.highlightEdgeState = new Map(edgeState);
+          b.highlightTheme = this.theme;
         }
       }
-      const isolated = !!view.isolatedInstances?.length, ghost = view.ghostBodies.has(bi), offset = view.offsets.get(bi) ?? [0, 0, 0];
       const look = this.settings ? appearanceOf(this.settings, b.result.key) : null;
       b.surface.material = look
         ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: ghost ? Math.min(GHOST_OPACITY, look.opacity) : look.opacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
@@ -715,29 +782,33 @@ export class GpuRenderer implements ViewRenderer {
       // Keep the original pick opacity while x-ray changes only its appearance.
       b.surface.pickTransparent = isolated || (b.surface.material.opacity ?? 1) < 1;
       b.surface.material = { colorWrite: !lineOnly, opacity: bodySurfaceOpacity(b.surface.material.opacity ?? 1, mode, ghost, isolated) };
-      const hidden = !!view.hiddenBodies?.has(bi);
       // (While the mould's halves show, picks reach only them, G6.)
       const halvesOn = !!this.mould?.halves.length;
       const pickable = isBodyPickable(view, bi, halvesOn);
       b.surface.pickable = pickable; b.surface.visible = !hidden && !(isolated && lineOnly);
       // Body picks use the same native edge centerlines as the normal display.
       // Keep the surface outline for contact warnings only; hover must not restore a halo.
-      b.surface.outline = lineOnly || isolated ? null : this.contactLinks.has(BASE) ? CONTACT_COLOR : null;
-      const moved = view.transforms?.get(bi) ?? translation(offset);
-      for (const mesh of [b.surface, b.edges, ...b.highlights]) if (mesh) mesh.transform = moved;
+      b.surface.outline = lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
+      const moved = t ?? translation(offset ?? [0, 0, 0]);
+      b.surface.transform = moved;
+      if (b.edges) b.edges.transform = moved;
+      for (let i = 0; i < b.highlights.length; i++) b.highlights[i].transform = moved;
       // (Its hatch on the exact section's cut, G19.3/4: moved with it, faint when it is.)
       const hatch = this.hatchLines.get(bi);
       if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, isolated) }; }
       const edgeStyle = { lineOver: mode === 'wireframe', lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
       const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
       if (b.edges) { b.edges.material = { color: bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: bodyEdgeOpacity(ghost, isolated), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = !hidden && (bodyState > 0 || (this.settings ? this.settings.environment.edges : true)); }
-      for (const highlight of b.highlights) { highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
+      for (let i = 0; i < b.highlights.length; i++) { const highlight = b.highlights[i]; highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
     });
-    const isolationKey = JSON.stringify(view.isolatedInstances ?? null);
-    const isolationChanged = this.instanceIsolationKey !== isolationKey && (this.instanceIsolationKey !== undefined || !!view.isolatedInstances?.length);
-    this.instanceIsolationKey = isolationKey;
-    if (this.instanceDisplayMode !== mode || isolationChanged) this.paintInstances();
-    this.applyClip();
+    const nextIsolation = view.isolatedInstances?.length ? view.isolatedInstances : null;
+    const isolationChanged = this.instanceIsolation === undefined
+      ? nextIsolation !== null
+      : !sameStringArray(this.instanceIsolation, nextIsolation);
+    if (isolationChanged || this.instanceIsolation === undefined) this.instanceIsolation = nextIsolation ? nextIsolation.slice() : null;
+    const instancesChanged = this.instanceDisplayMode !== mode || isolationChanged;
+    if (instancesChanged) this.paintInstances();
+    if (anyBodyChanged || instancesChanged) this.applyClip();
   }
 
   private dropHighlights(b: Body): void {
@@ -746,6 +817,8 @@ export class GpuRenderer implements ViewRenderer {
       highlight.geometry.dispose();
     }
     b.highlights.length = 0;
+    b.highlightEdgeState = null;
+    b.highlightTheme = null;
   }
 
   /** Lights that follow the camera, as the WebGL renderer's: a key from upper left, a fill from the right. */
@@ -872,13 +945,19 @@ export class GpuRenderer implements ViewRenderer {
       if (entry) { entry.line?.remove(); this.contoursStale = true; }
       const g = this.contourOf(source);
       const line = g ? this.viewer.add(g, { material: { color: this.theme.edge, unlit: true, lineWidth: 1.2 }, pickable: false, castShadow: false }) : null;
-      entry = { source, style: '', line }; cache.set(surface, entry);
+      entry = { source, mode: null, opacity: -1, edgeR: -1, edgeG: -1, edgeB: -1, clipped: false, line };
+      cache.set(surface, entry);
     }
     if (entry.line) place(entry.line, surface.transform);
-    const style = JSON.stringify([mode, opacity, this.theme.edge, surface.clipped]);
-    if (entry.line && entry.style !== style) {
-      entry.line.material = { color: this.theme.edge, opacity, lineOver: mode === 'wireframe', lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
-      entry.style = style;
+    const edge = this.theme.edge;
+    if (entry.line && (entry.mode !== mode || entry.opacity !== opacity || entry.edgeR !== edge[0] || entry.edgeG !== edge[1] || entry.edgeB !== edge[2] || entry.clipped !== surface.clipped)) {
+      entry.line.material = { color: edge, opacity, lineOver: mode === 'wireframe', lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
+      entry.mode = mode;
+      entry.opacity = opacity;
+      entry.edgeR = edge[0];
+      entry.edgeG = edge[1];
+      entry.edgeB = edge[2];
+      entry.clipped = surface.clipped;
     }
     if (entry.line && entry.line.clipped !== surface.clipped) entry.line.clipped = surface.clipped;
   }
@@ -1135,19 +1214,20 @@ export class GpuRenderer implements ViewRenderer {
    * than the shape's first sharer. Meshes are swapped where that changed; true if any was.
    */
   private bindShares(): boolean {
-    const r = this.settings, agreed = new Map<Shape, string>(), want: { it: PlacedInstance; bi: number; share: boolean }[] = [];
+    const r = this.settings, agreed = new Map<Shape, Vec3>(), want: { it: PlacedInstance; bi: number; share: boolean }[] = [];
     for (const it of this.instances) {
       const look = r ? appearanceOf(r, 'inst:' + it.id) : null;
       let sourceBodies: InstanceItem['sourceBodies'];
       for (const item of this.lastItems) if (item.id === it.id) { sourceBodies = item.sourceBodies; break; }
       it.shapes.forEach((shape, bi) => {
         if (!shape) return;
-        const mine = it.looks[bi], base: Vec3 = look ? [1, 1, 1] : mine?.color ?? this.theme.base, key = JSON.stringify(base);
+        const mine = it.looks[bi], base: Vec3 = look ? WHITE : mine?.color ?? this.theme.base;
         // (Copies drawing one geometry agree on its colour; one with face colours of its own paints a copy of its own.)
         const edgeLessSelected = !it.bodies[bi].mesh.edgeLines.length && !this.fadedInstance(it.id) && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
         const own = edgeLessSelected || !!look && (!!look.texture || !!look.shader) || !!mine?.faces || this.instanceFaces.some(f => f.id === it.id && f.body === bi);
-        if (!own && !agreed.has(shape)) agreed.set(shape, key);
-        want.push({ it, bi, share: !own && agreed.get(shape) === key });
+        let sharedBase = agreed.get(shape);
+        if (!own && !sharedBase) { sharedBase = base; agreed.set(shape, base); }
+        want.push({ it, bi, share: !own && !!sharedBase && sameVec3(sharedBase, base) });
       });
     }
     let swapped = false;
@@ -1195,15 +1275,23 @@ export class GpuRenderer implements ViewRenderer {
         // Face colours as the bodies' (paint): the base, picked faces mixed with the accent.
         const mesh = this.instanceMeshes.get(it.id)?.[bi];
         if (!mesh) return;
-        const base: Vec3 = look ? [1, 1, 1] : mine?.color ?? this.theme.base, on = mixColor(base, this.theme.selection, SELECTION_MIX), picked = new Set(this.instanceFaces.filter(f => f.id === it.id && f.body === bi).map(f => f.face));
+        const base: Vec3 = look ? WHITE : mine?.color ?? this.theme.base;
+        let picked: Set<number> | null = null;
+        for (let i = 0; i < this.instanceFaces.length; i++) {
+          const f = this.instanceFaces[i];
+          if (f.id === it.id && f.body === bi) (picked ??= new Set()).add(f.face);
+        }
         // (Face colours of the look, over the body's: not under a render appearance, as the part's own bodies'.)
         const faces = look ? null : faceColorsOfMesh(mine, mesh);
-        if (!mesh.edgeLines.length && !faded && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies)) for (const face of mesh.faceOfVertex) picked.add(face);
+        if (!mesh.edgeLines.length && !faded && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies)) {
+          picked ??= new Set();
+          for (let i = 0; i < mesh.faceOfVertex.length; i++) picked.add(mesh.faceOfVertex[i]);
+        }
         // (Its cap as the CPU's section painted it: an instance's cut face was never selected, the base colour; G2b.)
         m.capColor = base;
         // (A shared geometry: painted once in its sharers' base colour — none of them has picked faces.)
         if (shared) {
-          const shape = it.shapes[bi]!, key = JSON.stringify(base);
+          const shape = it.shapes[bi]!, key = vec3Key(base);
           if (shape.colorKey === key) return;
           shape.colorKey = key;
           const colors = new Float32Array(shape.ref.positions.length);
@@ -1212,11 +1300,38 @@ export class GpuRenderer implements ViewRenderer {
           return;
         }
         // (The same colours on the same mesh as last time: nothing written. A new selection repaints none of them.)
-        const key = JSON.stringify([base, [...picked], this.theme.selection, faces ? [...faces] : null]);
-        if (this.instancePainted.get(m)?.mesh === mesh && this.instancePainted.get(m)?.key === key) return;
-        this.instancePainted.set(m, { mesh, key });
-        const colors = new Float32Array(mesh.positions.length), onFace = faces ? new Map([...faces].map(([f, c]) => [f, mixColor(c, this.theme.selection, SELECTION_MIX)])) : null;
-        for (let v = 0; v < colors.length / 3; v++) { const f = mesh.faceOfVertex[v]; colors.set(picked.has(f) ? onFace?.get(f) ?? on : faces?.get(f) ?? base, v * 3); }
+        const prevPaint = this.instancePainted.get(m);
+        if (
+          prevPaint
+          && prevPaint.mesh === mesh
+          && sameVec3(prevPaint.base, base)
+          && sameVec3(prevPaint.selection, this.theme.selection)
+          && sameNumberSet(prevPaint.picked, picked)
+          && sameColorMap(prevPaint.faces, faces)
+        ) return;
+        let clonedFaces: Map<number, Vec3> | null = null;
+        if (faces && faces.size > 0) {
+          clonedFaces = new Map();
+          for (const [f, c] of faces) clonedFaces.set(f, [c[0], c[1], c[2]]);
+        }
+        this.instancePainted.set(m, {
+          mesh,
+          base: [base[0], base[1], base[2]],
+          picked: picked && picked.size > 0 ? picked : EMPTY_NUMBER_SET,
+          selection: [this.theme.selection[0], this.theme.selection[1], this.theme.selection[2]],
+          faces: clonedFaces,
+        });
+        const on = mixColor(base, this.theme.selection, SELECTION_MIX);
+        let onFace: Map<number, Vec3> | null = null;
+        if (faces && faces.size > 0 && picked && picked.size > 0) {
+          onFace = new Map();
+          for (const [f, c] of faces) onFace.set(f, mixColor(c, this.theme.selection, SELECTION_MIX));
+        }
+        const colors = new Float32Array(mesh.positions.length);
+        for (let v = 0; v < colors.length / 3; v++) {
+          const f = mesh.faceOfVertex[v];
+          colors.set(picked?.has(f) ? onFace?.get(f) ?? on : faces?.get(f) ?? base, v * 3);
+        }
         m.geometry.setColors(colors);
       });
       it.edges.forEach((e, k) => {

@@ -334,6 +334,160 @@ export function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): b
   return true;
 }
 
+/** Exact equality for two optional string arrays (empty and null/undefined are both treated as none). */
+export function sameStringArray(a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean {
+  const lenA = a?.length ?? 0, lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  if (a === b || lenA === 0) return true;
+  for (let i = 0; i < lenA; i++) if (a![i] !== b![i]) return false;
+  return true;
+}
+
+/** Exact element-wise comparison of two 3-component vectors. */
+export function sameVec3(a: Vec3, b: Vec3): boolean {
+  return a === b || (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
+}
+
+/** Exact comparison of two optional 3-component vectors. */
+export function sameVec3OrNull(a: Vec3 | null | undefined, b: Vec3 | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
+/** Primitive cache key for a 3-component vector without JSON.stringify. */
+export function vec3Key(v: Vec3): string {
+  return `${v[0]},${v[1]},${v[2]}`;
+}
+
+/** Exact comparison of two optional number->number maps (null/undefined and empty map compare equal). */
+export function sameNumberMap(a: ReadonlyMap<number, number> | null | undefined, b: ReadonlyMap<number, number> | null | undefined): boolean {
+  const sizeA = a?.size ?? 0, sizeB = b?.size ?? 0;
+  if (sizeA !== sizeB) return false;
+  if (a === b || sizeA === 0) return true;
+  for (const [k, v] of a!) if (b!.get(k) !== v) return false;
+  return true;
+}
+
+/** Exact comparison of two optional number sets (null/undefined and empty set compare equal). */
+export function sameNumberSet(a: ReadonlySet<number> | null | undefined, b: ReadonlySet<number> | null | undefined): boolean {
+  const sizeA = a?.size ?? 0, sizeB = b?.size ?? 0;
+  if (sizeA !== sizeB) return false;
+  if (a === b || sizeA === 0) return true;
+  for (const k of a!) if (!b!.has(k)) return false;
+  return true;
+}
+
+/** Exact comparison of two optional face->RGB color maps (null/undefined and empty map compare equal). */
+export function sameColorMap(a: ReadonlyMap<number, Vec3> | null | undefined, b: ReadonlyMap<number, Vec3> | null | undefined): boolean {
+  const sizeA = a?.size ?? 0, sizeB = b?.size ?? 0;
+  if (sizeA !== sizeB) return false;
+  if (a === b || sizeA === 0) return true;
+  for (const [k, v] of a!) {
+    const other = b!.get(k);
+    if (!other || !sameVec3(v, other)) return false;
+  }
+  return true;
+}
+
+/** Primitive palette key for face-paint caching without spreading collections or JSON.stringify. */
+export function paintPaletteKey(
+  base: Vec3,
+  faces: ReadonlyMap<number, Vec3> | null | undefined,
+  selection: Vec3,
+  selectionHover: Vec3,
+): string {
+  let key = `${base[0]},${base[1]},${base[2]}|${selection[0]},${selection[1]},${selection[2]}|${selectionHover[0]},${selectionHover[1]},${selectionHover[2]}`;
+  if (faces && faces.size > 0) {
+    for (const [f, c] of faces) key += `;${f}:${c[0]},${c[1]},${c[2]}`;
+  }
+  return key;
+}
+
+const EMPTY_NUMBER_MAP: ReadonlyMap<number, number> = new Map();
+
+/** Structural snapshot of a body's rendered view state so hover/selection diffs avoid JSON.stringify. */
+export interface BodyStateSnapshot {
+  mode: DisplayMode;
+  faceState: ReadonlyMap<number, number>;
+  edgeState: ReadonlyMap<number, number>;
+  bodyColor: Vec3 | null;
+  faceColors: ReadonlyMap<number, Vec3> | null;
+  ghost: boolean;
+  isolated: boolean;
+  hidden: boolean;
+  bodyPick: 0 | 1 | 2;
+  contactBase: boolean;
+  transform: Float64Array | null;
+  offset: Vec3 | null;
+}
+
+export function sameBodyState(
+  prev: BodyStateSnapshot,
+  mode: DisplayMode,
+  faceState: ReadonlyMap<number, number>,
+  edgeState: ReadonlyMap<number, number>,
+  bodyColor: Vec3 | null | undefined,
+  faceColors: ReadonlyMap<number, Vec3> | null | undefined,
+  ghost: boolean,
+  isolated: boolean,
+  hidden: boolean,
+  bodyPick: 0 | 1 | 2,
+  contactBase: boolean,
+  transform: Float64Array | null | undefined,
+  offset: Vec3 | null | undefined,
+): boolean {
+  if (
+    prev.mode !== mode
+    || prev.ghost !== ghost
+    || prev.isolated !== isolated
+    || prev.hidden !== hidden
+    || prev.bodyPick !== bodyPick
+    || prev.contactBase !== contactBase
+  ) return false;
+  if (!sameVec3OrNull(prev.bodyColor, bodyColor)) return false;
+  if (!sameNumberMap(prev.faceState, faceState)) return false;
+  if (!sameNumberMap(prev.edgeState, edgeState)) return false;
+  if (!sameColorMap(prev.faceColors, faceColors)) return false;
+  if (transform) return prev.transform !== null && sameMatrix4(prev.transform, transform);
+  return prev.transform === null && sameVec3OrNull(prev.offset, offset);
+}
+
+export function captureBodyState(
+  mode: DisplayMode,
+  faceState: ReadonlyMap<number, number>,
+  edgeState: ReadonlyMap<number, number>,
+  bodyColor: Vec3 | null | undefined,
+  faceColors: ReadonlyMap<number, Vec3> | null | undefined,
+  ghost: boolean,
+  isolated: boolean,
+  hidden: boolean,
+  bodyPick: 0 | 1 | 2,
+  contactBase: boolean,
+  transform: Float64Array | null | undefined,
+  offset: Vec3 | null | undefined,
+): BodyStateSnapshot {
+  let clonedFaces: Map<number, Vec3> | null = null;
+  if (faceColors && faceColors.size > 0) {
+    clonedFaces = new Map();
+    for (const [f, c] of faceColors) clonedFaces.set(f, [c[0], c[1], c[2]]);
+  }
+  return {
+    mode,
+    faceState: faceState.size ? new Map(faceState) : EMPTY_NUMBER_MAP,
+    edgeState: edgeState.size ? new Map(edgeState) : EMPTY_NUMBER_MAP,
+    bodyColor: bodyColor ? [bodyColor[0], bodyColor[1], bodyColor[2]] : null,
+    faceColors: clonedFaces,
+    ghost,
+    isolated,
+    hidden,
+    bodyPick,
+    contactBase,
+    transform: transform ? Float64Array.from(transform) : null,
+    offset: !transform && offset ? [offset[0], offset[1], offset[2]] : null,
+  };
+}
+
 /** Body highlight level (0 = plain, 1 = hovered, 2 = selected) when not isolated, ghosted, or in contact. */
 export function bodyHighlightLevel(view: ViewState, bodyIndex: number, contactLinks: ReadonlySet<string>): 0 | 1 | 2 {
   if (view.isolatedInstances?.length || view.ghostBodies.has(bodyIndex) || contactLinks.has(BASE)) return 0;

@@ -4,12 +4,17 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { acceptClearanceFill, clearanceDisplay, clearanceSourceDocument, posedClearanceBodies, visibleClearanceBodies } from './clearanceAnalysis';
 import type { ClearanceDisplay } from './clearanceDisplay';
 import { dropBlobs, putKnownBlob, type BlobArray } from '@barocss/cad-model/engine/blobs';
+import { collectClearanceTransferables } from '../workers/transferables';
 
 export interface ClearanceRequest { request: number; documentKey: number; doc: StudioDoc; near: number; motions: [string, Float64Array][]; visibleKeys: string[]; visibleInstances: string[]; blobs?: [string, BlobArray][] }
 let latest = 0, documentKey = -1, localBodies: PlacedBody[] = [], evaluation = 1;
 let loadedBlobs = new Set<string>();
 const yieldTurn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
-const send = (display: ClearanceDisplay) => { if (display.request === latest) self.postMessage(display); };
+const send = (display: ClearanceDisplay, transferPairs = false) => {
+  if (display.request !== latest) return;
+  const transfer = collectClearanceTransferables(display, transferPairs);
+  (self as unknown as Worker).postMessage(display, transfer);
+};
 async function compute(job: ClearanceRequest): Promise<void> {
   await yieldTurn(); if (job.request !== latest) return;
   if (!(Number.isFinite(job.near) && job.near > 0)) throw new Error('Near clearance must be a positive finite distance.');
@@ -29,7 +34,9 @@ async function compute(job: ClearanceRequest): Promise<void> {
     const fill = fillOverlap(map, bodies, pair);
     if (acceptClearanceFill(map, fill, job.request, latest)) send(clearanceDisplay(map, bodies, job.request, 'overlaps'));
   }
-  send(clearanceDisplay(map, bodies, job.request, 'ready'));
+  // Final stage: `map` is discarded immediately after posting (and shares no buffers with `localBodies`),
+  // so both pair band/overlap buffers and overlay buffers transfer zero-copy.
+  send(clearanceDisplay(map, bodies, job.request, 'ready'), true);
 }
 export function handleMessage(event: MessageEvent<ClearanceRequest>): void {
   const job = event.data; latest = job.request;

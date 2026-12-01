@@ -99,7 +99,7 @@ import { NotesList } from './drawing/NotesList';
 import { ExportActions } from './drawing/ExportActions';
 import { AnnotationLists } from './drawing/AnnotationLists';
 import { endpointSnap, pointIn } from './drawing/workspaceSnap';
-import { TOOLS, detailFor, showDetailHidden, viewLabel, type DetailMove, type DiameterReattachment, type DimensionGroup, type DimensionGroupDrag, type DrawingReferenceLabel, type DrawingReferencePreview, type EdgeConditionDraft, type Hover, type Pending, type Tool } from './drawing/workspaceTypes';
+import { TOOLS, detailFor, sameJsonValue, showDetailHidden, toleranceStackKey, viewLabel, type DetailMove, type DiameterReattachment, type DimensionGroup, type DimensionGroupDrag, type DrawingReferenceLabel, type DrawingReferencePreview, type EdgeConditionDraft, type Hover, type Pending, type Tool } from './drawing/workspaceTypes';
 import { dimensionPairLabelsMoved, dimensionPairPaperDelta, drawingDimensionPair, moveDrawingDimensionPair, type DrawingDimensionPair } from '../app/drawingDimensionGroup';
 import '../drawing/drawing.css';
 
@@ -308,7 +308,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   // (O175: Fix all runs the chat's rounds, fixRound: a round that adds a section waits for the worker to cut it, and the
   // next round runs on the sheet with its view — one Fix, as the chat's fix_drawing, not a second click. The rounds stop
   // when the settings change from elsewhere. Each round is its own undo step.)
-  const fixing = useRef<{ state: FixRounds; want: string } | null>(null);
+  const fixing = useRef<{ state: FixRounds; want: DrawingSettings } | null>(null);
   const fixInputs = (): SheetInputs | null => views ? { views, settings, callout, locationOwner, elements, fitMiss: fitMissOf, meta: { title, date: today(), source, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, ...(bom ? { bom } : {}) }, ...(cuts.length ? { sections: cuts } : {}) } : null;
   const protectedDetails = () => {
     const annotated = annotatedDetailLetters(wholeSettings);
@@ -333,12 +333,12 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   };
   const fixStep = (step: FixRoundStep) => {
     if (step.next) {
-      fixing.current = { state: step.state, want: scopeRead.scope ? JSON.stringify(committedSheetSettings(wholeSettings, current, step.next, scopeRead.scope)) : JSON.stringify(step.next) };
+      fixing.current = { state: step.state, want: scopeRead.scope ? committedSheetSettings(wholeSettings, current, step.next, scopeRead.scope) : step.next };
       if (!onChange(step.next)) fixing.current = null;
       return;
     }
     fixing.current = null;
-    if (JSON.stringify(step.settings) !== JSON.stringify(settings) && !onChange(step.settings)) return;
+    if (!sameJsonValue(step.settings, settings) && !onChange(step.settings)) return;
     const retained = [...protectedDetails()];
     const preservation = retained.length ? `Detail annotations preserved for ${retained.join(', ')}. ` : '';
     const remaining = step.left.length ? `${step.left.length} issue${step.left.length === 1 ? '' : 's'} left: ${step.left[0].message}` : 'The drawing has no issues.';
@@ -350,7 +350,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   };
   useEffect(() => {
     const f = fixing.current; if (!f) return;
-    if (JSON.stringify(settings) !== f.want) { fixing.current = null; return; }
+    if (!sameJsonValue(settings, f.want)) { fixing.current = null; return; }
     if (error) { fixStep(fixRoundsOutcome(f.state)); return; }
     // (Settled: every section the settings list cut for them, the views projected.)
     if (busy || !views || !layout || !sheet || !sectionList.every(x => cutsMade?.some(c => sameSection(c, x)))) return;
@@ -590,7 +590,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     const id = frame?.id ?? nextStandaloneFrameId(wholeSettings.frames);
     if (id === null) { setMessage('A drawing can contain up to 200 geometric control frames.'); return; }
     cancel(); setSelected(null); setSelectedTarget(null); setSelectedFrame(frame?.id ?? null); setTool('select'); setDrag(null);
-    setPending({ kind: 'standalone-frame', view, frame: frame ?? { id, view, place: [0, 0], characteristic: 'position', value: 0.1, datums: [] }, moving: !!frame, settingsKey: JSON.stringify(settings), sourceDoc, model });
+    setPending({ kind: 'standalone-frame', view, frame: frame ?? { id, view, place: [0, 0], characteristic: 'position', value: 0.1, datums: [] }, moving: !!frame, settings, sourceDoc, model });
     setMessage(`Click the sheet to place the frame. View: ${viewLabel(view)}. Esc cancels.`);
   };
 
@@ -1577,7 +1577,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       const q = sheetPoint(e.clientX, e.clientY), placement = placementAt(pending.view);
       const before = pending.sourceDoc;
       const documentChanged = sourceDoc.nodes !== before.nodes || sourceDoc.outputs !== before.outputs || sourceDoc.parameters !== before.parameters || sourceDoc.instances !== before.instances;
-      if (busy || !views || !q || !placement || placement.hidden || documentChanged || currentModel.current !== pending.model || JSON.stringify(settings) !== pending.settingsKey) { setMessage('The drawing changed or the frame view is not ready. Select Add or Move frame again.'); return; }
+      if (busy || !views || !q || !placement || placement.hidden || documentChanged || currentModel.current !== pending.model || !sameJsonValue(settings, pending.settings)) { setMessage('The drawing changed or the frame view is not ready. Select Add or Move frame again.'); return; }
       const rows = settings.frames ?? [], current = rows.filter(row => row.id === pending.frame.id);
       if (pending.moving && (current.length !== 1 || current[0] !== pending.frame)) { setMessage('The frame changed. Select it again before moving it.'); return; }
       const next: DrawingFrame = { ...pending.frame, view: pending.view, place: fromSheet(placement, q) };
@@ -3202,7 +3202,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
 
         <ToleranceEditor selDim={selDim} settings={settings} tolDraft={tolDraft} setTolDraft={setTolDraft} commitDims={commitDims} setMessage={setMessage} />
 
-        <ToleranceStack key={JSON.stringify([current > 0 ? wholeSettings.sheets?.[current - 1]?.id ?? current : null, scopeKey])}
+        <ToleranceStack key={toleranceStackKey(wholeSettings, current, scopeKey)}
           dimensions={sourceCurrent && projectionCurrent && !busy ? sheet?.dimensions ?? null : null} settings={settings} />
 
         <FrameEditor key={selectedFrame ? `frame:${selectedFrame}` : selDim?.id ?? 'none'} dim={selectedFrame ? undefined : selDim?.id} frameId={selectedFrame ?? undefined} settings={settings} allFrames={wholeSettings.frames ?? []} onChange={changeFrame} onRefused={setMessage} />

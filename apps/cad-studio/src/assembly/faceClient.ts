@@ -1,6 +1,7 @@
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
 import type { FaceTable } from '@barocss/cad-model/assembly/mates';
+import { unpackFaceTable, type PackedFaceTable } from '../workers/transferables';
 
 /** Parts' mate faces from a worker, each part read once per change (by its nodes and parameters). */
 export class FaceClient {
@@ -10,8 +11,9 @@ export class FaceClient {
   private cache = new Map<string, Promise<FaceTable>>();
 
   constructor() {
-    this.worker.onmessage = (event: MessageEvent<{ id: number; table: FaceTable }>) => {
-      this.pending.get(event.data.id)?.(event.data.table);
+    this.worker.onmessage = (event: MessageEvent<{ id: number; packed?: PackedFaceTable; table?: FaceTable }>) => {
+      const table = event.data.packed ? unpackFaceTable(event.data.packed) : event.data.table!;
+      this.pending.get(event.data.id)?.(table);
       this.pending.delete(event.data.id);
     };
   }
@@ -20,7 +22,11 @@ export class FaceClient {
     const key = contentKey(doc), have = this.cache.get(key);
     if (have) return have;
     const id = this.next++;
-    const p = new Promise<FaceTable>(resolve => { this.pending.set(id, resolve); this.worker.postMessage({ id, doc: { ...doc, render: undefined, direct: undefined, instances: undefined } }); });
+    const p = new Promise<FaceTable>(resolve => {
+      this.pending.set(id, resolve);
+      // Copy, do not transfer: `doc` nodes and any embedded buffers remain owned by the main thread.
+      this.worker.postMessage({ id, doc: { ...doc, render: undefined, direct: undefined, instances: undefined } });
+    });
     if (this.cache.size > 32) this.cache.clear();
     this.cache.set(key, p);
     return p;
