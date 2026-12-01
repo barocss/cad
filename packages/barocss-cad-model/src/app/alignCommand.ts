@@ -1,4 +1,4 @@
-// Align, Distribute & Snap Move:
+// Align, Distribute, Center Between Faces & Snap Move/Copy:
 // - 1:1 Face Align / Drop-to-Floor: put a planar (cardinal or arbitrary/oblique), cylindrical, or conical face
 //   onto another body's face (flush or coplanar) with optional in-plane spin (`spinDeg`) and signed `gap`
 //   (positive clearance or negative embed), or drop a body onto the floor.
@@ -6,13 +6,15 @@
 //   referenced to the first selected anchor or the collective selection bounds.
 // - Multi-Body Distribute (3+ bodies or placed assembly instances): keep the two outer bodies/instances fixed
 //   and evenly space the interior ones by equal center-to-center spacing or equal clear gaps.
-// - Point-to-Point & Edge-to-Edge Snap Move: translate a source body so a picked vertex or edge midpoint/endpoint
-//   lands directly on a target vertex or edge midpoint/endpoint, with optional axis lock (X/Y/Z/XY/XZ/YZ).
+// - Center Part Between Two Faces: pick two opposing planar faces (on a frame/housing or two wall bodies)
+//   to center a body or placed assembly instance symmetrically at the exact midpoint plane between them.
+// - Point-to-Point & Edge-to-Edge Snap Move/Copy: translate or duplicate a source body so a picked vertex or
+//   edge midpoint/endpoint lands on one or multiple target vertices/edges, with optional axis lock.
 import { CadPartLimits } from '@barocss/cad';
 import { withNode } from '../doc/graph';
-import { featureId } from '../doc/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import { featureLabel } from '../doc/labels';
-import type { AlignFace, AlignOrientation, Axis, ModelNode, PartInstance, StudioDoc } from '../doc/types';
+import type { AlignFace, AlignOrientation, Axis, BodyRef, ModelNode, PartInstance, StudioDoc } from '../doc/types';
 import { boundsOf } from '../engine/bounds';
 import { evaluatePlaced, type BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
@@ -33,7 +35,15 @@ type AlignReference = 'anchor' | 'bounds';
 type DistributeMode = 'centers' | 'gaps';
 type FaceKind = 'plane' | 'cylinder' | 'cone';
 export type EdgeAnchor = 'midpoint' | 'start' | 'end';
+export type SnapMoveMode = 'move' | 'copy';
 export type SnapAxisLock = 'none' | 'x' | 'y' | 'z' | 'xy' | 'xz' | 'yz';
+export interface SnapTargetSpec {
+  kind: 'vertex' | 'edge';
+  body: number;
+  point: V3;
+  edge?: number;
+  label: string;
+}
 export type TurnStep = { axis: Axis; angle: number };
 export type ArbitraryTurn =
   | 'none'
@@ -42,6 +52,7 @@ export type ArbitraryTurn =
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 const r6 = (x: number) => Math.round(x * 1e6) / 1e6 || 0;
+const cleanCoord = (x: number) => Math.round(x * 1e9) / 1e9 || 0;
 const AXIS_INDEX: Readonly<Record<Axis, 0 | 1 | 2>> = { x: 0, y: 1, z: 2 };
 const AXES: readonly Axis[] = ['x', 'y', 'z'];
 const ALIGN_EDGE_LABELS: Readonly<Record<Axis, { min: string; max: string }>> = {
@@ -253,6 +264,19 @@ function uniqueInstanceIds(ids: readonly string[] | undefined): string[] {
   return out;
 }
 
+function findTopLevelStaticInstance(doc: StudioDoc, id: string, label: string): { instance: PartInstance } | { error: string } {
+  const instances = doc.instances ?? [];
+  const matches = instances.filter(i => i.id === id);
+  if (id.includes('/') || matches.length !== 1) return { error: 'Select existing top-level placed parts only.' };
+  const instance = matches[0];
+  if (instance.hidden) return { error: `${instance.name} is hidden. Show it before ${label}.` };
+  if (instance.savedPlacement) return { error: `Posed occurrences cannot be ${label} in this editor.` };
+  if (instance.doc.instances?.length || instance.doc.robot || instance.joints || doc.robot) {
+    return { error: `${label} supports ordinary static parts, not sub-assemblies or jointed assemblies.` };
+  }
+  return { instance };
+}
+
 function multiSelection(ctx: Ctx, minCount: number): MultiTargetSelection | null {
   const bodyIndices = selectedBodies(ctx.selection);
   const instanceIds = uniqueInstanceIds(ctx.instanceSelection);
@@ -274,22 +298,28 @@ function multiSelection(ctx: Ctx, minCount: number): MultiTargetSelection | null
     return { kind: 'body', items };
   }
   if (instanceIds.length >= minCount) {
-    const instances = ctx.doc.instances ?? [];
     const items: InstanceTarget[] = [];
     for (const id of instanceIds) {
-      const matches = instances.filter(i => i.id === id);
-      if (id.includes('/') || matches.length !== 1) return { error: 'Select existing top-level placed parts only.' };
-      const instance = matches[0];
-      if (instance.hidden) return { error: `${instance.name} is hidden. Show it before aligning or distributing.` };
-      if (instance.savedPlacement) return { error: 'Posed occurrences cannot be aligned or distributed in this editor.' };
-      if (instance.doc.instances?.length || instance.doc.robot || instance.joints || ctx.doc.robot) {
-        return { error: 'Multi-part align and distribute support ordinary static parts, not sub-assemblies or jointed assemblies.' };
-      }
-      items.push({ kind: 'instance', id, label: instance.name || id, instance });
+      const found = findTopLevelStaticInstance(ctx.doc, id, 'aligned or distributed');
+      if ('error' in found) return found;
+      items.push({ kind: 'instance', id, label: found.instance.name || id, instance: found.instance });
     }
     return { kind: 'instance', items };
   }
   return null;
+}
+
+function resolveInstanceBodiesForPlacement(ctx: Ctx, instance: PartInstance, label: string): readonly BodyResult[] {
+  const cached = ctx.instanceBodies?.get(instance.id);
+  if (cached?.length) return cached;
+  if (ctx.selectedInstance?.id === instance.id && ctx.selectedInstance.bodies.length) return ctx.selectedInstance.bodies;
+  const placed = ctx.placedInstances?.find(p => p.id === instance.id);
+  if (placed?.bodies.length) return placed.bodies;
+  const evaluated = evaluatePlaced(placedDoc(instance, ctx.doc), placedBase(instance, ctx.doc), placementOf(instance), 0, 1);
+  if (!evaluated.ok || !evaluated.bodies.length) {
+    throw refusal('ALIGN_PICK', `Could not read geometry bounds for ${label}.`);
+  }
+  return evaluated.bodies;
 }
 
 function resolveBounds(ctx: Ctx, target: MultiTarget): { min: V3; max: V3 } {
@@ -297,20 +327,12 @@ function resolveBounds(ctx: Ctx, target: MultiTarget): { min: V3; max: V3 } {
     const { min, max } = target.body.mesh.bounds;
     return { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] };
   }
-  const cached = ctx.instanceBodies?.get(target.id);
-  if (cached?.length) {
-    const { min, max } = boundsOf(cached);
-    return { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] };
-  }
-  const evaluated = evaluatePlaced(placedDoc(target.instance, ctx.doc), placedBase(target.instance, ctx.doc), placementOf(target.instance), 0, 1);
-  if (!evaluated.ok || !evaluated.bodies.length) {
-    throw refusal('ALIGN_PICK', `Could not read geometry bounds for ${target.label}.`);
-  }
-  const { min, max } = boundsOf(evaluated.bodies);
+  const bodies = resolveInstanceBodiesForPlacement(ctx, target.instance, target.label);
+  const { min, max } = boundsOf(bodies);
   return { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] };
 }
 
-function validateMovableInstance(doc: StudioDoc, instance: PartInstance, axis: 0 | 1 | 2, delta: number, label: string): [number, number, number] {
+function assertMovableInstance(doc: StudioDoc, instance: PartInstance, label: string): void {
   if (hasLinkedHousing(doc)) {
     throw refusal('ALIGN_PICK', `${label}: linked bearing housings require individual placement review first.`);
   }
@@ -326,10 +348,27 @@ function validateMovableInstance(doc: StudioDoc, instance: PartInstance, axis: 0
   if (doc.assemblyCuts?.some(c => c.targets.some(t => hostOf(t) === instance.id))) {
     throw refusal('ALIGN_PICK', `${label}: ${instance.name} has an assembly cut. Move cut targets separately.`);
   }
+}
+
+function validateMovableInstance(doc: StudioDoc, instance: PartInstance, axis: 0 | 1 | 2, delta: number, label: string): [number, number, number] {
+  assertMovableInstance(doc, instance, label);
   const next: [number, number, number] = [...instance.position];
   next[axis] = r6(instance.position[axis] + delta);
   if (!next.every(Number.isFinite)) {
     throw refusal('VALUE', `${label}: the requested position is outside the finite coordinate range.`);
+  }
+  return next;
+}
+
+function validateMovableInstance3D(doc: StudioDoc, instance: PartInstance, delta: V3, label: string): [number, number, number] {
+  assertMovableInstance(doc, instance, label);
+  const next: [number, number, number] = [
+    cleanCoord(instance.position[0] + delta[0]),
+    cleanCoord(instance.position[1] + delta[1]),
+    cleanCoord(instance.position[2] + delta[2]),
+  ];
+  if (!next.every(x => Number.isFinite(x) && Math.abs(x) <= CadPartLimits.length)) {
+    throw refusal('VALUE', `${label}: the requested position exceeds the finite ±${CadPartLimits.length} mm coordinate limit.`);
   }
   return next;
 }
@@ -809,6 +848,18 @@ function parseAxisLock(raw: unknown): SnapAxisLock {
   throw refusal('VALUE', 'Snap Move: choose axis lock none, x, y, z, xy, xz, or yz.');
 }
 
+function parseSnapMoveMode(raw: unknown): SnapMoveMode {
+  if (raw === undefined || raw === '') return 'move';
+  if (raw === 'move' || raw === 'copy') return raw;
+  throw refusal('VALUE', 'Snap Move: choose mode move or copy.');
+}
+
+function parseCenterLineUp(raw: unknown): 'plane' | 'center' {
+  if (raw === undefined || raw === '') return 'plane';
+  if (raw === 'plane' || raw === 'center') return raw;
+  throw refusal('VALUE', 'Center Between Faces: choose line up plane or center.');
+}
+
 function fmtPt(p: readonly number[]): string {
   return `(${p.map(x => Math.round(x * 100) / 100).join(', ')})`;
 }
@@ -828,51 +879,143 @@ function vertexEndpoint(ctx: Ctx, sel: VertexSel): SnapEndpoint | null {
   return { kind: 'vertex', body: sel.body, point: pt, label: `vertex ${fmtPt(pt)}` };
 }
 
-function snapSelection(ctx: Ctx, sourceAnchor: EdgeAnchor = 'midpoint', targetAnchor: EdgeAnchor = 'midpoint'): { source: SnapEndpoint; target: SnapEndpoint | null } | null {
+function snapSelection(ctx: Ctx, sourceAnchor: EdgeAnchor = 'midpoint', targetAnchor: EdgeAnchor = 'midpoint'): { source: SnapEndpoint; targets: SnapEndpoint[] } | null {
   if (ctx.instanceSelection?.length) return null;
   const { faces, edges, bodies, vertices } = ctx.selection;
   if (faces.length || bodies.length) return null;
   const verts = vertices ?? [];
-  if (verts.length === 2 && !edges.length) {
-    if (verts[0].body === verts[1].body) return null;
-    const s = vertexEndpoint(ctx, verts[0]), t = vertexEndpoint(ctx, verts[1]);
-    return s && t ? { source: s, target: t } : null;
-  }
-  if (edges.length === 2 && !verts.length) {
-    if (edges[0].body === edges[1].body) return null;
-    const s = edgeEndpoint(ctx, edges[0], sourceAnchor), t = edgeEndpoint(ctx, edges[1], targetAnchor);
-    return s && t ? { source: s, target: t } : null;
-  }
-  if (verts.length === 1 && edges.length === 1) {
-    if (verts[0].body === edges[0].body) return null;
-    const s = vertexEndpoint(ctx, verts[0]), t = edgeEndpoint(ctx, edges[0], targetAnchor);
-    return s && t ? { source: s, target: t } : null;
-  }
-  if (verts.length === 1 && !edges.length) {
-    const s = vertexEndpoint(ctx, verts[0]);
-    return s ? { source: s, target: null } : null;
-  }
-  if (edges.length === 1 && !verts.length) {
+  if (!verts.length && !edges.length) return null;
+
+  if (edges.length === 1 && verts.length >= 2) {
     const s = edgeEndpoint(ctx, edges[0], sourceAnchor);
-    return s ? { source: s, target: null } : null;
+    if (!s || verts.some(v => v.body === edges[0].body)) return null;
+    const targets = verts.map(v => vertexEndpoint(ctx, v));
+    return targets.every((t): t is SnapEndpoint => t !== null) ? { source: s, targets } : null;
   }
-  return null;
+
+  if (verts.length >= 1) {
+    const s = vertexEndpoint(ctx, verts[0]);
+    if (!s) return null;
+    const remVerts = verts.slice(1);
+    const remEdges = edges;
+    if (!remVerts.length && !remEdges.length) return { source: s, targets: [] };
+    if (remVerts.some(v => v.body === s.body) || remEdges.some(e => e.body === s.body)) return null;
+    const targets: SnapEndpoint[] = [];
+    for (const v of remVerts) {
+      const ep = vertexEndpoint(ctx, v);
+      if (!ep) return null;
+      targets.push(ep);
+    }
+    for (const e of remEdges) {
+      const ep = edgeEndpoint(ctx, e, targetAnchor);
+      if (!ep) return null;
+      targets.push(ep);
+    }
+    return { source: s, targets };
+  }
+
+  const s = edgeEndpoint(ctx, edges[0], sourceAnchor);
+  if (!s) return null;
+  const remEdges = edges.slice(1);
+  if (!remEdges.length) return { source: s, targets: [] };
+  if (remEdges.some(e => e.body === s.body)) return null;
+  const targets: SnapEndpoint[] = [];
+  for (const e of remEdges) {
+    const ep = edgeEndpoint(ctx, e, targetAnchor);
+    if (!ep) return null;
+    targets.push(ep);
+  }
+  return { source: s, targets };
+}
+
+function endpointToSpec(endpoint: SnapEndpoint): SnapTargetSpec {
+  return endpoint.kind === 'edge'
+    ? { kind: 'edge', body: endpoint.body, edge: endpoint.edge, point: [...endpoint.point], label: endpoint.label }
+    : { kind: 'vertex', body: endpoint.body, point: [...endpoint.point], label: endpoint.label };
+}
+
+function parseSnapTargets(raw: unknown): SnapTargetSpec[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: SnapTargetSpec[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const kind = obj.kind === 'edge' ? 'edge' : obj.kind === 'vertex' ? 'vertex' : null;
+      const body = Number(obj.body);
+      const pt = Array.isArray(obj.point) && obj.point.length === 3 ? obj.point.map(Number) : null;
+      if (!kind || !Number.isInteger(body) || body < 0 || !pt || !pt.every(Number.isFinite)) continue;
+      const edge = obj.edge !== undefined ? Number(obj.edge) : undefined;
+      if (kind === 'edge' && (edge === undefined || !Number.isInteger(edge) || edge < 0)) continue;
+      const label = typeof obj.label === 'string' && obj.label ? obj.label : fmtPt(pt);
+      out.push({ kind, body, point: [pt[0], pt[1], pt[2]], ...(edge !== undefined ? { edge } : {}), label });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function syncTargetValues(targets: readonly SnapTargetSpec[]): Values {
+  const last = targets[targets.length - 1];
+  if (!last) {
+    return {
+      targets: '',
+      tkind: '',
+      tlabel: '',
+    };
+  }
+  return {
+    targets: JSON.stringify(targets),
+    tkind: last.kind,
+    tx: last.point[0],
+    ty: last.point[1],
+    tz: last.point[2],
+    targetBody: last.body,
+    ...(last.kind === 'edge' && last.edge !== undefined ? { targetEdge: last.edge } : {}),
+    tlabel: targets.length > 1 ? `${targets.length} targets (last: ${last.label})` : last.label,
+  };
+}
+
+function legacySingleTarget(v: Values): SnapTargetSpec | null {
+  if (v.tx === undefined || v.ty === undefined || v.tz === undefined) return null;
+  const pt: V3 = [Number(v.tx), Number(v.ty), Number(v.tz)];
+  if (!pt.every(Number.isFinite)) return null;
+  const kind = v.tkind === 'edge' ? 'edge' : 'vertex';
+  const body = v.targetBody !== undefined ? Number(v.targetBody) : -1;
+  const edge = kind === 'edge' && v.targetEdge !== undefined ? Number(v.targetEdge) : undefined;
+  const label = typeof v.tlabel === 'string' && v.tlabel ? v.tlabel : fmtPt(pt);
+  return { kind, body, point: pt, ...(edge !== undefined ? { edge } : {}), label };
+}
+
+export function snapTargetEndpoints(ctx: Ctx, values: Values): SnapTargetSpec[] {
+  const targetAnchor = values.targetAnchor === 'start' || values.targetAnchor === 'end' ? values.targetAnchor : 'midpoint';
+  const list = parseSnapTargets(values.targets);
+  const raw = list.length ? list : (() => { const one = legacySingleTarget(values); return one ? [one] : []; })();
+  return raw.map(t => {
+    if (t.kind === 'edge' && t.edge !== undefined && t.body >= 0) {
+      const targetBody = ctx.bodies[t.body];
+      const pt = targetBody ? edgeAnchorPoint(targetBody.mesh, t.edge, targetAnchor) : null;
+      if (pt) {
+        const name = targetBody.mesh.edges[t.edge]?.names[0] ?? `edge ${t.edge}`;
+        return { ...t, point: pt, label: `${name} (${targetAnchor})` };
+      }
+    }
+    return t;
+  });
+}
+
+function sameSnapTarget(a: SnapTargetSpec, b: SnapTargetSpec): boolean {
+  if (a.kind !== b.kind || a.body !== b.body) return false;
+  if (a.kind === 'edge' && b.kind === 'edge') return a.edge === b.edge;
+  return len(sub(a.point, b.point)) <= 1e-6;
 }
 
 export function awaitingSnapTarget(values: Values): boolean {
+  if (parseSnapTargets(values.targets).length > 0) return false;
   return values.tx === undefined || values.ty === undefined || values.tz === undefined;
-}
-
-function snapTargetValues(endpoint: SnapEndpoint): Values {
-  return {
-    tkind: endpoint.kind,
-    tx: endpoint.point[0],
-    ty: endpoint.point[1],
-    tz: endpoint.point[2],
-    targetBody: endpoint.body,
-    ...(endpoint.kind === 'edge' ? { targetEdge: endpoint.edge } : {}),
-    tlabel: endpoint.label,
-  };
 }
 
 function applyAxisLock(raw: V3, lock: SnapAxisLock): V3 {
@@ -887,14 +1030,26 @@ function applyAxisLock(raw: V3, lock: SnapAxisLock): V3 {
   }
 }
 
+export type BodyDuplicator = (doc: StudioDoc, body: BodyRef, offset: [number, number, number]) => { doc: StudioDoc; top: number };
+let bodyDuplicator: BodyDuplicator | null = null;
+export function bindSnapCopyDuplicator(fn: BodyDuplicator): void {
+  bodyDuplicator = fn;
+}
+
 export const snapMoveCommand: Command = {
-  id: 'snap-move', label: 'Snap Move', icon: 'cad-snap', group: 'modify',
-  keywords: 'snap move point vertex edge midpoint endpoint align lock axis x y z xy xz yz translate',
-  hint: 'Snap a vertex or edge midpoint on one body to a target vertex or edge midpoint (with optional axis lock)',
+  id: 'snap-move', label: 'Snap Move / Copy', icon: 'cad-snap', group: 'modify',
+  keywords: 'snap move copy multi point vertex edge midpoint endpoint align lock axis x y z xy xz yz translate',
+  hint: 'Snap a vertex or edge on one body to one target (Move) or multiple targets (Copy), with optional axis lock',
   available: ctx => snapSelection(ctx)
     ? ok
-    : no('Pick a source vertex or edge (or Shift-pick source and target vertices/edges on two bodies) to snap move.'),
+    : no('Pick a source vertex or edge (or Shift-pick source and target vertices/edges across bodies) to snap move or copy.'),
   fields: () => [
+    {
+      key: 'mode',
+      label: 'Mode',
+      kind: 'choice',
+      options: [{ value: 'move', label: 'Move (1:1)' }, { value: 'copy', label: 'Copy to targets' }],
+    },
     {
       key: 'sourceAnchor',
       label: 'Source point',
@@ -907,7 +1062,7 @@ export const snapMoveCommand: Command = {
       label: 'Target point',
       kind: 'choice',
       options: [{ value: 'midpoint', label: 'Midpoint' }, { value: 'start', label: 'Start vertex' }, { value: 'end', label: 'End vertex' }],
-      when: v => v.tkind === 'edge',
+      when: v => v.tkind === 'edge' || parseSnapTargets(v.targets).some(t => t.kind === 'edge'),
     },
     {
       key: 'axisLock',
@@ -926,8 +1081,10 @@ export const snapMoveCommand: Command = {
   ],
   defaults: (ctx): Values => {
     const pair = snapSelection(ctx, 'midpoint', 'midpoint');
-    if (!pair) return { sourceAnchor: 'midpoint', targetAnchor: 'midpoint', axisLock: 'none' };
+    if (!pair) return { mode: 'move', sourceAnchor: 'midpoint', targetAnchor: 'midpoint', axisLock: 'none' };
+    const specs = pair.targets.map(endpointToSpec);
     return {
+      mode: specs.length >= 2 ? 'copy' : 'move',
       sourceAnchor: 'midpoint',
       targetAnchor: 'midpoint',
       axisLock: 'none',
@@ -935,29 +1092,26 @@ export const snapMoveCommand: Command = {
       sx: pair.source.point[0],
       sy: pair.source.point[1],
       sz: pair.source.point[2],
-      ...(pair.target ? snapTargetValues(pair.target) : {}),
+      ...syncTargetValues(specs),
     };
   },
   derive: (ctx, values, changed) => {
-    if (!changed.includes('sourceAnchor') && !changed.includes('targetAnchor')) return values;
     const next = { ...values };
     const sourceAnchor = values.sourceAnchor === 'start' || values.sourceAnchor === 'end' ? values.sourceAnchor : 'midpoint';
     const targetAnchor = values.targetAnchor === 'start' || values.targetAnchor === 'end' ? values.targetAnchor : 'midpoint';
     const pair = snapSelection(ctx, sourceAnchor, targetAnchor);
-    if (pair) {
+    if (changed.includes('sourceAnchor') && pair) {
       next.skind = pair.source.kind;
       next.sx = pair.source.point[0];
       next.sy = pair.source.point[1];
       next.sz = pair.source.point[2];
     }
-    if (next.tkind === 'edge' && next.targetBody !== undefined && next.targetEdge !== undefined) {
-      const targetBody = ctx.bodies[Number(next.targetBody)];
-      const pt = targetBody ? edgeAnchorPoint(targetBody.mesh, Number(next.targetEdge), targetAnchor) : null;
-      if (pt) {
-        next.tx = pt[0];
-        next.ty = pt[1];
-        next.tz = pt[2];
+    if (changed.includes('targetAnchor') || changed.includes('mode')) {
+      let current = snapTargetEndpoints(ctx, next);
+      if (changed.includes('mode') && next.mode === 'move' && current.length > 1) {
+        current = [current[current.length - 1]];
       }
+      if (current.length) Object.assign(next, syncTargetValues(current));
     }
     return next;
   },
@@ -965,58 +1119,109 @@ export const snapMoveCommand: Command = {
     const sourceAnchor = v.sourceAnchor === 'start' || v.sourceAnchor === 'end' ? v.sourceAnchor : 'midpoint';
     const targetAnchor = v.targetAnchor === 'start' || v.targetAnchor === 'end' ? v.targetAnchor : 'midpoint';
     const pair = snapSelection(ctx, sourceAnchor, targetAnchor);
+    const copy = v.mode === 'copy';
+    const targets = snapTargetEndpoints(ctx, v);
+    const last = targets[targets.length - 1];
     return [
       { label: 'From', text: pair ? pair.source.label : 'pick a vertex or edge', done: !!pair },
-      awaitingSnapTarget(v)
-        ? { label: 'To', text: 'click a target vertex or edge on another body', done: false }
-        : { label: 'To', text: typeof v.tlabel === 'string' && v.tlabel ? v.tlabel : fmtPt([Number(v.tx), Number(v.ty), Number(v.tz)]), done: true },
+      !targets.length
+        ? { label: copy ? 'Targets' : 'To', text: copy ? 'click vertices or edges to place copies at each point' : 'click a target vertex or edge on another body (Shift-click for multi-copy)', done: false }
+        : {
+          label: copy ? `Targets (${targets.length})` : 'To',
+          text: copy ? `${targets.length} target${targets.length === 1 ? '' : 's'} — click more to add, or Apply` : last.label,
+          done: true,
+        },
     ];
   },
-  onPick: (ctx, v, hit) => {
+  onPick: (ctx, v, hit): Values | { error: string } | null => {
     const sourceAnchor = v.sourceAnchor === 'start' || v.sourceAnchor === 'end' ? v.sourceAnchor : 'midpoint';
     const targetAnchor = v.targetAnchor === 'start' || v.targetAnchor === 'end' ? v.targetAnchor : 'midpoint';
     const pair = snapSelection(ctx, sourceAnchor, targetAnchor);
     if (!pair) return null;
+    const copyMode = v.mode === 'copy' || !!hit.additive;
+    let dst: SnapEndpoint | null = null;
     if (hit.vertex) {
-      if (hit.vertex.body === pair.source.body) return { error: 'Pick a vertex or edge on another body to snap to.' };
-      const dst = vertexEndpoint(ctx, hit.vertex);
-      if (!dst) return { error: 'Pick a valid vertex on another body.' };
-      const next: Values = { ...v, ...snapTargetValues(dst) };
-      return next;
+      if (!copyMode && hit.vertex.body === pair.source.body) {
+        return { error: 'Pick a vertex or edge on another body (or switch to Copy mode).' };
+      }
+      dst = vertexEndpoint(ctx, hit.vertex);
+      if (!dst) return { error: 'Pick a valid vertex.' };
+    } else if (hit.edge) {
+      if (!copyMode && hit.edge.body === pair.source.body) {
+        return { error: 'Pick a vertex or edge on another body (or switch to Copy mode).' };
+      }
+      dst = edgeEndpoint(ctx, hit.edge, targetAnchor);
+      if (!dst) return { error: 'Pick a valid edge.' };
+    } else {
+      return { error: 'Click a vertex or edge to snap to.' };
     }
-    if (hit.edge) {
-      if (hit.edge.body === pair.source.body) return { error: 'Pick a vertex or edge on another body to snap to.' };
-      const dst = edgeEndpoint(ctx, hit.edge, targetAnchor);
-      if (!dst) return { error: 'Pick a valid edge on another body.' };
-      const next: Values = { ...v, ...snapTargetValues(dst) };
-      return next;
+    const spec = endpointToSpec(dst);
+    if (copyMode) {
+      const prevTargets = parseSnapTargets(v.targets);
+      const base = prevTargets.length ? prevTargets : (() => { const one = legacySingleTarget(v); return one ? [one] : []; })();
+      if (len(sub(spec.point, pair.source.point)) <= 1e-6 && spec.body === pair.source.body) {
+        return { error: 'Pick a target point different from the source point.' };
+      }
+      const nextTargets = base.some(existing => sameSnapTarget(existing, spec)) ? base : [...base, spec];
+      return { ...v, mode: 'copy', ...syncTargetValues(nextTargets) };
     }
-    return { error: 'Click a vertex or edge on another body to snap to.' };
+    return { ...v, mode: 'move', ...syncTargetValues([spec]) };
   },
   build: (ctx, v) => {
+    const mode = parseSnapMoveMode(v.mode);
     const sourceAnchor = parseEdgeAnchor(v.sourceAnchor, 'midpoint');
     const targetAnchor = parseEdgeAnchor(v.targetAnchor, 'midpoint');
     const axisLock = parseAxisLock(v.axisLock);
     const pair = snapSelection(ctx, sourceAnchor, targetAnchor);
-    if (!pair) throw refusal('ALIGN_PICK', 'Snap Move: pick a source vertex or edge on a body to move.');
+    if (!pair) throw refusal('ALIGN_PICK', 'Snap Move: pick a source vertex or edge on a body to move or copy.');
     const srcBody = ctx.bodies[pair.source.body];
     if (!srcBody) throw refusal('ALIGN_PICK', 'Snap Move: the source body is no longer available.');
     const srcPt = pair.source.point;
-    let dstPt: V3 | null = null;
-    if (v.tkind === 'edge' && v.targetBody !== undefined && v.targetEdge !== undefined) {
-      const targetBodyIdx = Number(v.targetBody), targetEdgeIdx = Number(v.targetEdge);
-      if (targetBodyIdx === pair.source.body) throw refusal('ALIGN_PICK', 'Snap Move: pick a target on a different body.');
-      const targetBody = ctx.bodies[targetBodyIdx];
-      dstPt = targetBody ? edgeAnchorPoint(targetBody.mesh, targetEdgeIdx, targetAnchor) : null;
-    } else if (v.tx !== undefined && v.ty !== undefined && v.tz !== undefined) {
-      const candidate: V3 = [Number(v.tx), Number(v.ty), Number(v.tz)];
-      if (candidate.every(Number.isFinite)) dstPt = candidate;
-    } else if (pair.target) {
-      dstPt = pair.target.point;
+    const targets = snapTargetEndpoints(ctx, v);
+    const effective = targets.length ? targets : pair.targets.map(endpointToSpec);
+
+    if (mode === 'copy') {
+      if (!effective.length) throw refusal('ALIGN_PICK', 'Snap Copy: pick at least one target vertex or edge.');
+      const deltas: V3[] = effective.map(target => {
+        const raw: V3 = [target.point[0] - srcPt[0], target.point[1] - srcPt[1], target.point[2] - srcPt[2]];
+        const delta = applyAxisLock(raw, axisLock).map(cleanCoord) as V3;
+        if (!delta.every(x => Number.isFinite(x) && Math.abs(x) <= CadPartLimits.length)) {
+          throw refusal('VALUE', `Snap Copy: offset exceeds the ±${CadPartLimits.length} mm coordinate limit.`);
+        }
+        return delta;
+      });
+      const nonZero = deltas.filter(d => d.some(x => Math.abs(x) > 1e-6));
+      if (!nonZero.length) {
+        throw refusal('NO_CHANGE', 'Every selected target is already aligned with the source point along the unlocked axes.');
+      }
+      if (!bodyDuplicator) {
+        throw refusal('BAD_REFERENCE', 'Snap Copy requires command initialization via commands.ts.');
+      }
+      const srcRef = refOf(srcBody);
+      const srcAppearance = ctx.doc.render?.appearances?.[srcBody.key];
+      let doc = ctx.doc;
+      for (const delta of nonZero) {
+        const res = bodyDuplicator(doc, srcRef, delta);
+        doc = res.doc;
+        if (srcAppearance && doc.render) {
+          const copyKey = bodyKeyFor(doc.nodes, res.top, 'solid');
+          doc = {
+            ...doc,
+            render: {
+              ...doc.render,
+              appearances: { ...doc.render.appearances, [copyKey]: srcAppearance },
+            },
+          };
+        }
+      }
+      return doc;
     }
-    if (!dstPt) throw refusal('ALIGN_PICK', 'Snap Move: click a target vertex or edge on another body.');
-    const raw: V3 = [dstPt[0] - srcPt[0], dstPt[1] - srcPt[1], dstPt[2] - srcPt[2]];
-    const delta = applyAxisLock(raw, axisLock).map(r6) as V3;
+
+    const single = effective[effective.length - 1];
+    if (!single) throw refusal('ALIGN_PICK', 'Snap Move: click a target vertex or edge on another body.');
+    if (single.body === pair.source.body) throw refusal('ALIGN_PICK', 'Snap Move: pick a target on a different body.');
+    const raw: V3 = [single.point[0] - srcPt[0], single.point[1] - srcPt[1], single.point[2] - srcPt[2]];
+    const delta = applyAxisLock(raw, axisLock).map(cleanCoord) as V3;
     if (!delta.every(x => Number.isFinite(x) && Math.abs(x) <= CadPartLimits.length)) {
       throw refusal('VALUE', `Snap Move: offset exceeds the ±${CadPartLimits.length} mm coordinate limit.`);
     }
@@ -1024,5 +1229,394 @@ export const snapMoveCommand: Command = {
       throw refusal('NO_CHANGE', 'The selected points are already aligned along the unlocked axes.');
     }
     return withNode(ctx.doc, { kind: 'translate', parent: refOf(srcBody), offset: delta });
+  },
+};
+
+type CenterTarget =
+  | { kind: 'body'; index: number; body: BodyResult; bodies: [BodyResult]; label: string }
+  | { kind: 'instance'; id: string; instance: PartInstance; bodies: readonly BodyResult[]; label: string };
+
+type CenterFaceRef =
+  | { kind: 'body'; body: number; face: number; datum: FaceDatum }
+  | { kind: 'instance'; instanceId: string; body: number; face: number; datum: FaceDatum };
+
+function resolveCenterTargetFromValues(ctx: Ctx, v: Values): CenterTarget | null {
+  if (v.targetKind === 'instance' && typeof v.targetInstance === 'string' && v.targetInstance) {
+    const found = findTopLevelStaticInstance(ctx.doc, v.targetInstance, 'centered');
+    if ('error' in found) throw refusal('ALIGN_PICK', found.error);
+    const label = found.instance.name || found.instance.id;
+    const bodies = resolveInstanceBodiesForPlacement(ctx, found.instance, label);
+    return { kind: 'instance', id: found.instance.id, instance: found.instance, bodies, label };
+  }
+  if (v.targetKind === 'body' && v.targetBody !== undefined && v.targetBody !== '') {
+    const index = Number(v.targetBody);
+    const body = Number.isInteger(index) ? ctx.bodies[index] : undefined;
+    if (!body) return null;
+    return { kind: 'body', index, body, bodies: [body], label: ctx.doc.bodies?.[body.key]?.name || body.key };
+  }
+  const bodyIndices = uniqueBodyIndices(ctx.selection.bodies);
+  const instIds = uniqueInstanceIds(ctx.instanceSelection);
+  if (bodyIndices.length === 1 && !instIds.length) {
+    const body = ctx.bodies[bodyIndices[0]];
+    if (!body) return null;
+    return { kind: 'body', index: bodyIndices[0], body, bodies: [body], label: ctx.doc.bodies?.[body.key]?.name || body.key };
+  }
+  if (instIds.length === 1 && !bodyIndices.length) {
+    const found = findTopLevelStaticInstance(ctx.doc, instIds[0], 'centered');
+    if ('error' in found) throw refusal('ALIGN_PICK', found.error);
+    const label = found.instance.name || found.instance.id;
+    const bodies = resolveInstanceBodiesForPlacement(ctx, found.instance, label);
+    return { kind: 'instance', id: found.instance.id, instance: found.instance, bodies, label };
+  }
+  return null;
+}
+
+function resolveCenterFaceRef(ctx: Ctx, v: Values, slot: 1 | 2): CenterFaceRef | null {
+  const kindKey = slot === 1 ? 'ref1Kind' : 'ref2Kind';
+  const instKey = slot === 1 ? 'inst1' : 'inst2';
+  const bodyKey = slot === 1 ? 'b1' : 'b2';
+  const faceKey = slot === 1 ? 'f1' : 'f2';
+  const bRaw = v[bodyKey], fRaw = v[faceKey];
+  if (bRaw === undefined || bRaw === '' || fRaw === undefined || fRaw === '') return null;
+  const b = Number(bRaw), f = Number(fRaw);
+  if (!Number.isInteger(b) || b < 0 || !Number.isInteger(f) || f < 0) return null;
+  if (v[kindKey] === 'instance' && typeof v[instKey] === 'string' && v[instKey]) {
+    const instId = String(v[instKey]);
+    const inst = (ctx.doc.instances ?? []).find(i => i.id === instId);
+    if (!inst) return null;
+    const instBodies = resolveInstanceBodiesForPlacement(ctx, inst, inst.name || instId);
+    const datum = extractFaceDatum(instBodies[b], b, f);
+    return datum ? { kind: 'instance', instanceId: instId, body: b, face: f, datum } : null;
+  }
+  const datum = extractFaceDatum(ctx.bodies[b], b, f);
+  return datum ? { kind: 'body', body: b, face: f, datum } : null;
+}
+
+function sameCenterFaceRef(a: CenterFaceRef, b: CenterFaceRef): boolean {
+  if (a.kind !== b.kind || a.body !== b.body || a.face !== b.face) return false;
+  return a.kind === 'body' ? true : b.kind === 'instance' && a.instanceId === b.instanceId;
+}
+
+function refHitsTarget(ref: CenterFaceRef, target: CenterTarget | null): boolean {
+  if (!target) return false;
+  if (target.kind === 'body' && ref.kind === 'body') return ref.body === target.index;
+  if (target.kind === 'instance' && ref.kind === 'instance') return ref.instanceId === target.id;
+  return false;
+}
+
+function opposingPlanesProblem(d1: FaceDatum, d2: FaceDatum): { u: V3; dMid: number } | { error: string } {
+  if (d1.kind !== 'plane' || d2.kind !== 'plane') {
+    return { error: 'Center Between Faces requires two planar faces.' };
+  }
+  if (dot(d1.dir, d2.dir) >= -(1 - 1e-4)) {
+    return { error: 'Select two opposing parallel planar faces.' };
+  }
+  const diff = sub(d1.dir, d2.dir);
+  if (len(diff) < 1e-6) return { error: 'Select two opposing parallel planar faces.' };
+  const u = unit(diff);
+  const p1 = dot(d1.point, u), p2 = dot(d2.point, u);
+  if (Math.abs(p2 - p1) <= 1e-6) {
+    return { error: 'The two selected faces lie on the same plane with zero separation.' };
+  }
+  return { u, dMid: (p1 + p2) / 2 };
+}
+
+function projectedMinMaxAlong(bodies: readonly BodyResult[], axis: V3): { min: number; max: number } | null {
+  let min = Infinity, max = -Infinity;
+  for (const body of bodies) {
+    const pos = body.mesh.positions;
+    if (pos.length >= 3) {
+      for (let i = 0; i < pos.length; i += 3) {
+        const d = pos[i] * axis[0] + pos[i + 1] * axis[1] + pos[i + 2] * axis[2];
+        if (d < min) min = d;
+        if (d > max) max = d;
+      }
+    } else {
+      const { min: bmin, max: bmax } = body.mesh.bounds;
+      for (const x of [bmin[0], bmax[0]]) {
+        for (const y of [bmin[1], bmax[1]]) {
+          for (const z of [bmin[2], bmax[2]]) {
+            const d = x * axis[0] + y * axis[1] + z * axis[2];
+            if (d < min) min = d;
+            if (d > max) max = d;
+          }
+        }
+      }
+    }
+  }
+  return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+}
+
+function orthonormalBasisFromNormal(u: V3): [V3, V3] {
+  const ref: V3 = Math.abs(u[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const t1 = unit(cross(u, ref));
+  const t2 = unit(cross(u, t1));
+  return [t1, t2];
+}
+
+function computeCenterDelta(
+  targetBodies: readonly BodyResult[],
+  d1: FaceDatum,
+  d2: FaceDatum,
+  lineUp: 'plane' | 'center',
+): V3 {
+  const plane = opposingPlanesProblem(d1, d2);
+  if ('error' in plane) throw refusal('ALIGN_PICK', plane.error);
+  const { u, dMid } = plane;
+  const spanU = projectedMinMaxAlong(targetBodies, u);
+  if (!spanU) throw refusal('ALIGN_PICK', 'Center Between Faces: target geometry has no vertices.');
+  const partMidU = (spanU.min + spanU.max) / 2;
+  const shiftU = dMid - partMidU;
+  if (lineUp === 'plane') {
+    return scale(u, shiftU).map(cleanCoord) as V3;
+  }
+  const [t1, t2] = orthonormalBasisFromNormal(u);
+  const spanT1 = projectedMinMaxAlong(targetBodies, t1)!;
+  const spanT2 = projectedMinMaxAlong(targetBodies, t2)!;
+  const faceMid = scale(add(d1.point, d2.point), 0.5);
+  const shiftT1 = dot(faceMid, t1) - (spanT1.min + spanT1.max) / 2;
+  const shiftT2 = dot(faceMid, t2) - (spanT2.min + spanT2.max) / 2;
+  return add(scale(u, shiftU), add(scale(t1, shiftT1), scale(t2, shiftT2))).map(cleanCoord) as V3;
+}
+
+function centerTargetValues(target: CenterTarget): Values {
+  return target.kind === 'instance'
+    ? { targetKind: 'instance', targetInstance: target.id, targetLabel: target.label }
+    : { targetKind: 'body', targetBody: target.index, targetLabel: target.label };
+}
+
+function centerFaceValues(slot: 1 | 2, ref: CenterFaceRef): Values {
+  const name = ref.datum.name || `face ${ref.face}`;
+  if (slot === 1) {
+    return {
+      ref1Kind: ref.kind,
+      b1: ref.body,
+      f1: ref.face,
+      ...(ref.kind === 'instance' ? { inst1: ref.instanceId } : {}),
+      ref1Name: name,
+    };
+  }
+  return {
+    ref2Kind: ref.kind,
+    b2: ref.body,
+    f2: ref.face,
+    ...(ref.kind === 'instance' ? { inst2: ref.instanceId } : {}),
+    ref2Name: name,
+  };
+}
+
+export function awaitingCenterTarget(values: Values): boolean {
+  const hasTarget = (values.targetKind === 'body' && values.targetBody !== undefined && values.targetBody !== '')
+    || (values.targetKind === 'instance' && typeof values.targetInstance === 'string' && values.targetInstance !== '');
+  const hasFace1 = values.b1 !== undefined && values.b1 !== '' && values.f1 !== undefined && values.f1 !== '';
+  const hasFace2 = values.b2 !== undefined && values.b2 !== '' && values.f2 !== undefined && values.f2 !== '';
+  return !hasTarget || !hasFace1 || !hasFace2;
+}
+
+function uniqueBodyIndices(indices: readonly number[] | undefined): number[] {
+  if (!indices?.length) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const idx of indices) {
+    if (seen.has(idx)) continue;
+    seen.add(idx);
+    out.push(idx);
+  }
+  return out;
+}
+
+function initialCenterSelection(ctx: Ctx): { target: CenterTarget | null; face1: CenterFaceRef | null; face2: CenterFaceRef | null; error?: string } {
+  const bodyIndices = uniqueBodyIndices(ctx.selection.bodies);
+  const instIds = uniqueInstanceIds(ctx.instanceSelection);
+  if (bodyIndices.length && instIds.length) {
+    return { target: null, face1: null, face2: null, error: 'Select either a body or a placed assembly part, not both.' };
+  }
+  if (ctx.selection.edges.length || ctx.selection.vertices?.length) {
+    return { target: null, face1: null, face2: null, error: 'Center Between Faces works with a selected body/part or two opposing planar faces.' };
+  }
+  let target: CenterTarget | null = null;
+  if (bodyIndices.length === 1) {
+    const body = ctx.bodies[bodyIndices[0]];
+    if (!body) return { target: null, face1: null, face2: null, error: 'Select a valid body to center.' };
+    target = { kind: 'body', index: bodyIndices[0], body, bodies: [body], label: ctx.doc.bodies?.[body.key]?.name || body.key };
+  } else if (bodyIndices.length > 1) {
+    return { target: null, face1: null, face2: null, error: 'Select one body or one placed part to center between two faces.' };
+  } else if (instIds.length === 1) {
+    const found = findTopLevelStaticInstance(ctx.doc, instIds[0], 'centered');
+    if ('error' in found) return { target: null, face1: null, face2: null, error: found.error };
+    const label = found.instance.name || found.instance.id;
+    const bodies = resolveInstanceBodiesForPlacement(ctx, found.instance, label);
+    target = { kind: 'instance', id: found.instance.id, instance: found.instance, bodies, label };
+  } else if (instIds.length > 1) {
+    return { target: null, face1: null, face2: null, error: 'Select one body or one placed part to center between two faces.' };
+  }
+
+  const candidateFaces: CenterFaceRef[] = [];
+  for (const sel of ctx.selection.faces) {
+    const datum = extractFaceDatum(ctx.bodies[sel.body], sel.body, sel.face);
+    if (!datum) return { target: null, face1: null, face2: null, error: 'Selected reference face is no longer available.' };
+    const ref: CenterFaceRef = { kind: 'body', body: sel.body, face: sel.face, datum };
+    if (refHitsTarget(ref, target)) continue;
+    candidateFaces.push(ref);
+  }
+  if (!target && candidateFaces.length < 2) {
+    return { target: null, face1: null, face2: null, error: 'Select one body/part to center, or pick two opposing planar faces first.' };
+  }
+  if (candidateFaces.length > 2) {
+    return { target: null, face1: null, face2: null, error: 'Pick at most two opposing reference faces.' };
+  }
+  const face1 = candidateFaces[0] ?? null;
+  const face2 = candidateFaces[1] ?? null;
+  if (face1 && face1.datum.kind !== 'plane') {
+    return { target: null, face1: null, face2: null, error: 'Center Between Faces requires planar reference faces.' };
+  }
+  if (face1 && face2) {
+    const check = opposingPlanesProblem(face1.datum, face2.datum);
+    if ('error' in check) return { target: null, face1: null, face2: null, error: check.error };
+  }
+  return { target, face1, face2 };
+}
+
+export const centerBetweenFacesCommand: Command = {
+  id: 'center-between-faces',
+  label: 'Center Between Faces',
+  icon: 'cad-center',
+  group: 'modify',
+  keywords: 'center middle midpoint symmetric between two faces frame housing wall align',
+  hint: 'Center a body or placed part onto the exact midpoint plane between two opposing planar faces',
+  available: ctx => {
+    try {
+      const init = initialCenterSelection(ctx);
+      return init.error ? no(init.error) : ok;
+    } catch (err) {
+      return no(err instanceof Error ? err.message : String(err));
+    }
+  },
+  fields: () => [
+    {
+      key: 'lineUp',
+      label: 'Line up',
+      kind: 'choice',
+      options: [
+        { value: 'plane', label: 'Midpoint plane only' },
+        { value: 'center', label: 'Midpoint & face center' },
+      ],
+    },
+  ],
+  defaults: (ctx): Values => {
+    try {
+      const init = initialCenterSelection(ctx);
+      return {
+        lineUp: 'plane',
+        ...(init.target ? centerTargetValues(init.target) : {}),
+        ...(init.face1 ? centerFaceValues(1, init.face1) : {}),
+        ...(init.face2 ? centerFaceValues(2, init.face2) : {}),
+      };
+    } catch {
+      return { lineUp: 'plane' };
+    }
+  },
+  steps: (ctx, v) => {
+    let target: CenterTarget | null = null;
+    let face1: CenterFaceRef | null = null;
+    let face2: CenterFaceRef | null = null;
+    try { target = resolveCenterTargetFromValues(ctx, v); } catch { target = null; }
+    try { face1 = resolveCenterFaceRef(ctx, v, 1); } catch { face1 = null; }
+    try { face2 = resolveCenterFaceRef(ctx, v, 2); } catch { face2 = null; }
+    return [
+      { label: 'Part', text: target ? target.label : 'click the body or placed part to center', done: !!target },
+      { label: 'Face 1', text: face1 ? face1.datum.name : 'click the first opposing planar face', done: !!face1 },
+      { label: 'Face 2', text: face2 ? face2.datum.name : 'click the opposing parallel planar face', done: !!face2 },
+    ];
+  },
+  onPick: (ctx, v, hit): Values | { error: string } | null => {
+    let target: CenterTarget | null = null;
+    try { target = resolveCenterTargetFromValues(ctx, v); } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
+    const face1 = resolveCenterFaceRef(ctx, v, 1);
+    const face2 = resolveCenterFaceRef(ctx, v, 2);
+
+    if (!target) {
+      if (hit.instance) {
+        const found = findTopLevelStaticInstance(ctx.doc, hit.instance, 'centered');
+        if ('error' in found) return { error: found.error };
+        const label = found.instance.name || found.instance.id;
+        let bodies: readonly BodyResult[];
+        try { bodies = resolveInstanceBodiesForPlacement(ctx, found.instance, label); }
+        catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
+        const cand: CenterTarget = { kind: 'instance', id: found.instance.id, instance: found.instance, bodies, label };
+        if ((face1 && refHitsTarget(face1, cand)) || (face2 && refHitsTarget(face2, cand))) {
+          return { error: 'Pick a target part distinct from the two reference faces.' };
+        }
+        return { ...v, ...centerTargetValues(cand) };
+      }
+      const bIdx = hit.face?.body ?? hit.edge?.body ?? hit.vertex?.body;
+      if (bIdx === undefined || !ctx.bodies[bIdx]) return { error: 'Click the body or placed part to center.' };
+      const body = ctx.bodies[bIdx];
+      const cand: CenterTarget = { kind: 'body', index: bIdx, body, bodies: [body], label: ctx.doc.bodies?.[body.key]?.name || body.key };
+      if ((face1 && refHitsTarget(face1, cand)) || (face2 && refHitsTarget(face2, cand))) {
+        return { error: 'Pick a target body distinct from the two reference faces.' };
+      }
+      return { ...v, ...centerTargetValues(cand) };
+    }
+
+    let pickedRef: CenterFaceRef | null = null;
+    if (hit.instance && hit.instanceFace) {
+      const inst = (ctx.doc.instances ?? []).find(i => i.id === hit.instance);
+      if (inst) {
+        try {
+          const instBodies = resolveInstanceBodiesForPlacement(ctx, inst, inst.name || inst.id);
+          const datum = extractFaceDatum(instBodies[hit.instanceFace.body], hit.instanceFace.body, hit.instanceFace.face);
+          if (datum) pickedRef = { kind: 'instance', instanceId: inst.id, body: hit.instanceFace.body, face: hit.instanceFace.face, datum };
+        } catch {
+          pickedRef = null;
+        }
+      }
+    } else if (hit.face) {
+      const datum = extractFaceDatum(ctx.bodies[hit.face.body], hit.face.body, hit.face.face);
+      if (datum) pickedRef = { kind: 'body', body: hit.face.body, face: hit.face.face, datum };
+    }
+    if (!pickedRef) return { error: 'Click a planar face on a frame, housing, or wall.' };
+    if (refHitsTarget(pickedRef, target)) {
+      return { error: 'Reference face cannot belong to the part being centered.' };
+    }
+    if (pickedRef.datum.kind !== 'plane') {
+      return { error: 'Center Between Faces requires two planar faces.' };
+    }
+    if (!face1) {
+      return { ...v, ...centerFaceValues(1, pickedRef) };
+    }
+    if (sameCenterFaceRef(face1, pickedRef)) {
+      return { error: 'Pick a second opposing face different from Face 1.' };
+    }
+    const check = opposingPlanesProblem(face1.datum, pickedRef.datum);
+    if ('error' in check) return { error: check.error };
+    return { ...v, ...centerFaceValues(2, pickedRef) };
+  },
+  build: (ctx, v) => {
+    const lineUp = parseCenterLineUp(v.lineUp);
+    const target = resolveCenterTargetFromValues(ctx, v);
+    if (!target) throw refusal('ALIGN_PICK', 'Center Between Faces: select one body or placed part to center.');
+    const face1 = resolveCenterFaceRef(ctx, v, 1);
+    const face2 = resolveCenterFaceRef(ctx, v, 2);
+    if (!face1 || !face2) throw refusal('ALIGN_PICK', 'Center Between Faces: pick two opposing planar reference faces.');
+    if (sameCenterFaceRef(face1, face2)) throw refusal('ALIGN_PICK', 'Center Between Faces: pick two distinct opposing planar faces.');
+    if (refHitsTarget(face1, target) || refHitsTarget(face2, target)) {
+      throw refusal('ALIGN_PICK', 'Center Between Faces: reference faces cannot belong to the part being centered.');
+    }
+    const delta = computeCenterDelta(target.bodies, face1.datum, face2.datum, lineUp);
+    if (!delta.every(x => Number.isFinite(x) && Math.abs(x) <= CadPartLimits.length)) {
+      throw refusal('VALUE', `Center Between Faces: required offset exceeds the ±${CadPartLimits.length} mm coordinate limit.`);
+    }
+    if (delta.every(x => Math.abs(x) <= 1e-9)) {
+      throw refusal('NO_CHANGE', 'The selected part is already centered between the two faces.');
+    }
+    if (target.kind === 'body') {
+      return withNode(ctx.doc, { kind: 'translate', parent: refOf(target.body), offset: delta });
+    }
+    const nextPos = validateMovableInstance3D(ctx.doc, target.instance, delta, 'Center Between Faces');
+    return {
+      ...ctx.doc,
+      instances: (ctx.doc.instances ?? []).map(inst => inst.id === target.id ? { ...inst, position: nextPos } : inst),
+    };
   },
 };

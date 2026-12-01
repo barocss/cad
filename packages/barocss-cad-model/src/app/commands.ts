@@ -33,7 +33,8 @@ import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
 import { textReliefCommand } from './textReliefCommand';
-import { alignCommand, distributeCommand, snapMoveCommand } from './alignCommand';
+import { alignCommand, bindSnapCopyDuplicator, centerBetweenFacesCommand, distributeCommand, snapMoveCommand } from './alignCommand';
+import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, invertSelectionCommand } from './selectionTools';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
 import { planeAlongPathCommand } from './planeAlongPathCommand';
 import { fastenerCommand } from './fasteners';
@@ -110,12 +111,12 @@ export interface Command {
   fields?(ctx: Ctx, values?: Values): Field[];
   defaults?(ctx: Ctx): Values;
   build?(ctx: Ctx, values: Values): StudioDoc;
-  /** Commands without a build run a UI action (sketch mode, measure, …). */
-  action?: 'sketch' | 'measure' | 'interference' | 'cage' | 'assembly-cut';
+  /** Commands without a build run a UI action (sketch mode, measure, select, …). */
+  action?: 'sketch' | 'measure' | 'interference' | 'cage' | 'assembly-cut' | 'select';
   /** Arrows in the viewport that drag one of the values (see viewport/gizmo.ts FeatureHandle). */
   handles?(ctx: Ctx, values: Values): HandleSpec[];
   /** A face, edge, or vertex clicked in the viewport while it runs (e.g., revolve axis, align face, snap target): new values, or why it cannot be used. */
-  onPick?(ctx: Ctx, values: Values, hit: { face: FaceSel | null; edge: EdgeSel | null; vertex?: VertexSel | null }): Values | { error: string } | null;
+  onPick?(ctx: Ctx, values: Values, hit: { face: FaceSel | null; edge: EdgeSel | null; vertex?: VertexSel | null; additive?: boolean; instance?: string; instanceFace?: FaceSel | null }): Values | { error: string } | null;
   /** What it works on, shown at the top of its HUD: each pick done or still to make. */
   steps?(ctx: Ctx, values: Values): { label: string; text: string; done: boolean }[];
   /**
@@ -946,6 +947,7 @@ const allCommands: Command[] = [
   },
   alignCommand,
   distributeCommand,
+  centerBetweenFacesCommand,
   snapMoveCommand,
   placeOnFaceCommand,
   {
@@ -1204,6 +1206,9 @@ const allCommands: Command[] = [
   { id: 'subd-edit', label: 'Edit cage', icon: 'cad-subd', hint: 'Edit a SubD body\u2019s cage: pick vertices, edges or faces; move, extrude, insert loops, bridge, fill, weld, crease, mirror', group: 'modify', keywords: 'subd subdivision cage edit vertex edge face loop extrude crease mirror',
     available: ctx => subdNodeOf(ctx) !== null ? ok : no('Pick a SubD body (its cage is edited).'), action: 'cage' },
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
+  selectEdgeLoopCommand,
+  selectBoundaryEdgesCommand,
+  invertSelectionCommand,
   ATTACHED_RIB,
   ...enclosureCommands,
   planeAlongPathCommand,
@@ -1215,6 +1220,7 @@ export function subdNodeOf(ctx: Ctx): number | null {
   const all = ctx.doc.nodes.flatMap((n, i) => n.kind === 'subd' ? [i] : []);
   return all.length === 1 ? all[0] : null;
 }
+bindSnapCopyDuplicator(duplicateBody);
 export const commands: Command[] = allCommands.map(c => c.place && c.build ? remembered(oriented(c)) : c);
 
 export const commandById = (id: string) => commands.find(c => c.id === id);

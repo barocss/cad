@@ -81,7 +81,7 @@ function InspectButtons({ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, vari
 function AssembleCommandRail({ command, panels, assembleActions, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'assembleActions' | 'openPalette'>) {
   const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
-  const railCommands = ['assembly-cut', 'interference', 'measure', 'align', 'distribute', 'snap-move', 'place-on-face'].map(findCmd).filter((c): c is Command => !!c);
+  const railCommands = ['assembly-cut', 'interference', 'measure', 'align', 'distribute', 'center-between-faces', 'snap-move', 'place-on-face'].map(findCmd).filter((c): c is Command => !!c);
   return (
     <div className="model-command-rail" data-rail-workspace="Assemble">
       <div className="model-commands" role="group" aria-label="Assemble commands">

@@ -225,7 +225,8 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   scale: { selection: 'bodies: [one body]', values: { factor: 'uniform factor (1 = unchanged)', px: 'pivot x mm (default: the body\'s centre)', py: 'pivot y mm', pz: 'pivot z mm' } },
   align: { selection: 'bodies: [two or more body keys or placed instance IDs] (first selected is the anchor; or one body key to drop onto the floor Z=0), or faces: [sourceFace, targetFace] on two distinct bodies (planar, oblique/drafted, cylindrical, or conical)', values: { axis: 'x | y | z', mode: 'min | center | max', reference: 'anchor (first selected, default) | bounds (collective selection bounds)' } },
   distribute: { selection: 'bodies: [three or more body keys or placed instance IDs] (the two outer bodies along the axis stay fixed)', values: { axis: 'x | y | z', mode: 'gaps (equal clear gaps between bounding boxes, default) | centers (equal center-to-center spacing)' } },
-  'snap-move': { selection: 'edges: [sourceEdge, targetEdge] on two distinct bodies (or vertices in Studio viewport)', values: { sourceAnchor: 'midpoint (default) | start | end on the source edge', targetAnchor: 'midpoint (default) | start | end on the target edge', axisLock: 'none (free XYZ, default) | x | y | z | xy | xz | yz' } },
+  'center-between-faces': { selection: 'bodies: [one body key or placed instance ID] and faces: [face1, face2] (two opposing parallel planar faces on a frame, housing, or walls)', values: { lineUp: 'plane (midpoint plane along face normal, default) | center (midpoint plane and transverse face center)' } },
+  'snap-move': { selection: 'edges: [sourceEdge, targetEdge, ...] (one or more target edges across bodies; 2+ targets default to Copy mode)', values: { mode: 'move (default for 1 target) | copy (place copies at each target point)', sourceAnchor: 'midpoint (default) | start | end on the source edge', targetAnchor: 'midpoint (default) | start | end on the target edge', axisLock: 'none (free XYZ, default) | x | y | z | xy | xz | yz' } },
   mount: { selection: 'faces: [one flat face facing ±X/±Y/±Z]', values: { row: 'a mount row\'s id (the person\'s datasheet rows, loaded with features.load_rows kind mounts)', x: 'the output axis on the face, first axis (as hole)', y: 'the output axis, second axis', turn: '0 | 90 | 180 | 270 (degrees about the face\'s normal)', pilot: 'through | recess (the pilot its depth, the shaft through), for a row with a pilot depth' } },
   fastener: { selection: 'none', values: { kind: 'hex-bolt (ISO 4017) | socket-screw (ISO 4762) | csk-screw (ISO 10642, countersunk: the head sinks below z, its top flush) | hex-nut (ISO 4032) | washer (ISO 7089)', size: 'M3 | M4 | M5 | M6 | M8 | M10 | M12 (coarse pitch)', length: 'bolt/screw length in mm, from the size\'s standard lengths (ISO 4017 for hex bolts, ISO 4762 for cap screws, ISO 10642 for countersunk screws, overall; as text, e.g. "20")', joint: 'free (on its own) | nut (through a clearance hole: washer + nut under the far face, `grip` below the seat) | tapped (into a tapped hole)', grip: 'with joint nut: the clamped thickness in mm below the seat (the bolt must reach grip + washer + nut + 2 pitches)', x: 'axis X', y: 'axis Y', z: 'seat Z: heads, nuts and washers sit on it, a shank goes down from it (a hole\'s rim)', insert: 'part (its features join this part) | instance (a part of its own placed in the assembly: in the bill of materials, mated like any part)', model: 'hex-bolt and hex-nut: cosmetic (a plain cylinder, the thread drawn) | modelled (the ISO 68-1 thread as helical B-spline faces: true shape and mass)' } },
   duplicate: { selection: 'bodies: [one body]', values: { dx: 'copy offset X', dy: 'copy offset Y', dz: 'copy offset Z' } },
@@ -323,10 +324,12 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   }
   // (Faces and edges by name or by selector, A1.2: each selector resolves to its name, reported back.)
   const rawBodies = list(args.bodies);
-  const instanceTargets = (cmd.id === 'align' || cmd.id === 'distribute')
-    && rawBodies.length >= (cmd.id === 'distribute' ? 3 : 2)
-    && !list(args.faces).length && !list(args.edges).length
-    && rawBodies.every(entry => typeof entry === 'string' && !state.bodies.some(body => body.key === entry) && state.doc.instances?.some(inst => inst.id === entry));
+  const instanceTargets = (
+    ((cmd.id === 'align' || cmd.id === 'distribute')
+      && rawBodies.length >= (cmd.id === 'distribute' ? 3 : 2)
+      && !list(args.faces).length && !list(args.edges).length)
+    || (cmd.id === 'center-between-faces' && rawBodies.length === 1 && !list(args.edges).length)
+  ) && rawBodies.every(entry => typeof entry === 'string' && !state.bodies.some(body => body.key === entry) && state.doc.instances?.some(inst => inst.id === entry));
   const sel = resolveSelectors(state.doc.nodes, state.bodies, { faces: list(args.faces), edges: list(args.edges), bodies: instanceTargets ? [] : rawBodies });
   if (sel.error) return fail(state, sel.error);
   const deleteFace = cmd.id === 'delete-face';

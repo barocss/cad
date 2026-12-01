@@ -347,6 +347,14 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-delete-face': <>{block(0, 0, 0, 1, 1, 0.85)}{face(isoPath([[0, 0, 0.85], [1, 0, 0.85], [1, 1, 0.85], [0, 1, 0.85]]), 0, true)}{ac('M9.2 6.8l5.6 4.4M14.8 6.8l-5.6 4.4')}</>,
   // Place on face: a sloped/vertical surface with a block snapping flush along its outward normal.
   'cad-place-on-face': <>{face('M3.5 18.5L11.5 5.5l8 4-8 13z', TONE.right)}{line('M3.5 18.5L11.5 5.5l8 4-8 13z')}{face('M12.5 9.2l4.2 2.1-2.1 4.2-4.2-2.1z', 0, true)}{ac('M12.5 9.2l4.2 2.1-2.1 4.2-4.2-2.1z')}{arrow([17.5, 5.2], [14.5, 8.6])}</>,
+  // Center between faces: two opposing walls with a centered part placed on their midpoint plane.
+  'cad-center': <>{face('M3 5h3.5v14H3z', TONE.left)}{face('M17.5 5H21v14h-3.5z', TONE.left)}{line('M6.5 5v14M17.5 5v14')}{face('M9.5 8h5v8h-5z', 0, true)}{ac('M9.5 8h5v8h-5z')}{ghost('M12 3v18')}</>,
+  // Select edge loop: a continuous closed loop of edges highlighted around a form.
+  'cad-edge-loop': <>{block(0.08, 0.08, 0.08, 0.92, 0.92, 0.85)}{ac(isoPath([[0.08, 0.08, 0.85], [0.92, 0.08, 0.85], [0.92, 0.92, 0.85], [0.08, 0.92, 0.85]]))}{dots([iso([0.08, 0.08, 0.85]), iso([0.92, 0.92, 0.85])])}</>,
+  // Select boundary edges: a shaded sheet face with its outer perimeter edges highlighted.
+  'cad-boundary-edges': <>{face('M4 8l8-4 8 4-8 8-8-8z', TONE.top)}{ac('M4 8l8-4 8 4-8 8z')}{dots([[4, 8], [12, 4], [20, 8], [12, 16]])}</>,
+  // Invert selection: swapping selected and unselected entities.
+  'cad-invert-selection': <>{face('M3.5 4.5h7.5v15H3.5z', TONE.left)}{line('M3.5 4.5h7.5v15H3.5z')}{face('M13 4.5h7.5v15H13z', 0, true)}{ac('M13 4.5h7.5v15H13z')}{arrow([9, 9.5], [15, 9.5])}{arrow([15, 14.5], [9, 14.5])}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

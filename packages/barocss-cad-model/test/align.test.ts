@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateDoc, evaluatePlaced, evaluatePreview, type BodyResult } from '../src/engine/evaluate';
 import { emptyDoc, placedBase, placedDoc, rectanglePart, usesOf, withNode, type PartInstance, type StudioDoc } from '../src/engine/doc';
+import { defaultRender } from '../src/engine/render';
 import { placementOf } from '../src/engine/placement';
 import { commands, type Ctx, type Values } from '../src/app/commands';
 import { readStudioDoc } from '../src/engine/migrate';
@@ -10,7 +11,7 @@ import { deleteFeature } from '../src/chat/features';
 import { dispatchTool, type ChatState, type Evaluate } from '../src/chat/tools';
 import { toPartDocument } from '../src/engine/part';
 import { boundsOf } from '../src/engine/bounds';
-import { applyTurn, composeAlignRotation, edgeAnchorPoint, turnAbout, turnOnto } from '../src/app/alignCommand';
+import { applyTurn, awaitingSnapTarget, composeAlignRotation, edgeAnchorPoint, snapTargetEndpoints, turnAbout, turnOnto } from '../src/app/alignCommand';
 import { measureBetween } from '../src/app/measure';
 import { dot, len, sub } from '../src/engine/vec3';
 
@@ -595,4 +596,198 @@ test('Oblique Face Align (spin + negative gap), linked AlignNode (spin + coplana
   near(linkedAfter[1].mesh.bounds.max[0] - linkedAfter[1].mesh.bounds.min[0], 6, 1e-3);
   near(linkedAfter[1].mesh.bounds.max[1] - linkedAfter[1].mesh.bounds.min[1], 16, 1e-3);
   assert.deepEqual(round(linkedAfter[1].mesh.bounds.min), round(linkedBefore[1].mesh.bounds.min));
+});
+
+test('Center Between Two Faces places body on exact midpoint plane (<= 1e-6 mm) for single housing, separate oblique walls, and PartInstance', async () => {
+  const centerCmd = commands.find(c => c.id === 'center-between-faces')!;
+  assert.ok(centerCmd);
+
+  // 1) Single U-channel / notched housing (box [0..80] x [0..40] x [0..30] with open-front/back/top trough [15..65])
+  let doc = make('box', emptyDoc(), { w: 80, d: 40, h: 30, x: 0, y: 0, z: 0 });
+  doc = make('box', doc, { w: 50, d: 44, h: 24, x: 15, y: -2, z: 10 });
+  doc = withNode(doc, { kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 3, side: 'solid' } });
+  // Part to center inside pocket: width 14 (off-center at X=[2, 16], Y=[5, 25], Z=[12, 22])
+  doc = make('box', doc, { w: 14, d: 20, h: 10, x: 2, y: 5, z: 12 });
+  let bodies = bodiesOf(doc);
+  assert.equal(bodies.length, 2);
+  // Inner opposing walls of the pocket are at x=15 (normal +X) and x=65 (normal -X)
+  const leftInnerFace = bodies[0].mesh.faces.findIndex(f =>
+    f.kind === 'plane' && Math.abs(f.normal[0] - 1) < 1e-6 && Math.abs(f.centroid[0] - 15) < 1e-4);
+  const rightInnerFace = bodies[0].mesh.faces.findIndex(f =>
+    f.kind === 'plane' && Math.abs(f.normal[0] + 1) < 1e-6 && Math.abs(f.centroid[0] - 65) < 1e-4);
+  assert.ok(leftInnerFace >= 0 && rightInnerFace >= 0);
+
+  // Interactive pick flow: select body 1, pick Face 1 then Face 2
+  const baseCtx: Ctx = { doc, bodies, selection: { faces: [], edges: [], bodies: [1] } };
+  assert.ok(centerCmd.available(baseCtx).ok);
+  const v0 = centerCmd.defaults!(baseCtx);
+  const v1 = centerCmd.onPick!(baseCtx, v0, { face: { body: 0, face: leftInnerFace }, edge: null }) as Values;
+  assert.ok(!('error' in v1));
+  // Non-opposing perpendicular face must be rejected cleanly
+  const topFace = faceAt(bodies[0], [0, 0, 1]);
+  const badPick = centerCmd.onPick!(baseCtx, v1, { face: { body: 0, face: topFace }, edge: null }) as { error?: string };
+  assert.ok(badPick?.error);
+  const v2 = centerCmd.onPick!(baseCtx, v1, { face: { body: 0, face: rightInnerFace }, edge: null }) as Values;
+  assert.ok(!('error' in v2));
+  const centeredDoc = centerCmd.build!(baseCtx, v2);
+  const centeredBodies = bodiesOf(centeredDoc);
+  // Exact midpoint of [15, 65] is 40.0 -> width-14 box must span [33, 47], midpoint = 40 <= 1e-6 mm error!
+  const midX = (centeredBodies[1].mesh.bounds.min[0] + centeredBodies[1].mesh.bounds.max[0]) / 2;
+  near(midX, 40, 1e-6);
+  near(centeredBodies[1].mesh.bounds.min[1], 5, 1e-6); // 'plane' mode keeps Y & Z unchanged
+  near(centeredBodies[1].mesh.bounds.min[2], 12, 1e-6);
+
+  // 2) Oblique rotated walls (37.25 deg about Z) + rotated off-center block + lineUp='plane' vs 'center'
+  const angleDeg = 37.25;
+  let obDoc = make('box', emptyDoc(), { w: 10, d: 60, h: 30, x: 0, y: -30, z: 0 });
+  obDoc = withNode(obDoc, { kind: 'rotate', parent: { node: obDoc.nodes.length - 1, side: 'solid' }, axis: 'z', angle: angleDeg });
+  obDoc = make('box', obDoc, { w: 10, d: 60, h: 30, x: 53.7, y: -30, z: 0 });
+  obDoc = withNode(obDoc, { kind: 'rotate', parent: { node: obDoc.nodes.length - 1, side: 'solid' }, axis: 'z', angle: angleDeg });
+  obDoc = make('box', obDoc, { w: 12.4, d: 18.6, h: 9.5, x: 25, y: 18, z: 4 });
+  obDoc = withNode(obDoc, { kind: 'rotate', parent: { node: obDoc.nodes.length - 1, side: 'solid' }, axis: 'z', angle: angleDeg + 15 });
+  const obBodies = bodiesOf(obDoc);
+  const rad = angleDeg * Math.PI / 180;
+  const uExpected: [number, number, number] = [Math.cos(rad), Math.sin(rad), 0];
+  // Wall 0 inner right face has normal +uExpected; Wall 1 inner left face has normal -uExpected
+  const w0Inner = obBodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && dot(f.normal, uExpected) > 0.999);
+  const w1Inner = obBodies[1].mesh.faces.findIndex(f => f.kind === 'plane' && dot(f.normal, uExpected) < -0.999);
+  assert.ok(w0Inner >= 0 && w1Inner >= 0);
+  const f1 = obBodies[0].mesh.faces[w0Inner], f2 = obBodies[1].mesh.faces[w1Inner];
+  const expectedMidU = (dot(f1.centroid, uExpected) + dot(f2.centroid, uExpected)) / 2;
+  const obCtx: Ctx = { doc: obDoc, bodies: obBodies, selection: { faces: [{ body: 0, face: w0Inner }, { body: 1, face: w1Inner }], edges: [], bodies: [2] } };
+  const obOutPlane = bodiesOf(centerCmd.build!(obCtx, centerCmd.defaults!(obCtx)));
+  const projectMinMax = (b: BodyResult, ax: [number, number, number]) => {
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < b.mesh.positions.length; i += 3) {
+      const p = b.mesh.positions[i] * ax[0] + b.mesh.positions[i + 1] * ax[1] + b.mesh.positions[i + 2] * ax[2];
+      mn = Math.min(mn, p); mx = Math.max(mx, p);
+    }
+    return (mn + mx) / 2;
+  };
+  near(projectMinMax(obOutPlane[2], uExpected), expectedMidU, 1e-6);
+
+  // 'center' mode also centers transversely onto face midpoint (f1.centroid + f2.centroid)/2 while maintaining u-midpoint <= 1e-6 mm
+  const obOutCenter = bodiesOf(centerCmd.build!(obCtx, { ...centerCmd.defaults!(obCtx), lineUp: 'center' }));
+  near(projectMinMax(obOutCenter[2], uExpected), expectedMidU, 1e-6);
+
+  // 3) Assembly PartInstance centering between two root walls + .bcad roundtrip + grounded refusal
+  let asmDoc = make('box', emptyDoc(), { w: 10, d: 40, h: 30, x: 0, y: 0, z: 0 });
+  asmDoc = make('box', asmDoc, { w: 10, d: 40, h: 30, x: 70, y: 0, z: 0 });
+  const pinPart = make('box', emptyDoc(), { w: 12, d: 12, h: 10, x: 0, y: 0, z: 0 });
+  asmDoc = {
+    ...asmDoc,
+    instances: [{ id: 'p1', name: 'Block', doc: pinPart, position: [12, 5, 8], rotation: [0, 0, 0] }],
+  };
+  const asmBodies = bodiesOf(asmDoc);
+  const wall0Right = faceAt(asmBodies[0], [1, 0, 0]); // x = 10
+  const wall1Left = faceAt(asmBodies[1], [-1, 0, 0]); // x = 70 -> midpoint = 40 -> x position = 40 - 6 = 34
+  const instCtx: Ctx = {
+    doc: asmDoc,
+    bodies: asmBodies,
+    selection: { faces: [{ body: 0, face: wall0Right }, { body: 1, face: wall1Left }], edges: [], bodies: [] },
+    instanceSelection: ['p1'],
+  };
+  assert.ok(centerCmd.available(instCtx).ok);
+  const centeredInstDoc = centerCmd.build!(instCtx, centerCmd.defaults!(instCtx));
+  assert.equal(centeredInstDoc.nodes.length, asmDoc.nodes.length);
+  near(centeredInstDoc.instances![0].position[0], 34, 1e-6);
+  const reopenedInst = await readStudioFile(encodeStudioFile(centeredInstDoc));
+  assert.ok(!('error' in reopenedInst), 'error' in reopenedInst ? reopenedInst.error : '');
+  near(reopenedInst.doc.instances![0].position[0], 34, 1e-6);
+
+  // Grounded instance refuses cleanly
+  const groundedDoc = { ...asmDoc, instances: [{ ...asmDoc.instances![0], grounded: true }] };
+  assert.throws(() => centerCmd.build!({ ...instCtx, doc: groundedDoc }, centerCmd.defaults!({ ...instCtx, doc: groundedDoc })), /fixed in place/);
+
+  // 4) AI chat run_command supports center-between-faces
+  const wallLeftName = asmBodies[0].mesh.faces[wall0Right].name;
+  const wallRightName = asmBodies[1].mesh.faces[wall1Left].name;
+  const chatRes = await dispatchTool({ doc, bodies }, 'run_command', {
+    command: 'center-between-faces',
+    bodies: [bodies[1].key],
+    faces: [bodies[0].mesh.faces[leftInnerFace].name, bodies[0].mesh.faces[rightInnerFace].name],
+    values: { lineUp: 'plane' },
+  }, evalChat);
+  assert.equal(chatRes.isError, false, chatRes.content);
+  near((chatRes.state.bodies[1].mesh.bounds.min[0] + chatRes.state.bodies[1].mesh.bounds.max[0]) / 2, 40, 1e-6);
+  void wallLeftName; void wallRightName;
+});
+
+test('Multi-Target Point-to-Point Copy creates exact copies at multiple vertices/edges in one command and roundtrips .bcad', async () => {
+  // Base plate with distinct corner targets + a source peg box with custom render color
+  let doc = make('box', emptyDoc(), { w: 100, d: 60, h: 10, x: 0, y: 0, z: 0 });
+  doc = make('box', doc, { w: 8, d: 8, h: 12, x: -20, y: 0, z: 0 });
+  let bodies = bodiesOf(doc);
+  const srcKey = bodies[1].key;
+  doc = {
+    ...doc,
+    bodies: { [srcKey]: { color: '#e67e22' } },
+    render: {
+      ...defaultRender(),
+      appearances: {
+        [srcKey]: { color: '#e67e22', roughness: 0.25, metallic: 0.5, opacity: 1 },
+      },
+    },
+  };
+  bodies = bodiesOf(doc);
+
+  // 1) Interactive multi-target pick: start with source vertex [-20, 0, 0], Shift-click 3 top corners of plate
+  const srcV = { body: 1, at: [-20, 0, 0] as [number, number, number] };
+  const t1 = { body: 0, at: [10, 10, 10] as [number, number, number] };
+  const t2 = { body: 0, at: [90, 10, 10] as [number, number, number] };
+  const t3 = { body: 0, at: [90, 50, 10] as [number, number, number] };
+  const pickCtx: Ctx = { doc, bodies, selection: { faces: [], edges: [], bodies: [], vertices: [srcV] } };
+  assert.ok(snapMove.available(pickCtx).ok);
+  let vals = snapMove.defaults!(pickCtx);
+  assert.equal(vals.mode, 'move');
+  assert.equal(awaitingSnapTarget(vals), true);
+  // Shift-clicking first target transitions to copy mode cleanly
+  vals = snapMove.onPick!(pickCtx, vals, { face: null, edge: null, vertex: t1, additive: true }) as Values;
+  assert.equal(vals.mode, 'copy');
+  assert.equal(awaitingSnapTarget(vals), false);
+  vals = snapMove.onPick!(pickCtx, vals, { face: null, edge: null, vertex: t2 }) as Values;
+  vals = snapMove.onPick!(pickCtx, vals, { face: null, edge: null, vertex: t3 }) as Values;
+  assert.equal(snapTargetEndpoints(pickCtx, vals).length, 3);
+
+  const copiedDoc = snapMove.build!(pickCtx, vals);
+  const copiedBodies = bodiesOf(copiedDoc);
+  // Original base plate + original source peg + 3 newly placed copies = 5 bodies total!
+  assert.equal(copiedBodies.length, 5);
+  assert.deepEqual(round(copiedBodies[1].mesh.bounds.min), [-20, 0, 0]); // Source stays put!
+  assert.deepEqual(round(copiedBodies[2].mesh.bounds.min), [10, 10, 10]);
+  assert.deepEqual(round(copiedBodies[3].mesh.bounds.min), [90, 10, 10]);
+  assert.deepEqual(round(copiedBodies[4].mesh.bounds.min), [90, 50, 10]);
+  // Render appearances cloned onto copy output keys
+  for (const copyBody of copiedBodies.slice(2)) {
+    assert.equal(copiedDoc.render?.appearances[copyBody.key]?.color, '#e67e22');
+  }
+  assert.equal(copiedDoc.render?.appearances[srcKey]?.color, '#e67e22');
+
+  // 2) Pre-selected multi-target array defaults directly to mode='copy' and supports axisLock
+  const multiCtx: Ctx = { doc, bodies, selection: { faces: [], edges: [], bodies: [], vertices: [srcV, t1, t2] } };
+  const multiDefaults = snapMove.defaults!(multiCtx);
+  assert.equal(multiDefaults.mode, 'copy');
+  const zLockedDoc = snapMove.build!(multiCtx, { ...multiDefaults, axisLock: 'xy' });
+  const zLockedBodies = bodiesOf(zLockedDoc);
+  assert.deepEqual(round(zLockedBodies[2].mesh.bounds.min), [10, 10, 0]);
+  assert.deepEqual(round(zLockedBodies[3].mesh.bounds.min), [90, 10, 0]);
+
+  // 3) AI chat run_command supports multi-target edge-to-edge Copy
+  const eSrcName = bodies[1].mesh.edges[0].names[0];
+  const eDst1Name = bodies[0].mesh.edges[0].names[0];
+  const eDst2Name = bodies[0].mesh.edges[2].names[0];
+  const chatCopyRes = await dispatchTool({ doc, bodies }, 'run_command', {
+    command: 'snap-move',
+    edges: [eSrcName, eDst1Name, eDst2Name],
+    values: { mode: 'copy', sourceAnchor: 'start', targetAnchor: 'midpoint' },
+  }, evalChat);
+  assert.equal(chatCopyRes.isError, false, chatCopyRes.content);
+  assert.equal(chatCopyRes.state.bodies.length, 4);
+
+  // 4) .bcad container roundtrip preserves all multi-target copies
+  const reopened = await readStudioFile(encodeStudioFile(copiedDoc));
+  assert.ok(!('error' in reopened), 'error' in reopened ? reopened.error : '');
+  const reopenedBodies = bodiesOf(reopened.doc);
+  assert.equal(reopenedBodies.length, 5);
+  assert.deepEqual(round(reopenedBodies[4].mesh.bounds.min), [90, 50, 10]);
 });

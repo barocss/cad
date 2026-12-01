@@ -21,6 +21,7 @@ import { ManufactureWorkspacePanel } from '../../ui/ManufactureWorkspacePanel';
 import { MatePanel } from '../../ui/MatePanel';
 import { InterferenceInspector } from '../../ui/MeasurementInspector';
 import { MidpointSketchReview } from '../../ui/MidpointSketchReview';
+import { NamedSectionViews } from '../../ui/NamedSectionViews';
 import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
 import { SelectionInspector } from '../../ui/SelectionInspector';
@@ -76,7 +77,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
-    stepAsk, routePanelOpen,
+    stepAsk, routePanelOpen, sectionViews,
   } = c;
 
   const surface = resolveInspectorSurface({
@@ -360,6 +361,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         )}
 
         {surface === 'selected-instances' && instanceSel.every(id => !id.includes('/') && doc.instances?.some(i => i.id === id)) && (
+          <>
           <SelectedInstancesPanel
             doc={doc}
             moveBlocked={groupMoveBlocked}
@@ -376,6 +378,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               notice: setToast,
             })}
           />
+          <NamedSectionViews sectionViews={sectionViews} />
+          </>
         )}
 
         {surface === 'instance' && instanceSel.length === 1 && (
@@ -401,6 +405,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 onRefused={why => setToast({ title: 'The mate was refused', hint: why, detail: '' })}
               />
             )}
+            <NamedSectionViews sectionViews={sectionViews} />
           </>
         )}
 
@@ -516,6 +521,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             )}
           </SelectionInspector>
           {measurementReadouts.pinnedPanel}
+          <NamedSectionViews sectionViews={sectionViews} />
           </>
         )}
       </div>

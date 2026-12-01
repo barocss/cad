@@ -14,7 +14,7 @@ import type { StudioSessionController } from './useStudioSessionController';
  */
 export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   const {
-    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy,
+    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy, sectionViews,
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
     expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
     active, sketch, rendering, drawing,
@@ -93,6 +93,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             instancesBusy: placedBusy,
           }}
           actions={browserActions}
+          sectionViews={sectionViews}
           state={{ open: browserOpen, toggle: toggleBrowser, blocked: browserActions.revealBlocked, onCollapse: clearReferencePreview }}
           geometry={{
             bodies: {

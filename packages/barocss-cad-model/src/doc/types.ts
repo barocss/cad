@@ -1,6 +1,6 @@
 // Pure document-level schema types for barocss-cad-model.
 import type { BearingRow, CadLibraryManifest, ConnectorRow, DriveRow, ORingRow } from '@barocss/cad';
-import type { BodyLook, BodyRef, DocPlane, DrivenSketchNode, FrameSectionRow, FrameStockRow, InstanceLook, ModelNode, NodeExtras, PlaneAlongPathNode, RoundedRectangleInsetNode, SketchNode, StockRow } from './nodeTypes';
+import type { Axis, BodyLook, BodyRef, DocPlane, DrivenSketchNode, FrameSectionRow, FrameStockRow, InstanceLook, ModelNode, NodeExtras, PlaneAlongPathNode, RoundedRectangleInsetNode, SketchNode, StockRow } from './nodeTypes';
 import type { DirectGeometry, RenderCamera, RenderSettings } from './renderTypes';
 import type { DrawingSettings } from './drawingTypes';
 import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, Variability } from './workflowTypes';
@@ -18,6 +18,24 @@ export interface InspectionView {
   name: string;
   camera: RenderCamera;
   visibleKeys: string[];
+}
+
+export type SectionViewMode = 'plane' | 'box' | 'planes' | 'cutout';
+
+export interface SectionViewPlane {
+  normal: [number, number, number];
+  offset: number;
+  axis?: Axis;
+  face?: string;
+}
+
+export interface SectionView {
+  id: string;
+  name: string;
+  mode: SectionViewMode;
+  planes: SectionViewPlane[];
+  active?: boolean;
+  showHatch?: boolean;
 }
 /** Saved print display controls. Omitted values remain omitted; they do not author a build direction. */
 export interface PrintPreviewSettings {
@@ -102,6 +120,7 @@ export interface StudioDoc {
   outputs: Record<string, BodyRef>;
   render?: RenderSettings;
   inspectionViews?: InspectionView[];
+  sectionViews?: SectionView[];
   direct?: DirectGeometry;
   routeBundles?: RouteBundle[];
   instances?: PartInstance[];
@@ -160,7 +179,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

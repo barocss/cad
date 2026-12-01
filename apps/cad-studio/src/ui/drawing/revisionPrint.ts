@@ -4,7 +4,7 @@ import { beadsOf } from '@barocss/cad-model/engine/part';
 import { sectionUses } from '@barocss/cad-model/frames/sections';
 import { canonical } from '@barocss/cad-model/util/revision';
 
-const ignoredDocumentFields = ['drawing', 'render', 'inspectionViews', 'history', 'proposals', 'baselines', 'ecrs', 'questions', 'pendingParts', 'assemblySteps', 'underlays', 'nextId'] as const;
+const ignoredDocumentFields = ['drawing', 'render', 'inspectionViews', 'sectionViews', 'history', 'proposals', 'baselines', 'ecrs', 'questions', 'pendingParts', 'assemblySteps', 'underlays', 'nextId'] as const;
 
 // Match evaluatedPart's direct-source condition without evaluating or changing the document.
 function readsDirect(doc: StudioDoc): boolean {

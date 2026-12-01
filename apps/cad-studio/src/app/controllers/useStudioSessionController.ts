@@ -9,6 +9,7 @@ import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
 import { emptyDoc, prefixDoc, type DrivenDimensionSpec, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { withSectionViews, type SectionView } from '@barocss/cad-model/doc';
 import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
 import { withParameters } from '@barocss/cad-model/engine/parameters';
 import { evaluateDrivenDimensionsFromBodies, type ParameterUsage } from '@barocss/cad-model/engine/drivenDimensions';
@@ -143,6 +144,7 @@ import { createStudioVersionActions } from '../studioVersionActions';
 import { useAssemblyCutEditor } from '../useAssemblyCutEditor';
 import { useAssemblyStepReview } from '../useAssemblyStepReview';
 import { useBridgeCurve } from '../useBridgeCurve';
+import { useNamedSectionViews } from '../../state/useNamedSectionViews';
 import { useBrowserActions } from '../useBrowserActions';
 import { useDirectCurveCurvature } from '../useDirectCurveCurvature';
 import { useDirectFill } from '../useDirectFill';
@@ -592,6 +594,19 @@ export function useStudioSessionController() {
       return false;
     }
   }, [doc, marker, acceptanceScope]);
+  const commitSectionViews = useCallback((nextViews: readonly SectionView[]): boolean => {
+    if (!canChangeDocument()) return false;
+    try {
+      const next = withSectionViews(doc, nextViews);
+      pushUndo();
+      if (!setDoc(next)) return false;
+      setDirty(true);
+      return true;
+    } catch (error) {
+      setToast({ title: 'Section views not changed', hint: error instanceof Error ? error.message : String(error), detail: '' });
+      return false;
+    }
+  }, [doc, marker, acceptanceScope]);
   const inspectionCameraClaimedGen = useRef(-1);
   const docGenerationNow = useRef(docGeneration);
   docGenerationNow.current = docGeneration;
@@ -722,7 +737,7 @@ export function useStudioSessionController() {
   const activeJoinSource = active?.independentExtrude ? doc : undefined;
   useEffect(() => commandPreview.watch(), [active?.cmd, engine, bearingRootCurrent, activeStore, activeJoinView, activeJoinSource]);
 
-  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' || id === 'align' || id === 'distribute' || id === 'snap-move' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
+  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' || id === 'align' || id === 'distribute' || id === 'center-between-faces' || id === 'snap-move' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
   const { discardFeatureDraft, apply, uploadFont } = useStudioCommandApply({
     command: { activeStore, activeCommand: active?.cmd, commandApply, bearingRootCurrent, commandDoc },
     model: { doc, evaluated, docNow, evaluatedRef, markerNow, acceptanceScope, fresh, busy, massReady, canChangeDocument, commitApply, stageFeatureCandidate },
@@ -836,7 +851,8 @@ export function useStudioSessionController() {
             },
           },
         }),
-        select: setSelection, activate: setActive,
+        select: (nextSelection, nextInstances) => { setSelection(nextSelection); if (nextInstances !== undefined) setInstanceSel(nextInstances); },
+        activate: setActive,
       },
     });
   }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
@@ -1374,6 +1390,20 @@ export function useStudioSessionController() {
     },
   });
   const { sectionBox, sectionHatchOn, setSectionHatchOn, hatchStep, sectionClip, sectionLiveView, sectionHatchLines, sectionDrag } = sectionDisplay;
+  const sectionViews = useNamedSectionViews({
+    doc,
+    docGeneration,
+    section,
+    sectionHatchOn,
+    sectionBox,
+    setSection,
+    setSectionHatchOn,
+    setSectionFacePick,
+    commitViews: commitSectionViews,
+    disabledReason: (!fresh || busy || marker !== null || variants.showing || rendering || drawing || sketch || inPlace)
+      ? 'Wait until active edits or preview finish before editing section views.'
+      : undefined,
+  });
   useStudioSectionOverlayDevHooks({
     section: { state: sectionState, display: sectionDisplay, gpu: gpuSection, exactShown: sectionExactShown, bodies: sectionBodies, excludedInstances: excludedSectionInstances },
     view: { viewport, shownBodies, alignPreviewBodies, editNode, offsets: animatedOffsets },
@@ -2205,7 +2235,7 @@ export function useStudioSessionController() {
     inspection, viewDisplay, effectiveDisplayMode, displayScopeReason, isolationSelection, isolationReason,
     animatedOffsets, bodyColors, hiddenBodies, faceColors, placeSkip,
     scalarMaps, isoclines, mouldShown, mapLegend, mapScope, mapHoverOwner, mapHover, setMapHover,
-    section, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
+    section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,
     viewportSelection, modelSelection, regions, threads, profiles, gizmo, handles, dragTransforms,

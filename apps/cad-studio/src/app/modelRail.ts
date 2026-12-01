@@ -15,6 +15,7 @@ const shell = findCmd('shell');
 const mirror = findCmd('mirror');
 const align = findCmd('align');
 const distribute = findCmd('distribute');
+const centerBetweenFaces = findCmd('center-between-faces');
 const placeOnFace = findCmd('place-on-face');
 const snapMove = findCmd('snap-move');
 const union = findCmd('union');
@@ -85,23 +86,37 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Two vertices or vertex+edge across two bodies -> Snap Move
+  // Vertices or vertex+edge(s) across bodies -> Snap Move / Copy
   if (vertices?.length) {
-    if (!faces.length && !bodies.length && ((vertices.length === 2 && !edges.length && vertices[0].body !== vertices[1].body)
-      || (vertices.length === 1 && edges.length === 1 && vertices[0].body !== edges[0].body))) {
-      pushIfAvailable(snapMove, 'Snap Move');
+    const snapLabel = vertices.length + edges.length >= 3 ? 'Snap Copy' : 'Snap Move';
+    if (!faces.length && !bodies.length && (
+      (vertices.length >= 2 && vertices.slice(1).every(v => v.body !== vertices[0].body) && edges.every(e => e.body !== vertices[0].body))
+      || (vertices.length === 1 && edges.length >= 1 && edges.every(e => e.body !== vertices[0].body))
+    )) {
+      pushIfAvailable(snapMove, snapLabel);
     }
     return chips;
   }
 
-  // Two faces across two bodies -> Align; two or more flat faces -> Loft
+  // Two faces -> Align (distinct bodies) or Center Between Faces (same body housing/frame); two or more flat faces -> Loft
   if (!edges.length && !bodies.length && faces.length >= 2) {
-    if (faces.length === 2 && faces[0].body !== faces[1].body) {
-      pushIfAvailable(align, 'Align');
+    if (faces.length === 2) {
+      if (faces[0].body !== faces[1].body) {
+        pushIfAvailable(align, 'Align');
+      } else {
+        pushIfAvailable(centerBetweenFaces, 'Center Between Faces');
+      }
     }
     pushIfAvailable(loft, 'Loft');
     if (chips.length) return chips;
   }
+
+  // One explicitly selected body + two opposing faces -> Center Between Faces
+  if (!edges.length && bodies.length === 1 && faces.length === 2) {
+    pushIfAvailable(centerBetweenFaces, 'Center Between Faces');
+    return chips;
+  }
+  const pickedBodies = selectedBodies(ctx.selection);
 
   // Single face selected -> Sketch, Hole, Offset face, Shell
   if (!edges.length && !bodies.length && faces.length === 1) {
@@ -115,9 +130,9 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Two edges across two bodies -> Snap Move
-  if (!faces.length && !bodies.length && edges.length === 2 && edges[0].body !== edges[1].body) {
-    pushIfAvailable(snapMove, 'Snap Move');
+  // Two or more edges across bodies -> Snap Move / Copy
+  if (!faces.length && !bodies.length && edges.length >= 2 && edges.slice(1).every(e => e.body !== edges[0].body)) {
+    pushIfAvailable(snapMove, edges.length >= 3 ? 'Snap Copy' : 'Snap Move');
     return chips;
   }
 
@@ -133,7 +148,6 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   }
 
   // Two bodies selected -> Union, Subtract, Intersect, Align, Clash
-  const pickedBodies = selectedBodies(ctx.selection);
   if (!faces.length && !edges.length && pickedBodies.length === 2) {
     if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return [];
     pushIfAvailable(union, 'Union');
@@ -152,12 +166,13 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Single body selected -> Shell, Mirror, Place on face
+  // Single body selected -> Shell, Mirror, Place on face, Center Between Faces
   if (!faces.length && !edges.length && pickedBodies.length === 1) {
     if (!ctx.bodies[pickedBodies[0]]) return [];
     pushIfAvailable(shell, 'Shell');
     pushIfAvailable(mirror, 'Mirror');
     pushIfAvailable(placeOnFace, 'Place on face');
+    pushIfAvailable(centerBetweenFaces, 'Center Between Faces');
     return chips;
   }
 

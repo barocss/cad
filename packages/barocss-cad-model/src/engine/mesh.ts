@@ -65,6 +65,8 @@ export interface DisplayEdge { index: number; faces: [number, number]; a: Vec3; 
   nativeCircle?: NativeCircle;
   /** Radius handle frame for one original convex circular prism rim. */
   nativeFilletRim?: { midpoint: Vec3; direction: Vec3; quarter?: true };
+  /** True when this display edge is an open boundary edge incident to a single face (open sheet / surface). */
+  boundary?: true;
 }
 export interface DisplayMesh {
   /** World XYZ millimetres: native bodyMesh retains doubles; legacy display generators can retain floats. */
@@ -551,15 +553,18 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     const fs = facesOfEdge.get(e.edgeId) ?? [], pts: Vec3[] = [];
     for (let k = 0; k < e.points.length; k += 3) pts.push([e.points[k], e.points[k + 1], e.points[k + 2]]);
     if (fs.length === 1) readBoundary?.(e.edgeId, displayOf.get(fs[0])!, pts);
-    if (fs.length !== 2 || find(fs[0]) === find(fs[1])) continue; // a seam, or between merged coplanar faces
-    const faMesh = meshFace.get(fs[0])!, fbMesh = meshFace.get(fs[1])!;
+    const openBoundary = fs.length === 1 && brep.source.family !== 'band-surface';
+    if (!openBoundary && (fs.length !== 2 || find(fs[0]) === find(fs[1]))) continue; // a seam, or between merged coplanar faces
     let kept: number[] | null = null;
-    if (facetCrease && faMesh.kind === 'facet' && fbMesh.kind === 'facet') {
-      kept = facetCrease.keptSegments(fs[0], fs[1], e.points);
-      if (kept && kept.length === 0) continue; // smooth interior facet seam
-    } else {
-      const mid = pts[Math.floor(pts.length / 2)], na = normalAt(fs[0], mid), nb = normalAt(fs[1], mid);
-      if (!sharpCreaseEdges.has(e.edgeId) && na && nb && dot(na, nb) > CREASE_COS) continue; // tangent joint
+    if (!openBoundary) {
+      const faMesh = meshFace.get(fs[0])!, fbMesh = meshFace.get(fs[1])!;
+      if (facetCrease && faMesh.kind === 'facet' && fbMesh.kind === 'facet') {
+        kept = facetCrease.keptSegments(fs[0], fs[1], e.points);
+        if (kept && kept.length === 0) continue; // smooth interior facet seam
+      } else {
+        const mid = pts[Math.floor(pts.length / 2)], na = normalAt(fs[0], mid), nb = normalAt(fs[1], mid);
+        if (!sharpCreaseEdges.has(e.edgeId) && na && nb && dot(na, nb) > CREASE_COS) continue; // tangent joint
+      }
     }
     const emitSegments = (edgeIndex: number) => {
       if (kept) {
@@ -571,12 +576,16 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     const source = nativeEdges.get(e.edgeId)!, name = source.name ?? source.id;
     const straight = !kept && source.curve.degree === 1 && source.curve.controlPoints.length === 2;
     const nativeCircle = straight ? undefined : nativeCircleOf(source.curve);
-    const a = kept ? pts[kept[0]] : pts[0], z = kept ? pts[kept[kept.length - 1] + 1] : pts[pts.length - 1], dir = norm(sub(z, a)), fa = displayOf.get(fs[0])!, fb = displayOf.get(fs[1])!;
+    const a = kept ? pts[kept[0]] : pts[0], z = kept ? pts[kept[kept.length - 1] + 1] : pts[pts.length - 1], dir = norm(sub(z, a));
+    const fa = displayOf.get(fs[0])!, fb = openBoundary ? fa : displayOf.get(fs[1])!;
     // Pieces between the same two faces show as one edge: collinear straight pieces (grid vertices split
     // them), and curved pieces joined end to end (a circle in halves).
     const key = fa < fb ? fa * F + fb : fb * F + fa, same = byPair.get(key);
     let mate: DisplayEdge | undefined;
-    if (same) for (const d of same) if (straight ? d.straight && len(cross(norm(sub(d.b, d.a)), dir)) < 1e-9 && len(cross(sub(a, d.a), dir)) < 1e-6 : !d.straight && (near(d.a, a) || near(d.a, z) || near(d.b, a) || near(d.b, z))) { mate = d; break; }
+    if (same) for (const d of same) {
+      if (Boolean(d.boundary) !== openBoundary) continue;
+      if (straight ? d.straight && len(cross(norm(sub(d.b, d.a)), dir)) < 1e-9 && len(cross(sub(a, d.a), dir)) < 1e-6 : !d.straight && (near(d.a, a) || near(d.a, z) || near(d.b, a) || near(d.b, z))) { mate = d; break; }
+    }
     if (mate) {
       if (straight) {
         const ext = [mate.a, mate.b, a, z], d0 = norm(sub(mate.b, mate.a)), t = ext.map(p => dot(sub(p, mate.a), d0));
@@ -600,8 +609,8 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     }
     const axis = straight ? (['x', 'y', 'z'] as const).find((_, k) => Math.abs(Math.abs(dir[k]) - 1) < 1e-9) ?? null : null;
     const index = edges.length;
-    const made: DisplayEdge = { index, faces: [fa, fb], a, b: z, straight, axis, names: [name], ...(nativeCircle ? { nativeCircle } : {}) };
-    if (brep.source.family !== 'mesh' && fs.every(face => faceById.get(face)?.surface.kind === 'surface')) {
+    const made: DisplayEdge = { index, faces: [fa, fb], a, b: z, straight, axis, names: [name], ...(openBoundary ? { boundary: true } : {}), ...(nativeCircle ? { nativeCircle } : {}) };
+    if (!openBoundary && brep.source.family !== 'mesh' && fs.every(face => faceById.get(face)?.surface.kind === 'surface')) {
       made.nativeJoint = { edgeId: source.id, faces: [fs[0], fs[1]] };
     }
     if (nativePrism && nativeCircle && made.nativeJoint && fs.every(id => groups.get(find(id))?.length === 1)) {

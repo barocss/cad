@@ -57,7 +57,8 @@ export function commandLaunchContext({ command, ctx, doc, shownDoc, selection, h
   switch (command.id) {
     case 'bearing': return { ...ctx, doc: { ...ctx.doc, instances: doc.instances } };
     case 'align':
-    case 'distribute': {
+    case 'distribute':
+    case 'center-between-faces': {
       if (!ctx.instanceSelection?.length) return ctx;
       if (ctx.doc.instances === doc.instances && ctx.doc.mates === doc.mates
         && ctx.doc.instancePatterns === doc.instancePatterns

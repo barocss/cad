@@ -9,6 +9,24 @@ export * from './app/editCommand';
 export * from './app/measure';
 export * from './app/mass';
 export * from './app/fasteners';
+export {
+  awaitingAlignTarget,
+  awaitingCenterTarget,
+  awaitingSnapTarget,
+  snapTargetEndpoints,
+  type EdgeAnchor,
+  type SnapAxisLock,
+  type SnapMoveMode,
+  type SnapTargetSpec,
+} from './app/alignCommand';
+export {
+  edgeLoop,
+  boundaryEdgesOf,
+  selectEdgeLoop,
+  selectBoundaryEdges,
+  invertSelection,
+  applySelectCommand,
+} from './app/selectionTools';
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';

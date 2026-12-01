@@ -11888,7 +11888,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[APPROVAL_IS_THE_USERS]` | `team` | …: only the user moves a baseline |
 | `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
-| `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Replace inset source: … |
+| `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Snap Copy requires command initialization via commands.ts. |
 | `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
 | `[BAD_VALUE]` | `chat`, `engine` | … is a size above 0 mm |
 | `[BAD_VALUES]` | `chat`, `print`, `robot` | a wall t > 0, a voxel 0 < h ≤ t/2 and a drain Ø > 0 (t …, h …, drain …) |
@@ -12107,6 +12107,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[ROW_IN_USE]` | `engine` | … … … |
 | `[ROW_UNKNOWN]` | `engine` | no … … to remove (…: …) |
 | `[SECTION_TABLE]` | `frames` | … |
+| `[SECTION_VIEW_INPUT]` | `engine` | …: … |
 | `[SHEET_PICK]` | `app` | Select a sheet-metal body for Reflected body only. |
 | `[SHEET_VALUE]` | `app`, `engine` | Give the sheet a thickness and a bend radius above 0. |
 | `[SHELL_DISCONNECTED]` | `app` | … |
@@ -12241,6 +12242,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `drafts` | Features made from an image or a drawing, and their dimensions still to confirm |
 | `render` | The Render workspace's settings: appearances, lights, environment, camera, props, animation |
 | `inspectionViews` | Saved named inspection views (up to two display-only camera and stable body visibility subsets; never alters geometry, history, Render camera, assembly steps, or exports) |
+| `sectionViews` | Saved named section analysis views (mode, 1–6 planes, active toggle, and hatch preference; stripped by evaluation so geometry, history, and exports are unchanged) |
 
 ### Text recipe and font source
 
