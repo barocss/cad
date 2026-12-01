@@ -1,5 +1,6 @@
 import type { ToolShape } from '@barocss/cad-model/machining/camPackage';
 import type { CamOptions } from './camDisplay';
+import { camOmissionsOf, camStatusOmissionSuffix, formatCamRefusal } from './camOmissions';
 import type { CamState } from './camPreview';
 import { CAM_TOOL_NOSE_RINGS, CAM_TOOL_SECTORS } from './camToolGeometry';
 
@@ -7,18 +8,51 @@ import { CAM_TOOL_NOSE_RINGS, CAM_TOOL_SECTORS } from './camToolGeometry';
 // the document's machining stock and geometry, so Save and Open give the same preview. NOT FOR PRODUCTION stays shown.
 
 const KINDS: ToolShape['kind'][] = ['flat', 'ball', 'bull'];
+const MAX_INLINE_OMISSIONS = 3;
 const mm = (v: number, d = 3) => `${+v.toFixed(d)} mm`;
 
 export function CamPanel({ options, onOptions, state, reason }: {
   options: CamOptions; onOptions(patch: Partial<CamOptions>): void; state: CamState; reason?: string;
 }) {
-  const pkg = state.package, d = state.display, count = state.count ?? 0, setups = pkg?.setups ?? [];
+  const pkg = reason ? undefined : state.package, d = reason ? null : state.display, count = state.count ?? 0, setups = pkg?.setups ?? [];
+  const activeSetup = d?.setup ?? (setups.length > 0 ? setups[Math.min(options.setup, setups.length - 1)] : undefined);
+  const omissions = camOmissionsOf(pkg, activeSetup);
+  const statusSuffix = camStatusOmissionSuffix(omissions, activeSetup?.setup);
   const move = d && d.setup.moves[Math.min(Math.floor(d.progress), d.setup.moves.length - 1)];
   const tool = options.tool, setTool = (patch: Partial<NonNullable<CamOptions['tool']>> | null) => onOptions({ tool: patch ? { ...tool, ...patch } : undefined });
   return <div className="card" aria-label="CNC preview" style={{ padding: '6px 10px', maxWidth: 420 }}>
     {/* (G12d: the chip shown, the package's whole banner — what the preview is not — behind Details and as the chip's tip.) */}
     <div role="note"><span className="nfp-chip" title={pkg?.banner}>NOT FOR PRODUCTION</span> a display estimate, no G-code</div>
-    <div role="status">{reason ?? state.error ?? (state.stage !== 'ready' ? 'Pending · the current program is not ready' : `Move ${Math.min(count, Math.floor(d!.progress) + 1)} of ${count} · ${move?.kind ?? ''}`)}</div>
+    <div role="status">{reason ?? state.error ?? (state.stage !== 'ready' ? 'Pending · the current program is not ready' : `Move ${Math.min(count, Math.floor(d!.progress) + 1)} of ${count} · ${move?.kind ?? ''}${statusSuffix}`)}</div>
+    {omissions.hasActiveOmissions && <div className="cam-omissions" role="alert" data-cam-omissions>
+      {omissions.activeRefusals.length > 0 && <>
+        <div className="cam-omissions-title">
+          {omissions.activeRefusals.length} operation{omissions.activeRefusals.length === 1 ? '' : 's'}{' '}
+          {activeSetup ? `skipped in ${activeSetup.setup}` : 'refused'}
+        </div>
+        <ul className="cam-omissions-list">
+          {omissions.activeRefusals.slice(0, MAX_INLINE_OMISSIONS).map((r, i) => (
+            <li key={`${r.setup}:${r.feature}:${r.code}:${i}`}>{formatCamRefusal(r)}</li>
+          ))}
+        </ul>
+        {omissions.activeRefusals.length > MAX_INLINE_OMISSIONS && (
+          <div className="cam-omissions-more">+{omissions.activeRefusals.length - MAX_INLINE_OMISSIONS} more in Details</div>
+        )}
+      </>}
+      {omissions.skipped.length > 0 && <>
+        <div className="cam-omissions-title">
+          {omissions.skipped.length} feature{omissions.skipped.length === 1 ? '' : 's'} not machined
+        </div>
+        <ul className="cam-omissions-list">
+          {omissions.skipped.slice(0, MAX_INLINE_OMISSIONS).map((s, i) => (
+            <li key={`${s.feature}:${i}`}>{s.feature}: {s.why}</li>
+          ))}
+        </ul>
+        {omissions.skipped.length > MAX_INLINE_OMISSIONS && (
+          <div className="cam-omissions-more">+{omissions.skipped.length - MAX_INLINE_OMISSIONS} more in Details</div>
+        )}
+      </>}
+    </div>}
     {setups.length > 0 && <label>Setup <select aria-label="CNC setup" value={Math.min(options.setup, setups.length - 1)} onChange={e => onOptions({ setup: Number(e.target.value), progress: 0 })}>
       {setups.map((s, i) => <option key={s.setup} value={i}>{s.setup} · {s.moves.length} moves</option>)}</select></label>}
     <div><label>Progress <input aria-label="CNC progress" type="range" min={0} max={count} step={0.05} value={Math.min(options.progress, count)} disabled={!count || !!reason}
@@ -37,8 +71,10 @@ export function CamPanel({ options, onOptions, state, reason }: {
       </>}
     </div>
     {d && <div role={d.removal.overcutCells ? 'alert' : undefined}>{d.removal.overcutCells
-      ? `Overcut: ${d.removal.overcutCells} cells, ${d.removal.overcutVolume.toFixed(1)} mm³ cut from the part (red)`
-      : 'No overcut: the tool stays out of the part (to the field\'s resolution)'}</div>}
+      ? `Overcut on computed paths: ${d.removal.overcutCells} cells, ${d.removal.overcutVolume.toFixed(1)} mm³ cut from the part (red)`
+      : omissions.hasActiveOmissions
+        ? 'No overcut on computed paths (skipped operations not machined; to the field\'s resolution)'
+        : 'No overcut on computed paths (to the field\'s resolution)'}</div>}
     {/* (G12c: compact — the colours as chips; the tool, the removal's terms and the limits behind Details.) */}
     <div className="legend-chips"><span className="legend-chip"><i style={{ background: '#e0a030' }} />stock left</span><span className="legend-chip"><i style={{ background: '#f02120' }} />cut below the part</span><span className="legend-chip"><i style={{ background: '#9aa0a8' }} />the part</span></div>
     <details className="panel-details"><summary>Details</summary>
@@ -46,8 +82,18 @@ export function CamPanel({ options, onOptions, state, reason }: {
     {pkg && <div>Tool {pkg.tool.kind} Ø{+pkg.tool.diameter.toFixed(3)} · corner {+pkg.tool.cornerRadius.toFixed(3)} · flute {+pkg.tool.fluteLength.toFixed(3)} · shank Ø{+pkg.tool.shankDiameter.toFixed(3)} ({pkg.tool.basis.shape === 'given' ? 'given' : 'estimated'}; the shank's length shown as one diameter, an estimate; no holder)</div>}
     {d && <div>Removed {d.removal.removedVolume.toFixed(1)} mm³ (a grid estimate) · grid {d.removal.nx} × {d.removal.ny} at {mm(d.removal.cellPitch)} · samples every {mm(d.removal.sampleSpacing)} · ±{mm(d.removal.lateralUncertainty)} across
       {'kind' in pkg!.stock && <> · stock {pkg!.stock.kind}</>} · safe Z {mm(d.setup.safeZ.value, 2)} (an estimate)</div>}
-    {pkg && pkg.skipped.length > 0 && <details><summary>{pkg.skipped.length} feature{pkg.skipped.length === 1 ? '' : 's'} not machined</summary>
-      <ul>{pkg.skipped.map((s, i) => <li key={i}>{s.feature}: {s.why}</li>)}</ul></details>}
+    {omissions.allRefusals.length > 0 && <div className="cam-details-list" data-cam-refusals-detail>
+      <div>Refused operations ({omissions.allRefusals.length})</div>
+      <ul>{omissions.allRefusals.map((r, i) => <li key={`${r.setup}:${r.feature}:${r.code}:${i}`}>{formatCamRefusal(r)}</li>)}</ul>
+    </div>}
+    {omissions.skipped.length > 0 && <div className="cam-details-list" data-cam-skipped-detail>
+      <div>Features not machined ({omissions.skipped.length})</div>
+      <ul>{omissions.skipped.map((s, i) => <li key={`${s.feature}:${i}`}>{s.feature}: {s.why}</li>)}</ul>
+    </div>}
+    {omissions.setupNotes.length > 0 && <div className="cam-details-list" data-cam-notes-detail>
+      <div>Setup notes ({omissions.setupNotes.length})</div>
+      <ul>{omissions.setupNotes.map((note, i) => <li key={i}>{note}</li>)}</ul>
+    </div>}
     <div className="muted" style={{ fontSize: 11 }}>Amber: stock left (cells cut only where the tool reaches them whole) · red: cut below the part's surface (more than 0.01 mm) · grey: the part · paths: rapid blue, feed green, plunge red, ramp yellow, retract violet; done paths bright.
       Tool mesh {CAM_TOOL_SECTORS} sectors, {CAM_TOOL_NOSE_RINGS} nose rings. One setup at a time from the whole stock; no undercuts, holder collision, speeds or feeds.</div>
     </details>

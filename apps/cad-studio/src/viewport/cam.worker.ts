@@ -3,6 +3,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { CamHeightfield, camPartMeshes } from './camHeightfield';
 import type { CamDisplay, CamOptions } from './camDisplay';
+import { camNoMovesMessage } from './camOmissions';
 import { collectCamRemovalTransferables } from '../workers/transferables';
 
 // G23 CNC (G-R3, from Codex's source 5c9f861f): the Model's CAM package for the current source, and the selected
@@ -46,7 +47,7 @@ function run(job: CamRequest): void {
     info = cached;
     if ('refused' in info.stock) throw new Error(`${info.stock.refused.code}: ${info.stock.refused.message}`);
     const setup = info.setups[job.setup];
-    if (!setup) throw new Error(info.setups.length ? 'The selected CNC setup is unavailable; choose one of the setups given.' : 'The Model gave no CNC moves for this part. Read the skipped-feature reasons.');
+    if (!setup) throw new Error(info.setups.length ? 'The selected CNC setup is unavailable; choose one of the setups given.' : camNoMovesMessage(info));
     if (!setup.moves.length) throw new Error('The selected CNC setup has no moves.');
     const currentField = `${packageKey}|${job.setup}|${job.cellPitch}`;
     if (!field || currentField !== fieldKey) { field = new CamHeightfield(info.stock, setup, info.tool, job.cellPitch, camPartMeshes(held.doc, held.bodies)); fieldKey = currentField; }
