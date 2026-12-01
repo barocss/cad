@@ -52,7 +52,7 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
   const freedomText = (id: string) => {
     if (instances.find(i => i.id === id)?.grounded) return 'fixed in place';
     const f = assembly.freedom[id];
-    if (!f) return 'placed by its numbers (no mate moves it)';
+    if (!f) return mates.some(m => m.b.part.split('/')[0] === id) ? 'unsolved (mate conflict)' : 'placed by its numbers (no mate moves it)';
     if (!f.turns && !f.slides) return 'fully placed by its mates';
     const n = (k: number, word: string) => k ? `${k} ${word}${k > 1 ? 's' : ''}` : '';
     return 'free: ' + [n(f.slides, 'slide'), n(f.turns, 'turn')].filter(Boolean).join(' · ');
@@ -87,6 +87,16 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
         </details>
         <div className="flex flex-wrap gap-1"><Button variant="ghost" onClick={assembly.cancel}>Cancel</Button></div>
       </div>}
+      {!draft && problems.length > 0 && (
+        <div className="hud-error" role="status" aria-label="Mate conflicts" style={{ marginBottom: 8 }}>
+          <div className="hud-error-title">{problems.length} mate conflict{problems.length > 1 ? 's' : ''}</div>
+          {problems.map(p => {
+            const idx = mates.findIndex(m => m.id === p.mate);
+            const label = idx >= 0 ? mateLabel(mates[idx], idx) : p.mate;
+            return <div key={p.mate} style={{ marginTop: 4 }}><b>{label}</b>: {p.reason}</div>;
+          })}
+        </div>
+      )}
       {mates.map((m, i) => {
         const p = problemOf(m.id);
         return <button key={m.id} className={'ol mate' + (sel?.id === m.id ? ' sel' : '')} style={p ? { color: 'var(--warn)' } : undefined}

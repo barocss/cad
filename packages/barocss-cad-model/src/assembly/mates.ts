@@ -362,12 +362,59 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   let hinge: Vec3 | null = frame ? null : dirs.length ? unit(dirs[0].v) : null;
   // Free turns: none once the rotation is fixed, one about the hinge, two when an angle alone holds it.
   let turns = frame ? 0 : dirs.length ? 1 : 3;
+  // Coupled parallel concentric axes: two non-coaxial parallel axes fix the turn around their shared axis
+  // (e.g. a two-hole bracket on two pins), or report the exact axis-spacing contradiction.
+  const axialRefused: Term[] = [];
+  let axialFixedBy: Mate[] | null = null;
+  if (!frame && hinge) {
+    const acceptedSet = new Set(accepted);
+    const axials = terms.filter(t => acceptedSet.has(t) && t.mate.kind === 'concentric' && t.fixed.kind === 'cylinder' && t.moving.kind === 'cylinder');
+    if (axials.length >= 2) {
+      const hingeAxis = hinge;
+      const anchor = axials[0];
+      const projPerp = (v: Vec3): Vec3 => sub(v, mul(hingeAxis, dot(v, hingeAxis)));
+      for (const other of axials.slice(1)) {
+        const dA = projPerp(sub(other.fixed.point, anchor.fixed.point));
+        const dB = projPerp(apply(R, sub(other.moving.point, anchor.moving.point)));
+        const lenA = len(dA), lenB = len(dB);
+        if (Math.abs(lenA - lenB) > POS_TOL) {
+          problems.push({ mate: other.mate.id, reason: `Conflicts with ${label(anchor.mate)}: the two axes on ${partName} are ${fmtNum(lenB)} mm apart, but their partner axes are ${fmtNum(lenA)} mm apart.` });
+          axialRefused.push(other);
+          const idx = accepted.indexOf(other);
+          if (idx >= 0) accepted.splice(idx, 1);
+          const dirIdx = dirs.findIndex(d => d.mate === other.mate);
+          if (dirIdx >= 0) dirs.splice(dirIdx, 1);
+          continue;
+        }
+        if (lenA > POS_TOL) {
+          if (!frame) {
+            const uB = unit(dB), uA = unit(dA);
+            const phi = Math.atan2(dot(hingeAxis, cross(uB, uA)), dot(uB, uA));
+            R = matMul(axisAngle(hingeAxis, phi), R);
+            frame = R; hinge = null; turns = 0;
+            axialFixedBy = [anchor.mate, other.mate];
+          } else {
+            const off = len(sub(dB, dA));
+            if (off > POS_TOL) {
+              const by = (axialFixedBy ?? [anchor.mate]).map(label).join(' and ');
+              problems.push({ mate: other.mate.id, reason: `Conflicts with ${by}: they hold ${partName} ${fmtNum(off)} mm from where this mate puts it.` });
+              axialRefused.push(other);
+              const idx = accepted.indexOf(other);
+              if (idx >= 0) accepted.splice(idx, 1);
+              const dirIdx = dirs.findIndex(d => d.mate === other.mate);
+              if (dirIdx >= 0) dirs.splice(dirIdx, 1);
+            }
+          }
+        }
+      }
+    }
+  }
   for (const term of angles) {
     // An angle: the moving normal at `angle` to the partner's (opposed); a tangent: the axis square to the face's normal.
     const dirOf = (f: MateFace) => f.kind === 'plane' ? f.normal : (f as Cylinder).axis;
     const u = dirOf(term.moving), n = dirOf(term.fixed);
     const w = term.mate.kind === 'angle' && !planesAligned(term.mate) ? mul(n, -1) : n, c = term.mate.kind === 'angle' ? Math.cos((term.mate.angle ?? 0) * DEG) : 0, a = apply(R, u);
-    const fixedBy = dirs.map(d => label(d.mate)).filter((x, i, all) => all.indexOf(x) === i).join(' and ') || 'the angle before it';
+    const fixedBy = (axialFixedBy ?? dirs.map(d => d.mate)).map(label).filter((x, i, all) => all.indexOf(x) === i).join(' and ') || 'the angle before it';
     if (frame) {
       if (Math.abs(dot(a, w) - c) > DIR_TOL) problems.push({ mate: term.mate.id, reason: `Conflicts with ${fixedBy}: they hold this face of ${partName} at ${fmtNum(degBetween(dot(a, w)))}° to its partner.` });
       else accepted.push(term);
@@ -378,7 +425,7 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
       const k = cross(a, w), s = len(k);
       const axis = s > 1e-12 ? mul(k, 1 / s) : perpendiculars(a)[0];
       R = matMul(axisAngle(axis, Math.acos(Math.max(-1, Math.min(1, dot(a, w)))) - Math.acos(Math.max(-1, Math.min(1, c)))), R);
-      hinge = w; turns = 2; accepted.push(term); continue;
+      hinge = w; turns = Math.abs(c) > 1 - 1e-12 ? 1 : 2; accepted.push(term); continue;
     }
     // A cos φ + B sin φ = C for the turn φ about the hinge.
     const along = mul(hinge, dot(a, hinge)), across = sub(a, along);
@@ -397,10 +444,13 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   }
   // 2. Position: each mate asks g·t = h along one direction (flat faces) or two (an axis); the move is the
   // smallest from where the part stands. A mate whose demand the earlier ones already fix differently is refused.
+  // Restore authored order so earlier mates hold priority over later conflicting ones regardless of axis-sense sorting.
   accepted.push(...terms.filter(t => t.fixed.kind === 'sphere' || t.moving.kind === 'sphere'));
+  const acceptedForPos = new Set(accepted);
+  const ordered = terms.filter(t => acceptedForPos.has(t));
   const t0: Vec3 = [...inst.position] as Vec3;
   const basis: { q: Vec3; s: number }[] = [], refused: Term[] = [];
-  for (const term of accepted) {
+  for (const term of ordered) {
     const added: { q: Vec3; s: number }[] = [];
     let off = 0;
     for (const { g, h } of rowsOf(term, R)) {
@@ -412,13 +462,13 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     }
     if (!off) { basis.push(...added); continue; }
     refused.push(term);
-    const before = accepted.slice(0, accepted.indexOf(term)).map(x => label(x.mate));
+    const before = ordered.slice(0, ordered.indexOf(term)).filter(x => !refused.includes(x) && rowsOf(x, R).length > 0).map(x => label(x.mate));
     problems.push({ mate: term.mate.id, reason: `Conflicts with ${before.length ? before.join(' and ') : 'the mates before it'}: they hold ${partName} ${fmtNum(off)} mm from where this mate puts it.` });
   }
   // Round-to-round tangents: the axes a fixed distance apart, met by the smallest move the linear mates allow.
   let t = basis.reduce((acc, b) => add(acc, mul(b.q, b.s)), t0);
   const held = basis.map(b => b.q);
-  const rounds = accepted.filter(roundPair);
+  const rounds = ordered.filter(roundPair);
   let roundHolds = 0; // directions the round tangents take (each one, a wedge two)
   // Two of them on parallel axes, with nothing else holding the part across them: wedged against both.
   if (rounds.length >= 2) {
@@ -435,12 +485,12 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     if ('t' in r) { t = r.t; roundHolds += r.holds; continue; }
     refused.push(term);
     // What holds it: every mate placed by position before it (the linear ones, and earlier round ones).
-    const before = accepted.filter(x => x !== term && !refused.includes(x) && (!roundPair(x) || accepted.indexOf(x) < accepted.indexOf(term))).map(x => label(x.mate));
+    const before = ordered.filter(x => x !== term && !refused.includes(x) && (!roundPair(x) || ordered.indexOf(x) < ordered.indexOf(term)) && (roundPair(x) || rowsOf(x, R).length > 0)).map(x => label(x.mate));
     problems.push({ mate: term.mate.id, reason: `Conflicts with ${before.length ? before.join(' and ') : 'the mates before it'}: they hold ${partName} so the axes can only be ${r.range} apart, not ${fmtNum(r.want)} mm.` });
   }
-  // A mate refused for its position gives up its direction too: solve again without it.
-  if (refused.length) {
-    const again = solveOne(inst, accepted.filter(x => !refused.includes(x)), label, partName);
+  // A mate refused for its position (or parallel axis spacing) gives up its direction too: solve again without it.
+  if (refused.length || axialRefused.length) {
+    const again = solveOne(inst, ordered.filter(x => !refused.includes(x)), label, partName);
     return { R: again.R, t: again.t, problems: [...problems, ...again.problems], freedom: again.freedom };
   }
   return { R, t, problems, freedom: { turns, slides: Math.max(0, 3 - basis.length - roundHolds) } };
