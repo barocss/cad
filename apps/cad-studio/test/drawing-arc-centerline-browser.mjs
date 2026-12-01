@@ -126,6 +126,7 @@ await f.run(async () => {
   await f.page.locator('g.arc-centerline[data-arc-centerline="ac1"] path').waitFor();
   await f.page.locator('[aria-label="Curved centerlines"]').filter({ hasText: 'R12' }).waitFor();
   await wait(() => document.querySelectorAll('[data-arc-centerline-source] path').length === 2);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF curved centerline compatibility' }).count(), 1);
   await f.snapshot('01-placed-r12');
 

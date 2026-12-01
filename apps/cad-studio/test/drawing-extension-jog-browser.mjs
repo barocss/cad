@@ -92,6 +92,7 @@ await f.run(async () => {
   // 1 dim line + 5 bent ext lines on A + 1 straight ext line on B = 7 lines
   assert.equal(await dimLineCount('d1'), 7);
   assert.equal(await dimLineCount('d2'), 3);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF extension jog compatibility' }).count(), 1);
   await f.page.locator('[data-jog-handle="d1"]').waitFor();
   await f.snapshot('01-jog-a-4mm');

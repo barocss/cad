@@ -105,6 +105,7 @@ await f.run(async () => {
   await f.page.mouse.click(placePt.x, placePt.y);
   await wait(() => window.__studioDoc?.drawing?.dimensions?.length === 1);
   await f.page.locator('g.dimension[data-dim="d1"] text').filter({ hasText: /^Ø12$/ }).waitFor();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF cylinder diameter compatibility' }).count(), 1);
   const placedDoc = await f.doc();
   assert.equal(placedDoc.drawing.dimensions[0].kind, 'cylinder-diameter');

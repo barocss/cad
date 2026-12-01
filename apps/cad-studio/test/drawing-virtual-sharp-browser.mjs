@@ -105,6 +105,7 @@ await f.run(async () => {
   await wait(() => window.__studioDoc?.drawing?.virtualSharps?.length === 1);
   await wait(() => document.querySelectorAll('g.virtual-sharp[data-virtual-sharp="vs1"] line').length === 2);
   await f.page.locator('[aria-label="Virtual sharps"]').filter({ hasText: '(30, 20)' }).waitFor();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF virtual sharp compatibility' }).count(), 1);
 
   // Place linear horizontal 30 and vertical 20 dimensions to virtual sharp (30, 20)

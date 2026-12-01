@@ -120,6 +120,7 @@ await f.run(async () => {
   await f.page.mouse.click(placeMax.x, placeMax.y);
   await wait(() => window.__studioDoc?.drawing?.dimensions?.length === 2);
   await f.page.locator('g.dimension[data-dim="d2"] text').filter({ hasText: /^40$/ }).waitFor();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF circle separation compatibility' }).count(), 1);
   const placedDoc = await f.doc();
   assert.equal(placedDoc.drawing.dimensions[0].kind, 'circle-separation');

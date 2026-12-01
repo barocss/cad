@@ -98,6 +98,7 @@ await f.run(async () => {
       && ht.members[1].xText === '-5' && ht.members[1].yText === '5'
       && ht.members[2].xText === '10' && ht.members[2].yText === '20';
   });
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF hole table compatibility' }).count(), 1);
   await f.snapshot('01-hole-table-created');
 

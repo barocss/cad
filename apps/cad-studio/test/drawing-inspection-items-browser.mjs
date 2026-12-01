@@ -118,6 +118,7 @@ await f.run(async () => {
   });
   assert.equal(await f.page.locator('g.inspection-item[data-inspection-item="ii1"]').count(), 1);
   assert.equal(await f.page.locator('g.inspection-item[data-inspection-item="ii2"]').count(), 1);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF inspection item compatibility' }).count(), 1);
   await f.snapshot('01-inspection-items-multisheet');
 

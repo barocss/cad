@@ -114,6 +114,23 @@ export async function createFlow(options) {
   f.sketchPanel = () => f.page.getByRole('complementary', { name: 'Sketch', exact: true });
   /** The Extrude HUD dialog. */
   f.hud = () => f.page.getByRole('dialog', { name: 'Extrude', exact: true });
+  /** Semantic AuditDisclosure locator by `data-cad-audit-id`. */
+  f.cadAudit = auditId => f.page.locator(`[data-cad-audit-id="${auditId}"]`);
+  /** Ensure an AuditDisclosure is expanded before asserting its inner notes/details. */
+  f.openAudit = async auditId => {
+    const disclosure = f.cadAudit(auditId);
+    await disclosure.waitFor();
+    const isOpen = await disclosure.evaluate(el => el.tagName === 'DETAILS' && el.open);
+    if (!isOpen) await disclosure.locator(':scope > summary').click();
+    return disclosure;
+  };
+  /** Read machine-readable `data-cad-compat` IDs (works even while collapsed). */
+  f.cadCompat = auditId => f.page.evaluate(id => {
+    const raw = document.querySelector(`[data-cad-audit-id="${id}"]`)?.getAttribute('data-cad-compat') ?? '';
+    return raw ? [...new Set(raw.split(',').map(s => s.trim()).filter(Boolean))].sort() : [];
+  }, auditId);
+  /** Read machine-readable `data-cad-status` from the first element matching `selector`. */
+  f.cadStatus = selector => f.page.evaluate(sel => document.querySelector(sel)?.getAttribute('data-cad-status') ?? null, selector);
 
   // Document and body reads.
   /** The document in JSON form (a key holding undefined is absent, as in a saved file). */

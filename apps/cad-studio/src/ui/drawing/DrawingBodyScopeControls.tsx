@@ -3,6 +3,9 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { changeDrawingScope, checkDrawingBodyOwner } from '@barocss/cad-model/drawing/scope';
 import type { DrawingBodyChoices } from './bodyScopeChoices';
+import { AuditDisclosure } from '../AuditDisclosure';
+import { InfoTip } from '../InfoTip';
+import { cadContractAttrs } from '../cadContract';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 
@@ -15,10 +18,15 @@ export function DrawingBodyScopeControls({ state, sourceDoc, settings, onChange,
   const current = choice?.owner === state.owner && choice.doc === sourceDoc && choice.settings === settings ? choice : null;
   const selected = settings.scope?.kind === 'part' ? settings.scope.body : undefined;
   const ready = state.ready && state.doc === sourceDoc;
-  return <details aria-label="Drawing body scope">
-    <summary>Drawing body scope</summary>
-    <p>One current base-part native solid from an Extrude or Revolve output. Single sheet, ordinary views only. Other bodies and instances are excluded; viewport hide and selection are not adopted.</p>
-    <div role="status">{selected ? `Drawing only ${selected.key} (${selected.feature}, ${selected.kind}).` : 'Drawing the existing whole-part scope.'}{!ready && ' Waiting for current native outputs.'}</div>
+  return <AuditDisclosure auditId="drawing-body-scope" kind="scope" ariaLabel="Drawing body scope" summary="Drawing body scope">
+    <div className="cad-scope-row" role="status" {...cadContractAttrs({ scope: selected ? `body:${selected.key}` : 'whole-part', status: ready ? 'ready' : 'busy' })}>
+      <span>{selected ? `Body: ${selected.key} (${selected.feature}, ${selected.kind})` : 'Scope: Whole base part'}{!ready && ' · Updating…'}</span>
+      <InfoTip
+        title="Single-body scope"
+        desc="Single-sheet Extrude/Revolve solid only; other bodies and viewport hide are excluded."
+        auditId="drawing-body-scope-help"
+      />
+    </div>
     {selected && <Button variant="ghost" onClick={() => {
       const now = live.current;
       if (now.sourceDoc !== sourceDoc || now.settings !== settings) { onRefused('The drawing source changed. Try again.'); return; }
@@ -41,5 +49,5 @@ export function DrawingBodyScopeControls({ state, sourceDoc, settings, onChange,
         if (onChange(next)) { setChoice(null); onChanged(); }
       } catch (cause) { onRefused(cause instanceof Error ? cause.message : String(cause)); }
     }}>Use body for drawing</Button>
-  </details>;
+  </AuditDisclosure>;
 }
