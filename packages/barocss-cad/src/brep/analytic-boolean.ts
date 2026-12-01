@@ -2560,6 +2560,17 @@ function seamHalves(group: readonly Piece[], spans: readonly (readonly [number, 
 }
 
 // ---- stitching ---------------------------------------------------------------------------------------
+function hypotWithin3(dx: number, dy: number, dz: number, eps: number): boolean {
+  if (dx === 0 && dy === 0 && dz === 0) return eps >= 0;
+  const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, az = dz < 0 ? -dz : dz;
+  if (ax > eps || ay > eps || az > eps) return false;
+  if (eps > 1e-100 && eps < 1e100) {
+    const d2 = dx * dx + dy * dy + dz * dz, eps2 = eps * eps;
+    if (d2 < eps2 * 0.9999999999) return true;
+    if (d2 > eps2 * 1.0000000001) return false;
+  }
+  return Math.hypot(dx, dy, dz) <= eps;
+}
 class PointSet3 {
   readonly points: P3[] = []; private readonly grid = new Map<number, number[]>(); private readonly cell: number;
   constructor(readonly eps: number) { this.cell = eps * 16; }
@@ -2574,16 +2585,16 @@ class PointSet3 {
     if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && z0 === 0 && z1 === 0) {
       const g = this.grid.get(hashCell3(gx, gy, gz));
       if (g) for (let k = 0; k < g.length; k++) {
-        const v = g[k], q = P[v], dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
-        if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.abs(dz) <= eps && Math.hypot(dx, dy, dz) <= eps) return v;
+        const v = g[k], q = P[v];
+        if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
       }
       return -1;
     }
     for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) for (let m = z0; m <= z1; m++) {
       const g = this.grid.get(hashCell3(gx + i, gy + j, gz + m));
       if (g) for (let k = 0; k < g.length; k++) {
-        const v = g[k], q = P[v], dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
-        if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.abs(dz) <= eps && Math.hypot(dx, dy, dz) <= eps) return v;
+        const v = g[k], q = P[v];
+        if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
       }
     }
     return -1;
@@ -2599,8 +2610,8 @@ class PointSet3 {
       const g = this.grid.get(key);
       if (g) {
         for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = P[v], dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
-          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.abs(dz) <= eps && Math.hypot(dx, dy, dz) <= eps) return v;
+          const v = g[k], q = P[v];
+          if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
         }
         const v = P.length; P.push(p); g.push(v); return v;
       }
@@ -2939,25 +2950,49 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     if (rs.length !== L.length || rs.some((r, i) => r.length !== L[i].length)) { frozenAt[pi] = null; return rs; }
     return [];
   });
-  // (Frozen faces' vertices go in as their pieces come, at their input points.)
+  // (Frozen faces' vertices go in as their pieces come, at their input points. Non-frozen curve endpoint IDs are cached
+  // in ringEnds so alias merging and loop building avoid redundant startOf/endOf + PointSet3.find calls.)
   const addedVertex = new Map<Brep, Set<string>>();
-  rings.forEach((ps, pi) => {
+  const ringEnds: (Int32Array[] | null)[] = new Array(rings.length);
+  for (let pi = 0; pi < rings.length; pi++) {
     const z = frozenAt[pi];
     if (z) {
+      ringEnds[pi] = null;
       const R = records(z.brep); let seen = addedVertex.get(z.brep); if (!seen) { seen = new Set(); addedVertex.set(z.brep, seen); }
       for (const loop of frozenLoops(z)) for (const c of loop) for (const v of R.edges.get(c.edge)!.vertices) if (!seen.has(v)) { seen.add(v); set.add(R.vertices.get(v)!.point as P3); }
-      return;
+      continue;
     }
-    for (const ring of ps) for (const k of ring) { set.add(startOf(k)); set.add(endOf(k)); }
-  });
+    const ps = rings[pi];
+    const re: Int32Array[] = new Array(ps.length);
+    for (let ri = 0; ri < ps.length; ri++) {
+      const ring = ps[ri], ev = new Int32Array(ring.length * 2);
+      for (let ki = 0; ki < ring.length; ki++) {
+        const k = ring[ki];
+        ev[ki * 2] = set.add(startOf(k));
+        ev[ki * 2 + 1] = set.add(endOf(k));
+      }
+      re[ri] = ev;
+    }
+    ringEnds[pi] = re;
+  }
   const P = set.points;
   // Consecutive pieces of one ring meet at one vertex: a traced curve's end lands within its tracing
   // tolerance of the exact curve it meets, more loosely than vertices merge.
-  const alias = P.map((_, i) => i), canon = (i: number): number => { while (alias[i] !== i) i = alias[i] = alias[alias[i]]; return i; };
-  for (const ps of rings) for (const ring of ps) ring.forEach((k, i) => {
-    const n = ring[(i + 1) % ring.length], a = canon(set.find(endOf(k))), b = canon(set.find(startOf(n)));
-    if (a !== b && len(sub(P[a], P[b])) <= marchTol) alias[b] = a;
-  });
+  const alias = new Int32Array(P.length);
+  for (let i = 0; i < P.length; i++) alias[i] = i;
+  const canon = (i: number): number => { while (alias[i] !== i) i = alias[i] = alias[alias[i]]; return i; };
+  for (let pi = 0; pi < rings.length; pi++) {
+    const re = ringEnds[pi];
+    if (!re) continue;
+    for (let ri = 0; ri < re.length; ri++) {
+      const ev = re[ri], rLen = ev.length >> 1;
+      for (let i = 0; i < rLen; i++) {
+        const nextI = i + 1 < rLen ? i + 1 : 0;
+        const a = canon(ev[i * 2 + 1]), b = canon(ev[nextI * 2]);
+        if (a !== b && len(sub(P[a], P[b])) <= marchTol) alias[b] = a;
+      }
+    }
+  }
   const vertexOf = (x: P3) => canon(set.find(x));
   // Split at every vertex lying on a curve (T-junctions between neighbouring pieces).
   const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<number, number[]>();
@@ -2969,15 +3004,28 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   let piece = -1, collapsed = 0;
   const EDGE_KEY_STRIDE = 67108864;
   const edgeOf = (k: Curve3, a: number, b: number) => {
-    const mid = midOf(k), lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
+    const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
     // The same curve from either face: a parametric piece's midpoint depends on the face that
     // parametrized it, so it is looked for on the other copy rather than compared.
     // A traced curve is within its tracing tolerance of the exact one it copies.
-    const loose = (x: Curve3) => x.kind === 'param' && !x.exact;
-    let e = list ? list.find(i => { const ek = edgeCurveOf(edges[i]), eps = loose(k) || loose(ek) ? marchTol : curveSnapTol; return len(sub(edgeMidOf(edges[i]), mid)) <= eps || onCurve(ek, mid, eps) !== null; }) : undefined;
-    if (e === undefined) {
+    let e = -1;
+    let mid: P3 | undefined;
+    if (list !== undefined) {
+      const kLoose = k.kind === 'param' && !k.exact;
+      for (let li = 0; li < list.length; li++) {
+        const i = list[li], ek = edgeCurveOf(edges[i]);
+        const eps = kLoose || (ek.kind === 'param' && !ek.exact) ? marchTol : curveSnapTol;
+        if (mid === undefined) mid = midOf(k);
+        const em = edgeMidOf(edges[i]);
+        if (hypotWithin3(em[0] - mid[0], em[1] - mid[1], em[2] - mid[2], eps) || onCurve(ek, mid, eps) !== null) {
+          e = i;
+          break;
+        }
+      }
+    }
+    if (e < 0) {
       e = edges.length;
-      edges.push({ id: `${id}_e${e}`, k, v: [a, b], mid, by: piece });
+      edges.push(mid !== undefined ? { id: `${id}_e${e}`, k, v: [a, b], mid, by: piece } : { id: `${id}_e${e}`, k, v: [a, b], by: piece });
       if (list) list.push(e); else between.set(key, [e]);
     } else if (edges[e].by === piece && (k.kind === 'param' || edgeCurveOf(edges[e]).kind === 'param')) collapsed++;
     return { edge: edges[e].id, sense: (edges[e].v[0] === a ? 'forward' : 'reversed') as 'forward' | 'reversed', index: e };
@@ -2999,14 +3047,43 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   });
   // (Only the vertices in a curve's box can lie on it: a 3D point BVH over P, so flat/elongated bodies are O(log V).)
   const vertexBvh = buildVertexBvh(P), nearHits: number[] = [];
-  const loops = rings.map((ps, pi) => frozenAt[pi] ? frozenLoops(frozenAt[pi]!).map(loop => loop.map(c => { const i = frozenEdge.get(frozenAt[pi]!.brep)!.get(c.edge)!; return { edge: edges[i].id, sense: c.sense, index: i }; })) : (piece = pi, ps).map(ring => ring.flatMap(k => {
-    const a = vertexOf(startOf(k)), b = vertexOf(endOf(k)), stops = [{ t: 0, v: a }];
-    for (const v of nearCurve(vertexBvh, k, tol, nearHits)) { if (v === a || v === b || alias[v] !== v) continue; const t = onCurve(k, P[v], tol); if (t !== null) stops.push({ t, v }); }
-    stops.sort((x, y) => x.t - y.t); stops.push({ t: 1, v: b });
-    const out: ReturnType<typeof edgeOf>[] = [];
-    for (let i = 0; i + 1 < stops.length; i++) if (stops[i].v !== stops[i + 1].v) out.push(edgeOf(part(k, stops[i].t, stops[i + 1].t, P[stops[i].v], P[stops[i + 1].v]), stops[i].v, stops[i + 1].v));
-    return out;
-  })));
+  const loops = rings.map((ps, pi) => {
+    const z = frozenAt[pi];
+    if (z) {
+      const fMap = frozenEdge.get(z.brep)!;
+      return frozenLoops(z).map(loop => loop.map(c => { const i = fMap.get(c.edge)!; return { edge: edges[i].id, sense: c.sense, index: i }; }));
+    }
+    piece = pi;
+    const re = ringEnds[pi]!;
+    return ps.map((ring, ri) => {
+      const ev = re[ri];
+      const out: ReturnType<typeof edgeOf>[] = [];
+      for (let ki = 0; ki < ring.length; ki++) {
+        const k = ring[ki], a = canon(ev[ki * 2]), b = canon(ev[ki * 2 + 1]);
+        const hits = nearCurve(vertexBvh, k, tol, nearHits);
+        let stops: { t: number; v: number }[] | null = null;
+        for (let hi = 0; hi < hits.length; hi++) {
+          const v = hits[hi];
+          if (v === a || v === b || alias[v] !== v) continue;
+          const t = onCurve(k, P[v], tol);
+          if (t !== null) {
+            if (stops === null) stops = [{ t: 0, v: a }];
+            stops.push({ t, v });
+          }
+        }
+        if (stops === null) {
+          if (a !== b) out.push(edgeOf(part(k, 0, 1, P[a], P[b]), a, b));
+        } else {
+          stops.sort((x, y) => x.t - y.t);
+          stops.push({ t: 1, v: b });
+          for (let i = 0; i + 1 < stops.length; i++) {
+            if (stops[i].v !== stops[i + 1].v) out.push(edgeOf(part(k, stops[i].t, stops[i + 1].t, P[stops[i].v], P[stops[i + 1].v]), stops[i].v, stops[i + 1].v));
+          }
+        }
+      }
+      return out;
+    });
+  });
   // (A planar piece's loop that runs out along an edge and straight back along it — a cut ending inside the face, the tip
   // it cut off too small to keep — bounds nothing there: both uses go, and the edge with them; a hole that is nothing
   // else — a slit where a body touches the face along a line — goes whole. Planes, and cylinders off their seam: a seam
@@ -3051,23 +3128,34 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     if (v === undefined) { v = `${id}_v${vertexList.length}`; vertexIds[r] = v; vertexList.push({ id: v, point: P[p] }); }
     return v;
   };
-  // Every edge is used once in each direction.
-  const uses = new Map<number, { piece: number; sense: string }[]>();
+  // Every edge is used once in each direction (flat typed arrays avoid Map/object churn).
+  const edgeLen = edges.length;
+  const useCount = new Int32Array(edgeLen);
+  const usePiece0 = new Int32Array(edgeLen), usePiece1 = new Int32Array(edgeLen);
+  const useSense0 = new Int8Array(edgeLen), useSense1 = new Int8Array(edgeLen);
   for (let pi = 0; pi < loops.length; pi++) {
     const ls = loops[pi];
     for (let li = 0; li < ls.length; li++) {
       const ring = ls[li];
       for (let k = 0; k < ring.length; k++) {
-        const u = ring[k], list = uses.get(u.index), use = { piece: pi, sense: u.sense };
-        if (list) list.push(use); else uses.set(u.index, [use]);
+        const u = ring[k], idx = u.index, cnt = useCount[idx], sgn = u.sense === 'forward' ? 1 : -1;
+        if (cnt === 0) { usePiece0[idx] = pi; useSense0[idx] = sgn; }
+        else if (cnt === 1) { usePiece1[idx] = pi; useSense1[idx] = sgn; }
+        useCount[idx] = cnt + 1;
       }
     }
   }
-  for (const [e, list] of uses) if (list.length !== 2 || list[0].sense === list[1].sense)
-    throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${list.length} uses; the inputs touch along an edge or at a vertex)`);
+  for (let e = 0; e < edgeLen; e++) {
+    const cnt = useCount[e];
+    if (cnt === 0) continue;
+    if (cnt !== 2 || useSense0[e] === useSense1[e])
+      throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses; the inputs touch along an edge or at a vertex)`);
+  }
   // Shells by connectivity, signed volume by the divergence theorem (exact on these pieces).
-  const root = pieces.map((_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
-  for (const list of uses.values()) root[find(list[0].piece)] = find(list[1].piece);
+  const root = new Int32Array(pieces.length);
+  for (let i = 0; i < pieces.length; i++) root[i] = i;
+  const find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
+  for (let e = 0; e < edgeLen; e++) if (useCount[e] === 2) root[find(usePiece0[e])] = find(usePiece1[e]);
   const volume = (pi: number) => {
     const p = pieces[pi], s = p.face.surf, region = p.region;
     if (s.kind === 'plane') return dot(s.n, s.o) * regionArea(region) / 3;
@@ -3143,8 +3231,21 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     [...list].sort((x, y) => keyOrder(pieces[x].key, pieces[y].key, marchTol)).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
   }
   if (names) names.forEach((n, i) => { if (n !== undefined) faceNames[i] = n; });
-  const edgeList = edges.map((e, i) => ({ id: e.id, curve: e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined), vertices: [vertexAt(e.v[0], i), vertexAt(e.v[1], i)] as [string, string],
-    name: [...new Set((uses.get(i) ?? []).map(u => faceNames[u.piece]))].sort().join('|') }));
+  const edgeList = edges.map((e, i) => {
+    let edgeName = '';
+    if (useCount[i] === 2) {
+      const n0 = faceNames[usePiece0[i]], n1 = faceNames[usePiece1[i]];
+      edgeName = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+    } else if (useCount[i] === 1) {
+      edgeName = faceNames[usePiece0[i]];
+    }
+    return {
+      id: e.id,
+      curve: e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined),
+      vertices: [vertexAt(e.v[0], i), vertexAt(e.v[1], i)] as [string, string],
+      name: edgeName,
+    };
+  });
   nameEdges(edgeList);
   // (A planar face whose boundary passes one point at two vertices: two of the inputs touch along a line there, apart,
   // and the body they make touches itself along it — not a manifold solid, though every edge is used once each way. Its
@@ -3220,10 +3321,18 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }),
     })) };
   };
-  const usedVertices = new Set(edgeList.filter((_, i) => uses.has(i)).flatMap(e => e.vertices));
+  const usedEdges: (typeof edgeList)[number][] = [];
+  const usedVertices = new Set<string>();
+  for (let i = 0; i < edgeList.length; i++) {
+    if (useCount[i] === 0) continue;
+    const e = edgeList[i];
+    usedEdges.push(e);
+    usedVertices.add(e.vertices[0]);
+    usedVertices.add(e.vertices[1]);
+  }
   const result = buildBrep({ source: { family: 'analytic-boolean', id },
     vertices: vertexList.filter(v => usedVertices.has(v.id)),
-    edges: edgeList.filter((_, i) => uses.has(i)),
+    edges: usedEdges,
     bodies: bodies.map((bd, k) => ({ id: `${id}_body${k}`, kind: 'solid' as const, shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true,
       faces: g.members.map(faceInput) })) })),
     tolerance: Math.max(tol, inputTol) });

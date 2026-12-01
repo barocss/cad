@@ -43,28 +43,29 @@ function sheetRawAtInto(s: Sheet, u: number, v: number, out: Float64Array): void
   if (s.atInto) s.atInto(u, v, out);
   else { const q = s.at(u, v); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; }
 }
-/** Zero-alloc finite-difference point + first partials into `out[0..8]` matching the established central/one-sided stencil. */
+/** Zero-alloc finite-difference point + first partials into `out[0..8]` matching the established central/one-sided stencil.
+ * Evaluates the u-shifted samples before (uu, vv) and the v-shifted samples after (uu, vv) so surfaceEvaluatorInto
+ * reuses its cached v-basis across the first 3 calls and its cached u-basis across the last 3 calls (6 vs 7 basisInto calls). */
 function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
   const uu = clampU(s, u), vv = clampV(s, v);
-  sheetRawAtInto(s, uu, vv, _rbP0);
-  out[0] = _rbP0[0]; out[1] = _rbP0[1]; out[2] = _rbP0[2];
   const hu = s.hu, inv2hu = 1 / (2 * hu);
   if (!s.pu && uu - hu < s.u0) {
-    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu + 2 * hu, vv, _rbP2);
+    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu + 2 * hu, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
     out[3] = (-3 * _rbP0[0] + 4 * _rbP1[0] - _rbP2[0]) * inv2hu;
     out[4] = (-3 * _rbP0[1] + 4 * _rbP1[1] - _rbP2[1]) * inv2hu;
     out[5] = (-3 * _rbP0[2] + 4 * _rbP1[2] - _rbP2[2]) * inv2hu;
   } else if (!s.pu && uu + hu > s.u1) {
-    sheetRawAtInto(s, uu - hu, vv, _rbP1); sheetRawAtInto(s, uu - 2 * hu, vv, _rbP2);
+    sheetRawAtInto(s, uu - hu, vv, _rbP1); sheetRawAtInto(s, uu - 2 * hu, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
     out[3] = (3 * _rbP0[0] - 4 * _rbP1[0] + _rbP2[0]) * inv2hu;
     out[4] = (3 * _rbP0[1] - 4 * _rbP1[1] + _rbP2[1]) * inv2hu;
     out[5] = (3 * _rbP0[2] - 4 * _rbP1[2] + _rbP2[2]) * inv2hu;
   } else {
-    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu - hu, vv, _rbP2);
+    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu - hu, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
     out[3] = (_rbP1[0] - _rbP2[0]) * inv2hu;
     out[4] = (_rbP1[1] - _rbP2[1]) * inv2hu;
     out[5] = (_rbP1[2] - _rbP2[2]) * inv2hu;
   }
+  out[0] = _rbP0[0]; out[1] = _rbP0[1]; out[2] = _rbP0[2];
   const hv = s.hv, inv2hv = 1 / (2 * hv);
   if (!s.pv && vv - hv < s.v0) {
     sheetRawAtInto(s, uu, vv + hv, _rbP1); sheetRawAtInto(s, uu, vv + 2 * hv, _rbP2);
