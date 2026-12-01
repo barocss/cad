@@ -15,6 +15,7 @@ import type { MapSourceScope } from '../viewport/mapSourceScope';
 import type { MapKind, ScalarMap } from '../viewport/scalarMaps';
 import type { ValueStore } from '../state/valueStore';
 import { Icon } from './atoms';
+import { InfoTip } from './InfoTip';
 import { ExplodeButton } from './ExplodeButton';
 import { MapLegend, MouldLegend } from './MapLegend';
 import { SectionBar } from './SectionBar';
@@ -148,15 +149,15 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         <div className="card views display" role="group" aria-label="Display">
           {inspection && <NamedInspectionViews inspection={inspection} selectedKeys={inspection.selectedKeys} />}
           {wheelZoom && <Button size="sm" variant={wheelZoom.enabled ? 'default' : 'ghost'} aria-label="Reverse wheel zoom" aria-pressed={wheelZoom.enabled}
-            title="Reverse unmodified wheel zoom, including touchpad scrolling, in Model and Sketch only. Modified wheel gestures and Drawing are unchanged."
+            title="Reverse scroll zoom in Model and Sketch"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => sketchCameraAction(() => wheelZoom.set(!wheelZoom.enabled))}>Reverse wheel zoom</Button>}
-          {wheelZoom && !wheelZoom.persistent && <span role="status" aria-label="Wheel zoom preference">Wheel zoom preference applies to this session only; browser storage is unavailable.</span>}
+          {wheelZoom && !wheelZoom.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Wheel zoom preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="wheel-zoom-session-only" /></span>}
           {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
-            title="Automatically face and fit existing sketches when reopened. New sketches and plane changes are unchanged."
+            title="Face and fit existing sketches when reopened"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => sketchCameraAction(() => sketchReopenCamera.set(!sketchReopenCamera.enabled))}>Auto-frame reopened sketches</Button>}
-          {sketchReopenCamera && !sketchReopenCamera.persistent && <span role="status" aria-label="Sketch camera preference">Sketch camera preference applies to this session only; browser storage is unavailable.</span>}
+          {sketchReopenCamera && !sketchReopenCamera.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch camera preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-camera-session-only" /></span>}
           <label className="cad-display-control"><span className="sr">CAD display mode</span>
             <select aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
               data-display-mode-requested={displayMode} data-display-mode-effective={effectiveDisplayMode} data-display-mode-supported={!displayModeReason}
@@ -165,7 +166,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             </select>
           </label>
           <Button size="sm" variant={isolatedInstances ? 'default' : 'ghost'} aria-label={isolatedInstances ? 'Restore view' : 'Isolate selection'} aria-pressed={!!isolatedInstances} className={isolatedInstances ? 'on' : ''}
-            disabled={!isolatedInstances && !!isolationReason} title={isolatedInstances ? 'Restore the ordinary view' : isolationReason ?? 'Keep the selected instances opaque and fade the other solids'}
+            disabled={!isolatedInstances && !!isolationReason} title={isolatedInstances ? 'Restore view' : isolationReason ?? 'Keep selection opaque; fade other bodies'}
             onClick={() => setIsolatedInstances(current => current ? undefined : isolationSelection)}>{isolatedInstances ? 'Restore view' : 'Isolate selection'}</Button>
           {/* (Why a mode cannot apply, said where the mode is chosen: never over the panels.) */}
           {displayModeNotice && <span id="cad-display-mode-status" className="cad-display-status" role="status">{displayModeNotice} Shaded with edges is active.</span>}
@@ -177,14 +178,14 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         </div>
         <div className="card views" role="group" aria-label="Views">
           <Button size="sm" variant={displayOpen || !!isolatedInstances || displayMode !== 'shaded-with-edges' ? 'default' : 'ghost'} aria-label="Display and previews" aria-expanded={displayOpen} className={displayOpen || !!isolatedInstances || displayMode !== 'shaded-with-edges' ? 'on' : ''}
-            title="The display mode and isolate (the previews are in the dock)" onClick={() => setDisplayOpen(o => !o)}>Display</Button>
+            title="Display mode and isolation" onClick={() => setDisplayOpen(o => !o)}>Display</Button>
           {(['iso', 'top', 'front', 'right'] as const).map(v => <Button size="sm" variant="ghost" key={v} onClick={() => viewport.current?.setView(v)}>{v === 'iso' ? 'Iso' : v[0].toUpperCase() + v.slice(1)}</Button>)}
           {sketching && <Button size="sm" variant="ghost" aria-label="Normal to sketch" title="Normal to sketch"
             onClick={() => viewport.current?.faceActiveSketch()}><Icon name="filter_center_focus" small /></Button>}
-          {sketching && fitActiveSketch && <Button size="sm" variant="ghost" aria-label="Normal and fit sketch" title="Face and fit the current sketch plane"
+          {sketching && fitActiveSketch && <Button size="sm" variant="ghost" aria-label="Normal and fit sketch" title="Face and fit sketch plane"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys} onClick={() => sketchCameraAction(fitActiveSketch)}><Icon name="fit_screen" small /></Button>}
           <Button size="sm" variant="ghost" onClick={() => viewport.current?.fit()} title="Frame all (F)"><Icon name="fit_screen" small /></Button>
-          <Button size="sm" variant={section ? 'default' : 'ghost'} className={section ? 'on' : ''} aria-label="Section view" data-tip="Section view" data-tip-desc="Cut the part open along a plane to see inside (the model is not changed)"
+          <Button size="sm" variant={section ? 'default' : 'ghost'} className={section ? 'on' : ''} aria-label="Section view" data-tip="Section view" data-tip-desc="Slice part along a plane (view-only)"
             onClick={toggleSection}>
             <Icon name="cad-split" small /></Button>
 
@@ -192,21 +193,21 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             onKeyDown={keepViewToggleKeys} onClick={() => viewport.current?.toggleOrtho()}>Ortho</Button>
           {(!rendering || viewBackend === 'webgl2') && <Button size="sm" variant={aoActive ? 'default' : 'ghost'}
             aria-pressed={aoActive} disabled={!aoAvailable} className={aoActive ? 'on' : ''}
-            title={aoAvailable ? 'Ambient occlusion' : 'Ambient occlusion requires a shaded view'}
+            title={aoAvailable ? 'Ambient occlusion' : 'Requires shaded view'}
             onKeyDown={keepViewToggleKeys} onClick={() => setAo(v => !v)}>AO</Button>}
           {!rendering && <Button size="sm" variant={analysis ? 'default' : 'ghost'} aria-label="Surface analysis" className={analysis ? 'on' : ''} data-tip={analysis === 'zebra' ? 'Zebra stripes' : analysis === 'curvature' ? 'Curvature map' : 'Surface analysis'}
-            data-tip-desc="Click: zebra stripes (a bend or break in a stripe is a joint that is not smooth), then the curvature map (flat blue, tight red), then — for a printing process — the overhang map (red past its limit), then off"
+            data-tip-desc="Cycle: Zebra · Curvature · Overhang · Off"
             onClick={() => setAnalysis(a => a === null ? 'zebra' : a === 'zebra' ? 'curvature' : a === 'curvature' && printing ? 'overhang' : null)}>{analysis === 'zebra' ? 'Zebra' : analysis === 'curvature' ? 'Curv' : analysis === 'overhang' ? 'Overhang' : 'Analyse'}</Button>}
-          {!rendering && viewBackend === 'webgl2' && <Button size="sm" variant="ghost" aria-label="Analysis map" disabled data-tip="Analysis map" data-tip-desc="The analysis maps (wall thickness, draft, what a 3-axis mill reaches) and the mould's parting line and halves are drawn with WebGPU; this browser draws with WebGL2">Maps</Button>}
-          {!rendering && viewBackend !== 'webgl2' && <Button size="sm" variant={mapKind ? 'default' : 'ghost'} aria-label="Analysis map" className={mapKind ? 'on' : ''} data-tip="Analysis map" data-tip-desc="Click: the wall thickness (thin red, nominal green, thick orange, past the thick-section limit purple); for a part with a pull, its draft (under the least draft red, + green, − blue, the isoclines white); the share a 3-axis mill does not reach (red); for a part with a pull, its parting line, then its two halves (spread apart from the legend); then off — each legend shows the value under the pointer"
+          {!rendering && viewBackend === 'webgl2' && <Button size="sm" variant="ghost" aria-label="Analysis map" disabled data-tip="Analysis map" data-tip-desc="Maps require WebGPU (browser is on WebGL2)">Maps</Button>}
+          {!rendering && viewBackend !== 'webgl2' && <Button size="sm" variant={mapKind ? 'default' : 'ghost'} aria-label="Analysis map" className={mapKind ? 'on' : ''} data-tip="Analysis map" data-tip-desc="Cycle: Thickness · Draft · Access · Mould · Off"
             onClick={() => { setMapHover(null); setMouldSpread(0); const pull = !!doc.mould?.pull; setMapKind(k => k === null ? 'thickness' : k === 'thickness' ? (pull ? 'draft' : 'access') : k === 'draft' ? 'access' : k === 'access' ? (pull ? 'parting' : null) : k === 'parting' ? 'halves' : null); }}>{mapKind === 'thickness' ? 'Thickness' : mapKind === 'draft' ? 'Draft' : mapKind === 'access' ? 'Access' : mapKind === 'parting' ? 'Parting' : mapKind === 'halves' ? 'Halves' : 'Maps'}</Button>}
           <Button size="sm" variant="ghost" onClick={() => setTheme(v => v === 'dark' ? 'light' : 'dark')} title="Toggle light / dark" aria-label="Toggle light or dark theme"><Icon name={theme === 'dark' ? 'light_mode' : 'dark_mode'} small /></Button>
         </div>
         {(doc.instances?.length ?? 0) > 0 && <ExplodeButton store={explodeStore} />}
-        <Button size="sm" variant="secondary" className="chip snap" aria-label="Selection filter" data-tip="Selection filter" data-tip-desc="What a click picks: anything, or only faces, edges or whole bodies (click for the next)"
+        <Button size="sm" variant="secondary" className="chip snap" aria-label="Selection filter" data-tip="Selection filter" data-tip-desc="Cycle pick filter (All / Faces / Edges / Bodies)"
           onClick={cyclePickFilter}>
           <Icon name="ads_click" small />{({ all: 'Pick all', face: 'Faces', edge: 'Edges', body: 'Bodies' } as const)[pickFilter]}</Button>
-        <Button size="sm" variant="secondary" className="chip snap" aria-label="Grid snap" data-tip="Grid snap" data-tip-desc="Sketch points, placing and moves land on this step: click for the next (1, 0.5, 0.1, 5, 10 mm, off)"
+        <Button size="sm" variant="secondary" className="chip snap" aria-label="Grid snap" data-tip="Grid snap" data-tip-desc="Cycle grid snap step (1, 0.5, 0.1, 5, 10 mm, off)"
           onClick={cycleSnapStep}>
           <Icon name="adjust" small />{snapStep ? `Grid ${fmt(snapStep)} mm` : 'Grid off'}</Button>
         <span className="chip mono">mm</span>

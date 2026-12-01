@@ -18,22 +18,22 @@ const MODE_SPECS: readonly {
   {
     level: 1,
     label: 'Review All',
-    description: 'Every change opens as a 3D diff proposal for approval',
+    description: 'All changes open as 3D diff proposals',
   },
   {
     level: 2,
     label: 'Smart Copilot',
-    description: 'Edits single feature/parameter values directly; structural changes become proposals',
+    description: 'Edits single values directly; structural changes propose',
   },
   {
     level: 3,
     label: 'Auto-Build Safe',
-    description: 'Auto-accepts low/medium-risk proposals that keep all hard requirements passing',
+    description: 'Auto-accepts low/medium-risk proposals passing hard checks',
   },
   {
     level: 4,
     label: 'Autonomous Spec-Guard',
-    description: 'Auto-accepts proposals breaking no hard requirement (assemblies/drawings/locked parts still require approval)',
+    description: 'Auto-accepts safe proposals (assemblies/drawings still ask)',
   },
 ] as const;
 

@@ -34,6 +34,8 @@ import { ProposalLink } from '@/components/ai/proposal';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Icon } from './atoms';
 import { isVariantExplorerPrompt } from '../state/useVariantExplorer';
+import { InfoTip } from './InfoTip';
+import { cadContractAttrs } from './cadContract';
 import './chat.css';
 
 export interface ChatOutboxMessage {
@@ -281,7 +283,12 @@ export function ChatPanel(props: ChatPanelProps) {
             </Button>
           </div>
         </div>}
-        {enabled && !messages.length && !props.taskRun?.reopened && <div className="chat-empty muted">Describe a part or a change, e.g. “a 64×32×8 plate with four Ø8 holes 6 mm from the corners and R2 vertical edges” — or attach a sketch, photo or drawing of it.<br />Your messages are kept in the part’s design history, saved with the file.</div>}
+        {enabled && !messages.length && !props.taskRun?.reopened && (
+          <div className="chat-empty muted cad-scope-row" {...cadContractAttrs({ status: 'empty' })}>
+            <span>Describe a part or change, or drop a sketch/photo.</span>
+            <InfoTip title="Saved with part" desc="Chat history is saved inside the .bcad file." auditId="chat-history-note" />
+          </div>
+        )}
         {props.taskRun?.reopened && <section className="chat-tool" aria-label="Reopened task run">
           <TaskRunCards key={props.taskRun.reopened.runId} initialRun={props.taskRun.reopened} actions={props.taskRun}
             blocked={running || !!props.blocked} statuses={statuses} />
@@ -316,19 +323,19 @@ export function ChatPanel(props: ChatPanelProps) {
           }}>×</button>
         </span>
       </div>}
-      {props.modeGuidance?.banner && <div className="chat-msg notice" role="status" data-chat-mode={props.modeGuidance.mode} data-chat-permissions={props.modeGuidance.permissions}>{props.modeGuidance.banner}</div>}
+      {props.modeGuidance?.banner && <div className="chat-msg notice" role="status" data-chat-mode={props.modeGuidance.mode} data-chat-permissions={props.modeGuidance.permissions} {...cadContractAttrs({ status: 'ready', scope: props.modeGuidance.mode })}>{props.modeGuidance.banner}</div>}
       {includeViewport && <div className="chat-chips" aria-label="Live viewport snapshot for next message">
-        <span className="chat-chip" title="A live PNG snapshot of the current viewport will be captured when you send">Live viewport
+        <span className="chat-chip" title="Captures live viewport PNG on send">Live viewport
           <button type="button" aria-label="Remove live viewport snapshot" onClick={() => setIncludeViewport(false)}><Icon name="close" small /></button>
         </span>
       </div>}
-      {!!chips.length && <div className="chat-chips" aria-label="Selection sent as context">{chips.map(c => <span key={c.name} className="chat-chip" title={`The ${c.kind} selected in the viewport, sent with the next message`}>{c.name}
+      {!!chips.length && <div className="chat-chips" aria-label="Selection sent as context">{chips.map(c => <span key={c.name} className="chat-chip" title={`Selected ${c.kind} sent as context`}>{c.name}
         <button type="button" aria-label={`Leave out ${c.name}`} onClick={() => setDropped(d => [...d, c.name])}><Icon name="close" small /></button></span>)}</div>}
       <form className="chat-input" onSubmit={e => { e.preventDefault(); send(); }}>
         <input ref={fileInput} type="file" accept={`${ACCEPT},application/json,.json`} multiple hidden aria-label="Chat image file" onChange={e => { if (e.target.files) void attach([...e.target.files]); e.target.value = ''; }} />
-        <button type="button" className="tool" aria-label="Attach image" title="Attach an image or JSON rows (or paste / drop one)" disabled={!enabled || running || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" /></button>
+        <button type="button" className="tool" aria-label="Attach image" title="Attach image or JSON (or paste/drop)" disabled={!enabled || running || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" /></button>
         {props.captureViewport && <button type="button" className={'tool' + (includeViewport ? ' on' : '')} aria-label="Include live viewport snapshot" aria-pressed={includeViewport}
-          title={includeViewport ? 'Live viewport snapshot will be attached to the next message' : 'Attach a live snapshot of the current viewport'}
+          title={includeViewport ? 'Viewport snapshot attached to next send' : 'Attach live viewport snapshot'}
           disabled={!enabled || running} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" /></button>}
         <textarea aria-label="Chat message" rows={2} value={text} disabled={!enabled || running} placeholder={props.blocked ?? (enabled ? (props.modeGuidance?.placeholder ?? 'Ask for a part or a change…') : 'Chat is off')}
           onChange={e => setText(e.target.value)}

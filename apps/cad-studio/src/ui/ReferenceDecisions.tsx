@@ -4,6 +4,8 @@ import { featureId } from '@barocss/cad-model/engine/ids';
 import { markedReferences, referencesOf, type Problem as RefProblem } from '@barocss/cad-model/engine/references';
 import type { ReferencePreviewOptions } from '../state/referenceDecisions';
 import type { DrawingReferenceLabel } from './DrawingWorkspace';
+import { AuditDisclosure } from './AuditDisclosure';
+import { cadContractAttrs } from './cadContract';
 
 interface ReferenceDecisionsProps {
   doc: StudioDoc;
@@ -36,7 +38,7 @@ export function ReferenceDecisions({ doc, referenceLabels, refMarks, refProblems
     return `${label?.text ?? kind + ' dimension'} · ${view} view`;
   };
   const affectedDimensions = (name: string) => new Set(referencesOf(doc, true).refs.filter(r => r.name === name || r.was === name).map(r => referenceDimension(r.where)?.id).filter(Boolean)).size;
-  return <section aria-label="References" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+  return <section aria-label="References" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }} {...cadContractAttrs({ status: refProblems.length ? 'invalid' : 'ready', count: refProblems.length })}>
     <div className="ol-head">References</div>
     <div className="muted">{refMarks.length} matched again · {refProblems.length} need a choice</div>
     {refMarks.map(m => {
@@ -54,7 +56,9 @@ export function ReferenceDecisions({ doc, referenceLabels, refMarks, refProblems
         <button className="ghost small" style={referenceButtonStyle} onClick={() => previewReference(m.where, { edge: n, candidateNumber: i + 1 })}>Preview candidate {i + 1}</button>
         <button className="ghost small" style={referenceButtonStyle} onClick={event => void choose(event, m.index, n)}>Use candidate {i + 1}</button>
       </div>)}
-      <details style={{ minWidth: 0, maxWidth: '100%' }}><summary>Technical details</summary><div className="muted" style={{ overflowWrap: 'anywhere' }}>{m.where}: {m.was} → {m.now}{refChoices?.index === m.index && refChoices.names.filter(n => n !== m.now).map((n, i) => <div key={n}>Candidate {i + 1}: {n}</div>)}</div></details>
+      <AuditDisclosure auditId={`ref-mark-${m.index}`} kind="provenance" summary="Technical details">
+        <div className="cad-audit-item" style={{ overflowWrap: 'anywhere' }}>{m.where}: {m.was} → {m.now}{refChoices?.index === m.index && refChoices.names.filter(n => n !== m.now).map((n, i) => <div key={n}>Candidate {i + 1}: {n}</div>)}</div>
+      </AuditDisclosure>
     </div>;
     })}
     {refProblems.map(p => {
@@ -75,7 +79,9 @@ export function ReferenceDecisions({ doc, referenceLabels, refMarks, refProblems
           aria-label={p.node === null ? undefined : `Use candidate ${i + 1} for ${caption}`}
           onClick={event => void choose(event, p.index, n)}>Use candidate {i + 1}</button>
       </div>)}
-      <details style={{ minWidth: 0, maxWidth: '100%' }}><summary>Technical details</summary><div className="muted" style={{ overflowWrap: 'anywhere' }}>{p.where}: {p.name}{p.candidates.map((n, i) => <div key={n}>Candidate {i + 1}: {n}</div>)}</div></details>
+      <AuditDisclosure auditId={`ref-problem-${p.index}`} kind="provenance" summary="Technical details">
+        <div className="cad-audit-item" style={{ overflowWrap: 'anywhere' }}>{p.where}: {p.name}{p.candidates.map((n, i) => <div key={n}>Candidate {i + 1}: {n}</div>)}</div>
+      </AuditDisclosure>
     </div>;
     })}
   </section>;
