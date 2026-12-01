@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { commandById } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { CommandStack } from '../src/history/commandStack';
-import { rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
-import { evaluateDoc } from '../src/engine/evaluate';
+import { rectanglePart, emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { captureSignatures } from '../src/engine/references';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 
@@ -170,4 +170,55 @@ test('History editFields, Through Hole dependency edit, oversized/stale refusal,
   assert.equal(reopenedNode.flip, true);
   assert.equal(reopenedNode.distance2, undefined);
   assert.ok(near(evalOk(reopened.doc).bodies[0].volume!, expectedAngle, 1e-9));
+});
+
+test('Issue #1170: chamfer on 360° revolve seam and fillet tangent edges returns TANGENT_FACES matching fillet while sharp edges succeed', () => {
+  let d = withNode(emptyDoc(), {
+    kind: 'sketch', profile: 'polygon',
+    points: [[10, 0], [30, 0], [30, 8], [22, 8], [22, 22], [30, 22], [30, 30], [10, 30]],
+  });
+  d = withNode(d, { kind: 'revolve', sketch: 0, axis: 'y', angle: 360 });
+  const brep = partBreps(d)[0].brep;
+  const seamEdges = brep.edges.filter((e): e is typeof e & { name: string } => {
+    if (!e.name) return false;
+    const parts = e.name.split('|').map(s => s.replace(/#\d+/g, ''));
+    return parts.length === 2 && parts[0] === parts[1];
+  });
+  assert.ok(seamEdges.length >= 2);
+  for (const seam of seamEdges) {
+    const rFillet = evaluateDoc(withNode(d, { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: [seam.name], radius: 1.5 }), 1);
+    const rChamfer = evaluateDoc(withNode(d, { kind: 'chamfer', parent: { node: 1, side: 'solid' }, edges: [seam.name], distance: 1.5 }), 1);
+    assert.equal(rFillet.ok, false);
+    assert.equal(rChamfer.ok, false);
+    if (!rFillet.ok && !rChamfer.ok) {
+      assert.equal(rChamfer.error.code, 'TANGENT_FACES');
+      assert.equal(rChamfer.error.code, rFillet.error.code);
+      assert.equal(rChamfer.error.title, rFillet.error.title);
+      assert.equal(rChamfer.error.detail, rFillet.error.detail);
+    }
+  }
+
+  // Sharp rim on the same revolved solid succeeds cleanly
+  const sharpRim = brep.edges.find(e => e.name === 'n1.side0#1|n1.side1#1')?.name;
+  assert.ok(sharpRim);
+  const rSharp = evalOk(withNode(d, { kind: 'chamfer', parent: { node: 1, side: 'solid' }, edges: [sharpRim], distance: 1.5 }));
+  const expectedVol = 18176 * pi - pi * (1.5 * 1.5) * (30 - 1.5 / 3);
+  assert.ok(near(rSharp.bodies[0].volume!, expectedVol, 1e-9));
+
+  // Filleted cylinder tangent boundary edges also refuse with TANGENT_FACES matching fillet
+  let cyl = withNode(emptyDoc(), { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 });
+  cyl = withNode(cyl, { kind: 'extrude', sketch: 0, height: 10 });
+  const cylRim = partBreps(cyl)[0].brep.edges.find(e => e.name?.includes('top'))?.name;
+  assert.ok(cylRim);
+  cyl = withNode(cyl, { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: [cylRim], radius: 2 });
+  const cylTan = partBreps(cyl)[0].brep.edges.find(e => e.name?.includes('n2.face') && e.name.includes('top'))?.name;
+  assert.ok(cylTan);
+  const rCylFillet = evaluateDoc(withNode(cyl, { kind: 'fillet', parent: { node: 2, side: 'solid' }, edges: [cylTan], radius: 1 }), 1);
+  const rCylChamfer = evaluateDoc(withNode(cyl, { kind: 'chamfer', parent: { node: 2, side: 'solid' }, edges: [cylTan], distance: 1 }), 1);
+  assert.equal(rCylFillet.ok, false);
+  assert.equal(rCylChamfer.ok, false);
+  if (!rCylFillet.ok && !rCylChamfer.ok) {
+    assert.equal(rCylChamfer.error.code, 'TANGENT_FACES');
+    assert.equal(rCylChamfer.error.detail, rCylFillet.error.detail);
+  }
 });
