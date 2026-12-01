@@ -19,9 +19,19 @@ export async function readIgesSource(file) {
   const documentId = `iges_${hash.slice(0, 32)}`;
   const imported = importIGES(text, { sourceId: documentId, modelName: 'iges_model', idPrefix: 'iges',
     maximumEntities: 16, maximumRecords: 8192 });
-  validateIGESImport(imported);
+  const validatedReport = validateIGESImport(imported);
   const mappings = imported.entities.map(entity => ({ directoryPointer: entity.directoryPointer,
     nativeId: entity.nativeId, bodyId: `iges_body_d${entity.directoryPointer}` }));
+  const entityMappings = imported.entities.map(entity => ({
+    directoryPointer: entity.directoryPointer,
+    parameterPointer: entity.parameterPointer,
+    entity: entity.entity,
+    label: entity.label,
+    labelField: entity.labelField,
+    nativeId: entity.nativeId,
+    bodyId: `iges_body_d${entity.directoryPointer}`,
+    labelMayBeTruncated: entity.label.length === 0 || entity.label.length >= 8,
+  }));
   const document = createCadDocument({ schema: 'barocss-cad-document', version: 1, profile: 'direct-geometry',
     documentId, revision: 0, units: { length: 'mm', angle: 'rad' },
     nativeFrame: 'authored-xyz-no-axis-conversion',
@@ -31,6 +41,28 @@ export async function readIgesSource(file) {
       kind: 'direct-geometry-object', assetId: 'iges_asset', geometryId: value.nativeId })),
     features: [], parameters: [], constraints: [], placements: [], derivedCaches: [] });
   const parsed = parseDocument(JSON.stringify(document.document), file.name);
+  const igesReport = {
+    schema: 'barocss-viewer-iges-exchange-report',
+    version: 0,
+    format: validatedReport.format,
+    originFormat: 'iges-5.3-126-128',
+    documentId,
+    sourceSHA256: hash,
+    lengthUnit: validatedReport.lengthUnit,
+    modelScale: validatedReport.modelScale,
+    entityCount: validatedReport.entityCount,
+    curveCount: validatedReport.curveCount,
+    surfaceCount: validatedReport.surfaceCount,
+    mappings: entityMappings,
+    importReport: validatedReport,
+    losses: {
+      ...validatedReport.losses,
+      duplicateDirectoryLabelCount: validatedReport.duplicateDirectoryLabelCount,
+      truncatedDirectoryLabelCount: entityMappings.filter(entry => entry.labelMayBeTruncated).length,
+    },
+    unsupported: ['trimmed-faces', 'topology', 'solid-models', 'lost-writer-labels'],
+  };
   return { ...parsed, kind: 'document', source: parsed.result.document,
-    origin: { format: 'iges-5.3-126-128', sourceSHA256: hash, mappings } };
+    origin: { format: 'iges-5.3-126-128', sourceSHA256: hash, mappings },
+    igesReport };
 }

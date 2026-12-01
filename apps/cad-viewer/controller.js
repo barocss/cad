@@ -24,7 +24,8 @@ const viewDirections = {
   right: { direction: [1, 0, 0], up: [0, 1, 0] },
 };
 const summary = value => value && ({ kind: value.kind, label: value.label, id: value.id,
-  revision: value.revision, catalog: value.catalog });
+  revision: value.revision, catalog: value.catalog,
+  ...(value.igesReport ? { igesReport: structuredClone(value.igesReport) } : {}) });
 const emptyMeasurement = () => ({ active: false, points: [], result: null, error: '' });
 const pointRef = input => input.kind === 'surface'
   ? { kind: input.kind, modelId: input.modelId, surfaceId: input.surfaceId }
@@ -341,6 +342,7 @@ export function createViewerController({ canvas, stage, onChange }) {
     state: () => viewer?.getState(), review: () => loaded() ? viewer.captureReviewState() : null,
     pixels: () => viewer?.readPixels(), document: () => viewer?.getState().document,
     source: () => active ? structuredClone(active.source) : null,
+    igesReport: () => active?.igesReport ? structuredClone(active.igesReport) : null,
     namedViews: () => structuredClone(namedViews),
   };
   const api = {

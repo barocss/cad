@@ -40,7 +40,7 @@ function ownData(value: unknown, keys: string[], label: string): void {
 export function prepareViewerDisplayMeshes(input: ViewerDisplayMeshInputV0, scale: number): ViewerDisplayMeshStateV0 {
   ownData(input, ['version', 'sourceFrame', 'sourceUnit', 'revision', 'bodies'], 'Display input');
   requireValue(input?.version === 0 && input.sourceFrame === 'right-handed-z-up' && input.sourceUnit === 'mm', 'Unsupported display-mesh profile');
-  requireValue(Number.isSafeInteger(input.revision) && input.revision >= 0, 'Invalid display revision');
+  requireValue(Number.isSafeInteger(input.revision) && input.revision >= 0 && !Object.is(input.revision, -0), 'Invalid display revision');
   requireValue(Number.isFinite(scale) && scale > 0, 'Invalid display scale');
   requireValue(Array.isArray(input.bodies) && input.bodies.length > 0 && input.bodies.length <= DISPLAY_MESH_LIMITS.bodies, 'Display body count exceeds profile');
   requireValue(Object.getPrototypeOf(input.bodies) === Array.prototype

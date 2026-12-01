@@ -43,7 +43,42 @@ type Body = {
   parentId?: string | null;
   ancestors?: string[];
 };
-type DocumentSummary = { kind: 'document' | 'assembly'; label: string; id: string; revision: number; catalog: Body[] };
+type IgesExchangeReportSummary = {
+  format: string;
+  originFormat: string;
+  documentId: string;
+  sourceSHA256: string;
+  lengthUnit: string;
+  modelScale: number;
+  entityCount: number;
+  curveCount: number;
+  surfaceCount: number;
+  mappings: {
+    directoryPointer: number;
+    entity: 126 | 128;
+    label: string;
+    nativeId: string;
+    bodyId: string;
+    labelMayBeTruncated: boolean;
+  }[];
+  losses: {
+    originalFullNativeIdsRecovered: boolean;
+    originalFeaturesHistoryRecovered: boolean;
+    directoryLabelsMayBeTruncated: boolean;
+    duplicateDirectoryLabelCount: number;
+    truncatedDirectoryLabelCount: number;
+    sourceMeaning: string;
+  };
+  unsupported: string[];
+};
+type DocumentSummary = {
+  kind: 'document' | 'assembly';
+  label: string;
+  id: string;
+  revision: number;
+  catalog: Body[];
+  igesReport?: IgesExchangeReportSummary;
+};
 type ViewPreset = 'iso' | 'front' | 'top' | 'right';
 type CompactPanel = 'document' | 'inspector';
 const compactQuery = '(max-width: 900px), (max-width: 1000px) and (max-height: 500px)';
@@ -871,6 +906,29 @@ export function App() {
               {selectionRows.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{String(value ?? '—')}</dd></Fragment>)}
             </dl>
           </section>
+          {model.active?.igesReport && <section id="iges-report-section" className="inspector-section iges-report-section" aria-labelledby="iges-report-heading">
+            <div className="section-heading">
+              <h3 id="iges-report-heading">IGES Import &amp; Loss Report</h3>
+              <span className="iges-scope-tag">126 / 128</span>
+            </div>
+            <dl id="iges-report-details" className="selection-details">
+              <dt>Format</dt><dd>{model.active.igesReport.format}</dd>
+              <dt>Units / Scale</dt><dd>{model.active.igesReport.lengthUnit} · scale {model.active.igesReport.modelScale}</dd>
+              <dt>Entities</dt><dd>{model.active.igesReport.curveCount} curve(s), {model.active.igesReport.surfaceCount} surface(s)</dd>
+              <dt>Origin SHA</dt><dd title={model.active.igesReport.sourceSHA256}>{model.active.igesReport.sourceSHA256.slice(0, 16)}…</dd>
+              <dt>Directories</dt><dd>{model.active.igesReport.mappings.map(m => `D${m.directoryPointer}(${m.entity}${m.label ? `:${m.label}` : ''})`).join(', ')}</dd>
+              <dt>Label loss</dt><dd>{model.active.igesReport.losses.truncatedDirectoryLabelCount} truncated · {model.active.igesReport.losses.duplicateDirectoryLabelCount} duplicate</dd>
+              <dt>Source</dt><dd>Imported Source0 (no original history/IDs)</dd>
+            </dl>
+            <div className="iges-unsupported-block" aria-label="Explicitly unsupported IGES domains">
+              <span className="field-label">Explicitly unsupported</span>
+              <div className="iges-report-badges">
+                {model.active.igesReport.unsupported.map(item => (
+                  <span key={item} className="iges-unsupported-chip" data-unsupported={item}>{item}</span>
+                ))}
+              </div>
+            </div>
+          </section>}
           {model.lightingCapabilities && <LightingPanel lighting={model.lightingCapabilities.lighting}
             disabled={!model.ready || !model.lightingCapabilities.supported}
             error={model.lightingError} reason={model.ready ? model.lightingCapabilities.reason : 'Load a Surface to adjust lighting.'}
@@ -959,6 +1017,9 @@ export function App() {
         </div>
         <div className="candidate-summary"><h3 id="candidate-title">{model.candidate?.label}</h3>
           <p id="candidate-meta">{model.candidate ? `${model.candidate.id} · revision ${model.candidate.revision} · ${model.candidate.catalog.length} ${candidateIsAssembly ? 'instances' : 'bodies'}` : ''}</p>
+          {model.candidate?.igesReport && <p id="candidate-iges-note" className="iges-candidate-note">
+            IGES 5.3 Curve126/Surface128 in mm (scale 1). Unsupported: {model.candidate.igesReport.unsupported.join(', ')}.
+          </p>}
         </div>
         <div id="admission-list" className="admission-list" role={replacementMode ? 'radiogroup' : undefined}
           aria-label={replacementMode ? `Replace ${candidateIsAssembly ? 'an instance' : 'a body'}`

@@ -1687,35 +1687,47 @@ export class Viewer {
     this.gpuLive(); check(this.drawn !== 'none', 'Viewer has no geometry');
     return this.presenter.readPixels();
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true;
-    this.presenter.dispose(); this.displayMeshes = null; this.drawn = 'none'; this.fluidFrame = null; this.particleLayer = null;
-    this.surfaceMaterials = []; this.clothFrame = null; this.clothLayer = null;
-    if (this.qualifiedFaceScene) {
-      this.packets = []; this.curves = []; this.hiddenGeometry = []; this.selected = null; this.selectedGeometry = null;
-      this.motion = null; this.geometryMotion = null; this.measurement = null; this.curveMeasurement = null;
-      this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.sceneRequest++;
+    try {
+      this.presenter.dispose();
+    } finally {
+      this.drawn = 'none';
+      this.displayMeshes = null;
+      this.packets = [];
+      this.curves = [];
+      this.native = null;
+      this.uniformCurve = null;
+      this.selectedUniformCurve = null;
+      this.mixedDepth = null;
+      this.qualifiedFaceScene = null;
+      this.nativeReplacement = false;
+      this.appearanceDocument = null;
+      this.acceptedLighting = null;
+      this.modelSet = null;
+      this.document = null;
+      this.documentBodies = [];
+      this.shell = null;
+      this.assembly = null;
+      this.assemblyInstances = [];
+      this.hiddenGeometry = [];
+      this.measurement = null;
+      this.curveMeasurement = null;
+      this.surfaceCurveMeasurement = null;
+      this.nativeMeasurement = null;
+      this.fluidFrame = null;
+      this.particleLayer = null;
+      this.clothFrame = null;
+      this.clothLayer = null;
+      this.surfaceMaterials = [];
+      this.selected = null;
+      this.selectedGeometry = null;
+      this.motion = null;
+      this.geometryMotion = null;
     }
-    if (this.mixedDepth) {
-      this.packets = []; this.curves = []; this.hiddenGeometry = []; this.selected = null; this.selectedGeometry = null;
-      this.motion = null; this.geometryMotion = null; this.measurement = null; this.curveMeasurement = null;
-      this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
-    }
-    if (this.nativeReplacement) {
-      this.native = null; this.document = null; this.documentBodies = []; this.packets = []; this.curves = [];
-      this.hiddenGeometry = []; this.motion = null; this.geometryMotion = null; this.selected = null; this.selectedGeometry = null;
-      this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
-    }
-    this.nativeReplacement = false; this.appearanceDocument = null;
-    if (this.assembly || this.uniformCurve || this.selectedUniformCurve) { this.motion = null; this.geometryMotion = null; }
-    if (this.selectedUniformCurve) {
-      this.curves = []; this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = [];
-      this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
-    }
-    if (this.uniformCurve) {
-      this.curves = []; this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = [];
-    }
-    this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
-    this.assembly = null; this.assemblyInstances = []; this.shell = null; }
+  }
 }
 
 /** A Viewer on a canvas (drawing with WebGPU through the @barocss/gpu viewer). */
@@ -1759,3 +1771,19 @@ export type { ViewerNativePointLightCode, ViewerNativePointLightOwner,
   ViewerNativePointLightInput, ViewerNativePointLightAccepted,
   ViewerNativePointLightPick } from './native-point-light-candidate.js';
 export type { ViewerNativePointLightWebGPU } from './native-point-light-webgpu.js';
+
+/** Bounded Curve126/Surface128 IGES exchange consumer for Viewer documents. */
+export {
+  VIEWER_IGES_UNSUPPORTED,
+  prepareViewerIgesDocument,
+  exportViewerDocumentIges,
+} from './iges-exchange.js';
+export type {
+  ViewerIgesUnsupportedFeature,
+  ViewerIgesPrepareOptions,
+  ViewerIgesEntityMapping,
+  ViewerIgesOrigin,
+  ViewerIgesExchangeReport,
+  ViewerIgesDocumentResult,
+  ViewerIgesDocumentExportResult,
+} from './iges-exchange.js';
