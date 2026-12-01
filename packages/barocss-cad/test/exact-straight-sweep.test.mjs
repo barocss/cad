@@ -219,8 +219,9 @@ test('exact straight sweep bounds the full span and refuses paths or sections ou
   refuse(document(linear(), { ...sketch, sideTags: { ...sketch.sideTags, holes: [['bore']] },
     holes: [[{ kind: 'arc', start: [21, 21], center: [20, 21], direction: 'ccw' }]] }),
     'GEOMETRY', /hole must lie strictly inside/);
-  const legacy = evaluateCadPart(document(linear(), sketch, null)).outputs[0];
-  assert.equal(legacy.brep.source.family, 'mesh');
+  const omitted = evaluateCadPart(document(linear(), sketch, null)).outputs[0];
+  assert.equal(omitted.brep.source.family, 'sweep-curve');
+  assert.equal(omitted.brep.faces.length, 6);
   refuse(document(linear(), sketch, 'exact'), 'CAPABILITY', /one open circular arc/);
 });
 
