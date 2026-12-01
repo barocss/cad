@@ -45,12 +45,12 @@ import type { Point, Surface } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import {
-  convexAt, cornerProfile, faceReach, finishSize, fitsFaces, geoOf, intoFaces, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
-  type Chart, type EdgeFinishKind, type Geo, type Use,
+  chamferLegs, convexAt, cornerProfile, faceReach, finishSize, fitsFaces, geoOf, intoFaces, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
+  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type Use,
 } from './edge-finish-reach.js';
 
 export { halfRingFilletReferenceRims } from '../brep/exact-ring-intersect.js';
-export { faceReach, type EdgeFinishKind };
+export { faceReach, type ChamferProfile, type EdgeFinishKind };
 
 type XY = [number, number];
 const TAU = 2 * Math.PI;
@@ -136,7 +136,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
     return finishEdges(body, names, size, kind, id, { ...options, squareAtCylinders: true });
   }
 }
-interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape }
+interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
   let scaleMM = 1; for (const v of body.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
@@ -516,14 +516,19 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // chamfer has none, and is refused.
     if (e.curve.degree === 1 && e.curve.controlPoints.length === 2 && uses.every(u => u.geometry.kind === 'plane')) {
       const [E0, E1] = ends(e), sides = intoFaces(e, uses, E0.x, E0.out), convex = convexAt(sides);
-      const half = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w)))) / 2;
-      const back = kind === 'chamfer' ? size : size / Math.tan(half), lim = { smooth: Infinity };
+      const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w)))), half = alpha / 2;
+      const backs: [number, number] = kind === 'chamfer'
+        ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, options.chamfer, e.name ?? e.id)
+        : [size / Math.tan(half), size / Math.tan(half)];
+      const lim = { smooth: Infinity };
       const walls = uses.map((u, k) => planeReach(body, u.face.id, e, E0.x, E1.x, sides[k].w, scaleMM, convex, lim));
-      if (walls.some(w => back > w + 1e3 * tol)) {
-        if (kind === 'fillet' && walls.every(w => back <= w + 1e3 * tol || lim.smooth <= w + 1e3 * tol)) throw new Overflow(e.id);
+      const over = walls.findIndex((w, k) => backs[k] > w + 1e3 * tol);
+      if (over >= 0) {
+        if (kind === 'fillet' && walls.every((w, k) => backs[k] <= w + 1e3 * tol || lim.smooth <= w + 1e3 * tol)) throw new Overflow(e.id);
         const minWall = Math.min(walls[0], walls[1]);
-        const limit = kind === 'chamfer' ? minWall : minWall * Math.tan(half);
-        refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${kind} ${size} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, radiusExceedsFaceDiagnostic(e.name ?? e.id, size, limit));
+        const limit = kind === 'chamfer' ? walls[over] : minWall * Math.tan(half);
+        const measured = kind === 'chamfer' ? backs[over] : size;
+        refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${kind} ${+measured.toFixed(6)} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, radiusExceedsFaceDiagnostic(e.name ?? e.id, measured, limit));
       }
     }
     // How far the tool may run past each end: past the end of the body, else not at all. Where another
@@ -590,10 +595,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const clipAt = [0, 1].map(i => (pair === 'planes' || pair === 'translational') && !sharedCorner[i] && !continues(e, i === 0 ? E0 : E1).some(o => chain.has(o.id)) && endPlanes[i] && endKind[i] === (convex ? 'wall' : 'ends') ? endPlanes[i] : null);
     const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
-    const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim)
+    const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim, options.chamfer)
       : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, runs, size, id, scaleMM)
-      : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM)
-      : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id));
+      : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer)
+      : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer);
     for (const [i, pl] of clipAt.entries()) if (pl && !(trim && trim[i])) {
       const end = i === 0 ? E0 : E1, kept = add(end.x, scale(end.out, 1e-3 * len(sub(E1.x, E0.x))));
       tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, ends1[i] * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * len(sub(E1.x, E0.x)), 4 * size) });
@@ -1005,23 +1010,28 @@ function named(tool: Brep, id: string, marker: Point | null): Brep {
   return { ...tool, faces: tool.faces.map((f, i) => ({ ...f, name: d[i] <= least + 1e-9 * size ? `${id}.face` : `${id}.tool` })) };
 }
 
-function straightTool(e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, trim: number[] = [0, 0]): { brep: Brep; convex: boolean } {
+function straightTool(e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, trim: number[] = [0, 0], chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
   const along = unit(sub(Q, P)), sides = intoFaces(e, uses, P, along), L = len(sub(Q, P));
   if (dot(sides[0].w, sides[1].w) < -1 + 1e-9) refuseFillet('TANGENT_FACES', `edge ${e.name}: its faces meet tangentially; there is no corner to finish`);
   const u = sides[0].w, v = unit(sub(sides[1].w, scale(u, dot(sides[1].w, u)))), z = cross(u, v);
   const to2 = (w: Point): XY => [dot(w, u), dot(w, v)];
-  const t = finishSize(sides, size, kind), g = Math.max(t, size) * 0.5;
-  const profile = cornerProfile([0, 0], to2(sides[0].w), to2(sides[1].w), size, kind, g, e.name ?? e.id);
+  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+  const [t1, t2] = kind === 'chamfer'
+    ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id)
+    : (() => { const t0 = finishSize(sides, size, kind); return [t0, t0] as [number, number]; })();
+  const t = Math.max(t1, t2), g = Math.max(t, size) * 0.5;
+  const profile = cornerProfile([0, 0], to2(sides[0].w), to2(sides[1].w), kind === 'chamfer' ? t1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? t2 : undefined);
   // The section's extent past each end: enough to clear a cap face leaning back over the tool.
   // (A corner blend takes over the last stretch before a vertex: there the tool is cut back by `trim`.)
   const extent = (t + 2 * g) * 2, zq = dot(sub(Q, P), z), ext0 = reach[0] * extent - trim[0], ext1 = reach[1] * extent - trim[1];
   const [z0, z1] = zq > 0 ? [-ext0, L + ext1] : [-L - ext1, ext0];
   const prism = brepFromPrismatic(prismaticFromProfile({ outer: profile, height: z1 - z0, from: z0, tag: `${id}_t` }), { id: `${id}_t` });
   const tool = transformBrep(prism, { matrix: [u[0], v[0], z[0], u[1], v[1], z[1], u[2], v[2], z[2]], offset: [P[0], P[1], P[2]] });
-  // A point of the finishing surface: on the bisector, between the corner and the fillet's centre.
-  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w)))), bis = unit(add(sides[0].w, sides[1].w));
-  const depth = kind === 'fillet' ? size / Math.sin(alpha / 2) - size : t * Math.cos(alpha / 2);
-  const marker = add(add(P, scale(along, trim[0] + (L - trim[0] - trim[1]) / 2)), scale(bis, depth));
+  // A point of the finishing surface: midpoint of the chamfer bevel, or on the bisector for a fillet arc.
+  const midAlong = add(P, scale(along, trim[0] + (L - trim[0] - trim[1]) / 2));
+  const marker = kind === 'chamfer'
+    ? add(midAlong, scale(add(scale(sides[0].w, t1), scale(sides[1].w, t2)), 0.5))
+    : add(midAlong, scale(unit(add(sides[0].w, sides[1].w)), size / Math.sin(alpha / 2) - size));
   return { brep: named(tool, id, marker), convex: convexAt(sides) };
 }
 
@@ -1128,7 +1138,7 @@ function coneTopChamfer(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
 }
 
 /** R10.1 (b): a circular edge between surfaces of revolution about its axis — the meridian section, revolved. */
-function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, fullCircle: boolean): { brep: Brep; convex: boolean } {
+function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, fullCircle: boolean, chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
   const circle = circleOf(e.curve)!, axis0 = unit(cross(circle.e1, circle.e2)), centre = circle.c;
   const off = (x: Point) => { const d = sub(x, centre); return sub(d, scale(axis0, dot(d, axis0))); };
   const [t0, t1] = curveDomain(e.curve), travel = unit(sub(evaluateCurve(e.curve, t0 + 1e-6 * (t1 - t0)), P));
@@ -1155,14 +1165,18 @@ function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point
     coneTopChamfer(body, e, uses, P, fullCircle, sides, tol, scaleMM);
     const tooLarge = () => refuse('PARAMETER', `[CONE_TOP_CHAMFER_SIZE] edge ${e.name}: the distance must stay strictly inside both faces and away from the axis`);
     if (!(Number.isFinite(size) && size > 0)) return tooLarge();
-    const contacts = sec.map(s => [R + size * s.w[0], size * s.w[1]] as XY) as [XY, XY], ch: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep };
+    const alpha = Math.acos(Math.max(-1, Math.min(1, sec[0].w[0] * sec[1].w[0] + sec[0].w[1] * sec[1].w[1])));
+    const [d0, d1] = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id);
+    if (!(Number.isFinite(d0) && d0 > 0 && Number.isFinite(d1) && d1 > 0)) return tooLarge();
+    const legs = [d0, d1] as const;
+    const contacts = sec.map((s, k) => [R + legs[k] * s.w[0], legs[k] * s.w[1]] as XY) as [XY, XY], ch: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep };
     if (contacts.some(c => c[0] <= 1e-9 * R)) return tooLarge();
     sec.forEach((s, k) => {
       const need = acrossOf(s, X, contacts[k]), limit = trueReach(body, uses[k].face.id, e, ch, s, X, scaleMM, true, { smooth: Infinity });
       if (!(need < limit - 1e-6 * scaleMM)) tooLarge();
     });
-    let g = size * 0.5, profile = cornerProfile(X, sec[0].w, sec[1].w, size, kind, g, e.name ?? e.id);
-    for (let k = 0; k < 8 && leastRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile(X, sec[0].w, sec[1].w, size, kind, g, e.name ?? e.id); }
+    let g = Math.max(d0, d1) * 0.5, profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1);
+    for (let k = 0; k < 8 && leastRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1); }
     if (leastRho(profile) <= 1e-9 * R) return tooLarge();
     fs = { profile, tags: ['t0', 't1', 't2', 't3', 'f'], contacts, convex: true, g };
   } else {
@@ -1225,7 +1239,7 @@ function perpendicularSweepInletWall(body: Brep, edge: Edge, uses: Use[], closed
   return { width: outside - bore, margin: Math.max(10 * linearToleranceMM(scaleMM), 2 * roundoff) };
 }
 
-function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number): { brep: Brep; convex: boolean } {
+function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
   const wall = uses.find(u => u.geometry.kind === 'cylinder')!;
   const cyl = wall.geometry as Extract<FaceGeometry, { kind: 'cylinder' }>;
   // The circle's centre on the axis; the radial direction at the start; the axis oriented so that
@@ -1239,7 +1253,11 @@ function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q:
   if (!closed && sweep <= 1e-12) sweep = 2 * Math.PI;
   const sides = intoFaces(e, uses, P, travel), R = len(sub(sub(P, centre), scale(axis, dot(sub(P, centre), axis))));
   const to2 = (w: Point): XY => [dot(w, er0), dot(w, axis)];
-  const t = finishSize(sides, size, kind);
+  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+  const [leg1, leg2] = kind === 'chamfer'
+    ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id)
+    : (() => { const t0 = finishSize(sides, size, kind); return [t0, t0] as [number, number]; })();
+  const t = Math.max(leg1, leg2);
   const inlet = kind === 'fillet' && perpendicularSweepInletWall(body, e, uses, closed, scaleMM);
   if (inlet && !(t < inlet.width - inlet.margin))
     refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: the inlet bore fillet must stay strictly inside the ${+inlet.width.toPrecision(9)} mm annular cap wall`, {
@@ -1253,15 +1271,16 @@ function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q:
   // Grown outside the corner, but never across the axis.
   let g = Math.max(t, size) * 0.5;
   const w1 = to2(sides[0].w), w2 = to2(sides[1].w);
-  let profile = cornerProfile([R, 0], w1, w2, size, kind, g, e.name ?? e.id);
+  let profile = cornerProfile([R, 0], w1, w2, kind === 'chamfer' ? leg1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? leg2 : undefined);
   const minRho = (p: ProfileSegmentInput[]) => Math.min(...p.map(s => s.start[0]));
-  for (let k = 0; k < 8 && minRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile([R, 0], w1, w2, size, kind, g, e.name ?? e.id); }
-  const tip = Math.min(...[w1, w2].map(w => R + w[0] * t));
-  if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${size} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`);
+  for (let k = 0; k < 8 && minRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile([R, 0], w1, w2, kind === 'chamfer' ? leg1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? leg2 : undefined); }
+  const tip = Math.min(R + w1[0] * leg1, R + w2[0] * leg2);
+  if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`);
   if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`);
-  // It must fit on both faces (D88): its contacts, t along each face from the edge, within their true reach.
+  // It must fit on both faces (D88): its contacts, leg along each face from the edge, within their true reach.
   const sec: SectionSide[] = [w1, w2].map((w, k) => ({ curve: { kind: 'line', p: [R, 0], d: w }, w, n: to2(sides[k].n) }));
-  fitsFaces(body, e, uses, { kind: 'circle', c: centre, a: axis, er0, et0, sweep: closed ? 2 * Math.PI : sweep }, sec, [R, 0], [w1, w2].map(w => [R + w[0] * t, w[1] * t] as XY), `a ${kind} of ${size} mm`, scaleMM, convexAt(sides));
+  const contacts: XY[] = [[R + w1[0] * leg1, w1[1] * leg1], [R + w2[0] * leg2, w2[1] * leg2]];
+  fitsFaces(body, e, uses, { kind: 'circle', c: centre, a: axis, er0, et0, sweep: closed ? 2 * Math.PI : sweep }, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convexAt(sides));
   // Snap points within rounding of the axis onto it (a fillet as large as the boss: a sphere zone).
   profile = profile.map(s => ({ ...s, start: [Math.abs(s.start[0]) <= 1e-9 * R ? 0 : s.start[0], s.start[1]] as XY, ...(s.kind === 'arc' ? { center: [Math.abs(s.center[0]) <= 1e-9 * R ? 0 : s.center[0], s.center[1]] as XY } : {}) })) as ProfileSegmentInput[];
   // Past the ends: by angle, as for a straight edge.

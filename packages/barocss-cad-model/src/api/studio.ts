@@ -55,7 +55,16 @@ function apply(doc: StudioDoc, spec: FeatureSpec, body: string | null): StudioDo
   // (A command that can't run says why; a reason that carries the core's own code — [FASTENER_SIZE_ROW] — keeps it, §6.)
   if (!avail.ok) { const code = bracketedCode(avail.reason); throw code ? new BarocssError(code, `${cmd.label} can't run: ${avail.reason}`, 'evaluate') : refuse('UNAVAILABLE', `${cmd.label} can't run: ${avail.reason}`); }
   // (The spec's own values win over what a command's derive works out from them, O20: givenValues.)
-  const values: Values = givenValues(cmd, ctx, cmd.defaults?.(ctx) ?? {}, { ...spec.values });
+  const rawValues: Values = spec.command === 'chamfer'
+    ? {
+      distance: spec.values.distance,
+      profile: spec.values.distance2 !== undefined ? 'two-distance' : spec.values.angle !== undefined ? 'distance-angle' : 'equal',
+      ...(spec.values.distance2 !== undefined ? { distance2: spec.values.distance2 } : {}),
+      ...(spec.values.angle !== undefined ? { angle: spec.values.angle } : {}),
+      ...(spec.values.flip ? { flip: 'yes' } : {}),
+    }
+    : { ...spec.values };
+  const values: Values = givenValues(cmd, ctx, cmd.defaults?.(ctx) ?? {}, rawValues);
   const why = checkValues(cmd.fields?.(ctx, values) ?? [], values);
   if (why) throw refuse('VALUE', `${cmd.label}: ${why}`);
   let next: StudioDoc;
@@ -84,7 +93,7 @@ const BINDS: Record<string, Record<string, readonly [node: number, field: string
   revolve: { deg: [1, 'deg'] },
   hole: { x: [0, 'c0'], y: [0, 'c1'] },
   fillet: { radius: [0, 'r'], endRadius: [0, 'r1'] },
-  chamfer: { distance: [0, 'd'] },
+  chamfer: { distance: [0, 'd'], distance2: [0, 'd2'] },
   shell: { t: [0, 't'] },
   thicken: { t: [0, 't'] },
   'linear-pattern': { spacing: [0, 'spacing'], count: [0, 'count'] },

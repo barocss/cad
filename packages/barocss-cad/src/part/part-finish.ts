@@ -7,7 +7,9 @@ import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import { faceReach, finishBrepEdges } from '../blend/edge-finish.js';
+import { faceReach, finishBrepEdges, type ChamferProfile } from '../blend/edge-finish.js';
+import { chamferLegs } from '../blend/edge-finish-reach.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
 import { brepOf, profiling, planarBoolean, planarBrep } from './part-runtime.js';
 import type { CadPartDim, CadPartPoint3, CadPartFeature, Result, Tools, PartHelpers, Part, Solid, CadPartErrorCode } from './part-model.js';
@@ -38,6 +40,25 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       if (sec?.kind === 'g2' && sec.tension !== undefined && !(typeof sec.tension === 'number' && sec.tension > 0 && sec.tension < 1)) fail('INPUT', 'a G2 section\'s tension lies between 0 and 1');
       const shape = sec?.kind === 'conic' ? { kind: 'conic' as const, rho: sec.rho } : sec?.kind === 'g2' ? { kind: 'g2' as const, tension: sec.tension ?? 0.5 } : undefined;
       const size = authored ? Math.max(...authored.map(p => p.radius)) : dim((f.kind === 'chamfer' ? f.distance : f.radius) as CadPartDim, f.kind === 'chamfer' ? 'distance' : 'radius', true);
+      let chamferProfile: ChamferProfile | undefined;
+      if (f.kind === 'chamfer') {
+        if (f.distance2 !== undefined && f.angle !== undefined) fail('INPUT', 'give distance2 or angle, not both');
+        const distance2 = f.distance2 !== undefined ? dim(f.distance2 as CadPartDim, 'distance2', true) : undefined;
+        let angle: number | undefined;
+        if (f.angle !== undefined) {
+          if (typeof f.angle !== 'number' || !Number.isFinite(f.angle) || !(f.angle > 0 && f.angle < 90))
+            fail('INPUT', 'chamfer angle must be strictly between 0 and 90 degrees');
+          angle = f.angle;
+        }
+        if (f.flip !== undefined && typeof f.flip !== 'boolean') fail('INPUT', 'chamfer flip must be a boolean');
+        if (distance2 !== undefined || angle !== undefined) {
+          chamferProfile = {
+            ...(distance2 !== undefined ? { distance2 } : {}),
+            ...(angle !== undefined ? { angle } : {}),
+            ...(f.flip ? { flip: true } : {}),
+          };
+        }
+      }
       if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`, {
         diagnosticCode: 'FINISH_EDGES_LIMIT',
         measured: f.edges.length,
@@ -52,11 +73,12 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
         const radii = authored && atChainEnds(authored, k.brepOf(t, 'target'), f.edges as string[], fail);
         const targets = !shape ? new Set<string>() : undefined;
         const singleConvexEdge = authored?.length === 4 && authored.some(point => point.fraction !== undefined);
-        const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge);
+        const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge, chamferProfile);
         // A body that left the upright family keeps how it was made, so that it can still be shelled — past a
-        // variable-radius fillet too (its hollow's radius is the outer one less the wall, D108), not past a conic or G2 one.
+        // variable-radius fillet too (its hollow's radius is the outer one less the wall, D108), not past a conic or G2 one
+        // or an asymmetric chamfer.
         const base = t.solid.kind === 'upright' ? t.solid.solid : t.history?.base, before = t.solid.kind === 'upright' ? [] : t.history?.finishes ?? [];
-        const history = solid.kind === 'brep' && base && !shape ? { base, finishes: [...before, { kind, edges: f.edges as string[], size, id: at, ...(radii ? { radii } : {}) }] } : undefined;
+        const history = solid.kind === 'brep' && base && !shape && !chamferProfile ? { base, finishes: [...before, { kind, edges: f.edges as string[], size, id: at, ...(radii ? { radii } : {}) }] } : undefined;
         const scope = targets?.size
           ? kind === 'chamfer' ? { chamferTargets: [...targets] } : { filletTargets: [...targets] }
           : {};
@@ -127,7 +149,7 @@ function atStraightEdgeStations(
 }
 // Edge-finishing helpers moved from part-model.ts (3b, D361).
 // ---- chamfers and fillets ------------------------------------------------------------------------------
-export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false): Solid {
+export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile): Solid {
   if (profiling) profiling.finishes++;
   // Vertical corners of an upright body keep it upright (its section is finished exactly); straight
   // chamfers elsewhere cut a wedge; every other edge (sloping or curved, on any body) gets a rolling-ball
@@ -147,6 +169,37 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     else if (straight && kind === 'chamfer') wedges.push(e!);
     else general.push(name);
   }
+  // Straight chamfer edges that close a tangent loop with curved general edges (e.g., face-picked slot or
+  // rounded-rectangle rims) must stay in the single general pass so wedge cuts do not notch the adjacent cylinders.
+  if (kind === 'chamfer' && wedges.length && general.length) {
+    const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+    const facesOfEdge = (edgeId: string) => new Set(brep.coedges.filter(c => c.edge === edgeId).map(c => loopFace.get(c.loop)!));
+    const endTangent = (edge: Brep['edges'][number], vertexId: string): Point | null => {
+      const [t0, t1] = curveDomain(edge.curve), h = 1e-6 * (t1 - t0);
+      if (edge.vertices[0] === vertexId) { const p = evaluateCurve(edge.curve, t0); return unit(sub(evaluateCurve(edge.curve, t0 + h), p)); }
+      if (edge.vertices[1] === vertexId) { const q = evaluateCurve(edge.curve, t1); return unit(sub(evaluateCurve(edge.curve, t1 - h), q)); }
+      return null;
+    };
+    const generalEdges = general.map(n => byName.get(n)!);
+    const tangentToGeneralAt = (w: Brep['edges'][number], v: string) => {
+      const wt = endTangent(w, v); if (!wt) return false;
+      const wf = facesOfEdge(w.id);
+      return generalEdges.some(g => {
+        if (!g.vertices.includes(v)) return false;
+        const gt = endTangent(g, v); if (!gt || dot(wt, gt) > -1 + 1e-9) return false;
+        const gf = facesOfEdge(g.id);
+        return [...wf].some(f => gf.has(f));
+      });
+    };
+    for (let i = wedges.length - 1; i >= 0; i--) {
+      const w = wedges[i];
+      if (w.vertices[0] !== w.vertices[1] && tangentToGeneralAt(w, w.vertices[0]) && tangentToGeneralAt(w, w.vertices[1])) {
+        general.push(w.name!);
+        generalEdges.push(w);
+        wedges.splice(i, 1);
+      }
+    }
+  }
   // A vertical edge meeting another finished edge at a vertex goes with it (their corner is one blend).
   if (general.length || wedges.length) {
     const ends = [...general.map(n => byName.get(n)!), ...wedges].flatMap(e => [e.curve.controlPoints[0], e.curve.controlPoints[e.curve.controlPoints.length - 1]]);
@@ -157,8 +210,8 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   }
   let solid = part.solid;
   const tangentTargets = targets ? new Set<string>() : undefined;
-  if (vertical.length) solid = { kind: 'upright', solid: cornerFinish((solid as Extract<Solid, { kind: 'upright' }>).solid, vertical, size, kind, at, fail) };
-  for (const e of wedges) solid = wedgeChamfer(solid, brep, e, size, at, fail);
+  if (vertical.length) solid = { kind: 'upright', solid: cornerFinish((solid as Extract<Solid, { kind: 'upright' }>).solid, vertical, size, kind, at, fail, chamfer) };
+  for (const e of wedges) solid = wedgeChamfer(solid, brep, e, size, at, fail, chamfer);
   if (general.length) {
     const body = solid.kind === 'upright' ? brepFromPrismatic(solid.solid) : solid.brep;
     if (kind === 'chamfer' && (vertical.length || wedges.length)) {
@@ -166,7 +219,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
       const missing = general.find(name => !remaining.has(name));
       if (missing !== undefined) fail('SELECTION', `Chamfer intermediate edge ${missing} is unavailable at this distance.`);
     }
-    try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}) }) }; }
+    try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}), ...(chamfer ? { chamfer } : {}) }) }; }
     catch (cause) {
       const diagnostic = kernelDiagnosticOf(cause);
       const m = cause instanceof BrepError ? /^B-rep: (SELECTION|CAPABILITY|PARAMETER): (.*)$/s.exec(cause.message) : null;
@@ -179,8 +232,10 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     if (!general.length) {
       for (const edge of vertical) targets.add(edge.name);
       for (const edge of wedges) targets.add(edge.name!);
-    // The general pass of a mixed finish sees a body changed by the earlier pass.
-    } else if (!vertical.length && !wedges.length && tangentTargets && [...tangentTargets].every(name => byName.has(name))) {
+    // When every edge resolved by the general pass existed on the original body, publish the complete original scope.
+    } else if (tangentTargets && [...tangentTargets].every(name => byName.has(name))) {
+      for (const edge of vertical) targets.add(edge.name);
+      for (const edge of wedges) targets.add(edge.name!);
       for (const edge of tangentTargets) targets.add(edge);
     }
   }
@@ -194,8 +249,19 @@ function uprightCorner(solid: PrismaticSolid, x: number, y: number, tol: number)
   }))));
 }
 
+/** Resolve chamfer leg lengths and translate any kernel BrepError into the feature's typed refusal. */
+function resolveChamferLegs(faceName0: string | undefined, faceName1: string | undefined, alpha: number, distance: number, chamfer: ChamferProfile | undefined, edgeName: string, fail: Tools['fail']): [number, number] {
+  try { return chamferLegs(faceName0, faceName1, alpha, distance, chamfer, edgeName); }
+  catch (cause) {
+    const diagnostic = kernelDiagnosticOf(cause);
+    const m = cause instanceof BrepError ? /^B-rep: (SELECTION|CAPABILITY|PARAMETER): (.*)$/s.exec(cause.message) : null;
+    if (m) fail(m[1] as CadPartErrorCode, m[2], diagnostic);
+    throw cause;
+  }
+}
+
 /** Chamfer or round the ring corners at the selected vertical edges, in every slab the edge spans. */
-function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0: number; z1: number; name: string }[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail']): PrismaticSolid {
+function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0: number; z1: number; name: string }[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], chamfer?: ChamferProfile): PrismaticSolid {
   const tol = curveTolerance(solid.slabs.flatMap(s => s.regions.flatMap(r => [r.outer, ...r.holes])));
   const done = new Set<string>();
   const slabs = solid.slabs.map(slab => {
@@ -215,20 +281,25 @@ function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0
         const u: XY = [(l1.b[0] - l1.a[0]) / L1, (l1.b[1] - l1.a[1]) / L1], v: XY = [(l2.b[0] - l2.a[0]) / L2, (l2.b[1] - l2.a[1]) / L2];
         const cross = u[0] * v[1] - u[1] * v[0], dot = u[0] * v[0] + u[1] * v[1];
         if (Math.abs(cross) < 1e-9) fail('SELECTION', `edge ${c.name} joins two walls in line; there is no corner to finish`);
-        const turn = Math.atan2(cross, dot), back = kind === 'chamfer' ? size : size * Math.tan(Math.abs(turn) / 2);
-        if (back >= L1 - tol || back >= L2 - tol) {
+        const turn = Math.atan2(cross, dot), alpha = Math.PI - Math.abs(turn);
+        const [back1, back2] = kind === 'chamfer'
+          ? resolveChamferLegs(l1.tag, l2.tag, alpha, size, chamfer, c.name, fail)
+          : (() => { const b = size * Math.tan(Math.abs(turn) / 2); return [b, b] as [number, number]; })();
+        if (back1 >= L1 - tol || back2 >= L2 - tol) {
+          const over1 = back1 >= L1 - tol;
           const minWall = Math.min(L1, L2);
-          const limit = kind === 'chamfer' ? minWall : minWall / Math.tan(Math.abs(turn) / 2);
-          fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${c.name}: ${kind} ${size} mm is too large for walls of ${+L1.toFixed(6)} and ${+L2.toFixed(6)} mm`, {
+          const limit = kind === 'chamfer' ? (over1 ? L1 : L2) : minWall / Math.tan(Math.abs(turn) / 2);
+          const measured = kind === 'chamfer' ? (over1 ? back1 : back2) : size;
+          fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${c.name}: ${kind} ${+measured.toFixed(6)} mm is too large for walls of ${+L1.toFixed(6)} and ${+L2.toFixed(6)} mm`, {
             diagnosticCode: 'RADIUS_EXCEEDS_FACE',
             entityIds: [c.name],
-            measured: size,
+            measured: +measured.toFixed(6),
             ...(Number.isFinite(limit) && limit > 0 ? { limit: +limit.toFixed(6) } : {}),
             unit: 'mm',
             recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
           });
         }
-        const p = l1.b, A: XY = [p[0] - u[0] * back, p[1] - u[1] * back], B: XY = [p[0] + v[0] * back, p[1] + v[1] * back];
+        const p = l1.b, A: XY = [p[0] - u[0] * back1, p[1] - u[1] * back1], B: XY = [p[0] + v[0] * back2, p[1] + v[1] * back2];
         let corner: CurveSegment2;
         if (kind === 'chamfer') corner = { kind: 'line', a: A, b: B, tag: `${at}.face` };
         else {
@@ -247,7 +318,7 @@ function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0
 }
 
 /** A straight edge between two planar faces: cut away (convex) or fill (concave) a triangular prism. */
-function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d: number, at: string, fail: Tools['fail']): Solid {
+function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d: number, at: string, fail: Tools['fail'], chamfer?: ChamferProfile): Solid {
   const uses = source.coedges.filter(c => c.edge === edge.id);
   if (uses.length !== 2) fail('SELECTION', `edge ${edge.name} does not join exactly two faces`);
   const faceOf = (loopId: string) => source.faces.find(f => f.loops.includes(loopId))!;
@@ -257,22 +328,26 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
     if (s.kind !== 'surface' || !(s.degreeU === 1 && s.degreeV === 1)) fail('CAPABILITY', `edge ${edge.name}: chamfers along horizontal edges need planar faces`);
     const [[p00, p01], [p10]] = s.controlPoints as Point[][], n0 = cross(sub(p10, p00), sub(p01, p00)), n = unit(f.sense === 'forward' ? n0 : [-n0[0], -n0[1], -n0[2]]);
     const dir: Point = c.sense === 'forward' ? e : [-e[0], -e[1], -e[2]];
-    return { n, w: unit(cross(n, dir)) }; // w: into the face, perpendicular to the edge
+    return { n, w: unit(cross(n, dir)), name: f.name }; // w: into the face, perpendicular to the edge
   });
   const [s1, s2] = sides, convex = dot(s2.w, s1.n) < 0;
-  // The chamfer must fit on both faces: d at most each face's reach across the edge — cutting, or filling (where
+  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(s1.w, s2.w))));
+  const [d1, d2] = resolveChamferLegs(s1.name, s2.name, alpha, d, chamfer, edge.name ?? edge.id, fail);
+  const legs = [d1, d2] as const;
+  // The chamfer must fit on both faces: each leg at most its face's reach across the edge — cutting, or filling (where
   // every boundary of the face bounds it: a round already made beside a concave edge too, D97).
   const walls = uses.map((c, k) => faceReach(source, faceOf(c.loop).id, edge, sides[k].w, convex)), tol = 1e-6 * Math.max(1, ...P.map(Math.abs), ...Q.map(Math.abs));
-  if (walls.some(w => d > w + tol)) fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${edge.name}: chamfer ${d} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, {
+  const over = walls.findIndex((w, k) => legs[k] > w + tol);
+  if (over >= 0) fail('PARAMETER', `[RADIUS_EXCEEDS_FACE] edge ${edge.name}: chamfer ${+legs[over].toFixed(6)} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, {
     diagnosticCode: 'RADIUS_EXCEEDS_FACE',
     entityIds: [edge.name ?? edge.id],
-    measured: d,
-    limit: +Math.min(walls[0], walls[1]).toFixed(6),
+    measured: +legs[over].toFixed(6),
+    limit: +walls[over].toFixed(6),
     unit: 'mm',
     recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
   });
   const corner = (X: Point) => {
-    const A1 = add(X, scale(s1.w, d)), A2 = add(X, scale(s2.w, d)), M = scale(add(A1, A2), 0.5);
+    const A1 = add(X, scale(s1.w, d1)), A2 = add(X, scale(s2.w, d2)), M = scale(add(A1, A2), 0.5);
     // Grown about the chamfer line so no wedge face lies on a face of the body.
     return [sub(scale(A1, 2), A2), sub(scale(A2, 2), A1), sub(scale(X, 2), M)];
   };
@@ -280,7 +355,7 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
   // plane. A cutting one runs past an end where the body ends (the Boolean trims it) but not into a wall there; a filling
   // one stops at either (it stopped square before, adding past an oblique end, and a cutting one notched a wall, D98).
   const planes = [0, 1].map(k => endPlaneOf(source, edge, k as 0 | 1)), away = (k: number) => k ? e : scale(e, -1);
-  const ends = planes.map((pl, k) => pl && !(convex && dot(pl.n, away(k)) > 0) ? pl : null), past = planes.map((pl, k) => convex && !ends[k] ? d : 0);
+  const ends = planes.map((pl, k) => pl && !(convex && dot(pl.n, away(k)) > 0) ? pl : null), past = planes.map((pl, k) => convex && !ends[k] ? Math.max(d1, d2) : 0);
   const onto = (T: Point[], pl: { o: Point; n: Point } | null) => pl ? T.map(X => add(X, scale(e, dot(sub(pl.o, X), pl.n) / dot(e, pl.n)))) : T;
   const T0 = onto(corner(sub(P, scale(e, past[0]))), ends[0]), T1 = onto(corner(add(Q, scale(e, past[1]))), ends[1]);
   const wedge = prismBrep(T0, T1, `${at}.face`);

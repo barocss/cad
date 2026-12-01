@@ -233,7 +233,7 @@ type ModelNodeBase = DrivenSketchNode | RoundedRectangleInsetNode | SketchNode |
   | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; made?: Made }
   | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
   | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }
-  | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim }
+  | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
   | ({ kind: 'sheet-base'; sketch: number; thickness: Dim; bendRadius: Dim; reverse?: boolean } & SheetK)
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }

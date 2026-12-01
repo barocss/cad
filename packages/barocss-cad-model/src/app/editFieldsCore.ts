@@ -311,7 +311,56 @@ export function editFieldsCore(
       break;
     }
     case 'face-fillet': number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => ({ ...(n as typeof node), radius: v })); break;
-    case 'chamfer': number('d', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, v) => ({ ...(n as typeof node), distance: v })); break;
+    case 'chamfer': {
+      const k = (n: ModelNode) => n as typeof node;
+      const modeOf = (c: typeof node): 'equal' | 'two-distance' | 'distance-angle' =>
+        c.distance2 !== undefined ? 'two-distance' : c.angle !== undefined ? 'distance-angle' : 'equal';
+      out.push({
+        kind: 'choice', key: 'chamferProfile', label: 'Type',
+        options: [
+          { value: 'equal', label: 'Equal (45°)' },
+          { value: 'two-distance', label: 'Two distances' },
+          { value: 'distance-angle', label: 'Distance & angle' },
+        ],
+        get: ns => modeOf(self<typeof node>(ns)),
+        set: (ns, value) => {
+          if (value !== 'equal' && value !== 'two-distance' && value !== 'distance-angle') return [...ns];
+          const cur = self<typeof node>(ns), next = { ...cur };
+          const baseD = typeof cur.distance === 'number' ? cur.distance : parameters[cur.distance.parameter] ?? 2;
+          if (value === 'equal') {
+            delete next.distance2; delete next.angle; delete next.flip;
+          } else if (value === 'two-distance') {
+            delete next.angle;
+            if (next.distance2 === undefined) next.distance2 = Number.isFinite(baseD) && baseD > 0 ? baseD : 2;
+          } else {
+            delete next.distance2;
+            if (next.angle === undefined) next.angle = 30;
+          }
+          return replace(ns, i, next);
+        },
+      });
+      const mode = modeOf(node);
+      number('d', mode === 'two-distance' ? 'Distance 1' : 'Distance', 'mm', (n, ctx) => ctx.num(k(n).distance), (n, v) => ({ ...k(n), distance: v }));
+      if (mode === 'two-distance') {
+        number('d2', 'Distance 2', 'mm', (n, ctx) => ctx.num(k(n).distance2 ?? k(n).distance), (n, v) => ({ ...k(n), distance2: v }));
+      }
+      if (mode === 'distance-angle') {
+        number('angle', 'Angle', '°', n => k(n).angle ?? 30, (n, v) => ({ ...k(n), angle: v }));
+      }
+      if (mode !== 'equal') {
+        out.push({
+          kind: 'choice', key: 'flip', label: 'Direction',
+          options: [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }],
+          get: ns => self<typeof node>(ns).flip ? 'yes' : 'no',
+          set: (ns, value) => {
+            const next = { ...self<typeof node>(ns) };
+            if (value === 'yes') next.flip = true; else delete next.flip;
+            return replace(ns, i, next);
+          },
+        });
+      }
+      break;
+    }
     case 'thicken':
       number('t', 'Thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
       out.push({

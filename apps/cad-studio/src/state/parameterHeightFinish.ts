@@ -27,7 +27,7 @@ function supported(doc: StudioDoc): boolean {
  const entries = Object.entries(doc.outputs), key = bodyKeyFor(doc.nodes, 2, 'solid');
  if (entries.length !== 1 || entries[0][0] !== key || !same(entries[0][1], { node: 2, side: 'solid' })) return false;
  const finish = doc.nodes[2];
- return finish.kind === 'fillet' ? positiveFinish(finish.radius, doc) && finish.radii === undefined : finish.kind === 'chamfer' && positiveFinish(finish.distance, doc);
+ return finish.kind === 'fillet' ? positiveFinish(finish.radius, doc) && finish.radii === undefined : finish.kind === 'chamfer' && positiveFinish(finish.distance, doc) && finish.distance2 === undefined && finish.angle === undefined;
 }
 function proofCopies(before: StudioDoc, next: StudioDoc): [StudioDoc, StudioDoc] | null {
  if (!supported(before) || !supported(next)) return null;
