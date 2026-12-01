@@ -6,52 +6,74 @@ import { solveStaticTangent } from './contact-tangent.js';
 import { contactApplication, normalContactApplication, emptyContactContribution, combineContactContributions } from './contact-contribution.js';
 import type { ContactContribution } from './contact-contribution.js';
 
+const UNIT_X: Vec3 = [1, 0, 0];
+const UNIT_Y: Vec3 = [0, 1, 0];
+const UNIT_Z: Vec3 = [0, 0, 1];
+
 function capsuleCenter(body: Body, point: Vec3): Vec3 {
   const half = (body.shape as CapsuleShape).halfLengthM;
   const local = localPoint(body, point);
   return worldPoint(body, [0, Math.max(-half, Math.min(half, local[1])), 0]);
 }
-function boxAxes(body: Body): Vec3[] {
-  return [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((axis) => rotate(body.orientation, axis as Vec3));
-}
-function boxSupport(body: Body, direction: Vec3): Vec3 {
-  const axes = boxAxes(body);
-  const extents = (body.shape as BoxShape).halfExtentsM;
-  return add(body.positionM, axes.reduce((result, axis, index) => {
-    const projection = dot(axis, direction);
-    const offset = Math.abs(projection) <= 1e-12 ? 0
-      : projection > 0 ? extents[index] : -extents[index];
-    return add(result, scale(axis, offset));
-  }, [0, 0, 0] as Vec3));
+function boxSupportFromAxes(pos: Vec3, a0: Vec3, a1: Vec3, a2: Vec3, extents: Vec3, dx: number, dy: number, dz: number): Vec3 {
+  const p0 = a0[0] * dx + a0[1] * dy + a0[2] * dz;
+  const o0 = Math.abs(p0) <= 1e-12 ? 0 : p0 > 0 ? extents[0] : -extents[0];
+  let rx = a0[0] * o0, ry = a0[1] * o0, rz = a0[2] * o0;
+  const p1 = a1[0] * dx + a1[1] * dy + a1[2] * dz;
+  const o1 = Math.abs(p1) <= 1e-12 ? 0 : p1 > 0 ? extents[1] : -extents[1];
+  rx += a1[0] * o1; ry += a1[1] * o1; rz += a1[2] * o1;
+  const p2 = a2[0] * dx + a2[1] * dy + a2[2] * dz;
+  const o2 = Math.abs(p2) <= 1e-12 ? 0 : p2 > 0 ? extents[2] : -extents[2];
+  rx += a2[0] * o2; ry += a2[1] * o2; rz += a2[2] * o2;
+  return [pos[0] + rx, pos[1] + ry, pos[2] + rz];
 }
 function sphereSphere(a: Body, b: Body): Hit | null {
   const aRadius = (a.shape as SphereShape).radiusM;
   const bRadius = (b.shape as SphereShape).radiusM;
-  const delta = sub(b.positionM, a.positionM);
-  const distance = Math.hypot(...delta);
+  const dx = b.positionM[0] - a.positionM[0];
+  const dy = b.positionM[1] - a.positionM[1];
+  const dz = b.positionM[2] - a.positionM[2];
+  const distance = Math.hypot(dx, dy, dz);
   if (distance > aRadius + bRadius) return null;
-  const normal: Vec3 = distance === 0 ? [1, 0, 0] : scale(delta, 1 / distance);
-  const aSurface = add(a.positionM, scale(normal, aRadius));
-  const bSurface = sub(b.positionM, scale(normal, bRadius));
-  return { normal, penetration: Math.max(0, aRadius + bRadius - distance),
-    pointM: scale(add(aSurface, bSurface), 0.5) };
+  let nx: number, ny: number, nz: number;
+  if (distance === 0) {
+    nx = 1; ny = 0; nz = 0;
+  } else {
+    const invD = 1 / distance;
+    nx = dx * invD; ny = dy * invD; nz = dz * invD;
+  }
+  const ax = a.positionM[0] + nx * aRadius, ay = a.positionM[1] + ny * aRadius, az = a.positionM[2] + nz * aRadius;
+  const bx = b.positionM[0] - nx * bRadius, by = b.positionM[1] - ny * bRadius, bz = b.positionM[2] - nz * bRadius;
+  return { normal: [nx, ny, nz], penetration: Math.max(0, aRadius + bRadius - distance),
+    pointM: [(ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5] };
 }
 function sphereBox(sphere: Body, box: Body): Hit | null {
   const radius = (sphere.shape as SphereShape).radiusM;
   const extents = (box.shape as BoxShape).halfExtentsM;
   const relative = localPoint(box, sphere.positionM);
-  const nearest = relative.map((value, index) => Math.max(-extents[index], Math.min(extents[index], value))) as Vec3;
-  const towardBox = sub(nearest, relative);
-  const distance = Math.hypot(...towardBox);
+  const rx = relative[0], ry = relative[1], rz = relative[2];
+  const ex = extents[0], ey = extents[1], ez = extents[2];
+  const nx = Math.max(-ex, Math.min(ex, rx));
+  const ny = Math.max(-ey, Math.min(ey, ry));
+  const nz = Math.max(-ez, Math.min(ez, rz));
+  const tx = nx - rx, ty = ny - ry, tz = nz - rz;
+  const distance = Math.hypot(tx, ty, tz);
   if (distance > radius) return null;
-  if (distance > 0) return { normal: rotate(box.orientation, scale(towardBox, 1 / distance)),
-    penetration: Math.max(0, radius - distance), pointM: worldPoint(box, nearest) };
+  if (distance > 0) {
+    const invD = 1 / distance;
+    return { normal: rotate(box.orientation, [tx * invD, ty * invD, tz * invD]),
+      penetration: Math.max(0, radius - distance), pointM: worldPoint(box, [nx, ny, nz]) };
+  }
   // Inside or on a face: axis X, Y, Z; negative face first on a tie.
   let axis = 0, side = -1, faceDistance = Infinity;
-  for (let index = 0; index < 3; index++) for (const candidate of [-1, 1]) {
-    const gap = extents[index] - candidate * relative[index];
-    if (gap < faceDistance) { faceDistance = gap; axis = index; side = candidate; }
+  for (let index = 0; index < 3; index++) {
+    const e = extents[index], r = relative[index];
+    const gapNeg = e + r;
+    if (gapNeg < faceDistance) { faceDistance = gapNeg; axis = index; side = -1; }
+    const gapPos = e - r;
+    if (gapPos < faceDistance) { faceDistance = gapPos; axis = index; side = 1; }
   }
+  const nearest: Vec3 = [nx, ny, nz];
   const localNormal: Vec3 = [0, 0, 0];
   localNormal[axis] = -side;
   nearest[axis] = side * extents[axis];
@@ -60,36 +82,92 @@ function sphereBox(sphere: Body, box: Body): Hit | null {
 }
 function capsuleSphere(capsule: Body, sphere: Body): Hit | null {
   const center = capsuleCenter(capsule, sphere.positionM);
-  const delta = sub(sphere.positionM, center);
-  const distance = Math.hypot(...delta);
+  const dx = sphere.positionM[0] - center[0];
+  const dy = sphere.positionM[1] - center[1];
+  const dz = sphere.positionM[2] - center[2];
+  const distance = Math.hypot(dx, dy, dz);
   const capsuleRadius = (capsule.shape as CapsuleShape).radiusM;
   const sphereRadius = (sphere.shape as SphereShape).radiusM;
   if (distance > capsuleRadius + sphereRadius) return null;
-  const normal: Vec3 = distance === 0 ? [1, 0, 0] : scale(delta, 1 / distance);
-  return { normal, penetration: Math.max(0, capsuleRadius + sphereRadius - distance),
-    pointM: scale(add(add(center, scale(normal, capsuleRadius)),
-      sub(sphere.positionM, scale(normal, sphereRadius))), 0.5) };
-}
-function boxBox(a: Body, b: Body): Hit | null {
-  const axesA = boxAxes(a), axesB = boxAxes(b);
-  const extentA = (a.shape as BoxShape).halfExtentsM, extentB = (b.shape as BoxShape).halfExtentsM;
-  const delta = sub(b.positionM, a.positionM);
-  let bestAxis: Vec3 = [1, 0, 0], bestOverlap = Infinity;
-  const candidates = [...axesA, ...axesB, ...axesA.flatMap((axisA) => axesB.map((axisB) => cross(axisA, axisB)))];
-  for (const candidate of candidates) {
-    const length = Math.hypot(...candidate);
-    if (length < 1e-12) continue;
-    const axis = scale(candidate, 1 / length);
-    const radiusA = axesA.reduce((sum, basis, index) => sum + extentA[index] * Math.abs(dot(basis, axis)), 0);
-    const radiusB = axesB.reduce((sum, basis, index) => sum + extentB[index] * Math.abs(dot(basis, axis)), 0);
-    const signedDistance = dot(delta, axis);
-    const overlap = radiusA + radiusB - Math.abs(signedDistance);
-    if (overlap < -1e-12) return null;
-    if (overlap < bestOverlap) { bestOverlap = overlap; bestAxis = scale(axis, signedDistance < 0 ? -1 : 1); }
+  let nx: number, ny: number, nz: number;
+  if (distance === 0) {
+    nx = 1; ny = 0; nz = 0;
+  } else {
+    const invD = 1 / distance;
+    nx = dx * invD; ny = dy * invD; nz = dz * invD;
   }
-  const aPoint = boxSupport(a, bestAxis);
-  const bPoint = boxSupport(b, scale(bestAxis, -1));
-  return { normal: bestAxis, penetration: Math.max(0, bestOverlap), pointM: scale(add(aPoint, bPoint), 0.5) };
+  const ax = center[0] + nx * capsuleRadius, ay = center[1] + ny * capsuleRadius, az = center[2] + nz * capsuleRadius;
+  const bx = sphere.positionM[0] - nx * sphereRadius, by = sphere.positionM[1] - ny * sphereRadius, bz = sphere.positionM[2] - nz * sphereRadius;
+  return { normal: [nx, ny, nz], penetration: Math.max(0, capsuleRadius + sphereRadius - distance),
+    pointM: [(ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5] };
+}
+const satAxes = new Float64Array(45);
+function boxBox(a: Body, b: Body): Hit | null {
+  const qA = a.orientation, qB = b.orientation;
+  const a0 = rotate(qA, UNIT_X), a1 = rotate(qA, UNIT_Y), a2 = rotate(qA, UNIT_Z);
+  const b0 = rotate(qB, UNIT_X), b1 = rotate(qB, UNIT_Y), b2 = rotate(qB, UNIT_Z);
+  const extentA = (a.shape as BoxShape).halfExtentsM, extentB = (b.shape as BoxShape).halfExtentsM;
+  const exA0 = extentA[0], exA1 = extentA[1], exA2 = extentA[2];
+  const exB0 = extentB[0], exB1 = extentB[1], exB2 = extentB[2];
+  const dx = b.positionM[0] - a.positionM[0];
+  const dy = b.positionM[1] - a.positionM[1];
+  const dz = b.positionM[2] - a.positionM[2];
+  const a00 = a0[0], a01 = a0[1], a02 = a0[2];
+  const a10 = a1[0], a11 = a1[1], a12 = a1[2];
+  const a20 = a2[0], a21 = a2[1], a22 = a2[2];
+  const b00 = b0[0], b01 = b0[1], b02 = b0[2];
+  const b10 = b1[0], b11 = b1[1], b12 = b1[2];
+  const b20 = b2[0], b21 = b2[1], b22 = b2[2];
+  // Fill the 6 face axes first; only fill the 9 cross-product axes if all 6 face axes overlap.
+  satAxes[0] = a00; satAxes[1] = a01; satAxes[2] = a02;
+  satAxes[3] = a10; satAxes[4] = a11; satAxes[5] = a12;
+  satAxes[6] = a20; satAxes[7] = a21; satAxes[8] = a22;
+  satAxes[9] = b00; satAxes[10] = b01; satAxes[11] = b02;
+  satAxes[12] = b10; satAxes[13] = b11; satAxes[14] = b12;
+  satAxes[15] = b20; satAxes[16] = b21; satAxes[17] = b22;
+  let bestX = 1, bestY = 0, bestZ = 0, bestOverlap = Infinity;
+  for (let pass = 0; pass < 2; pass++) {
+    let start: number, end: number;
+    if (pass === 0) {
+      start = 0; end = 18;
+    } else {
+      satAxes[18] = a01 * b02 - a02 * b01; satAxes[19] = a02 * b00 - a00 * b02; satAxes[20] = a00 * b01 - a01 * b00;
+      satAxes[21] = a01 * b12 - a02 * b11; satAxes[22] = a02 * b10 - a00 * b12; satAxes[23] = a00 * b11 - a01 * b10;
+      satAxes[24] = a01 * b22 - a02 * b21; satAxes[25] = a02 * b20 - a00 * b22; satAxes[26] = a00 * b21 - a01 * b20;
+      satAxes[27] = a11 * b02 - a12 * b01; satAxes[28] = a12 * b00 - a10 * b02; satAxes[29] = a10 * b01 - a11 * b00;
+      satAxes[30] = a11 * b12 - a12 * b11; satAxes[31] = a12 * b10 - a10 * b12; satAxes[32] = a10 * b11 - a11 * b10;
+      satAxes[33] = a11 * b22 - a12 * b21; satAxes[34] = a12 * b20 - a10 * b22; satAxes[35] = a10 * b21 - a11 * b20;
+      satAxes[36] = a21 * b02 - a22 * b01; satAxes[37] = a22 * b00 - a20 * b02; satAxes[38] = a20 * b01 - a21 * b00;
+      satAxes[39] = a21 * b12 - a22 * b11; satAxes[40] = a22 * b10 - a20 * b12; satAxes[41] = a20 * b11 - a21 * b10;
+      satAxes[42] = a21 * b22 - a22 * b21; satAxes[43] = a22 * b20 - a20 * b22; satAxes[44] = a20 * b21 - a21 * b20;
+      start = 18; end = 45;
+    }
+    for (let o = start; o < end; o += 3) {
+      const cx = satAxes[o], cy = satAxes[o + 1], cz = satAxes[o + 2];
+      const length = Math.hypot(cx, cy, cz);
+      if (length < 1e-12) continue;
+      const invLen = 1 / length;
+      const ax = cx * invLen, ay = cy * invLen, az = cz * invLen;
+      const radiusA = exA0 * Math.abs(a00 * ax + a01 * ay + a02 * az)
+        + exA1 * Math.abs(a10 * ax + a11 * ay + a12 * az)
+        + exA2 * Math.abs(a20 * ax + a21 * ay + a22 * az);
+      const radiusB = exB0 * Math.abs(b00 * ax + b01 * ay + b02 * az)
+        + exB1 * Math.abs(b10 * ax + b11 * ay + b12 * az)
+        + exB2 * Math.abs(b20 * ax + b21 * ay + b22 * az);
+      const signedDistance = dx * ax + dy * ay + dz * az;
+      const overlap = radiusA + radiusB - Math.abs(signedDistance);
+      if (overlap < -1e-12) return null;
+      if (overlap < bestOverlap) {
+        bestOverlap = overlap;
+        const sign = signedDistance < 0 ? -1 : 1;
+        bestX = ax * sign; bestY = ay * sign; bestZ = az * sign;
+      }
+    }
+  }
+  const aPoint = boxSupportFromAxes(a.positionM, a0, a1, a2, extentA, bestX, bestY, bestZ);
+  const bPoint = boxSupportFromAxes(b.positionM, b0, b1, b2, extentB, bestX * -1, bestY * -1, bestZ * -1);
+  return { normal: [bestX, bestY, bestZ], penetration: Math.max(0, bestOverlap),
+    pointM: [(aPoint[0] + bPoint[0]) * 0.5, (aPoint[1] + bPoint[1]) * 0.5, (aPoint[2] + bPoint[2]) * 0.5] };
 }
 export function detect(a: Body, b: Body): Hit | null {
   if (a.shape.kind === 'sphere' && b.shape.kind === 'sphere') return sphereSphere(a, b);
@@ -114,15 +192,19 @@ export function detect(a: Body, b: Body): Hit | null {
 }
 export function sphereOverlaps(center: Vec3, radius: number, body: Body): boolean {
   if (body.shape.kind === 'sphere') {
-    return Math.hypot(...sub(center, body.positionM)) <= radius + body.shape.radiusM;
+    return Math.hypot(center[0] - body.positionM[0], center[1] - body.positionM[1], center[2] - body.positionM[2]) <= radius + body.shape.radiusM;
   }
   if (body.shape.kind === 'capsule') {
-    return Math.hypot(...sub(center, capsuleCenter(body, center))) <= radius + body.shape.radiusM;
+    const c = capsuleCenter(body, center);
+    return Math.hypot(center[0] - c[0], center[1] - c[1], center[2] - c[2]) <= radius + body.shape.radiusM;
   }
   const extents = body.shape.halfExtentsM;
   const local = localPoint(body, center);
-  const delta = local.map((value, index) => Math.max(0, Math.abs(value) - extents[index]));
-  return Math.hypot(...delta) <= radius;
+  return Math.hypot(
+    Math.max(0, Math.abs(local[0]) - extents[0]),
+    Math.max(0, Math.abs(local[1]) - extents[1]),
+    Math.max(0, Math.abs(local[2]) - extents[2]),
+  ) <= radius;
 }
 function raySphere(origin: Vec3, direction: Vec3, center: Vec3, radius: number): number | null {
   const relative = sub(origin, center);
@@ -244,16 +326,39 @@ export function solve(a: Body, b: Body, hit: Hit): { normalImpulseNs: number; ta
     contribution: combineContactContributions(contribution, tangentContribution) };
 }
 export function validateResult(bodies: Body[], contacts: PhysicsContact[]): void {
-  for (const body of bodies) {
-    for (const [label, values, bound] of [['position', body.positionM, 10000], ['velocity', body.velocityMps, 1000],
-      ['angularVelocity', body.angularVelocityRadps, 1000]] as const) {
-      if (values.some((value) => !Number.isFinite(value) || Math.abs(value) > bound)) error('NUMERIC_LIMIT', `${body.id} ${label} exceeded bounds`);
+  for (let i = 0; i < bodies.length; i++) {
+    const body = bodies[i];
+    const p = body.positionM;
+    if (!Number.isFinite(p[0]) || Math.abs(p[0]) > 10000 ||
+        !Number.isFinite(p[1]) || Math.abs(p[1]) > 10000 ||
+        !Number.isFinite(p[2]) || Math.abs(p[2]) > 10000) {
+      error('NUMERIC_LIMIT', `${body.id} position exceeded bounds`);
     }
-    if (body.orientation.some((value) => !Number.isFinite(value)) ||
-      Math.abs(Math.hypot(...body.orientation) - 1) > 1e-12) error('NUMERIC_LIMIT', `${body.id} orientation exceeded tolerance`);
+    const v = body.velocityMps;
+    if (!Number.isFinite(v[0]) || Math.abs(v[0]) > 1000 ||
+        !Number.isFinite(v[1]) || Math.abs(v[1]) > 1000 ||
+        !Number.isFinite(v[2]) || Math.abs(v[2]) > 1000) {
+      error('NUMERIC_LIMIT', `${body.id} velocity exceeded bounds`);
+    }
+    const w = body.angularVelocityRadps;
+    if (!Number.isFinite(w[0]) || Math.abs(w[0]) > 1000 ||
+        !Number.isFinite(w[1]) || Math.abs(w[1]) > 1000 ||
+        !Number.isFinite(w[2]) || Math.abs(w[2]) > 1000) {
+      error('NUMERIC_LIMIT', `${body.id} angularVelocity exceeded bounds`);
+    }
+    const q = body.orientation;
+    if (!Number.isFinite(q[0]) || !Number.isFinite(q[1]) || !Number.isFinite(q[2]) || !Number.isFinite(q[3]) ||
+        Math.abs(Math.hypot(q[0], q[1], q[2], q[3]) - 1) > 1e-12) {
+      error('NUMERIC_LIMIT', `${body.id} orientation exceeded tolerance`);
+    }
   }
-  if (contacts.some((contact) => !Number.isFinite(contact.impulseNs) || !Number.isFinite(contact.penetrationM) ||
-    contact.normalAtoB.some((value) => !Number.isFinite(value)) ||
-    contact.pointM.some((value) => !Number.isFinite(value)) ||
-    contact.tangentImpulseNs.some((value) => !Number.isFinite(value)))) error('NUMERIC_LIMIT', 'unsafe contact result');
+  for (let i = 0; i < contacts.length; i++) {
+    const c = contacts[i], n = c.normalAtoB, pt = c.pointM, t = c.tangentImpulseNs;
+    if (!Number.isFinite(c.impulseNs) || !Number.isFinite(c.penetrationM) ||
+        !Number.isFinite(n[0]) || !Number.isFinite(n[1]) || !Number.isFinite(n[2]) ||
+        !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2]) ||
+        !Number.isFinite(t[0]) || !Number.isFinite(t[1]) || !Number.isFinite(t[2])) {
+      error('NUMERIC_LIMIT', 'unsafe contact result');
+    }
+  }
 }

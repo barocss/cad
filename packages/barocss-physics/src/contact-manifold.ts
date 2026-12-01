@@ -4,9 +4,15 @@ import { add, dot, rotate, scale, sub } from './math.js';
 export interface ManifoldPoint { id: string; pointM: Vec3 }
 interface Face { body: Body; axes: Vec3[]; extents: Vec3; axis: number; side: number }
 
-const basis = (body: Body): Vec3[] =>
-  ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[])
-    .map((axis) => rotate(body.orientation, axis));
+const UNIT_X: Vec3 = [1, 0, 0];
+const UNIT_Y: Vec3 = [0, 1, 0];
+const UNIT_Z: Vec3 = [0, 0, 1];
+const TANGENT_AXES: readonly [readonly [number, number], readonly [number, number], readonly [number, number]] = [[1, 2], [0, 2], [0, 1]];
+
+const basis = (body: Body): Vec3[] => {
+  const q = body.orientation;
+  return [rotate(q, UNIT_X), rotate(q, UNIT_Y), rotate(q, UNIT_Z)];
+};
 
 function referenceFace(body: Body, axes: Vec3[], normal: Vec3): Face | null {
   for (let axis = 0; axis < 3; axis++) {
@@ -37,12 +43,16 @@ function clip(polygon: Vec3[], centre: Vec3, axis: Vec3, limit: number): Vec3[] 
 }
 
 function faceVertices(face: Face): Vec3[] {
-  const tangents = [0, 1, 2].filter((axis) => axis !== face.axis);
+  const [t0, t1] = TANGENT_AXES[face.axis];
   const centre = add(face.body.positionM, scale(face.axes[face.axis],
     face.side * face.extents[face.axis]));
-  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) =>
-    add(add(centre, scale(face.axes[tangents[0]], u * face.extents[tangents[0]])),
-      scale(face.axes[tangents[1]], v * face.extents[tangents[1]])));
+  const a0 = face.axes[t0], a1 = face.axes[t1], e0 = face.extents[t0], e1 = face.extents[t1];
+  return [
+    add(add(centre, scale(a0, -e0)), scale(a1, -e1)),
+    add(add(centre, scale(a0, e0)), scale(a1, -e1)),
+    add(add(centre, scale(a0, e0)), scale(a1, e1)),
+    add(add(centre, scale(a0, -e0)), scale(a1, e1)),
+  ];
 }
 
 /** Clip an incident box face against a reference box face. Edge axes keep the one-point path. */

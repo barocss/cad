@@ -3,6 +3,9 @@ import type { Digest } from './types.js';
 
 /** Copy only inert plain data. Preserve number bits and reject reflection hooks. */
 export function copyData<T>(input: T): T {
+  if (Array.isArray(input) && input.length === 0 && Object.getPrototypeOf(input) === Array.prototype && Reflect.ownKeys(input).length === 1) {
+    return [] as unknown as T;
+  }
   let count = 0;
   function copy(value: unknown, depth: number): unknown {
     if (++count > 1000000 || depth > 32) throw new PhysicsError('INVALID_CONFIG', 'data exceeds bounded depth or size');

@@ -9,7 +9,7 @@ import { providerManifest } from './provider-manifest.generated.js';
 import type { Body, PhysicsCcdHit, PhysicsContact, PhysicsEvent, PhysicsJointState, PhysicsPairStats,  PhysicsRayHit, Vec3 } from './internal-types.js';
 import { MAX_STEPS, MAX_STEP_DISPLACEMENT_M, SOLVER_PASSES } from './limits.js';
 import { error, parseCommands, copyBody, queryRecord, queryVector, queryNumber, includeSensors } from './validation.js';
-import { add, cross, dot, scale, sub, inverseInertia, advanceOrientation } from './math.js';
+import { add, cross, dot, sub, inverseInertia, advanceOrientation } from './math.js';
 import { projectJoint } from './joints.js';
 import { driveDynamicHingeMotor, driveHingeMotor } from './joint-motor.js';
 import { admitDynamicHingeCommands, admitDynamicHingeScene } from './dynamic-hinge-joint.js';
@@ -20,7 +20,7 @@ import type { PointImpulse } from './persistent-box-contact.js';
 import { admitCcd, sweepSphere } from './ccd.js';
 import { sweepSpherePair } from './ccd-pair.js';
 import { axisAlignedBox, rejectAngularBoxCommand, sweepDynamicBox } from './ccd-box.js';
-import { bodyBounds, boundsOverlap } from './broadphase.js';
+import { writeBodyBounds } from './broadphase.js';
 import { dormantPair, filterAllowsPair, wakeOnContact } from './scene-profile.js';
 import { updateSleeping, wakeForActions } from './sleep.js';
 import { admitDisjointHingeCommands, driveDisjointHingeMotors, applyDisjointHingePostContact } from './disjoint-hinge/stage.js';
@@ -41,23 +41,52 @@ import { prepareFrictionlessIsland } from './stack/frictionless-island.js';
 function publicState(bodies: Body[], contacts: PhysicsContact[], events: PhysicsEvent[],
   joints: PhysicsJointState[], ccdHits: PhysicsCcdHit[], pairStats: PhysicsPairStats,
   stepIndex: number, dt: number, identity: Identity, colliderIds: Map<string, string>): PhysicsState {
+  const outBodies = new Array<PhysicsState['bodies'][number]>(bodies.length);
+  for (let i = 0; i < bodies.length; i++) {
+    const body = bodies[i], p = body.positionM, q = body.orientation, v = body.velocityMps, w = body.angularVelocityRadps;
+    outBodies[i] = {
+      id: body.id, kind: body.kind,
+      positionM: [p[0], p[1], p[2]],
+      orientationXYZW: [q[0], q[1], q[2], q[3]],
+      velocityMps: [v[0], v[1], v[2]],
+      angularVelocityRadps: [w[0], w[1], w[2]],
+      sleeping: body.sleeping ?? false,
+    };
+  }
+  const outContacts = new Array<PhysicsState['contacts'][number]>(contacts.length);
+  for (let i = 0; i < contacts.length; i++) {
+    const c = contacts[i], n = c.normalAtoB, pt = c.pointM, t = c.tangentImpulseNs;
+    outContacts[i] = {
+      colliderAId: colliderIds.get(c.aId)!, colliderBId: colliderIds.get(c.bId)!,
+      bodyAId: c.aId, bodyBId: c.bId,
+      normalAtoB: [n[0], n[1], n[2]], pointM: [pt[0], pt[1], pt[2]],
+      penetrationM: c.penetrationM, normalImpulseNs: c.impulseNs,
+      tangentImpulseOnBNs: [t[0], t[1], t[2]],
+    };
+  }
+  const outEvents = new Array<PhysicsState['events'][number]>(events.length);
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    outEvents[i] = { colliderAId: colliderIds.get(ev.aId)!, colliderBId: colliderIds.get(ev.bId)!, kind: ev.kind, phase: ev.phase };
+  }
+  const outJoints = new Array<PhysicsState['joints'][number]>(joints.length);
+  for (let i = 0; i < joints.length; i++) {
+    const j = joints[i], l = j.linearImpulseNs, a = j.angularImpulseNms;
+    outJoints[i] = {
+      id: j.id, bodyAId: j.aId, bodyBId: j.bId,
+      linearImpulseOnBNs: [l[0], l[1], l[2]], angularImpulseOnBNms: [a[0], a[1], a[2]],
+      angleRad: j.angleRad ?? null, motorImpulseNms: j.motorImpulseNms ?? null,
+    };
+  }
+  const outCcd = new Array<PhysicsState['ccdHits'][number]>(ccdHits.length);
+  for (let i = 0; i < ccdHits.length; i++) {
+    const h = ccdHits[i], n = h.normalFixtureToBody;
+    outCcd[i] = { bodyId: h.bodyId, colliderId: colliderIds.get(h.fixtureId)!, toiFraction: h.toiFraction, normalFixtureToBody: [n[0], n[1], n[2]] };
+  }
   return {
     identity: { ...identity }, stepIndex, timeSeconds: stepIndex * dt,
-    bodies: bodies.map((body) => ({ id: body.id, kind: body.kind, positionM: [...body.positionM],
-      orientationXYZW: [...body.orientation], velocityMps: [...body.velocityMps],
-      angularVelocityRadps: [...body.angularVelocityRadps], sleeping: body.sleeping ?? false })),
-    contacts: contacts.map((contact) => ({ colliderAId: colliderIds.get(contact.aId)!,
-      colliderBId: colliderIds.get(contact.bId)!, bodyAId: contact.aId, bodyBId: contact.bId,
-      normalAtoB: [...contact.normalAtoB], pointM: [...contact.pointM], penetrationM: contact.penetrationM,
-      normalImpulseNs: contact.impulseNs, tangentImpulseOnBNs: [...contact.tangentImpulseNs] })),
-    events: events.map((event) => ({ colliderAId: colliderIds.get(event.aId)!,
-      colliderBId: colliderIds.get(event.bId)!, kind: event.kind, phase: event.phase })),
-    joints: joints.map((joint) => ({ id: joint.id, bodyAId: joint.aId, bodyBId: joint.bId,
-      linearImpulseOnBNs: [...joint.linearImpulseNs], angularImpulseOnBNms: [...joint.angularImpulseNms],
-      angleRad: joint.angleRad ?? null, motorImpulseNms: joint.motorImpulseNms ?? null })),
-    ccdHits: ccdHits.map((hit) => ({ bodyId: hit.bodyId, colliderId: colliderIds.get(hit.fixtureId)!,
-      toiFraction: hit.toiFraction, normalFixtureToBody: [...hit.normalFixtureToBody] })),
-    cloths: [], fluids: [], pairStats: { ...pairStats },
+    bodies: outBodies, contacts: outContacts, events: outEvents, joints: outJoints, ccdHits: outCcd,
+    cloths: [], fluids: [], pairStats: { eligiblePairs: pairStats.eligiblePairs, candidatePairs: pairStats.candidatePairs, aabbTests: pairStats.aabbTests },
   };
 }
 
@@ -150,6 +179,9 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
   pairs.sort((left, right) => bodies[left[0]].id < bodies[right[0]].id ? -1 :
     bodies[left[0]].id > bodies[right[0]].id ? 1 :
       bodies[left[1]].id < bodies[right[1]].id ? -1 : 1);
+  const pairFlat = new Int32Array(pairs.length * 2);
+  for (let i = 0; i < pairs.length; i++) { pairFlat[i * 2] = pairs[i][0]; pairFlat[i * 2 + 1] = pairs[i][1]; }
+  const boundsFlat = useAabb ? new Float64Array(bodies.length * 6) : null;
   let contacts: PhysicsContact[] = [];
   let events: PhysicsEvent[] = [];
   let ccdHits: PhysicsCcdHit[] = [];
@@ -267,11 +299,17 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
       const motorImpulses = joints.map(() => 0);
       const nextSleepFrames = sleepFrames.slice();
       if (largeMode) wakeForActions(next, contacts, actions, nextSleepFrames);
-      for (const body of next) {
+      const hasActions = actions.size > 0;
+      for (let i = 0; i < next.length; i++) {
+        const body = next[i];
         if (body.kind !== 'dynamic' || (largeMode && body.sleeping)) continue;
-        const action = actions.get(body.id);
-        body.angularVelocityRadps = add(body.angularVelocityRadps,
-          inverseInertia(body, action?.angularImpulseNms ?? [0, 0, 0]));
+        const angImpulse = hasActions ? actions.get(body.id)?.angularImpulseNms : undefined;
+        if (angImpulse !== undefined) {
+          body.angularVelocityRadps = add(body.angularVelocityRadps, inverseInertia(body, angImpulse));
+        } else {
+          const w = body.angularVelocityRadps;
+          w[0] += 0; w[1] += 0; w[2] += 0;
+        }
       }
       if (disjointHinges) driveDisjointHingeMotors(disjointHinges, next, jointStates, motorImpulses);
       else for (let index = 0; index < joints.length; index++) {
@@ -284,38 +322,52 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
       }
       for (let bodyIndex = 0; bodyIndex < next.length; bodyIndex++) {
         const body = next[bodyIndex];
-        const action = actions.get(body.id);
+        const action = hasActions ? actions.get(body.id) : undefined;
         if (body.kind === 'kinematic') {
           const target = action?.positionM ?? body.positionM;
-          const delta = target.map((value, index) => value - body.positionM[index]) as Vec3;
-          if (Math.hypot(...delta) > MAX_STEP_DISPLACEMENT_M ||
-            delta.some((value) => Math.abs(value / dt) > 1000)) {
+          const dx = target[0] - body.positionM[0], dy = target[1] - body.positionM[1], dz = target[2] - body.positionM[2];
+          if (Math.hypot(dx, dy, dz) > MAX_STEP_DISPLACEMENT_M ||
+            Math.abs(dx / dt) > 1000 || Math.abs(dy / dt) > 1000 || Math.abs(dz / dt) > 1000) {
             error('NUMERIC_LIMIT', `${body.id} exceeded kinematic movement limit`);
           }
-          body.velocityMps = delta.map((value) => value / dt) as Vec3;
-          body.positionM = [...target];
+          body.velocityMps = [dx / dt, dy / dt, dz / dt];
+          body.positionM = [target[0], target[1], target[2]];
         } else if (body.kind === 'dynamic') {
           if (largeMode && body.sleeping) continue;
-          if (body.angularVelocityRadps.some((value) => !Number.isFinite(value) || Math.abs(value) > 1000) ||
-            Math.hypot(...body.angularVelocityRadps) * dt > 10) {
+          const w = body.angularVelocityRadps;
+          if (!Number.isFinite(w[0]) || Math.abs(w[0]) > 1000 ||
+            !Number.isFinite(w[1]) || Math.abs(w[1]) > 1000 ||
+            !Number.isFinite(w[2]) || Math.abs(w[2]) > 1000 ||
+            Math.hypot(w[0], w[1], w[2]) * dt > 10) {
             error('NUMERIC_LIMIT', `${body.id} exceeded angular movement limit`);
           }
-          const preparedRotation = prepareForcedRotation(body, dt, action?.torqueNm ?? [0, 0, 0]) ??
+          const torque = action?.torqueNm;
+          const preparedRotation = (torque !== undefined ? prepareForcedRotation(body, dt, torque) : null) ??
             prepareFreeRotation(body, dt) ?? {
-              orientation: advanceOrientation(body.orientation, body.angularVelocityRadps, dt),
-              angularVelocityRadps: [...body.angularVelocityRadps] as Vec3,
+              orientation: advanceOrientation(body.orientation, w, dt),
+              angularVelocityRadps: [w[0], w[1], w[2]] as Vec3,
             };
           validateRotationResult(preparedRotation, dt);
           body.angularVelocityRadps = preparedRotation.angularVelocityRadps;
           body.orientation = preparedRotation.orientation;
-          for (let i = 0; i < 3; i++) {
-            body.velocityMps[i] += (action?.impulseNs?.[i] ?? 0) * body.inverseMass;
-            body.velocityMps[i] += (gravity[i] + (action?.forceN?.[i] ?? 0) * body.inverseMass) * dt;
+          const v = body.velocityMps, p = body.positionM, invM = body.inverseMass;
+          const imp = action?.impulseNs, frc = action?.forceN;
+          if (imp === undefined && frc === undefined) {
+            v[0] += gravity[0] * dt;
+            v[1] += gravity[1] * dt;
+            v[2] += gravity[2] * dt;
+          } else {
+            for (let i = 0; i < 3; i++) {
+              v[i] += (imp?.[i] ?? 0) * invM;
+              v[i] += (gravity[i] + (frc?.[i] ?? 0) * invM) * dt;
+            }
           }
-          if (Math.hypot(...body.velocityMps) * dt > MAX_STEP_DISPLACEMENT_M) {
+          if (Math.hypot(v[0], v[1], v[2]) * dt > MAX_STEP_DISPLACEMENT_M) {
             error('NUMERIC_LIMIT', `${body.id} exceeded step displacement limit`);
           }
-          for (let i = 0; i < 3; i++) body.positionM[i] += body.velocityMps[i] * dt;
+          p[0] += v[0] * dt;
+          p[1] += v[1] * dt;
+          p[2] += v[2] * dt;
         }
       }
       const hit = ccd.kind === 'static-boxes'
@@ -348,20 +400,30 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
         for (const contact of prepared.contacts) found.set(`${contact.aId}\u0000${contact.bId}`, contact);
         islandContributions = prepared.pairContributions;
       } else {
-      const bounds = useAabb ? next.map(bodyBounds) : null;
+      if (boundsFlat !== null) {
+        for (let index = 0; index < next.length; index++) writeBodyBounds(next[index], boundsFlat, index * 6);
+      }
+      const pairFlatLen = pairFlat.length;
+      const hasJoints = joints.length > 0;
       for (let pass = 0; pass < SOLVER_PASSES; pass++) {
-        if (bounds && pass > 0) for (let index = 0; index < next.length; index++) {
-          if (next[index].kind !== 'static') bounds[index] = bodyBounds(next[index]);
+        if (boundsFlat !== null && pass > 0 && hasJoints) {
+          for (let index = 0; index < next.length; index++) {
+            if (next[index].kind !== 'static') writeBodyBounds(next[index], boundsFlat, index * 6);
+          }
         }
-        for (const [aIndex, bIndex] of pairs) {
+        for (let pi = 0; pi < pairFlatLen; pi += 2) {
+          const aIndex = pairFlat[pi], bIndex = pairFlat[pi + 1];
           nextPairStats.eligiblePairs++;
-          if (largeMode && pass > 0 && dormantPair(next[aIndex], next[bIndex])) continue;
-          if (bounds) {
+          const a = next[aIndex], b = next[bIndex];
+          if (largeMode && pass > 0 && dormantPair(a, b)) continue;
+          if (boundsFlat !== null) {
             nextPairStats.aabbTests++;
-            if (!boundsOverlap(bounds[aIndex], bounds[bIndex])) continue;
+            const oa = aIndex * 6, ob = bIndex * 6;
+            if (boundsFlat[oa + 3] + 1e-9 < boundsFlat[ob] || boundsFlat[ob + 3] + 1e-9 < boundsFlat[oa] ||
+                boundsFlat[oa + 4] + 1e-9 < boundsFlat[ob + 1] || boundsFlat[ob + 4] + 1e-9 < boundsFlat[oa + 1] ||
+                boundsFlat[oa + 5] + 1e-9 < boundsFlat[ob + 2] || boundsFlat[ob + 5] + 1e-9 < boundsFlat[oa + 2]) continue;
           }
           nextPairStats.candidatePairs++;
-          const a = next[aIndex], b = next[bIndex];
           const hit = detect(a, b);
           if (!hit) continue;
           if (hit.penetration > MAX_STEP_DISPLACEMENT_M) error('NUMERIC_LIMIT', 'contact penetration exceeded limit');
@@ -373,14 +435,23 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
           if (largeMode) wakeOnContact(a, b, nextSleepFrames, aIndex, bIndex);
           let contact = found.get(key);
           if (!contact) {
-            contact = { aId: a.id, bId: b.id, normalAtoB: [...hit.normal], pointM: [...hit.pointM],
+            contact = { aId: a.id, bId: b.id, normalAtoB: [hit.normal[0], hit.normal[1], hit.normal[2]],
+              pointM: [hit.pointM[0], hit.pointM[1], hit.pointM[2]],
               penetrationM: 0, impulseNs: 0, tangentImpulseNs: [0, 0, 0] };
             found.set(key, contact);
           }
           const manifold = usePersistentBox ? boxFaceManifold(a, b, hit) : null;
-          const points = manifold?.map((entry) => entry.pointM) ?? [hit.pointM];
-          contact.pointM = points.reduce((sum, point) => add(sum, point), [0, 0, 0] as Vec3)
-            .map((value) => value / points.length) as Vec3;
+          if (manifold) {
+            let sx = 0, sy = 0, sz = 0;
+            for (let mi = 0; mi < manifold.length; mi++) {
+              const pt = manifold[mi].pointM;
+              sx += pt[0]; sy += pt[1]; sz += pt[2];
+            }
+            const ml = manifold.length;
+            contact.pointM = [sx / ml, sy / ml, sz / ml];
+          } else {
+            contact.pointM = [hit.pointM[0], hit.pointM[1], hit.pointM[2]];
+          }
           contact.penetrationM = Math.max(contact.penetrationM, hit.penetration);
           if (largeMode && dormantPair(a, b)) continue;
           if (manifold) {
@@ -437,9 +508,9 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
             contact.impulseNs += resolved.normalImpulseNs;
             contact.tangentImpulseNs = add(contact.tangentImpulseNs, resolved.tangentImpulseNs);
           }
-          if (bounds) {
-            bounds[aIndex] = bodyBounds(a);
-            bounds[bIndex] = bodyBounds(b);
+          if (boundsFlat !== null) {
+            writeBodyBounds(a, boundsFlat, aIndex * 6);
+            writeBodyBounds(b, boundsFlat, bIndex * 6);
           }
         }
         if (!disjointHinges) for (let index = 0; index < joints.length; index++) {
@@ -464,11 +535,12 @@ export function createPhysicsWorld(model: PhysicsModel, options: WorldOptions): 
         nextActive.set(`${contact.aId}\u0000${contact.bId}`,
           { aId: contact.aId, bId: contact.bId, kind: 'contact' });
       }
-      const nextEvents = [...new Set([...activePairs.keys(), ...nextActive.keys()])].sort().map((key): PhysicsEvent => {
-        const current = nextActive.get(key);
-        const previous = activePairs.get(key);
-        return { ...(current ?? previous!), phase: current ? previous ? 'stay' : 'begin' : 'end' };
-      });
+      const nextEvents: PhysicsEvent[] = (activePairs.size === 0 && nextActive.size === 0) ? []
+        : [...new Set([...activePairs.keys(), ...nextActive.keys()])].sort().map((key): PhysicsEvent => {
+          const current = nextActive.get(key);
+          const previous = activePairs.get(key);
+          return { ...(current ?? previous!), phase: current ? previous ? 'stay' : 'begin' : 'end' };
+        });
       preparationPhase = 'validation';
       validateResult(next, nextContacts);
       if (ccd.kind === 'box-pair' && !axisAlignedBox(next[ccd.boxIndex])) {
