@@ -114,6 +114,7 @@ const EPS_T = 1e-7;
 const EPS_BARY = 1e-6;
 const EPS_GRAZE_2D = 1e-6;
 const EPS_PENETRATION = 1e-5;
+const PEN_SAMPLE_NUDGE = 2e-5;
 const EPS_CLEARANCE_TOL = 1e-5;
 const TIE_EPS = 1e-4;
 
@@ -421,6 +422,25 @@ function growPenStack(): void {
   const nb = new Int32Array(penBuf.cap); nb.set(penBuf.b); penBuf.b = nb;
 }
 
+const rayBuf = { cap: 128, stack: new Int32Array(128) };
+function growRayStack(): void {
+  rayBuf.cap *= 2;
+  const ns = new Int32Array(rayBuf.cap);
+  ns.set(rayBuf.stack);
+  rayBuf.stack = ns;
+}
+
+const penNodeBuf = { cap: 256, stack: new Int32Array(256) };
+function growPenNodeStack(): void {
+  penNodeBuf.cap *= 2;
+  const ns = new Int32Array(penNodeBuf.cap);
+  ns.set(penNodeBuf.stack);
+  penNodeBuf.stack = ns;
+}
+
+const clipPolyA = new Float64Array(24);
+const clipPolyB = new Float64Array(24);
+
 /**
  * Exact entry time >= 0 for moving AABB A (shifted by offsetA) along unit dir against static AABB B (inflated by pad).
  * Returns Infinity if they never overlap within [0, maxT].
@@ -646,8 +666,10 @@ function testVertexAFaceB(
   invDotB: number,
   keyB: string, faceB: number, best: SweptTriBest,
 ): void {
-  const tRaw = ((bx0 - px) * nbx + (by0 - py) * nby + (bz0 - pz) * nbz) * invDotB;
-  if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+  const signedDist = (bx0 - px) * nbx + (by0 - py) * nby + (bz0 - pz) * nbz;
+  const tRaw = signedDist * invDotB;
+  // Treat overlaps within EPS_PENETRATION (below initial-penetration threshold) as flush t = 0 rather than tunneling.
+  if ((tRaw < -EPS_T && !(tRaw < 0 && signedDist <= EPS_PENETRATION)) || tRaw > best.t + TIE_EPS) return;
   const t = tRaw < 0 ? 0 : tRaw;
   const hx = px + t * dx, hy = py + t * dy, hz = pz + t * dz;
   if (pointInTriangleOnPlane(hx, hy, hz, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2)) {
@@ -665,8 +687,9 @@ function testVertexBFaceA(
   invDotA: number,
   keyB: string, faceB: number, best: SweptTriBest,
 ): void {
-  const tRaw = ((qx - ax0) * nax + (qy - ay0) * nay + (qz - az0) * naz) * invDotA;
-  if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+  const signedDist = (qx - ax0) * nax + (qy - ay0) * nay + (qz - az0) * naz;
+  const tRaw = signedDist * invDotA;
+  if ((tRaw < -EPS_T && !(tRaw < 0 && signedDist <= EPS_PENETRATION)) || tRaw > best.t + TIE_EPS) return;
   const t = tRaw < 0 ? 0 : tRaw;
   const hx = qx - t * dx, hy = qy - t * dy, hz = qz - t * dz;
   if (pointInTriangleOnPlane(hx, hy, hz, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2)) {
@@ -699,8 +722,9 @@ function testSweptEdgeEdge(
   const rx = q0x - p0x, ry = q0y - p0y, rz = q0z - p0z;
   const invDet = 1 / det;
   // t = dot(r, eA x eB) / dot(d, eA x eB)
-  const tRaw = (rx * cx + ry * cy + rz * cz) * invDet;
-  if (tRaw < -EPS_T || tRaw > best.t + TIE_EPS) return;
+  const signedDot = rx * cx + ry * cy + rz * cz;
+  const tRaw = signedDot * invDet;
+  if ((tRaw < -EPS_T && !(tRaw < 0 && Math.abs(signedDot) <= EPS_PENETRATION * cLen)) || tRaw > best.t + TIE_EPS) return;
 
   // u = dot(r, (-eB) x d) / (-det) = dot(r, eB x d) / det
   const bdX = eby * dz - ebz * dy;
@@ -816,38 +840,36 @@ function segmentStrictlyPiercesTriangle(
   return false;
 }
 
-/** Ray parity test for strict point-in-closed-mesh containment. */
-function pointStrictlyInsideBvh(bvh: ContactStopBvh, px: number, py: number, pz: number): boolean {
-  if (bvh.triangleCount === 0) return false;
-  const B = bvh.box;
-  if (
-    px <= B[0] + EPS_PENETRATION || px >= B[3] - EPS_PENETRATION ||
-    py <= B[1] + EPS_PENETRATION || py >= B[4] - EPS_PENETRATION ||
-    pz <= B[2] + EPS_PENETRATION || pz >= B[5] - EPS_PENETRATION
-  ) {
-    return false;
-  }
-
-  // Use a non-axis-aligned ray to minimize vertex/edge grazing
-  const dx = 0.7310553, dy = 0.5171342, dz = 0.4451184;
-  const P = bvh.positions, I = bvh.indices;
-  const stack: number[] = [0];
+/** Cast a single ray for parity test; returns -1 if an edge/vertex was grazed so caller can try another direction. */
+function castParityRay(
+  bvh: ContactStopBvh,
+  px: number, py: number, pz: number,
+  dx: number, dy: number, dz: number,
+): -1 | 0 | 1 {
+  const B = bvh.box, P = bvh.positions, I = bvh.indices;
+  const invDx = 1 / dx, invDy = 1 / dy, invDz = 1 / dz;
+  let stackTop = 1;
+  rayBuf.stack[0] = 0;
   let crossings = 0;
 
-  while (stack.length > 0) {
-    const n = stack.pop()!;
+  while (stackTop > 0) {
+    const n = rayBuf.stack[--stackTop];
     const b = 6 * n;
-    // Slab ray-box test
-    const tx0 = (B[b] - px) / dx, tx1 = (B[b + 3] - px) / dx;
-    const ty0 = (B[b + 1] - py) / dy, ty1 = (B[b + 4] - py) / dy;
-    const tz0 = (B[b + 2] - pz) / dz, tz1 = (B[b + 5] - pz) / dz;
-    const lo = Math.max(Math.min(tx0, tx1), Math.min(ty0, ty1), Math.min(tz0, tz1));
-    const hi = Math.min(Math.max(tx0, tx1), Math.max(ty0, ty1), Math.max(tz0, tz1));
-    if (hi < Math.max(lo, 0)) continue;
+    const tx0 = (B[b] - px) * invDx, tx1 = (B[b + 3] - px) * invDx;
+    const ty0 = (B[b + 1] - py) * invDy, ty1 = (B[b + 4] - py) * invDy;
+    const tz0 = (B[b + 2] - pz) * invDz, tz1 = (B[b + 5] - pz) * invDz;
+    const xMin = tx0 < tx1 ? tx0 : tx1, xMax = tx0 > tx1 ? tx0 : tx1;
+    const yMin = ty0 < ty1 ? ty0 : ty1, yMax = ty0 > ty1 ? ty0 : ty1;
+    const zMin = tz0 < tz1 ? tz0 : tz1, zMax = tz0 > tz1 ? tz0 : tz1;
+    const lo = xMin > yMin ? (xMin > zMin ? xMin : zMin) : (yMin > zMin ? yMin : zMin);
+    const hi = xMax < yMax ? (xMax < zMax ? xMax : zMax) : (yMax < zMax ? yMax : zMax);
+    if (hi < (lo > 0 ? lo : 0)) continue;
 
     const l = bvh.left[n];
     if (l >= 0) {
-      stack.push(l, l + 1);
+      if (stackTop + 2 >= rayBuf.cap) growRayStack();
+      rayBuf.stack[stackTop++] = l;
+      rayBuf.stack[stackTop++] = l + 1;
       continue;
     }
     for (let i = bvh.start[n], e = i + bvh.count[n]; i < e; i++) {
@@ -865,17 +887,41 @@ function pointStrictlyInsideBvh(bvh: ContactStopBvh, px: number, py: number, pz:
       const invDet = 1 / det;
       const sx = px - ax, sy = py - ay, sz = pz - az;
       const u = (sx * hx + sy * hy + sz * hz) * invDet;
-      if (u < 0 || u > 1) continue;
+      if (u < -1e-7 || u > 1 + 1e-7) continue;
       const qx = sy * e1z - sz * e1y;
       const qy = sz * e1x - sx * e1z;
       const qz = sx * e1y - sy * e1x;
       const v = (dx * qx + dy * qy + dz * qz) * invDet;
-      if (v < 0 || u + v > 1) continue;
+      if (v < -1e-7 || u + v > 1 + 1e-7) continue;
       const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-      if (t > EPS_PENETRATION) crossings++;
+      if (t <= EPS_PENETRATION) continue;
+      if (u < 1e-7 || u > 1 - 1e-7 || v < 1e-7 || u + v > 1 - 1e-7) return -1;
+      crossings++;
     }
   }
-  return (crossings & 1) === 1;
+  return (crossings & 1) === 1 ? 1 : 0;
+}
+
+/** Ray parity test for strict point-in-closed-mesh containment. */
+function pointStrictlyInsideBvh(bvh: ContactStopBvh, px: number, py: number, pz: number): boolean {
+  if (bvh.triangleCount === 0) return false;
+  const B = bvh.box;
+  if (
+    px <= B[0] + EPS_PENETRATION || px >= B[3] - EPS_PENETRATION ||
+    py <= B[1] + EPS_PENETRATION || py >= B[4] - EPS_PENETRATION ||
+    pz <= B[2] + EPS_PENETRATION || pz >= B[5] - EPS_PENETRATION
+  ) {
+    return false;
+  }
+
+  let res = castParityRay(bvh, px, py, pz, 0.7310553, 0.5171342, 0.4451184);
+  if (res >= 0) return res === 1;
+  res = castParityRay(bvh, px, py, pz, -0.6194281, 0.4839127, 0.6181725);
+  if (res >= 0) return res === 1;
+  res = castParityRay(bvh, px, py, pz, 0.3719284, -0.7812391, 0.5013249);
+  if (res >= 0) return res === 1;
+  res = castParityRay(bvh, px, py, pz, -0.4123917, -0.5318492, 0.7396843);
+  return res === 1;
 }
 
 interface PenetrationHit {
@@ -898,16 +944,71 @@ function aabbStrictOverlap(
   );
 }
 
-/** Detect strict initial interpenetration between moving BVH A (at offset) and static BVH B. */
-function detectInitialPenetration(
+function aabbTouchOverlap(
+  boxA: Float64Array, offA: number, ox: number, oy: number, oz: number,
+  boxB: Float64Array, offB: number,
+  pad: number,
+): boolean {
+  return (
+    boxA[offA + 3] + ox >= boxB[offB] - pad &&
+    boxA[offA] + ox <= boxB[offB + 3] + pad &&
+    boxA[offA + 4] + oy >= boxB[offB + 1] - pad &&
+    boxA[offA + 1] + oy <= boxB[offB + 4] + pad &&
+    boxA[offA + 5] + oz >= boxB[offB + 2] - pad &&
+    boxA[offA + 2] + oz <= boxB[offB + 5] + pad
+  );
+}
+
+function pushPenPairChildren(
+  a: ContactStopBvh, na: number, la: number,
+  b: ContactStopBvh, nb: number, lb: number,
+  stackTop: number,
+): number {
+  if (stackTop + 2 >= penBuf.cap) growPenStack();
+  if (la < 0) {
+    penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb; stackTop++;
+    penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb + 1; stackTop++;
+  } else if (lb < 0) {
+    penBuf.a[stackTop] = la; penBuf.b[stackTop] = nb; stackTop++;
+    penBuf.a[stackTop] = la + 1; penBuf.b[stackTop] = nb; stackTop++;
+  } else {
+    const volA =
+      (a.box[6 * na + 3] - a.box[6 * na]) +
+      (a.box[6 * na + 4] - a.box[6 * na + 1]) +
+      (a.box[6 * na + 5] - a.box[6 * na + 2]);
+    const volB =
+      (b.box[6 * nb + 3] - b.box[6 * nb]) +
+      (b.box[6 * nb + 4] - b.box[6 * nb + 1]) +
+      (b.box[6 * nb + 5] - b.box[6 * nb + 2]);
+    if (volA >= volB) {
+      penBuf.a[stackTop] = la; penBuf.b[stackTop] = nb; stackTop++;
+      penBuf.a[stackTop] = la + 1; penBuf.b[stackTop] = nb; stackTop++;
+    } else {
+      penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb; stackTop++;
+      penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb + 1; stackTop++;
+    }
+  }
+  return stackTop;
+}
+
+function makeObstaclePenHit(
+  px: number, py: number, pz: number,
+  nbx: number, nby: number, nbz: number,
+  dx: number, dy: number, dz: number,
+  faceB: number,
+): PenetrationHit {
+  const dotB = dx * nbx + dy * nby + dz * nbz;
+  const normal: Vec3Tuple = dotB <= 0 ? [nbx, nby, nbz] : [-dx, -dy, -dz];
+  return { point: [px, py, pz], normal, faceB };
+}
+
+/** Pass 1: Dual-BVH strict transverse edge-vs-triangle piercing check. */
+function detectTransversePiercing(
   a: ContactStopBvh,
   ox: number, oy: number, oz: number,
   b: ContactStopBvh,
   dx: number, dy: number, dz: number,
 ): PenetrationHit | null {
-  if (a.triangleCount === 0 || b.triangleCount === 0) return null;
-  if (!aabbStrictOverlap(a.box, 0, ox, oy, oz, b.box, 0)) return null;
-
   const PA = a.positions, IA = a.indices, NA = a.triNormals, TBA = a.triBoxes;
   const PB = b.positions, IB = b.indices, NB = b.triNormals, TBB = b.triBoxes;
 
@@ -926,23 +1027,23 @@ function detectInitialPenetration(
     if (la < 0 && lb < 0) {
       for (let ia = a.start[na], ea = ia + a.count[na]; ia < ea; ia++) {
         const ta = a.order[ia];
-        if (NA[3 * ta] === 0 && NA[3 * ta + 1] === 0 && NA[3 * ta + 2] === 0) continue;
+        const nax = NA[3 * ta], nay = NA[3 * ta + 1], naz = NA[3 * ta + 2];
+        if (nax === 0 && nay === 0 && naz === 0) continue;
         const a0 = 3 * IA[3 * ta], a1 = 3 * IA[3 * ta + 1], a2 = 3 * IA[3 * ta + 2];
         const ax0 = PA[a0] + ox, ay0 = PA[a0 + 1] + oy, az0 = PA[a0 + 2] + oz;
         const ax1 = PA[a1] + ox, ay1 = PA[a1 + 1] + oy, az1 = PA[a1 + 2] + oz;
         const ax2 = PA[a2] + ox, ay2 = PA[a2 + 1] + oy, az2 = PA[a2 + 2] + oz;
-        const nax = NA[3 * ta], nay = NA[3 * ta + 1], naz = NA[3 * ta + 2];
 
         for (let ib = b.start[nb], eb = ib + b.count[nb]; ib < eb; ib++) {
           const tb = b.order[ib];
-          if (NB[3 * tb] === 0 && NB[3 * tb + 1] === 0 && NB[3 * tb + 2] === 0) continue;
+          const nbx = NB[3 * tb], nby = NB[3 * tb + 1], nbz = NB[3 * tb + 2];
+          if (nbx === 0 && nby === 0 && nbz === 0) continue;
           if (!aabbStrictOverlap(TBA, 6 * ta, ox, oy, oz, TBB, 6 * tb)) continue;
 
           const b0 = 3 * IB[3 * tb], b1 = 3 * IB[3 * tb + 1], b2 = 3 * IB[3 * tb + 2];
           const bx0 = PB[b0], by0 = PB[b0 + 1], bz0 = PB[b0 + 2];
           const bx1 = PB[b1], by1 = PB[b1 + 1], bz1 = PB[b1 + 2];
           const bx2 = PB[b2], by2 = PB[b2 + 1], bz2 = PB[b2 + 2];
-          const nbx = NB[3 * tb], nby = NB[3 * tb + 1], nbz = NB[3 * tb + 2];
 
           const pierced =
             segmentStrictlyPiercesTriangle(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2, nbx, nby, nbz, penBuf.hit) ||
@@ -953,62 +1054,245 @@ function detectInitialPenetration(
             segmentStrictlyPiercesTriangle(bx2, by2, bz2, bx0, by0, bz0, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, nax, nay, naz, penBuf.hit);
 
           if (pierced) {
-            const dotB = dx * nbx + dy * nby + dz * nbz;
-            const normal: Vec3Tuple = dotB <= 0 ? [nbx, nby, nbz] : [-dx, -dy, -dz];
-            return { point: [penBuf.hit[0], penBuf.hit[1], penBuf.hit[2]], normal, faceB: b.triFaces[tb] };
+            return makeObstaclePenHit(penBuf.hit[0], penBuf.hit[1], penBuf.hit[2], nbx, nby, nbz, dx, dy, dz, b.triFaces[tb]);
           }
         }
       }
       continue;
     }
 
-    if (stackTop + 2 >= penBuf.cap) growPenStack();
-    if (la < 0) {
-      penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb; stackTop++;
-      penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb + 1; stackTop++;
-    } else if (lb < 0) {
-      penBuf.a[stackTop] = la; penBuf.b[stackTop] = nb; stackTop++;
-      penBuf.a[stackTop] = la + 1; penBuf.b[stackTop] = nb; stackTop++;
-    } else {
-      const volA =
-        (a.box[6 * na + 3] - a.box[6 * na]) +
-        (a.box[6 * na + 4] - a.box[6 * na + 1]) +
-        (a.box[6 * na + 5] - a.box[6 * na + 2]);
-      const volB =
-        (b.box[6 * nb + 3] - b.box[6 * nb]) +
-        (b.box[6 * nb + 4] - b.box[6 * nb + 1]) +
-        (b.box[6 * nb + 5] - b.box[6 * nb + 2]);
-      if (volA >= volB) {
-        penBuf.a[stackTop] = la; penBuf.b[stackTop] = nb; stackTop++;
-        penBuf.a[stackTop] = la + 1; penBuf.b[stackTop] = nb; stackTop++;
-      } else {
-        penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb; stackTop++;
-        penBuf.a[stackTop] = na; penBuf.b[stackTop] = lb + 1; stackTop++;
+    stackTop = pushPenPairChildren(a, na, la, b, nb, lb, stackTop);
+  }
+  return null;
+}
+
+/**
+ * Pass 2: BVH-pruned face-interior containment check.
+ * Traverses all triangles of `probe` whose AABBs strictly overlap `host`'s root AABB,
+ * nudges each triangle centroid inward by PEN_SAMPLE_NUDGE, and verifies strict interior
+ * containment in BOTH solids (catches full containment and shallow overlaps with coplanar side faces).
+ */
+function findContainedTriangleCentroid(
+  probe: ContactStopBvh,
+  probeOx: number, probeOy: number, probeOz: number,
+  host: ContactStopBvh,
+  hostOx: number, hostOy: number, hostOz: number,
+  dx: number, dy: number, dz: number,
+  probeIsObstacle: boolean,
+): PenetrationHit | null {
+  const relHx = hostOx - probeOx, relHy = hostOy - probeOy, relHz = hostOz - probeOz;
+  const PP = probe.positions, IP = probe.indices, NP = probe.triNormals, TBP = probe.triBoxes;
+
+  let stackTop = 1;
+  penNodeBuf.stack[0] = 0;
+
+  while (stackTop > 0) {
+    const n = penNodeBuf.stack[--stackTop];
+    if (!aabbStrictOverlap(host.box, 0, relHx, relHy, relHz, probe.box, 6 * n)) continue;
+
+    const l = probe.left[n];
+    if (l >= 0) {
+      if (stackTop + 2 >= penNodeBuf.cap) growPenNodeStack();
+      penNodeBuf.stack[stackTop++] = l;
+      penNodeBuf.stack[stackTop++] = l + 1;
+      continue;
+    }
+
+    for (let i = probe.start[n], e = i + probe.count[n]; i < e; i++) {
+      const t = probe.order[i];
+      const nx = NP[3 * t], ny = NP[3 * t + 1], nz = NP[3 * t + 2];
+      if (nx === 0 && ny === 0 && nz === 0) continue;
+      if (!aabbStrictOverlap(host.box, 0, relHx, relHy, relHz, TBP, 6 * t)) continue;
+
+      const i0 = 3 * IP[3 * t], i1 = 3 * IP[3 * t + 1], i2 = 3 * IP[3 * t + 2];
+      const wx = (PP[i0] + PP[i1] + PP[i2]) / 3 + probeOx - nx * PEN_SAMPLE_NUDGE;
+      const wy = (PP[i0 + 1] + PP[i1 + 1] + PP[i2 + 1]) / 3 + probeOy - ny * PEN_SAMPLE_NUDGE;
+      const wz = (PP[i0 + 2] + PP[i1 + 2] + PP[i2 + 2]) / 3 + probeOz - nz * PEN_SAMPLE_NUDGE;
+
+      if (
+        pointStrictlyInsideBvh(host, wx - hostOx, wy - hostOy, wz - hostOz) &&
+        pointStrictlyInsideBvh(probe, wx - probeOx, wy - probeOy, wz - probeOz)
+      ) {
+        return probeIsObstacle
+          ? makeObstaclePenHit(wx, wy, wz, nx, ny, nz, dx, dy, dz, probe.triFaces[t])
+          : { point: [wx, wy, wz], normal: [-dx, -dy, -dz], faceB: -1 };
       }
     }
   }
-
-  // Pass 2: Full containment check (no edges crossed because one solid is entirely inside the other).
-  // Sample triangle 0 centroid nudged slightly inward.
-  const ta0 = a.order[0];
-  const a0 = 3 * IA[3 * ta0], a1 = 3 * IA[3 * ta0 + 1], a2 = 3 * IA[3 * ta0 + 2];
-  const acx = (PA[a0] + PA[a1] + PA[a2]) / 3 + ox - NA[3 * ta0] * 1e-4;
-  const acy = (PA[a0 + 1] + PA[a1 + 1] + PA[a2 + 1]) / 3 + oy - NA[3 * ta0 + 1] * 1e-4;
-  const acz = (PA[a0 + 2] + PA[a1 + 2] + PA[a2 + 2]) / 3 + oz - NA[3 * ta0 + 2] * 1e-4;
-  if (pointStrictlyInsideBvh(b, acx, acy, acz)) {
-    return { point: [acx, acy, acz], normal: [-dx, -dy, -dz], faceB: -1 };
-  }
-
-  const tb0 = b.order[0];
-  const b0 = 3 * IB[3 * tb0], b1 = 3 * IB[3 * tb0 + 1], b2 = 3 * IB[3 * tb0 + 2];
-  const bcx = (PB[b0] + PB[b1] + PB[b2]) / 3 - ox - NB[3 * tb0] * 1e-4;
-  const bcy = (PB[b0 + 1] + PB[b1 + 1] + PB[b2 + 1]) / 3 - oy - NB[3 * tb0 + 1] * 1e-4;
-  const bcz = (PB[b0 + 2] + PB[b1 + 2] + PB[b2 + 2]) / 3 - oz - NB[3 * tb0 + 2] * 1e-4;
-  if (pointStrictlyInsideBvh(a, bcx, bcy, bcz)) {
-    return { point: [bcx + ox, bcy + oy, bcz + oz], normal: [-dx, -dy, -dz], faceB: b.triFaces[tb0] };
-  }
-
   return null;
+}
+
+/** Clip 2D triangle A against 2D triangle B; write centroid [cu, cv] into scratchRange if overlap area exceeds tolerance. */
+function clipTrianglesOverlapCentroid2D(
+  au0: number, av0: number, au1: number, av1: number, au2: number, av2: number,
+  bu0: number, bv0: number, bu1: number, bv1: number, bu2: number, bv2: number,
+): boolean {
+  const areaB2 = (bu1 - bu0) * (bv2 - bv0) - (bv1 - bv0) * (bu2 - bu0);
+  if (Math.abs(areaB2) < 1e-16) return false;
+  if (areaB2 < 0) {
+    const tu = bu1, tv = bv1;
+    bu1 = bu2; bv1 = bv2;
+    bu2 = tu; bv2 = tv;
+  }
+
+  let inPoly = clipPolyA;
+  let outPoly = clipPolyB;
+  inPoly[0] = au0; inPoly[1] = av0;
+  inPoly[2] = au1; inPoly[3] = av1;
+  inPoly[4] = au2; inPoly[5] = av2;
+  let count = 3;
+
+  for (let edge = 0; edge < 3; edge++) {
+    const p0u = edge === 0 ? bu0 : edge === 1 ? bu1 : bu2;
+    const p0v = edge === 0 ? bv0 : edge === 1 ? bv1 : bv2;
+    const p1u = edge === 0 ? bu1 : edge === 1 ? bu2 : bu0;
+    const p1v = edge === 0 ? bv1 : edge === 1 ? bv2 : bv0;
+    const eu = p1u - p0u, ev = p1v - p0v;
+
+    let outCount = 0;
+    let su = inPoly[2 * (count - 1)], sv = inPoly[2 * (count - 1) + 1];
+    let sSide = eu * (sv - p0v) - ev * (su - p0u);
+    for (let i = 0; i < count; i++) {
+      const cu = inPoly[2 * i], cv = inPoly[2 * i + 1];
+      const cSide = eu * (cv - p0v) - ev * (cu - p0u);
+      if (cSide >= 0) {
+        if (sSide < 0) {
+          const t = sSide / (sSide - cSide);
+          outPoly[2 * outCount] = su + t * (cu - su);
+          outPoly[2 * outCount + 1] = sv + t * (cv - sv);
+          outCount++;
+        }
+        outPoly[2 * outCount] = cu;
+        outPoly[2 * outCount + 1] = cv;
+        outCount++;
+      } else if (sSide >= 0) {
+        const t = sSide / (sSide - cSide);
+        outPoly[2 * outCount] = su + t * (cu - su);
+        outPoly[2 * outCount + 1] = sv + t * (cv - sv);
+        outCount++;
+      }
+      su = cu; sv = cv; sSide = cSide;
+    }
+    if (outCount < 3) return false;
+    count = outCount;
+    const tmp = inPoly; inPoly = outPoly; outPoly = tmp;
+  }
+
+  const r0u = inPoly[0], r0v = inPoly[1];
+  let area2Sum = 0, sumU = 0, sumV = 0;
+  for (let i = 1; i + 1 < count; i++) {
+    const iu = inPoly[2 * i], iv = inPoly[2 * i + 1];
+    const ju = inPoly[2 * (i + 1)], jv = inPoly[2 * (i + 1) + 1];
+    const tri2 = (iu - r0u) * (jv - r0v) - (iv - r0v) * (ju - r0u);
+    area2Sum += tri2;
+    sumU += tri2 * (r0u + iu + ju);
+    sumV += tri2 * (r0v + iv + jv);
+  }
+  if (Math.abs(area2Sum) <= 2 * EPS_PENETRATION * EPS_PENETRATION) return false;
+  const inv3A = 1 / (3 * area2Sum);
+  scratchRange[0] = sumU * inv3A;
+  scratchRange[1] = sumV * inv3A;
+  return true;
+}
+
+/**
+ * Pass 3: Coplanar same-normal triangle overlap fallback when Pass 1 and Pass 2 find no hit
+ * (handles cases where faces are coplanar with identical normals and centroids lie outside the overlap).
+ */
+function detectCoplanarOverlapPenetration(
+  a: ContactStopBvh,
+  ox: number, oy: number, oz: number,
+  b: ContactStopBvh,
+  dx: number, dy: number, dz: number,
+): PenetrationHit | null {
+  const PA = a.positions, IA = a.indices, NA = a.triNormals, TBA = a.triBoxes;
+  const PB = b.positions, IB = b.indices, NB = b.triNormals, TBB = b.triBoxes;
+
+  let stackTop = 1;
+  penBuf.a[0] = 0;
+  penBuf.b[0] = 0;
+
+  while (stackTop > 0) {
+    --stackTop;
+    const na = penBuf.a[stackTop];
+    const nb = penBuf.b[stackTop];
+    if (!aabbTouchOverlap(a.box, 6 * na, ox, oy, oz, b.box, 6 * nb, EPS_PENETRATION)) continue;
+
+    const la = a.left[na];
+    const lb = b.left[nb];
+    if (la < 0 && lb < 0) {
+      for (let ia = a.start[na], ea = ia + a.count[na]; ia < ea; ia++) {
+        const ta = a.order[ia];
+        const nax = NA[3 * ta], nay = NA[3 * ta + 1], naz = NA[3 * ta + 2];
+        if (nax === 0 && nay === 0 && naz === 0) continue;
+        const a0 = 3 * IA[3 * ta], a1 = 3 * IA[3 * ta + 1], a2 = 3 * IA[3 * ta + 2];
+        const ax0 = PA[a0] + ox, ay0 = PA[a0 + 1] + oy, az0 = PA[a0 + 2] + oz;
+        const ax1 = PA[a1] + ox, ay1 = PA[a1 + 1] + oy, az1 = PA[a1 + 2] + oz;
+        const ax2 = PA[a2] + ox, ay2 = PA[a2 + 1] + oy, az2 = PA[a2 + 2] + oz;
+
+        for (let ib = b.start[nb], eb = ib + b.count[nb]; ib < eb; ib++) {
+          const tb = b.order[ib];
+          const nbx = NB[3 * tb], nby = NB[3 * tb + 1], nbz = NB[3 * tb + 2];
+          if (nax * nbx + nay * nby + naz * nbz < 1 - 1e-4) continue;
+          if (!aabbTouchOverlap(TBA, 6 * ta, ox, oy, oz, TBB, 6 * tb, EPS_PENETRATION)) continue;
+
+          const b0 = 3 * IB[3 * tb], b1 = 3 * IB[3 * tb + 1], b2 = 3 * IB[3 * tb + 2];
+          const bx0 = PB[b0], by0 = PB[b0 + 1], bz0 = PB[b0 + 2];
+          if (Math.abs((bx0 - ax0) * nax + (by0 - ay0) * nay + (bz0 - az0) * naz) > EPS_PENETRATION) continue;
+
+          const bx1 = PB[b1], by1 = PB[b1 + 1], bz1 = PB[b1 + 2];
+          const bx2 = PB[b2], by2 = PB[b2 + 1], bz2 = PB[b2 + 2];
+          computePerpBasis(nax, nay, naz);
+          const ux = scratchBasis[0], uy = scratchBasis[1], uz = scratchBasis[2];
+          const vx = scratchBasis[3], vy = scratchBasis[4], vz = scratchBasis[5];
+
+          const au0 = ax0 * ux + ay0 * uy + az0 * uz, av0 = ax0 * vx + ay0 * vy + az0 * vz;
+          const au1 = ax1 * ux + ay1 * uy + az1 * uz, av1 = ax1 * vx + ay1 * vy + az1 * vz;
+          const au2 = ax2 * ux + ay2 * uy + az2 * uz, av2 = ax2 * vx + ay2 * vy + az2 * vz;
+          const bu0 = bx0 * ux + by0 * uy + bz0 * uz, bv0 = bx0 * vx + by0 * vy + bz0 * vz;
+          const bu1 = bx1 * ux + by1 * uy + bz1 * uz, bv1 = bx1 * vx + by1 * vy + bz1 * vz;
+          const bu2 = bx2 * ux + by2 * uy + bz2 * uz, bv2 = bx2 * vx + by2 * vy + bz2 * vz;
+
+          if (!projectedTrianglesStrictlyOverlap(au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) continue;
+          if (!clipTrianglesOverlapCentroid2D(au0, av0, au1, av1, au2, av2, bu0, bv0, bu1, bv1, bu2, bv2)) continue;
+
+          const cu = scratchRange[0], cv = scratchRange[1];
+          const dPlane = ax0 * nax + ay0 * nay + az0 * naz - PEN_SAMPLE_NUDGE;
+          const wx = cu * ux + cv * vx + dPlane * nax;
+          const wy = cu * uy + cv * vy + dPlane * nay;
+          const wz = cu * uz + cv * vz + dPlane * naz;
+          if (
+            pointStrictlyInsideBvh(b, wx, wy, wz) &&
+            pointStrictlyInsideBvh(a, wx - ox, wy - oy, wz - oz)
+          ) {
+            return makeObstaclePenHit(wx, wy, wz, nbx, nby, nbz, dx, dy, dz, b.triFaces[tb]);
+          }
+        }
+      }
+      continue;
+    }
+
+    stackTop = pushPenPairChildren(a, na, la, b, nb, lb, stackTop);
+  }
+  return null;
+}
+
+/** Detect strict initial interpenetration between moving BVH A (at offset) and static BVH B. */
+function detectInitialPenetration(
+  a: ContactStopBvh,
+  ox: number, oy: number, oz: number,
+  b: ContactStopBvh,
+  dx: number, dy: number, dz: number,
+): PenetrationHit | null {
+  if (a.triangleCount === 0 || b.triangleCount === 0) return null;
+  if (!aabbStrictOverlap(a.box, 0, ox, oy, oz, b.box, 0)) return null;
+
+  return (
+    detectTransversePiercing(a, ox, oy, oz, b, dx, dy, dz) ??
+    findContainedTriangleCentroid(b, 0, 0, 0, a, ox, oy, oz, dx, dy, dz, true) ??
+    findContainedTriangleCentroid(a, ox, oy, oz, b, 0, 0, 0, dx, dy, dz, false) ??
+    detectCoplanarOverlapPenetration(a, ox, oy, oz, b, dx, dy, dz)
+  );
 }
 
 // Reusable typed-array min-heaps to avoid per-query allocations during 60 fps gizmo drags.
@@ -1035,7 +1319,7 @@ function sweepBvhPair(
   best: SweptTriBest,
 ): void {
   if (a.triangleCount === 0 || b.triangleCount === 0) return;
-  const rootEnter = sweptAabbEnter(a.box, 0, ox, oy, oz, b.box, 0, dx, dy, dz, best.t + TIE_EPS, 0);
+  const rootEnter = sweptAabbEnter(a.box, 0, ox, oy, oz, b.box, 0, dx, dy, dz, best.t + TIE_EPS, EPS_PENETRATION);
   if (rootEnter === Infinity) return;
 
   let heapSize = 1;
@@ -1097,7 +1381,7 @@ function sweepBvhPair(
           const tb = b.order[ib];
           const nbx = NB[3 * tb], nby = NB[3 * tb + 1], nbz = NB[3 * tb + 2];
           if (dx * nbx + dy * nby + dz * nbz >= -EPS_DIR) continue;
-          if (sweptAabbEnter(TBA, 6 * ta, ox, oy, oz, TBB, 6 * tb, dx, dy, dz, best.t + TIE_EPS, 0) === Infinity) {
+          if (sweptAabbEnter(TBA, 6 * ta, ox, oy, oz, TBB, 6 * tb, dx, dy, dz, best.t + TIE_EPS, EPS_PENETRATION) === Infinity) {
             continue;
           }
           const b0 = 3 * IB[3 * tb], b1 = 3 * IB[3 * tb + 1], b2 = 3 * IB[3 * tb + 2];
@@ -1121,14 +1405,14 @@ function sweepBvhPair(
       (b.box[6 * nb + 3] - b.box[6 * nb]) + (b.box[6 * nb + 4] - b.box[6 * nb + 1]) + (b.box[6 * nb + 5] - b.box[6 * nb + 2]));
 
     if (descendA) {
-      const t0 = sweptAabbEnter(a.box, 6 * la, ox, oy, oz, b.box, 6 * nb, dx, dy, dz, best.t + TIE_EPS, 0);
+      const t0 = sweptAabbEnter(a.box, 6 * la, ox, oy, oz, b.box, 6 * nb, dx, dy, dz, best.t + TIE_EPS, EPS_PENETRATION);
       if (t0 !== Infinity) push(t0, la, nb);
-      const t1 = sweptAabbEnter(a.box, 6 * (la + 1), ox, oy, oz, b.box, 6 * nb, dx, dy, dz, best.t + TIE_EPS, 0);
+      const t1 = sweptAabbEnter(a.box, 6 * (la + 1), ox, oy, oz, b.box, 6 * nb, dx, dy, dz, best.t + TIE_EPS, EPS_PENETRATION);
       if (t1 !== Infinity) push(t1, la + 1, nb);
     } else {
-      const t0 = sweptAabbEnter(a.box, 6 * na, ox, oy, oz, b.box, 6 * lb, dx, dy, dz, best.t + TIE_EPS, 0);
+      const t0 = sweptAabbEnter(a.box, 6 * na, ox, oy, oz, b.box, 6 * lb, dx, dy, dz, best.t + TIE_EPS, EPS_PENETRATION);
       if (t0 !== Infinity) push(t0, na, lb);
-      const t1 = sweptAabbEnter(a.box, 6 * na, ox, oy, oz, b.box, 6 * (lb + 1), dx, dy, dz, best.t + TIE_EPS, 0);
+      const t1 = sweptAabbEnter(a.box, 6 * na, ox, oy, oz, b.box, 6 * (lb + 1), dx, dy, dz, best.t + TIE_EPS, EPS_PENETRATION);
       if (t1 !== Infinity) push(t1, na, lb + 1);
     }
   }
