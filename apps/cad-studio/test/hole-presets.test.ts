@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { HOLE_PRESETS_KEY, holePresetName, holePresetOptions, readHolePresets, writeHolePresets } from '../src/app/holePresets';
 
 test('Hole presets capture only the active single-hole dimensions', () => {
-  const input = { pat: 'one', d: 6, depth: 4, cd: 10, ch: 2, csd: 12, x: 83, y: 20, thread: 'M6', pn: 9, pa: 21 };
+  const input = { pat: 'one', d: 6, depth: 4, cd: 10, ch: 2, csd: 12, x: 83, y: 20, thread: 'M6', tend: 'through', pn: 9, pa: 21 };
   for (const expected of [
     { type: 'through', d: 6 },
     { type: 'blind', d: 6, depth: 4 },
@@ -14,6 +14,7 @@ test('Hole presets capture only the active single-hole dimensions', () => {
     { type: 'tapped' }, { type: 'through', pat: 'row' }, { type: 'through', pat: 'circle' },
     { type: 'through', d: Infinity }, { type: 'through', d: '6' }, { type: 'blind', depth: 0 },
     { type: 'counterbore', cd: 6 }, { type: 'countersink', csd: 4 },
+    { type: 'counterbore', tend: 'blind' }, { type: 'countersink', tend: 'blind' },
   ]) assert.equal(holePresetOptions({ ...input, ...invalid }), null);
 });
 

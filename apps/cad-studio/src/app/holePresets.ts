@@ -23,7 +23,7 @@ const knownType = (type: unknown): type is HoleOptions['type'] =>
   type === 'through' || type === 'blind' || type === 'counterbore' || type === 'countersink';
 
 export function canUseHolePresets(values: Values): boolean {
-  return values.pat === 'one' && knownType(values.type);
+  return values.pat === 'one' && knownType(values.type) && (values.tend === undefined || values.tend === 'through');
 }
 
 export function holePresetName(value: string): string | null {

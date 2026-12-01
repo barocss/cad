@@ -33,3 +33,15 @@ test('the existing csk field exposes one associated local error and Apply remain
   assert.match(html, /aria-label="Countersink Ø"[^>]*aria-describedby="[^"]+"[^>]*aria-invalid="true"/);
   assert.match(html, /<button[^>]*disabled=""[^>]*>Apply<\/button>/);
 });
+
+test('blind countersink validates depth strictly greater than the 90° countersink depth', () => {
+  assert.match(countersinkHistoryProblem(6, 12, 3)!, /greater than the 90° countersink depth \(3 mm\)/);
+  assert.match(countersinkHistoryProblem(6, 12, 2)!, /greater than the 90° countersink depth \(3 mm\)/);
+  assert.equal(countersinkHistoryProblem(6, 12, 3.5), null);
+  assert.equal(countersinkHistoryProblem(6, 12, ''), null);
+  const nodes: ModelNode[] = [{ kind: 'hole', parent: { node: 0, side: 'solid' }, radius: 3, center: [20, 20], depth: 3, countersink: 12 }];
+  const html = renderToString(createElement(NodeEditor, { nodes, index: 0, parameters: {}, onApply() {}, onClose() {}, onRefuse() {} }));
+  assert.match(html, /Depth must be greater than the 90° countersink depth \(3 mm\)/);
+  assert.match(html, /aria-label="Depth"[^>]*aria-describedby="[^"]+"[^>]*aria-invalid="true"/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Apply<\/button>/);
+});

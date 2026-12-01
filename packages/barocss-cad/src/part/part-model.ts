@@ -861,6 +861,8 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       if (given !== undefined && given !== 'min' && given !== 'max') fail('INPUT', 'side must be min or max');
       const csk = f.countersink === undefined ? null : dim(f.countersink as CadPartDim, 'countersink', true);
       if (csk !== null && !(csk / 2 > r)) fail('INPUT', 'a countersink must be wider than the hole');
+      if (csk !== null && depth !== null && !(depth > csk / 2 - r))
+        fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the 90° countersink depth (${csk / 2 - r} mm)`);
       return () => carrySheet(many(target.map(p => {
         // The tool: a cylinder along local z over [h0, h1], centred at local (c1, c2), turned onto the axis
         // by a cyclic permutation (x: local x, y, z → world y, z, x; y: → world z, x, y).
@@ -873,10 +875,12 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         const side = start ? start.side : given ?? 'max';
         if (start && given !== undefined && given !== start.side) fail('INPUT', `side ${given} does not match ${named}, which faces ${start.side === 'max' ? '+' : '-'}${axis}`);
         const face = start ? start.at : side === 'max' ? hi : lo;
-        let over = 1;
+        let over = 1, freeAbove: number | null = null;
         if (start && depth !== null) {
-          const free = clearanceAbove(brepOf(p, at), k, side === 'max' ? 1 : -1, face, c, r);
+          let free = clearanceAbove(brepOf(p, at), k, side === 'max' ? 1 : -1, face, c, r);
+          if (csk !== null) free = Math.min(free, clearanceAbove(brepOf(p, at), k, side === 'max' ? 1 : -1, face, c, csk / 2));
           if (free < OBSTRUCTION_MM) fail('GEOMETRY', `[OBSTRUCTED_ABOVE] material ${+free.toPrecision(3)} mm above ${named} over the hole at (${c[0]}, ${c[1]}): a blind hole from that face would cut it`);
+          freeAbove = free;
           over = Math.min(1, 0.01 * depth, free / 2);
         }
         const [h0, h1] = depth === null ? [lo - 1, hi + 1] : side === 'max' ? [face - depth, face + over] : [face - over, face + depth];
@@ -899,7 +903,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         // face (so no face of it lies on the face). Revolved about its profile's Y (depth into the
         // material), then carried to the hole: s along local x, depth down local z from the face, the
         // revolve's z along ±local y (the map turning, not mirroring), then the hole's axis permutation.
-        const R = csk / 2, e = Math.min(0.5, R), t = R - r, down = side === 'max' ? -1 : 1;
+        const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = R - r, down = side === 'max' ? -1 : 1;
         const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
         const M = [1, 0, 0, 0, 0, -down, 0, down, 0], P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
         const mul = (A: number[], B: number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
