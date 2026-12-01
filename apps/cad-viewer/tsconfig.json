@@ -23,6 +23,12 @@
       "@barocss/cad": [
         "../../packages/barocss-cad/src/index.ts"
       ],
+      "@barocss/cad-model/*": [
+        "../../packages/barocss-cad-model/src/*"
+      ],
+      "@barocss/cad-projection": [
+        "../../packages/barocss-cad-projection/src/index.ts"
+      ],
       "@barocss/cad-react/sdk": [
         "../../packages/barocss-cad-react/src/sdk.ts"
       ],
@@ -38,6 +44,7 @@
     }
   },
   "include": [
+    "src/**/*.d.ts",
     "src/**/*.ts",
     "src/**/*.tsx",
     "controller.js",

@@ -25,13 +25,33 @@ for (const name of await readdir(resolve(root, 'packages'))) {
   }
 }
 const publicEntries = new Map();
+function resolvePackageExport(manifest, subpath) {
+  const exportsField = manifest?.exports;
+  if (!exportsField || typeof exportsField !== 'object') return null;
+  const direct = exportsField[subpath];
+  if (direct !== undefined) {
+    return typeof direct === 'string' ? direct : direct?.import ?? null;
+  }
+  for (const [pattern, entry] of Object.entries(exportsField)) {
+    const star = pattern.indexOf('*');
+    if (star < 0) continue;
+    const prefix = pattern.slice(0, star);
+    const suffix = pattern.slice(star + 1);
+    if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
+    if (subpath.length < prefix.length + suffix.length) continue;
+    const rawTarget = typeof entry === 'string' ? entry : entry?.import;
+    if (typeof rawTarget !== 'string' || !rawTarget.includes('*')) continue;
+    const matched = subpath.slice(prefix.length, subpath.length - suffix.length);
+    return rawTarget.replace('*', matched);
+  }
+  return null;
+}
 const sourceResolver = { name: 'cad-viewer-own-public-source', setup(builder) {
   builder.onResolve({ filter: /^@barocss\// }, async ({ path }) => {
     const parts = path.split('/'), name = parts.slice(0, 2).join('/');
     const item = packages.get(name);
     const subpath = parts.length === 2 ? '.' : './' + parts.slice(2).join('/');
-    const entry = item?.manifest.exports?.[subpath];
-    const target = typeof entry === 'string' ? entry : entry?.import;
+    const target = resolvePackageExport(item?.manifest, subpath);
     if (typeof target !== 'string' || !target.startsWith('./src/'))
       throw new Error('Missing own public source entry: ' + path);
     const absolutePath = await realpath(resolve(item.directory, target));

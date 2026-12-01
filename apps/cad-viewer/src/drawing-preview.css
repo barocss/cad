@@ -26,8 +26,70 @@
   background: #ffffff;
 }
 
+.drawing-preview-frame[data-interactive-drawing="true"] svg [data-edge],
+.drawing-preview-frame[data-interactive-drawing="true"] svg [data-face],
+.drawing-preview-frame[data-interactive-drawing="true"] svg [data-item] {
+  cursor: pointer;
+}
+
 .drawing-preview-frame svg {
   display: block;
   width: 100%;
   height: auto;
+}
+
+.drawing-hit-hover {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-hit-callout {
+  padding: 8px 9px;
+  border-radius: 5px;
+  border: 1px solid #355966;
+  background: #1c2c33;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawing-hit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.drawing-hit-badge {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--accent);
+}
+
+.drawing-hit-details {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 8px;
+  font-size: 11px;
+}
+
+.drawing-hit-details dt {
+  color: var(--muted);
+}
+
+.drawing-hit-details dd {
+  margin: 0;
+  color: var(--viewer-foreground);
+  font-family: var(--viewer-mono);
+  overflow-wrap: anywhere;
 }
