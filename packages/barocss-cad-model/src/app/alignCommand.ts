@@ -53,6 +53,7 @@ export type ArbitraryTurn =
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 const r6 = (x: number) => Math.round(x * 1e6) / 1e6 || 0;
 const cleanCoord = (x: number) => Math.round(x * 1e9) / 1e9 || 0;
+const CLEAR_GAP_TOL = 1e-6;
 const AXIS_INDEX: Readonly<Record<Axis, 0 | 1 | 2>> = { x: 0, y: 1, z: 2 };
 const AXES: readonly Axis[] = ['x', 'y', 'z'];
 const ALIGN_EDGE_LABELS: Readonly<Record<Axis, { min: string; max: string }>> = {
@@ -488,6 +489,7 @@ function buildDistribute(ctx: Ctx, selection: Extract<MultiTargetSelection, { ki
   const deltas = new Map<string, number>();
   deltas.set(sorted[0].item.id, 0);
   deltas.set(sorted[n - 1].item.id, 0);
+  const noun = selection.kind === 'instance' ? 'parts' : 'bodies';
   if (mode === 'centers') {
     const firstCenter = (sorted[0].bounds.min[k] + sorted[0].bounds.max[k]) / 2;
     const lastCenter = (sorted[n - 1].bounds.min[k] + sorted[n - 1].bounds.max[k]) / 2;
@@ -501,7 +503,17 @@ function buildDistribute(ctx: Ctx, selection: Extract<MultiTargetSelection, { ki
     const avail = sorted[n - 1].bounds.min[k] - sorted[0].bounds.max[k];
     let midSpan = 0;
     for (let j = 1; j < n - 1; j++) midSpan += sorted[j].bounds.max[k] - sorted[j].bounds.min[k];
-    const gap = (avail - midSpan) / (n - 1);
+    if (avail + CLEAR_GAP_TOL < midSpan) {
+      const sameRounded = r6(avail) === r6(midSpan);
+      const availText = sameRounded ? cleanCoord(avail) : r6(avail);
+      const reqText = sameRounded ? cleanCoord(midSpan) : r6(midSpan);
+      throw refusal(
+        'NO_ROOM',
+        `Not enough room along ${axis.toUpperCase()} for equal clear gaps: ${availText} mm available span vs. ${reqText} mm required for the interior ${noun}. Move the outer ends farther apart or use Equal centers.`,
+      );
+    }
+    const rawGap = (avail - midSpan) / (n - 1);
+    const gap = rawGap < 0 ? 0 : rawGap;
     let cursor = sorted[0].bounds.max[k];
     for (let j = 1; j < n - 1; j++) {
       const targetMin = cursor + gap;
@@ -510,7 +522,6 @@ function buildDistribute(ctx: Ctx, selection: Extract<MultiTargetSelection, { ki
       cursor = targetMin + (sorted[j].bounds.max[k] - sorted[j].bounds.min[k]);
     }
   }
-  const noun = selection.kind === 'instance' ? 'parts' : 'bodies';
   return applyAxisDeltas(ctx, selection, axis, deltas, 'Distribute', `The selected ${noun} are already evenly distributed.`);
 }
 

@@ -15,6 +15,7 @@ import { applyTurn, awaitingSnapTarget, composeAlignRotation, edgeAnchorPoint, s
 import { measureBetween } from '../src/app/measure';
 import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps } from '../src/util/rotation';
 import { cross, dot, len, sub, unit } from '../src/engine/vec3';
+import { isRefusal } from '../src/engine/refusal';
 
 const blank: Ctx = { doc: emptyDoc(), bodies: [], selection: { faces: [], edges: [], bodies: [] } };
 const make = (id: string, doc: StudioDoc, v: Values) => { const c = commands.find(x => x.id === id)!; return c.build!({ ...blank, doc }, { ...c.defaults!({ ...blank, doc }), ...v }); };
@@ -1039,4 +1040,213 @@ test('Face Align Flush handles near-antiparallel targets (±0.002°, ±0.003°, 
     const aligned = align.build!(ctx, { ...align.defaults!(ctx), orientation: 'flush', align: 'centre', gap: 0, spinDeg: 0 });
     await assertFlushAgreementAcrossPreviewApplyReopen(aligned, targetTop, -1, `top-to-top-antiparallel(${delta}°)`);
   }
+});
+
+test('Distribute Equal gaps refuses infeasible fixed-end spans without overlap and preserves Equal centers (#1221)', async () => {
+  // Exact #1221 reproduction: three disjoint axis-aligned root boxes:
+  // Left [0..20] at y=0, Middle [13..43] (width 30) at y=20, Right [45..55] at y=20 -> avail 25 < required 30
+  const makeReproDoc = (rightX: number) => {
+    let d = make('box', emptyDoc(), { w: 20, d: 10, h: 10, x: 0, y: 0, z: 0 });
+    d = make('box', d, { w: 30, d: 10, h: 10, x: 13, y: 20, z: 0 });
+    d = make('box', d, { w: 10, d: 10, h: 10, x: rightX, y: 20, z: 0 });
+    return d;
+  };
+  const infeasibleDoc = makeReproDoc(45);
+  const infeasibleSnapshot = structuredClone(infeasibleDoc);
+  const infeasibleBodies = bodiesOf(infeasibleDoc);
+  const ctx: Ctx = { doc: infeasibleDoc, bodies: infeasibleBodies, selection: { faces: [], edges: [], bodies: [0, 1, 2] } };
+
+  assert.throws(
+    () => distribute.build!(ctx, { axis: 'x', mode: 'gaps' }),
+    err => {
+      assert.ok(isRefusal(err, 'NO_ROOM'), String(err));
+      assert.match(err.message, /along X/i);
+      assert.match(err.message, /25 mm available span vs\. 30 mm required/);
+      return true;
+    },
+  );
+  // Complete document and endpoints remain unchanged and .bcad round-trips cleanly
+  assert.deepEqual(infeasibleDoc, infeasibleSnapshot);
+  const readUnchanged = await readStudioFile(encodeStudioFile(infeasibleDoc));
+  assert.ok(!('error' in readUnchanged), 'error' in readUnchanged ? readUnchanged.error : '');
+  const reopenedUnchanged = bodiesOf(readUnchanged.doc).sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0]);
+  near(reopenedUnchanged[0].mesh.bounds.min[0], 0);
+  near(reopenedUnchanged[0].mesh.bounds.max[0], 20);
+  near(reopenedUnchanged[1].mesh.bounds.min[0], 13);
+  near(reopenedUnchanged[1].mesh.bounds.max[0], 43);
+  near(reopenedUnchanged[2].mesh.bounds.min[0], 45);
+  near(reopenedUnchanged[2].mesh.bounds.max[0], 55);
+
+  // Equal centers semantics remain untouched on the same geometry: centers [10, 30, 50] -> Middle [15..45]
+  const centersDoc = distribute.build!(ctx, { axis: 'x', mode: 'centers' });
+  const centerBodies = bodiesOf(centersDoc).sort((a, b) => (a.mesh.bounds.min[0] + a.mesh.bounds.max[0]) - (b.mesh.bounds.min[0] + b.mesh.bounds.max[0]));
+  near((centerBodies[0].mesh.bounds.min[0] + centerBodies[0].mesh.bounds.max[0]) / 2, 10);
+  near((centerBodies[1].mesh.bounds.min[0] + centerBodies[1].mesh.bounds.max[0]) / 2, 30);
+  near((centerBodies[2].mesh.bounds.min[0] + centerBodies[2].mesh.bounds.max[0]) / 2, 50);
+
+  // Exact-touch (right start = 50 -> avail 30 == required 30 -> zero gap, no penetration)
+  const touchDoc = makeReproDoc(50);
+  const touchOut = distribute.build!({ doc: touchDoc, bodies: bodiesOf(touchDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2] } }, { axis: 'x', mode: 'gaps' });
+  const readTouch = await readStudioFile(encodeStudioFile(touchOut));
+  assert.ok(!('error' in readTouch), 'error' in readTouch ? readTouch.error : '');
+  const touchBodies = bodiesOf(readTouch.doc).sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0]);
+  near(touchBodies[0].mesh.bounds.min[0], 0);
+  near(touchBodies[0].mesh.bounds.max[0], 20);
+  near(touchBodies[1].mesh.bounds.min[0], 20);
+  near(touchBodies[1].mesh.bounds.max[0], 50);
+  near(touchBodies[2].mesh.bounds.min[0], 50);
+  near(touchBodies[2].mesh.bounds.max[0], 60);
+
+  // Tiny floating-point tolerance (within 1e-6 mm) is treated as exact-touch with non-negative zero gap
+  const tolDoc = makeReproDoc(50 - 1e-9);
+  const tolOut = distribute.build!({ doc: tolDoc, bodies: bodiesOf(tolDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2] } }, { axis: 'x', mode: 'gaps' });
+  const tolBodies = bodiesOf(tolOut).sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0]);
+  near(tolBodies[1].mesh.bounds.min[0], 20);
+  near(tolBodies[1].mesh.bounds.max[0], 50);
+
+  // Small genuine shortfall (29.999 mm < 30 mm) is still refused
+  const nearMissDoc = makeReproDoc(49.999);
+  assert.throws(
+    () => distribute.build!({ doc: nearMissDoc, bodies: bodiesOf(nearMissDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2] } }, { axis: 'x', mode: 'gaps' }),
+    err => isRefusal(err, 'NO_ROOM') && /29\.999 mm available span vs\. 30 mm required/.test(err.message),
+  );
+
+  // Positive gaps (right start = 55 -> avail 35 -> two +2.5 mm clear gaps)
+  const posDoc = makeReproDoc(55);
+  const posOut = distribute.build!({ doc: posDoc, bodies: bodiesOf(posDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2] } }, { axis: 'x', mode: 'gaps' });
+  const posBodies = bodiesOf(posOut).sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0]);
+  near(posBodies[1].mesh.bounds.min[0] - posBodies[0].mesh.bounds.max[0], 2.5);
+  near(posBodies[2].mesh.bounds.min[0] - posBodies[1].mesh.bounds.max[0], 2.5);
+
+  // Four unequal-width boxes: positive gaps vs insufficient span + Y/Z axes + overlapping outer ends (avail < 0)
+  let fourDoc = make('box', emptyDoc(), { w: 10, d: 10, h: 10, x: 0, y: 0, z: 0 });
+  fourDoc = make('box', fourDoc, { w: 22, d: 10, h: 10, x: 12, y: 20, z: 0 });
+  fourDoc = make('box', fourDoc, { w: 14, d: 10, h: 10, x: 38, y: 40, z: 0 });
+  fourDoc = make('box', fourDoc, { w: 12, d: 10, h: 10, x: 55, y: 60, z: 0 }); // avail = 55 - 10 = 45, midSpan = 22 + 14 = 36 -> gap = 3
+  const fourOut = distribute.build!({ doc: fourDoc, bodies: bodiesOf(fourDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2, 3] } }, { axis: 'x', mode: 'gaps' });
+  const fourBodies = bodiesOf(fourOut).sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0]);
+  for (let i = 0; i < 3; i++) near(fourBodies[i + 1].mesh.bounds.min[0] - fourBodies[i].mesh.bounds.max[0], 3);
+
+  let fourTight = make('box', emptyDoc(), { w: 10, d: 10, h: 10, x: 0, y: 0, z: 0 });
+  fourTight = make('box', fourTight, { w: 22, d: 10, h: 10, x: 12, y: 20, z: 0 });
+  fourTight = make('box', fourTight, { w: 14, d: 10, h: 10, x: 35, y: 40, z: 0 });
+  fourTight = make('box', fourTight, { w: 12, d: 10, h: 10, x: 40, y: 60, z: 0 }); // avail = 40 - 10 = 30 < 36
+  assert.throws(
+    () => distribute.build!({ doc: fourTight, bodies: bodiesOf(fourTight), selection: { faces: [], edges: [], bodies: [0, 1, 2, 3] } }, { axis: 'x', mode: 'gaps' }),
+    err => isRefusal(err, 'NO_ROOM') && /30 mm available span vs\. 36 mm required/.test(err.message),
+  );
+
+  // Y and Z axes also refuse when fixed outer spans are too narrow
+  let yDoc = make('box', emptyDoc(), { w: 10, d: 10, h: 10, x: 0, y: 0, z: 0 });
+  yDoc = make('box', yDoc, { w: 10, d: 20, h: 10, x: 20, y: 5, z: 0 });
+  yDoc = make('box', yDoc, { w: 10, d: 10, h: 10, x: 40, y: 22, z: 0 }); // avail Y = 22 - 10 = 12 < 20
+  assert.throws(
+    () => distribute.build!({ doc: yDoc, bodies: bodiesOf(yDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2] } }, { axis: 'y', mode: 'gaps' }),
+    err => isRefusal(err, 'NO_ROOM') && /along Y/.test(err.message) && /12 mm available span vs\. 20 mm required/.test(err.message),
+  );
+
+  let zOverlapDoc = make('box', emptyDoc(), { w: 10, d: 10, h: 30, x: 0, y: 0, z: 0 });
+  zOverlapDoc = make('box', zOverlapDoc, { w: 10, d: 10, h: 12, x: 20, y: 0, z: 10 });
+  zOverlapDoc = make('box', zOverlapDoc, { w: 10, d: 10, h: 20, x: 40, y: 0, z: 25 }); // avail Z = 25 - 30 = -5 < 12
+  assert.throws(
+    () => distribute.build!({ doc: zOverlapDoc, bodies: bodiesOf(zOverlapDoc), selection: { faces: [], edges: [], bodies: [0, 1, 2] } }, { axis: 'z', mode: 'gaps' }),
+    err => isRefusal(err, 'NO_ROOM') && /along Z/.test(err.message) && /-5 mm available span vs\. 12 mm required/.test(err.message),
+  );
+});
+
+test('Distribute Equal gaps handles static placed instances (with grounded end) and AI run_command cleanly (#1221)', async () => {
+  const partLeft = rectanglePart(20, 10, 10);
+  const partMid = rectanglePart(30, 10, 10);
+  const partRight = rectanglePart(10, 10, 10);
+  const makeInstDoc = (rightX: number): StudioDoc => ({
+    ...emptyDoc(),
+    instances: [
+      { id: 'left', name: 'Left End', doc: partLeft, position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'mid', name: 'Middle', doc: partMid, position: [13, 20, 0], rotation: [0, 0, 0] },
+      { id: 'right', name: 'Right End', doc: partRight, position: [rightX, 20, 0], rotation: [0, 0, 0] },
+    ],
+  });
+  const worldBoundsOf = (doc: StudioDoc, id: string) => {
+    const inst = doc.instances!.find(i => i.id === id)!;
+    const res = evaluatePlaced(placedDoc(inst, doc), placedBase(inst, doc), placementOf(inst), 1, 1);
+    assert.ok(res.ok);
+    return boundsOf(res.bodies);
+  };
+
+  // Infeasible placed instances with grounded left end -> refuses and leaves grounded end + doc unchanged
+  const instInfeasible = makeInstDoc(45);
+  const instSnapshot = structuredClone(instInfeasible);
+  const instCtx: Ctx = { doc: instInfeasible, bodies: [], selection: { faces: [], edges: [], bodies: [] }, instanceSelection: ['left', 'mid', 'right'] };
+  assert.throws(
+    () => distribute.build!(instCtx, { axis: 'x', mode: 'gaps' }),
+    err => isRefusal(err, 'NO_ROOM') && /25 mm available span vs\. 30 mm required/.test(err.message),
+  );
+  assert.deepEqual(instInfeasible, instSnapshot);
+
+  // Equal centers still succeeds on the same grounded-end instances
+  const instCenters = distribute.build!(instCtx, { axis: 'x', mode: 'centers' });
+  assert.deepEqual(instCenters.instances!.find(i => i.id === 'left')!.position, [0, 0, 0]);
+  assert.deepEqual(instCenters.instances!.find(i => i.id === 'mid')!.position, [15, 20, 0]);
+  assert.deepEqual(instCenters.instances!.find(i => i.id === 'right')!.position, [45, 20, 0]);
+
+  // Exact-touch on grounded-end instances succeeds and round-trips .bcad cleanly
+  const instTouch = makeInstDoc(50);
+  const instTouchOut = distribute.build!({ ...instCtx, doc: instTouch }, { axis: 'x', mode: 'gaps' });
+  const readInstTouch = await readStudioFile(encodeStudioFile(instTouchOut));
+  assert.ok(!('error' in readInstTouch), 'error' in readInstTouch ? readInstTouch.error : '');
+  const bL = worldBoundsOf(readInstTouch.doc, 'left');
+  const bM = worldBoundsOf(readInstTouch.doc, 'mid');
+  const bR = worldBoundsOf(readInstTouch.doc, 'right');
+  near(bM.min[0] - bL.max[0], 0);
+  near(bR.min[0] - bM.max[0], 0);
+  assert.equal(readInstTouch.doc.instances!.find(i => i.id === 'left')!.grounded, true);
+
+  // AI run_command on root boxes: infeasible Equal gaps refuses without changing state; Equal centers & exact-touch succeed
+  let rootDoc = make('box', emptyDoc(), { w: 20, d: 10, h: 10, x: 0, y: 0, z: 0 });
+  rootDoc = make('box', rootDoc, { w: 30, d: 10, h: 10, x: 13, y: 20, z: 0 });
+  rootDoc = make('box', rootDoc, { w: 10, d: 10, h: 10, x: 45, y: 20, z: 0 });
+  const rootState: ChatState = { doc: rootDoc, bodies: bodiesOf(rootDoc) };
+  const rootKeys = rootState.bodies.map(b => b.key);
+
+  const aiRefused = await dispatchTool(rootState, 'run_command', {
+    command: 'distribute',
+    bodies: rootKeys,
+    values: { axis: 'x', mode: 'gaps' },
+  }, evalChat);
+  assert.equal(aiRefused.isError, true);
+  assert.equal(aiRefused.changed, false);
+  assert.match(aiRefused.content, /\[NO_ROOM\]/);
+  assert.match(aiRefused.content, /25 mm available span vs\. 30 mm required/);
+  assert.deepEqual(aiRefused.state.doc, rootDoc);
+  assert.deepEqual(aiRefused.state.bodies, rootState.bodies);
+
+  const aiCenters = await dispatchTool(rootState, 'run_command', {
+    command: 'distribute',
+    bodies: rootKeys,
+    values: { axis: 'x', mode: 'centers' },
+  }, evalChat);
+  assert.equal(aiCenters.isError, false, aiCenters.content);
+  assert.equal(aiCenters.changed, true);
+
+  // AI run_command on placed instances: infeasible Equal gaps refuses cleanly; Equal centers succeeds
+  const instState: ChatState = { doc: instInfeasible, bodies: [] };
+  const aiInstRefused = await dispatchTool(instState, 'run_command', {
+    command: 'distribute',
+    bodies: ['left', 'mid', 'right'],
+    values: { axis: 'x', mode: 'gaps' },
+  }, evalChat);
+  assert.equal(aiInstRefused.isError, true);
+  assert.equal(aiInstRefused.changed, false);
+  assert.match(aiInstRefused.content, /\[NO_ROOM\]/);
+  assert.match(aiInstRefused.content, /25 mm available span vs\. 30 mm required/);
+  assert.deepEqual(aiInstRefused.state.doc, instInfeasible);
+
+  const aiInstCenters = await dispatchTool(instState, 'run_command', {
+    command: 'distribute',
+    bodies: ['left', 'mid', 'right'],
+    values: { axis: 'x', mode: 'centers' },
+  }, evalChat);
+  assert.equal(aiInstCenters.isError, false, aiInstCenters.content);
+  assert.equal(aiInstCenters.changed, true);
+  assert.deepEqual(aiInstCenters.state.doc.instances!.find(i => i.id === 'mid')!.position, [15, 20, 0]);
 });
