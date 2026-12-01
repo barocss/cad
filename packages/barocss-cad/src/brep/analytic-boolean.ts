@@ -167,7 +167,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
     if (k < inner.length && Math.abs(inner[k] - u) <= 1e-9) { F.push(inner[k]); isBreak.push(true); k++; continue; }
     F.push(u); isBreak.push(false);
   }
-  let table: { p: XY[]; dl: XY[]; dr: XY[] } | null | false = null, n = F.length - 1;
+  let table: { p: XY[]; data: Float64Array; Farr: Float64Array; uniform: boolean } | null | false = null, n = F.length - 1, lastA = 0;
   const build = () => {
     // (Beside a pole the map turns fast — much of a turn of u where a curve passes a ball's pole 0.02 mm off, between two
     // of the 128 samples — and the Hermite pieces overshoot there, a loop in the domain. Samples are added where the curve
@@ -190,7 +190,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
       const evInto = s.evInto;
       if (evInto) {
-        evInto(u, v, _abP0); evInto(ua, v, _abP1); evInto(u, va, _abP2);
+        evInto(ua, v, _abP1); evInto(u, v, _abP0); evInto(u, va, _abP2);
         su0 = (_abP1[0] - _abP0[0]) * invDu; su1 = (_abP1[1] - _abP0[1]) * invDu; su2 = (_abP1[2] - _abP0[2]) * invDu;
         sv0 = (_abP2[0] - _abP0[0]) * invDv; sv1 = (_abP2[1] - _abP0[1]) * invDv; sv2 = (_abP2[2] - _abP0[2]) * invDv;
       } else {
@@ -236,21 +236,47 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       return out;
     };
     const L = fill(dl), R = fill(dr);
-    return L && R ? { p, dl: L, dr: R } : false;
+    if (!L || !R) return false;
+    const data = new Float64Array((n + 1) * 6);
+    for (let i = 0, o = 0; i <= n; i++, o += 6) {
+      data[o] = p[i][0]; data[o + 1] = p[i][1];
+      data[o + 2] = L[i][0]; data[o + 3] = L[i][1];
+      data[o + 4] = R[i][0]; data[o + 5] = R[i][1];
+    }
+    const Farr = Float64Array.from(F);
+    return { p, data, Farr, uniform: inner.length === 0 && n === N };
   };
   return x => {
     if (table === null) table = build();
     if (table === false || !(span !== 0)) return exact(x);
     const f = (x - t0) / span;
-    // The interval holding f (binary search over the sample fractions).
-    let a = 0, b = n;
-    while (b - a > 1) { const m = (a + b) >> 1; if (F[m] <= f) a = m; else b = m; }
-    const h = F[b] - F[a], u = (f - F[a]) / h;
+    const Farr = table.Farr;
+    // Fast-path cached interval hint (golden-search / monotonic sweeps), then uniform O(1) index, else binary search.
+    let a = lastA, b = a + 1;
+    if (!(f >= Farr[a] && f < Farr[b])) {
+      let found = false;
+      if (table.uniform && f >= 0 && f < 1) {
+        const idx = (f * n) | 0;
+        if (idx >= 0 && idx < n && f >= Farr[idx] && f < Farr[idx + 1]) {
+          a = idx; b = idx + 1; found = true;
+        }
+      }
+      if (!found) {
+        a = 0; b = n;
+        while (b - a > 1) { const m = (a + b) >> 1; if (Farr[m] <= f) a = m; else b = m; }
+      }
+      lastA = a;
+    }
+    const fa = Farr[a], h = Farr[b] - fa, u = (f - fa) / h;
     if (u <= 0) return table.p[a];
     if (u >= 1) return table.p[b];
-    const u2 = u * u, u3 = u2 * u, H = h * span, P0 = table.p[a], P1 = table.p[b], D0 = table.dr[a], D1 = table.dl[b];
+    const u2 = u * u, u3 = u2 * u, H = h * span;
     const h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * H, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * H;
-    return [P0[0] * h00 + D0[0] * h10 + P1[0] * h01 + D1[0] * h11, P0[1] * h00 + D0[1] * h10 + P1[1] * h01 + D1[1] * h11];
+    const d = table.data, oa = a * 6, ob = b * 6;
+    return [
+      d[oa] * h00 + d[oa + 4] * h10 + d[ob] * h01 + d[ob + 2] * h11,
+      d[oa + 1] * h00 + d[oa + 5] * h10 + d[ob + 1] * h01 + d[ob + 3] * h11,
+    ];
   };
 }
 /**
@@ -284,15 +310,13 @@ function memo(g: (x: number) => XY): (x: number) => XY {
 const CACHE_BITS = 16, cacheX = new Float64Array(1 << CACHE_BITS), cacheId = new Int32Array(1 << CACHE_BITS), cacheP: (XY | undefined)[] = new Array(1 << CACHE_BITS);
 const bitsF = new Float64Array(1), bitsU = new Uint32Array(bitsF.buffer);
 let cacheNext = 0;
-function cacheSlot(id: number, x: number): number {
-  bitsF[0] = x;
-  return Math.imul(bitsU[0] ^ Math.imul(bitsU[1], 0x85ebca6b) ^ Math.imul(id, 0xc2b2ae35), 0x9e3779b1) >>> (32 - CACHE_BITS);
-}
 /** g remembered in the shared cache (g pure: a recomputation gives the same point). */
 function cached(g: (x: number) => XY): (x: number) => XY {
   const id = cacheNext = cacheNext === 0x7fffffff ? 1 : cacheNext + 1;
+  const idMix = Math.imul(id, 0xc2b2ae35);
   return x => {
-    const i = cacheSlot(id, x);
+    bitsF[0] = x;
+    const i = Math.imul(bitsU[0] ^ Math.imul(bitsU[1], 0x85ebca6b) ^ idMix, 0x9e3779b1) >>> (32 - CACHE_BITS);
     if (cacheId[i] === id && cacheX[i] === x) return cacheP[i]!;
     const r = g(x); cacheId[i] = id; cacheX[i] = x; cacheP[i] = r; return r;
   };
@@ -1518,7 +1542,7 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
         const ib = pv + dV <= vMax ? pv + dV : pv - dV;
         const invDu = 1 / (ia - pu), invDv = 1 / (ib - pv);
         if (evInto) {
-          evInto(pu, pv, _abP0); evInto(ia, pv, _abP1); evInto(pu, ib, _abP2);
+          evInto(ia, pv, _abP1); evInto(pu, pv, _abP0); evInto(pu, ib, _abP2);
           p0 = _abP0[0]; p1 = _abP0[1]; p2 = _abP0[2];
           su0 = (_abP1[0] - p0) * invDu; su1 = (_abP1[1] - p1) * invDu; su2 = (_abP1[2] - p2) * invDu;
           sv0 = (_abP2[0] - p0) * invDv; sv1 = (_abP2[1] - p1) * invDv; sv2 = (_abP2[2] - p2) * invDv;

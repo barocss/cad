@@ -69,7 +69,8 @@ function evalNurbsFD(
   const invDa = 1 / (ia - a), invDb = 1 / (ib - b);
   const evInto = s.evInto;
   if (evInto) {
-    evInto(a, b, p0); evInto(ia, b, p1); evInto(a, ib, p2);
+    // Evaluate (ia, b) -> (a, b) -> (a, ib) so call 2 hits the cached V basis and call 3 hits the cached U basis (4 vs 5 basis evals).
+    evInto(ia, b, p1); evInto(a, b, p0); evInto(a, ib, p2);
     out[0] = p0[0]; out[1] = p0[1]; out[2] = p0[2];
     out[3] = (p1[0] - p0[0]) * invDa; out[4] = (p1[1] - p0[1]) * invDa; out[5] = (p1[2] - p0[2]) * invDa;
     out[6] = (p2[0] - p0[0]) * invDb; out[7] = (p2[1] - p0[1]) * invDb; out[8] = (p2[2] - p0[2]) * invDb;
@@ -230,14 +231,18 @@ export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   const h = 1e-7, du = u - cu, dv = v - cv;
   const evInto = s.evInto;
   if (evInto) {
+    // When du !== 0, evaluate (ia, cv) before (cu, cv) so (cu, cv) hits cached cv and any subsequent (cu, ib) hits cached cu.
+    let invDa = 0;
+    if (du !== 0) {
+      const hu = h * (s.U[1] - s.U[0]);
+      const ia = cu + hu <= s.U[1] ? cu + hu : cu - hu;
+      invDa = 1 / (ia - cu);
+      evInto(ia, cv, _extP1);
+    }
     evInto(cu, cv, _extP0);
     const x0 = _extP0[0], x1 = _extP0[1], x2 = _extP0[2];
     let rx = x0, ry = x1, rz = x2;
     if (du !== 0) {
-      const hu = h * (s.U[1] - s.U[0]);
-      const ia = cu + hu <= s.U[1] ? cu + hu : cu - hu;
-      const invDa = 1 / (ia - cu);
-      evInto(ia, cv, _extP1);
       rx += (_extP1[0] - x0) * invDa * du; ry += (_extP1[1] - x1) * invDa * du; rz += (_extP1[2] - x2) * invDa * du;
     }
     if (dv !== 0) {
