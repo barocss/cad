@@ -47,7 +47,10 @@ export function middlePlane(axis: Axis, box: { min: readonly number[]; max: read
 }
 
 /** A section given either way (the hooks take the axis form too). */
-export const asSection = (s: Section | AxisSection): Section => 'planes' in s ? s : axisSection(s);
+export const asSection = (s: Section | AxisSection): Section => {
+  if (!s || typeof s !== 'object') return { mode: 'plane', planes: [] };
+  return 'planes' in s ? s : axisSection(s);
+};
 /** An axis plane's axis (its index), the coordinate it is at and the side kept; null for any other plane. */
 export function planeAxis(p: SectionPlane): { k: 0 | 1 | 2; at: number; keep: 'negative' | 'positive' } | null {
   const n = p.normal, k = Math.abs(n[0]) === 1 ? 0 : Math.abs(n[1]) === 1 ? 1 : Math.abs(n[2]) === 1 ? 2 : -1;
@@ -75,6 +78,41 @@ export function planeFromFace(face: Pick<DisplayFace, 'normal' | 'centroid' | 'n
   return { normal, offset: (Math.max(lo, at) + hi) / 2, face: face.name, ...(axis ? { axis: 'xyz'[axis.k] as Axis } : {}) };
 }
 
+const SECTION_MODES = new Set<Section['mode']>(['plane', 'box', 'planes', 'cutout']);
+const MAX_SECTION_PLANES = 6;
+
+/** Whether a clip/section plane has a finite non-zero normal and finite normalized offset. */
+export function isValidSectionPlane(plane: unknown): plane is { normal: Vec3; offset: number } {
+  if (!plane || typeof plane !== 'object') return false;
+  const candidate = plane as { normal?: unknown; offset?: unknown };
+  const n = candidate.normal;
+  if (!n || typeof n !== 'object' || typeof (n as ArrayLike<number>).length !== 'number' || (n as ArrayLike<number>).length < 3) return false;
+  const nx = (n as ArrayLike<number>)[0], ny = (n as ArrayLike<number>)[1], nz = (n as ArrayLike<number>)[2];
+  const off = candidate.offset;
+  if (typeof nx !== 'number' || typeof ny !== 'number' || typeof nz !== 'number' || typeof off !== 'number') return false;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz) || !Number.isFinite(off)) return false;
+  const l = Math.hypot(nx, ny, nz);
+  if (!(l > 0) || !Number.isFinite(l)) return false;
+  return Number.isFinite(nx / l) && Number.isFinite(ny / l) && Number.isFinite(nz / l) && Number.isFinite(off / l);
+}
+
+/** Whether a section state has a valid mode and 1..6 finite planes. */
+export function isValidSection(section: unknown): section is Section {
+  if (!section || typeof section !== 'object') return false;
+  const candidate = section as { mode?: unknown; planes?: unknown };
+  if (typeof candidate.mode !== 'string' || !SECTION_MODES.has(candidate.mode as Section['mode'])) return false;
+  if (!Array.isArray(candidate.planes) || candidate.planes.length === 0 || candidate.planes.length > MAX_SECTION_PLANES) return false;
+  return candidate.planes.every(isValidSectionPlane);
+}
+
+/** Whether a GPU section clip payload has 1..6 valid finite planes. */
+export function isValidSectionClip(clip: unknown): clip is { planes: { normal: Vec3; offset: number }[] } {
+  if (!clip || typeof clip !== 'object') return false;
+  const candidate = clip as { planes?: unknown };
+  if (!Array.isArray(candidate.planes) || candidate.planes.length === 0 || candidate.planes.length > MAX_SECTION_PLANES) return false;
+  return candidate.planes.every(isValidSectionPlane);
+}
+
 /** The section's planes as the viewer takes them. */
 export const sectionPlanes = (s: Section): { normal: Vec3; offset: number }[] => s.planes.map(p => ({ normal: p.normal, offset: p.offset }));
 /** A plane's other side: kept where the plane cuts away. */
@@ -100,6 +138,7 @@ export function sectionPlane(s: Section): { normal: Vec3; offset: number } { ret
  * tolerance). A cut-out's (G20): on every plane's cut-away side — in the removed corner.
  */
 export function cutAway(m: Pick<DisplayMesh, 'bounds'>, s: Section): boolean {
+  if (!isValidSection(s)) return false;
   const b = m.bounds, size = Math.max(1, ...b.max.map(Math.abs), ...b.min.map(Math.abs)), eps = 1e-9 * size;
   return s.planes[s.mode === 'cutout' ? 'every' : 'some'](p => {
     const a = planeAxis(p);
@@ -115,6 +154,7 @@ export function cutAway(m: Pick<DisplayMesh, 'bounds'>, s: Section): boolean {
  * mesh turned so that the normal is +z, clipped there, and turned back (its cap face, normal and centre, with it).
  */
 export function clipMeshPlane(m: DisplayMesh, p: SectionPlane, capName: string): DisplayMesh | null {
+  if (!isValidSectionPlane(p)) return m;
   const a = planeAxis(p);
   if (a) return clipMesh(m, a.k, a.at, a.keep, capName);
   const Z = p.normal, X = unit(cross(Z, Math.abs(Z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), Y = cross(Z, X);
@@ -394,12 +434,15 @@ const hatchScratch = { h: [0, 0, 0] as number[] };
  * faces. Six numbers a segment.
  */
 export function hatchSegments(m: DisplayMesh, planes: readonly SectionPlane[], angle: number, spacing: number): Float32Array {
+  if (!Number.isFinite(angle) || !Number.isFinite(spacing) || !(spacing > 0)) return new Float32Array(0);
+  const validPlanes = planes.filter(isValidSectionPlane);
+  if (!validPlanes.length) return new Float32Array(0);
   const P = m.positions, I = m.indices, out: number[] = [], { h } = hatchScratch;
   const tol = 1e-3, c = Math.cos(angle * Math.PI / 180), sn = Math.sin(angle * Math.PI / 180);
-  const across = planes.map(p => { const { u, v } = capHatchAxes(p.normal); return [(c * v[0] - sn * u[0]) / spacing, (c * v[1] - sn * u[1]) / spacing, (c * v[2] - sn * u[2]) / spacing]; });
+  const across = validPlanes.map(p => { const { u, v } = capHatchAxes(p.normal); return [(c * v[0] - sn * u[0]) / spacing, (c * v[1] - sn * u[1]) / spacing, (c * v[2] - sn * u[2]) / spacing]; });
   for (let t = 0; t + 2 < I.length; t += 3) {
     const a = 3 * I[t], b = 3 * I[t + 1], d = 3 * I[t + 2];
-    const plane = planeOf(P, a, b, d, planes, tol);
+    const plane = planeOf(P, a, b, d, validPlanes, tol);
     if (plane < 0) continue;
     const w = across[plane];
     h[0] = w[0] * P[a] + w[1] * P[a + 1] + w[2] * P[a + 2]; h[1] = w[0] * P[b] + w[1] * P[b + 1] + w[2] * P[b + 2]; h[2] = w[0] * P[d] + w[1] * P[d + 1] + w[2] * P[d + 2];

@@ -83,7 +83,7 @@ import {
   type ViewRenderer,
   type ViewState,
 } from './viewportSceneShared';
-import { hatchAngle } from './sectionView';
+import { hatchAngle, isValidSectionClip } from './sectionView';
 import { bodyLooksOf, faceColorsOfMesh, type InstanceRenderLook } from './instanceLook';
 import type { ScalarMap } from './scalarMaps';
 import type { ProposalOverlay } from '../engine/client';
@@ -615,13 +615,23 @@ export class GpuRenderer implements ViewRenderer {
    * shown.
    */
   setClip(clip: SectionClip | null): void {
-    this.clip = clip;
+    if (clip === null || clip === undefined || (typeof clip === 'object' && Array.isArray(clip.planes) && clip.planes.length === 0)) {
+      this.clip = null;
+      this.placeGround();
+      this.viewer.clipCutout = false;
+      this.viewer.clipPlanes = null;
+      this.viewer.requestRender();
+      return;
+    }
+    if (!isValidSectionClip(clip)) return;
+    const validHatch = clip.hatch === undefined || clip.hatch === null || (typeof clip.hatch === 'number' && Number.isFinite(clip.hatch) && clip.hatch >= 0);
+    this.clip = validHatch ? clip : { ...clip, hatch: null };
     // (The ground under what is shown, as the CPU's clipped bodies put it.)
     this.placeGround();
     // (G19: every plane; the caps' colour given with the first.)
     // (G20: a cut-out keeps any plane's kept side.)
-    this.viewer.clipCutout = !!clip?.cutout;
-    this.viewer.clipPlanes = clip ? clip.planes.map((p, i) => i ? p : { ...p, cap: mixColor(this.theme.base, ACCENT, SELECT_MIX) }) : null;
+    this.viewer.clipCutout = !!this.clip.cutout;
+    this.viewer.clipPlanes = this.clip.planes.map((p, i) => i ? p : { ...p, cap: mixColor(this.theme.base, ACCENT, SELECT_MIX) });
     this.applyClip();
     this.viewer.requestRender();
   }

@@ -12,6 +12,7 @@ type XY = [number, number];
  * `capName`; the mesh itself when it lies on that side, null when it lies wholly beyond.
  */
 export function clipMesh(m: DisplayMesh, k: 0 | 1 | 2, at: number, keep: 'negative' | 'positive', capName: string): DisplayMesh | null {
+  if (!Number.isFinite(at)) return m;
   const P = m.positions, sg = keep === 'negative' ? -1 : 1, nv = P.length / 3;
   const size = Math.max(1, ...m.bounds.max.map(Math.abs), ...m.bounds.min.map(Math.abs)), eps = 1e-9 * size;
   const d = new Float64Array(nv);

@@ -1,5 +1,4 @@
 import { useCallback, useMemo, type RefObject } from 'react';
-import { evaluateDocStability } from '@barocss/cad-model/app';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -10,6 +9,7 @@ import type { DisplayMode } from '../../viewport/renderer';
 import type { SketchState, ViewportHandle } from '../../viewport/Viewport';
 import type { Active } from '../commandState';
 import { computeDesignHealth, type DesignHealthInput, type HealthCheckItem } from '../designHealth';
+import { computeLiveStability } from '../liveStability';
 import { createStudioChatTurnActions } from '../studioChatTurnActions';
 import type { StudioNotice } from '../studioNotice';
 import { buildCameraContext, buildStudioTurnContext, studioChatModeGuidance, studioWorkspaceMode, type StudioTurnContextInput } from '../../chat/studioTurnContext';
@@ -160,33 +160,7 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
 
   const liveStability = useMemo(() => {
     if (!fresh || busy || !bodies.length || modelUnavailable) return null;
-    try {
-      const visibleInstances = (doc.instances ?? []).filter(inst => !inst.hidden);
-      let res: ReturnType<typeof evaluateDocStability>;
-      if (visibleInstances.length > 0) {
-        // Multi-part assembly: include already-evaluated placed instances instead of testing the base part in isolation (#1082).
-        if (!instanceBodies) return null;
-        const placedMap = new Map<string, readonly BodyResult[]>();
-        for (const inst of visibleInstances) {
-          const entry = instanceBodies.get(inst.id);
-          if (!entry?.bodies.length) return null;
-          if (entry.bodies.some(b => b.massRef !== undefined)) return null;
-          placedMap.set(inst.id, entry.bodies);
-        }
-        res = evaluateDocStability(doc, bodies, { includeInstances: true, placedInstanceBodies: placedMap });
-      } else {
-        res = evaluateDocStability(doc, bodies, { includeInstances: false });
-      }
-      if (!res) return null;
-      return {
-        status: res.status,
-        marginMm: res.marginMm,
-        totalMassKg: res.totalMassKg,
-        bodyIds: res.bodyIds,
-      };
-    } catch {
-      return null;
-    }
+    return computeLiveStability(doc, bodies, instanceBodies);
   }, [doc, bodies, instanceBodies, fresh, busy, modelUnavailable]);
 
   const designHealth = useMemo(() => computeDesignHealth({

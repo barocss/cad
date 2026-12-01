@@ -326,3 +326,42 @@ test('GPU adapter preserves pre-existing opacity below the x-ray ceiling when an
   assert.deepEqual(f.renderer.bodies.map(b => b.surface.material.opacity), [1, 0.35, 1]);
   assert.deepEqual(f.renderer.bodies.map(b => b.surface.pickTransparent), [false, true, false]);
 });
+
+test('#1151: GpuRenderer.setClip guards against NaN / Infinity offsets and invalid normals, retaining prior valid clip', () => {
+  const f = fixture();
+  const priorClip = f.renderer.clip;
+  const priorPlanes = f.viewer.clipPlanes;
+
+  const invalidClips = [
+    { planes: [{ normal: [0, 1, 0], offset: NaN }], bodies: true },
+    { planes: [{ normal: [0, 1, 0], offset: Infinity }], bodies: true },
+    { planes: [{ normal: [0, 1, 0], offset: -Infinity }], bodies: true },
+    { planes: [{ normal: [0, 0, 0], offset: 0 }], bodies: true },
+    { planes: [{ normal: [NaN, 0, 0], offset: 0 }], bodies: true },
+    { planes: [{ normal: [1, 0, 0], offset: 2 }, { normal: [0, 1, 0], offset: NaN }], bodies: true },
+    NaN,
+    {},
+  ];
+
+  for (const bad of invalidClips) {
+    assert.doesNotThrow(() => f.renderer.setClip(bad));
+    assert.equal(f.renderer.clip, priorClip, 'invalid clip must not overwrite prior valid clip');
+    assert.equal(f.viewer.clipPlanes, priorPlanes, 'invalid clip must not mutate viewer clipPlanes');
+  }
+
+  // Non-finite hatch is sanitized cleanly while keeping valid planes.
+  assert.doesNotThrow(() => f.renderer.setClip({ planes: [{ normal: [0, 1, 0], offset: 3 }], bodies: true, hatch: NaN }));
+  assert.equal(f.renderer.clip.hatch, null);
+  assert.equal(f.viewer.clipPlanes.length, 1);
+  assert.equal(f.viewer.clipPlanes[0].offset, 3);
+
+  // Clearing with null or empty planes clears deterministically.
+  f.renderer.setClip(null);
+  assert.equal(f.renderer.clip, null);
+  assert.equal(f.viewer.clipPlanes, null);
+
+  // Invalid clip when starting from null keeps clip null.
+  assert.doesNotThrow(() => f.renderer.setClip({ planes: [{ normal: [0, 1, 0], offset: NaN }], bodies: true }));
+  assert.equal(f.renderer.clip, null);
+  assert.equal(f.viewer.clipPlanes, null);
+});

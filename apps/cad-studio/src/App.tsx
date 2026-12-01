@@ -32,6 +32,7 @@ import { VariantExplorerOverlay } from './ui/VariantExplorerOverlay';
 import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
+import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { viewportRecoveryToast } from './viewport/viewportRecovery';
 
 // (The recovery copy's blobs kept in this browser's IndexedDB: the store set before the studio reads or writes one — PKG-g2.)
@@ -103,7 +104,8 @@ function StudioShell() {
   });
 
   const viewportElement = (
-    <SceneViewport
+    <ViewportErrorBoundary>
+      <SceneViewport
       inspectionTransaction={inspection.transaction}
       onInspectionCamera={inspection.observeCamera}
       reverseWheelZoom={modelWheelZoom?.enabled}
@@ -181,7 +183,8 @@ function StudioShell() {
       })() : null}
       centreOfMass={measurementReadouts.centreOfMass}
       measureLine={measurementReadouts.measurementLine}
-    />
+      />
+    </ViewportErrorBoundary>
   );
 
   useEffect(() => {

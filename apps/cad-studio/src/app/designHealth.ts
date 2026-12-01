@@ -17,6 +17,11 @@ export interface StabilityHealthInput {
   readonly marginMm: number;
   readonly totalMassKg?: number;
   readonly bodyIds?: readonly string[];
+  /**
+   * When true, stability comes from Studio's automatic background check without an explicit
+   * stability requirement in the document, so tipping is reported as a warning instead of a hard fail.
+   */
+  readonly advisory?: boolean;
 }
 
 export interface HealthCheckItem {
@@ -297,7 +302,10 @@ export function computeDesignHealth(input: DesignHealthInput): DesignHealthRepor
   // 7. Static tipping stability
   let stabilityIssues = 0;
   const stability = input.stability ?? null;
-  if (stability && (stability.status === 'tipping' || stability.status === 'marginal')) {
+  const hasActiveStabilitySpec = activeSpec !== null && requirements.some(
+    req => req.check && 'kind' in req.check && req.check.kind === 'stability' && activeSpec.outcomes[req.id] !== undefined,
+  );
+  if (stability && !hasActiveStabilitySpec && (stability.status === 'tipping' || stability.status === 'marginal')) {
     stabilityIssues = 1;
     const entities = stability.bodyIds?.length ? [...stability.bodyIds] : undefined;
     const bodyIndices = entities
@@ -306,10 +314,11 @@ export function computeDesignHealth(input: DesignHealthInput): DesignHealthRepor
     const marginText = formatMarginMm(stability.marginMm);
     const massSuffix = stability.totalMassKg !== undefined ? ` (total mass ${formatMassKg(stability.totalMassKg)})` : '';
     if (stability.status === 'tipping') {
-      failItems.push({
+      const targetList = stability.advisory ? warnItems : failItems;
+      targetList.push({
         id: 'stability:tipping',
         category: 'stability',
-        severity: 'fail',
+        severity: stability.advisory ? 'warn' : 'fail',
         label: `Tipping risk: CoM outside support by ${marginText} mm`,
         detail: `Center of mass projects ${marginText} mm outside the support footprint${massSuffix}. Widen the base or shift mass over the support.`,
         entities,

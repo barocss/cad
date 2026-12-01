@@ -82,13 +82,19 @@ export class Viewer {
    */
   get clipPlanes(): readonly Readonly<{ normal: Vec3; offset: number }>[] | null { return this.clip?.planes ?? null; }
   set clipPlanes(list: readonly ClipPlane[] | null) {
-    if (!list || !list.length) { this.clip = null; this.requestRender(); return; }
-    if (list.length > MAX_CLIP_PLANES) throw new ViewerError('CLIP_INVALID', `At most ${MAX_CLIP_PLANES} clip planes`);
-    const planes = list.map(p => {
-      const l = Math.hypot(p.normal[0], p.normal[1], p.normal[2]);
-      if (!(l > 0) || !Number.isFinite(l) || !Number.isFinite(p.offset)) throw new ViewerError('CLIP_INVALID', 'A clip plane needs a normal and a finite offset');
-      return { normal: [p.normal[0] / l, p.normal[1] / l, p.normal[2] / l] as Vec3, offset: p.offset / l };
-    });
+    if (!list || !Array.isArray(list) || !list.length) { this.clip = null; this.requestRender(); return; }
+    if (list.length > MAX_CLIP_PLANES) return;
+    const planes: { normal: Vec3; offset: number }[] = [];
+    for (const p of list) {
+      if (!p || typeof p !== 'object' || !p.normal || p.normal.length < 3) return;
+      const nx = p.normal[0], ny = p.normal[1], nz = p.normal[2], off = p.offset;
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz) || !Number.isFinite(off)) return;
+      const l = Math.hypot(nx, ny, nz);
+      if (!(l > 0) || !Number.isFinite(l)) return;
+      const unx = nx / l, uny = ny / l, unz = nz / l, uoff = off / l;
+      if (!Number.isFinite(unx) || !Number.isFinite(uny) || !Number.isFinite(unz) || !Number.isFinite(uoff)) return;
+      planes.push({ normal: [unx, uny, unz] as Vec3, offset: uoff });
+    }
     this.clip = { normal: planes[0].normal, offset: planes[0].offset, cap: parseColor(list.find(p => p.cap)?.cap, [0.85, 0.7, 0.35]), planes, cutout: this._cutout };
     this.requestRender();
   }
