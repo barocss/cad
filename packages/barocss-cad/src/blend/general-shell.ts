@@ -19,7 +19,7 @@
 import { BrepError, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
-import { circleOf } from '../brep/brep-tessellate.js';
+import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { brepFromPrismatic, prismaticExtrude } from '../features/prismatic-solid.js';
 import { growSection } from '../features/section-offset.js';
@@ -31,6 +31,10 @@ import { booleanCurveRegions, segReverse, type CurveRegion2, type CurveSegment2,
 import type { Curve, Point } from '../types.js';
 
 const TAU = 2 * Math.PI;
+const X_AXIS: Point = [1, 0, 0];
+const Y_AXIS: Point = [0, 1, 0];
+const ID_MATRIX: [number, number, number, number, number, number, number, number, number] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const QUARTERS = [0, 0.25, 0.5, 0.75, 1] as const;
 const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
 const refuse = (detail: string): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`); };
 /** Below this angle (rad) between two faces' normals their edge is smooth (tangent). */
@@ -157,15 +161,77 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     if (r - t > tol && r - t < 0.01) refuse(`[WALL_NEAR_RADIUS] a wall of ${t} mm on ${sh.name} (radius ${+r.toFixed(6)} mm) leaves a core ${+(r - t).toExponential(2)} mm across its offset: make the wall the radius or more (all wall) or at least 0.01 mm less`);
   }
   const meets = edgeMeets(body, shapes);
+  const facesOfEdge = new Map<string, BrepFace[]>();
+  for (const f of body.faces) for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
+    const eid = coedges.get(cid)!.edge;
+    const list = facesOfEdge.get(eid);
+    if (list) list.push(f); else facesOfEdge.set(eid, [f]);
+  }
+  const otherFace = (eid: string, f: BrepFace): BrepFace | undefined => facesOfEdge.get(eid)?.find(g => g !== f);
+  let tessPts: ArrayLike<number> | null = null;
+  const bodyPoints = () => (tessPts ??= tessellateBrep(body, { segmentsPerQuarter: 8 }).positions);
+  const openPlanes: { n: Point; o: Point }[] = [];
+  const openCylinders: { c: Point; a: Point; r: number; out: number }[] = [];
+  const openSpheres: { c: Point; r: number }[] = [];
+  for (const f of body.faces) {
+    if (!(f.name && open.has(f.name))) continue;
+    const os = shapeOf(f, size);
+    if (os.plane) openPlanes.push({ n: unit(os.plane.n), o: os.plane.o });
+    else if (os.cylinder) openCylinders.push(os.cylinder);
+    else if (os.rev && os.rev.R.profile.kind === 'arc' && Math.abs(os.rev.R.profile.c[0]) < 1e-6 * size) {
+      openSpheres.push({ c: add(os.rev.R.c, scale(os.rev.R.a, os.rev.R.profile.c[1])), r: os.rev.R.profile.r });
+    }
+  }
+  const canBoundPlane = (n: Point, o: Point): boolean => {
+    if (openPlanes.some(op => len(sub(op.n, n)) < 1e-6 && Math.abs(dot(sub(op.o, o), n)) < 1e-5 * size)) return false;
+    const btol = 1e-6 * size;
+    for (const v of body.vertices) if (dot(sub(v.point, o), n) > btol) return false;
+    const P = bodyPoints();
+    for (let i = 0; i < P.length; i += 3) if ((P[i] - o[0]) * n[0] + (P[i + 1] - o[1]) * n[1] + (P[i + 2] - o[2]) * n[2] > btol) return false;
+    return true;
+  };
+  const boundsCylinderWedge = (c: Point, a: Point, e1: Point, e2: Point, r: number, th0: number, span: number, z0: number, z1: number): boolean => {
+    if (openCylinders.some(oc => Math.abs(oc.r - r) < 1e-5 * size && len(cross(oc.a, a)) < 1e-6 && len(cross(sub(oc.c, c), a)) < 1e-5 * size)) return false;
+    const btol = 1e-5 * size, full = span >= TAU - 1e-6;
+    const check = (px: number, py: number, pz: number): boolean => {
+      const dx = px - c[0], dy = py - c[1], dz = pz - c[2];
+      const h = dx * a[0] + dy * a[1] + dz * a[2];
+      if (h < z0 - btol || h > z1 + btol) return true;
+      const rx = dx - h * a[0], ry = dy - h * a[1], rz = dz - h * a[2];
+      const rho = Math.hypot(rx, ry, rz);
+      if (rho <= r + btol) return true;
+      if (full) return false;
+      const th = wrap(Math.atan2(rx * e2[0] + ry * e2[1] + rz * e2[2], rx * e1[0] + ry * e1[1] + rz * e1[2]));
+      return wrap(th - th0 + 1e-5) > span + 2e-5;
+    };
+    for (const v of body.vertices) if (!check(v.point[0], v.point[1], v.point[2])) return false;
+    const P = bodyPoints();
+    for (let i = 0; i < P.length; i += 3) if (!check(P[i], P[i + 1], P[i + 2])) return false;
+    return true;
+  };
+  const boundsSphereCone = (sc: Point, sr: number, halfSpaces: readonly Point[]): boolean => {
+    if (openSpheres.some(os => len(sub(os.c, sc)) < 1e-5 * size && Math.abs(os.r - sr) < 1e-5 * size)) return false;
+    const btol = 1e-5 * size;
+    const check = (px: number, py: number, pz: number): boolean => {
+      const dx = px - sc[0], dy = py - sc[1], dz = pz - sc[2];
+      if (Math.hypot(dx, dy, dz) <= sr + btol) return true;
+      return !halfSpaces.every(ax => dx * ax[0] + dy * ax[1] + dz * ax[2] <= btol);
+    };
+    for (const v of body.vertices) if (!check(v.point[0], v.point[1], v.point[2])) return false;
+    const P = bodyPoints();
+    for (let i = 0; i < P.length; i += 3) if (!check(P[i], P[i + 1], P[i + 2])) return false;
+    return true;
+  };
   /** A face's loops as point chains, each coedge as its curve in its direction (and its edge). */
   const usesOf = (f: BrepFace) => f.loops.map(lid => { const l = loops.get(lid)!; return { outer: l.kind === 'outer', uses: l.coedges.map(cid => { const c = coedges.get(cid)!; return { curve: edges.get(c.edge)!.curve, forward: c.sense === 'forward', edge: c.edge }; }) }; });
   const ends = (u: { curve: Curve; forward: boolean }) => { const [t0, t1] = curveDomain(u.curve), a = evaluateCurve(u.curve, t0), b = evaluateCurve(u.curve, t1), m = evaluateCurve(u.curve, (t0 + t1) / 2); return u.forward ? { s: a, m, e: b } : { s: b, m, e: a }; };
   const stops = (edge: string) => stopsAt(meets.get(edge), join);
-  const slabs: Brep[] = [], revolutions: { R: Revolution; face: BrepFace; name: string }[] = [];
+  const slabs: Brep[] = [], revolutions: { R: Revolution; face: BrepFace; name: string; sh: Shape }[] = [];
+  let usedObliqueGeometry = false;
   // Faces on one plane (or one cylinder) — a face split by an earlier Boolean — share one slab.
-  const planes: { n: Point; o: Point; e1: Point; e2: Point; regions: CurveRegion2[] }[] = [];
+  const planes: { n: Point; o: Point; e1: Point; e2: Point; regions: CurveRegion2[]; bounding?: boolean; faces: BrepFace[] }[] = [];
   /** A cylinder face's rectangle and which of its sides the slab stops at (angle start, end; height low, high). */
-  type Rect = { th0: number; span: number; z0: number; z1: number; stop: [boolean, boolean, boolean, boolean] };
+  type Rect = { th0: number; span: number; z0: number; z1: number; stop: [boolean, boolean, boolean, boolean]; growLow?: number; growHigh?: number; acrossNeighbors?: { k: 2 | 3; faceId: string }[] };
   const cylinders: { c: Point; a: Point; r: number; out: number; e1: Point; e2: Point; rects: Rect[]; name: string }[] = [];
   body.faces.forEach((f) => {
     if (f.name && open.has(f.name)) return;
@@ -174,28 +240,34 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       // The face's region in the plane (e1, e2, n outward), grown by the wall; extruded from −t to out.
       const g = sh.plane;
       let P = planes.find(q => len(sub(q.n, g.n)) < 1e-9 && Math.abs(dot(sub(g.o, q.o), q.n)) < tol);
-      if (!P) { const n = g.n, e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)); P = { n, o: scale(n, dot(g.o, n)), e1, e2: cross(n, e1), regions: [] }; planes.push(P); }
+      if (!P) { const n = g.n, e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)); P = { n, o: scale(n, dot(g.o, n)), e1, e2: cross(n, e1), regions: [], faces: [] }; planes.push(P); }
+      P.faces.push(f);
+      if (P.bounding) return;
       const { e1, e2, o } = P;
       const to2 = (p: Point): XY => { const d = sub(p, o); return [dot(d, e1), dot(d, e2)]; };
-      const ring = (uses: ReturnType<typeof usesOf>[number]['uses']): CurveSegment2[] => uses.map(u => {
-        const c = u.curve, { s, m, e } = ends(u);
-        if (c.degree === 1 && c.controlPoints.length === 2) return { kind: 'line', a: to2(s), b: to2(e), tag: u.edge };
-        // An arc, exact or fitted (a Boolean's curve on a curved face): the circle through its ends and middle, if it lies on it.
-        const circ = circleOf(c);
-        let c2: XY, r: number;
-        if (circ) { c2 = to2(circ.c); r = circ.r; }
-        else {
-          const [A, B, C] = [to2(s), to2(m), to2(e)], d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
-          if (Math.abs(d) < 1e-12 * size * size) return refuse(`face ${name} is bounded by a curve that is not a line or an arc`);
-          const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
-          c2 = [(aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / d, (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / d]; r = Math.hypot(A[0] - c2[0], A[1] - c2[1]);
-          const [t0, t1] = curveDomain(c);
-          for (let i = 1; i < 16; i++) { const q = to2(evaluateCurve(c, t0 + (t1 - t0) * i / 16)); if (Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r) > 1e-6 * size) return refuse(`face ${name} is bounded by a curve that is not a line or an arc`); }
+      const ring = (uses: ReturnType<typeof usesOf>[number]['uses']): CurveSegment2[] | null => {
+        const segs: CurveSegment2[] = [];
+        for (const u of uses) {
+          const c = u.curve, { s, m, e } = ends(u);
+          if (c.degree === 1 && c.controlPoints.length === 2) { segs.push({ kind: 'line', a: to2(s), b: to2(e), tag: u.edge }); continue; }
+          // An arc, exact or fitted (a Boolean's curve on a curved face): the circle through its ends and middle, if it lies on it.
+          const circ = circleOf(c);
+          let c2: XY, r: number;
+          if (circ) { c2 = to2(circ.c); r = circ.r; }
+          else {
+            const [A, B, C] = [to2(s), to2(m), to2(e)], d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
+            if (Math.abs(d) < 1e-12 * size * size) return null;
+            const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
+            c2 = [(aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / d, (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / d]; r = Math.hypot(A[0] - c2[0], A[1] - c2[1]);
+            const [t0, t1] = curveDomain(c);
+            for (let i = 1; i < 16; i++) { const q = to2(evaluateCurve(c, t0 + (t1 - t0) * i / 16)); if (Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r) > 1e-6 * size) return null; }
+          }
+          const ang = (p: Point) => { const q = to2(p); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
+          const a0 = ang(s), ccw = wrap(ang(e) - a0) || TAU, viaM = wrap(ang(m) - a0);
+          segs.push({ kind: 'arc', c: c2, r, t0: a0, sweep: viaM < ccw ? ccw : ccw - TAU, tag: u.edge });
         }
-        const ang = (p: Point) => { const q = to2(p); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
-        const a0 = ang(s), ccw = wrap(ang(e) - a0) || TAU, viaM = wrap(ang(m) - a0);
-        return { kind: 'arc', c: c2, r, t0: a0, sweep: viaM < ccw ? ccw : ccw - TAU, tag: u.edge };
-      });
+        return segs;
+      };
       // Neighbouring arcs on one circle (a circle a Boolean fitted in pieces) share its centre and
       // radius exactly, so the ring closes.
       const unify = (rg: CurveSegment2[]): CurveSegment2[] => {
@@ -212,24 +284,52 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
         }
         return out;
       };
-      const L = usesOf(f), rings = L.map(l => unify(ring(l.uses)));
+      const L = usesOf(f), parsed = L.map(l => ring(l.uses));
+      if (parsed.some(r => r === null)) {
+        if (canBoundPlane(P.n, P.o)) { P.bounding = true; P.regions.length = 0; usedObliqueGeometry = true; return; }
+        refuse(`face ${name} is bounded by a curve that is not a line or an arc`);
+      }
+      const rings = parsed.map(r => unify(r!));
       P.regions.push({ outer: rings[L.findIndex(l => l.outer)], holes: rings.filter((_, k) => !L[k].outer) });
       return;
     }
     if (sh.cylinder) {
-      // A rectangle in (angle, height): every edge a line along the axis or a circle across it.
+      // A rectangle in (angle, height): every edge a line along the axis or a circle across it, or — for a convex cylinder
+      // locally bounding the body — oblique trim curves (ellipses on drafted caps, cylinder-cylinder miters) extended axially.
       const g = sh.cylinder, a0 = g.a;
       let C = cylinders.find(q => Math.abs(q.r - g.r) < tol && q.out === g.out && len(cross(q.a, a0)) < 1e-9 && len(cross(sub(g.c, q.c), q.a)) < 1e-7 * size);
       if (!C) { const e1 = unit(Math.abs(a0[0]) < 0.9 ? cross([1, 0, 0], a0) : cross([0, 1, 0], a0)); C = { c: g.c, a: a0, r: g.r, out: g.out, e1, e2: cross(a0, e1), rects: [], name }; cylinders.push(C); }
       const { a, e1, e2 } = C, cc = C.c;
       const angle = (p: Point) => { const d = sub(p, cc); return Math.atan2(dot(d, e2), dot(d, e1)); }, height = (p: Point) => dot(sub(p, cc), a);
-      const pts: Point[] = [], sides: { along: boolean; at: Point; stop: boolean }[] = [];
+      const pts: Point[] = [], sides: { along: boolean; at: Point; stop: boolean; edge: string }[] = [];
+      const obliqueSides: { edgePts: Point[]; edgeHs: number[]; stop: boolean; tanA: number }[] = [];
       for (const l of usesOf(f)) for (const u of l.uses) {
         const c = u.curve, [t0, t1] = curveDomain(c), P = [0, 0.25, 0.5, 0.75, 1].map(x => evaluateCurve(c, t0 + (t1 - t0) * x));
         const straight = c.degree === 1 && c.controlPoints.length === 2, circ = straight ? null : circleOf(c);
         const along = straight && len(cross(unit(sub(P[4], P[0])), a)) < 1e-9, across = circ && Math.abs(Math.abs(dot(unit(cross(circ.e1, circ.e2)), a)) - 1) < 1e-9 && len(sub(sub(circ.c, cc), scale(a, dot(sub(circ.c, cc), a)))) < 1e-7 * size;
-        if (!along && !across) refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
-        pts.push(...P); sides.push({ along: !!along, at: P[2], stop: stops(u.edge) });
+        if (!along && !across) {
+          if (!(C.out > 0 && f.loops.length === 1 && meets.get(u.edge)?.kind !== 'concave')) {
+            refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+          }
+          const edgePts: Point[] = [];
+          for (let i = 0; i <= 16; i++) edgePts.push(evaluateCurve(c, t0 + (t1 - t0) * i / 16));
+          let tanA = 1;
+          const nf = otherFace(u.edge, f);
+          if (nf) {
+            const ns = shapes.get(nf.id) ?? shapeOf(nf, size);
+            if (ns.plane) {
+              const cosA = Math.abs(dot(a, unit(ns.plane.n)));
+              if (cosA > 1e-3) tanA = Math.sqrt(Math.max(0, 1 - cosA * cosA)) / cosA;
+            } else if (ns.cylinder) {
+              const cosA = Math.sqrt((1 + Math.abs(dot(a, ns.cylinder.a))) / 2);
+              if (cosA > 1e-3) tanA = Math.sqrt(Math.max(0, 1 - cosA * cosA)) / cosA;
+            }
+          }
+          for (const ep of edgePts) pts.push(ep);
+          obliqueSides.push({ edgePts, edgeHs: edgePts.map(height), stop: stops(u.edge), tanA });
+          continue;
+        }
+        pts.push(...P); sides.push({ along: !!along, at: P[2], stop: stops(u.edge), edge: u.edge });
       }
       const hs = pts.map(height), angs = [...new Set(pts.map(p => wrap(angle(p))))].sort((x, y) => x - y);
       const gaps = angs.map((x, i) => ({ size: i ? x - angs[i - 1] : x + TAU - angs[angs.length - 1], start: x })).sort((x, y) => y.size - x.size);
@@ -238,37 +338,177 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       for (const s of sides) {
         const k = s.along ? (wrap(angle(s.at) - R.th0 + 1e-9) < 1e-6 ? 0 : 1) : (Math.abs(height(s.at) - R.z0) < Math.abs(height(s.at) - R.z1) ? 2 : 3);
         if (s.stop) R.stop[k] = true;
+        if (!s.along && C.out > 0) {
+          const nf = otherFace(s.edge, f);
+          if (nf) (R.acrossNeighbors ??= []).push({ k: k as 2 | 3, faceId: nf.id });
+        }
+      }
+      if (obliqueSides.length) {
+        let growLow = t, growHigh = t;
+        const hSpan = Math.max(tol, R.z1 - R.z0);
+        for (const os of obliqueSides) {
+          const pad = Math.min(2 * size, Math.max(2 * t, t * (os.tanA + 1)));
+          let lo = Infinity, hi = -Infinity;
+          for (const h of os.edgeHs) { if (h < lo) lo = h; if (h > hi) hi = h; }
+          const nearLo = lo <= R.z0 + 0.25 * hSpan, nearHi = hi >= R.z1 - 0.25 * hSpan;
+          if (nearLo || !nearHi) { R.stop[2] = false; growLow = Math.max(growLow, pad); }
+          if (nearHi || !nearLo) { R.stop[3] = false; growHigh = Math.max(growHigh, pad); }
+          if (os.stop) {
+            if (os.edgePts.every(p => wrap(angle(p) - R.th0 + 1e-4) < 2e-4)) R.stop[0] = true;
+            if (os.edgePts.every(p => wrap(angle(p) - (R.th0 + R.span) + 1e-4) < 2e-4)) R.stop[1] = true;
+          }
+        }
+        if (!boundsCylinderWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0 - (R.stop[2] ? 0 : growLow), R.z1 + (R.stop[3] ? 0 : growHigh))) {
+          refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+        }
+        R.growLow = growLow; R.growHigh = growHigh;
+        usedObliqueGeometry = true;
       }
       C.rects.push(R);
       return;
     }
     if (!sh.rev) return refuse(`face ${name} is not a plane, a cylinder or a surface of revolution (shell of bodies with freeform faces joined to others is not supported yet)`);
-    revolutions.push({ R: sh.rev.R, face: f, name });
+    revolutions.push({ R: sh.rev.R, face: f, name, sh });
   });
+  const trimmedSpheres: { c: Point; r: number; faces: BrepFace[]; names: string[] }[] = [];
+  const revSlabs: Brep[] = [];
+  revolutions.forEach((x, k) => {
+    try {
+      revSlabs.push(...revolutionSlab(x.R, x.face, x.name, usesOf(x.face).flatMap(l => l.uses).map(u => ({ curve: u.curve, stop: stops(u.edge) })), t, out, size, `${id}_v${k}`));
+    } catch (cause) {
+      const isTrimRefusal = cause instanceof BrepError && /trimmed by a curve other than its circles and meridians/.test(cause.message);
+      const pr = x.R.profile, rev = x.sh.rev!;
+      const isConvexSphere = isTrimRefusal && pr.kind === 'arc' && Math.abs(pr.c[0]) < 1e-6 * size && (rev.m0[0] - pr.c[0]) * rev.nm[0] + (rev.m0[1] - pr.c[1]) * rev.nm[1] > 0;
+      if (!isConvexSphere) throw cause;
+      const sc = add(x.R.c, scale(x.R.a, pr.c[1])), sr = pr.r;
+      let group = trimmedSpheres.find(q => len(sub(q.c, sc)) < 1e-5 * size && Math.abs(q.r - sr) < 1e-5 * size);
+      if (!group) { group = { c: sc, r: sr, faces: [], names: [] }; trimmedSpheres.push(group); }
+      group.faces.push(x.face); group.names.push(x.name);
+      usedObliqueGeometry = true;
+    }
+  });
+  // A convex cylinder meeting a trimmed convex corner sphere extends axially into the sphere wedge so the two slabs
+  // overlap transversally instead of touching coplanarly (for ρ ≥ r − t, √(ρ² + δ²) ≥ r − t stays strictly outside the inner sphere).
+  if (trimmedSpheres.length) {
+    const sphereIds = new Set(trimmedSpheres.flatMap(sp => sp.faces.map(f => f.id)));
+    for (const C of cylinders) if (C.out > 0) for (const R of C.rects) {
+      for (const nb of R.acrossNeighbors ?? []) if (sphereIds.has(nb.faceId)) {
+        R.stop[nb.k] = false;
+        if (nb.k === 2) R.growLow = Math.max(R.growLow ?? t, 2 * t);
+        else R.growHigh = Math.max(R.growHigh ?? t, 2 * t);
+      }
+    }
+  }
+  // When oblique fillets/drafted caps are present, bounding planes that meet an opened plane obliquely or touch oblique
+  // features use an unbounded bounding band (valid for any draft angle, without 2D curve growth limits).
+  if (usedObliqueGeometry) {
+    for (const P of planes) {
+      if (P.bounding) continue;
+      if (canBoundPlane(P.n, P.o)) { P.bounding = true; P.regions.length = 0; }
+    }
+  }
   planes.forEach((P, k) => {
+    const { n, e1, e2, o } = P;
+    if (P.bounding) {
+      const L = 4 * size * (1 + 0.013 * k);
+      const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]];
+      const ring: CurveSegment2[] = sq.map((a, i) => ({ kind: 'line' as const, a, b: sq[(i + 1) % 4] }));
+      const prism = brepFromPrismatic(prismaticExtrude([ring], -t, out), { id: `${id}_p${k}` });
+      slabs.push(transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [o[0], o[1], o[2]] }));
+      return;
+    }
     // (Its sides keep their edges as tags through the union of the faces on the plane.)
     const regions = booleanCurveRegions(P.regions.flatMap(r => [r.outer, ...r.holes]), [], 'union', tol);
-    const grown = grownRegion(regions, tag => growthAcross(tag === undefined ? undefined : meets.get(tag), t, join), tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol);
-    const { n, e1, e2, o } = P;
+    const grown = grownRegion(regions, tag => {
+      if (tag !== undefined) {
+        const m = meets.get(tag);
+        if (m) return growthAcross(m, t, join);
+        // Opened edge meeting a non-bounding drafted plane obliquely: grow enough for the inner offset to reach the opening.
+        const adj = facesOfEdge.get(tag)?.find(g => g.name && open.has(g.name));
+        if (adj) {
+          const og = shapeOf(adj, size).plane;
+          if (og) {
+            const c = Math.abs(dot(n, unit(og.n)));
+            if (c > 1e-6 && c < 1 - 1e-6) return t * Math.max(1, c / Math.sqrt(1 - c * c) + 0.5);
+          }
+        }
+      }
+      return t;
+    }, tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol);
     const prism = brepFromPrismatic(prismaticExtrude(ringsOf(grown), -t, out), { id: `${id}_p${k}` });
     slabs.push(transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [o[0], o[1], o[2]] }));
   });
   cylinders.forEach((C, k) => {
     // Pieces of one turn with one height range join (two halves: the whole ring); others stay apart.
     const rs = [...C.rects], same = rs.every(r => Math.abs(r.z0 - rs[0].z0) < tol && Math.abs(r.z1 - rs[0].z1) < tol), total = rs.reduce((acc, r) => acc + r.span, 0);
-    const parts: Rect[] = same && total >= TAU - 1e-6 ? [{ th0: 0, span: TAU, z0: rs[0].z0, z1: rs[0].z1, stop: [false, false, rs.some(r => r.stop[2]), rs.some(r => r.stop[3])] }] : rs;
+    let maxGrowLow = t, maxGrowHigh = t;
+    for (const r of rs) { if ((r.growLow ?? t) > maxGrowLow) maxGrowLow = r.growLow ?? t; if ((r.growHigh ?? t) > maxGrowHigh) maxGrowHigh = r.growHigh ?? t; }
+    const parts: Rect[] = same && total >= TAU - 1e-6 ? [{ th0: 0, span: TAU, z0: rs[0].z0, z1: rs[0].z1, stop: [false, false, rs.some(r => r.stop[2]), rs.some(r => r.stop[3])], growLow: maxGrowLow, growHigh: maxGrowHigh }] : rs;
     parts.forEach((R, j) => {
       // A convex cylinder no wider than the wall is wall throughout: its slab reaches the axis (no inner band left).
       const inner = C.out > 0 ? (C.r - t > tol ? C.r - t : 0) : Math.max(C.r - CONCAVE_REACH * t, C.r / 2), outer = C.out > 0 ? C.r + out : C.r + t;
       const dth = Math.min(t / Math.max(inner, C.r / 4), Math.PI / 2), g0 = R.stop[0] ? 0 : dth, g1 = R.stop[1] ? 0 : dth;
       const full = R.span >= TAU - 1e-6 || R.span + g0 + g1 >= TAU - 1e-9, span = full ? TAU : R.span + g0 + g1, start = full ? 0 : R.th0 - g0, sid = `${id}_c${k}_${j}`;
-      const z0 = R.z0 - (R.stop[2] ? 0 : t), z1 = R.z1 + (R.stop[3] ? 0 : t);
+      const z0 = R.z0 - (R.stop[2] ? 0 : (R.growLow ?? t)), z1 = R.z1 + (R.stop[3] ? 0 : (R.growHigh ?? t));
       // A rectangle (ρ, h) turned about the local Y axis, then placed: Y → the axis, X → the start angle.
       const profile = (inner > 0 ? [[inner, z0], [outer, z0], [outer, z1], [inner, z1]] : [[0, z0], [outer, z0], [outer, z1], [0, z1]]).map(p => ({ kind: 'line' as const, start: p as XY }));
       slabs.push(placeTurned(revolveProfile({ id: sid, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: span * 180 / Math.PI }), sid, span, start, C.c, C.a, C.e1, C.e2));
     });
   });
-  revolutions.forEach((x, k) => slabs.push(...revolutionSlab(x.R, x.face, x.name, usesOf(x.face).flatMap(l => l.uses).map(u => ({ curve: u.curve, stop: stops(u.edge) })), t, out, size, `${id}_v${k}`)));
+  for (const rs of revSlabs) slabs.push(rs);
+  // Trimmed convex corner spheres (e.g. rolling-ball vertices meeting 3 fillet cylinders): hollow ball clipped to the
+  // spherical cone bounded by its great-circle contact planes through the sphere's centre.
+  trimmedSpheres.forEach((sp, k) => {
+    const { c: sc, r: sr } = sp, groupIds = new Set(sp.faces.map(f => f.id));
+    const samplePts: Point[] = [];
+    for (const f of sp.faces) for (const l of usesOf(f)) for (const u of l.uses) {
+      const [t0, t1] = curveDomain(u.curve);
+      for (const s of QUARTERS) samplePts.push(evaluateCurve(u.curve, t0 + (t1 - t0) * s));
+    }
+    const halfSpaces: Point[] = [];
+    for (const f of sp.faces) for (const l of usesOf(f)) for (const u of l.uses) {
+      const nf = otherFace(u.edge, f);
+      if (!nf || groupIds.has(nf.id)) continue;
+      if (meets.get(u.edge)?.kind === 'concave') refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      const circ = circleOf(u.curve);
+      let ax: Point | null = null;
+      if (circ && len(sub(circ.c, sc)) < 1e-5 * size) ax = unit(cross(circ.e1, circ.e2));
+      else {
+        const ns = shapes.get(nf.id) ?? shapeOf(nf, size);
+        if (ns.cylinder && len(cross(sub(sc, ns.cylinder.c), ns.cylinder.a)) < 1e-5 * size) ax = ns.cylinder.a;
+      }
+      if (!ax) return refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      // Orient axis so the sphere patch lies on the non-positive side (p − sc)·axis ≤ 0.
+      const baseAx: Point = ax;
+      let maxD = -Infinity, minD = Infinity;
+      for (const p of samplePts) { const d = dot(sub(p, sc), baseAx); if (d > maxD) maxD = d; if (d < minD) minD = d; }
+      let axis: Point;
+      if (maxD <= 1e-4 * size && minD < -1e-5 * size) axis = baseAx;
+      else if (minD >= -1e-4 * size && maxD > 1e-5 * size) axis = scale(baseAx, -1);
+      else return refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      if (!halfSpaces.some(q => len(sub(q, axis)) < 1e-5)) halfSpaces.push(axis);
+    }
+    if (!boundsSphereCone(sc, sr, halfSpaces)) {
+      refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+    }
+    const inner = sr - t > tol ? sr - t : 0, outer = sr + out, sid = `${id}_sp${k}`;
+    const prof = inner > 0
+      ? [{ kind: 'arc' as const, start: [0, -outer] as XY, center: [0, 0] as XY, direction: 'ccw' as const },
+         { kind: 'line' as const, start: [0, outer] as XY },
+         { kind: 'arc' as const, start: [0, inner] as XY, center: [0, 0] as XY, direction: 'cw' as const },
+         { kind: 'line' as const, start: [0, -inner] as XY }]
+      : [{ kind: 'arc' as const, start: [0, -outer] as XY, center: [0, 0] as XY, direction: 'ccw' as const },
+         { kind: 'line' as const, start: [0, outer] as XY }];
+    let ball = transformBrep(revolveProfile({ id: sid, profile: prof, axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }), { matrix: ID_MATRIX, offset: [sc[0], sc[1], sc[2]] });
+    const L = 4 * outer;
+    halfSpaces.forEach((ax, j) => {
+      const e1 = unit(Math.abs(ax[0]) < 0.9 ? cross(X_AXIS, ax) : cross(Y_AXIS, ax)), e2 = cross(ax, e1);
+      const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]], ring: CurveSegment2[] = sq.map((a, i) => ({ kind: 'line' as const, a, b: sq[(i + 1) % 4] }));
+      const hs = transformBrep(brepFromPrismatic(prismaticExtrude([ring], -L, 0), { id: `${sid}_h${j}` }), { matrix: [e1[0], e2[0], ax[0], e1[1], e2[1], ax[1], e1[2], e2[2], ax[2]], offset: [sc[0], sc[1], sc[2]] });
+      ball = booleanAnalytic(ball, hs, 'intersection', { id: `${sid}_c${j}`, exactEdges: true });
+    });
+    slabs.push(ball);
+  });
   // The corners at concave edges, and at vertices where two or more of them meet.
   const corners: Corner[] = [];
   for (const [eid, m] of meets) if (filled(m, join)) { const c = concaveCorner(m, edges.get(eid)!.curve, t, size, join); if (c) corners.push(c); }
