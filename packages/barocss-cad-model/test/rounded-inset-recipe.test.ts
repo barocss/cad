@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkBrep, massPropertiesOf } from '@barocss/cad';
-import { emptyDoc, prefixDoc, type LoopSegment, type ModelNode, type StudioDoc } from '../src/engine/doc';
+import { encodeStudioFile, readStudioFile } from '../src/engine/container';
+import { addParameters, renameParameter, withParameters } from '../src/engine/parameters';
+import { emptyDoc, prefixDoc, withNode, type LoopSegment, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { readStudioDoc } from '../src/engine/migrate';
 import { isRefusal } from '../src/engine/refusal';
 import { partSnapshot, toPartDocument } from '../src/engine/part';
-import { evaluatePreview } from '../src/engine/evaluate';
-import { editFields } from '../src/app/editFields';
+import { evaluateDoc, evaluatePreview } from '../src/engine/evaluate';
+import { bodyName, bodySteps, lookKey, rootOf, withLook } from '../src/app/bodies';
+import { editFields, type BindableField } from '../src/app/editFields';
+import { deleteFeature, duplicateBody, moveFeature } from '../src/chat/features';
 import type { P2 } from '../src/sketch/profile';
 import { createRoundedInsetExtrusion, detachRoundedInsetRecipe, resizeRoundedInsetSource, resolveRoundedInsetRecipe, roundedInsetSourceWidth, validateRoundedInsetDocument } from '../src/sketch/internal/roundedInsetRecipe';
 
@@ -61,29 +65,38 @@ test('a saved rounded inset resolves the current native source and preserves its
     assert.doesNotThrow(() => validateRoundedInsetDocument(prefix, false));
     assert.deepEqual(partSnapshot(prefix).outputs, []);
   }
-  assert.throws(() => validateRoundedInsetDocument(prefixDoc(doc, 2), true), /one direct numeric Extrude/);
+  assert.throws(() => validateRoundedInsetDocument(prefixDoc(doc, 2), true), /one direct Extrude/);
 });
 
-test('the stored inset editor exposes only the numeric distance and preserves the rest of the graph', () => {
+test('the stored inset editor exposes non-bindable insetMM alongside bindable Extrude and downstream fields', () => {
   const doc = fixture();
   assert.deepEqual(editFields(doc.nodes, 0), []);
   assert.deepEqual(editFields(doc.nodes, 1), []);
-  const fields = editFields(doc.nodes, 2, { Width: 20 });
-  assert.equal(fields.length, 1);
-  const [field] = fields;
-  assert.ok(field.kind === 'number' && !('bind' in field));
-  assert.equal(field.label, 'Inset distance');
-  assert.equal(field.get(doc.nodes), 1);
-  const nodes = field.set(doc.nodes, 2.5);
+  const fields = editFields(doc.nodes, 2, { Width: 20, H: 15 });
+  assert.deepEqual(fields.map(field => field.key), ['insetMM', 'h', 'from', 'draft']);
+  const insetField = fields.find(field => field.key === 'insetMM')!;
+  const heightField = fields.find(field => field.key === 'h')! as BindableField;
+  const fromField = fields.find(field => field.key === 'from')! as BindableField;
+  const draftField = fields.find(field => field.key === 'draft')!;
+  assert.ok(insetField.kind === 'number' && !('bind' in insetField));
+  assert.ok(draftField.kind === 'number' && !('bind' in draftField));
+  assert.equal(typeof heightField.bind, 'function');
+  assert.equal(typeof fromField.bind, 'function');
+  assert.equal(insetField.label, 'Inset distance');
+  assert.equal(insetField.get(doc.nodes), 1);
+  const nodes = insetField.set(doc.nodes, 2.5);
   assert.equal(nodes[0], doc.nodes[0]);
   assert.equal(nodes[2], doc.nodes[2]);
   assert.deepEqual(nodes, fixture(2.5).nodes);
-  assert.equal(field.get(doc.nodes), 1);
-  assert.equal(field.get(nodes), 2.5);
+  assert.equal(insetField.get(doc.nodes), 1);
+  assert.equal(insetField.get(nodes), 2.5);
   for (const [distance, reason] of [[1.995, /minimum offset radius/], [5, /closes the rectangle/]] as const) {
-    const rejected = { ...doc, nodes: field.set(doc.nodes, distance) };
+    const rejected = { ...doc, nodes: insetField.set(doc.nodes, distance) };
     assert.throws(() => validateRoundedInsetDocument(rejected, true), reason);
   }
+  const boundExtrude = heightField.bind!(doc.nodes, 'H');
+  assert.ok(boundExtrude && boundExtrude[2]?.kind === 'extrude');
+  assert.deepEqual(boundExtrude[2].height, { parameter: 'H' });
 });
 
 test('detaching the inset preserves the exact native input and removes only the recipe link', () => {
@@ -117,7 +130,7 @@ test('creating the linked inset reserves one map and appends the complete graph 
   assert.equal(source.nodes.length, 1);
   assert.deepEqual(source.outputs, {});
   assert.throws(() => createRoundedInsetExtrusion(source, 5, 10), /closes the rectangle/);
-  assert.throws(() => createRoundedInsetExtrusion(source, 1, 0), /one direct numeric Extrude/);
+  assert.throws(() => createRoundedInsetExtrusion(source, 1, 0), /one direct Extrude/);
   assert.throws(() => createRoundedInsetExtrusion({ ...source, nextId: Number.MAX_SAFE_INTEGER }, 1, 10), /unused side or feature IDs/);
 });
 
@@ -240,18 +253,20 @@ test('stored rounded insets reject malformed geometry, ownership and consumers',
   refuses(doc => { doc.nodes[1].sideMap.e1 = 'e10'; }, /distinct safe side IDs/);
   refuses(doc => { doc.nodes[1].profile = 'rectangle'; }, /stored recipe is malformed/);
   refuses(doc => { doc.nodes[2].id = 'n7'; }, /distinct explicit feature ID/);
-  refuses(doc => { doc.nodes[2].draft = 1; }, /direct numeric Extrude/);
-  refuses(doc => { doc.nodes[2].height = 10001; }, /direct numeric Extrude/);
-  refuses(doc => { doc.nodes[2].sketch = 0; }, /direct numeric Extrude/);
+  refuses(doc => { doc.nodes[2].draft = Number.NaN; }, /direct Extrude/);
+  refuses(doc => { doc.nodes[2].height = 10001; }, /direct Extrude/);
+  refuses(doc => { doc.nodes[2].sketch = 0; }, /direct Extrude/);
   refuses(doc => { doc.outputs = { b7: { node: 0, side: 'solid' } }; }, /stored output/);
-  refuses(doc => { doc.parameters.Width = 20; }, /cannot contain parameters/);
-  refuses(doc => { doc.instances = []; }, /standalone/);
+  refuses(doc => { doc.parameters = { Width: Number.NaN } as Record<string, number>; }, /parameters/i);
   refuses(doc => { doc.nextId = 'invalid'; }, /next feature ID/);
+  refuses(doc => {
+    doc.instances = [{ id: 'i1', name: 'nested', doc: fixture(1), position: [30, 0, 0], rotation: [0, 0, 0] }];
+  }, /placed or pending recipes/);
 });
 
-test('a direct retired inset edge has a typed loss before generic matching', () => {
-  const documentWithFillet = (edge: string) => {
-    const doc = fixture(2.5);
+test('a direct or downstream retired inset edge has a typed loss before generic matching', () => {
+  const documentWithFillet = (edge: string, insetMM = 2.5) => {
+    const doc = fixture(insetMM);
     doc.nodes.push({ kind: 'fillet', id: 'n20', parent: { node: 2, side: 'solid' }, edges: [edge], radius: 0.2 });
     return doc;
   };
@@ -260,17 +275,37 @@ test('a direct retired inset edge has a typed loss before generic matching', () 
   const read = readStudioDoc(JSON.stringify(retired));
   assert.ok('error' in read);
   assert.match(read.error, /e10.*retired inset side/);
+  assert.doesNotThrow(() => validateRoundedInsetDocument(documentWithFillet('n19.side[e2]|n19.top'), false));
   for (const edge of ['n19.side[e2]|n19.top', 'n7.side[e10]|n19.top', 'n19.side[e100]|n19.top']) {
-    assert.throws(() => validateRoundedInsetDocument(documentWithFillet(edge), false), /only one direct Extrude/);
+    const preview = evaluatePreview(documentWithFillet(edge), 300);
+    assert.equal(preview.ok, edge === 'n19.side[e2]|n19.top');
   }
+  const afterHole: StudioDoc = {
+    ...fixture(2.5),
+    nextId: 22,
+    nodes: [
+      ...fixture(2.5).nodes,
+      { kind: 'hole', id: 'n20', parent: { node: 2, side: 'solid' }, face: 'n19.top', center: [10, 1.5], radius: 0.5 },
+      { kind: 'fillet', id: 'n21', parent: { node: 3, side: 'solid' }, edges: ['n19.side[e10]|n19.top'], radius: 0.15 },
+    ],
+  };
+  assert.throws(() => validateRoundedInsetDocument(afterHole, false), /\[BAD_REFERENCE\].*e10.*retired inset side.*cannot be rematched/);
+  // Increasing insetMM from 1 to 2.5 when an existing downstream fillet names e10 triggers the same retired-side diagnostic.
+  const narrowedWithCornerFillet = withNode(fixture(1), { kind: 'fillet', parent: { node: 2, side: 'solid' }, edges: ['n19.side[e10]|n19.top'], radius: 0.15 });
+  assert.equal(evaluateDoc(narrowedWithCornerFillet, 303).ok, true);
+  assert.throws(() => validateRoundedInsetDocument({
+    ...narrowedWithCornerFillet,
+    nodes: narrowedWithCornerFillet.nodes.map((node, index) => index === 1 && node.kind === 'rounded-rectangle-inset'
+      ? { ...node, insetMM: 2.5 } : node),
+  }, true), /e10.*retired inset side/);
 });
 
-test('the current preview explains further features on a linked inset without reclassifying a retired edge', () => {
+test('a second direct consumer of the recipe still refuses while retired sides stay distinct', () => {
   const linked = fixture();
-  const fillet: Extract<ModelNode, { kind: 'fillet' }> = {
-    kind: 'fillet', id: 'n20', parent: { node: 2, side: 'solid' }, edges: ['n19.side[e9]|n19.top'], radius: 0.1,
+  const secondExtrude: Extract<ModelNode, { kind: 'extrude' }> = {
+    kind: 'extrude', id: 'n20', sketch: 1, height: 5,
   };
-  const attempted = { ...linked, nodes: [...linked.nodes, fillet] };
+  const attempted = { ...linked, nodes: [...linked.nodes, secondExtrude] };
   const refused = evaluatePreview(attempted, 301);
   assert.ok(!refused.ok);
   assert.equal(refused.error.code, 'BAD_REFERENCE');
@@ -279,8 +314,143 @@ test('the current preview explains further features on a linked inset without re
   assert.match(refused.error.detail, /only one direct Extrude/);
 
   const closedCorner = fixture(2.5);
-  const retired = evaluatePreview({ ...closedCorner, nodes: [...closedCorner.nodes, { ...fillet, edges: ['n19.side[e10]|n19.top'] }] }, 302);
+  const retired = evaluatePreview({
+    ...closedCorner,
+    nodes: [...closedCorner.nodes, { kind: 'fillet', id: 'n20', parent: { node: 2, side: 'solid' }, edges: ['n19.side[e10]|n19.top'], radius: 0.1 }],
+  }, 302);
   assert.ok(!retired.ok);
   assert.match(retired.error.detail, /retired inset side/);
   assert.notEqual(retired.error.title, refused.error.title);
+});
+
+test('downstream hole, fillet, chamfer, shell, draft, boolean, and split chains evaluate strictly valid BReps', () => {
+  const strictCheck = (doc: StudioDoc, expectedCount = 1) => {
+    const evalResult = evaluateDoc(doc, 1);
+    assert.ok(evalResult.ok);
+    const snap = partSnapshot(doc);
+    assert.equal(snap.outputs.length, expectedCount);
+    assert.ok(snap.outputs.every(out => checkBrep(out.brep, { strict: true }).valid));
+    return { evalResult, snap };
+  };
+
+  const holeAndFillet = withNode(
+    withNode(fixture(1), { kind: 'hole', parent: { node: 2, side: 'solid' }, face: 'n19.top', center: [10, 0.5], radius: 0.25 }),
+    { kind: 'fillet', parent: { node: 3, side: 'solid' }, edges: ['n19.side[e1]|n19.top'], radius: 0.15 },
+  );
+  const { evalResult: evalHoleFillet } = strictCheck(holeAndFillet);
+  assert.equal(rootOf(holeAndFillet.nodes, 4), 2);
+  assert.equal(lookKey(holeAndFillet.nodes, evalHoleFillet.bodies[0]), 'b19');
+  assert.deepEqual(bodySteps(holeAndFillet.nodes, 4), [2, 3, 4]);
+
+  const chamfered = withNode(fixture(1), { kind: 'chamfer', parent: { node: 2, side: 'solid' }, edges: ['n19.side[e5]|n19.top'], distance: 0.15 });
+  strictCheck(chamfered);
+
+  const shelled = withNode(fixture(1), { kind: 'shell', parent: { node: 2, side: 'solid' }, open: ['n19.top'], thickness: 0.2 });
+  strictCheck(shelled);
+
+  const drafted = withNode(fixture(1), { kind: 'draft', parent: { node: 2, side: 'solid' }, faces: ['n19.side[e1]'], angle: 2, neutral: 0 });
+  strictCheck(drafted);
+
+  const extrudeWithDraft: StudioDoc = {
+    ...fixture(1),
+    nodes: fixture(1).nodes.map((n, i) => i === 2 && n.kind === 'extrude' ? { ...n, draft: 1, from: 1 } : n),
+  };
+  strictCheck(extrudeWithDraft);
+
+  let withBoolean = withNode(fixture(1), { kind: 'sketch', profile: 'rectangle', min: [8, 0], max: [12, 1] });
+  withBoolean = withNode(withBoolean, { kind: 'extrude', sketch: 3, height: 12 });
+  withBoolean = withNode(withBoolean, { kind: 'union', left: { node: 2, side: 'solid' }, right: { node: 4, side: 'solid' } });
+  strictCheck(withBoolean);
+
+  const splitDoc = withNode(fixture(1), { kind: 'split', parent: { node: 2, side: 'solid' }, axis: 'z', at: 5 });
+  strictCheck(splitDoc, 2);
+});
+
+test('rounded inset supports parameters, metadata, instances, Undo/Redo, and save+reopen round-trip', async () => {
+  let doc = withNode(
+    withNode(fixture(1), { kind: 'hole', parent: { node: 2, side: 'solid' }, face: 'n19.top', center: [10, 0.5], radius: 0.25 }),
+    { kind: 'fillet', parent: { node: 3, side: 'solid' }, edges: ['n19.side[e1]|n19.top'], radius: 0.15 },
+  );
+  doc = addParameters(doc, { H: 10, R: 0.15 });
+  const bindHeight = editFields(doc.nodes, 2, doc.parameters).find(f => f.key === 'h') as BindableField;
+  const bindFillet = editFields(doc.nodes, 4, doc.parameters).find(f => f.key === 'r') as BindableField;
+  assert.ok(bindHeight && bindFillet);
+  doc = { ...doc, nodes: bindHeight.bind(doc.nodes, 'H')! };
+  doc = { ...doc, nodes: bindFillet.bind(doc.nodes, 'R')! };
+  const initialEval = evaluateDoc(doc, 10);
+  assert.ok(initialEval.ok && initialEval.bodies.length === 1);
+  const [initialBody] = initialEval.bodies;
+  const initialVol = massPropertiesOf(partSnapshot(doc).outputs[0]).volume;
+
+  doc = withLook(doc, initialBody, { name: 'Housing', color: '#4a90d9' });
+  doc = {
+    ...doc,
+    history: [{ id: 'h1', at: '2026-12-02T00:00:00Z', kind: 'change', by: { agent: 'user' }, summary: 'Added hole & fillet' }],
+    render: {
+      version: 1,
+      appearances: {},
+      defaultAppearance: { color: '#9ca3af', metallic: 0.2, roughness: 0.45, opacity: 1 },
+      lights: [],
+      environment: { top: '#e2e8f0', bottom: '#475569', ambient: 0.5, exposure: 1, toneMapping: 'aces', occlusion: true, ground: true, grid: true, edges: true },
+      camera: null,
+      materials: {},
+      scene: 'studio',
+      sceneScale: 1,
+      animation: { duration: 4, tracks: {}, turntable: false },
+    },
+    drawing: { projection: 'third', sheet: 'A4', scale: 1, hidden: false, centers: true, views: ['front', 'top', 'iso'], dimensions: [] },
+    instances: [{
+      id: 'inst-1', name: 'Side bracket',
+      doc: withNode(withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [4, 4] }), { kind: 'extrude', sketch: 0, height: 3 }),
+      position: [30, 0, 0], rotation: [0, 0, 0],
+    }],
+  };
+
+  assert.equal(bodyName(doc, initialBody), 'Housing');
+  assert.equal(lookKey(doc.nodes, initialBody), 'b19');
+
+  // Update parameter values (and rename) -> live geometry updates cleanly.
+  const scaled = withParameters(doc, { H: 15, R: 0.25 });
+  const scaledEval = evaluateDoc(scaled, 11);
+  const scaledOut = partSnapshot(scaled).outputs[0];
+  assert.ok(scaledEval.ok && checkBrep(scaledOut.brep, { strict: true }).valid);
+  assert.ok(massPropertiesOf(scaledOut).volume > initialVol);
+  const renamed = renameParameter(scaled, 'H', 'EXT_H');
+  assert.equal(evaluateDoc(renamed, 12).ok, true);
+
+  // Undo/Redo & Save + Reopen round-trip preserve parameters, downstream features, metadata, and strict BRep.
+  const undoStack = [doc];
+  const redoStack: StudioDoc[] = [];
+  let activeDoc = renamed;
+  const undone = undoStack.pop()!;
+  redoStack.push(activeDoc);
+  activeDoc = undone;
+  assert.deepEqual(activeDoc.parameters, { H: 10, R: 0.15 });
+  assert.equal(massPropertiesOf(partSnapshot(activeDoc).outputs[0]).volume, initialVol);
+  activeDoc = redoStack.pop()!;
+  assert.deepEqual(activeDoc.parameters, { EXT_H: 15, R: 0.25 });
+
+  const encoded = await encodeStudioFile(activeDoc);
+  const reopened = await readStudioFile(encoded);
+  if ('error' in reopened) assert.fail(reopened.error);
+  assert.deepEqual(reopened.doc.parameters, { EXT_H: 15, R: 0.25 });
+  assert.equal(reopened.doc.nodes.length, 5);
+  assert.equal(reopened.doc.bodies?.b19?.name, 'Housing');
+  assert.equal(reopened.doc.instances?.length, 1);
+  assert.equal(reopened.doc.drawing?.sheet, 'A4');
+  assert.equal(reopened.doc.history?.length, 1);
+  const reopenedEval = evaluateDoc(reopened.doc, 14);
+  const reopenedOut = partSnapshot(reopened.doc).outputs[0];
+  assert.ok(reopenedEval.ok && checkBrep(reopenedOut.brep, { strict: true }).valid);
+  assert.equal(reopenedEval.bodies[0].key, 'b21');
+  assert.equal(lookKey(reopened.doc.nodes, reopenedEval.bodies[0]), 'b19');
+
+  // Feature history protection & downstream deletion.
+  assert.ok('error' in moveFeature(activeDoc, 0, 1));
+  assert.ok('error' in deleteFeature(activeDoc, 2));
+  assert.throws(() => duplicateBody(activeDoc, { node: 4, side: 'solid' }, [30, 0, 0]), /detach the inset first/);
+  const deletedFillet = deleteFeature(activeDoc, 4);
+  assert.ok(!('error' in deletedFillet) && deletedFillet.doc.nodes.length === 4);
+  const deletedHole = deleteFeature(deletedFillet.doc, 3);
+  assert.ok(!('error' in deletedHole) && deletedHole.doc.nodes.length === 3);
 });

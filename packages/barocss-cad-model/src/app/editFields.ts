@@ -37,6 +37,7 @@ function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boole
     || f.key === smoothTurnWidthKey
     || f.key.startsWith('loftGuideControl')
     || f.key.endsWith('linkedInsetMM')
+    || (node?.kind === 'extrude' && f.key === 'insetMM')
     || (node?.kind === 'hole' && /^(step|about)[01]$/.test(f.key))
     || (node?.kind === 'mounting-boss' && (f.key === 'draft' || f.key === 'ribCount'))
     || (node?.kind === 'snap-fit' && (f.key === 'entryAngle' || f.key === 'retentionAngle' || f.key === 'direction'))
@@ -83,17 +84,19 @@ export function editFields(
   scope?: EditScope,
 ): EditField[] {
   const node = nodes[i], recipe = nodes[1];
-  if (recipe?.kind === 'rounded-rectangle-inset') {
-    if (i !== 2 || node?.kind !== 'extrude' || node.sketch !== 1) return [];
-    return [{
-      kind: 'number', key: 'insetMM', label: 'Inset distance', unit: 'mm',
-      get: n => n[1]?.kind === 'rounded-rectangle-inset' ? n[1].insetMM : NaN,
-      set: (n, insetMM) => replace(n, 1, { ...recipe, insetMM }),
-    }];
+  if (recipe?.kind === 'rounded-rectangle-inset' && (i === 0 || i === 1)) {
+    return [];
   }
   const effectiveParams = params ?? scope?.doc?.parameters ?? {};
   const raw = editFieldsMechanical(nodes, i, bearingAssembly, scope, effectiveParams)
     ?? editFieldsCore(nodes, i, scope, effectiveParams);
+  if (recipe?.kind === 'rounded-rectangle-inset' && i === 2 && node?.kind === 'extrude' && node.sketch === 1) {
+    raw.unshift({
+      kind: 'number', key: 'insetMM', label: 'Inset distance', unit: 'mm',
+      get: n => n[1]?.kind === 'rounded-rectangle-inset' ? n[1].insetMM : NaN,
+      set: (n, insetMM) => replace(n, 1, { ...recipe, insetMM }),
+    });
+  }
   if (!params || nodes[i]?.kind === 'linear-span-pattern' || nodes[i]?.kind === 'align' || nodes[i]?.kind === 'place-on-face') {
     return raw.map(toPlainEditField);
   }

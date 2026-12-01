@@ -3,7 +3,7 @@
 // box keeps its colour when holes and fillets are added to it.
 import { featureLabel } from '../doc/labels';
 import { parentsOf } from '../doc/graph';
-import type { ModelNode, StudioDoc } from '../doc/types';
+import { isSketchNode, type ModelNode, type StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { commands } from './commands';
 import { refOf } from './bodyRef';
@@ -57,7 +57,7 @@ export function bodySteps(nodes: readonly ModelNode[], top: number): number[] {
     // (A shape of several steps shows as itself: skip over its inner steps.)
     out.push(i);
     const n = nodes[i], inner = 'made' in n && n.made?.nodes ? n.made.nodes - 1 : 0;
-    const solids = parentsOf(n).filter(p => nodes[p] && nodes[p].kind !== 'sketch' && nodes[p].kind !== 'driven-sketch' && !(inner && p >= i - inner));
+    const solids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]) && !(inner && p >= i - inner));
     if (!solids.length) break;
     i = solids[0];
   }
