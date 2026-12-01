@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { createValueStore, useStoreValue } from '../state/valueStore';
-import type { Section } from './sectionView';
+import { isValidSection, type Section } from './sectionView';
 export function useSectionState(viewBackend: 'webgpu' | 'webgl2' | null) {
   // (G19: one plane, a box or two or three planes — the kept region their intersection; the next face click sets plane `sectionFacePick`.)
   // (Dev/test: the exact section held back, and the CPU's path forced, to compare the two clips through one viewer.)
@@ -21,12 +21,18 @@ export function useSectionState(viewBackend: 'webgpu' | 'webgl2' | null) {
   /** A section set (the toggle, the bar, a face, the hooks): committed, a drag's plane with it. */
   const setSection = useCallback((next: Section | null | ((s: Section | null) => Section | null)) => {
     const base = sectionLive.get();
-    setCommittedSection(prev => typeof next === 'function' ? next(base ?? prev) : next);
+    const preview = typeof next === 'function' ? next(base ?? committedSectionRef.current) : next;
+    if (preview !== null && !isValidSection(preview)) return;
+    setCommittedSection(prev => {
+      const resolved = typeof next === 'function' ? next(base ?? prev) : next;
+      return resolved !== null && !isValidSection(resolved) ? prev : resolved;
+    });
     sectionLive.set(null); setSectionDragFrom(null);
   }, [sectionLive]);
   /** A section handle dragged: its plane into the store at each step, the App told once as it starts; the release commits. */
   const dragSection = useCallback((f: (s: Section | null) => Section | null, done: boolean) => {
     const was = sectionLive.get(), next = f(was ?? committedSectionRef.current);
+    if (next !== null && !isValidSection(next)) return;
     if (done) { setSection(() => next); return; }
     if (!was) setSectionDragFrom(next);
     sectionLive.set(next);

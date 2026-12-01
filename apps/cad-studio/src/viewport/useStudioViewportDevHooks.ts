@@ -193,8 +193,8 @@ export function useStudioSectionOverlayDevHooks({ section, view, overlays, setBe
         ? shownBodies.find(body => body.ref?.node === editNode)?.mesh.bounds : null,
     });
     hooks.__studioSectionDebug = setSectionDebug;
-    hooks.__studioSetSection = value => setSection(value ? asSection(value) : null);
-    hooks.__studioDragSection = (value, done) => dragSection(() => value ? asSection(value) : null, done);
+    hooks.__studioSetSection = value => setSection(value === null || value === undefined ? null : asSection(value));
+    hooks.__studioDragSection = (value, done) => dragSection(() => value === null || value === undefined ? null : asSection(value), done);
     hooks.__studioOverlayLines = () => viewport.current?.overlayLines() ?? {};
     hooks.__studioOverlayTexts = () => viewport.current?.overlayTexts() ?? {};
     hooks.__studioProposalOverlay = () => proposal && {

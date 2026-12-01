@@ -699,3 +699,51 @@ test('pickNow returns null when a mesh transform changes during readback, withou
   assert.deepEqual(accepted.point, acceptedPoint, 'the accepted hit must keep its original point');
   assert.equal(accepted.face, 102); assert.ok(near(accepted.scalar, 7, 1e-5));
 });
+
+test('#1151: viewer clipPlane / clipPlanes guard against NaN, Infinity, zero normal, and > MAX_CLIP_PLANES without throwing', () => {
+  const viewer = Object.create(Viewer.prototype);
+  let renders = 0;
+  Object.assign(viewer, { clip: null, _cutout: false, requestRender() { renders++; } });
+
+  // Starting from null, invalid assignments must not throw and must leave clip null.
+  const invalidCases = [
+    [{ normal: [0, 1, 0], offset: NaN }],
+    [{ normal: [0, 1, 0], offset: Infinity }],
+    [{ normal: [0, 1, 0], offset: -Infinity }],
+    [{ normal: [0, 0, 0], offset: 0 }],
+    [{ normal: [NaN, 1, 0], offset: 0 }],
+    [{ normal: [Infinity, 0, 0], offset: 0 }],
+    [{ normal: [1, 0], offset: 0 }],
+    [null],
+    [{ normal: [1, 0, 0], offset: 5 }, { normal: [0, 1, 0], offset: NaN }],
+    Array.from({ length: MAX_CLIP_PLANES + 1 }, () => ({ normal: [1, 0, 0], offset: 0 })),
+  ];
+  for (const bad of invalidCases) {
+    assert.doesNotThrow(() => { viewer.clipPlanes = bad; });
+    assert.equal(viewer.clipPlane, null);
+    assert.equal(viewer.clipPlanes, null);
+  }
+  assert.equal(renders, 0);
+
+  // Establish a valid clip plane.
+  viewer.clipPlane = { normal: [0, 2, 0], offset: 10 };
+  assert.equal(renders, 1);
+  assert.ok(viewer.clipPlane !== null);
+  assert.deepEqual(viewer.clipPlane.normal, [0, 1, 0]);
+  assert.equal(viewer.clipPlane.offset, 5);
+  const prior = viewer.clipPlane;
+
+  // Invalid clipPlane / clipPlanes assignments must preserve the prior valid clip deterministically.
+  assert.doesNotThrow(() => { viewer.clipPlane = { normal: [0, 1, 0], offset: NaN }; });
+  assert.equal(viewer.clipPlane, prior);
+  for (const bad of invalidCases) {
+    assert.doesNotThrow(() => { viewer.clipPlanes = bad; });
+    assert.equal(viewer.clipPlane, prior);
+  }
+  assert.equal(renders, 1);
+
+  // Valid clear with null / [] still clears cleanly.
+  viewer.clipPlanes = null;
+  assert.equal(viewer.clipPlane, null);
+  assert.equal(renders, 2);
+});
