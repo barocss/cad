@@ -122,8 +122,6 @@ function fillGrownBox(a: XY, b: XY, c: XY, eps: number): boolean {
   gbX0 = x0 - pad; gbY0 = y0 - pad; gbX1 = x1 + pad; gbY1 = y1 + pad;
   return true;
 }
-/** The largest x among a ring's points (Math.max of them). */
-function maxRight(pts: readonly (readonly number[])[], ring: readonly number[]): number { let r = -Infinity; for (const i of ring) { const x = pts[i][0]; if (x !== x) return NaN; if (x > r || (x === 0 && r === 0 && Object.is(r, -0))) r = x; } return r; }
 export type EarCost = (a: XY, b: XY, c: XY) => number;
 
 /** Nullable form for bounded planar retries; all original capacity and hole logic stays below. */
@@ -133,65 +131,133 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
   let ring = outer.map((_, i) => i), offset = outer.length;
   const holeRings = holes.map(h => { const r = h.map((_, i) => offset + i); offset += h.length; return r; });
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const q of pts) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+  for (let i = 0; i < pts.length; i++) {
+    const q = pts[i], qx = q[0], qy = q[1];
+    if (qx < x0) x0 = qx; if (qy < y0) y0 = qy; if (qx > x1) x1 = qx; if (qy > y1) y1 = qy;
+  }
   const eps = 1e-12 * ((x1 - x0) ** 2 + (y1 - y0) ** 2 || 1);
   const cr = turn, same = samePoint;
   const tris: [number, number, number][] = [];
   const inWedge = (A: XY, V: XY, B: XY, P: XY) => { const l1 = cr(A, V, P) > 0, l2 = cr(V, B, P) > 0; return cr(A, V, B) > 0 ? l1 && l2 : l1 || l2; };
-  // Holes, right to left. A hole sharing a point with the ring joins it there (the ring passes the
-  // point twice); otherwise a bridge runs from the hole's rightmost vertex M to the nearest ring
-  // vertex occurrence that M can see and whose interior wedge contains M.
-  // (Each hole's rightmost x found once, not at every comparison.)
-  const rightOf = new Map<readonly number[], number>(); for (const h of holeRings) rightOf.set(h, maxRight(pts, h));
-  holeRings.sort((a, b) => rightOf.get(b)! - rightOf.get(a)!);
-  // (The ring's points by position, kept as holes join it: a hole point shared with the ring is found
-  // without a scan of the ring.)
-  const onRing = new Set<string>(); for (const v of ring) onRing.add(`${pts[v][0]},${pts[v][1]}`);
-  for (const [h, hole] of holeRings.entries()) {
-    const rotate = (at: number) => hole.slice(at).concat(hole.slice(0, at));
-    let joined = false;
-    for (let j = 0; j < hole.length && !joined; j++) {
-      if (!onRing.has(`${pts[hole[j]][0]},${pts[hole[j]][1]}`)) continue;
-      const M = pts[hole[j]], MA = pts[hole[(j - 1 + hole.length) % hole.length]], MB = pts[hole[(j + 1) % hole.length]];
-      // A point just inside the material next to M (right of both hole edges: the hole runs clockwise).
-      const nIn = [M[1] - MA[1], MA[0] - M[0]], nOut = [MB[1] - M[1], M[0] - MB[0]], len = (v: number[]) => Math.hypot(v[0], v[1]) || 1;
-      const probe: XY = [M[0] - (nIn[0] / len(nIn) + nOut[0] / len(nOut)) * 1e-9 * Math.sqrt(eps / 1e-12), M[1] - (nIn[1] / len(nIn) + nOut[1] / len(nOut)) * 1e-9 * Math.sqrt(eps / 1e-12)];
-      const occurrences = ring.flatMap((v, k) => same(pts[v], M) ? [k] : []);
-      const now = ring, k = occurrences.length === 1 ? occurrences[0] : occurrences.find(k => inWedge(pts[now[(k - 1 + now.length) % now.length]], M, pts[now[(k + 1) % now.length]], probe));
-      if (k === undefined) continue;
-      const r = rotate(j);
-      ring = ring.slice(0, k + 1).concat(r.slice(1), [r[0]], ring.slice(k + 1));
-      joined = true;
+  if (holeRings.length > 0) {
+    // Holes, right to left. A hole sharing a point with the ring joins it there (the ring passes the
+    // point twice); otherwise a bridge runs from the hole's rightmost vertex M to the nearest ring
+    // vertex occurrence that M can see and whose interior wedge contains M.
+    // (Each hole's rightmost x and AABB found once, not at every comparison.)
+    const holeEntries = holeRings.map(h => {
+      let hx0 = Infinity, hy0 = Infinity, hx1 = -Infinity, hy1 = -Infinity;
+      let right = -Infinity, rightIdx = h[0], rightAt = 0, rightX = pts[rightIdx][0];
+      for (let i = 0; i < h.length; i++) {
+        const idx = h[i], p = pts[idx], x = p[0], y = p[1];
+        if (x < hx0) hx0 = x;
+        if (x > hx1) hx1 = x;
+        if (y < hy0) hy0 = y;
+        if (y > hy1) hy1 = y;
+        if (x !== x) right = NaN;
+        else if (right === right && (x > right || (x === 0 && right === 0 && Object.is(right, -0)))) right = x;
+        if (x > rightX) { rightIdx = idx; rightAt = i; rightX = x; }
+      }
+      return { hole: h, right, rightIdx, rightAt, hx0, hy0, hx1, hy1 };
+    });
+    holeEntries.sort((a, b) => b.right - a.right);
+    // (The ring's points by position, kept as holes join it: a hole point shared with the ring is found
+    // without a scan of the ring.)
+    const onRing = new Set<string>();
+    for (let i = 0; i < ring.length; i++) { const p = pts[ring[i]]; onRing.add(`${p[0]},${p[1]}`); }
+    let dist = new Float64Array(pts.length + 2 * holeRings.length);
+    const order: number[] = [];
+    for (let h = 0; h < holeEntries.length; h++) {
+      const entry = holeEntries[h], hole = entry.hole, hLen = hole.length;
+      const rotate = (at: number) => hole.slice(at).concat(hole.slice(0, at));
+      let joined = false;
+      for (let j = 0; j < hLen && !joined; j++) {
+        const M = pts[hole[j]];
+        if (!onRing.has(`${M[0]},${M[1]}`)) continue;
+        const MA = pts[hole[(j - 1 + hLen) % hLen]], MB = pts[hole[(j + 1) % hLen]];
+        // A point just inside the material next to M (right of both hole edges: the hole runs clockwise).
+        const nIn0 = M[1] - MA[1], nIn1 = MA[0] - M[0], nOut0 = MB[1] - M[1], nOut1 = M[0] - MB[0];
+        const lIn = Math.hypot(nIn0, nIn1) || 1, lOut = Math.hypot(nOut0, nOut1) || 1;
+        const s = 1e-9 * Math.sqrt(eps / 1e-12);
+        const probe: XY = [M[0] - (nIn0 / lIn + nOut0 / lOut) * s, M[1] - (nIn1 / lIn + nOut1 / lOut) * s];
+        const rLen = ring.length;
+        const occurrences: number[] = [];
+        for (let k = 0; k < rLen; k++) if (same(pts[ring[k]], M)) occurrences.push(k);
+        const k = occurrences.length === 1 ? occurrences[0] : occurrences.find(idx => inWedge(pts[ring[(idx - 1 + rLen) % rLen]], M, pts[ring[(idx + 1) % rLen]], probe));
+        if (k === undefined) continue;
+        const r = rotate(j);
+        ring = ring.slice(0, k + 1).concat(r.slice(1), [r[0]], ring.slice(k + 1));
+        joined = true;
+      }
+      if (joined) { for (let j = 0; j < hLen; j++) { const p = pts[hole[j]]; onRing.add(`${p[0]},${p[1]}`); } continue; }
+      const mi = entry.rightIdx, at = entry.rightAt, M = pts[mi], mx = M[0], my = M[1];
+      const MA = pts[hole[(at - 1 + hLen) % hLen]], MB = pts[hole[(at + 1) % hLen]];
+      // The nearest ring vertex that passes (the first by index among equally near ones): pre-filter by
+      // direction and interior wedges before measuring distance and sorting, so only valid bridge targets are sorted.
+      const rLen = ring.length;
+      if (rLen > dist.length) dist = new Float64Array(rLen);
+      order.length = 0;
+      for (let k = 0; k < rLen; k++) {
+        const V = pts[ring[k]], vx = V[0], vy = V[1];
+        if (vx === mx && vy === my) continue;
+        if (rightwardBridge && vx < mx) continue;
+        const A = pts[ring[k === 0 ? rLen - 1 : k - 1]], B = pts[ring[k === rLen - 1 ? 0 : k + 1]];
+        if (!inWedge(A, V, B, M) || !inWedge(MA, M, MB, V)) continue;
+        dist[k] = Math.hypot(vx - mx, vy - my);
+        order.push(k);
+      }
+      order.sort((x, y) => dist[x] - dist[y] || x - y);
+      let chosen = -1;
+      for (let oi = 0; oi < order.length; oi++) {
+        const k = order[oi];
+        if (dist[k] === 0) continue;
+        const V = pts[ring[k]], vx = V[0], vy = V[1];
+        const bx0 = mx < vx ? mx : vx, bx1 = mx > vx ? mx : vx;
+        const by0 = my < vy ? my : vy, by1 = my > vy ? my : vy;
+        let blocked = false;
+        let pA = pts[ring[0]];
+        for (let e = 0; e < rLen; e++) {
+          const pB = pts[ring[e + 1 < rLen ? e + 1 : 0]];
+          if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
+            if (crosses(M, V, pA, pB)) { blocked = true; break; }
+          }
+          pA = pB;
+        }
+        if (!blocked) {
+          pA = pts[hole[0]];
+          for (let e = 0; e < hLen; e++) {
+            const pB = pts[hole[e + 1 < hLen ? e + 1 : 0]];
+            if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
+              if (crosses(M, V, pA, pB)) { blocked = true; break; }
+            }
+            pA = pB;
+          }
+        }
+        if (!blocked) {
+          for (let oh = h + 1; oh < holeEntries.length; oh++) {
+            const oe = holeEntries[oh];
+            if (oe.hx1 < bx0 || oe.hx0 > bx1 || oe.hy1 < by0 || oe.hy0 > by1) continue;
+            const other = oe.hole, oLen = other.length;
+            pA = pts[other[0]];
+            for (let e = 0; e < oLen; e++) {
+              const pB = pts[other[e + 1 < oLen ? e + 1 : 0]];
+              if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
+                if (crosses(M, V, pA, pB)) { blocked = true; break; }
+              }
+              pA = pB;
+            }
+            if (blocked) break;
+          }
+        }
+        if (!blocked) { chosen = k; break; }
+      }
+      if (chosen < 0) {
+        if (rightwardBridge) return null;
+        throw new BrepError('GEOMETRY', 'A hole is not inside its face boundary');
+      }
+      const rotated = rotate(at);
+      ring = ring.slice(0, chosen + 1).concat(rotated, [mi], ring.slice(chosen));
+      for (let j = 0; j < hLen; j++) { const p = pts[hole[j]]; onRing.add(`${p[0]},${p[1]}`); }
     }
-    if (joined) { for (const v of hole) onRing.add(`${pts[v][0]},${pts[v][1]}`); continue; }
-    const mi = hole.reduce((best, i) => pts[i][0] > pts[best][0] ? i : best, hole[0]), M = pts[mi], at = hole.indexOf(mi);
-    const MA = pts[hole[(at - 1 + hole.length) % hole.length]], MB = pts[hole[(at + 1) % hole.length]];
-    const pending = holeRings.slice(h + 1);
-    // The nearest ring vertex that passes (the first by index among equally near ones): candidates tried
-    // nearest first, so the search stops at the first that passes rather than testing every vertex.
-    const order: number[] = [], dist: number[] = [];
-    for (let k = 0; k < ring.length; k++) { const V = pts[ring[k]]; dist.push(Math.hypot(V[0] - M[0], V[1] - M[1])); order.push(k); }
-    order.sort((x, y) => dist[x] - dist[y] || x - y);
-    let chosen = -1;
-    for (const k of order) {
-      if (dist[k] === 0) continue;
-      const V = pts[ring[k]], A = pts[ring[(k - 1 + ring.length) % ring.length]], B = pts[ring[(k + 1) % ring.length]];
-      if (rightwardBridge && V[0] < M[0]) continue;
-      // The bridge must leave M into the material (left of the clockwise hole) and enter V's interior wedge.
-      if (!inWedge(A, V, B, M) || !inWedge(MA, M, MB, V)) continue;
-      let blocked = false;
-      for (let e = 0; e < ring.length && !blocked; e++) blocked = crosses(M, V, pts[ring[e]], pts[ring[(e + 1) % ring.length]]);
-      for (let e = 0; e < hole.length && !blocked; e++) blocked = crosses(M, V, pts[hole[e]], pts[hole[(e + 1) % hole.length]]);
-      for (const other of pending) for (let e = 0; e < other.length && !blocked; e++) blocked = crosses(M, V, pts[other[e]], pts[other[(e + 1) % other.length]]);
-      if (!blocked) { chosen = k; break; }
-    }
-    if (chosen < 0) {
-      if (rightwardBridge) return null;
-      throw new BrepError('GEOMETRY', 'A hole is not inside its face boundary');
-    }
-    const rotated = rotate(at);
-    ring = ring.slice(0, chosen + 1).concat(rotated, [mi], ring.slice(chosen));
-    for (const v of hole) onRing.add(`${pts[v][0]},${pts[v][1]}`);
   }
   // The ring's points on a grid (each occurrence), so that an ear is tested against the points near it only.
   const grid = gridOf(pts, ring, x0, y0, x1, y1);
