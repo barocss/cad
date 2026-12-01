@@ -4,15 +4,24 @@
 //   - llms-mcp.txt   (132 MCP agent actions, autonomy levels, and refusal recovery rules)
 //   - llms-full.txt  (consolidated clean public markdown corpus)
 // Usage:
-//   node scripts/generate-llms.mjs [--check]
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+//   node scripts/generate-llms.mjs [--check] [--base /] [--out-dir <dir>]
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sidebar } from '../docs/.vitepress/sidebar.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const docsRoot = resolve(scriptDir, '../docs');
-const publicDir = join(docsRoot, 'public');
+const outDirIdx = process.argv.indexOf('--out-dir');
+const publicDir = outDirIdx >= 0 && process.argv[outDirIdx + 1]
+  ? resolve(process.argv[outDirIdx + 1])
+  : join(docsRoot, 'public');
+const baseIdx = process.argv.indexOf('--base');
+const rawBase = baseIdx >= 0 && process.argv[baseIdx + 1] ? process.argv[baseIdx + 1] : '/';
+const basePrefix = !rawBase || rawBase.trim() === '/'
+  ? ''
+  : `/${rawBase.trim().replace(/^\/+|\/+$/g, '')}`;
+const withSiteBase = route => (basePrefix ? `${basePrefix}${route}` : route);
 const samplesDir = resolve(scriptDir, '../samples');
 
 function fileOf(link) {
@@ -88,9 +97,13 @@ const llmsLines = [
   '> Cursor for Hardware — a pure-TypeScript B-rep & NURBS CAD Studio, AI Copilot with Cmd+K 3D Spatial Pin, Generative Variant Explorer, BaroCSS Review, WebGPU renderer, and 132-action MCP server. Zero WASM.',
   '',
   '## Quick AI Context Endpoints',
-  '- [SDK Reference & Runnable Samples](/llms-sdk.txt): `@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-react/sdk`, `@barocss/gpu`, `@barocss/viewer`',
-  '- [MCP & Agent Tool Contract](/llms-mcp.txt): All 132 `cad-mcp` / `cad-cli` / WebMCP actions, autonomy levels (L1–L4), and refusal patterns',
-  '- [Full Documentation Corpus](/llms-full.txt): Consolidated public markdown documentation',
+  `- [SDK Reference & Runnable Samples](${withSiteBase('/llms-sdk.txt')}): \`@barocss/cad\`, \`@barocss/cad-model\`, \`@barocss/cad-react/sdk\`, \`@barocss/gpu\`, \`@barocss/viewer\``,
+  `- [MCP & Agent Tool Contract](${withSiteBase('/llms-mcp.txt')}): All 132 \`cad-mcp\` / \`cad-cli\` / WebMCP actions, autonomy levels (L1–L4), and refusal patterns`,
+  `- [Full Documentation Corpus](${withSiteBase('/llms-full.txt')}): Consolidated public markdown documentation`,
+  '',
+  '## Interactive Browser Apps',
+  `- [5-Workspace CAD Studio](${withSiteBase('/app/')}): Zero-install pure-TypeScript B-Rep CAD Studio + Quick-Fit mode`,
+  `- [BaroCSS Review](${withSiteBase('/review/')}): Shareable 3D/2D \`.bcad\` pull-request reviewer with Before/After diffs and 2D HLR fallback`,
   '',
   '## 1-Command MCP Setup',
   '```bash',
@@ -105,7 +118,7 @@ for (const [group, list] of byGroup.entries()) {
   llmsLines.push(`### ${group}`);
   for (const e of list) {
     const desc = firstParagraph(cleanMarkdown(e.file));
-    llmsLines.push(`- [${e.text}](${e.route})${desc ? `: ${desc}` : ''}`);
+    llmsLines.push(`- [${e.text}](${withSiteBase(e.route)})${desc ? `: ${desc}` : ''}`);
   }
   llmsLines.push('');
 }
@@ -156,6 +169,8 @@ const outputs = new Map([
 
 const checkOnly = process.argv.includes('--check');
 const stale = [];
+
+if (!checkOnly) mkdirSync(publicDir, { recursive: true });
 
 for (const [name, content] of outputs.entries()) {
   const target = join(publicDir, name);

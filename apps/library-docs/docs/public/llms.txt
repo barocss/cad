@@ -7,6 +7,10 @@
 - [MCP & Agent Tool Contract](/llms-mcp.txt): All 132 `cad-mcp` / `cad-cli` / WebMCP actions, autonomy levels (L1–L4), and refusal patterns
 - [Full Documentation Corpus](/llms-full.txt): Consolidated public markdown documentation
 
+## Interactive Browser Apps
+- [5-Workspace CAD Studio](/app/): Zero-install pure-TypeScript B-Rep CAD Studio + Quick-Fit mode
+- [BaroCSS Review](/review/): Shareable 3D/2D `.bcad` pull-request reviewer with Before/After diffs and 2D HLR fallback
+
 ## 1-Command MCP Setup
 ```bash
 claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad
@@ -17,6 +21,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 ### Introduction
 - [What BaroCSS CAD is](/)
 - [Hardware showcase](/showcase/): Explore real manufacturable CAD workflows built on BaroCSS CAD's pure-TypeScript B-Rep kernel — from parametric brackets and WebGPU DFM maps to 6-DOF robot arms exported directly to MuJoCo and ROS 2.
+- [Compare CAD tools](/compare/): Modern browser and AI-native CAD tools solve very different parts of the hardware engineering stack. This page compares **BaroCSS CAD** against the leading emerging and established CAD platforms on fa
 - [Getting started](/guide/getting-started): Design, prompt, and export your first manufacturable part in 60 seconds — right in the browser with pure TypeScript and WebGPU, zero WASM install.
 - [Concepts](/guide/concepts): A few rules run through every part of BaroCSS CAD. Knowing them makes the rest of these pages, and the studio's messages, easier to read.
 - [Robot motion](/guide/robot-motion): Physics supports [continuous primitive rotation](/packages/physics/profiles-and-lifecycle#isolated-noncubic-rotor) for admitted boxes, spheres and capsules. This does not qualify connected robot joint

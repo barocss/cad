@@ -4,6 +4,8 @@ The CAD kernel. It is a boundary-representation (B-rep) modeller with NURBS curv
 with no WebAssembly and no external geometry library. The studio, the document model and the agent's tools all run on
 it.
 
+<LiveTsPlayground />
+
 - **Exact surfaces.** Planes, cylinders, cones, tori and B-spline surfaces stay exact through Booleans, fillets and
   offsets.
   - STEP is written from them.

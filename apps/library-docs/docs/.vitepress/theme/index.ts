@@ -8,6 +8,7 @@ import StudioEmbed from './StudioEmbed.vue';
 import ReviewEmbed from './ReviewEmbed.vue';
 import TableFilterBar from './TableFilterBar.vue';
 import ShowcaseGallery from './ShowcaseGallery.vue';
+import LiveTsPlayground from './LiveTsPlayground.vue';
 import './custom.css';
 
 export default {
@@ -21,5 +22,6 @@ export default {
     app.component('ReviewEmbed', ReviewEmbed);
     app.component('TableFilterBar', TableFilterBar);
     app.component('ShowcaseGallery', ShowcaseGallery);
+    app.component('LiveTsPlayground', LiveTsPlayground);
   },
 } satisfies Theme;
