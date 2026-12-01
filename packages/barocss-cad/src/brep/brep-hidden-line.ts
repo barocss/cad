@@ -284,6 +284,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     const vertex = new Map(brep.vertices.map(v => [v.id, v.point]));
     const authoredRadii = authoredBrepEdgeRadii.get(brep);
     const axialRims = new Map<string, { owner: Candidate; circle: NonNullable<ReturnType<typeof circleOf>> }[]>();
+    const nativeCircularSilhouettes = new Map<string, { circle: NonNullable<ReturnType<typeof circleOf>>; normal: Point; total: number; error: number; epsilon: number }[]>();
     const loftRimCrossings = new Map<string, Map<string, Point>>();
     const sphereSeams = createSphericalSeamBinder(brep, toward);
     const sphericalMeridians = new Map<string, NonNullable<ReturnType<typeof sphereSeams.meridian>>[]>();
@@ -318,7 +319,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           neighbors.push({ face: a, eps, rho, seam: pts });
         }
       }
-      let kind: 'edge' | 'silhouette' | 'tangent' | 'boundary' = 'edge', exactCircleProbe = false;
+      let kind: 'edge' | 'silhouette' | 'tangent' | 'boundary' = 'edge', exactCircleProbe = false, nativeCircularSil = false;
       let axialRim: ReturnType<typeof proveAxialRim>;
       let sphereRim: ReturnType<typeof sphereSeams.axialRim>;
       if (fs.length === 2) {
@@ -367,7 +368,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
             }
             // (Between other surfaces, the silhouettes found on the faces run on across the joint.)
             if (exact(ga) && exact(gb) && Math.abs(dot(unit(na), toward)) < 1e-6) kind = 'silhouette';
-            else if (circularSilhouette(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!)) { kind = 'silhouette'; exactCircleProbe = circularSilhouette.exactProbe(edge.curve); }
+            else if (circularSilhouette(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!)) { kind = 'silhouette'; exactCircleProbe = circularSilhouette.exactProbe(edge.curve); nativeCircularSil = true; }
             else if (ga.kind === 'other' && gb.kind === 'other' && extrusionSilhouette(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!)) kind = 'silhouette';
             else if (options.tangentEdges && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'tangent';
             else if (options.faceGuides && !facets && !sameSurface(ga, gb, faceById.get(fs[0])!.name ?? fs[0], faceById.get(fs[1])!.name ?? fs[1])) kind = 'boundary';
@@ -468,6 +469,16 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           if (!owners) { owners = []; axialRims.set(faceId, owners); }
           owners.push({ owner: arc, circle });
         }
+        if (nativeCircularSil && !axialRim) {
+          const mag = Math.max(1, circle.r, Math.abs(circle.c[0]), Math.abs(circle.c[1]), Math.abs(circle.c[2]));
+          const error = 4096 * Number.EPSILON * mag;
+          const entry = { circle, normal: unit(normal), total, error, epsilon: Math.max(1024 * Number.EPSILON, 4 * error / circle.r) };
+          for (const faceId of fs) {
+            let owners = nativeCircularSilhouettes.get(faceId);
+            if (!owners) { owners = []; nativeCircularSilhouettes.set(faceId, owners); }
+            owners.push(entry);
+          }
+        }
         continue;
       }
       const poly: Point[] = []; for (let k = 0; k < pts.length; k += 3) poly.push([pts[k], pts[k + 1], pts[k + 2]]);
@@ -562,13 +573,35 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       // Use only the existing facet envelope as the correction bound. This is not
       // a larger visibility tolerance, and foreign triangle queries retain p.
       const selfHidden = g.kind === 'other' ? torusVisibility(brep, face, Math.min(faceSpan[faceIndex], 4 * faceSag[faceIndex] + 1e-5 * size)) : undefined;
+      const pos = (v: number): Point => [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]];
+      const nativeCircles = nativeCircularSilhouettes.get(f.faceId);
+      const circleMaskCache = nativeCircles && nativeCircles.length <= 30 ? new Map<number, number>() : null;
+      const circleMask = (v: number): number => {
+        if (!nativeCircles || !circleMaskCache) return 0;
+        let mask = circleMaskCache.get(v);
+        if (mask !== undefined) return mask;
+        mask = 0;
+        const p = pos(v);
+        for (let ci = 0; ci < nativeCircles.length; ci++) {
+          const { circle: c, normal: cn, total, error, epsilon } = nativeCircles[ci];
+          const radial = sub(p, c.c);
+          if (Math.abs(len(radial) - c.r) > error || Math.abs(dot(radial, cn)) > error) continue;
+          const angle = Math.atan2(dot(radial, c.e2), dot(radial, c.e1));
+          let u = (c.sign * (angle - c.a0)) % (2 * Math.PI);
+          if (u < -epsilon) u += 2 * Math.PI;
+          if (u > 2 * Math.PI - epsilon) u = 0;
+          if (u >= -epsilon && u <= total + epsilon) mask |= 1 << ci;
+        }
+        circleMaskCache.set(v, mask);
+        return mask;
+      };
       const normals = new Map<number, Point>();
       const s = (v: number) => {
+        if (circleMaskCache && circleMask(v) !== 0) return 0;
         let n = normals.get(v);
         if (!n) { n = g.kind === 'cylinder' ? [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]] : smoothNormal(v); normals.set(v, n); }
         const x = dot(n, toward) / (len(n) || 1); return Math.abs(x) < 1e-9 ? 0 : x;
       };
-      const pos = (v: number): Point => [X[v * 3], X[v * 3 + 1], X[v * 3 + 2]];
       const rimCrossings = loftRimCrossings.get(f.faceId);
       const crossing = (i: number, j: number): Point => {
         // Canonical order (by position), so both triangles of an edge compute the same point.
@@ -585,7 +618,17 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         chordTol2D: 5e-4 * size, charge: chargeContour,
       }) : null;
       for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
-        const v = [I[t], I[t + 1], I[t + 2]], neg = v.map(x => s(x) < 0);
+        const v = [I[t], I[t + 1], I[t + 2]];
+        if (circleMaskCache) {
+          const m0 = circleMask(v[0]), m1 = circleMask(v[1]), m2 = circleMask(v[2]);
+          if ((m0 & m1) || (m1 & m2) || (m2 & m0)) continue;
+          if (m0 || m1 || m2) {
+            const on = m0 ? 0 : m1 ? 1 : 2;
+            const sa = s(v[(on + 1) % 3]), sb = s(v[(on + 2) % 3]);
+            if (!(sa * sb < 0)) continue;
+          }
+        }
+        const neg = v.map(x => s(x) < 0);
         const n = neg.filter(Boolean).length; if (n === 0 || n === 3) continue;
         const odd = neg.findIndex(x => x === (n === 1)), o1 = (odd + 1) % 3, o2 = (odd + 2) % 3;
         const pA = crossing(v[odd], v[o1]), pB = crossing(v[odd], v[o2]);

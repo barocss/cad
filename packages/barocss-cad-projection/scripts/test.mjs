@@ -26,6 +26,7 @@ const GROUPS = {
     'face-guide-strokes.test.ts',
     'inspect.test.ts',
     'diff-and-explode.test.ts',
+    'racetrack-sweep-hlr.test.ts',
   ],
   fills: [
     'fills.test.ts',
