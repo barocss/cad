@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BarocssError, type BodyQuery } from '@barocss/cad/api';
-import { evaluateCadPart, massPropertiesOf, outputOf } from '@barocss/cad';
+import { BarocssError, Location, type BodyQuery } from '@barocss/cad/api';
+import { checkBrep, evaluateCadPart, exportStep, exportStl, massPropertiesOf, outputOf } from '@barocss/cad';
 import { part } from '../src/api';
 import { bodiesOf } from '../src/api/core';
 import { cylindricalWrapCommand } from '../src/app/cylindricalWrapCommand';
@@ -42,8 +42,8 @@ test('cylindrical wrap facade, hand recipe and HUD use the same immutable docume
   assert.equal(cylindricalWrapCommand.available(ctx).ok, true);
   const steps = cylindricalWrapCommand.steps!(ctx, OPTIONS);
   assert.equal(steps[0].label, 'Region'); assert.equal(steps[0].text, 'Original +Y half, first native quarter');
-  assert.match(steps[1].text, /0 < U start < U end < 0.5/); assert.match(steps[1].text, /0 < V start < V end < 1/);
-  assert.match(steps[1].text, /Height must equal the cylinder radius/); assert.match(steps[1].text, /no text or holes/);
+  assert.match(steps[1].text, /0 < U start < U end < 0\.5/); assert.match(steps[1].text, /0 < V start < V end < 1/);
+  assert.match(steps[1].text, /Positive height within modeling range/); assert.match(steps[1].text, /no text or holes/);
   assert.ok(steps.every(step => step.done));
   assert.deepEqual(cylindricalWrapCommand.defaults!(ctx), OPTIONS);
   assert.deepEqual(cylindricalWrapCommand.build!(ctx, OPTIONS), hand);
@@ -85,7 +85,7 @@ test('cylindrical wrap uses the current package and JSON readers with no schema 
 
 test('cylindrical wrap rejects unsupported UV, height, missing signatures and exact-face changes without mutation', () => {
   const base = seed(), before = base.doc;
-  for (const patch of [{ u0: 0 }, { u1: 0.5 }, { u1: 0.1 }, { v0: 0 }, { v1: 1 }, { height: 9 }, { u0: NaN }, { depth: 10 }]) {
+  for (const patch of [{ u0: 0 }, { u1: 0.5 }, { u1: 0.1 }, { v0: 0 }, { v1: 1 }, { height: 0 }, { height: -2 }, { u0: NaN }, { depth: 10 }]) {
     assert.throws(() => base.cylindricalWrap(positiveWall, { ...OPTIONS, ...patch }), e => e instanceof BarocssError);
   }
   assert.throws(() => base.cylindricalWrap(b => b.faces().where(f => f.name === 'n1.side1'), OPTIONS), e => e instanceof BarocssError);
@@ -103,7 +103,7 @@ test('cylindrical wrap agent command equals the facade and refuses unsupported e
     const ctx = context(), evaluate = async (doc: StudioDoc) => evaluateDoc(doc, 1), state: ChatState = { doc: ctx.doc, bodies: ctx.bodies };
     const applied = await runTool(state, 'run_command', { command: 'cylindrical-wrap', faces: ['n1.side0'], values: OPTIONS }, evaluate);
     assert.equal(applied.isError, false, applied.content); assert.deepEqual(applied.state.doc, seed().cylindricalWrap(positiveWall, OPTIONS).doc);
-    const bad = await runTool(state, 'run_command', { command: 'cylindrical-wrap', faces: ['n1.side0'], values: { ...OPTIONS, height: 9 } }, evaluate);
+    const bad = await runTool(state, 'run_command', { command: 'cylindrical-wrap', faces: ['n1.side0'], values: { ...OPTIONS, height: 0 } }, evaluate);
     assert.equal(bad.isError, true); assert.deepEqual(bad.state.doc, state.doc);
   } finally { if (old === undefined) delete process.env.CAD_AUTONOMY; else process.env.CAD_AUTONOMY = old; }
 });
@@ -157,4 +157,69 @@ test('placed and exploded display bodies do not carry source-space native-half m
     assert.equal(cylindricalWrapCommand.available(current).ok, false);
   }
   assert.deepEqual(ctx.bodies[0], before);
+});
+
+test('off-axis and arbitrary-height cylindrical wrap works end-to-end with downstream features and Save/Open (#1149)', async () => {
+  const offAxis = part('off-axis wrap').cylinder({ r: 10, h: 30, x: 25, y: 12 });
+  const offBodies = bodiesOf(offAxis.doc);
+  const wallIdx = offBodies[0].mesh.faces.findIndex(f => f.name === 'n1.side0');
+  assert.ok(wallIdx >= 0);
+  const offCtx: Ctx = { doc: offAxis.doc, bodies: offBodies, selection: { faces: [{ body: 0, face: wallIdx }], edges: [], bodies: [] } };
+  assert.equal(cylindricalWrapCommand.available(offCtx).ok, true);
+  assert.deepEqual(cylindricalWrapCommand.defaults!(offCtx), OPTIONS);
+
+  // Build with height !== radius (height = 4 on r = 10) on off-axis center [25, 12].
+  const custom = { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 4 };
+  const builtDoc = cylindricalWrapCommand.build!(offCtx, custom);
+  const made = offAxis.cylindricalWrap(positiveWall, custom);
+  assert.deepEqual(made.doc, builtDoc);
+  const evaluated = evaluateDoc(builtDoc, 1);
+  assert.ok(evaluated.ok, evaluated.ok ? '' : evaluated.error.detail);
+  assert.equal(evaluated.bodies.length, 1);
+  assert.equal(evaluated.bodies[0].cylindricalWrap?.height, 4);
+  assert.ok(Math.abs((evaluated.bodies[0].cylindricalWrap?.factor ?? 0) - 1.4) < 1e-12);
+  assert.ok(evaluated.bodies[0].volume! > Math.PI * 100 * 30);
+  assert.ok(evaluated.bodies[0].centroid![0] > 25 && evaluated.bodies[0].centroid![1] > 12);
+
+  // Strict B-rep check on kernel output.
+  const snap = evaluateCadPart(toPartDocument(builtDoc));
+  assert.equal(checkBrep(snap.outputs[0].brep, { strict: true }).valid, true);
+
+  // History edit changes height from 4 to 16 (> radius) while preserving signatures.
+  const editor = editCommand(2, builtDoc.nodes)!;
+  const editCtx: Ctx = { ...offCtx, doc: builtDoc, bodies: evaluated.bodies };
+  const editedDoc = editor.build!(editCtx, { height: '16', u0: '0.15' });
+  const editedEval = evaluateDoc(editedDoc, 2);
+  assert.ok(editedEval.ok, editedEval.ok ? '' : editedEval.error.detail);
+  assert.ok(editedEval.bodies[0].volume! > evaluated.bodies[0].volume!);
+
+  // Negative-XY off-axis cylinder works too (both half-wall Y centroids negative).
+  const negAxis = part('neg-axis').cylinder({ r: 8, h: 20, x: -35, y: -40 }).cylindricalWrap(positiveWall, { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.8, height: 3 });
+  const negEval = evaluateDoc(negAxis.doc, 3);
+  assert.ok(negEval.ok, negEval.ok ? '' : negEval.error.detail);
+  assert.ok(negEval.bodies[0].centroid![0] > -35 && negEval.bodies[0].centroid![1] > -40);
+
+  // Downstream consumption: move + boolean subtract + export + Save/Open round-trip.
+  const withDownstream = made.moved(Location.at([10, -5, 2]));
+  const downEval = evaluateDoc(withDownstream.doc, 4);
+  assert.ok(downEval.ok, downEval.ok ? '' : downEval.error.detail);
+  assert.ok(Math.abs(downEval.bodies[0].volume! - evaluated.bodies[0].volume!) < 1e-6);
+  assert.ok(Math.abs(downEval.bodies[0].centroid![0] - (evaluated.bodies[0].centroid![0] + 10)) < 1e-6);
+  const cut = withDownstream.subtract(p => p.box({ w: 6, d: 6, h: 40, x: 35, y: 7, z: -5 }));
+  const cutEval = evaluateDoc(cut.doc, 5);
+  assert.ok(cutEval.ok, cutEval.ok ? '' : cutEval.error.detail);
+  assert.ok(Math.abs(cutEval.bodies[0].volume! - (evaluated.bodies[0].volume! - 6 * 6 * 30)) < 1e-5);
+  const downSnap = evaluateCadPart(toPartDocument(cut.doc));
+  assert.equal(checkBrep(downSnap.outputs[0].brep, { strict: true }).valid, true);
+  assert.ok(exportStep(downSnap.outputs[0].brep).includes('END-ISO-10303-21;'));
+  assert.ok(exportStl(downSnap.outputs[0]).byteLength > 84);
+
+  // Save + fresh Open round-trip preserves off-axis arbitrary-height wrap + downstream move + boolean.
+  const encoded = encodeStudioFile(cut.doc);
+  const opened = await readStudioFile(encoded);
+  assert.ok('doc' in opened, JSON.stringify(opened));
+  assert.deepEqual(opened.doc, cut.doc);
+  const reopenedEval = evaluateDoc(opened.doc, 6);
+  assert.ok(reopenedEval.ok, reopenedEval.ok ? '' : reopenedEval.error.detail);
+  assert.ok(Math.abs(reopenedEval.bodies[0].volume! - cutEval.bodies[0].volume!) < 1e-6);
 });

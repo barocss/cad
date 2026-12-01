@@ -150,21 +150,22 @@ chosen; the existing search words and shortcuts remain available.
 
 ### Cylindrical wrap
 
-Select an original upright cylinder wall and choose **Cylindrical wrap**. This first profile adds
-one rectangular pad to the first native quarter of the original +Y half. The cylinder must be
-centered on the world Z axis. The selected display wall keeps its usual merged appearance;
+Select an original upright cylinder wall and choose **Cylindrical wrap**. This profile adds
+one rectangular pad to the first native quarter of the original +Y half on an upright cylinder
+at any XY center. The selected display wall keeps its usual merged appearance;
 the feature stores the individual original half and its reference signature.
 
 Set **U start (native)** and **U end (native)** with `0 < start < end < 0.5`. Set
 **V start (native)** and **V end (native)** with `0 < start < end < 1`. These are the original
-surface parameters. **Height (must equal radius)** must equal the authored cylinder radius.
-Preview the pad, then Apply. Edit its bounds from History; Undo/Redo and Save/Open retain the
-same recipe and individual face reference.
+surface parameters. Set **Height** to any positive value within the modeling range.
+Preview the pad, then Apply. Edit its bounds or height from History; Undo/Redo and Save/Open
+retain the same recipe and individual face reference.
 
 The reported mass uses the closed wrap reference. Surface joins retain the model tolerance.
-This profile has no holes, text or engraving. Later consuming features and uncertified native
-SI inertia exports are refused. A saved document rebuilds the evaluated mass provider when it
-opens; a copied output alone does not carry that provider.
+This profile has no holes, text or engraving. Downstream features (transforms, booleans, holes,
+fillets and exports) can consume the resulting solid; uncertified native SI inertia exports
+remain refused. A saved document rebuilds the evaluated mass provider when it opens; a copied
+output alone does not carry that provider.
 
 ![Editing a reopened cylindrical wrap in Studio at 1024 by 768 pixels](/shots/studio/cylindrical-wrap.png)
 

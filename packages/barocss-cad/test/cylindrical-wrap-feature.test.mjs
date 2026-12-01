@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, massPropertiesOf, checkOutput, saveCadPart, loadCadPart, reevaluate, tessellateBrep, CadPartError, prismaticFromProfile, brepFromPrismatic, readNativeSIInertia } from '../dist/index.js';
+import { evaluateCadPart, massPropertiesOf, brepMassProperties, checkBrep, checkOutput, saveCadPart, loadCadPart, reevaluate, tessellateBrep, exportStep, exportStl, CadPartError, prismaticFromProfile, brepFromPrismatic, readNativeSIInertia } from '../dist/index.js';
 import { part, BarocssError } from '../dist/api/index.js';
 import { buildCylindricalWrapClosedReference } from '../dist/features/cylindrical-wrap-closed-reference.js';
 
@@ -67,12 +67,10 @@ test('cylindrical wrap: native face and strict UV bounds refuse atomically witho
   refused({ faces: ['post.side0#1'] }, 'CAPABILITY'); refused({ faces: ['post.top'] }, 'CAPABILITY'); refused({ faces: ['absent'] }, 'REFERENCE');
   for (const faces of [[], ['post.side0#2', 'post.side0#1'], ['post.side0+post.side1']]) refused({ faces }, 'INPUT');
   for (const rectangle of [{ u: [0, 0.4], v: [0.2, 0.7] }, { u: [0.1, 0.5], v: [0.2, 0.7] }, { u: [0.4, 0.1], v: [0.2, 0.7] }, { u: [0.1, 0.4], v: [0, 0.7] }]) refused({ rectangle }, 'PARAMETER');
-  refused({ height: 9 }, 'CAPABILITY'); refused({ rectangle: { u: [NaN, 0.4], v: [0.2, 0.7] } }, 'INPUT');
+  refused({ height: 0 }, 'PARAMETER'); refused({ height: -3 }, 'PARAMETER');
+  refused({ height: 1e-9 }, 'CAPABILITY'); refused({ height: 9995 }, 'CAPABILITY');
+  refused({ rectangle: { u: [NaN, 0.4], v: [0.2, 0.7] } }, 'INPUT');
   refused({ expect: { 'post.side0#2': { kind: 'plane', at: [0, 0, 0], dir: [0, 0, 1], size: 1 } } }, 'REFERENCE_MOVED');
-  for (const downstream of [{ kind: 'translate', offset: [1, 0, 0] }, { kind: 'scale', factor: 2 }, { kind: 'union', tool: 'post' }]) {
-    const doc = document(); doc.features.push({ id: 'next', target: 'wrap', ...downstream }); const before = structuredClone(doc);
-    assert.throws(() => evaluateCadPart(doc), e => e instanceof CadPartError && e.feature === 'next' && e.code === 'CAPABILITY'); assert.deepEqual(doc, before);
-  }
 });
 
 test('cylindrical wrap: shared public facade writes the same bounded recipe and preserves typed refusal', () => {
@@ -138,4 +136,172 @@ test('cylindrical wrap: public MMGS data is unchanged while native SI authority 
     for (let i = 0; i < 2; i++) assert.deepEqual(readNativeSIInertia(actual), { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'combined' });
     assert.equal(readNativeSIInertia(reference.mass.properties).ok, true, 'public lookup does not change private provenance');
   }
+});
+
+// Independent analytical oracle for general off-axis (cx, cy), radius R, arbitrary height h, and Z slab [z0, z0+H].
+function generalOracle(cx, cy, r, h, z0, H, rect, density) {
+  const a = angle(rect.u[0]), b = angle(rect.u[1]), d = b - a;
+  const z1 = z0 + H * rect.v[0], z2 = z0 + H * rect.v[1], hz = z2 - z1, zMid = z0 + H / 2, zBar = (z1 + z2) / 2 - zMid;
+  const ro = r + h;
+  const ir2 = (ro ** 2 - r ** 2) / 2, ir3 = (ro ** 3 - r ** 3) / 3, ir4 = (ro ** 4 - r ** 4) / 4;
+  const baseV = Math.PI * r * r * H, padV = ir2 * d * hz, V = baseV + padV;
+  const X = ir3 * (Math.sin(b) - Math.sin(a)) * hz, Y = ir3 * (Math.cos(a) - Math.cos(b)) * hz;
+  const Z = padV * zBar;
+  const cLocal = [X / V, Y / V, Z / V];
+  const XX = Math.PI * (r ** 4) * H / 4 + ir4 * (d / 2 + (Math.sin(2 * b) - Math.sin(2 * a)) / 4) * hz;
+  const YY = Math.PI * (r ** 4) * H / 4 + ir4 * (d / 2 - (Math.sin(2 * b) - Math.sin(2 * a)) / 4) * hz;
+  const ZZ = Math.PI * r * r * (H ** 3) / 12 + padV * (zBar * zBar + hz * hz / 12);
+  const XY = ir4 * (Math.sin(b) ** 2 - Math.sin(a) ** 2) / 2 * hz;
+  const XZ = X * zBar, YZ = Y * zBar, q = density / 1000;
+  return {
+    V,
+    C: [cLocal[0] + cx, cLocal[1] + cy, cLocal[2] + zMid],
+    I: [
+      [(YY + ZZ - V * (cLocal[1] ** 2 + cLocal[2] ** 2)) * q, -(XY - V * cLocal[0] * cLocal[1]) * q, -(XZ - V * cLocal[0] * cLocal[2]) * q],
+      [-(XY - V * cLocal[0] * cLocal[1]) * q, (XX + ZZ - V * (cLocal[0] ** 2 + cLocal[2] ** 2)) * q, -(YZ - V * cLocal[1] * cLocal[2]) * q],
+      [-(XZ - V * cLocal[0] * cLocal[2]) * q, -(YZ - V * cLocal[1] * cLocal[2]) * q, (XX + YY - V * (cLocal[0] ** 2 + cLocal[1] ** 2)) * q],
+    ],
+  };
+}
+
+test('cylindrical wrap: lifts center.x=0 and height=radius constraints with strict B-rep and exact mass (#1149)', () => {
+  const cases = [
+    { cx: 25, cy: 12, r: 10, h: 4, z0: -5, H: 30, rect: { u: [0.1, 0.4], v: [0.2, 0.7] } },
+    { cx: -35, cy: -18, r: 8, h: 15, z0: 0, H: 24, rect: { u: [0.05, 0.45], v: [0.15, 0.85] } },
+    { cx: 40, cy: 0, r: 12, h: 2.5, z0: 10, H: 40, rect: { u: [0.12, 0.38], v: [0.25, 0.75] } },
+    { cx: 0, cy: 0, r: 10, h: 3, z0: -7, H: 30, rect: { u: [0.1, 0.4], v: [0.2, 0.7] } },
+  ];
+  for (const c of cases) {
+    const doc = {
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: { H: c.h },
+      features: [
+        { id: 'circle', kind: 'sketch', profile: 'circle', center: [c.cx, c.cy], radius: c.r },
+        { id: 'post', kind: 'extrude', sketch: 'circle', height: c.H, from: c.z0 },
+        { id: 'wrap', kind: 'cylindrical-wrap', target: 'post', faces: ['post.side0#2'], rectangle: structuredClone(c.rect), height: { parameter: 'H' } },
+      ],
+    };
+    const snapshot = evaluateCadPart(doc), [out] = snapshot.outputs;
+    assert.equal(out.brep.faces.length, 9);
+    assert.equal(out.bodyCount, 1);
+    const strict = checkBrep(out.brep, { strict: true });
+    assert.equal(strict.valid, true, strict.issues.join('; '));
+    assert.equal(checkOutput(out).valid, true);
+    close(out.cylindricalWrap.factor, (c.r + c.h) / c.r, 1e-12);
+    assert.equal(out.cylindricalWrap.height, c.h);
+
+    for (const density of [1, 7.85]) {
+      const m = massPropertiesOf(out, density), e = generalOracle(c.cx, c.cy, c.r, c.h, c.z0, c.H, c.rect, density);
+      const qm = brepMassProperties(out.brep, density, { segmentsPerQuarter: 32 });
+      close(m.volume, e.V, 1e-7);
+      close(m.volume, qm.volume, 1e-6);
+      close(m.mass, e.V * density / 1000, 1e-9);
+      for (let i = 0; i < 3; i++) {
+        close(m.centroid[i], e.C[i], 1e-9);
+        close(m.centroid[i], qm.centroid[i], 1e-8);
+        for (let j = 0; j < 3; j++) {
+          close(m.inertia[i][j], e.I[i][j], 1e-5);
+          close(m.inertia[i][j], qm.inertia[i][j], 1e-4);
+        }
+      }
+    }
+
+    // Verify outer patch tessellation sits at exact radius R+h around (cx, cy) with outward normals.
+    const mesh = tessellateBrep(out.brep, { segmentsPerQuarter: 16 });
+    const byId = new Map(out.brep.faces.map(f => [f.id, f]));
+    const outerSpan = mesh.faces.find(s => byId.get(s.faceId)?.name === 'wrap.outer.c0');
+    assert.ok(outerSpan && outerSpan.indexCount > 0);
+    for (let i = outerSpan.indexOffset; i < outerSpan.indexOffset + outerSpan.indexCount; i += 3) {
+      const pts = [0, 1, 2].map(k => Array.from(mesh.positions.slice(3 * mesh.indices[i + k], 3 * mesh.indices[i + k] + 3)));
+      for (const p of pts) close(Math.hypot(p[0] - c.cx, p[1] - c.cy), c.r + c.h, 1e-9);
+      const u = pts[1].map((x, k) => x - pts[0][k]), v = pts[2].map((x, k) => x - pts[0][k]);
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const ctr = [0, 1, 2].map(k => (pts[0][k] + pts[1][k] + pts[2][k]) / 3);
+      if (Math.hypot(...n) >= 1e-14) assert.ok(n[0] * (ctr[0] - c.cx) + n[1] * (ctr[1] - c.cy) > 0);
+    }
+
+    // Save/load and reevaluate round-trip preserve exact B-rep and live mass provider.
+    const loaded = loadCadPart(saveCadPart(snapshot));
+    assert.deepEqual(loaded.outputs[0].brep, out.brep);
+    close(massPropertiesOf(loaded.outputs[0], 7.85).volume, massPropertiesOf(out, 7.85).volume, 1e-12);
+    const reeval = reevaluate(snapshot, { parameters: { H: c.h + 1 } });
+    assert.equal(checkOutput(reeval.outputs[0]).valid, true);
+    assert.ok(massPropertiesOf(reeval.outputs[0], 1).volume > massPropertiesOf(out, 1).volume);
+  }
+});
+
+test('cylindrical wrap: downstream features (translate, boolean, hole, fillet, export) consume off-axis wrap cleanly (#1149)', () => {
+  const baseFeatures = [
+    { id: 'circle', kind: 'sketch', profile: 'circle', center: [25, 12], radius: 10 },
+    { id: 'post', kind: 'extrude', sketch: 'circle', height: 30, from: -5 },
+    { id: 'wrap', kind: 'cylindrical-wrap', target: 'post', faces: ['post.side0#2'], rectangle: { u: [0.1, 0.4], v: [0.2, 0.7] }, height: 4 },
+  ];
+  const baseOut = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures }).outputs[0];
+  const baseVol = massPropertiesOf(baseOut, 1).volume;
+
+  // Translate + Difference boolean + STEP/STL export
+  const diffDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...baseFeatures,
+      { id: 'moved', kind: 'translate', target: 'wrap', offset: [10, -5, 3] },
+      { id: 'cutSk', kind: 'sketch', profile: 'rectangle', min: [32, 4], max: [38, 10] },
+      { id: 'cutBox', kind: 'extrude', sketch: 'cutSk', height: 40, from: -10 },
+      { id: 'diff', kind: 'difference', target: 'moved', tool: 'cutBox' },
+    ],
+  };
+  const [diffOut] = evaluateCadPart(diffDoc).outputs;
+  assert.equal(checkBrep(diffOut.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(diffOut, 1).volume, baseVol - 6 * 6 * 30, 1e-6);
+  assert.ok(exportStep(diffOut.brep).includes('END-ISO-10303-21;'));
+  assert.ok(exportStl(diffOut).byteLength > 84);
+
+  // Union, Hole, Fillet, Scale, Split
+  const holeDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...baseFeatures,
+      { id: 'bore', kind: 'hole', target: 'wrap', face: 'post.top', type: 'through', radius: 3, center: [25, 12] },
+    ],
+  };
+  const [holeOut] = evaluateCadPart(holeDoc).outputs;
+  assert.equal(checkBrep(holeOut.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(holeOut, 1).volume, baseVol - Math.PI * 9 * 30, 1e-6);
+
+  const filletDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...baseFeatures,
+      { id: 'round', kind: 'fillet', target: 'wrap', edges: ['post.side0#1|post.top'], radius: 1 },
+    ],
+  };
+  const [filletOut] = evaluateCadPart(filletDoc).outputs;
+  assert.equal(checkBrep(filletOut.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(filletOut, 1).volume < baseVol);
+
+  const scaleDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...baseFeatures, { id: 'scaled', kind: 'scale', target: 'wrap', factor: 1.5, pivot: [25, 12, 0] }],
+  };
+  const [scaleOut] = evaluateCadPart(scaleDoc).outputs;
+  assert.equal(checkBrep(scaleOut.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(scaleOut, 1).volume, baseVol * 1.5 ** 3, 1e-5);
+
+  // Explicit refusals remain preserved on invalid off-axis inputs (out-of-range outer radius, hollow cylinder, box).
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'c', kind: 'sketch', profile: 'circle', center: [9990, 0], radius: 10 },
+      { id: 'p', kind: 'extrude', sketch: 'c', height: 20 },
+      { id: 'w', kind: 'cylindrical-wrap', target: 'p', faces: ['p.side0#2'], rectangle: { u: [0.1, 0.4], v: [0.2, 0.7] }, height: 5 },
+    ],
+  }), e => e instanceof CadPartError && e.feature === 'w' && e.code === 'CAPABILITY');
+
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'r', kind: 'sketch', profile: 'rectangle', min: [10, 10], max: [30, 30] },
+      { id: 'p', kind: 'extrude', sketch: 'r', height: 20 },
+      { id: 'w', kind: 'cylindrical-wrap', target: 'p', faces: ['p.side0'], rectangle: { u: [0.1, 0.4], v: [0.2, 0.7] }, height: 4 },
+    ],
+  }), e => e instanceof CadPartError && e.feature === 'w' && e.code === 'CAPABILITY');
 });

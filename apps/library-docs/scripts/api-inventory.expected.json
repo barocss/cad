@@ -533,7 +533,7 @@
       "CutListError [type+value]": "import,types|src/frame-sheet/frame-cutlist.ts:class|XR5ZG47ZMW9nEs0hMtLoFMi67hSVlLziSh_RffIVcaE",
       "CutPiece [type]": "import,types|src/frame-sheet/frame-cutlist.ts:interface|CfzCmT-TtHWRLKQ9ej1LGgvRL9ZGPAWibYGdYiGE4xk",
       "CutRow [type]": "import,types|src/frame-sheet/frame-cutlist.ts:interface|5u0Olnk_v9-s68zawgJq9pCqTdpaeaXc9NS29P5VFAI",
-      "CylindricalWrapReport [type]": "import,types|src/features/cylindrical-wrap-feature.ts:interface|JmXxyASFPszAztsQga2VVuhEXk_P5YGpn12q4wh8_xg",
+      "CylindricalWrapReport [type]": "import,types|src/features/cylindrical-wrap-feature.ts:interface|h9XpW4UFBuH7lgkwZhnJdx2IOK-YP57i1jvmANQ3OLc",
       "DEFAULT_REPAIR [value]": "import,types|src/mesh/mesh-repair.ts:const|AiGt5bvgL-lmRDzfTDq1IXy4-UO0NZKXMWEbhAKrT6k",
       "DXF_WRITER_VERSION [value]": "import,types|src/io/dxf-writer.ts:const|FuV20iAwfORjZrCWFTF5tdW845cmZLQkaXu8BTunwnk",
       "DecimateOptions [type]": "import,types|src/mesh/mesh-decimate.ts:interface|7gi-cCdN22TQHeyaamssOZE0-I9W1SQoma9i9NDgubA",

@@ -273,7 +273,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   const node = at.ref ? doc.nodes[at.ref.node] : undefined, sheet = o.sheet ? sheetOf(o) : null;
   const notes: NonNullable<BodyResult['notes']> = [
     ...(libNotes ?? []),
-    ...(o.cylindricalWrap ? [{ text: 'Wrap mass uses the closed reference. Surface joins follow the model tolerance. Further features are not supported for this wrap yet.' }] : []),
+    ...(o.cylindricalWrap ? [{ text: 'Wrap mass uses the closed reference. Surface joins follow the model tolerance.' }] : []),
     ...(o.band ? [{ text: o.band.note }] : []),
     ...(o.gear ? [...gearNotes(o.gear), ...meshNotes(o.gearPlacement)] : []),
     ...(o.internalGear ? internalGearNotes(o.internalGear, node) : []),
