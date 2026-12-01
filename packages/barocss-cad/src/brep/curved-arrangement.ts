@@ -211,9 +211,9 @@ export const pointInPolygon = (p: XY, poly: readonly XY[]): boolean => {
 
 /** Whether every one of a's CURVE_SAMPLES + 1 samples lies within eps of b (its middle and ends looked at first). */
 function liesAlong(a: CurveSegment2, b: CurveSegment2, eps: number): boolean {
-  for (const u of LIES_ALONG_FIRST) { const p = segAt(a, u); if (surelyOff(b, p, eps) || segDistance(b, p) > eps) return false; }
+  for (const u of LIES_ALONG_FIRST) { const p = segAt(a, u); if (!pointWithinSeg(b, p, eps)) return false; }
   const ps = a.kind === 'curve' ? samplesOf(a) : polyline(a, CURVE_SAMPLES);
-  for (const p of ps) if (surelyOff(b, p, eps) || segDistance(b, p) > eps) return false;
+  for (let i = 0; i < ps.length; i++) if (!pointWithinSeg(b, ps[i], eps)) return false;
   return true;
 }
 let _gnDx = 0, _gnDy = 0, _gnD2 = 0;
@@ -292,6 +292,54 @@ function nearerChords(ps: readonly XY[], p: XY, d2: number): number[] {
     if (d < d2) out.push({ k, d });
   }
   return out.sort((x, y) => x.d - y.d).map(x => x.k);
+}
+/** Exact IEEE-754 equivalent of `Math.hypot(dx, dy) <= eps`, avoiding libm hypot outside the 1e-10 boundary band. */
+function hypotWithin(dx: number, dy: number, eps: number): boolean {
+  if (dx === 0 && dy === 0) return eps >= 0;
+  const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+  if (ax > eps || ay > eps) return false;
+  if (eps > 1e-100 && eps < 1e100) {
+    const d2 = dx * dx + dy * dy, eps2 = eps * eps;
+    if (d2 < eps2 * 0.9999999999) return true;
+    if (d2 > eps2 * 1.0000000001) return false;
+  }
+  return Math.hypot(dx, dy) <= eps;
+}
+/** Exact equivalent of `!surelyOff(s, [px, py], eps) && segDistance(s, [px, py]) <= eps` with conservative AABB/annulus culling. */
+function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: number, pt?: XY): boolean {
+  if (s.kind === 'line') {
+    const ax = s.a[0], ay = s.a[1], bx = s.b[0], by = s.b[1];
+    const pad = eps * (1 + 1e-9) + 1e-12 * (Math.abs(ax) + Math.abs(bx) + Math.abs(ay) + Math.abs(by));
+    if ((ax > px + pad && bx > px + pad) || (ax < px - pad && bx < px - pad)) return false;
+    if ((ay > py + pad && by > py + pad) || (ay < py - pad && by < py - pad)) return false;
+    const dx = bx - ax, dy = by - ay;
+    const u = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
+    return hypotWithin(ax + dx * u - px, ay + dy * u - py, eps);
+  }
+  if (s.kind === 'arc') {
+    const cx = s.c[0], cy = s.c[1], r = s.r;
+    const dx = px - cx, dy = py - cy;
+    if (r >= 0) {
+      const pad = eps * (1 + 1e-9) + 1e-12 * (Math.abs(px) + Math.abs(py) + r);
+      const outer = r + pad, d2 = dx * dx + dy * dy;
+      if (d2 > outer * outer) return false;
+      if (r > pad) { const inner = r - pad; if (d2 < inner * inner) return false; }
+    }
+    const dir = Math.sign(s.sweep), w = Math.abs(s.sweep);
+    let dt = (Math.atan2(dy, dx) - s.t0) * dir;
+    dt = ((dt % TWO_PI) + TWO_PI) % TWO_PI;
+    if (dt > w && TWO_PI - dt < dt - w) dt -= TWO_PI;
+    const u = Math.min(1, Math.max(0, dt / w));
+    const t = s.t0 + s.sweep * u;
+    return hypotWithin(cx + r * Math.cos(t) - px, cy + r * Math.sin(t) - py, eps);
+  }
+  const { lo, hi } = samples(s);
+  if (px < lo[0] - eps || py < lo[1] - eps || px > hi[0] + eps || py > hi[1] + eps) return false;
+  paramOf(s, pt ?? [px, py]);
+  return hypotWithin(_gnDx, _gnDy, eps);
+}
+function pointWithinSeg(s: CurveSegment2, p: XY, eps: number): boolean {
+  return pointWithinSegXY(s, p[0], p[1], eps, p);
 }
 /** Distance from p to the segment (scalar fast paths avoid temporary [x, y] allocations). */
 export function segDistance(s: CurveSegment2, p: XY): number {
@@ -408,27 +456,25 @@ function crossesAt(s: CurveSegment2, t: CurveSegment2, u: number, v: number, eps
   const da = (tx * (a[1] - Q[1]) - ty * (a[0] - Q[0])) / l, db = (tx * (b[1] - Q[1]) - ty * (b[0] - Q[0])) / l;
   return Math.abs(da) > eps && Math.abs(db) > eps && (da > 0) !== (db > 0);
 }
+function pushIntersectionEnds(s: CurveSegment2, t: CurveSegment2, eps: number, out: XY[]): void {
+  const s0 = segStart(s), s1 = segEnd(s), t0 = segStart(t), t1 = segEnd(t);
+  if (pointWithinSeg(t, s0, eps) && pointWithinSeg(s, s0, eps)) out.push(s0);
+  if (pointWithinSeg(t, s1, eps) && pointWithinSeg(s, s1, eps)) out.push(s1);
+  if (pointWithinSeg(s, t0, eps) && pointWithinSeg(t, t0, eps)) out.push(t0);
+  if (pointWithinSeg(s, t1, eps) && pointWithinSeg(t, t1, eps)) out.push(t1);
+}
 export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: number, graze = false): XY[] {
-  const out: XY[] = [], on = (x: CurveSegment2, p: XY) => !surelyOff(x, p, eps) && segDistance(x, p) <= eps;
-  const push = (p: XY) => { if (on(s, p) && on(t, p)) out.push(p); };
-  // (Each end is tested against the other segment first: it lies on its own nearly always, and the other test — a general
-  // curve's nearest-point search — mostly fails at once. The same points, in the same order: K13, D242.)
-  const ends = () => {
-    const s0 = segStart(s), s1 = segEnd(s), t0 = segStart(t), t1 = segEnd(t);
-    if (on(t, s0) && on(s, s0)) out.push(s0);
-    if (on(t, s1) && on(s, s1)) out.push(s1);
-    push(t0);
-    push(t1);
-  };
+  const out: XY[] = [];
   if (s.kind === 'curve' || t.kind === 'curve') {
     // (One lying along the other — every one of its 65 samples within eps of it: a contact curve cut twice, from the face
     // that made it and from a coincident face's boundary — shares with it only the ends of their run. The search below
     // found points all along such a pair, each tested for a touch by walking the rest of the curve, and overlapEnds then
     // dropped them all: 93 % of a face-fillet restore's arrangement time, for the same points within eps.)
-    if (liesAlong(s, t, eps) || liesAlong(t, s, eps)) { ends(); return overlapEnds(s, t, out, eps); }
+    if (liesAlong(s, t, eps) || liesAlong(t, s, eps)) { pushIntersectionEnds(s, t, eps, out); return overlapEnds(s, t, out, eps); }
     // Polyline crossings refined by Newton's method on A(u) − B(v) = 0.
-    const n = (x: CurveSegment2) => x.kind === 'line' ? 1 : x.kind === 'curve' ? CURVE_SAMPLES : Math.max(4, Math.ceil(Math.abs(x.sweep) / (Math.PI / 32)));
-    const ns = n(s), nt = n(t), A0 = polyline(s, ns), B0 = polyline(t, nt);
+    const ns = s.kind === 'line' ? 1 : s.kind === 'curve' ? CURVE_SAMPLES : Math.max(4, Math.ceil(Math.abs(s.sweep) / (Math.PI / 32)));
+    const nt = t.kind === 'line' ? 1 : t.kind === 'curve' ? CURVE_SAMPLES : Math.max(4, Math.ceil(Math.abs(t.sweep) / (Math.PI / 32)));
+    const A0 = polyline(s, ns), B0 = polyline(t, nt);
     // (`graze`, a curve against a line: the curve's signed distance from the line, on its polyline with each chord within
     // its own length of the line cut in eighths, bisected at each change of sign. The curve can cross the line twice
     // inside one chord — a shallow graze of 10 µm over 0.6 mm, 1 µm over 0.16 mm, crossing at 3e-5 rad — where the
@@ -436,8 +482,9 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
     if (graze && (s.kind === 'line') !== (t.kind === 'line')) {
       const curve = s.kind === 'line' ? t : s, line = (s.kind === 'line' ? s : t) as Extract<CurveSegment2, { kind: 'line' }>;
       const R = grazePolyline(curve, curve === s ? A0 : B0, curve === s ? ns : nt, line);
-      for (const p of grazeCrossings(curve, line, R, eps)) push(p);
-      ends(); return overlapEnds(s, t, out, eps);
+      const gc = grazeCrossings(curve, line, R, eps);
+      for (let i = 0; i < gc.length; i++) { const p = gc[i]; if (pointWithinSeg(s, p, eps) && pointWithinSeg(t, p, eps)) out.push(p); }
+      pushIntersectionEnds(s, t, eps, out); return overlapEnds(s, t, out, eps);
     }
     const A = A0, B = B0;
     // Precompute 0.26-padded chord AABBs of B to reject >98% of non-overlapping chord pairs with zero allocations.
@@ -468,7 +515,7 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
         for (let it = 0; it < 30; it++) {
           const P = segAt(s, u), Q = segAt(t, v), fx = P[0] - Q[0], fy = P[1] - Q[1], h = 1e-7;
           // (Started at an end that already meets the other segment, it stays there: the end is the point.)
-          if (it === 0 && (u === 1 || v === 1) && Math.hypot(fx, fy) <= eps) break;
+          if (it === 0 && (u === 1 || v === 1) && hypotWithin(fx, fy, eps)) break;
           // (At a segment's end the difference is taken back from it: forward, it was taken at the end itself and came out
           // zero, and Newton stopped before its first step — a crossing just inside the end, the chords meeting past it, was
           // lost. L4 fuzz 20261026 #184, D259.)
@@ -486,33 +533,56 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
         // (Found from an end — searched on from it since D259 — a point counts only where the two cross: a near-tangent
         // touch beside an end, as a fillet's section along its wall, was a point the search from there never reached.)
         if (fromEnd && u !== 1 && v !== 1 && !crossesAt(s, t, u, v, eps)) continue;
-        if (Math.hypot(P[0] - Q[0], P[1] - Q[1]) <= eps) { const m: XY = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2]; if (!out.some(o => Math.hypot(o[0] - m[0], o[1] - m[1]) <= eps) && !touchOfEnd(s, t, u, m, eps) && !touchOfEnd(t, s, v, m, eps)) push(m); }
+        if (hypotWithin(P[0] - Q[0], P[1] - Q[1], eps)) {
+          const m: XY = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2];
+          let dup = false;
+          for (let oi = 0; oi < out.length; oi++) { if (hypotWithin(out[oi][0] - m[0], out[oi][1] - m[1], eps)) { dup = true; break; } }
+          if (!dup && !touchOfEnd(s, t, u, m, eps) && !touchOfEnd(t, s, v, m, eps) && pointWithinSeg(s, m, eps) && pointWithinSeg(t, m, eps)) out.push(m);
+        }
       }
     }
-    ends(); return overlapEnds(s, t, out, eps);
+    pushIntersectionEnds(s, t, eps, out); return overlapEnds(s, t, out, eps);
   }
   if (s.kind === 'line' && t.kind === 'line') {
     const d1x = s.b[0] - s.a[0], d1y = s.b[1] - s.a[1], d2x = t.b[0] - t.a[0], d2y = t.b[1] - t.a[1], den = d1x * d2y - d1y * d2x;
     const len = Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y);
-    if (Math.abs(den) <= 1e-12 * len) { ends(); return out; } // parallel (and possibly overlapping)
+    if (Math.abs(den) <= 1e-12 * len) { pushIntersectionEnds(s, t, eps, out); return out; } // parallel (and possibly overlapping)
     const wx = t.a[0] - s.a[0], wy = t.a[1] - s.a[1], u = (wx * d2y - wy * d2x) / den;
-    push([s.a[0] + d1x * u, s.a[1] + d1y * u]); ends(); return out;
+    const ix = s.a[0] + d1x * u, iy = s.a[1] + d1y * u;
+    if (pointWithinSegXY(s, ix, iy, eps) && pointWithinSegXY(t, ix, iy, eps)) out.push([ix, iy]);
+    pushIntersectionEnds(s, t, eps, out); return out;
   }
   if (s.kind === 'arc' && t.kind === 'arc') {
     const dx = t.c[0] - s.c[0], dy = t.c[1] - s.c[1], d = Math.hypot(dx, dy);
-    if (d <= eps) { ends(); return out; } // concentric: overlap only if same radius; ends cover touching
+    if (d <= eps) { pushIntersectionEnds(s, t, eps, out); return out; } // concentric: overlap only if same radius; ends cover touching
     const a = (s.r * s.r - t.r * t.r + d * d) / (2 * d), h2 = s.r * s.r - a * a, band = 2 * eps * Math.min(s.r, t.r);
-    if (h2 < -band) { ends(); return out; }
+    if (h2 < -band) { pushIntersectionEnds(s, t, eps, out); return out; }
     const h = h2 > band ? Math.sqrt(h2) : 0, mx = s.c[0] + a * dx / d, my = s.c[1] + a * dy / d;
-    push([mx + h * dy / d, my - h * dx / d]); if (h > 0) push([mx - h * dy / d, my + h * dx / d]);
-    ends(); return out;
+    const x1 = mx + h * dy / d, y1 = my - h * dx / d;
+    if (pointWithinSegXY(s, x1, y1, eps) && pointWithinSegXY(t, x1, y1, eps)) out.push([x1, y1]);
+    if (h > 0) {
+      const x2 = mx - h * dy / d, y2 = my + h * dx / d;
+      if (pointWithinSegXY(s, x2, y2, eps) && pointWithinSegXY(t, x2, y2, eps)) out.push([x2, y2]);
+    }
+    pushIntersectionEnds(s, t, eps, out); return out;
   }
   const line = (s.kind === 'line' ? s : t) as Extract<CurveSegment2, { kind: 'line' }>, arc = (s.kind === 'arc' ? s : t) as Extract<CurveSegment2, { kind: 'arc' }>;
   const dx = line.b[0] - line.a[0], dy = line.b[1] - line.a[1], l = Math.hypot(dx, dy), ux = dx / l, uy = dy / l;
   const fx = line.a[0] - arc.c[0], fy = line.a[1] - arc.c[1], proj = fx * ux + fy * uy, dist2 = fx * fx + fy * fy - proj * proj, h2 = arc.r * arc.r - dist2;
   const band = 2 * eps * arc.r;
-  if (h2 >= -band) { const h = h2 > band ? Math.sqrt(h2) : 0; for (const sgn of h > 0 ? [-1, 1] : [0]) { const k = -proj + sgn * h; push([line.a[0] + ux * k, line.a[1] + uy * k]); } }
-  ends(); return out;
+  if (h2 >= -band) {
+    const h = h2 > band ? Math.sqrt(h2) : 0;
+    if (h > 0) {
+      const k1 = -proj - h, x1 = line.a[0] + ux * k1, y1 = line.a[1] + uy * k1;
+      if (pointWithinSegXY(s, x1, y1, eps) && pointWithinSegXY(t, x1, y1, eps)) out.push([x1, y1]);
+      const k2 = -proj + h, x2 = line.a[0] + ux * k2, y2 = line.a[1] + uy * k2;
+      if (pointWithinSegXY(s, x2, y2, eps) && pointWithinSegXY(t, x2, y2, eps)) out.push([x2, y2]);
+    } else {
+      const k0 = -proj, x0 = line.a[0] + ux * k0, y0 = line.a[1] + uy * k0;
+      if (pointWithinSegXY(s, x0, y0, eps) && pointWithinSegXY(t, x0, y0, eps)) out.push([x0, y0]);
+    }
+  }
+  pushIntersectionEnds(s, t, eps, out); return out;
 }
 
 /**
@@ -538,7 +608,7 @@ export function segmentsApart(s: CurveSegment2, t: CurveSegment2, eps: number): 
 
 type Piece = { seg: CurveSegment2; polygon: number };
 // seg runs u → v. Pieces are added in input order, so a piece shared by both operands keeps the first one's tag.
-interface Edge { u: number; v: number; seg: CurveSegment2; count: Map<number, number> }
+interface Edge { u: number; v: number; seg: CurveSegment2; c0: number; c1: number; extraCount: Map<number, number> | null }
 interface Half { from: number; to: number; edge: number; twin: number; next: number; face: number }
 
 /**
@@ -616,7 +686,7 @@ function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number): void 
     }
     if (split < 0) continue;
     const g = edges[split];
-    edges.push({ u: v, v: g.v, seg: segPart(g.seg, at, 1, p, points[g.v]), count: new Map(g.count) });
+    edges.push({ u: v, v: g.v, seg: segPart(g.seg, at, 1, p, points[g.v]), c0: g.c0, c1: g.c1, extraCount: g.extraCount ? new Map(g.extraCount) : null });
     g.seg = segPart(g.seg, 0, at, points[g.u], p); g.v = v; degree[v] += 2;
   }
 }
@@ -639,7 +709,7 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
       if (g) {
         for (let k = 0; k < g.length; k++) {
           const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
-          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+          if (hypotWithin(dx, dy, eps)) return v;
         }
         const v = points.length; points.push(p); g.push(v); return v;
       }
@@ -652,7 +722,7 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
           const g = grid.get(base + j);
           if (g) for (let k = 0; k < g.length; k++) {
             const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
-            if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+            if (hypotWithin(dx, dy, eps)) return v;
           }
         }
       }
@@ -668,7 +738,7 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
         const g = inIntGrid(cx, cy) ? grid.get((cx + GRID_BIAS) * GRID_STRIDE + (cy + GRID_BIAS)) : fallbackGrid.get(cx + ',' + cy);
         if (g) for (let k = 0; k < g.length; k++) {
           const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
-          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+          if (hypotWithin(dx, dy, eps)) return v;
         }
       }
     }
@@ -743,59 +813,159 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
   }
   // Coincident pieces share endpoints and a midpoint (within tolerance).
   const edges: Edge[] = [], edgesBetween = new Map<number, number[]>();
-  pieces.forEach((pc, i) => {
-    const params = cuts[i].map(p => ({ u: Math.min(1, Math.max(0, paramOf(pc.seg, p))), v: vid(p) })).sort((x, y) => x.u - y.u);
-    const stops: { u: number; v: number }[] = [];
-    for (const st of params) if (!stops.length || stops[stops.length - 1].v !== st.v) stops.push(st);
-    for (let k = 0; k + 1 < stops.length; k++) {
-      const s0 = stops[k], s1 = stops[k + 1]; if (s1.u - s0.u <= 0) continue;
-      const seg = segPart(pc.seg, s0.u, s1.u, points[s0.v], points[s1.v]), mid = segAt(seg, 0.5);
-      const forward = s0.v < s1.v, lo = forward ? s0.v : s1.v, hi = forward ? s1.v : s0.v;
-      const key = lo * 67108864 + hi, list = edgesBetween.get(key) ?? [];
-      let e = list.find(k => segDistance(edges[k].seg, mid) <= 4 * eps);
-      if (e === undefined) { e = edges.length; edges.push({ u: lo, v: hi, seg: forward ? seg : segReverse(seg), count: new Map() }); list.push(e); edgesBetween.set(key, list); }
-      if (pc.polygon >= 0) { const c = edges[e].count; c.set(pc.polygon, (c.get(pc.polygon) ?? 0) + (forward ? 1 : -1)); }
+  const eps4 = 4 * eps;
+  const addSubEdge = (pc: Piece, u0: number, v0: number, u1: number, v1: number) => {
+    const seg = segPart(pc.seg, u0, u1, points[v0], points[v1]);
+    const forward = v0 < v1, lo = forward ? v0 : v1, hi = forward ? v1 : v0;
+    const key = lo * 67108864 + hi;
+    let list = edgesBetween.get(key);
+    let e = -1;
+    if (list !== undefined) {
+      let mid: XY | undefined;
+      for (let li = 0; li < list.length; li++) {
+        const k = list[li], ekSeg = edges[k].seg;
+        if (seg.kind === 'line' && ekSeg.kind === 'line') { e = k; break; }
+        if (mid === undefined) mid = segAt(seg, 0.5);
+        if (pointWithinSeg(ekSeg, mid, eps4)) { e = k; break; }
+      }
     }
-  });
+    if (e < 0) {
+      e = edges.length;
+      edges.push({ u: lo, v: hi, seg: forward ? seg : segReverse(seg), c0: 0, c1: 0, extraCount: null });
+      if (list !== undefined) list.push(e);
+      else { list = [e]; edgesBetween.set(key, list); }
+    }
+    if (pc.polygon >= 0) {
+      const delta = forward ? 1 : -1, edge = edges[e];
+      if (pc.polygon === 0) edge.c0 += delta;
+      else if (pc.polygon === 1) edge.c1 += delta;
+      else {
+        let c = edge.extraCount;
+        if (!c) { c = new Map(); edge.extraCount = c; }
+        c.set(pc.polygon, (c.get(pc.polygon) ?? 0) + delta);
+      }
+    }
+  };
+  for (let i = 0; i < n; i++) {
+    const pc = pieces[i], ci = cuts[i], m = ci.length;
+    if (m === 2) {
+      const p0 = ci[0], p1 = ci[1];
+      let u0: number, u1: number;
+      if (pc.seg.kind === 'line' && (pc.seg.b[0] !== pc.seg.a[0] || pc.seg.b[1] !== pc.seg.a[1])) {
+        u0 = 0; u1 = 1;
+      } else {
+        u0 = Math.min(1, Math.max(0, paramOf(pc.seg, p0)));
+        u1 = Math.min(1, Math.max(0, paramOf(pc.seg, p1)));
+      }
+      const v0 = vid(p0), v1 = vid(p1);
+      if (v0 !== v1) {
+        if (u0 <= u1) { if (u1 - u0 > 0) addSubEdge(pc, u0, v0, u1, v1); }
+        else { if (u0 - u1 > 0) addSubEdge(pc, u1, v1, u0, v0); }
+      }
+      continue;
+    }
+    const params = new Array<{ u: number; v: number }>(m);
+    for (let k = 0; k < m; k++) {
+      const p = ci[k];
+      params[k] = { u: Math.min(1, Math.max(0, paramOf(pc.seg, p))), v: vid(p) };
+    }
+    params.sort((x, y) => x.u - y.u);
+    let prevU = params[0].u, prevV = params[0].v;
+    for (let k = 1; k < m; k++) {
+      const st = params[k];
+      if (st.v === prevV) continue;
+      if (st.u - prevU > 0) addSubEdge(pc, prevU, prevV, st.u, st.v);
+      prevU = st.u; prevV = st.v;
+    }
+  }
   if (joinEnds) joinLooseEnds(points, edges, eps);
   // Half-edges ordered by leaving tangent, then curvature (the more leftward-curving one later).
-  const half: Half[] = [];
-  edges.forEach((_, i) => { half.push({ from: edges[i].u, to: edges[i].v, edge: i, twin: 2 * i + 1, next: -1, face: -1 }, { from: edges[i].v, to: edges[i].u, edge: i, twin: 2 * i, next: -1, face: -1 }); });
-  const leaving = (h: Half) => {
-    const s = h.from === edges[h.edge].u ? edges[h.edge].seg : segReverse(edges[h.edge].seg);
-    // Angles in (−π + 1e−12, π + 1e−12] so a direction along −x has one reading.
-    const norm = (a: number) => a <= -Math.PI + 1e-12 ? a + TWO_PI : a;
-    if (s.kind === 'line') return { angle: norm(Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0])), curvature: 0 };
-    if (s.kind === 'curve') {
-      const d = 1e-4, p0 = segAt(s, 0), p1 = segAt(s, d), p2 = segAt(s, 2 * d), v = [(p1[0] - p0[0]) / d, (p1[1] - p0[1]) / d], a = [(p2[0] - 2 * p1[0] + p0[0]) / (d * d), (p2[1] - 2 * p1[1] + p0[1]) / (d * d)];
-      return { angle: norm(Math.atan2(v[1], v[0])), curvature: (v[0] * a[1] - v[1] * a[0]) / Math.hypot(v[0], v[1]) ** 3 };
+  const edgeCount = edges.length, halfCount = edgeCount * 2;
+  const half = new Array<Half>(halfCount);
+  const halfAngle = new Float64Array(halfCount);
+  const halfCurv = new Float64Array(halfCount);
+  const outgoing: number[][] = new Array(points.length);
+  for (let i = 0; i < points.length; i++) outgoing[i] = [];
+  for (let i = 0; i < edgeCount; i++) {
+    const e = edges[i], u = e.u, v = e.v, h0 = 2 * i, h1 = h0 + 1;
+    half[h0] = { from: u, to: v, edge: i, twin: h1, next: -1, face: -1 };
+    half[h1] = { from: v, to: u, edge: i, twin: h0, next: -1, face: -1 };
+    outgoing[u].push(h0);
+    outgoing[v].push(h1);
+    const s = e.seg;
+    if (s.kind === 'line') {
+      const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1];
+      let a0 = Math.atan2(dy, dx); if (a0 <= -Math.PI + 1e-12) a0 += TWO_PI;
+      let a1 = Math.atan2(-dy, -dx); if (a1 <= -Math.PI + 1e-12) a1 += TWO_PI;
+      halfAngle[h0] = a0; halfCurv[h0] = 0;
+      halfAngle[h1] = a1; halfCurv[h1] = 0;
+    } else if (s.kind === 'arc') {
+      const t0 = s.t0, dir0 = Math.sign(s.sweep);
+      let a0 = Math.atan2(Math.cos(t0) * dir0, -Math.sin(t0) * dir0); if (a0 <= -Math.PI + 1e-12) a0 += TWO_PI;
+      halfAngle[h0] = a0; halfCurv[h0] = dir0 / s.r;
+      const t1 = t0 + s.sweep, dir1 = -dir0;
+      let a1 = Math.atan2(Math.cos(t1) * dir1, -Math.sin(t1) * dir1); if (a1 <= -Math.PI + 1e-12) a1 += TWO_PI;
+      halfAngle[h1] = a1; halfCurv[h1] = dir1 / s.r;
+    } else {
+      const d = 1e-4;
+      let p0 = segAt(s, 0), p1 = segAt(s, d), p2 = segAt(s, 2 * d);
+      let vx = (p1[0] - p0[0]) / d, vy = (p1[1] - p0[1]) / d;
+      let ax = (p2[0] - 2 * p1[0] + p0[0]) / (d * d), ay = (p2[1] - 2 * p1[1] + p0[1]) / (d * d);
+      let a0 = Math.atan2(vy, vx); if (a0 <= -Math.PI + 1e-12) a0 += TWO_PI;
+      halfAngle[h0] = a0; halfCurv[h0] = (vx * ay - vy * ax) / Math.hypot(vx, vy) ** 3;
+      const sr = segReverse(s);
+      p0 = segAt(sr, 0); p1 = segAt(sr, d); p2 = segAt(sr, 2 * d);
+      vx = (p1[0] - p0[0]) / d; vy = (p1[1] - p0[1]) / d;
+      ax = (p2[0] - 2 * p1[0] + p0[0]) / (d * d); ay = (p2[1] - 2 * p1[1] + p0[1]) / (d * d);
+      let a1 = Math.atan2(vy, vx); if (a1 <= -Math.PI + 1e-12) a1 += TWO_PI;
+      halfAngle[h1] = a1; halfCurv[h1] = (vx * ay - vy * ax) / Math.hypot(vx, vy) ** 3;
     }
-    const t = s.t0, dir = Math.sign(s.sweep);
-    return { angle: norm(Math.atan2(Math.cos(t) * dir, -Math.sin(t) * dir)), curvature: dir / s.r };
-  };
-  const outgoing = points.map(() => [] as number[]); half.forEach((h, i) => outgoing[h.from].push(i));
-  const keyed = half.map(leaving);
+  }
   // (Leaving along one tangent to within the data's rounding — a fillet's arc and the line it is tangent to, their
   // shared vertex moved by the vertex tolerance, the arc's tangent then off the line's by eps / r — they are ordered as
   // they lie a little way out, at δ = 10³ eps: by the chord's direction there, angle + κ δ / 2. R10.B, D99.)
   // (Angles are read from the middle of the widest gap between a vertex's directions, not from −π: a direction along
   // −x off by rounding to either side of ±π would otherwise jump to the other end of the order.)
-  const delta = 1e3 * eps, rel = new Float64Array(half.length), segLeaving = (h: number) => half[h].from === edges[half[h].edge].u ? edges[half[h].edge].seg : segReverse(edges[half[h].edge].seg);
-  for (const list of outgoing) {
-    const a = list.map(h => keyed[h].angle).sort((x, y) => x - y);
+  const delta = 1e3 * eps, rel = new Float64Array(halfCount), segLeaving = (h: number) => half[h].from === edges[half[h].edge].u ? edges[half[h].edge].seg : segReverse(edges[half[h].edge].seg);
+  const scratchAngles: number[] = [];
+  for (let oi = 0; oi < outgoing.length; oi++) {
+    const list = outgoing[oi], len = list.length;
+    if (len <= 1) continue;
+    if (len === 2) {
+      const h0 = list[0], h1 = list[1], a0 = halfAngle[h0], a1 = halfAngle[h1];
+      const loA = a0 <= a1 ? a0 : a1, hiA = a0 <= a1 ? a1 : a0;
+      const g0 = hiA - loA, g1 = loA + TWO_PI - hiA;
+      const from = g1 > g0 ? hiA + g1 / 2 : loA + g0 / 2;
+      const r0 = ((a0 - from) % TWO_PI + TWO_PI) % TWO_PI;
+      const r1 = ((a1 - from) % TWO_PI + TWO_PI) % TWO_PI;
+      const d = r0 - r1;
+      const cmp = Math.abs(d) > 1e-4 ? d : tangentOrder(segLeaving(h0), segLeaving(h1), r0, r1, from, d, halfCurv[h0], halfCurv[h1], delta);
+      if (cmp > 0) { list[0] = h1; list[1] = h0; }
+      continue;
+    }
+    scratchAngles.length = len;
+    for (let i = 0; i < len; i++) scratchAngles[i] = halfAngle[list[i]];
+    scratchAngles.sort((x, y) => x - y);
     let from = -Math.PI, gap = -1;
-    for (let i = 0; i < a.length; i++) { const g = (i + 1 < a.length ? a[i + 1] : a[0] + TWO_PI) - a[i]; if (g > gap) { gap = g; from = a[i] + g / 2; } }
-    for (const h of list) rel[h] = ((keyed[h].angle - from) % TWO_PI + TWO_PI) % TWO_PI;
-    list.sort((x, y) => { const d = rel[x] - rel[y]; return Math.abs(d) > 1e-4 ? d : tangentOrder(segLeaving(x), segLeaving(y), rel[x], rel[y], from, d, keyed[x].curvature, keyed[y].curvature, delta); });
+    for (let i = 0; i < len; i++) { const g = (i + 1 < len ? scratchAngles[i + 1] : scratchAngles[0] + TWO_PI) - scratchAngles[i]; if (g > gap) { gap = g; from = scratchAngles[i] + g / 2; } }
+    const origin = from;
+    for (let i = 0; i < len; i++) { const h = list[i]; rel[h] = ((halfAngle[h] - origin) % TWO_PI + TWO_PI) % TWO_PI; }
+    list.sort((x, y) => { const d = rel[x] - rel[y]; return Math.abs(d) > 1e-4 ? d : tangentOrder(segLeaving(x), segLeaving(y), rel[x], rel[y], origin, d, halfCurv[x], halfCurv[y], delta); });
   }
-  const pos = new Int32Array(half.length);
+  const pos = new Int32Array(halfCount);
   for (let i = 0; i < outgoing.length; i++) {
     const list = outgoing[i];
     for (let k = 0; k < list.length; k++) pos[list[k]] = k;
   }
-  for (let i = 0; i < half.length; i++) { const h = half[i], list = outgoing[h.to], k = pos[h.twin]; h.next = list[(k - 1 + list.length) % list.length]; }
+  for (let i = 0; i < halfCount; i++) { const h = half[i], list = outgoing[h.to], k = pos[h.twin]; h.next = list[(k - 1 + list.length) % list.length]; }
   const cycles: number[][] = [];
-  half.forEach((h, i) => { if (h.face >= 0) return; const c: number[] = []; let g = i; do { half[g].face = cycles.length; c.push(g); g = half[g].next; } while (g !== i && c.length <= half.length); cycles.push(c); });
+  for (let i = 0; i < halfCount; i++) {
+    if (half[i].face >= 0) continue;
+    const c: number[] = [];
+    let g = i;
+    do { half[g].face = cycles.length; c.push(g); g = half[g].next; } while (g !== i && c.length <= halfCount);
+    cycles.push(c);
+  }
   const segOfHalf = (h: number) => half[h].from === edges[half[h].edge].u ? edges[half[h].edge].seg : segReverse(edges[half[h].edge].seg);
   return { points, edges, half, cycles, segOfHalf, eps };
 }
@@ -917,9 +1087,19 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
       const h = list[hi];
       const other = faceOfHalf[half[h].twin];
       if (winding.has(other)) continue;
-      const e = edges[half[h].edge], fwd = half[h].from === e.u;
-      const nextW = new Array<number>(polygonCount);
-      for (let p = 0; p < polygonCount; p++) nextW[p] = w[p] - (e.count.get(p) ?? 0) * (fwd ? 1 : -1);
+      const e = edges[half[h].edge], sign = half[h].from === e.u ? 1 : -1;
+      let nextW: number[];
+      if (polygonCount === 1) {
+        nextW = [w[0] - e.c0 * sign];
+      } else if (polygonCount === 2) {
+        nextW = [w[0] - e.c0 * sign, w[1] - e.c1 * sign];
+      } else {
+        nextW = new Array<number>(polygonCount);
+        nextW[0] = w[0] - e.c0 * sign;
+        nextW[1] = w[1] - e.c1 * sign;
+        const ec = e.extraCount;
+        for (let p = 2; p < polygonCount; p++) nextW[p] = w[p] - (ec?.get(p) ?? 0) * sign;
+      }
       winding.set(other, nextW);
       queue.push(other);
     }
@@ -1177,7 +1357,7 @@ export function locateInRegion(p: XY, region: CurveRegion2, tolerance: number): 
       } else if (surelyOff(g, p, tolerance)) {
         continue;
       }
-      if (segDistance(g, p) <= tolerance) return 'boundary';
+      if (pointWithinSeg(g, p, tolerance)) return 'boundary';
     }
   }
   const xs = crossingsAt(rings, py);
@@ -1185,15 +1365,17 @@ export function locateInRegion(p: XY, region: CurveRegion2, tolerance: number): 
   for (let i = 0; i < xs.length; i++) if (xs[i] > px) right++;
   return (right & 1) === 1 ? 'in' : 'out';
 }
+const INTERIOR_SCAN_FS: readonly number[] = [0.5, 0.3819660112501051, 0.6180339887498949, 0.2360679774997897, 0.7639320225002103, 0.1458980337503155, 0.8541019662496845, 0.0901699437494742, 0.9098300562505258];
 /**
  * A point strictly inside a region: on a few horizontal lines through it, the exact crossings with
  * its lines and arcs (no sampling, so tangent cusps cannot fold the boundary), and the middle of the
  * widest inside interval.
  */
 export function regionInteriorPoint(region: CurveRegion2): XY | null {
-  const rings = [region.outer, ...region.holes];
+  const rings: readonly (readonly CurveSegment2[])[] = region.holes.length === 0 ? [region.outer] : [region.outer, ...region.holes];
+  const ringCount = rings.length;
   let y0 = Infinity, y1 = -Infinity;
-  for (let ri = 0; ri < rings.length; ri++) {
+  for (let ri = 0; ri < ringCount; ri++) {
     const ring = rings[ri];
     for (let gi = 0; gi < ring.length; gi++) {
       const g = ring[gi];
@@ -1218,13 +1400,15 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
   }
   // Candidates: the middles of the inside intervals on several lines; the one farthest from the boundary
   // wins (a line along an edge or through a vertex gives a candidate on the boundary, never chosen).
-  const ringBoxesList = rings.map(ringBox);
+  const ringBoxesList = new Array<readonly [number, number, number, number]>(ringCount);
+  for (let ri = 0; ri < ringCount; ri++) ringBoxesList[ri] = ringBox(rings[ri]);
+  const activeRings: (readonly CurveSegment2[])[] = [];
   let best: XY | null = null, clearance = -1;
-  for (const f of [0.5, 0.3819660112501051, 0.6180339887498949, 0.2360679774997897, 0.7639320225002103, 0.1458980337503155, 0.8541019662496845, 0.0901699437494742, 0.9098300562505258]) {
-    const y = y0 + (y1 - y0) * f;
+  for (let fi = 0; fi < INTERIOR_SCAN_FS.length; fi++) {
+    const y = y0 + (y1 - y0) * INTERIOR_SCAN_FS[fi];
     const yAbove = y + 1e-12 * (1 + Math.abs(y));
-    const activeRings: (readonly CurveSegment2[])[] = [];
-    for (let ri = 0; ri < rings.length; ri++) {
+    activeRings.length = 0;
+    for (let ri = 0; ri < ringCount; ri++) {
       const rb = ringBoxesList[ri];
       if (yAbove >= rb[1] && yAbove < rb[3]) activeRings.push(rings[ri]);
     }
@@ -1235,12 +1419,12 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
       const bound = hw + (yAbove - y) + 1e-6 * (1 + Math.abs(y) + hw);
       if (bound <= clearance) continue;
       const px = (xs[k] + xs[k + 1]) * 0.5;
-      const p: XY = [px, y];
+      let p: XY | null = null;
       // (A candidate no farther from the boundary than the best so far is dropped at once; a ring or segment
       // whose box/annulus is no nearer than the nearest bound so far is not measured.)
       let d = Infinity;
       let lim = bound;
-      scan: for (let ri = 0; ri < rings.length; ri++) {
+      scan: for (let ri = 0; ri < ringCount; ri++) {
         const rb = ringBoxesList[ri];
         const rx = rb[0] > px ? rb[0] - px : px > rb[2] ? px - rb[2] : 0;
         const ry = rb[1] > y ? rb[1] - y : y > rb[3] ? y - rb[3] : 0;
@@ -1248,23 +1432,33 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
         const ring = rings[ri];
         for (let gi = 0; gi < ring.length; gi++) {
           const g = ring[gi];
+          let sd: number;
           if (g.kind === 'line') {
             const ax = g.a[0], bx = g.b[0];
             if ((ax > px + lim && bx > px + lim) || (ax < px - lim && bx < px - lim)) continue;
             const ay = g.a[1], by = g.b[1];
             if ((ay > y + lim && by > y + lim) || (ay < y - lim && by < y - lim)) continue;
+            const dx = bx - ax, dy = by - ay;
+            const u = Math.min(1, Math.max(0, ((px - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+            const ex = ax + dx * u - px, ey = ay + dy * u - y;
+            if (Math.abs(ex) >= lim || Math.abs(ey) >= lim) continue;
+            if (lim < 1e100 && ex * ex + ey * ey > lim * lim * 1.0000000001) continue;
+            sd = Math.hypot(ex, ey);
           } else if (g.kind === 'arc') {
             const dx = px - g.c[0], dy = y - g.c[1], r = g.r;
             const outer = r + lim, d2 = dx * dx + dy * dy;
             if (d2 > outer * outer) continue;
             if (r > lim) { const inner = r - lim; if (d2 < inner * inner) continue; }
+            if (p === null) p = [px, y];
+            sd = segDistance(g, p);
           } else {
             const { lo, hi } = samples(g);
             const gx = lo[0] > px ? lo[0] - px : px > hi[0] ? px - hi[0] : 0;
             const gy = lo[1] > y ? lo[1] - y : y > hi[1] ? y - hi[1] : 0;
             if (gx * gx + gy * gy >= lim * lim) continue;
+            if (p === null) p = [px, y];
+            sd = segDistance(g, p);
           }
-          const sd = segDistance(g, p);
           if (sd < d) {
             d = sd;
             if (d <= clearance) break scan;
@@ -1272,7 +1466,7 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
           }
         }
       }
-      if (d > clearance) { clearance = d; best = p; }
+      if (d > clearance) { clearance = d; best = p ?? [px, y]; }
     }
   }
   return best;
