@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { subdBrep, subdReport, tessellateBrep, evaluateSurfaceD1, SubdError, checkBrep, brepMassProperties, brepSurfaceArea, evaluateCadPart, exportStep, importStep, evaluateSurface, outputOf, checkOutput, massPropertiesOf, encodeBinaryStl, buildBrep } from '../dist/index.js';
+import { subdBrep, subdReport, tessellateBrep, evaluateSurfaceD1, SubdError, checkBrep, brepMassProperties, brepSurfaceArea, evaluateCadPart, exportStep, importStep, evaluateSurface, outputOf, checkOutput, massPropertiesOf, encodeBinaryStl, buildBrep, booleanAnalytic, brepFromPrismatic, prismaticFromProfile } from '../dist/index.js';
 import { openEdges } from '../scripts/rb/stages.mjs';
 import { tessellateBrepWithParameters } from '../dist/brep/brep-tessellate.js';
 
@@ -473,4 +473,143 @@ test('Issue #1201: tessellateBrep guards against directly folded NURBS surfaces 
   }
   const faces = Array.from({ length: 6 }, (_, k) => [0, 1 + 2 * k, 1 + (2 * k + 1) % 12, 1 + (2 * k + 2) % 12]);
   assert.throws(() => subdBrep({ positions, faces }), e => e instanceof SubdError && e.code === 'CAPABILITY');
+});
+
+// ---- Issue #1202: coplanar double-knot creased SubD caps in holes, Booleans, and oblique splits ----
+function creasedTopCubeCage(size = 20) {
+  const base = boxCage(size, size, size, 1);
+  const topIdx = base.faces.findIndex(f => f.every(v => base.positions[3 * v + 2] === size));
+  const tf = base.faces[topIdx];
+  return {
+    ...base,
+    creases: [[tf[0], tf[1]], [tf[1], tf[2]], [tf[2], tf[3]], [tf[3], tf[0]]],
+  };
+}
+
+function evalPartStrict(cage, extraFeatures) {
+  const targetId = extraFeatures.at(-1).id;
+  const snap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [{ id: 's', kind: 'subd', cage }, ...extraFeatures],
+    outputs: [targetId],
+  });
+  return snap.outputs.map(out => {
+    const strict = checkBrep(out.brep, { strict: true });
+    assert.equal(strict.valid, true, `${targetId}: ${strict.issues.join('; ')}`);
+    const mass = brepMassProperties(out.brep, 1);
+    assert.ok(mass.volume > 0, `${targetId}: expected positive volume`);
+    return { brep: out.brep, volume: mass.volume };
+  });
+}
+
+test('Issue #1202: subd-creased-top supports centered and off-center Z-axis holes (through, blind, countersink) as strict manifold solids', async () => {
+  const { readFileSync } = await import('node:fs');
+  const r7Cage = JSON.parse(readFileSync(new URL('../conformance/r7/subd-creased-top.json', import.meta.url), 'utf8')).input.partDocument.features[0].cage;
+  const cage20 = creasedTopCubeCage(20);
+  const baseVol20 = vol(subdBrep(cage20, { id: 's' }));
+  const baseVol10 = vol(subdBrep(r7Cage, { id: 's' }));
+
+  const holeCases20 = [
+    ['centered through', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [0, 0], radius: 3 }],
+    ['centered blind', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [0, 0], radius: 3, depth: 8, side: 'max' }],
+    ['centered countersink', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [0, 0], radius: 3, countersink: 9 }],
+    ['off-center through (single cap)', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [3, 3], radius: 2 }],
+    ['off-center blind (single cap)', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [3, 3], radius: 2, depth: 7, side: 'max' }],
+    ['off-center countersink (single cap)', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [3, 3], radius: 2, countersink: 6 }],
+    ['seam-crossing through', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [3, 0], radius: 2 }],
+  ];
+  const vols20 = new Map();
+  for (const [label, holeFeat] of holeCases20) {
+    const [res] = evalPartStrict(cage20, [holeFeat]);
+    vols20.set(label, res.volume);
+    assert.ok(res.volume > 0 && res.volume < baseVol20, `${label}: unexpected volume ${res.volume}`);
+  }
+  // Exact blind-hole depth volume on flat z=20 top (interior cylinder [-3..3]^2 x [12..20] & [1..5]^2 x [13..20] strictly inside solid)
+  assert.ok(Math.abs(vols20.get('centered blind') - (baseVol20 - Math.PI * 9 * 8)) < 1e-6);
+  assert.ok(Math.abs(vols20.get('off-center blind (single cap)') - (baseVol20 - Math.PI * 4 * 7)) < 1e-6);
+  // Countersink removes more material than plain through hole of the same radius
+  assert.ok(vols20.get('centered countersink') < vols20.get('centered through'));
+  assert.ok(vols20.get('off-center countersink (single cap)') < vols20.get('off-center through (single cap)'));
+  // Through holes have bounded height <= 20 mm along z
+  assert.ok(baseVol20 - vols20.get('centered through') <= Math.PI * 9 * 20 + 1e-6);
+  assert.ok(baseVol20 - vols20.get('off-center through (single cap)') <= Math.PI * 4 * 20 + 1e-6);
+
+  for (const [label, holeFeat] of [
+    ['r7 centered through', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [5, 5], radius: 1.5 }],
+    ['r7 off-center through', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [7.5, 7.5], radius: 1 }],
+    ['r7 centered countersink', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [5, 5], radius: 1.5, countersink: 4.5 }],
+    ['r7 off-center blind', { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [7.5, 7.5], radius: 1, depth: 4, side: 'max' }],
+  ]) {
+    const [res] = evalPartStrict(r7Cage, [holeFeat]);
+    assert.ok(res.volume < baseVol10, label);
+  }
+});
+
+test('Issue #1202: subd-creased-top supports union, difference, intersect, and oblique split across coplanar top caps as strict manifold solids', () => {
+  const cage20 = creasedTopCubeCage(20);
+  const baseVol = vol(subdBrep(cage20, { id: 's' }));
+  const boxTool = (w, d, h, ox, oy, oz) => [
+    { id: 'tsk', kind: 'sketch', profile: 'rectangle', min: [ox, oy], max: [ox + w, oy + d], plane: { origin: [0, 0, oz], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 't', kind: 'extrude', sketch: 'tsk', height: h },
+  ];
+  const cylTool = (cx, cy, oz, r, h) => [
+    { id: 'tsk', kind: 'sketch', profile: 'circle', center: [cx, cy], radius: r, plane: { origin: [0, 0, oz], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 't', kind: 'extrude', sketch: 'tsk', height: h },
+  ];
+
+  // Union crossing z = 20 (centered and off-center within a single cap) + flush coplanar at z = 20
+  const [uCenter] = evalPartStrict(cage20, [...boxTool(8, 8, 10, -4, -4, 15), { id: 'u', kind: 'union', target: 's', tool: 't' }]);
+  assert.ok(Math.abs(uCenter.volume - (baseVol + 8 * 8 * 5)) < 1e-6);
+
+  const [uOff] = evalPartStrict(cage20, [...boxTool(4, 4, 10, 2, 2, 15), { id: 'u', kind: 'union', target: 's', tool: 't' }]);
+  assert.ok(Math.abs(uOff.volume - (baseVol + 4 * 4 * 5)) < 1e-6);
+
+  const [uFlush] = evalPartStrict(cage20, [...boxTool(6, 6, 8, -3, -3, 20), { id: 'u', kind: 'union', target: 's', tool: 't' }]);
+  assert.ok(Math.abs(uFlush.volume - (baseVol + 6 * 6 * 8)) < 1e-6);
+
+  // Difference crossing z = 20
+  const [dCyl] = evalPartStrict(cage20, [...cylTool(3, 3, 15, 2.5, 10), { id: 'd', kind: 'difference', target: 's', tool: 't' }]);
+  assert.ok(Math.abs(dCyl.volume - (baseVol - Math.PI * 2.5 * 2.5 * 5)) < 1e-6);
+
+  const [dBoxFlush] = evalPartStrict(cage20, [...boxTool(6, 6, 6, -3, -3, 14), { id: 'd', kind: 'difference', target: 's', tool: 't' }]);
+  assert.ok(Math.abs(dBoxFlush.volume - (baseVol - 6 * 6 * 6)) < 1e-6);
+
+  // Intersection crossing z = 20
+  const [iBox] = evalPartStrict(cage20, [...boxTool(12, 12, 12, -6, -6, 12), { id: 'i', kind: 'intersect', target: 's', tool: 't' }]);
+  assert.ok(Math.abs(iBox.volume - (12 * 12 * 8)) < 1e-6);
+
+  // Oblique splits across the creased top (including directly through top center/corner diagonal & chained after hole)
+  for (const [normal, at] of [[[1, 0, 1], 18], [[1, 0, 1], 20], [[1, 0, 1], 25], [[1, 1, 2], 40], [[1, 0, 0], 0]]) {
+    const pieces = evalPartStrict(cage20, [{ id: 'sp', kind: 'split', target: 's', normal, at }]);
+    assert.equal(pieces.length, 2);
+    const totalVol = pieces[0].volume + pieces[1].volume;
+    assert.ok(Math.abs(totalVol - baseVol) < 1e-6, `split normal=${normal} at=${at}: ${totalVol} vs ${baseVol}`);
+  }
+
+  const [holed] = evalPartStrict(cage20, [{ id: 'h', kind: 'hole', target: 's', axis: 'z', center: [3, 3], radius: 2 }]);
+  const chained = evalPartStrict(cage20, [
+    { id: 'h', kind: 'hole', target: 's', axis: 'z', center: [3, 3], radius: 2 },
+    { id: 'sp', kind: 'split', target: 'h', normal: [1, 1, 1], at: 20 },
+  ]);
+  assert.equal(chained.length, 2);
+  assert.ok(Math.abs(chained[0].volume + chained[1].volume - holed.volume) < 1e-6);
+
+  // Curved 1-face-sector creased caps also succeed without Jacobian singularity blowout
+  const curvedCage = { ...cage20, positions: cage20.positions.slice() };
+  curvedCage.positions[3 * 5 + 2] = 24;
+  curvedCage.positions[3 * 7 + 2] = 24;
+  const curvedBrep = subdBrep(curvedCage, { id: 'sc' });
+  for (const [cx, cy, r] of [[0, 0, 3], [3, 3, 2]]) {
+    const tool = brepFromPrismatic(
+      prismaticFromProfile({ outer: [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }], height: 30, from: -1, tag: 'cy' }),
+      { id: 'cy' }
+    );
+    const res = booleanAnalytic(curvedBrep, tool, 'difference', { id: 'curved_hole' });
+    const chk = checkBrep(res, { strict: true });
+    assert.equal(chk.valid, true, `curved (${cx},${cy}): ${chk.issues.join('; ')}`);
+    assert.ok(Math.abs(brepMassProperties(res, 1).volume - (vol(curvedBrep) - Math.PI * r * r * 20)) < 500);
+  }
 });
