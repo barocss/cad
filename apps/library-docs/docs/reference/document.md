@@ -60,6 +60,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `underlays` | Imported drawings' outlines and text, to trace over. They are never geometry |
 | `drafts` | Features made from an image or a drawing, and their dimensions still to confirm |
 | `render` | The Render workspace's settings: appearances, lights, environment, camera, props, animation |
+| `inspectionViews` | Saved named inspection views (up to two display-only camera and stable body visibility subsets; never alters geometry, history, Render camera, assembly steps, or exports) |
 
 ### Text recipe and font source
 

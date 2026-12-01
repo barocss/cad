@@ -11903,6 +11903,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[INPUT_RANGE]` | `assembly` | … = …: true or false |
 | `[INPUT_TARGET]` | `assembly` | …: … is driven by pattern …; bind … instead of an occurrence |
 | `[INPUT_TYPE]` | `assembly`, `chat` | … (…) cannot drive … |
+| `[INSPECTION_VIEW_INPUT]` | `engine` | …: … |
 | `[ITEM_DELETED_EDITED]` | `versions` | … “…” was deleted on one branch and changed on the other |
 | `[JOINT_LIMIT]` | `robot` | waypoint …: … = … is outside its limits … to … |
 | `[JOINT_MIMIC]` | `robot` | … follows another joint: give its leader |
@@ -12128,6 +12129,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `underlays` | Imported drawings' outlines and text, to trace over. They are never geometry |
 | `drafts` | Features made from an image or a drawing, and their dimensions still to confirm |
 | `render` | The Render workspace's settings: appearances, lights, environment, camera, props, animation |
+| `inspectionViews` | Saved named inspection views (up to two display-only camera and stable body visibility subsets; never alters geometry, history, Render camera, assembly steps, or exports) |
 
 ### Text recipe and font source
 
