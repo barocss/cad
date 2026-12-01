@@ -133,6 +133,9 @@ importers:
       '@barocss/cad-interop':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-interop
+      '@barocss/cad-react':
+        specifier: workspace:*
+        version: link:../../packages/barocss-cad-react
       '@barocss/gpu':
         specifier: workspace:*
         version: link:../../packages/barocss-gpu

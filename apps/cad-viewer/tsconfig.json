@@ -20,6 +20,15 @@
     ],
     "baseUrl": ".",
     "paths": {
+      "@barocss/cad": [
+        "../../packages/barocss-cad/src/index.ts"
+      ],
+      "@barocss/cad-react/sdk": [
+        "../../packages/barocss-cad-react/src/sdk.ts"
+      ],
+      "@barocss/cad-react/dsl": [
+        "../../packages/barocss-cad-react/src/dsl.ts"
+      ],
       "@barocss/viewer": [
         "../../packages/barocss-viewer/src/index.ts"
       ],

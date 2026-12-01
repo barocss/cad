@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "node server.mjs",
     "type-check": "tsc --noEmit",
-    "check:build": "node server.mjs --check"
+    "check:build": "node server.mjs --check",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",
+    "@barocss/cad-react": "workspace:*",
     "@barocss/viewer": "workspace:*",
     "@barocss/cad-interop": "workspace:*",
     "@barocss/gpu": "workspace:*",

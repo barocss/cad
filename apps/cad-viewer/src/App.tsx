@@ -14,6 +14,7 @@ import { AssemblyTree } from './AssemblyTree';
 import { AssemblyInspector, AssemblyPoints } from './AssemblyInspector';
 import type { AssemblyInspection, AssemblyPoint } from './AssemblyInspector';
 import { NamedViewsPanel } from './NamedViewsPanel';
+import { DrawingPreviewPanel } from './DrawingPreviewPanel';
 import { DocumentInspector } from './DocumentInspector';
 import type { DocumentInspection } from './DocumentInspector';
 import type { GeometryInspection } from './GeometryMetrics';
@@ -516,6 +517,7 @@ export function App() {
               onClick={() => api()?.applyAppearance()}>Apply appearance</Button>
             <span id="appearance-note" className="sr-only">{model.appearanceNote}</span>
           </section>
+          <DrawingPreviewPanel state={state} disabled={!model.ready} label={model.active?.label} />
         </aside>
       </main>
 
