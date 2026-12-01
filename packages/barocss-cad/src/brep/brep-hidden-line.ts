@@ -29,6 +29,7 @@ import { createNativeLoftProbe, tracksNativeLoftOutline, type NativeLoftMesh, ty
 import { axialRimInterval, createAxialTorusRimProof } from './brep-hidden-axial-torus.js';
 import { concaveBoreRimFront, convexCylinderRimFront } from './brep-hidden-rim-support.js';
 import { createNurbsContourRefiner } from './brep-hidden-nurbs-contour.js';
+import { createNurbsSurfaceMissCertifier, type NurbsSurfaceMissCertifier } from './brep-hidden-nurbs-miss.js';
 import { createSphericalSeamBinder, sphericalMeridianProbe } from './brep-hidden-spherical-seams.js';
 import { circleOf, segmentKey, tessellateBrepForHiddenLine, type FaceParameters } from './brep-tessellate.js';
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
@@ -191,7 +192,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const D = (p: Point) => dot(p, toward);
 
   // Occluders: every face's triangles in view coordinates.
-  const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], triCos: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
+  const tris: number[] = [], triFace: number[] = [], triAt: number[] = [], triCos: number[] = [], triVerts: number[] = [], faceSag: number[] = [], faceSpan: number[] = [];
   const perQuarter = options.segmentsPerQuarter ?? 12;
   const meshSources = breps.map(b => meshOf(b, perQuarter)), meshes = meshSources.map(source => source.mesh);
   const nativeSeam = createNativeSeamSupport({ breps, meshes, frame: { right, up, toward }, quality: perQuarter });
@@ -241,13 +242,15 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
         if (Math.abs(area) <= 1e-12 * size * size) continue; // seen edge-on: covers nothing
         tris.push(q[0][0], q[0][1], D(v[0]), q[1][0], q[1][1], D(v[1]), q[2][0], q[2][1], D(v[2]));
         triFace.push(fi); triAt.push((v[0][0] + v[1][0] + v[2][0]) / 3, (v[0][1] + v[1][1] + v[2][1]) / 3, (v[0][2] + v[1][2] + v[2][2]) / 3);
+        triVerts.push(ix[0], ix[1], ix[2]);
         const area3 = len(cross(sub(v[1], v[0]), sub(v[2], v[0])));
         triCos.push(area3 > 0 ? Math.min(1, Math.abs(area) / area3) : 1);
       }
       faceSag.push(sag); faceSpan.push(span);
     }
   }
-  const occluder = triangleGrid(tris, triFace, triAt, triCos);
+  const nurbsMiss = createNurbsSurfaceMissCertifier({ breps, meshSources, right, up, toward, size });
+  const occluder = triangleGrid(tris, triFace, triAt, triCos, triVerts, nurbsMiss);
   const hidden = (p: Point, c: Candidate, adjacent?: Own) => (c.selfHidden?.(p) ?? false) || occluder.covers(P(p), p, D(p) + c.eps, c.own ?? null, adjacent);
 
   const candidates: Candidate[] = [], silhouettes: Candidate[] = [], faceGuideCandidates: Candidate[] = [];
@@ -260,14 +263,14 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
     if (boundaryProbeWork > 16000000) throw new Error('Approximate boundary visibility probe work budget exceeded.');
   };
   const smoothNeighbors = new Map<number, SmoothSupport[]>();
-  let contourWork = 50_000;
-  const chargeContour = (units: number) => {
-    if (contourWork < units) return false;
-    contourWork -= units;
-    return true;
-  };
   const h = size / 300; // sampling step along a curve (view units)
   breps.forEach((brep, bi) => {
+    let contourWork = 200_000;
+    const chargeContour = (units: number) => {
+      if (contourWork < units) return false;
+      contourWork -= units;
+      return true;
+    };
     const circularSilhouette = circleSilhouetteSupport(toward);
     circularSupports.push(circularSilhouette);
     const torusVisibility = torusSilhouetteVisibility(toward, circularSilhouette);
@@ -1182,9 +1185,9 @@ function nearSeam(x: number, y: number, z: number, seam: Float64Array, radius: n
 }
 
 /** Projected triangles (x, y, depth per corner) in a 2D+MaxZ BVH: `covers(p, …, depth)` — any triangle over p nearer than depth. */
-function triangleGrid(tArr: number[], faceArr: number[], atArr: number[], cosArr: number[]) {
+function triangleGrid(tArr: number[], faceArr: number[], atArr: number[], cosArr: number[], vertArr: number[], nurbsMiss: NurbsSurfaceMissCertifier) {
   const bvh = buildTriangleBvh2D(tArr);
-  const t = new Float64Array(tArr), face = new Int32Array(faceArr), at = new Float64Array(atArr), cos = new Float64Array(cosArr);
+  const t = new Float64Array(tArr), face = new Int32Array(faceArr), at = new Float64Array(atArr), cos = new Float64Array(cosArr), verts = new Int32Array(vertArr);
   return {
     inBox(ax: number, ay: number, bx: number, by: number): number[] {
       return bvh.inBox(ax, ay, bx, by);
@@ -1195,6 +1198,7 @@ function triangleGrid(tArr: number[], faceArr: number[], atArr: number[], cosArr
       const ownFace = own ? own.face : -1, ownEps = own ? own.eps : 0, ownRhoSq = own ? own.rho * own.rho : 0;
       const ownSmooth = own?.smooth;
       const adjFace = adjacent ? adjacent.face : -1, adjEps = adjacent ? adjacent.eps : 0, adjRhoSq = adjacent ? adjacent.rho * adjacent.rho : 0;
+      let rejectedFaces: number[] | null = null;
       return bvh.visitPoint(px, py, depth, (k) => {
         const o = k * 9, ax = t[o], ay = t[o + 1], bx = t[o + 3], by = t[o + 4], qx = t[o + 6], qy = t[o + 7];
         const det = (bx - ax) * (qy - ay) - (qx - ax) * (by - ay);
@@ -1203,6 +1207,7 @@ function triangleGrid(tArr: number[], faceArr: number[], atArr: number[], cosArr
         const z = l0 * t[o + 2] + l1 * t[o + 5] + l2 * t[o + 8];
         if (z <= depth) return false;
         const fk = face[k];
+        if (rejectedFaces !== null && rejectedFaces.includes(fk)) return false;
         if (own && fk === ownFace) {
           if (z <= depth + ownEps) return false;
           const dx = at[k * 3] - p3x, dy = at[k * 3 + 1] - p3y, dz = at[k * 3 + 2] - p3z;
@@ -1225,6 +1230,12 @@ function triangleGrid(tArr: number[], faceArr: number[], atArr: number[], cosArr
         if (adjacent && fk === adjFace && z <= depth + adjEps) {
           const dx = at[k * 3] - p3x, dy = at[k * 3 + 1] - p3y, dz = at[k * 3 + 2] - p3z;
           if (dx * dx + dy * dy + dz * dz <= adjRhoSq) return false;
+        }
+        const vo = k * 3;
+        if (nurbsMiss.certifiesMiss(fk, px, py, depth, verts[vo], verts[vo + 1], verts[vo + 2], l0, l1, l2)) {
+          if (rejectedFaces === null) rejectedFaces = [fk];
+          else rejectedFaces.push(fk);
+          return false;
         }
         return true;
       });
