@@ -4,6 +4,12 @@ Explore real manufacturable CAD workflows built on BaroCSS CAD's pure-TypeScript
 
 <ShowcaseGallery />
 
+## Run the Zero-WASM TypeScript kernel directly in your browser
+
+Adjust parametric dimensions below to execute `@barocss/cad/api` client-side (zero WebAssembly, zero server round-trip) and export an exact ISO 10303-21 STEP AP242 solid.
+
+<LiveTsPlayground />
+
 ## Build your own or inspect the kernel
 
 - Open [Quick-Fit & Casual Studio](/studio/quick-fit) to adjust built-in templates (`enclosure`, `nema17`, `adapter`) with live sliders.

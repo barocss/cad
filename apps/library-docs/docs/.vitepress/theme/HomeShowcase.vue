@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue';
 import { withBase } from 'vitepress';
-import apiResults from '../components/api-result-scenes.json';
+import heroScenes from './hero-brep-scenes.json';
 import McpSetupTabs from './McpSetupTabs.vue';
 import StudioEmbed from './StudioEmbed.vue';
 
@@ -9,33 +9,34 @@ const BooleanMeshView = defineAsyncComponent(() => import('../components/Boolean
 
 const HERO_STEPS = [
   {
-    id: 'box',
-    chip: '1 · Base 80×40×10',
-    prompt: 'Create an 80 × 40 × 10 mm aluminum mounting plate',
-    code: "part('Bracket').box({ w: 80, d: 40, h: 10 })",
-    badge: '1 solid · Exact B-Rep',
+    id: 'pilot',
+    chip: '1 · NEMA-17 Flange + Ø22',
+    prompt: 'Create a 48 × 48 × 6 mm NEMA-17 aluminum flange with a Ø22 mm pilot bore',
+    code: "part('NEMA17').box({ w: 48, d: 48, h: 6 }).hole(b => b.faces().facing('+z'), { d: 22, x: 24, y: 24 })",
+    badge: '8 analytic faces · B-Rep',
   },
   {
-    id: 'holed',
-    chip: '2 · ⌘K Add Ø8 Hole',
-    prompt: 'Drill an Ø8 mm through hole on the top face at (20, 20)',
-    code: ".hole(p => p.faces().facing('+z').first(), { d: 8, x: 20, y: 20 })",
-    badge: 'Spatial Pin · Verified',
+    id: 'bolts',
+    chip: '2 · ⌘K 4× M3.5 Bolt Circle',
+    prompt: 'Add 4× Ø3.5 mm M3 clearance holes on the 31 mm NEMA-17 bolt pattern',
+    code: ".hole(top, { d: 3.5, x: 8.5, y: 8.5 }) /* ×4 corners on 31 mm NEMA-17 pattern */",
+    badge: '16 faces · Spatial Pin',
   },
   {
-    id: 'rounded',
-    chip: '3 · ⌘K Fillet R2',
-    prompt: 'Round all four vertical edges with a 2 mm rolling-ball fillet',
-    code: ".fillet(p => p.edges().along('z'), { radius: 2 })",
-    badge: 'Healthy · STEP Ready',
+    id: 'fillet',
+    chip: '3 · ⌘K Fillet Corners R4',
+    prompt: 'Round all four outer vertical corners with a 4 mm rolling-ball fillet',
+    code: ".fillet(b => b.edges().along('z'), { radius: 4 }) // exact STEP AP242 ready",
+    badge: '20 faces · STEP Ready',
   },
 ] as const;
 
 const activeStepIdx = ref(2);
-const yaw = ref(-0.62);
-const pitch = ref(-1.02);
+const showMeshCompare = ref(false);
+const yaw = ref(-0.66);
+const pitch = ref(-0.98);
 
-const cases = Array.isArray((apiResults as any).cases) ? (apiResults as any).cases : [];
+const cases = Array.isArray((heroScenes as any).cases) ? (heroScenes as any).cases : [];
 const activeStep = computed(() => HERO_STEPS[activeStepIdx.value]);
 const activeCase = computed(() => cases.find((c: any) => c.id === activeStep.value.id) ?? cases[0]);
 
@@ -53,6 +54,11 @@ const volumeText = computed(() => {
 const massText = computed(() => {
   const m = activeCase.value?.mass?.mass;
   return Number.isFinite(m) ? `${fmt.format(m)} g` : '—';
+});
+const topologyText = computed(() => {
+  const f = activeCase.value?.faces;
+  const e = activeCase.value?.edges;
+  return f && e ? `${f} faces · ${e} edges` : 'Exact B-Rep';
 });
 
 function onRotate([a, b]: [number, number]) {
@@ -177,9 +183,19 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
               <span>Manufacture</span>
               <span>Render</span>
             </div>
-            <div class="bc-health-pill">
-              <span class="bc-health-dot" />
-              {{ activeStep.badge }}
+            <div class="bc-stage-right-pills">
+              <button
+                type="button"
+                class="bc-brep-toggle"
+                :aria-pressed="showMeshCompare"
+                @click="showMeshCompare = !showMeshCompare"
+              >
+                {{ showMeshCompare ? 'Back to 3D B-Rep' : 'B-Rep vs AI Mesh?' }}
+              </button>
+              <div class="bc-health-pill">
+                <span class="bc-health-dot" />
+                {{ activeStep.badge }}
+              </div>
             </div>
           </div>
 
@@ -193,10 +209,28 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
                 :yaw="yaw"
                 :pitch="pitch"
                 interactive
-                label="Interactive BaroCSS CAD B-Rep preview — drag to orbit"
+                label="Interactive BaroCSS CAD NEMA-17 B-Rep preview — drag to orbit"
                 @rotate="onRotate"
               />
             </ClientOnly>
+            <div v-if="showMeshCompare" class="bc-brep-vs-mesh" role="region" aria-label="Exact B-Rep versus AI triangle mesh">
+              <div class="bc-bvm-col bc-bvm-good">
+                <strong>BaroCSS Exact B-Rep</strong>
+                <ul>
+                  <li>{{ topologyText }} — true cylinders &amp; planes</li>
+                  <li>Persistent TNP v2 topology survives edits</li>
+                  <li>Direct STEP AP242, 2D HLR drawings &amp; URDF</li>
+                </ul>
+              </div>
+              <div class="bc-bvm-col bc-bvm-bad">
+                <strong>AI Text-to-Mesh Generators</strong>
+                <ul>
+                  <li>Uneditable triangle soup — approximated holes</li>
+                  <li>Cannot scrub bolt diameters or fillet radii</li>
+                  <li>Non-manifold edges fail CNC &amp; STEP import</li>
+                </ul>
+              </div>
+            </div>
             <div class="bc-spatial-pin">
               <span class="bc-pin-kbd">⌘K</span>
               <span class="bc-pin-text">{{ activeStep.prompt }}</span>
@@ -220,6 +254,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <div class="bc-stage-telemetry">
               <code class="bc-stage-code">{{ activeStep.code }}</code>
               <div class="bc-stage-metrics">
+                <span>B-Rep <strong>{{ topologyText }}</strong></span>
                 <span>Vol <strong>{{ volumeText }}</strong></span>
                 <span>Al 6061 <strong>{{ massText }}</strong></span>
                 <span class="bc-drag-hint">Drag 3D to orbit</span>
@@ -259,7 +294,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           </p>
         </div>
         <div class="bc-grid-3">
-          <a class="bc-card" href="/agent/">
+          <a class="bc-card" :href="withBase('/agent/')">
             <div class="bc-card-tag">⌘K Spatial Pin</div>
             <h3>Inline 3D Prompts &amp; Floating Proposals</h3>
             <p>
@@ -268,7 +303,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             </p>
             <span class="bc-card-link">Explore AI Copilot →</span>
           </a>
-          <a class="bc-card" href="/agent/variants">
+          <a class="bc-card" :href="withBase('/agent/variants')">
             <div class="bc-card-tag">Parallel Workers</div>
             <h3>Generative Variant Explorer</h3>
             <p>
@@ -277,7 +312,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             </p>
             <span class="bc-card-link">Explore Variant Explorer →</span>
           </a>
-          <a class="bc-card" href="/agent/variants#visual-self-verification-and-1-click-repair">
+          <a class="bc-card" :href="withBase('/agent/variants#visual-self-verification-and-1-click-repair')">
             <div class="bc-card-tag">Closed-Loop Quality</div>
             <h3>Visual Self-Verification &amp; 1-Click Repair</h3>
             <p>
@@ -419,9 +454,9 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           </p>
           <McpSetupTabs />
           <div class="bc-dev-links">
-            <a href="/packages/cad/">@barocss/cad →</a>
-            <a href="/packages/cad-react/">@barocss/cad-react/sdk →</a>
-            <a href="/agent/ai-ready">AI-Ready (/llms.txt) →</a>
+            <a :href="withBase('/packages/cad/')">@barocss/cad →</a>
+            <a :href="withBase('/packages/cad-react/')">@barocss/cad-react/sdk →</a>
+            <a :href="withBase('/agent/ai-ready')">AI-Ready (/llms.txt) →</a>
           </div>
         </div>
       </div>
@@ -457,6 +492,83 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <p>Analytic silhouette extraction, visibility intervals, and exact projection powering Studio drawings and <code>cad-projection</code>.</p>
             <span class="bc-card-link">Explore All 27 Deep Dives →</span>
           </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7B. COMPACT COMPETITIVE COMPARISON STRIP -->
+    <section class="bc-section">
+      <div class="bc-wrap">
+        <div class="bc-sec-head bc-sec-head-row">
+          <div>
+            <span class="bc-kicker">How BaroCSS CAD Compares</span>
+            <h2>Zero-WASM Pure TypeScript B-Rep — from sketch to 2D HLR &amp; URDF.</h2>
+            <p>
+              See how BaroCSS CAD compares factually against SolidCraft, Zoo Design Studio, Adam (CADAM), Tau,
+              and traditional CAD across kernel architecture, AI workflows, and SDK embeddability.
+            </p>
+          </div>
+          <div class="bc-ws-links">
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/compare/')">
+              Read Full Comparison Matrix →
+            </a>
+          </div>
+        </div>
+        <div class="bc-compare-table-wrap">
+          <table class="bc-compare-table">
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th class="is-us">BaroCSS CAD</th>
+                <th>SolidCraft</th>
+                <th>Zoo Design Studio</th>
+                <th>Adam / CADAM</th>
+                <th>Tau / OwlCAD</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Kernel &amp; Cold Start</td>
+                <td class="is-us"><strong>Pure TS B-Rep</strong> · 0 ms WASM</td>
+                <td>Rust B-Rep (WASM / Native)</td>
+                <td>Proprietary Cloud Kernel</td>
+                <td>OpenSCAD CSG (WASM)</td>
+                <td>Multi-kernel WASM</td>
+              </tr>
+              <tr>
+                <td>Exact 2D HLR Drawings</td>
+                <td class="is-us"><strong>Built-in</strong> (4-view, GD&amp;T, DXF/SVG)</td>
+                <td>Roadmap / basic</td>
+                <td>Basic / API focus</td>
+                <td>Host CAD sync</td>
+                <td>3D print / STL focus</td>
+              </tr>
+              <tr>
+                <td>AI Editing Loop</td>
+                <td class="is-us"><strong>⌘K 3D Pin + Variants</strong> + 132 MCP</td>
+                <td>CLI MCP + Assistant</td>
+                <td>Zookeeper + KCL</td>
+                <td>Text → Sliders</td>
+                <td>Text → Code</td>
+              </tr>
+              <tr>
+                <td>Review &amp; Robotics</td>
+                <td class="is-us"><strong>3D/2D PR Diff + URDF/MJCF</strong></td>
+                <td>Cloud versions</td>
+                <td>KCL Git diffs</td>
+                <td>PLM / BOM graph</td>
+                <td>Git code diffs</td>
+              </tr>
+              <tr>
+                <td>Web SDK Embed</td>
+                <td class="is-us"><strong>npm TS + React SDK</strong></td>
+                <td>Rust crates / app</td>
+                <td>Hosted API / KCL</td>
+                <td>Open-source app</td>
+                <td>Open-source app</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -648,19 +760,81 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
 }
 .bc-stage-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: nowrap;
+  gap: 2px;
 }
 .bc-stage-tabs span {
-  padding: 3px 9px;
-  border-radius: 6px;
+  padding: 2px 6px;
+  border-radius: 5px;
   color: #94a3b8;
+  font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 .bc-stage-tabs span.active {
   background: rgba(245, 158, 11, 0.18);
   color: #fbbf24;
   font-weight: 600;
+}
+.bc-stage-right-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bc-brep-toggle {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bc-brep-toggle:hover,
+.bc-brep-toggle[aria-pressed='true'] {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+}
+.bc-brep-vs-mesh {
+  position: absolute;
+  inset: 14px 14px 58px 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(11, 13, 18, 0.94);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  align-content: center;
+}
+.bc-bvm-col {
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+.bc-bvm-good {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.bc-bvm-good strong {
+  color: #6ee7b7;
+}
+.bc-bvm-bad {
+  background: rgba(244, 63, 94, 0.08);
+  border: 1px solid rgba(244, 63, 94, 0.28);
+}
+.bc-bvm-bad strong {
+  color: #fda4af;
+}
+.bc-bvm-col ul {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  color: #cbd5e1;
+  line-height: 1.5;
 }
 .bc-health-pill {
   display: inline-flex;
@@ -848,6 +1022,52 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
   line-height: 1.65;
   color: var(--bc-muted);
 }
+.bc-compare-table-wrap {
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-surface);
+}
+.bc-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin: 0 !important;
+  display: table !important;
+}
+.bc-compare-table th,
+.bc-compare-table td {
+  padding: 10px 11px;
+  text-align: left;
+  border-bottom: 1px solid var(--bc-border);
+  color: var(--bc-muted);
+  line-height: 1.4;
+}
+.bc-compare-table th {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bc-ink);
+  background: var(--bc-surface-2);
+}
+.bc-compare-table tr:last-child td {
+  border-bottom: 0;
+}
+.bc-compare-table td:first-child {
+  font-weight: 600;
+  color: var(--bc-ink);
+}
+.bc-compare-table .is-us {
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--bc-ink);
+}
+.bc-compare-table th.is-us {
+  color: var(--vp-c-brand-1);
+}
+.bc-compare-table .is-us strong {
+  color: var(--vp-c-brand-1);
+}
+
 .bc-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { withBase } from 'vitepress';
 
 type Discipline = 'All' | 'Mechanical' | 'Robotics' | 'Drawings' | 'DFM & Render';
 
@@ -14,7 +15,8 @@ const ITEMS = [
     tag: 'Quick-Fit · STEP',
     summary: 'Parametric stepper mount with pilot bore, M3 bolt circle, and live mass/volume readout.',
     shot: '/shots/studio/features/holes-on-a-circle.jpg',
-    primary: { text: 'Try Quick-Fit', link: '/studio/quick-fit' },
+    live: { text: 'Open in Studio ↗', link: '/app/?mode=quickfit&preset=nema17' },
+    primary: { text: 'Quick-Fit Guide', link: '/studio/quick-fit' },
     secondary: { text: 'Modeling API', link: '/packages/api' },
   },
   {
@@ -24,6 +26,7 @@ const ITEMS = [
     tag: 'URDF · MJCF · Gravity Torque',
     summary: 'Mated 6-axis mechanism with live joint sliders, gravity holding torques, and simulator zip export.',
     shot: '/shots/studio/robots/arm-6r-motion.jpg',
+    live: { text: 'Open Studio ↗', link: '/app/' },
     primary: { text: 'Robotics Guide', link: '/studio/robots' },
     secondary: { text: 'Robot Motion', link: '/guide/robot-motion' },
   },
@@ -34,6 +37,7 @@ const ITEMS = [
     tag: 'Auto-Dimension · SVG / PDF / DXF',
     summary: 'Orthographic third-angle projection with auto-dimensions, GD&T notes, and revision SRC stamps.',
     shot: '/shots/studio/drawings/auto-dimension.jpg',
+    live: { text: 'Open in Studio ↗', link: '/app/?mode=quickfit&preset=nema17' },
     primary: { text: 'Drawing Guide', link: '/studio/drawings' },
     secondary: { text: 'cad-projection SDK', link: '/packages/cad-projection/' },
   },
@@ -44,6 +48,7 @@ const ITEMS = [
     tag: 'WebGPU Compute · Manufacture',
     summary: 'Real-time GPU wall-thickness, draft angle, and 3-axis tool access inspection inside Manufacture.',
     shot: '/shots/studio/manufacturing/thickness-map.jpg',
+    live: { text: 'Open Enclosure ↗', link: '/app/?mode=quickfit&preset=enclosure' },
     primary: { text: 'Manufacturing Guide', link: '/studio/manufacturing' },
     secondary: { text: 'GPU Engine', link: '/packages/gpu/' },
   },
@@ -54,6 +59,7 @@ const ITEMS = [
     tag: 'BaroCSS Review · SHA-256 Bundle',
     summary: 'Inspect added/removed solid material in green/red alongside approval checks and signed certificates.',
     shot: '/shots/studio/projects/compare.jpg',
+    live: { text: 'Open Live Review ↗', link: '/review/?embed=1' },
     primary: { text: 'BaroCSS Review', link: '/studio/review' },
     secondary: { text: 'Projects & Releases', link: '/studio/projects' },
   },
@@ -64,6 +70,7 @@ const ITEMS = [
     tag: 'Frames Domain Pack · BOM',
     summary: '3D skeleton weldment frame with automatic mitres, structural profiles, and shop-ready cut lists.',
     shot: '/shots/studio/frames/table-frame.jpg',
+    live: { text: 'Open Adapter ↗', link: '/app/?mode=quickfit&preset=adapter' },
     primary: { text: 'Frames Guide', link: '/studio/frames' },
     secondary: { text: 'BOM & Quotes', link: '/studio/bom' },
   },
@@ -93,15 +100,16 @@ const filtered = computed(() =>
     <div class="bc-sc-grid">
       <article v-for="item in filtered" :key="item.id" class="bc-sc-card">
         <div class="bc-sc-thumb">
-          <img :src="item.shot" :alt="item.title" />
+          <img :src="withBase(item.shot)" :alt="item.title" />
           <span class="bc-sc-tag">{{ item.tag }}</span>
         </div>
         <div class="bc-sc-body">
           <h3>{{ item.title }}</h3>
           <p>{{ item.summary }}</p>
           <div class="bc-sc-actions">
-            <a class="bc-sc-primary" :href="item.primary.link">{{ item.primary.text }} →</a>
-            <a class="bc-sc-secondary" :href="item.secondary.link">{{ item.secondary.text }}</a>
+            <a class="bc-sc-live" :href="withBase(item.live.link)">{{ item.live.text }}</a>
+            <a class="bc-sc-primary" :href="withBase(item.primary.link)">{{ item.primary.text }} →</a>
+            <a class="bc-sc-secondary" :href="withBase(item.secondary.link)">{{ item.secondary.text }}</a>
           </div>
         </div>
       </article>
@@ -189,9 +197,21 @@ const filtered = computed(() =>
   margin-top: auto;
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  align-items: center;
+  gap: 10px 12px;
   font-size: 13px;
   font-weight: 600;
+}
+.bc-sc-live {
+  padding: 5px 11px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #fbbf24, #f59e0b);
+  color: #0b0d12 !important;
+  text-decoration: none !important;
+  font-weight: 700;
+}
+.bc-sc-live:hover {
+  filter: brightness(1.06);
 }
 .bc-sc-primary {
   color: var(--vp-c-brand-1);

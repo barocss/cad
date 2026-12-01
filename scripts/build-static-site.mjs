@@ -58,6 +58,10 @@ cpSync(docsDist, outDir, { recursive: true });
 cpSync(studioDist, resolve(outDir, 'app'), { recursive: true });
 cpSync(viewerDist, resolve(outDir, 'review'), { recursive: true });
 
+// Regenerate base-prefixed llms*.txt directly in outDir so subpath deployments (e.g. /cad/) have working links
+// without mutating repo-tracked docs/public/llms*.txt.
+run('node', ['apps/library-docs/scripts/generate-llms.mjs', '--out-dir', outDir, '--base', siteBase]);
+
 const headers = `# Static hosting security & caching headers (Cloudflare Pages / Netlify)
 /*
   X-Content-Type-Options: nosniff

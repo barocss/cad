@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { useData } from 'vitepress';
+import { useData, withBase } from 'vitepress';
 
 const { page, frontmatter } = useData();
 const copied = ref<'idle' | 'md' | 'prompt'>('idle');
@@ -10,7 +10,7 @@ function extractPageText(): string {
   const title = page.value.title || document.title;
   const url = typeof window !== 'undefined' ? window.location.href : '';
   const body = el ? (el as HTMLElement).innerText.trim() : '';
-  return `# ${title}\nSource: ${url}\nAI Index: /llms.txt\n\n${body}\n`;
+  return `# ${title}\nSource: ${url}\nAI Index: ${withBase('/llms.txt')}\n\n${body}\n`;
 }
 
 async function copyContent(mode: 'md' | 'prompt') {
@@ -41,8 +41,8 @@ async function copyContent(mode: 'md' | 'prompt') {
       <button type="button" class="bc-ai-btn bc-ai-btn-accent" @click="copyContent('prompt')">
         {{ copied === 'prompt' ? 'Prompt Copied ✓' : 'Copy for AI' }}
       </button>
-      <a class="bc-ai-link" href="/llms.txt" target="_blank" rel="noopener">/llms.txt</a>
-      <a class="bc-ai-link" href="/llms-mcp.txt" target="_blank" rel="noopener">/llms-mcp.txt</a>
+      <a class="bc-ai-link" :href="withBase('/llms.txt')" target="_blank" rel="noopener">/llms.txt</a>
+      <a class="bc-ai-link" :href="withBase('/llms-mcp.txt')" target="_blank" rel="noopener">/llms-mcp.txt</a>
     </div>
   </div>
 </template>

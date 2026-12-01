@@ -7,6 +7,7 @@ export const sidebar = [
     items: [
       { text: 'What BaroCSS CAD is', link: '/', lane: 'coordinator' },
       { text: 'Hardware showcase', link: '/showcase/', lane: 'outer' },
+      { text: 'Compare CAD tools', link: '/compare/', lane: 'outer' },
       { text: 'Getting started', link: '/guide/getting-started', lane: 'outer' },
       { text: 'Concepts', link: '/guide/concepts', lane: 'coordinator' },
       { text: 'Robot motion', link: '/guide/robot-motion', lane: 'physics-motion-2276' },
@@ -285,6 +286,7 @@ export const navigationSections = [
     prefixes: [
       '/guide/',
       '/showcase/',
+      '/compare/',
       '/how/',
       '/',
     ],

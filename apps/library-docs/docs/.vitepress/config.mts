@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { defineConfig, type DefaultTheme } from 'vitepress';
 import { sidebarByRoute } from './sidebar.mjs';
 
@@ -23,10 +24,11 @@ const topNav: DefaultTheme.NavItem[] = [
   { text: 'Product', link: '/', activeMatch: '^/$' },
   {
     text: 'Studio',
-    activeMatch: '^/(?:studio|guide|showcase)/',
+    activeMatch: '^/(?:studio|guide|showcase|compare)/',
     items: [
       { text: '60-Second Quickstart', link: '/guide/getting-started' },
       { text: 'Hardware Showcase', link: '/showcase/' },
+      { text: 'Compare vs SolidCraft & Zoo', link: '/compare/' },
       { text: 'Studio Overview (5-Workspace IA)', link: '/studio/' },
       { text: 'Tour & Workspaces', link: '/studio/tour' },
       { text: 'Quick-Fit & Casual Studio', link: '/studio/quick-fit' },
@@ -81,6 +83,12 @@ const siteBase = (() => {
   return `/${raw.replace(/^\/+|\/+$/g, '')}/`;
 })();
 
+const siteOrigin = (
+  process.env.SITE_ORIGIN || (siteBase === '/cad/' ? 'https://barocss.github.io' : 'https://barocss.dev')
+).replace(/\/+$/, '');
+const siteUrl = `${siteOrigin}${siteBase}`;
+const ogImageUrl = `${siteUrl}og-card.jpg`;
+
 export default defineConfig({
   base: siteBase,
   title: 'BaroCSS CAD',
@@ -89,7 +97,31 @@ export default defineConfig({
   cleanUrls: true,
   srcExclude: ['**/_*.md'],
   lastUpdated: true,
+  sitemap: { hostname: siteUrl },
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${siteBase}favicon.svg` }],
+    ['meta', { name: 'theme-color', content: '#0b0d12' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:site_name', content: 'BaroCSS CAD' }],
+    ['meta', { property: 'og:title', content: 'BaroCSS CAD — Cursor for Hardware' }],
+    ['meta', { property: 'og:description', content: 'Pure-TypeScript B-rep CAD Studio, Cmd+K 3D Spatial Pin AI Copilot, Generative Variant Explorer, BaroCSS Review, and WebGPU kernel — zero WASM.' }],
+    ['meta', { property: 'og:url', content: siteUrl }],
+    ['meta', { property: 'og:image', content: ogImageUrl }],
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:image:height', content: '630' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:title', content: 'BaroCSS CAD — Cursor for Hardware' }],
+    ['meta', { name: 'twitter:description', content: 'Pure-TypeScript B-rep CAD Studio, Cmd+K 3D Spatial Pin AI Copilot, BaroCSS Review, and WebGPU kernel — zero WASM.' }],
+    ['meta', { name: 'twitter:image', content: ogImageUrl }],
+  ],
   markdown: { languageAlias: { mjs: 'js' } },
+  vite: {
+    resolve: {
+      alias: {
+        '@barocss/cad/api': resolve(import.meta.dirname, '../../../../packages/barocss-cad/src/api/index.ts'),
+      },
+    },
+  },
   themeConfig: {
     nav: topNav,
     sidebar: Object.fromEntries(Object.entries(sidebarByRoute).map(([prefix, items]) => [
