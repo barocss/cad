@@ -13,7 +13,6 @@
 // method, its area and crossings with a horizontal line by Gauss–Legendre and bisection.
 import { linearToleranceMM } from '../numeric-policy.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { maxAt, minAt } from '../core/extent.js';
 
 export type XY = [number, number];
 /**
@@ -151,7 +150,46 @@ export const ringArea = (ring: readonly CurveSegment2[]) => ring.reduce((a, s) =
 export const regionArea = (r: CurveRegion2) => ringArea(r.outer) + r.holes.reduce((a, h) => a + ringArea(h), 0);
 /** Points along a ring (arcs every ≤ 5°), end points excluded. */
 export function sampleRing(ring: readonly CurveSegment2[], step = Math.PI / 36): XY[] {
-  return ring.flatMap(s => { const n = s.kind === 'line' ? 1 : s.kind === 'curve' ? CURVE_SAMPLES : Math.max(2, Math.ceil(Math.abs(s.sweep) / step)); return Array.from({ length: n }, (_, k) => segAt(s, k / n)); });
+  const out: XY[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const s = ring[i];
+    if (s.kind === 'line') {
+      out.push(s.a);
+    } else if (s.kind === 'curve') {
+      const cached = sampled.get(s);
+      if (cached) {
+        const ps = cached.ps;
+        for (let k = 0; k < CURVE_SAMPLES; k++) out.push(ps[k]);
+      } else {
+        for (let k = 0; k < CURVE_SAMPLES; k++) out.push(segAt(s, k / CURVE_SAMPLES));
+      }
+    } else {
+      const n = Math.max(2, Math.ceil(Math.abs(s.sweep) / step));
+      const cx = s.c[0], cy = s.c[1], r = s.r, t0 = s.t0, sweep = s.sweep;
+      for (let k = 0; k < n; k++) {
+        const t = t0 + sweep * (k / n);
+        out.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]);
+      }
+    }
+  }
+  return out;
+}
+/** 2D bounding box [minX, minY, maxX, maxY] of a sampled polygon. */
+function polyBox(poly: readonly XY[]): readonly [number, number, number, number] {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const q = poly[i], x = q[0], y = q[1];
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  return [x0, y0, x1, y1];
+}
+/** Whether p is guaranteed outside a closed polygon's bounding box for `pointInPolygon`. */
+function pointOutsidePolyBox(p: XY, b: readonly [number, number, number, number]): boolean {
+  const px = p[0], py = p[1];
+  return py < b[1] || py >= b[3] || px < b[0] - 1e-12 * (1 + Math.abs(b[0])) || px > b[2] + 1e-12 * (1 + Math.abs(b[2]));
 }
 /** Even–odd point in a polygon (sampled rings). */
 export const pointInPolygon = (p: XY, poly: readonly XY[]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
@@ -665,11 +703,61 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
   // (A general curve's box is its samples' padded by its longest chord: the samples' own box missed a cut that ends on
   // the curve where it bulges between two samples, 3 µm past them, and the crossing was never looked for. L4 fuzz 173,
   // D207.)
-  const box = (s: CurveSegment2) => { if (s.kind === 'curve') { const { lo, hi } = samples(s); return [lo[0] - eps, lo[1] - eps, hi[0] + eps, hi[1] + eps]; } const pts = s.kind === 'line' ? [s.a, s.b] : [segStart(s), segEnd(s), [s.c[0] - s.r, s.c[1] - s.r] as XY, [s.c[0] + s.r, s.c[1] + s.r] as XY]; return [minAt(pts, 0) - eps, minAt(pts, 1) - eps, maxAt(pts, 0) + eps, maxAt(pts, 1) + eps]; };
-  const boxes = pieces.map(p => box(p.seg));
-  for (let i = 0; i < pieces.length; i++) for (let j = i + 1; j < pieces.length; j++) {
-    const a = boxes[i], b = boxes[j]; if (a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]) continue;
-    for (const p of intersectSegments(pieces[i].seg, pieces[j].seg, eps)) { cuts[i].push(p); cuts[j].push(p); }
+  const n = pieces.length;
+  const minX = new Float64Array(n), minY = new Float64Array(n), maxX = new Float64Array(n), maxY = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = pieces[i].seg;
+    if (s.kind === 'line') {
+      const ax = s.a[0], ay = s.a[1], bx = s.b[0], by = s.b[1];
+      minX[i] = (ax < bx ? ax : bx) - eps;
+      minY[i] = (ay < by ? ay : by) - eps;
+      maxX[i] = (ax > bx ? ax : bx) + eps;
+      maxY[i] = (ay > by ? ay : by) + eps;
+    } else if (s.kind === 'arc') {
+      const r = Math.abs(s.r);
+      minX[i] = s.c[0] - r - eps;
+      minY[i] = s.c[1] - r - eps;
+      maxX[i] = s.c[0] + r + eps;
+      maxY[i] = s.c[1] + r + eps;
+    } else {
+      const { lo, hi } = samples(s);
+      minX[i] = lo[0] - eps;
+      minY[i] = lo[1] - eps;
+      maxX[i] = hi[0] + eps;
+      maxY[i] = hi[1] + eps;
+    }
+  }
+  if (n <= 24) {
+    for (let i = 0; i < n; i++) {
+      const ax0 = minX[i], ay0 = minY[i], ax1 = maxX[i], ay1 = maxY[i];
+      for (let j = i + 1; j < n; j++) {
+        if (ax1 < minX[j] || maxX[j] < ax0 || ay1 < minY[j] || maxY[j] < ay0) continue;
+        const pts = intersectSegments(pieces[i].seg, pieces[j].seg, eps);
+        for (let k = 0; k < pts.length; k++) { cuts[i].push(pts[k]); cuts[j].push(pts[k]); }
+      }
+    }
+  } else {
+    const order = new Int32Array(n);
+    for (let i = 0; i < n; i++) order[i] = i;
+    order.sort((a, b) => minX[a] - minX[b] || a - b);
+    // Sweep on minX and process overlapping pairs in canonical (lo, hi) order so vertex registration is bit-identical.
+    const pairs: number[] = [];
+    for (let ai = 0; ai < n; ai++) {
+      const i = order[ai], ax1 = maxX[i], ay0 = minY[i], ay1 = maxY[i];
+      for (let bi = ai + 1; bi < n; bi++) {
+        const j = order[bi];
+        if (minX[j] > ax1) break;
+        if (ay1 < minY[j] || maxY[j] < ay0) continue;
+        const lo = i < j ? i : j, hi = i < j ? j : i;
+        pairs.push(lo * n + hi);
+      }
+    }
+    pairs.sort((a, b) => a - b);
+    for (let p = 0; p < pairs.length; p++) {
+      const code = pairs[p], lo = Math.floor(code / n), hi = code - lo * n;
+      const pts = intersectSegments(pieces[lo].seg, pieces[hi].seg, eps);
+      for (let k = 0; k < pts.length; k++) { cuts[lo].push(pts[k]); cuts[hi].push(pts[k]); }
+    }
   }
   // Coincident pieces share endpoints and a midpoint (within tolerance).
   const edges: Edge[] = [], edgesBetween = new Map<number, number[]>();
@@ -718,8 +806,12 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
     for (const h of list) rel[h] = ((keyed[h].angle - from) % TWO_PI + TWO_PI) % TWO_PI;
     list.sort((x, y) => { const d = rel[x] - rel[y]; return Math.abs(d) > 1e-4 ? d : tangentOrder(segLeaving(x), segLeaving(y), rel[x], rel[y], from, d, keyed[x].curvature, keyed[y].curvature, delta); });
   }
-  const pos = new Map<number, number>(); outgoing.forEach(list => list.forEach((h, k) => pos.set(h, k)));
-  for (const h of half) { const list = outgoing[h.to], k = pos.get(h.twin)!; h.next = list[(k - 1 + list.length) % list.length]; }
+  const pos = new Int32Array(half.length);
+  for (let i = 0; i < outgoing.length; i++) {
+    const list = outgoing[i];
+    for (let k = 0; k < list.length; k++) pos[list[k]] = k;
+  }
+  for (let i = 0; i < half.length; i++) { const h = half[i], list = outgoing[h.to], k = pos[h.twin]; h.next = list[(k - 1 + list.length) % list.length]; }
   const cycles: number[][] = [];
   half.forEach((h, i) => { if (h.face >= 0) return; const c: number[] = []; let g = i; do { half[g].face = cycles.length; c.push(g); g = half[g].next; } while (g !== i && c.length <= half.length); cycles.push(c); });
   const segOfHalf = (h: number) => half[h].from === edges[half[h].edge].u ? edges[half[h].edge].seg : segReverse(edges[half[h].edge].seg);
@@ -758,24 +850,96 @@ export function curveArrangementVertices(rings: readonly (readonly CurveSegment2
 
 function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
   const { points, edges, half, cycles, segOfHalf } = arr;
-  const areaOf = (c: number[]) => c.reduce((a, h) => a + segArea(segOfHalf(h)), 0);
-  const areas = cycles.map(areaOf), root = points.map((_, i) => i), find = (v: number): number => { while (root[v] !== v) v = root[v] = root[root[v]]; return v; };
-  for (const e of edges) root[find(e.u)] = find(e.v);
-  const comp = (c: number[]) => find(half[c[0]].from), sampled = cycles.map(c => sampleRing(c.map(segOfHalf)));
-  const faceOfCycle = cycles.map((c, i) => {
-    if (areas[i] > 0) return i;
-    const p = points[half[c[0]].from], mine = comp(c); let best = -1, bestArea = Infinity;
-    cycles.forEach((o, k) => { if (areas[k] > 0 && comp(o) !== mine && areas[k] < bestArea && pointInPolygon(p, sampled[k])) { bestArea = areas[k]; best = k; } });
-    return best;
-  });
-  const faceOfHalf = half.map(h => faceOfCycle[h.face]), winding = new Map<number, number[]>([[-1, Array(polygonCount).fill(0)]]), queue = [-1];
-  const halvesOf = new Map<number, number[]>(); faceOfHalf.forEach((f, h) => halvesOf.set(f, [...(halvesOf.get(f) ?? []), h]));
-  while (queue.length) {
-    const f = queue.shift()!, w = winding.get(f)!;
-    for (const h of halvesOf.get(f) ?? []) {
-      const other = faceOfHalf[half[h].twin]; if (winding.has(other)) continue;
+  // Each edge's signed area is computed once; the reverse half-edge contributes its exact negation.
+  const edgeArea = new Float64Array(edges.length);
+  for (let i = 0; i < edges.length; i++) edgeArea[i] = segArea(edges[i].seg);
+  const areas = new Array<number>(cycles.length);
+  for (let i = 0; i < cycles.length; i++) {
+    const c = cycles[i];
+    let a = 0;
+    for (let j = 0; j < c.length; j++) {
+      const hh = half[c[j]], e = hh.edge;
+      a += hh.from === edges[e].u ? edgeArea[e] : -edgeArea[e];
+    }
+    areas[i] = a;
+  }
+  const root = new Int32Array(points.length);
+  for (let i = 0; i < points.length; i++) root[i] = i;
+  const find = (v: number): number => { while (root[v] !== v) v = root[v] = root[root[v]]; return v; };
+  for (let i = 0; i < edges.length; i++) root[find(edges[i].u)] = find(edges[i].v);
+  const cycleComp = new Int32Array(cycles.length);
+  const posCycles: number[] = [];
+  let hasNeg = false;
+  for (let i = 0; i < cycles.length; i++) {
+    cycleComp[i] = find(half[cycles[i][0]].from);
+    if (areas[i] > 0) posCycles.push(i);
+    else hasNeg = true;
+  }
+  const faceOfCycle = new Array<number>(cycles.length);
+  if (hasNeg) {
+    // Ascending area order (stable on ties) returns the smallest enclosing positive cycle on first hit.
+    posCycles.sort((a, b) => areas[a] - areas[b]);
+    const posBoxes = new Array<readonly [number, number, number, number] | undefined>(cycles.length);
+    const posPolys = new Array<{ poly: XY[]; box: readonly [number, number, number, number] } | undefined>(cycles.length);
+    for (let i = 0; i < cycles.length; i++) {
+      if (areas[i] > 0) { faceOfCycle[i] = i; continue; }
+      const p = points[half[cycles[i][0]].from], mine = cycleComp[i];
+      let best = -1;
+      for (let pi = 0; pi < posCycles.length; pi++) {
+        const k = posCycles[pi];
+        if (cycleComp[k] === mine) continue;
+        let cb = posBoxes[k];
+        if (!cb) {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          const ck = cycles[k];
+          for (let j = 0; j < ck.length; j++) {
+            boxInto(edges[half[ck[j]].edge].seg, boxS);
+            if (boxS[0] < x0) x0 = boxS[0];
+            if (boxS[1] < y0) y0 = boxS[1];
+            if (boxS[2] > x1) x1 = boxS[2];
+            if (boxS[3] > y1) y1 = boxS[3];
+          }
+          cb = [x0, y0, x1, y1];
+          posBoxes[k] = cb;
+        }
+        if (pointOutsidePolyBox(p, cb)) continue;
+        let sp = posPolys[k];
+        if (!sp) {
+          const poly = sampleRing(cycles[k].map(segOfHalf));
+          sp = { poly, box: polyBox(poly) };
+          posPolys[k] = sp;
+        }
+        if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) { best = k; break; }
+      }
+      faceOfCycle[i] = best;
+    }
+  } else {
+    for (let i = 0; i < cycles.length; i++) faceOfCycle[i] = i;
+  }
+  const faceOfHalf = new Array<number>(half.length);
+  const halvesOf = new Map<number, number[]>();
+  for (let h = 0; h < half.length; h++) {
+    const f = faceOfCycle[half[h].face];
+    faceOfHalf[h] = f;
+    let list = halvesOf.get(f);
+    if (!list) { list = []; halvesOf.set(f, list); }
+    list.push(h);
+  }
+  const winding = new Map<number, number[]>([[-1, Array(polygonCount).fill(0)]]);
+  const queue = [-1];
+  for (let qi = 0; qi < queue.length; qi++) {
+    const f = queue[qi], w = winding.get(f)!;
+    const list = halvesOf.get(f);
+    if (!list) continue;
+    for (let hi = 0; hi < list.length; hi++) {
+      const h = list[hi];
+      const other = faceOfHalf[half[h].twin];
+      if (winding.has(other)) continue;
       const e = edges[half[h].edge], fwd = half[h].from === e.u;
-      winding.set(other, w.map((x, p) => x - (e.count.get(p) ?? 0) * (fwd ? 1 : -1))); queue.push(other);
+      const nextW = new Array<number>(polygonCount);
+      for (let p = 0; p < polygonCount; p++) nextW[p] = w[p] - (e.count.get(p) ?? 0) * (fwd ? 1 : -1);
+      winding.set(other, nextW);
+      queue.push(other);
     }
   }
   return { faceOfHalf, winding, faceOfCycle, areas };
@@ -813,24 +977,70 @@ function simplify(ring: CurveSegment2[], eps: number): CurveSegment2[] {
 export function booleanCurveRegions(a: readonly (readonly CurveSegment2[])[], b: readonly (readonly CurveSegment2[])[], operation: CurveBooleanOperation, tolerance?: number, joinEnds = false): CurveRegion2[] {
   const rings = [...a.map(ring => ({ polygon: 0, ring })), ...b.map(ring => ({ polygon: 1, ring }))];
   if (!rings.length) return [];
-  const arr = arrange(rings, tolerance, joinEnds), { faceOfHalf, winding } = regions(arr, 2), { half, segOfHalf, eps } = arr;
+  const arr = arrange(rings, tolerance, joinEnds), { faceOfHalf, winding } = regions(arr, 2), { half, cycles, segOfHalf, eps } = arr;
   const pick = (w: number[]) => { const x = w[0] !== 0, y = w[1] !== 0; return operation === 'union' ? x || y : operation === 'intersection' ? x && y : operation === 'difference' ? x && !y : x !== y; };
-  const selected = new Map<number, boolean>(); for (const [f, w] of winding) selected.set(f, f !== -1 && pick(w));
-  const boundary = (h: number) => !!selected.get(faceOfHalf[h]) && !selected.get(faceOfHalf[half[h].twin]);
-  const used = new Set<number>(), traced: CurveSegment2[][] = [];
-  half.forEach((_, h) => {
-    if (!boundary(h) || used.has(h)) return;
+  const selected = new Uint8Array(cycles.length);
+  for (const [f, w] of winding) if (f >= 0 && pick(w)) selected[f] = 1;
+  const boundary = (h: number) => {
+    const f = faceOfHalf[h];
+    if (f < 0 || !selected[f]) return false;
+    const tf = faceOfHalf[half[h].twin];
+    return tf < 0 || !selected[tf];
+  };
+  const used = new Uint8Array(half.length), traced: CurveSegment2[][] = [];
+  for (let h = 0; h < half.length; h++) {
+    if (!boundary(h) || used[h]) continue;
     const ring: CurveSegment2[] = []; let g = h;
-    do { used.add(g); ring.push(segOfHalf(g)); let n = half[g].next; while (!boundary(n)) n = half[half[n].twin].next; g = n; } while (g !== h && ring.length <= half.length);
+    do { used[g] = 1; ring.push(segOfHalf(g)); let n = half[g].next; while (!boundary(n)) n = half[half[n].twin].next; g = n; } while (g !== h && ring.length <= half.length);
     traced.push(simplify(ring, eps));
-  });
-  const outers = traced.filter(r => ringArea(r) > 0).map(outer => ({ outer, holes: [] as CurveSegment2[][], sample: sampleRing(outer) }));
-  for (const hole of traced.filter(r => ringArea(r) <= 0)) {
-    const probe = sampleRing(hole);
-    let best = -1, bestArea = Infinity;
-    outers.forEach((o, k) => { const ar = ringArea(o.outer); if (ar < bestArea && probe.some(p => pointInPolygon(p, o.sample)) && pointInPolygon(segAt(hole[0], 0.5), o.sample)) { bestArea = ar; best = k; } });
-    if (best < 0) throw curvedArrangementError('a result hole has no enclosing ring');
-    outers[best].holes.push(hole);
+  }
+  type OuterEntry = {
+    outer: CurveSegment2[];
+    area: number;
+    holes: CurveSegment2[][];
+    rbox?: readonly [number, number, number, number];
+    sampled?: { poly: XY[]; box: readonly [number, number, number, number] };
+  };
+  const outers: OuterEntry[] = [];
+  const holes: CurveSegment2[][] = [];
+  for (let i = 0; i < traced.length; i++) {
+    const r = traced[i], ar = ringArea(r);
+    if (ar > 0) outers.push({ outer: r, area: ar, holes: [] });
+    else holes.push(r);
+  }
+  if (holes.length) {
+    // Ascending area order (stable on ties) guarantees first enclosing outer is the minimum-area match.
+    const outerOrder = outers.map((_, i) => i).sort((x, y) => outers[x].area - outers[y].area);
+    for (let hi = 0; hi < holes.length; hi++) {
+      const hole = holes[hi];
+      const mid = segAt(hole[0], 0.5), p0 = segStart(hole[0]);
+      let probe: XY[] | null = null;
+      let best = -1;
+      for (let oi = 0; oi < outerOrder.length; oi++) {
+        const k = outerOrder[oi], o = outers[k];
+        const rb = o.rbox ?? (o.rbox = ringBox(o.outer));
+        if (pointOutsidePolyBox(mid, rb)) continue;
+        let sp = o.sampled;
+        if (!sp) {
+          const poly = sampleRing(o.outer);
+          sp = { poly, box: polyBox(poly) };
+          o.sampled = sp;
+        }
+        if (pointOutsidePolyBox(mid, sp.box) || !pointInPolygon(mid, sp.poly)) continue;
+        // Fast path: p0 === sampleRing(hole)[0]; avoid sampling the full hole unless p0 misses.
+        let hit = !pointOutsidePolyBox(p0, sp.box) && pointInPolygon(p0, sp.poly);
+        if (!hit) {
+          if (!probe) probe = sampleRing(hole);
+          for (let pi = 0; pi < probe.length; pi++) {
+            const p = probe[pi];
+            if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) { hit = true; break; }
+          }
+        }
+        if (hit) { best = k; break; }
+      }
+      if (best < 0) throw curvedArrangementError('a result hole has no enclosing ring');
+      outers[best].holes.push(hole);
+    }
   }
   return outers.map(o => ({ outer: o.outer, holes: o.holes }));
 }
