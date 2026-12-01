@@ -4,7 +4,7 @@ import type { SketchShape } from './types';
 import { inferArcRelations, inferredHV, inferTangents, samePair, type ArcPair, type P2 } from './profile';
 import { splineMatches } from './spline';
 import { ellipseMatches } from './ellipse';
-import { checkEdit, isVerifiedFixedTriangleEdit, redundancy, solveShape, type Polygon } from './rules';
+import { checkEdit, isVerifiedFixedTriangleEdit, redundancy, solveShape, type EditRefusalClassification, type Polygon } from './rules';
 
 type Relations = { tangents: number[]; equalRadii: ArcPair[]; concentric: ArcPair[] };
 const settled = (s: SketchShape | null): s is Polygon => s?.kind === 'polygon' && s.closed && !s.pending;
@@ -20,14 +20,14 @@ const count = (o?: object) => Object.keys(o ?? {}).length;
 const drivenOutline = (p: Polygon) => count(p.lengths) + count(p.radii) + (p.rules?.length ?? 0) + (p.equalRadii?.length ?? 0) + (p.concentric?.length ?? 0) > 0;
 
 /** Settles an edited shape; a spline or ellipse outline that is dimensioned/related, or whose points no longer are what its definition makes, is an ordinary outline (loses `spline` / `ellipse`). */
-export function settleShape(shape: SketchShape | null, prev: SketchShape | null): { shape: SketchShape | null; error: string | null } {
+export function settleShape(shape: SketchShape | null, prev: SketchShape | null): { shape: SketchShape | null; error: string | null; classification?: EditRefusalClassification } {
   const r = settleCore(shape, prev), out = r.shape;
-  if (out?.kind === 'polygon' && out.spline && (drivenOutline(out) || !splineMatches(out))) { const rest = { ...out }; delete rest.spline; return { shape: rest, error: r.error }; }
-  if (out?.kind === 'polygon' && out.ellipse && (drivenOutline(out) || !ellipseMatches(out))) { const rest = { ...out }; delete rest.ellipse; return { shape: rest, error: r.error }; }
+  if (out?.kind === 'polygon' && out.spline && (drivenOutline(out) || !splineMatches(out))) { const rest = { ...out }; delete rest.spline; return { shape: rest, error: r.error, ...(r.classification ? { classification: r.classification } : {}) }; }
+  if (out?.kind === 'polygon' && out.ellipse && (drivenOutline(out) || !ellipseMatches(out))) { const rest = { ...out }; delete rest.ellipse; return { shape: rest, error: r.error, ...(r.classification ? { classification: r.classification } : {}) }; }
   return r;
 }
 
-function settleCore(shape: SketchShape | null, prev: SketchShape | null): { shape: SketchShape | null; error: string | null } {
+function settleCore(shape: SketchShape | null, prev: SketchShape | null): { shape: SketchShape | null; error: string | null; classification?: EditRefusalClassification } {
   if (!settled(shape) || isVerifiedFixedTriangleEdit(shape, prev)) return { shape, error: null };
   const justClosed = !settled(prev);
   // Closing freezes the drawn horizontal / vertical edges: from then on they change only explicitly.
@@ -45,7 +45,7 @@ function settleCore(shape: SketchShape | null, prev: SketchShape | null): { shap
     if (!count) return { ok: true as const, shape: candidate, redundant: 0 };
     // An edit may not make more constraints redundant than before (closing has nothing to compare with).
     const r = checkEdit(candidate, justClosed ? null : prev as Polygon);
-    return r.ok ? { ok: true as const, shape: r.shape, redundant: redundancy(r.report) } : { ok: false as const, reason: r.reason.replace(/^That: /, '') };
+    return r.ok ? { ok: true as const, shape: r.shape, redundant: redundancy(r.report) } : { ok: false as const, reason: r.reason.replace(/^That: /, ''), classification: r.classification };
   };
   const all = union(explicit, inferred), grew = size(all) > size(explicit);
   const first = attempt(all);
@@ -66,5 +66,6 @@ function settleCore(shape: SketchShape | null, prev: SketchShape | null): { shap
   }
   if (first.ok) return { shape: first.shape, error: null };
   // A just-closed outline is kept as drawn; an edit that cannot be satisfied is undone.
-  return justClosed ? { shape: { ...base, ...explicit }, error: first.reason } : { shape: prev, error: first.reason };
+  const refusal = { error: first.reason, ...(first.classification ? { classification: first.classification } : {}) };
+  return justClosed ? { shape: { ...base, ...explicit }, ...refusal } : { shape: prev, ...refusal };
 }

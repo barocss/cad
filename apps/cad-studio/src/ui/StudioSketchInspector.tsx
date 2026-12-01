@@ -78,6 +78,7 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
     sketch={sketch} constraintInspection={constraints} constraintDocument={doc}
     toolLabel={TOOLS.find(item => item.tool === sketch.tool)!.label} finishError={finishError}
     error={ellipse && !canEditAxes ? null : sketchIssue?.reason ?? null}
+    errorClassification={ellipse && !canEditAxes ? undefined : sketchIssue?.classification}
     onEditEllipseAxes={canEditAxes ? () => ownsEllipseAxesRecovery(ellipse, document.live.current, renderedSketch.current.draft) &&
       renderedSketch.current.generation === generation.current : undefined}
     conflictIds={!finishError && conflict?.doc === doc && conflict.source === sketch.shape ? conflict.ids : undefined}

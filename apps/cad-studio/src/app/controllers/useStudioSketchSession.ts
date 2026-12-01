@@ -130,7 +130,7 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
         if (owner.draft !== sketch || owner.generation !== sketchGeneration.current) return;
         updateShape({ ...shape, r: diameter / 2 }, false, 'panel');
       },
-      setConstraintConflict: (reason, source, ids) => setSketchIssue({ reason, conflict: { doc, source, ids } }),
+      setConstraintConflict: (reason, source, ids) => setSketchIssue({ reason, classification: 'inconsistent', conflict: { doc, source, ids } }),
       updateShape,
       trimSketch: sketchActions.trimSketch,
     }),

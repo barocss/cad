@@ -3,7 +3,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { ellipseError } from '@barocss/cad-model/sketch/ellipse';
 import { shapeNode } from '@barocss/cad-model/sketch/loops';
-import { isSettled } from '@barocss/cad-model/sketch/rules';
+import { isSettled, type EditRefusalClassification } from '@barocss/cad-model/sketch/rules';
 import { settleShape } from '@barocss/cad-model/sketch/settle';
 import { joinOpen } from '@barocss/cad-model/sketch/trim';
 import { bezierEdit, detachSketchLink, draftShapeOrder } from '../app/sketchControls';
@@ -29,8 +29,9 @@ type SketchEditOrigin = 'panel' | 'open-line-length' | 'open-arc-radius' | 'open
 /** Draft shape changes and their history belong to the current document and sketch session. */
 export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration }: SketchDraftHistoryOptions) {
   const [coordinateFeedback, setCoordinateFeedback] = useState<CoordinateFeedback | null>(null);
-  const [sketchIssue, setSketchIssue] = useState<{ reason: string; ellipse?: { doc: StudioDoc; draft: SketchState }; conflict?: { doc: StudioDoc; source: SketchShape; ids: readonly string[] } } | null>(null);
-  const setSketchError = useCallback((reason: string | null) => setSketchIssue(reason ? { reason } : null), []);
+  const [sketchIssue, setSketchIssue] = useState<{ reason: string; classification?: EditRefusalClassification; ellipse?: { doc: StudioDoc; draft: SketchState }; conflict?: { doc: StudioDoc; source: SketchShape; ids: readonly string[] } } | null>(null);
+  const setSketchError = useCallback((reason: string | null, classification?: EditRefusalClassification) =>
+    setSketchIssue(reason ? { reason, ...(classification ? { classification } : {}) } : null), []);
   // The last shape handed to the sketch, ahead of React's batched re-render (rapid pointer events).
   const liveShape = useRef<SketchShape | null>(null);
   useEffect(() => { liveShape.current = sketch?.shape ?? null; }, [sketch?.shape]);
@@ -112,7 +113,7 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
       setSketch(next);
       queuedSketchHistory.current = { doc: draftDoc, generation: sketchGeneration.current, draft: next };
       shapePlacement.current = placementFinished ? null : { ...placement, generation: sketchGeneration.current };
-      setSketchError(r.error);
+      setSketchError(r.error, r.classification);
       return;
     }
     shapePlacement.current = null;
@@ -125,13 +126,13 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
       sketchHistory.push(draftHistoryState(draftDoc, draft, prev), draftHistoryState(draftDoc, next));
       setSketch(next);
       queuedSketchHistory.current = { doc: draftDoc, generation: sketchGeneration.current, draft: next };
-      setSketchError(r.error);
+      setSketchError(r.error, r.classification);
       return;
     }
     if (recordEdit && prev && r.shape) {
       sketchHistory.push(outlineHistoryState(prev), outlineHistoryState(r.shape));
     }
-    setSketchError(r.error);
+    setSketchError(r.error, r.classification);
     setSketch(s => {
       if (!s) return s;
       const changed = keep || JSON.stringify(s.shape) !== JSON.stringify(r.shape);
