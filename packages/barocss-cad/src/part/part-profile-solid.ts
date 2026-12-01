@@ -20,7 +20,7 @@ interface ProfileSolidHelpers {
   readonly isRecord: (value: unknown) => value is Record<string, unknown>;
   readonly CadPartLimits: { readonly copies: number };
   readonly placed: (frame: Frame | undefined, compute: () => Result) => () => Result;
-  readonly sweepBrep: (profile: readonly ProfileSegmentInput[], steps: readonly SweepStep[], at: string, fail: Tools['fail'], through?: XY, sideTags?: readonly string[]) => { brep: Brep; mass: (density: number) => MassProperties };
+  readonly sweepBrep: (profile: readonly ProfileSegmentInput[], steps: readonly SweepStep[], at: string, fail: Tools['fail'], through?: XY, sideTags?: readonly string[], holes?: readonly (readonly ProfileSegmentInput[])[], holeTags?: readonly (readonly string[])[]) => { brep: Brep; mass: (density: number) => MassProperties };
   readonly guideInFrame: (guide: Record<string, unknown>, frame: Frame | undefined) => Record<string, unknown>;
 }
 const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
@@ -117,7 +117,8 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
     case 'sweep': {
       const sketch = ref(f.sketch, 'sketch').result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
-      if ((sketch as Extract<Result, { kind: 'sketch' }>).regions?.length || (sketch as Extract<Result, { kind: 'sketch' }>).holes?.length) fail('CAPABILITY', 'sweep takes a sketch of one loop (no regions or holes) yet');
+      const s = sketch as Extract<Result, { kind: 'sketch' }>;
+      if (s.regions?.length) fail('CAPABILITY', 'sweep takes a sketch of one loop (no regions) yet');
       const path = f.path as unknown;
       if (!Array.isArray(path) || !path.length || path.length > CadPartLimits.copies) fail('INPUT', 'path must list 1 to 64 steps');
       const steps = (path as unknown[]).map((st, i): { kind: 'straight'; length: number } | { kind: 'bend'; radius: number; angle: number; toward: 'x' | '-x' | 'y' | '-y' } => {
@@ -131,8 +132,11 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         }
         return fail('INPUT', `path[${i}].kind must be straight or bend`);
       });
-      const { outer, frame, tags } = sketch as Extract<Result, { kind: 'sketch' }>;
-      return placed(frame, () => { const { brep, mass } = sweepBrep(outer, steps, at, fail, undefined, tags?.outer); return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass, swept: { profile: outer, steps, ...(tags ? { sideTags: tags.outer } : {}) } }] }; });
+      const { outer, holes, frame, tags } = s;
+      return placed(frame, () => {
+        const { brep, mass } = sweepBrep(outer, steps, at, fail, undefined, tags?.outer, holes, tags?.holes);
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass, swept: { profile: outer, ...(holes?.length ? { holes } : {}), steps, ...(tags ? { sideTags: tags.outer, ...(tags.holes ? { holeTags: tags.holes } : {}) } : {}) } }] };
+      });
     }
     case 'loft': {
       const list = f.sections as unknown;
@@ -200,17 +204,38 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         if (!isRecord(sec) || typeof sec.sketch !== 'string') return fail('INPUT', `sections[${i}] must name a sketch`);
         const sketch = ref(sec.sketch, 'sketch').result;
         if (sketch.kind !== 'sketch') fail('REFERENCE', `${sec.sketch} is not a sketch`);
-        if ((sketch as Extract<Result, { kind: 'sketch' }>).regions?.length || (sketch as Extract<Result, { kind: 'sketch' }>).holes?.length) fail('CAPABILITY', 'loft sections are sketches of one loop (no regions or holes) yet');
-        const { outer, frame, tags } = sketch as Extract<Result, { kind: 'sketch' }>;
-        return { profile: outer, z: dim(sec.z as CadPartDim, `sections[${i}].z`), frame, tags };
+        const s = sketch as Extract<Result, { kind: 'sketch' }>;
+        if (s.regions?.length) fail('CAPABILITY', 'loft sections cannot contain disjoint outer regions yet');
+        const { outer, holes, frame, tags } = s;
+        return { profile: outer, ...(holes?.length ? { holes } : {}), z: dim(sec.z as CadPartDim, `sections[${i}].z`), frame, tags };
       });
       // The sections stack along one sketch plane's normal.
       const frame = sections[0].frame;
       if (sections.some(x => JSON.stringify(x.frame) !== JSON.stringify(frame))) fail('INPUT', 'loft sections must be sketched on the same plane');
-      sections.forEach((s, i) => { if (i && !(s.z > sections[i - 1].z)) fail('PARAMETER', `sections[${i}] must lie above sections[${i - 1}] (z ${s.z} ≤ ${sections[i - 1].z})`); });
+      const holeCount = sections[0].holes?.length ?? 0;
+      sections.forEach((s, i) => {
+        if ((s.holes?.length ?? 0) !== holeCount) {
+          fail('INPUT', `sections[${i}] has ${s.holes?.length ?? 0} hole(s), expected ${holeCount} to match sections[0]`);
+        }
+        if (i && !(s.z > sections[i - 1].z)) fail('PARAMETER', `sections[${i}] must lie above sections[${i - 1}] (z ${s.z} ≤ ${sections[i - 1].z})`);
+      });
       if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
+      if (holeCount > 0 && nurbsGuide) fail('CAPABILITY', 'loft sections with holes do not support guide curves yet');
       const guide = nurbsGuide ? { guide: guideInFrame(f.guide as Record<string, unknown>, frame) as LoftInput['guide'] } : {};
-      return placed(frame, () => { const { brep, mass } = loftSolid({ id: at, name: at, sections: sections.map(({ profile, z }) => ({ profile, z })), smooth: f.smooth === true, ...guide, ...(sections[0].tags ? { sideTags: sections[0].tags.outer } : {}) }); return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass }] }; });
+      return placed(frame, () => {
+        const { brep, mass } = loftSolid({
+          id: at,
+          name: at,
+          sections: sections.map(({ profile, holes, z }) => ({ profile, ...(holes ? { holes } : {}), z })),
+          smooth: f.smooth === true,
+          ...guide,
+          ...(sections[0].tags ? {
+            sideTags: sections[0].tags.outer,
+            ...(sections[0].tags.holes ? { holeTags: sections[0].tags.holes } : {}),
+          } : {}),
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass }] };
+      });
     }
     default: return fail('INPUT', `unknown profile solid kind ${f.kind}`);
   }

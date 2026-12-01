@@ -648,6 +648,7 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
  * started a wall's thickness into a closed one (on a straight run); exact, mass included.
  */
 function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, open: string[], at: string, fail: Tools['fail']): Part {
+  if (swept.holes?.length) fail('CAPABILITY', 'shell of a swept body with holes is not supported yet');
   const steps = [...swept.steps], last = steps.length - 1, brep = brepOf(part, 'target');
   const names = new Set(brep.faces.map(f => f.name ?? '')), startName = [`${at}`].length ? [...names].find(n => /\.s0\.(bottom|start)$/.test(n)) : undefined, endName = [...names].find(n => new RegExp(`\\.s${last}\\.(top|end)$`).test(n));
   for (const n of open) if (n !== startName && n !== endName) fail(names.has(n) ? 'CAPABILITY' : 'SELECTION', names.has(n) ? `only a swept body's end faces can be opened yet (${startName}, ${endName})` : `no face named ${n} to open; faces: ${[startName, endName].join(', ')}`);

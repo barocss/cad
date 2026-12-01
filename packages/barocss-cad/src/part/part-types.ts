@@ -775,7 +775,7 @@ export interface Part {
   readonly moved?: { readonly from: Part; readonly m: BrepAffine['matrix']; readonly o: Point };
   /** How a revolved or swept body was made (shell erodes its section and makes it again). */
   readonly revolved?: RevolveInput;
-  readonly swept?: { readonly profile: readonly ProfileSegmentInput[]; readonly steps: readonly SweepStep[]; readonly sideTags?: readonly string[] };
+  readonly swept?: { readonly profile: readonly ProfileSegmentInput[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly steps: readonly SweepStep[]; readonly sideTags?: readonly string[]; readonly holeTags?: readonly (readonly string[])[] };
   /** A generated gear's report (R6a), and where it stands (its spec, centre, face plane, turn). */
   readonly gear?: SpurGearReport;
   readonly gearPlace?: GearPlacement;
