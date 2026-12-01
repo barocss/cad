@@ -3,15 +3,15 @@
 // occurrence's field, else the definition's; each field says which it is. Overrides are keyed by the definition's look key
 // (`b3`, `b3_negative`) and, for a part inside a sub-assembly, by its path first (`p2/b3`); they outlive a new revision
 // of the part: one whose body the revision no longer has is held (listed, never dropped, never aimed at another body).
-import type { BodyLook, InstanceLook, ModelNode, PartInstance, StudioDoc } from '../engine/doc';
+import type { BodyLook, InstanceLook, ModelNode, PartInstance, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { bodyLookRef, lookKey } from '../app/lookKey';
-import { refOf } from '../app/bodyRef';
-import { featureId, featureIdsOf, nodeIndexOf, serialOf } from '../engine/ids';
-import { bodyKey, leafBodies } from '../engine/doc';
+import { bodyLookRef, lookKey } from '../doc/lookKey';
+import { refOf } from '../doc/bodyRef';
+import { featureId, featureIdsOf, nodeIndexOf, serialOf } from '../doc/ids';
+import { bodyKey, leafBodies } from '../doc/graph';
 import { flatFaceOf, serialOriginOf, splitPart } from '../engine/occurrences';
 import { refusal } from '../engine/refusal';
-import { MATERIALS } from '../library/materials';
+import { MATERIALS } from '../doc/materials';
 import { drivenRefusal, expandPatterns } from './patterns';
 
 /** Where a field of an effective look comes from. */

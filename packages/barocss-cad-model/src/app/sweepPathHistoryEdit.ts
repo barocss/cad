@@ -1,5 +1,5 @@
 import { checkBrep, massPropertiesOf, validateCurve } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { geometryOf, modelOf } from '../engine/directModel';
 import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';

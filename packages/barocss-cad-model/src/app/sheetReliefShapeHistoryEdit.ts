@@ -1,5 +1,5 @@
 import { flatPatternOf, massPropertiesOf } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
 import type { Command } from './commands';

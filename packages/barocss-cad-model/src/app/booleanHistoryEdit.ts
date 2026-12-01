@@ -1,5 +1,5 @@
 import { checkBrep, massPropertiesOf } from '@barocss/cad';
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';

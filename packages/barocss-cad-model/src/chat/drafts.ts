@@ -5,9 +5,9 @@
 // Confirming a dimension at another value re-drives the features: the sketches scaled (about the image's corner, or a
 // hole about its centre), the extrusions' height, the lofts' depth. Unconfirmed dimensions are unknowns in check_spec,
 // and an export says the part is a draft.
-import type { Dim, DocPlane, DocUnderlay, LoopSegment, ModelNode, StudioDoc } from '../engine/doc';
-import { withNode } from '../engine/doc';
-import { featureId, nodeIndexOf } from '../engine/ids';
+import type { Dim, DocPlane, DocUnderlay, LoopSegment, ModelNode, StudioDoc } from '../doc/types';
+import { withNode } from '../doc/graph';
+import { featureId, nodeIndexOf } from '../doc/ids';
 import { DXF_READ_CODES, readDxfSketch, type DxfLoop } from '../sketch/dxfRead';
 import type { Underlay } from '../sketch/dxfUnderlay';
 import { r6 } from '../util/round';

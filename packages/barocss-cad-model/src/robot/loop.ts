@@ -5,7 +5,7 @@
 // the sign of the turn between the two levers that meet at the pin (each from its part's own joint): a solution on
 // the other branch is refused (BRANCH_FLIP), never taken; a driver value with no closure is NO_CLOSURE.
 import { hostOf } from '../engine/occurrences';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { forwardKinematics } from './fk';
 import { pathTo } from './ik';
 import type { Joint, JointTree, Loop } from './joints';

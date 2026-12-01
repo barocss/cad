@@ -1,6 +1,6 @@
 import type { Ctx, Values } from './commands';
 import { boxShellOpeningWalls, boxShellWalls, disconnectedShellWalls, oppositeKeptWalls, sameWallNormal } from '../engine/shellWalls';
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import type { Sig } from '../engine/references';
 import type { Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';

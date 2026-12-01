@@ -7,7 +7,7 @@ import { printableCallouts } from '../drawing/printableCallouts';
 import { forSheet, sheetCount, sheetName } from '../drawing/sheets';
 import { presetFor } from '../drawing/standard';
 import { calculateToleranceStack, type ToleranceStackTerm } from '../drawing/toleranceStack';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { sheetSvg } from '../io/svg';
 import { digestOf, requirementEvidenceRevision, sha256Hex } from '../util/digest';
 

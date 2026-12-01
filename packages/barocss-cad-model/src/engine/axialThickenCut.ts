@@ -1,6 +1,6 @@
 import { CadNumericPolicy, checkBrep, faceGeometry, reevaluate, type Brep, type CadPartSnapshot } from '@barocss/cad';
-import { type StudioDoc } from './doc';
-import { featureId } from './ids';
+import type { StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 
 type Cylinder = Extract<ReturnType<typeof faceGeometry>, { kind: 'cylinder' }>;
 const axes = [0, 1, 2] as const;

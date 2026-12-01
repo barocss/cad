@@ -5,7 +5,7 @@
 // polygon's id i is its point i's and so its segment i's (segment i runs from point i); the constraints, kept by
 // index, are carried through an edit by these ids (`carryPolygon`).
 import type { SketchShape } from './types';
-import type { LoopSegment, ModelNode, SketchNode } from '../engine/doc';
+import type { LoopSegment, ModelNode, SketchNode } from '../doc/types';
 import type { Polygon } from './rules';
 import type { SketchRule } from './terms';
 

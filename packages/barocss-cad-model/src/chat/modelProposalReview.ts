@@ -1,5 +1,6 @@
 import { faceGeometry, type Brep } from '@barocss/cad';
-import { exactSemicylinderRadialBoreSource, type StudioDoc } from '../engine/doc';
+import { exactSemicylinderRadialBoreSource } from '../doc/validateFaceEdits';
+import type { StudioDoc } from '../doc/types';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
 import { isObj } from '../util/guards';

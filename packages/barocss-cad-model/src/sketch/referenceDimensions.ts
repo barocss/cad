@@ -5,18 +5,8 @@ import type { P2 } from './profile';
 import { withIds } from './entityIds';
 import { commitDimension, distanceKey, isSettled, removeConstraint, type EditResult, type Polygon } from './rules';
 
-export type ReferenceDimensionKind = 'distance' | 'dx' | 'dy';
-
-export interface SketchReferenceDimension {
-  /** Stable record ID inside the outline (`ref1`, `ref2`, ...). */
-  id: string;
-  /** Local sketch-plane measurement kind. */
-  kind: ReferenceDimensionKind;
-  /** Stable vertex/side ID of endpoint A (`/^e\d+$/`, matching `polygon.ids[a]`). */
-  aId: string;
-  /** Stable vertex/side ID of endpoint B (`/^e\d+$/`, matching `polygon.ids[b]`). */
-  bId: string;
-}
+import type { ReferenceDimensionKind, SketchReferenceDimension } from '../doc/sketchTypes';
+export type { ReferenceDimensionKind, SketchReferenceDimension } from '../doc/sketchTypes';
 
 export type ResolvedReferenceDimension =
   | {

@@ -1,6 +1,6 @@
 // The rules a pattern of instances keeps (assembly/patterns.ts), without the assembly's solver: the editing ops refuse by
 // them, expandPatterns skips a pattern that breaks them, and Open (engine/migrate.ts) refuses a file whose pattern does.
-import type { InstancePattern, StudioDoc } from '../engine/doc';
+import type { InstancePattern, StudioDoc } from '../doc/types';
 
 /** The most occurrences a pattern holds, the seed counted, and the least; the farthest a neighbour is, in mm. */
 export const PATTERN_MAX = 64, PATTERN_MIN = 2, PATTERN_SPACING_MAX = 100000;

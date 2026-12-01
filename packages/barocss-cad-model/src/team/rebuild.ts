@@ -3,8 +3,9 @@
 // tied to the document's revision. It changes neither geometry nor history.
 import type { CadPartProfileCalls } from '@barocss/cad';
 import type { EvalResult } from '../engine/evaluate';
-import { featureLabel, type StudioDoc } from '../engine/doc';
-import { nodeIndexOf } from '../engine/ids';
+import { featureLabel } from '../doc/labels';
+import type { StudioDoc } from '../doc/types';
+import { nodeIndexOf } from '../doc/ids';
 import { hostOf } from '../engine/occurrences';
 import { tablesFor } from '../assembly/faces';
 import { LOOP_REASON, solveAssembly, type Problem } from '../assembly/mates';

@@ -1,5 +1,5 @@
 import { evaluateCasualSolid, type CasualSolidScene } from './casualPlate';
-import { emptyDoc, type StudioDoc, type ModelNode, type Dim } from '../engine/doc';
+import { emptyDoc, type StudioDoc, type ModelNode, type Dim } from '../doc/types';
 
 export const RECIPE_LIMIT = 8_192;
 export const RECIPE_EXT = '.cadrecipe';

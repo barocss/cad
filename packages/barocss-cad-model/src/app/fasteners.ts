@@ -7,32 +7,17 @@
 // manufacturability. The sizes are the person's (O7): the document's fastener-size rows, from a file they loaded
 // (samples/rows/fastener-sizes.json is an example, its sources named); none is built in. A size with no row is
 // refused where it is needed ([FASTENER_SIZE_ROW]).
-import { emptyDoc, withNode, type PartInstance, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type PartInstance, type StudioDoc } from '../doc/types';
+import { withNode } from '../doc/graph';
 import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import type { Command, Ctx, HandleSpec, PlacedHole, Values } from './commands';
 import { nextInstanceId } from '../assembly/takenIds';
 import { coded, refusal } from '../engine/refusal';
 
+import type { FastenerSize, FastenerSizes } from '../doc/rowTypes';
+export type { FastenerSize, FastenerSizes };
 export type FastenerKind = 'hex-bolt' | 'socket-screw' | 'csk-screw' | 'hex-nut' | 'washer';
-export interface FastenerSize {
-  /** Nominal thread diameter (mm) and coarse pitch (mm). */
-  d: number; pitch: number;
-  /** Hex across flats (bolt heads and nuts, mm). */
-  s: number;
-  /** Hex bolt head height, nut height, socket head diameter and height, socket (hex key) size, washer inner / outer / thickness (mm). */
-  k: number; m: number; dk: number; ks: number; socket: number; wd1: number; wd2: number; wh: number;
-  /** Lengths offered (mm), shortest to longest: ISO 4017 hex head screws and ISO 4762 cap screws. */
-  lengths: number[]; capLengths: number[];
-  /** ISO 10642 countersunk head: theoretical head diameter, head height and socket size (mm), and the lengths offered (overall, head included). */
-  cdk: number; ck: number; csocket: number; cskLengths: number[];
-  /** ISO 273 clearance hole diameters: fine, medium, coarse (mm). Tap drill for a 6H internal thread (mm). */
-  clearance: [number, number, number]; tap: number;
-  /** Whether the ISO 4017 lengths were cross-checked against a source (else they follow the standard's 2d … 10d rule, unchecked). */
-  checked4017: boolean;
-}
-/** The sizes a document's rows give, by size ("M6"). */
-export type FastenerSizes = Readonly<Record<string, FastenerSize>>;
 export const FASTENER_KINDS: { value: FastenerKind; label: string; standard: string }[] = [
   { value: 'hex-bolt', label: 'Hex head bolt', standard: 'ISO 4017' },
   { value: 'socket-screw', label: 'Socket head cap screw', standard: 'ISO 4762' },

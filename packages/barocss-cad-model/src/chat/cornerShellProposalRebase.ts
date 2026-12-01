@@ -1,6 +1,6 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import type { Op, Proposal } from '../engine/schema/proposals';
 import { requirementEvidenceRevision } from '../util/digest';
 import { isObj } from '../util/guards';

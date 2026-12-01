@@ -1,0 +1,509 @@
+// Core feature-editor fields for sketches, extrusions, sweeps, lofts, holes, finishes, shells, transforms, and patterns.
+import { withExtrusionHeight } from '../doc/graph';
+import { HOLE_PLANE, type Axis, type Dim, type HolePattern, type ModelNode } from '../doc/types';
+import { circularPatternCountRange, circularPatternStep } from '../engine/circularPatternSpan';
+import { eligibleCurvePatternPaths } from '../engine/curveFeaturePattern';
+import { eligibleFillPatternRegions, fillRegionSnapshot } from '../engine/fillFeaturePattern';
+import { isJoinedBossPatternSource } from '../engine/joinedBossPattern';
+import { SEW_TOLERANCE_LABEL, sewTolerance } from '../engine/sew';
+import { boxShellWalls, sameWallNormal } from '../engine/shellWalls';
+import { setSplitOutputSide } from '../engine/splitOutput';
+import { add, dot, scale, sub } from '../engine/vec3';
+import { circularPatternDirection, setCircularPatternDirection } from './circularPatternDirection';
+import { axes, EMPTY_DIM_CONTEXT, makeNumberAdder, replace, type EditScope, type Nodes, type RawEditField } from './editFieldContext';
+import {
+  anchoredCut, cutDepthModeField, editableCutDepth, editableHoleEnd, editableRevolveSketchAxis,
+  filletSection, filletSectionField, holeEndField, holeThreadField, isSketchAnchoredCut,
+  revolveSketchAxisField, shellCornerField, shellOpening, shellOpeningField, sketchFields,
+} from './editFieldHelpers';
+import { filletRadiusMode, setFilletRadiusMode } from './filletRadiusMode';
+import { fixedRevolveAxisPosition, setFixedRevolveAxisPosition } from './fixedRevolveAxisPosition';
+import { hasLineArcScrewSections, hasLineArcTurnSections } from './lineArcScrew';
+import { copyLoftGuide } from './loftGuides';
+import { loftSectionSourceFields } from './loftSectionEdit';
+import {
+  closedCubic, defaultSweepDirection, racetrackPathPattern, sweepFixedAxes,
+  sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist,
+} from './profileCommands';
+import { canSetShellCorner } from './shellCorner';
+import { smoothLoftHeightField } from './smoothLoftHeight';
+import { hasExternalScrewSections, hasTriangularTurnSections, smoothLoftTurnAngleField, smoothLoftTurnWidthField } from './smoothLoftTurn';
+import { splitNormalComponentsField } from './splitNormalComponents';
+
+export function editFieldsCore(
+  nodes: Nodes,
+  i: number,
+  scope: EditScope | undefined,
+  parameters: Record<string, number>,
+): RawEditField[] {
+  const node = nodes[i], out: RawEditField[] = [];
+  if (!node) return out;
+  const self = <T extends ModelNode>(n: Nodes) => n[i] as T;
+  const number = makeNumberAdder(i, out);
+
+  switch (node.kind) {
+    case 'driven-sketch': case 'sketch': return sketchFields(nodes, i, '', parameters);
+    case 'region-extrude':
+      number('h', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
+      break;
+    case 'extrude':
+      if (editableCutDepth(nodes, i)) out.push(cutDepthModeField(i));
+      out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      if (node.cutDepth === 'through') break;
+      out.push({
+        kind: 'number', key: 'h', label: 'Distance', unit: 'mm',
+        get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+          const height = ctx.num(self<typeof node>(n).height);
+          return isSketchAnchoredCut(n, i) ? Math.abs(height) : height;
+        },
+        set: (n, height) => {
+          const current = self<typeof node>(n);
+          if (isSketchAnchoredCut(n, i)) {
+            return Number.isFinite(height) && height > 0 ? replace(n, i, anchoredCut(current, height, current.draft ?? 0)) : [...n];
+          }
+          return replace(n, i, withExtrusionHeight(current, n[current.sketch], height));
+        },
+      });
+      number('from', 'Start Z', 'mm', (n, ctx) => ctx.num((n as typeof node).from ?? 0), (n, v) => ({ ...(n as typeof node), from: v }));
+      out.push({
+        kind: 'number', key: 'draft', label: 'Draft', unit: '°',
+        get: n => self<typeof node>(n).draft ?? 0,
+        set: (n, draft) => {
+          const tool = self<typeof node>(n);
+          if (!Number.isFinite(draft)) return [...n];
+          return replace(n, i, isSketchAnchoredCut(n, i) ? anchoredCut(tool, Math.abs(Number(tool.height)), draft) : { ...tool, draft });
+        },
+      });
+      break;
+    case 'revolve': {
+      const fixedAxis = scope?.doc?.direct === undefined && !scope?.doc?.instances?.length ? fixedRevolveAxisPosition(nodes, i) : undefined;
+      if (fixedAxis) out.push({
+        kind: 'number', key: 'fixedAxisPosition', label: fixedAxis.coordinate === 0 ? 'Axis X' : 'Axis Y', unit: 'mm',
+        get: ns => fixedRevolveAxisPosition(ns, i)?.value ?? NaN, set: (ns, value) => setFixedRevolveAxisPosition(ns, i, value),
+      });
+      if (editableRevolveSketchAxis(nodes, i)) out.push(revolveSketchAxisField(i));
+      out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
+      break;
+    }
+    case 'sweep-curve': {
+      if (!node.mode) return [];
+      const sketch = nodes[node.sketch];
+      const rectangle = node.mode === 'exact' && sketch?.kind === 'sketch' && sketch.profile === 'rectangle'
+        && !sketch.holes?.length && racetrackPathPattern(node.path);
+      const fields = sketchFields(nodes, node.sketch, '', parameters).filter(({ key }) => key === 'dia' || (rectangle && (key === 'w' || key === 'd')));
+      if ((node.sectionLaw || node.frameLaw) && !node.guide && closedCubic(node.path)) fields.push({
+        kind: 'choice', key: 'sweepFrame', label: 'Section frame', options: sweepFrameOptions,
+        get: n => {
+          const law = self<typeof node>(n).frameLaw;
+          return typeof law === 'string' ? law : law?.kind ?? 'automatic';
+        },
+        set: (n, value) => {
+          const current = self<typeof node>(n);
+          if (value === 'frenet' || value === 'binormal') return replace(n, i, { ...current, frameLaw: value });
+          if (value === 'fixed') {
+            if (typeof current.frameLaw === 'object' && current.frameLaw?.kind === 'fixed') return [...n];
+            return replace(n, i, { ...current, frameLaw: { kind: 'fixed', direction: defaultSweepDirection } });
+          }
+          if (value !== 'automatic') return [...n];
+          const updated = { ...current, sectionLaw: current.sectionLaw ?? { twist: 0, scale: 1 } };
+          delete updated.frameLaw;
+          return replace(n, i, updated);
+        },
+      });
+      if (typeof node.frameLaw === 'object' && node.frameLaw?.kind === 'fixed') fields.push(...sweepFixedAxes.map(({ key, label }, axis): RawEditField => ({
+        kind: 'number', key, label,
+        get: n => {
+          const law = self<typeof node>(n).frameLaw;
+          return typeof law === 'object' && law?.kind === 'fixed' ? law.direction[axis] : defaultSweepDirection[axis];
+        },
+        set: (n, value) => {
+          const current = self<typeof node>(n), law = current.frameLaw;
+          if (typeof law !== 'object' || law?.kind !== 'fixed') return [...n];
+          const direction: typeof law.direction = [law.direction[0], law.direction[1], law.direction[2]];
+          direction[axis] = value;
+          return replace(n, i, { ...current, frameLaw: { kind: 'fixed', direction } });
+        },
+      })));
+      if (node.sectionLaw || node.guide || node.frameLaw) {
+        fields.push({
+          kind: 'number', key: sweepMidpointTwist.key, label: sweepMidpointTwist.label, unit: '°',
+          get: n => self<typeof node>(n).sectionLaw?.twist ?? 0,
+          set: (n, twist) => {
+            const current = self<typeof node>(n);
+            return replace(n, i, { ...current, sectionLaw: { twist, scale: current.sectionLaw?.scale ?? 1 } });
+          },
+        }, {
+          kind: 'number', key: sweepMidpointScale.key, label: sweepMidpointScale.label,
+          get: n => self<typeof node>(n).sectionLaw?.scale ?? 1,
+          set: (n, scaleVal) => {
+            const current = self<typeof node>(n);
+            return replace(n, i, { ...current, sectionLaw: { twist: current.sectionLaw?.twist ?? 0, scale: scaleVal } });
+          },
+        });
+      }
+      if (!node.guide || !scope?.doc) return fields;
+      const available = sweepGuideChoices(scope.doc, node.path);
+      const saved = scope.doc.nodes?.[i], original = (saved?.kind === 'sweep-curve' ? saved.guide : undefined) ?? node.guide;
+      if (available.length) fields.push({
+        kind: 'choice', key: 'sweepGuide', label: 'Section guide',
+        options: [{ value: '', label: original.name + ' (copied)' }, ...available.map(({ value, label }) => ({ value, label }))],
+        get: n => {
+          const guide = JSON.stringify(self<typeof node>(n).guide);
+          return guide === JSON.stringify(original) ? '' : available.find(item => JSON.stringify(item.guide) === guide)?.value ?? '';
+        },
+        set: (n, value) => {
+          const guide = value === '' ? original : available.find(item => item.value === value)?.guide;
+          return guide ? replace(n, i, { ...self<typeof node>(n), guide }) : [...n];
+        },
+      });
+      return fields;
+    }
+    case 'sweep':
+      out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      node.path.forEach((st, k) => {
+        const step = (n: ModelNode) => (n as typeof node).path[k], put = (n: ModelNode, s: typeof st) => ({ ...(n as typeof node), path: (n as typeof node).path.map((x, j) => j === k ? s : x) });
+        if (st.kind === 'straight') number('run' + k, `Run ${k + 1}`, 'mm', (n, ctx) => ctx.num((step(n) as typeof st).length), (n, v) => put(n, { ...(step(n) as typeof st), length: v }));
+        else {
+          number('bend' + k, `Bend ${k + 1} radius`, 'mm', (n, ctx) => ctx.num((step(n) as typeof st).radius), (n, v) => put(n, { ...(step(n) as typeof st), radius: v }));
+          number('bendAngle' + k, `Bend ${k + 1} angle`, '°', n => (step(n) as typeof st).angle, (n, v) => put(n, { ...(step(n) as typeof st), angle: v }));
+          out.push({
+            kind: 'choice', key: 'toward' + k, label: `Bend ${k + 1} toward`, options: [{ value: 'x', label: '+X' }, { value: '-x', label: '−X' }, { value: 'y', label: '+Y' }, { value: '-y', label: '−Y' }],
+            get: n => (self<typeof node>(n).path[k] as typeof st).toward, set: (n, v) => replace(n, i, put(self(n), { ...(self<typeof node>(n).path[k] as typeof st), toward: v as typeof st.toward })),
+          });
+        }
+      });
+      break;
+    case 'loft': {
+      const height = smoothLoftHeightField(node, i);
+      if (height) out.push(height);
+      const angle = smoothLoftTurnAngleField(nodes, i);
+      if (angle) {
+        out.push(angle);
+        const width = smoothLoftTurnWidthField(nodes, i);
+        if (width) out.push(width);
+      }
+      if (hasTriangularTurnSections(nodes, i) || hasExternalScrewSections(nodes, i)
+        || hasLineArcScrewSections(nodes, i) || hasLineArcTurnSections(nodes, i)) break;
+      out.push(...loftSectionSourceFields(nodes, i, node, parameters));
+      if (!node.guides && !angle) node.sections.forEach((sec, k) => {
+        out.push(...sketchFields(nodes, sec.sketch, `Section ${k + 1} · `, parameters));
+        if (!Object.hasOwn(sec, 'frame')) number('z' + k, `Section ${k + 1} · height`, 'mm', (n, ctx) => ctx.num((n as typeof node).sections[k].z), (n, v) => ({ ...(n as typeof node), sections: (n as typeof node).sections.map((x, j) => j === k && !Object.hasOwn(x, 'frame') && x.frame === undefined ? { ...x, z: v } : x) }));
+      });
+      if (node.guides) {
+        const frame = node.sections[0].frame, second = node.sections[1]?.frame;
+        const middleOrigin = frame && second && (node.sections.length === 3 ? second.origin
+          : add(frame.origin, scale(sub(second.origin, frame.origin), 0.5)));
+        for (const slot of [0, 1] as const) for (const axis of [0, 1] as const) {
+          const direction = frame && (axis === 0 ? frame.xAxis : frame.yAxis);
+          const coordinate = (point: readonly number[]) => middleOrigin && direction ? dot(sub(point, middleOrigin), direction) : point[axis];
+          number(`loftGuideControl${slot}${axis}`, `Guide ${slot + 1} middle ${frame ? 'section ' : ''}${axis === 0 ? 'X' : 'Y'}`, 'mm',
+            n => coordinate((n as typeof node).guides![slot].controlPoints[1]),
+            (n, value) => {
+              const current = n as typeof node, guides = structuredClone(current.guides!);
+              const guide = guides[slot], [start, middle, end] = guide.controlPoints;
+              const moved = direction ? add(middle, scale(direction, value - coordinate(middle))) : [...middle] as [number, number, number];
+              if (!direction) moved[axis] = value;
+              const next = { ...guide, controlPoints: [start, moved, end] as const };
+              return { ...current, guides: slot === 0 ? [next, guides[1]] : [guides[0], next] };
+            });
+        }
+      }
+      if (node.sections.length >= 3 && !node.guide && !node.guides && node.sections.every(section => section.frame === undefined))
+        out.push({ kind: 'toggle', key: 'smooth', label: 'Smooth', get: n => !!self<typeof node>(n).smooth, set: (n, v) => replace(n, i, { ...self<typeof node>(n), smooth: v }) });
+      if (node.guide?.kind === 'nurbs' && node.sections.every(section => section.frame === undefined) && scope?.doc?.direct) {
+        const source = scope.doc;
+        const available = source.direct?.objects.flatMap(object => {
+          if (object.hidden) return [];
+          const copied = copyLoftGuide(source, object.id);
+          return copied.ok && copied.guide.kind === 'nurbs' ? [{ value: object.id, label: copied.name, guide: copied.guide }] : [];
+        }) ?? [];
+        if (available.length) {
+          const original = scope.originalLoft?.guide?.kind === 'nurbs' ? scope.originalLoft.guide : node.guide;
+          const same = (a: typeof original, b: typeof original) => JSON.stringify(a) === JSON.stringify(b);
+          out.push({
+            kind: 'choice', key: 'loftGuide', label: 'Guide (copied)',
+            options: [{ value: '', label: 'Current copied guide' }, ...available.map(({ value, label }) => ({ value, label }))],
+            get: n => {
+              const guide = self<typeof node>(n).guide;
+              return guide?.kind === 'nurbs' && !same(guide, original) ? available.find(item => same(guide, item.guide))?.value ?? '' : '';
+            },
+            set: (n, value) => {
+              const guide = value === '' ? original : available.find(item => item.value === value)?.guide;
+              if (!guide) return [...n];
+              const current = self<typeof node>(n);
+              if (current.guide?.kind === 'nurbs' && same(guide, current.guide)) return [...n];
+              return replace(n, i, { ...current, guide });
+            },
+          });
+        }
+      }
+      break;
+    }
+    case 'blind-drill-hole':
+      number('dia', 'Diameter', 'mm', (n, ctx) => ctx.num((n as typeof node).radius) * 2, (n, v) => ({ ...(n as typeof node), radius: v / 2 }));
+      (['X', 'Y'] as const).forEach((axis, k) => number('c' + k, 'Centre ' + axis, 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => {
+        const center: [Dim, Dim] = [...(n as typeof node).center];
+        center[k] = v;
+        return { ...(n as typeof node), center };
+      }));
+      number('depth', 'Cylindrical depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, v) => ({ ...(n as typeof node), depth: v }));
+      break;
+    case 'hole':
+      if (editableHoleEnd(nodes, i)) out.push(holeEndField(i));
+      if (node.thread) out.push(holeThreadField(nodes, i, scope));
+      number('dia', 'Diameter', 'mm', (n, ctx) => ctx.num((n as typeof node).radius) * 2, (n, v) => ({ ...(n as typeof node), radius: v / 2 }));
+      HOLE_PLANE[node.axis ?? 'z'].forEach((axis, k) => number('c' + k, 'Centre ' + axis.toUpperCase(), 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => { const c = [...(n as typeof node).center] as [Dim, Dim]; c[k] = v; return { ...(n as typeof node), center: c }; }));
+      if (node.depth !== undefined) number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, v) => ({ ...(n as typeof node), depth: v }));
+      if (node.countersink !== undefined) number('csk', 'Countersink Ø', 'mm', n => (n as typeof node).countersink ?? 0, (n, v) => ({ ...(n as typeof node), countersink: v }));
+      if (node.pattern) {
+        number('count', 'Copies', undefined, n => (n as typeof node).pattern?.count ?? 1, (n, v) => ({ ...(n as typeof node), pattern: { ...(n as typeof node).pattern!, count: v } }), { min: 1, max: 64 });
+        const selector = 'step' in node.pattern ? 'step' : 'about';
+        const label = selector === 'step' ? 'Step ' : 'Circle centre ';
+        const coordinates = (pattern: HolePattern | undefined) => {
+          if (!pattern) return undefined;
+          if (selector === 'step') return 'step' in pattern ? pattern.step : undefined;
+          return 'about' in pattern ? pattern.about : undefined;
+        };
+        HOLE_PLANE[node.axis ?? 'z'].forEach((axis, k) => number(selector + k, label + axis.toUpperCase(), 'mm',
+          n => coordinates((n as typeof node).pattern)?.[k] ?? NaN,
+          (n, value) => {
+            const hole = n as typeof node, pattern = hole.pattern;
+            const previous = coordinates(pattern);
+            if (!pattern || !previous || !Number.isFinite(value)) return hole;
+            const point: [number, number] = [...previous];
+            point[k] = value;
+            return { ...hole, pattern: { ...pattern, [selector]: point } };
+          }));
+      }
+      break;
+    case 'fillet':
+      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletRadiusMode(nodes, i)) out.push({ kind: 'choice', key: 'filletRadiusMode', label: 'Radius mode', options: [{ value: 'constant', label: 'Constant' }, { value: 'varying', label: 'Varying' }], get: ns => filletRadiusMode(ns, i)?.mode ?? '', set: (ns, value) => setFilletRadiusMode(ns, i, value) });
+      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletSection(nodes, i)) out.push(filletSectionField(i));
+      if (node.radii) {
+        const k = (n: ModelNode) => n as typeof node, last = node.radii.length - 1;
+        number('r', 'Start radius', 'mm', (n, ctx) => ctx.num(k(n).radii![0].radius), (n, v) => ({ ...k(n), radius: v, radii: k(n).radii!.map((p, idx) => idx === 0 ? { ...p, radius: v } : p) }));
+        number('r1', 'End radius', 'mm', (n, ctx) => ctx.num(k(n).radii![last].radius), (n, v) => ({ ...k(n), radii: k(n).radii!.map((p, idx) => idx === last ? { ...p, radius: v } : p) }));
+        const interior = node.radii.slice(1, last);
+        if ((interior.length === 1 || interior.length === 2) && interior.every(point => point.fraction !== undefined)) {
+          interior.forEach((_, index) => {
+            const station = index + 1, key = index === 0 ? 'station' : 'station2';
+            const label = interior.length === 1 ? 'Interior' : `Interior ${station}`;
+            number(key + 'At', label + ' position (%)', undefined, n => k(n).radii![station].fraction! * 100, (n, v) => ({
+              ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, fraction: v / 100 } : p),
+            }));
+            number(key + 'Radius', label + ' radius', 'mm', (n, ctx) => ctx.num(k(n).radii![station].radius), (n, v) => ({
+              ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, radius: v } : p),
+            }));
+          });
+        }
+      } else number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => ({ ...(n as typeof node), radius: v }));
+      if (node.section?.kind === 'conic') number('rho', 'Rho', undefined, n => ((n as typeof node).section as { rho: number }).rho, (n, v) => ({ ...(n as typeof node), section: { kind: 'conic', rho: v } }));
+      if (node.section?.kind === 'g2') number('tension', 'Tension', undefined, n => ((n as typeof node).section as { tension?: number }).tension ?? 0.5, (n, v) => ({ ...(n as typeof node), section: { kind: 'g2', tension: v } }));
+      break;
+    case 'keyway': {
+      const k = (n: ModelNode) => n as typeof node;
+      number('b', 'Width', 'mm', (n, ctx) => ctx.num(k(n).width), (n, v) => ({ ...k(n), width: v }));
+      number('t2', 'Depth', 'mm', (n, ctx) => ctx.num(k(n).depth), (n, v) => ({ ...k(n), depth: v }));
+      number('angle', 'Angle', '°', n => k(n).angle ?? 0, (n, v) => {
+        const next = { ...k(n) }; if (v === 0) delete next.angle; else next.angle = v; return next;
+      });
+      break;
+    }
+    case 'face-fillet': number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => ({ ...(n as typeof node), radius: v })); break;
+    case 'chamfer': number('d', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, v) => ({ ...(n as typeof node), distance: v })); break;
+    case 'thicken':
+      number('t', 'Thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
+      out.push({
+        kind: 'choice', key: 'side', label: 'Side', options: [{ value: 'normal', label: 'Normal' }, { value: 'reverse', label: 'Reverse' }, { value: 'both', label: 'Both' }],
+        get: ns => self<typeof node>(ns).side ?? 'normal', set: (ns, value) => {
+          if (!['normal', 'reverse', 'both'].includes(value)) throw new Error('[VALUE] Thicken side is normal, reverse or both.');
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'normal') delete next.side; else next.side = value as 'reverse' | 'both';
+          return replace(ns, i, next);
+        },
+      });
+      break;
+    case 'sew': number('tol', SEW_TOLERANCE_LABEL, 'mm', n => (n as typeof node).tolerance ?? 0, (n, v) => { const next = { ...(n as typeof node) }; sewTolerance(next.surfaces, v); if (v > 0) next.tolerance = v; else delete next.tolerance; return next; }); break;
+    case 'face-thread':
+      number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).pitch), (n, pitch) => ({ ...(n as typeof node), pitch }));
+      number('len', 'Length (0: whole face)', 'mm', (n, ctx) => ctx.num((n as typeof node).length ?? 0), (n, length) => {
+        const next = { ...(n as typeof node) }; if (length === 0) delete next.length; else next.length = length; return next;
+      });
+      if (node.diameter !== undefined) {
+        number('diameter', 'Nominal Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).diameter!), (n, diameter) => ({ ...(n as typeof node), diameter }));
+      }
+      if (node.diameter === undefined) number('relief', 'Relief groove', 'mm', (n, ctx) => {
+        const thread = n as typeof node;
+        if (thread.relief !== undefined) return ctx.num(thread.relief);
+        return typeof thread.pitch === 'number' ? thread.pitch : parameters[thread.pitch.parameter] ?? NaN;
+      }, (n, relief) => ({ ...(n as typeof node), relief }));
+      for (const [key, label, options] of [
+        ['hand', 'Hand', [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }]],
+        ['end', 'From', [{ value: '+', label: 'The + end' }, { value: '-', label: 'The − end' }]],
+      ] as const) out.push({
+        kind: 'choice', key, label, options: [...options],
+        get: ns => self<typeof node>(ns)[key] ?? options[0].value,
+        set: (ns, value) => {
+          if (!options.some(option => option.value === value)) return [...ns];
+          const next = { ...self<typeof node>(ns) };
+          if (value === options[0].value) delete next[key];
+          else if (key === 'hand') next.hand = 'left'; else next.end = '-';
+          return replace(ns, i, next);
+        },
+      });
+      break;
+    case 'full-round':
+      out.push({
+        kind: 'choice', key: 'along', label: 'Along',
+        options: [{ value: 'auto', label: 'Longer side' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }],
+        get: ns => self<typeof node>(ns).along ?? 'auto', set: (ns, value) => {
+          if (value !== 'auto' && value !== 'x' && value !== 'y') return [...ns];
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'auto') delete next.along; else next.along = value;
+          return replace(ns, i, next);
+        },
+      });
+      break;
+    case 'draft':
+      number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
+      if (node.neutral !== undefined) number('neutral', 'Neutral coordinate', 'mm', (n, ctx) => ctx.num((n as typeof node).neutral!), (n, v) => ({ ...(n as typeof node), neutral: v }));
+      break;
+    case 'decimate': {
+      type D = Extract<ModelNode, { kind: 'decimate' }>;
+      const without = (n: D, k: 'maxError' | 'featureAngle') => { const o = { ...n }; delete o[k]; return o; };
+      number('keep', 'Keep', '%', n => +(100 * ((n as D).ratio ?? 0.25)).toPrecision(6), (n, v) => ({ ...(n as D), ratio: v / 100 }));
+      number('maxError', 'Max error', 'mm', n => (n as D).maxError ?? 0, (n, v) => v > 0 ? { ...(n as D), maxError: v } : without(n as D, 'maxError'));
+      number('crease', 'Crease angle', '°', n => (n as D).featureAngle ?? 0, (n, v) => v > 0 ? { ...(n as D), featureAngle: v } : without(n as D, 'featureAngle'));
+      break;
+    }
+    case 'shell':
+      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
+      number('t', 'Wall', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
+      if (node.floorThickness !== undefined)
+        number('floorThickness', 'Floor thickness', 'mm', n => (n as typeof node).floorThickness!,
+          (n, v) => ({ ...(n as typeof node), floorThickness: v }));
+      if (node.ceilingThickness !== undefined)
+        number('ceilingThickness', 'Ceiling thickness', 'mm', n => (n as typeof node).ceilingThickness!,
+          (n, v) => ({ ...(n as typeof node), ceilingThickness: v }));
+      if (node.join !== undefined || canSetShellCorner(nodes, node.parent, node.open)) out.push(shellCornerField(i));
+      break;
+    case 'shell-walls':
+      for (const side of boxShellWalls) {
+        const face = Object.keys(node.walls).find(name => sameWallNormal(node.sigs[name]?.d, side.normal));
+        if (!face) continue;
+        number(side.key, side.label, 'mm', n => (n as typeof node).walls[face],
+          (n, value) => ({ ...(n as typeof node), walls: { ...(n as typeof node).walls, [face]: value } }));
+      }
+      break;
+    case 'translate': [0, 1, 2].forEach(k => number('o' + k, 'Δ' + 'XYZ'[k], 'mm', (n, ctx) => ctx.num((n as typeof node).offset[k]), (n, v) => { const o = [...(n as typeof node).offset] as [Dim, Dim, Dim]; o[k] = v; return { ...(n as typeof node), offset: o }; })); break;
+    case 'rotate':
+      out.push({ kind: 'choice', key: 'axis', label: 'Axis', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
+      if (node.pivot) [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm', (n, ctx) => ctx.num((n as typeof node).pivot![k]), (n, v) => { const p = [...(n as typeof node).pivot!] as [Dim, Dim, Dim]; p[k] = v; return { ...(n as typeof node), pivot: p }; }));
+      break;
+    case 'mirror': {
+      const options = [{ value: 'yz', label: 'YZ' }, { value: 'xz', label: 'XZ' }, { value: 'xy', label: 'XY' }];
+      out.push({ kind: 'choice', key: 'plane', label: 'Plane', options, get: n => self<typeof node>(n).plane, set: (n, v) => replace(n, i, { ...self<typeof node>(n), plane: v as typeof node.plane }) });
+      break;
+    }
+    case 'align':
+      number('gap', 'Gap', 'mm', n => (n as typeof node).gap, (n, gap) => ({ ...(n as typeof node), gap }));
+      out.push({
+        kind: 'choice', key: 'lineUp', label: 'Line up', options: [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }],
+        get: n => self<typeof node>(n).lineUp, set: (n, value) => {
+          if (value !== 'touch' && value !== 'centre') return [...n];
+          return replace(n, i, { ...self<typeof node>(n), lineUp: value });
+        },
+      });
+      break;
+    case 'scale':
+      number('k', 'Factor', undefined, n => (n as typeof node).factor, (n, factor) => ({ ...(n as typeof node), factor }));
+      [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm',
+        (n, ctx) => ctx.num((n as typeof node).pivot?.[k] ?? 0), (n, v) => {
+          const sc = n as typeof node;
+          const pivot: [Dim, Dim, Dim] = sc.pivot ? [...sc.pivot] : [0, 0, 0];
+          pivot[k] = v;
+          return { ...sc, pivot };
+        }));
+      break;
+    case 'fill-feature-pattern':
+      out.push({ kind: 'choice', key: 'region', label: 'Region snapshot', options: [{ value: '', label: 'Current region snapshot' }, ...eligibleFillPatternRegions({ nodes: [...nodes], parameters })], get: () => '', set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), region: fillRegionSnapshot({ nodes: [...n], parameters }, Number(v)) }) });
+      [0, 1].forEach(k => number('anchor' + 'XY'[k], 'Reference ' + 'XY'[k], undefined, n => (n as typeof node).anchor[k], (n, v) => { const anchor = [...(n as typeof node).anchor] as [number, number]; anchor[k] = v; return { ...(n as typeof node), anchor }; }));
+      number('spacing', 'X spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
+      number('count', 'Columns', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('spacing2', 'Y spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing2), (n, v) => ({ ...(n as typeof node), spacing2: v }));
+      number('count2', 'Rows', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }));
+      break;
+    case 'curve-feature-pattern':
+      out.push({ kind: 'choice', key: 'path', label: 'Path', options: [...('objectId' in node.path ? [] : [{ value: '', label: 'Inline path' }]), ...eligibleCurvePatternPaths(scope?.doc ?? {})], get: n => { const p = self<typeof node>(n).path; return 'objectId' in p ? p.objectId : ''; }, set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), path: { objectId: v } }) });
+      number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      break;
+    case 'rectangular-feature-pattern': {
+      const directions = axes(node.source ? ['x', 'y'] : ['x', 'y', 'z']);
+      out.push({ kind: 'choice', key: 'axis', label: 'First direction', options: directions, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('spacing', 'First spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
+      number('count', 'First count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      out.push({ kind: 'choice', key: 'axis2', label: 'Second direction', options: directions, get: n => self<typeof node>(n).axis2, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis2: v as Axis }) });
+      number('spacing2', 'Second spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing2), (n, v) => ({ ...(n as typeof node), spacing2: v }));
+      number('count2', 'Second count', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }));
+      break;
+    }
+    case 'linear-feature-pattern':
+      out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(node.source ? ['x', 'y'] : ['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      break;
+    case 'linear-pattern':
+      out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(isJoinedBossPatternSource(nodes, i) ? ['x', 'y'] : ['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      break;
+    case 'linear-span-pattern':
+      out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('span', 'Total span', 'mm', n => (n as typeof node).span, (n, v) => ({ ...(n as typeof node), span: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      break;
+    case 'circular-pattern':
+      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && circularPatternDirection(nodes, i)) out.push({
+        kind: 'choice', key: 'patternAxis', label: 'Axis', options: axes(['x', 'y', 'z']),
+        get: current => circularPatternDirection(current, i)?.axis ?? '',
+        set: (current, value) => setCircularPatternDirection(current, i, value),
+      });
+      if (node.axis === 'z' && typeof node.span === 'number' && Number.isFinite(node.span)) {
+        number('span', 'Spread over', '°',
+          n => n.kind === 'circular-pattern' && n.axis === 'z' && typeof n.span === 'number' ? n.span : NaN,
+          (n, span) => {
+            if (n.kind !== 'circular-pattern' || n.axis !== 'z' || typeof n.span !== 'number' || !Number.isFinite(n.span) || !Number.isFinite(span) || n.span === span) return n;
+            return { ...n, span, angle: circularPatternStep(span, n.count) };
+          });
+      }
+      if (node.axis === 'z') [0, 1].forEach(k => number('axisAt' + k, 'Axis at ' + 'XY'[k], 'mm',
+        (n, ctx) => n.kind === 'circular-pattern' && n.axis === 'z' ? ctx.num(n.pivot?.[k] ?? 0) : NaN,
+        (n, value) => {
+          if (n.kind !== 'circular-pattern' || n.axis !== 'z' || !Number.isFinite(value)) return n;
+          if ((n.pivot?.[k] ?? 0) === value) return n;
+          const pivot: [Dim, Dim, Dim] = n.pivot ? [...n.pivot] : [0, 0, 0];
+          pivot[k] = value;
+          return { ...n, pivot };
+        }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, count) => {
+        const pattern = n as typeof node;
+        if (pattern.axis === 'z' && pattern.span !== undefined) return { ...pattern, count, angle: circularPatternStep(pattern.span, count) };
+        return { ...pattern, count, ...(pattern.axis === 'z' ? { angle: 360 / count } : {}) };
+      }, circularPatternCountRange(node.axis));
+      break;
+    case 'split':
+      if (i === nodes.length - 1) out.push({
+        kind: 'choice', key: 'outputSide', label: 'Output side', options: [
+          { value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' },
+        ], get: n => n[i]?.kind === 'split' ? n[i].outputSide ?? 'both' : 'both', set: (n, value) => setSplitOutputSide(n, i, value),
+      });
+      if (node.normal) (['x', 'y', 'z'] as const).forEach((a, k) => number('n' + a, `Normal ${a.toUpperCase()}`, undefined, n => (n as typeof node).normal?.[k] ?? 0, (n, v) => { const was = (n as typeof node).normal ?? [0, 0, 0], next = was.map((c, j) => j === k ? v : c) as [number, number, number]; return { ...(n as typeof node), normal: next }; }));
+      else out.push(splitNormalComponentsField(scope?.doc, nodes, i) ?? { kind: 'choice', key: 'axis', label: 'Normal', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('at', 'At', 'mm', (n, ctx) => ctx.num((n as typeof node).at), (n, v) => ({ ...(n as typeof node), at: v }));
+      break;
+  }
+  return out;
+}

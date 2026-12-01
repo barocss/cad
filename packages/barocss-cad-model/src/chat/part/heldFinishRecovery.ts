@@ -1,12 +1,13 @@
 import { lookKey } from '../../app/lookKey';
-import { prefixDoc, type StudioDoc } from '../../engine/doc';
+import { prefixDoc } from '../../doc/graph';
+import type { StudioDoc } from '../../doc/types';
 import { rememberedEvaluate } from '../../engine/evalMemo';
 import { heldChamferThroughHole, heldPairedFilletThroughHole, parentChamferEdge, parentPairedFilletEdge } from '../../engine/heldChamferThroughHole';
 import type { BodyResult } from '../../engine/evaluate';
 import { heldFilletBoxSource, heldFilletBoxGroup, originalFilletBox } from '../../engine/heldFilletBoxCompanion';
 import type { DisplayEdge } from '../../engine/mesh';
 import { heldFinishGroupProblems, isHeldConstantLineFinish, nativeLine, positiveSize, validFinishGroupEdge } from '../../engine/heldFinishGroup';
-import { bodyKeyFor, featureId } from '../../engine/ids';
+import { bodyKeyFor, featureId } from '../../doc/ids';
 import { sameDatumTargetSourceSig, toSig, verifyReferences, type Problem } from '../../engine/references';
 import { signaturesOf } from '../../engine/rematch';
 import { revisionOf } from '../../util/revision';

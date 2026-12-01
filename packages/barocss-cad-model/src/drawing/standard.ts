@@ -5,17 +5,12 @@
 // (§1.6.1 zeros, unidirectional text, datum targets, concentricity and symmetry removed), ASME Y14.3 (projection).
 
 import { decimalAt, decimalValue, tickNumber, type DecimalValue } from './decimal';
+import { INCH_FRACTION_DENOMINATORS, type DrawingStandard, type DrawingUnits, type InchFractionDenominator, type UnitPrecision, type UnitSettings } from '../doc/drawingTypes';
 
-export type DrawingStandard = 'iso' | 'asme';
-/** The unit lengths are printed in (11 ③b). The model stays in mm; this is display only. */
-export type DrawingUnits = 'mm' | 'inch';
+export { INCH_FRACTION_DENOMINATORS };
+export type { DrawingStandard, DrawingUnits, InchFractionDenominator, UnitPrecision, UnitSettings };
 export const DRAWING_UNITS: readonly DrawingUnits[] = ['mm', 'inch'];
-/** Decimal places per unit: an absent unit keeps its default (mm: as before, trimmed; inch: 3). */
-export interface UnitPrecision { mm?: number; inch?: number }
 export const MAX_PRECISION = 6;
-/** Optional fractional-inch denominator for plain untoleranced length dimensions; model stays in mm. */
-export const INCH_FRACTION_DENOMINATORS = [2, 4, 8, 16, 32, 64] as const;
-export type InchFractionDenominator = (typeof INCH_FRACTION_DENOMINATORS)[number];
 export const inchFractionOk = (x: unknown): x is InchFractionDenominator =>
   typeof x === 'number' && Number.isInteger(x) && (INCH_FRACTION_DENOMINATORS as readonly number[]).includes(x);
 export const DRAWING_STANDARDS: readonly DrawingStandard[] = ['iso', 'asme'];
@@ -69,8 +64,6 @@ const INCH_NUMBER: StandardPreset['number'] = { leadingZero: false, trailingZero
 export const INCH_DECIMALS = 3;
 const MM_PER_INCH = 25.4;
 
-/** The settings a preset takes its units from. */
-export interface UnitSettings { standard?: DrawingStandard; units?: DrawingUnits; dual?: boolean; precision?: UnitPrecision; inchFraction?: InchFractionDenominator }
 /** The preset a drawing draws with: its standard's, with its units. With no units setting this is the standard's own preset, unchanged. */
 export function presetFor(s: UnitSettings): StandardPreset {
   const base = presetOf(s.standard);

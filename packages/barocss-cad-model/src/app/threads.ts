@@ -2,11 +2,11 @@
 // geometry, so their threads are drawn — thin rings a pitch apart along the round face, just outside an
 // external thread and just inside an internal one. Which faces: those of a tapped hole feature (its
 // thread noted, "M6×1"), and the faces at the nominal diameter of a fastener's own features.
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
-import type { FastenerSizes } from './fasteners';
+import type { FastenerSizes } from '../doc/rowTypes';
 import { roundFaceAxis } from './measure';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 
 /** At most this many rings on one face (a long thread shows every few pitches). */
 const MOST = 40;

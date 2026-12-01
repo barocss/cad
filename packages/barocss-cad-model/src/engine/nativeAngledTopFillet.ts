@@ -1,6 +1,6 @@
 import { CadNumericPolicy, checkBrep, faceGeometry, type BrepFace, type CadPartOutput } from '@barocss/cad';
-import type { ModelNode } from './doc';
-import { featureId } from './ids';
+import type { ModelNode } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { nativeFilletCurveMatches, nativeFilletQuarterNet } from './nativeFilletPair';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from './vec3';
 

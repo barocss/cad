@@ -1,4 +1,4 @@
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 
 /** Authored uses of an ancestor's row, excluding branches that own a same-ID row.
  * No derived shop view is persisted; hidden/suppressed uses stay protected. */

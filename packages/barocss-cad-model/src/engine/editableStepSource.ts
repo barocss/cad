@@ -1,4 +1,5 @@
-import { emptyDoc, withNode, type StudioDoc } from './doc';
+import { emptyDoc, type StudioDoc } from '../doc/types';
+import { withNode } from '../doc/graph';
 import { stepLengthUnit } from './stepUnits';
 import { MM_PER_INCH } from '../util/units';
 

@@ -1,5 +1,5 @@
 import { isEditableBox } from './editCommand';
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 
 export function originalBox(nodes: readonly ModelNode[], index: number) {
   const sketch = nodes[index], extrusion = nodes[index + 1];

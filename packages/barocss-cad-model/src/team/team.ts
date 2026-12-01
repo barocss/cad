@@ -7,7 +7,7 @@
 //   - The Verifier is given artifacts and requirements only: its view is built (a frozen object of a fixed key set),
 //     not asked for in a prompt — it never sees the ops, the Designer's rationale or a chat.
 //   - Every patch leaves a trace; a logical sequence number in place of wall time, so a run is reproducible to the byte.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { dispatchTool, type ChatState, type Evaluate } from '../chat/tools';
 import type { Op } from '../engine/schema/proposals';

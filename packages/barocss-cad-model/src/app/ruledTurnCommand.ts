@@ -1,5 +1,6 @@
 import { buildProfileLoop, CadNumericPolicy, ExtrudedProfileLimits, queryScrewAxisClearance } from '@barocss/cad';
-import { withNode, type SketchNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { SketchNode, StudioDoc } from '../doc/types';
 import type { Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';

@@ -1,4 +1,4 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { digestOf } from '../util/digest';
 import { drawingResult } from './freshness';
 import { taskBaselineProblem, type TaskContext } from './taskExecution';

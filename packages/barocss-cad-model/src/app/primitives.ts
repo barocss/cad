@@ -2,7 +2,8 @@
 // feature): sphere, cone (or frustum), torus, tube, wedge and regular polygon prism. They stand on Z = At Z
 // at the given X, Y, to the right of what is there by default.
 import { bevelGearDimensions, wormDimensions, wormWheelSpec, checkWormPair } from '@barocss/cad';
-import { withNode, type CamLawName, type LoopSegment, type ModelNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { CamLawName, LoopSegment, ModelNode, StudioDoc } from '../doc/types';
 import type { Command, Ctx, HandleSpec, Values } from './commands';
 import { refusal } from '../engine/refusal';
 import { subdPrimitiveValues } from './subdPrimitiveRecipe';

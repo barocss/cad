@@ -1,5 +1,5 @@
 import { refusal } from './refusal';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from './evaluate';
 import type { DisplayFace, NativeDisplayFace } from './mesh';
 

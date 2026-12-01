@@ -1,7 +1,7 @@
 import { faceGeometry } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { bodyNodeOf, featureId } from '../engine/ids';
+import { bodyNodeOf, featureId } from '../doc/ids';
 import { bodyKeyOf, partSnapshot } from '../engine/part';
 import { isAxialThickenCut, isClosedSixFaceSolid } from '../engine/axialThickenCut';
 import { isExactThickenBoreHeal, isExactThickenEdit } from '../engine/exactThickenEdit';

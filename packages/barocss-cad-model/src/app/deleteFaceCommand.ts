@@ -1,5 +1,6 @@
-import { isBoredPlateHealSource, isBoredPlateHole, isBoredPlateReplacementSource, isDeleteFaceFilletSource, planarDeleteFaceDirection, planarDeleteFaceTarget, radialBoreDeleteFaces, withNode } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import { isBoredPlateHealSource, isBoredPlateHole, isBoredPlateReplacementSource, isDeleteFaceFilletSource, planarDeleteFaceDirection, planarDeleteFaceTarget, radialBoreDeleteFaces } from '../doc/validateFaceEdits';
+import { withNode } from '../doc/graph';
+import { featureId } from '../doc/ids';
 import { toSig } from '../engine/references';
 import { signaturesOf } from '../engine/rematch';
 import { refusal } from '../engine/refusal';

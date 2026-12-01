@@ -1,7 +1,9 @@
 import { planCurveFeaturePatternPath, type CurveFeaturePatternPath, type RawNurbsPath } from '@barocss/cad/api';
 import { modelOf } from './directModel';
 import { finiteBinary64Integer } from './binary64';
-import { leafBodies, NODE_EXTRA_FIELDS, rectangularFeaturePatternSourceProblem, type BodyRef, type ModelNode, type StudioDoc } from './doc';
+import { leafBodies } from '../doc/graph';
+import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
+import { rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { BarocssError, refusal } from './refusal';
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

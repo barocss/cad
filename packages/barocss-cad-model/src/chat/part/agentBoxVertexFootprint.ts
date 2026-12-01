@@ -1,6 +1,6 @@
 import { isOriginalBoxCorner, originalBox, type OriginalBox } from '../../app/originalBoxCorners';
 import { nativeSolidLine } from '../../app/nativeSolidLine';
-import type { ModelNode } from '../../engine/doc';
+import type { ModelNode } from '../../doc/types';
 import type { BodyResult } from '../../engine/evaluate';
 import type { Op } from '../../engine/schema/proposals';
 import { isObj } from '../../util/guards';

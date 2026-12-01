@@ -52,7 +52,10 @@ Shaping, kerning, bidi, normalization, general/curved face relief and text wrap 
 | Module | What it holds |
 |---|---|
 | `api/` | The object facade over the data-and-functions core, imported as `@barocss/cad-model/api`. `part()` makes an immutable studio part and `assembly()` an immutable assembly, each method returning a new one, with typed edge and face selectors, `.doc`, plain results and one error class, `BarocssError`. See [Object API](/packages/api) |
-| `engine/` | The studio document (`doc`), its evaluation into bodies and meshes, ids, mesh blobs, the `.bcad` container, shop rows and their sources, flattening an assembly |
+| `doc/` | Pure document data types (`StudioDoc`, `ModelNode`, domain, drawing, report and workflow types), node graph helpers, ids, labels, materials and validation |
+| `schema/` | Single-source Zod runtime schemas for document primitives, feature nodes and agent tool inputs, with JSON Schema export |
+| `history/` | Command-pattern undo/redo stack (`CommandStack`) for deterministic document mutations |
+| `engine/` | The studio document compat barrel (`doc`), its evaluation into bodies and meshes, ids, mesh blobs, the `.bcad` container, shop rows and their sources, flattening an assembly |
 | `engine/schema/` | The types of the brief, questions, references, drafts, requirements and proposals; their functions are in `chat/` |
 | `sketch/` | Sketch profiles, constraints, trim, offset, corners, splines, reading a DXF and its underlay |
 | `app/` | The modelling commands as data: shapes, edits, holes, fasteners and threads, sheet metal, mass, measure, materials |

@@ -1,8 +1,10 @@
 // Shafts (R12c.3a, D156): steps along an axis with shoulder fillets and end chamfers, a keyseat on one step and a ring
 // groove on another. Every size is the user's: the prefills (a 6 × 3.5 seat on Ø20, a Ø19 × 1.3 groove on Ø20) are
 // estimates for a first try, said so in their labels — key and ring sizes come from the user's own rows (none built in).
-import { featureLabel, leafBodies, withNode, type ModelNode } from '../engine/doc';
-import { bodyKeyFor } from '../engine/ids';
+import { featureLabel } from '../doc/labels';
+import { leafBodies, withNode } from '../doc/graph';
+import type { ModelNode } from '../doc/types';
+import { bodyKeyFor } from '../doc/ids';
 import { bearingContextOf, checkBearingHousingRef, type BearingAssemblyContext, type BearingAssemblyInput, type BearingHousingRef } from '../engine/bearingContext';
 import { ringRowsFor } from '../engine/rings';
 import { refusal, refused } from '../engine/refusal';

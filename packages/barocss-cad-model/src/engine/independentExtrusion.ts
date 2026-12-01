@@ -1,4 +1,4 @@
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 
 export function independentExtrusionProfile(doc: StudioDoc, sketchIndex: number): 'rectangle' | 'circle' | undefined {
   const extrudeIndex = sketchIndex + 1;

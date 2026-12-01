@@ -3,7 +3,7 @@
 // flat, angle, inner radius, K, and BA and BD by the kernel's own formulas (bendAllowance, bendDeduction) on its T —
 // and the bend-table rows its K came from. The kernel lane's FR4b cut list is one more entry ('cut-list').
 import { bendAllowance, bendDeduction, includedBendAngle } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import type { DrawingTable } from './types';
 import type { TableContent } from './table';

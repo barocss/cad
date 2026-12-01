@@ -3,7 +3,7 @@
 // withJoints), the very functions the agent's robot tools call, so the replies are theirs. The facade builds the view
 // at once from its own sync evaluation; it checks a call's shape as the tool does (the verbs leave that to the caller).
 import { BarocssError, bracketedCode } from '@barocss/cad/api';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { BASE } from '../assembly/mates';
 import { solveDoc } from '../assembly/edit';

@@ -1,7 +1,8 @@
 import { faceGeometry } from '@barocss/cad';
-import { prefixDoc, type StudioDoc } from '../engine/doc';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 
 interface HoleEntry { side: 'min' | 'max'; coordinate: number }
 const entries = new WeakMap<StudioDoc, Map<number, HoleEntry | undefined>>();

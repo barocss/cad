@@ -8,19 +8,14 @@
 // (within 1°), the nearest (centroid, midpoint), when it is clearly the nearest (the next is at least twice as
 // far, measured against the body's size). A substitution is kept on the node (`rematched`, new name → old) until
 // confirmed; none, or several as near, refuses the edit with the candidates.
-import { bodyKeyFor, featureId, nodeIndexOf } from './ids';
-import { prefixDoc, type ModelNode, type StudioDoc } from './doc';
+import { bodyKeyFor, featureId, nodeIndexOf } from '../doc/ids';
+import { prefixDoc } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from './evaluate';
-import type { Vec3 } from './mesh';
+import type { Signature, Vec3 } from '../doc/refTypes';
+export type { Signature };
 import { splitShellFaceChecker } from './splitShellFace';
 
-/** What a stored name looked like: a face's kind, normal and centroid, or an edge's straightness, direction and midpoint. */
-/**
- * What a stored name looked like: a face's kind, normal and centroid, or an edge's straightness, direction and midpoint.
- * `shared`: how many of the kernel's names one display face or edge carried (a closed rim made of several edges, faces
- * merged as one), when more than one — the signature describes them together, not that name alone (O19).
- */
-export interface Signature { kind: string; at: Vec3; dir: Vec3 | null; size: number; radius?: number; shared?: number }
 export interface Rematch { node: number; from: string; to: string }
 
 /** Cosine of the largest angle between directions taken as the same (1°). */

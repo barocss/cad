@@ -1,5 +1,5 @@
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
-import type { FaceEndExtrudeNode, ModelNode, StudioDoc } from '../engine/doc';
+import type { FaceEndExtrudeNode, ModelNode, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import type { Command } from './commands';
 import { EXTRUDE_END_FACE_EDIT, extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick';

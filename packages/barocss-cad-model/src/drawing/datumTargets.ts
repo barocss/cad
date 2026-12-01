@@ -3,21 +3,12 @@
 // those two are placed by explicit view points (view mm) and do not follow the geometry.
 import type { BrepProjection } from '@barocss/cad';
 import { problem, type Problem } from '../engine/refusal';
-import { sameDatumTargetSourceSig, toSig, type Sig } from '../engine/references';
+import { sameDatumTargetSourceSig, toSig, type Sig } from '../doc/refTypes';
 import { PLAIN, formatLength, type StandardPreset } from './standard';
-import type { Vec3, ViewId, XY } from './types';
+import type { DatumTargetArea, DatumTargetKind, DatumTargetPoint, DrawingAreaDatumTarget, DrawingDatumTarget, DrawingLineDatumTarget, DrawingPointDatumTarget, XY } from '../doc/drawingTypes';
+import type { Vec3 } from '../doc/refTypes';
 
-export type DatumTargetKind = 'point' | 'line' | 'area';
-/** An area target in model mm, centred on `at` (view mm): a circle of diameter d, or a w (across) by h (up) rectangle. */
-export type DatumTargetArea = { shape: 'circle'; at: XY; d: number } | { shape: 'rect'; at: XY; w: number; h: number };
-/** min/max is the lexicographic x, then y, then z endpoint. The near hint never chooses again. */
-export type DatumTargetPoint = { edge: string; at: 'end'; near: Vec3; endpoint?: 'min' | 'max'; sig?: Sig; was?: string };
-interface DatumTargetBase { id: string; letter: string; number: number; view: ViewId; place: XY; /** Only a point target (the standard moveable symbol). */ moveable?: true }
-/** `kind` is stored only for line and area; a point target has none. */
-export type DrawingPointDatumTarget = DatumTargetBase & { kind?: 'point'; point: DatumTargetPoint; line?: never; area?: never };
-export type DrawingLineDatumTarget = DatumTargetBase & { kind: 'line'; line: { from: XY; to: XY }; point?: never; area?: never };
-export type DrawingAreaDatumTarget = DatumTargetBase & { kind: 'area'; area: DatumTargetArea; point?: never; line?: never };
-export type DrawingDatumTarget = DrawingPointDatumTarget | DrawingLineDatumTarget | DrawingAreaDatumTarget;
+export type { DatumTargetArea, DatumTargetKind, DatumTargetPoint, DrawingAreaDatumTarget, DrawingDatumTarget, DrawingLineDatumTarget, DrawingPointDatumTarget };
 export type DatumTargetFailureCode = 'DATUM_TARGET_INVALID' | 'DATUM_TARGET_LOST' | 'DATUM_TARGET_AMBIGUOUS' | 'DATUM_TARGET_UNSUPPORTED' | 'DATUM_TARGET_DUPLICATE' | 'DATUM_TARGET_UNVERIFIED';
 /** A line or area target resolves to a model point on its view plane (no edge). */
 export type DatumTargetResolution = { ok: true; at: Vec3; edge?: string } | { ok: false; code: DatumTargetFailureCode; reason: string };

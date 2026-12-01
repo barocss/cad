@@ -1,7 +1,7 @@
 import { CadNumericPolicy, CadPartLimits, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, quarterTurn,
   type Brep, type BrepFace, type CadPartFeature, type CadPartOutput } from '@barocss/cad';
-import type { AlignNode, Axis, BodyRef, StudioDoc } from './doc';
-import { featureId } from './ids';
+import type { AlignNode, Axis, BodyRef, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { add, cross, dot, scale, sub, type Axis3, type Vec3 } from './vec3';
 

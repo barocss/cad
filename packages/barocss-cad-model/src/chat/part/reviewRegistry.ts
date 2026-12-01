@@ -2,7 +2,7 @@
 // Core proposal dispatchers (`chat/part/proposals.ts`, `chat/part/modelCandidate.ts`) iterate registered policies
 // through this interface instead of hardcoding geometry-family-pinned review modules.
 import type { Brep } from '@barocss/cad';
-import type { StudioDoc } from '../../engine/doc';
+import type { StudioDoc } from '../../doc/types';
 import type { BodyResult } from '../../engine/evaluate';
 import type { Op, Proposal } from '../../engine/schema/proposals';
 import { isObj } from '../../util/guards';

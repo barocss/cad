@@ -4,7 +4,8 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // sketches of a loft brought onto its first section's plane (the kernel lofts sections of one plane).
 import type { LoftSectionFrame } from '@barocss/cad';
 import type { Vec3 } from '../engine/mesh';
-import { NODE_EXTRA_FIELDS, parentsOf, type LoopSegment, type ModelNode, type NodeExtras, type DrivenSketchNode, type SketchNode } from '../engine/doc';
+import { NODE_EXTRA_FIELDS, type LoopSegment, type ModelNode, type NodeExtras, type DrivenSketchNode, type SketchNode } from '../doc/types';
+import { parentsOf } from '../doc/graph';
 import { toLocal, toWorld, xyPlane, yAxisOf, type SketchPlane } from '../sketch/plane';
 import { loopOf } from '../sketch/loops';
 import { resolveSketchDims } from '../sketch/reopen';

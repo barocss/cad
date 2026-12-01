@@ -7,10 +7,10 @@
 // (O88): the drawing a shop machines from (milling and turning alike). CNC7a (O101): the features recognised. CNC6 (O89): turning — the axis, what is turned
 // and what is milled by live tools, the lathe's size, the outside profile's grooves and least diameter, holes by their
 // axes, points.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { partMaterial } from '../app/bodies';
-import { materialData, type ProcessProfile } from '../library/materials';
+import { materialData, type ProcessProfile } from '../doc/materials';
 import { wallsOf } from '../mould/walls';
 import { accessOf, type Access } from './access';
 import { cavitiesOf, type Cavities } from './cavities';
@@ -19,7 +19,7 @@ import { turningOf, type Turning } from './turning';
 import { featuresOf, type Feature } from './features';
 import { chooseStock, type StockResult } from './stock';
 import { holesOf, nearestDrills, onDrillTable, tappedHoles, type Hole, type TappedHole } from './holes';
-import type { PrintabilityReport, PrintRule } from '../print/rules';
+import type { PrintRule } from '../doc/reportTypes';
 import { madeBodies } from '../engine/elements';
 import { r3 } from '../util/round';
 import { boundsOf } from '../engine/bounds';
@@ -27,7 +27,7 @@ import { boundsOf } from '../engine/bounds';
 export type Family = 'metal' | 'plastic';
 
 /** The machining report for a milling or turning profile. */
-export function machinability(doc: StudioDoc, all: readonly BodyResult[], profile: ProcessProfile): PrintabilityReport {
+export function machinability(doc: StudioDoc, all: readonly BodyResult[], profile: ProcessProfile) {
   const bodies = madeBodies(doc.nodes, all); // (O160: a bought element is not machined.)
   const t = (k: string) => profile.thresholds[k], rules: PrintRule[] = [];
   // The material: one for the part, its family the library's (metal or polymer).

@@ -1,6 +1,7 @@
 import { faceGeometry, type CadPartOutput } from '@barocss/cad';
-import { featureLabel, isSolidNode, type SketchNode, type StudioDoc } from '../engine/doc';
-import { bodyKeyFor, featureId, featureIdsOf } from '../engine/ids';
+import { featureLabel } from '../doc/labels';
+import { isSolidNode, type SketchNode, type StudioDoc } from '../doc/types';
+import { bodyKeyFor, featureId, featureIdsOf } from '../doc/ids';
 import { partSnapshot, resolveAssociativeSketch } from '../engine/part';
 import { isRefusal, refusal } from '../engine/refusal';
 

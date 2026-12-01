@@ -1,6 +1,6 @@
 import { copiedSweepPath } from '../app/sweepPathHistoryEdit';
-import type { StudioDoc } from '../engine/doc';
-import { bodyKeyFor } from '../engine/ids';
+import type { StudioDoc } from '../doc/types';
+import { bodyKeyFor } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { resolveSketchDims } from '../sketch/reopen';
 import { digestOf } from '../util/digest';

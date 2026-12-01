@@ -6,7 +6,7 @@
 // mixed bodies, until the kernel's F3) the overlay can tint faces instead (`method: 'faces'`, with why).
 // Scope v1: the base part's geometry; a proposal's placed-part changes are its parts' labels, not diffed in geometry.
 import { booleanAnalytic, brepMassProperties, type Brep } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { bodyMesh, type DisplayFace, type DisplayMesh } from '../engine/mesh';
 import { proposalParts, type ProposalPart } from './tools';

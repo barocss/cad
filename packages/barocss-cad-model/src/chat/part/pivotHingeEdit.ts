@@ -1,9 +1,10 @@
 import type { Ctx } from '../../app/commands';
 import { editSavedPivotFaceCommand, savedPivotStock } from '../../app/draftEdit';
-import { prefixDoc, type StudioDoc } from '../../engine/doc';
+import { prefixDoc } from '../../doc/graph';
+import type { StudioDoc } from '../../doc/types';
 import { rememberedEvaluate } from '../../engine/evalMemo';
 import type { EvalResult } from '../../engine/evaluate';
-import { bodyKeyFor } from '../../engine/ids';
+import { bodyKeyFor } from '../../doc/ids';
 import { isRefusal } from '../../engine/refusal';
 import { accept, fail, type CallOptions, type ChatState, type Evaluate } from '../toolKit';
 

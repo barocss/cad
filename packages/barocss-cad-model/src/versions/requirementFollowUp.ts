@@ -2,7 +2,7 @@ import { editNestedDefinition } from '../chat/nestedParameterProposal';
 import { isCurrentRequirement, requirementEvidenceOf, type RequirementEvidence } from '../chat/requirementEvidence';
 import { checkRequirement } from '../chat/spec';
 import type { Evaluate } from '../chat/toolKit';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { Proposal } from '../engine/schema/proposals';
 import type { Requirement } from '../engine/schema/spec';
 import { nestedRequirementScope } from '../team/requirementScope';

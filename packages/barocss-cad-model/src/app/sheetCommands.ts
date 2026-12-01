@@ -2,7 +2,8 @@
 // plane. Each carries the sheet's rules — thickness, the bends' inner radius and the K-factor. The prefilled rules
 // (1.5 mm, R = T, K 0.5) are estimates, not material data (D115): the K-factor's prefill is the sheet's middle, and a
 // real air bend's neutral layer lies lower; the body's panel says so.
-import { withNode, type ModelNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { ModelNode } from '../doc/types';
 import { oneProfile } from './profileCommands';
 import { refOf } from './bodyRef';
 import type { Command, Field, Values } from './commands';

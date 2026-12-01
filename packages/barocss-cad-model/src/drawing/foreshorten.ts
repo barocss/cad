@@ -1,14 +1,10 @@
 // #251: Foreshortened radial dimension for large arcs whose true center lies far off-sheet.
 // The true radius and true center always come from the original native circular edge;
 // only the displayed leader start point (`origin`) is shortened with a fixed paper-mm Z-jog.
-import type { DimView, DrawingDimension, XY } from './types';
+import type { DimView, DrawingDimension, ForeshortenedRadius, XY } from '../doc/drawingTypes';
 
+export type { ForeshortenedRadius };
 export type OrthographicViewId = 'front' | 'top' | 'right';
-
-export interface ForeshortenedRadius {
-  /** Display start point in the view's model coordinates (mm). Never alters the measured radius. */
-  origin: XY;
-}
 
 export interface ForeshortenedRadiusGeometry {
   /** Actual rim attachment point on the native circle/arc (sheet mm). */

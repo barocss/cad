@@ -3,7 +3,7 @@
 // with runs of points on one circle turned back into arcs and straight runs into single lines. The
 // outer loop is the profile; the loops inside it are its holes.
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
-import type { SketchNode } from '../engine/doc';
+import type { SketchNode } from '../doc/types';
 import { planeOfDisplayFace, toLocal } from '../sketch/plane';
 import type { LoopSegment } from '../sketch/profile';
 import { signedArea as area } from '../engine/geom2';

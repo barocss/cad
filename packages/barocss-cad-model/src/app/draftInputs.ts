@@ -1,8 +1,8 @@
 import { faceGeometry, type Brep } from '@barocss/cad';
 import type { Ctx, Field, Values } from './commands';
 import { partBreps } from '../engine/evaluate';
-import type { BodyRef, StudioDoc } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import type { BodyRef, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 
 const pulls = ['z', '-z', 'x', '-x', 'y', '-y'] as const;

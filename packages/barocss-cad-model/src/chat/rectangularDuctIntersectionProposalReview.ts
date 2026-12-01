@@ -1,7 +1,8 @@
 import { CadNumericPolicy } from '@barocss/cad';
-import { bodyKey, withNode, type BodyRef, type StudioDoc } from '../engine/doc';
+import { bodyKey, withNode } from '../doc/graph';
+import type { BodyRef, StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor, featureId } from '../engine/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
 import { isObj } from '../util/guards';

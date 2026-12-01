@@ -1,7 +1,8 @@
 import { CadNumericPolicy, queryFaceEditCapabilities, type Brep } from '@barocss/cad';
-import { isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, type StudioDoc } from '../engine/doc';
+import { isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource } from '../doc/validateFaceEdits';
+import type { StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
-import { bodyKeyFor, featureId } from '../engine/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import { toSig } from '../engine/references';
 import { signaturesOf } from '../engine/rematch';
 import { add, dot, len, scale, sub, type Vec3 } from '../engine/vec3';

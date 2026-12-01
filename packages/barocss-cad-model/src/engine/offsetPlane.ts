@@ -2,8 +2,9 @@ import {
   CadNumericPolicy, CadPartLimits, checkOutput, evaluateCadPart, faceGeometry, queryFaceEditCapabilities,
   type Brep, type CadPartDocument, type CadPartFeature, type CadPartOutput, type CadPartSnapshot,
 } from '@barocss/cad';
-import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isPairedFiveSpanCapPlaneSource, isStraightPolygonOffsetSource, pairedFiveSpanOppositeReplacementSourceIndex, sweepOffsetPlaneSource, type OffsetFaceNode, type OffsetPlaneRef, type ReplaceFaceNode, type StudioDoc } from './doc';
-import { featureId } from './ids';
+import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isPairedFiveSpanCapPlaneSource, isStraightPolygonOffsetSource, pairedFiveSpanOppositeReplacementSourceIndex, sweepOffsetPlaneSource } from '../doc/validateFaceEdits';
+import type { OffsetFaceNode, OffsetPlaneRef, ReplaceFaceNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { cross, dot, len, sub, type Vec3 } from './vec3';
 

@@ -1,4 +1,4 @@
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 
 export function splitNormalProblem(normal: readonly number[]): string | null {
   return normal.length === 3 && normal.every(Number.isFinite) && normal.some(value => value !== 0)

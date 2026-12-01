@@ -2,41 +2,11 @@
 import { problem, type Problem } from '../engine/refusal';
 import type { Mark } from './sheet';
 import { STANDARDS, type DrawingStandard } from './standard';
-import { isDimView, type DimView, type DrawingSettings, type XY } from './types';
+import { CHARACTERISTICS, type AroundModifier, type Characteristic, type DrawingFrame, type DrawingFrameComposite, type DrawingSettings, type MaterialModifier, type XY } from '../doc/drawingTypes';
+import { isDimView } from './viewIds';
 
-export const CHARACTERISTICS = ['position', 'straightness', 'flatness', 'circularity', 'cylindricity', 'profile-line', 'profile-surface', 'parallelism', 'perpendicularity', 'angularity', 'concentricity', 'symmetry', 'circular-runout', 'total-runout'] as const;
-export type Characteristic = typeof CHARACTERISTICS[number];
-export type MaterialModifier = 'maximum' | 'least';
-/** All around (a circle) or all over (a double circle): profile frames only. */
-export type AroundModifier = 'all-around' | 'all-over';
-/** One extra row of a frame: the second segment of a composite frame, or a separate stacked frame. */
-export interface DrawingFrameComposite {
-  value: number; datums: string[]; diameter?: boolean; material?: MaterialModifier;
-  datumModifiers?: Record<string, MaterialModifier>;
-}
-interface DrawingFrameFields {
-  id: string; characteristic: Characteristic; value: number; datums: string[];
-  /** Absent: diameter for position, linear for every other characteristic. */
-  diameter?: boolean;
-  material?: MaterialModifier;
-  datumModifiers?: Record<string, MaterialModifier>;
-  /** Projected zone height, model mm. */ projected?: number;
-  freeState?: boolean;
-  tangentPlane?: boolean;
-  /** The second segment of an authored composite position or profile frame. */
-  composite?: DrawingFrameComposite;
-  /** A second, independent single-segment frame of the same characteristic, drawn as its own frame below this one. */
-  stacked?: DrawingFrameComposite;
-  /** Spherical zone (SØ); position only. */ sphere?: boolean;
-  /** Statistical tolerance (ST in a hexagon after the value). */ statistical?: boolean;
-  /** Unequally disposed profile: the amount of the zone that lies outward, model mm (0 up to the value); profile only. */ unequal?: number;
-  around?: AroundModifier;
-}
-/** An attached frame follows its dimension; a standalone frame has an explicit view-mm position. */
-export type DrawingFrame = DrawingFrameFields & (
-  | { dim: string; view?: never; place?: never }
-  | { dim?: never; view: DimView; place: XY }
-);
+export { CHARACTERISTICS };
+export type { AroundModifier, Characteristic, DrawingFrame, DrawingFrameComposite, MaterialModifier };
 /** Find local dimension IDs that do not identify one dimension in the drawing set. */
 export function ambiguousFrameDimensions(settings: Pick<DrawingSettings, 'dimensions' | 'sheetContext'>): Set<string> {
   const seen = new Set(settings.sheetContext?.dimensionIdsOnOtherSheets);

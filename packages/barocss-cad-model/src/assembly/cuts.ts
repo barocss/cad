@@ -3,13 +3,14 @@
 // the cut taken in its placed document (engine/assemblyCut.ts), so two occurrences of one definition can differ, and no
 // consumer (viewport, drawings, STEP, 3MF, BOM, clearance, explode) is given the uncut part. v1: top-level parts only — not the
 // base part, a part inside a sub-assembly, nor a sub-assembly itself — and one cut at a time is one Undo step.
-import { placedBase, type AssemblyCut, type PartInstance, type StudioDoc } from '../engine/doc';
+import { placedBase } from '../engine/placedDoc';
+import type { AssemblyCut, PartInstance, StudioDoc } from '../doc/types';
 import { cutBase, cutsOf, cutTool, partBoxOf } from '../engine/assemblyCut';
 import { boughtOf } from '../engine/elements';
 import { partBodyCount, partBuildProblem } from '../engine/evaluate';
 import { bodyDocOf, savedInstanceOf } from './flexible';
 import { refusal } from '../engine/refusal';
-import type { Evaluate } from '../chat/toolKit';
+import type { Evaluate } from '../engine/evalMemo';
 import { nextFreeId } from '../util/ids';
 import type { Edited } from './edit';
 

@@ -12,22 +12,9 @@ import {
 import { planCageEdgeSlide, slideEdgeLoop, type CageEdgeSlideDirections } from './cageEdgeSlide';
 import { insetPlanarRegion } from './cageInset';
 
-export type CageMode = 'vertex' | 'edge' | 'face';
-export interface CageSelection { readonly vertices: readonly number[]; readonly edges: readonly (readonly [number, number])[]; readonly faces: readonly number[] }
-export const emptyCageSel: CageSelection = { vertices: [], edges: [], faces: [] };
-export interface StudioCage { positions: number[]; faces: number[][]; creases?: [number, number][] }
-export interface CageSession {
-  /** The subd node edited. */
-  readonly node: number;
-  /** The cage as edited (the half, when mirrored) and the mirror plane. */
-  readonly cage: StudioCage; readonly mirror?: MirrorAxis;
-  /** What the node held when the session began (Cancel puts it back). */
-  readonly start: { readonly cage: StudioCage; readonly mirror?: MirrorAxis };
-  readonly mode: CageMode; readonly sel: CageSelection;
-  /** Box: the cage drawn as it is; Smooth: the limit surface, the cage over it. */
-  readonly smooth: boolean;
-  readonly undo: readonly { cage: StudioCage; mirror?: MirrorAxis; sel: CageSelection }[]; readonly redo: readonly { cage: StudioCage; mirror?: MirrorAxis; sel: CageSelection }[];
-}
+import { emptyCageSel, type CageMode, type CageSelection, type CageSession, type StudioCage } from './cageTypes';
+export { emptyCageSel };
+export type { CageMode, CageSelection, CageSession, StudioCage };
 export type CageHit = { kind: 'vertex'; v: number } | { kind: 'edge'; a: number; b: number } | { kind: 'face'; f: number };
 
 /** The session without its mirror (so a step can set or drop it). */

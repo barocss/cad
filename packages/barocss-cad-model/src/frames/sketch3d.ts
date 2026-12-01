@@ -6,29 +6,8 @@
 // A sketch with nothing fixed keeps its 6 rigid motions (3 for points on a line), as a 2D sketch keeps 3.
 // The viewport's tool on it is the GPU lane's (G17).
 
-// (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
-export type V3 = import('../engine/vec3').Vec3;
-export type Axis3 = 'x' | 'y' | 'z';
-/** A constraint's value: a number, or a document parameter's (FRg after G17's ask, O140: re-solved when it changes). */
-export type Value3D = number | { parameter: string };
-/** A constraint as kept in the document: lengths, distances and angles a number or a parameter. */
-export type BoundConstraint3D =
-  | Exclude<Constraint3D, { kind: 'length' | 'distance' | 'angle' }>
-  | { kind: 'length'; segment: number; value: Value3D }
-  | { kind: 'distance'; a: number; b: number; value: Value3D }
-  | { kind: 'angle'; a: number; b: number; degrees: Value3D };
-/** A constraint the solver takes: every value a number. */
-export type Constraint3D =
-  | { kind: 'coincident'; a: number; b: number }
-  | { kind: 'fixed'; point: number; at?: V3 }
-  | { kind: 'length'; segment: number; value: number }
-  | { kind: 'distance'; a: number; b: number; value: number }
-  | { kind: 'angle'; a: number; b: number; degrees: number }
-  | { kind: 'parallel'; a: number; b: number }
-  | { kind: 'perpendicular'; a: number; b: number }
-  | { kind: 'on-axis'; point: number; axis: Axis3 | { origin: V3; direction: V3 } }
-  | { kind: 'on-plane'; point: number; plane: { origin: V3; normal: V3 } }
-  | { kind: 'along'; segment: number; axis: Axis3 | V3 };
+import type { Axis3, Constraint3D, V3 } from '../doc/renderTypes';
+export type { Axis3, BoundConstraint3D, Constraint3D, V3, Value3D } from '../doc/renderTypes';
 
 export type Solve3DStatus = 'well' | 'under' | 'over' | 'conflict';
 export interface Solve3D {

@@ -1,0 +1,251 @@
+// Acceptance validators for text, band-surface, cylindrical-wrap, rectangular/linear feature patterns, and direct face edits.
+import { leafBodies } from './graph';
+import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, type BodyRef, type ModelNode } from './types';
+import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
+
+export * from './validateFaceEdits';
+export { splitOutputNodesProblem } from './splitOutput';
+
+/** Current text-node admission only; no missing fields are filled and no source data is rewritten. */
+export function textNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
+  if (!textRecord(input) || input.kind !== 'text') return 'Text solid: a text recipe object is required.';
+  const allowed = new Set(['kind', 'text', 'font', 'size', 'height', 'tolerance', 'tracking', 'plane', ...NODE_EXTRA_FIELDS]);
+  for (const key of Object.keys(input)) if (!allowed.has(key)) return `Text solid: unknown field ${key}.`;
+  const sourceProblem = textSourceProblem(input, 'Text solid');
+  if (sourceProblem) return sourceProblem;
+  const size = textDimension(input.size, parameters), height = textDimension(input.height, parameters);
+  if (size === null || size <= 0 || height === null || height <= 0) return 'Text solid: size and height must resolve to positive native lengths.';
+  const sizingProblem = textSizingProblem(input, parameters, size, 'Text solid');
+  if (sizingProblem) return sizingProblem;
+  if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Text solid: the authored feature id is invalid.';
+  if (input.suppressed !== undefined && input.suppressed !== true) return 'Text solid: suppressed, when present, must be true.';
+  if (input.bought !== undefined && typeof input.bought !== 'boolean') return 'Text solid: bought must be boolean.';
+  if (input.plane !== undefined) {
+    const p = input.plane;
+    if (!textRecord(p) || Object.keys(p).sort().join(',') !== 'normal,origin,xAxis' || !textVector(p.origin, true) || !textVector(p.normal, false) || !textVector(p.xAxis, false)) return 'Text solid: plane must contain finite origin, normal and xAxis vectors.';
+    const n = Math.hypot(...p.normal), x = Math.hypot(...p.xAxis);
+    if (!Number.isFinite(n) || !Number.isFinite(x) || n <= 1e-12 || x <= 1e-12) return 'Text solid: plane directions must be nonzero and representable.';
+    const product = p.normal[0] / n * (p.xAxis[0] / x) + p.normal[1] / n * (p.xAxis[1] / x) + p.normal[2] / n * (p.xAxis[2] / x);
+    if (Math.abs(product) > 1e-9) return 'Text solid: plane xAxis must be perpendicular to its normal.';
+  }
+  return null;
+}
+
+function reliefSignatureProblem(value: unknown): boolean {
+  if (!textRecord(value)) return true;
+  for (const key of Object.keys(value)) if (key !== 'k' && key !== 'p' && key !== 'd' && key !== 's' && key !== 'r' && key !== 'n') return true;
+  if (value.k !== 'plane' || !textVector(value.p, true) || !textVector(value.d, false) || Math.hypot(...value.d) <= 1e-12 || !Number.isFinite(Math.hypot(...value.d))) return true;
+  if (typeof value.s !== 'number' || !Number.isFinite(value.s) || value.s < 0) return true;
+  if (value.r !== undefined && (typeof value.r !== 'number' || !Number.isFinite(value.r) || value.r < 0)) return true;
+  return value.n !== undefined && value.n !== 1;
+}
+
+/** Structural admission only. An omitted selected-face signature is refused later at native expansion. */
+export function textReliefNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
+  if (!textRecord(input) || input.kind !== 'text-relief') return 'Text relief: a text recipe modifier is required.';
+  const allowed = new Set(['kind', 'parent', 'faces', 'text', 'font', 'size', 'at', 'depth', 'mode', 'tolerance', 'tracking', ...NODE_EXTRA_FIELDS]);
+  for (const key of Object.keys(input)) if (!allowed.has(key)) return `Text relief: unknown field ${key}.`;
+  const sourceProblem = textSourceProblem(input, 'Text relief');
+  if (sourceProblem) return sourceProblem;
+  const size = textDimension(input.size, parameters), depth = textDimension(input.depth, parameters);
+  if (size === null || size <= 0 || depth === null || depth <= 0) return 'Text relief: size and depth must resolve to positive native lengths.';
+  const sizingProblem = textSizingProblem(input, parameters, size, 'Text relief');
+  if (sizingProblem) return sizingProblem;
+  if (!Array.isArray(input.at) || input.at.length !== 2 || textDimension(input.at[0], parameters) === null || textDimension(input.at[1], parameters) === null) return 'Text relief: at must contain two finite native dimensions.';
+  const parent = input.parent;
+  if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !Number.isSafeInteger(parent.node) || (parent.node as number) < 0 || typeof parent.side !== 'string' || !/^(solid|negative|positive|instance[123]|part(0|[1-9]\d*))$/.test(parent.side)) return 'Text relief: a valid parent body reference is required.';
+  if (!Array.isArray(input.faces) || input.faces.length !== 1 || typeof input.faces[0] !== 'string' || !input.faces[0].trim() || input.faces[0].includes('+') || input.faces[0].includes('\0')) return 'Text relief: exactly one unmerged persistent face name is required.';
+  if (input.mode !== 'emboss' && input.mode !== 'engrave') return 'Text relief: mode must be emboss or engrave.';
+  if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Text relief: the authored feature id is invalid.';
+  if (input.suppressed !== undefined && input.suppressed !== true) return 'Text relief: suppressed, when present, must be true.';
+  if (input.bought !== undefined && typeof input.bought !== 'boolean') return 'Text relief: bought must be boolean.';
+  if (input.held !== undefined && typeof input.held !== 'string') return 'Text relief: held must be a string.';
+  if (input.rematched !== undefined) {
+    if (!textRecord(input.rematched)) return 'Text relief: rematched values must be persistent names.';
+    for (const name of Object.values(input.rematched)) if (typeof name !== 'string') return 'Text relief: rematched values must be persistent names.';
+  }
+  if (input.sigs !== undefined) {
+    if (!textRecord(input.sigs)) return 'Text relief: sigs must be a signature record.';
+    for (const signature of Object.values(input.sigs)) if (reliefSignatureProblem(signature)) return 'Text relief: face signatures must be individual finite plane signatures.';
+  }
+  return null;
+}
+
+/**
+ * Structural admission of a band-surface node (B2): known fields, two earlier visible bodies, bounded edge-name lists with
+ * no name on both sides. The kernel proves the chains. Thickening is refused until exact thicken (#2258).
+ */
+export function bandSurfaceNodeProblem(input: unknown, nodes: readonly ModelNode[], parameters: Readonly<Record<string, number>>): string | null {
+  void parameters;
+  if (!textRecord(input) || input.kind !== 'band-surface') return 'Band surface: a band-surface node is required.';
+  if (input.thickness !== undefined || input.side !== undefined) return 'Band surface: band thickening waits on exact thicken (#2258).';
+  const allowed = new Set(['kind', 'version', 'a', 'b', 'flip', ...NODE_EXTRA_FIELDS]);
+  for (const key of Object.keys(input)) if (!allowed.has(key)) return `Band surface: unknown field ${key}.`;
+  if (input.version !== 1) return 'Band surface: version must be 1.';
+  if (input.flip !== undefined && input.flip !== true) return 'Band surface: flip, when present, must be true.';
+  const leaves = leafBodies(nodes), seen = new Set<string>();
+  for (const key of ['a', 'b'] as const) {
+    const side = input[key], label = `side ${key.toUpperCase()}`;
+    if (!textRecord(side) || Object.keys(side).sort().join(',') !== 'edges,parent') return `Band surface: ${label} needs a parent body and edges.`;
+    const parent = side.parent;
+    if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !Number.isSafeInteger(parent.node) || (parent.node as number) < 0 || typeof parent.side !== 'string') return `Band surface: ${label} needs a body reference.`;
+    if (!leaves.some(l => l.node === parent.node && l.side === parent.side)) return `Band surface: ${label} is not a visible body (feature ${String(parent.node)}).`;
+    const edges = side.edges;
+    if (!Array.isArray(edges) || edges.length < 1 || edges.length > BAND_MAX_EDGES) return `Band surface: ${label} needs 1 to ${BAND_MAX_EDGES} edge names.`;
+    for (const name of edges) {
+      if (typeof name !== 'string' || !name.trim() || name.includes('+') || name.includes('\0')) return `Band surface: ${label} needs exact individual edge names.`;
+      if (seen.has(name)) return `Band surface: the edge "${name}" is named twice (a name may stand on one side only, once).`;
+      seen.add(name);
+    }
+  }
+  if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Band surface: the authored feature id is invalid.';
+  if (input.suppressed !== undefined && input.suppressed !== true) return 'Band surface: suppressed, when present, must be true.';
+  if (input.bought !== undefined && typeof input.bought !== 'boolean') return 'Band surface: bought must be boolean.';
+  if (input.held !== undefined && typeof input.held !== 'string') return 'Band surface: held must be a string.';
+  if (input.rematched !== undefined && (!textRecord(input.rematched) || Object.values(input.rematched).some(x => typeof x !== 'string'))) return 'Band surface: rematched values must be persistent names.';
+  if (input.sigs !== undefined && !textRecord(input.sigs)) return 'Band surface: sigs must be a signature record.';
+  return null;
+}
+
+/** Structural admission; the kernel proves source identity, native margins and fixed radial height. */
+export function cylindricalWrapNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
+  if (!textRecord(input) || input.kind !== 'cylindrical-wrap') return 'Cylindrical wrap: a rectangle modifier is required.';
+  const allowed = new Set(['kind', 'parent', 'faces', 'rectangle', 'height', ...NODE_EXTRA_FIELDS]);
+  for (const key of Object.keys(input)) if (!allowed.has(key)) return `Cylindrical wrap: unknown field ${key}.`;
+  const parent = input.parent;
+  if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !Number.isSafeInteger(parent.node) || (parent.node as number) < 0 || parent.side !== 'solid') return 'Cylindrical wrap: one solid parent is required.';
+  if (!Array.isArray(input.faces) || input.faces.length !== 1 || typeof input.faces[0] !== 'string' || !input.faces[0].trim() || input.faces[0].includes('+') || input.faces[0].includes('\0')) return 'Cylindrical wrap: one exact individual face name is required.';
+  const r = input.rectangle;
+  if (!textRecord(r) || Object.keys(r).sort().join(',') !== 'u,v' || !Array.isArray(r.u) || !Array.isArray(r.v) || r.u.length !== 2 || r.v.length !== 2 || [...r.u, ...r.v].some(x => typeof x !== 'number' || !Number.isFinite(x))) return 'Cylindrical wrap: rectangle needs finite native u and v intervals.';
+  if (!(0 < r.u[0] && r.u[0] < r.u[1] && r.u[1] < 0.5 && 0 < r.v[0] && r.v[0] < r.v[1] && r.v[1] < 1)) return 'Cylindrical wrap: require 0 < u0 < u1 < 0.5 and 0 < v0 < v1 < 1.';
+  const h = textDimension(input.height, parameters);
+  if (h === null || h <= 0) return 'Cylindrical wrap: height must resolve to a positive native length equal to the source radius.';
+  if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Cylindrical wrap: the authored feature id is invalid.';
+  if (input.suppressed !== undefined && input.suppressed !== true) return 'Cylindrical wrap: suppressed, when present, must be true.';
+  if (input.bought !== undefined && typeof input.bought !== 'boolean') return 'Cylindrical wrap: bought must be boolean.';
+  if (input.held !== undefined && typeof input.held !== 'string') return 'Cylindrical wrap: held must be a string.';
+  if (input.rematched !== undefined && (!textRecord(input.rematched) || Object.values(input.rematched).some(x => typeof x !== 'string'))) return 'Cylindrical wrap: rematched values must be persistent names.';
+  if (input.sigs !== undefined) {
+    if (!textRecord(input.sigs)) return 'Cylindrical wrap: sigs must be a signature record.';
+    for (const sig of Object.values(input.sigs)) if (!textRecord(sig) || Object.keys(sig).some(key => !['k', 'p', 'd', 's', 'r', 'n'].includes(key)) || sig.d !== undefined && !textVector(sig.d, false) || sig.k !== 'curved' || !textVector(sig.p, true) || typeof sig.s !== 'number' || !Number.isFinite(sig.s) || sig.s <= 0 || typeof sig.r !== 'number' || !Number.isFinite(sig.r) || sig.r <= 0 || sig.n !== undefined && sig.n !== 1) return 'Cylindrical wrap: an individual curved-face signature is required.';
+  }
+  return null;
+}
+
+/** Validate text recipes in saved part trees without loading fonts or evaluating geometry. */
+export function textDocumentProblem(input: unknown): string | null {
+  const stack: unknown[] = [input], seen = new Set<object>();
+  while (stack.length) {
+    const value = stack.pop();
+    if (!textRecord(value) || seen.has(value)) continue;
+    seen.add(value);
+    if (seen.size > 2048) return 'Text solid: the part tree exceeds its fixed document budget.';
+    const parameters = textRecord(value.parameters) ? value.parameters as Record<string, number> : {};
+    if (Array.isArray(value.nodes)) for (let i = 0; i < value.nodes.length; i++) {
+      const node = value.nodes[i];
+      if (textRecord(node) && node.kind === 'band-surface') {
+        const { a, b, thickness, side } = node as Record<string, unknown>;
+        if (thickness !== undefined || side !== undefined) return 'Band surface: band thickening waits on exact thicken (#2258).';
+        for (const s of [a, b]) if (!textRecord(s) || !textRecord(s.parent) || !Number.isSafeInteger(s.parent.node) || (s.parent.node as number) >= i || (s.parent.node as number) < 0 || !Array.isArray(s.edges) || s.edges.length < 1 || s.edges.length > BAND_MAX_EDGES || s.edges.some(e => typeof e !== 'string')) return 'Band surface: both sides need a preceding parent body and 1 to 32 edge names.';
+        if (node.version !== 1) return 'Band surface: version must be 1.';
+        continue;
+      }
+      if (!textRecord(node) || node.kind !== 'text' && node.kind !== 'text-relief' && node.kind !== 'cylindrical-wrap') continue;
+      const why = node.kind === 'text' ? textNodeProblem(node, parameters) : node.kind === 'cylindrical-wrap' ? cylindricalWrapNodeProblem(node, parameters) : textReliefNodeProblem(node, parameters);
+      if (why) return why;
+      if ((node.kind === 'text-relief' || node.kind === 'cylindrical-wrap') && (node.parent as BodyRef).node >= i) return `${node.kind === 'cylindrical-wrap' ? 'Cylindrical wrap' : 'Text relief'}: the parent must precede its modifier.`;
+    }
+    if (Array.isArray(value.instances)) for (const instance of value.instances) if (textRecord(instance)) stack.push(instance.doc);
+    if (textRecord(value.pendingParts)) for (const pending of Object.values(value.pendingParts)) if (textRecord(pending)) stack.push(pending.doc);
+  }
+  return null;
+}
+
+/** Validate the public rectangular cut recipe before command, saved-file or evaluation admission. */
+export function rectangularFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>): string | null {
+  const allowed = new Set(['kind', 'parent', 'source', 'axis', 'spacing', 'count', 'axis2', 'spacing2', 'count2', ...NODE_EXTRA_FIELDS]);
+  if (Object.keys(node).some(key => !allowed.has(key))) return '[VALUE] Rectangular cut pattern contains an unknown field.';
+  if (!['x', 'y', 'z'].includes(String(node.axis)) || !['x', 'y', 'z'].includes(String(node.axis2)) || node.axis === node.axis2) return '[VALUE] Rectangular cut pattern needs two different global directions X, Y or Z.';
+  const count = node.count, count2 = node.count2;
+  if (typeof count !== 'number' || typeof count2 !== 'number' || !Number.isSafeInteger(count) || !Number.isSafeInteger(count2) || count < 1 || count2 < 1 || count > 64 || count2 > 64 || !Number.isSafeInteger(count * count2) || count * count2 > 64) return '[VALUE] Rectangular cut pattern counts must be whole numbers from 1 to 64, with product at most 64 including the original cut.';
+  for (const key of ['spacing', 'spacing2']) {
+    const dim = node[key], value = typeof dim === 'number' ? dim : textRecord(dim) && typeof dim.parameter === 'string' && Object.keys(dim).length === 1 ? parameters[dim.parameter] : undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 10000) return `[VALUE] Rectangular cut pattern ${key} must be positive and at most 10000.`;
+  }
+  const parent = node.parent;
+  if (!textRecord(parent) || !Number.isInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) return '[BAD_REFERENCE] Rectangular cut pattern needs a solid difference reference.';
+  const source = nodes[parent.node as number];
+  if (source?.kind !== 'difference' || source.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return '[BAD_REFERENCE] Rectangular cut pattern needs a current unsuppressed difference body.';
+  const problem = rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes);
+  if (problem) return problem;
+  if (node.source !== undefined && (node.axis === 'z' || node.axis2 === 'z'))
+    return '[VALUE] An earlier Rectangular cut pattern source needs both X and Y directions.';
+  return null;
+}
+
+/** An explicit prototype is an earlier Difference; it is never consumed again. */
+export function rectangularFeaturePatternSourceProblem(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[], label = 'Rectangular cut pattern'): string | null {
+  if (prototype !== undefined) {
+    const bad = `[BAD_REFERENCE] ${label} source must be an earlier unsuppressed solid Difference in the current target's direct Difference chain.`;
+    if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
+      || Object.keys(prototype).some(key => key !== 'node' && key !== 'side') || (prototype.node as number) < 0
+      || (prototype.node as number) >= parent.node) return bad;
+    const sourceIndex = prototype.node as number;
+    let at = parent.node;
+    while (at >= sourceIndex) {
+      const cut = nodes[at];
+      if (cut?.kind !== 'difference' || cut.suppressed || cut.held !== undefined
+        || !textRecord(cut.parent) || !textRecord(cut.tool)
+        || !Number.isSafeInteger(cut.parent.node) || cut.parent.node < 0 || cut.parent.node >= at || cut.parent.side !== 'solid'
+        || !Number.isSafeInteger(cut.tool.node) || cut.tool.node < 0 || cut.tool.node >= at || cut.tool.side !== 'solid') return bad;
+      const stock = nodes[cut.parent.node], tool = nodes[cut.tool.node];
+      if (!textRecord(stock) || stock.suppressed || stock.held !== undefined || !textRecord(tool) || tool.suppressed || tool.held !== undefined) return bad;
+      if (at === sourceIndex) return null;
+      at = cut.parent.node;
+    }
+    return bad;
+  }
+  return null;
+}
+
+/** Validate only the explicit-source Linear recipe. Earlier documents keep their existing admission. */
+export function priorLinearFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>): string | null {
+  const allowed = new Set(['kind', 'parent', 'source', 'axis', 'spacing', 'count', ...NODE_EXTRA_FIELDS]);
+  if (Object.keys(node).some(key => !allowed.has(key))) return '[VALUE] Linear cut pattern contains an unknown field.';
+  if (node.axis !== 'x' && node.axis !== 'y') return '[VALUE] An earlier Linear cut pattern source needs direction X or Y.';
+  if (typeof node.count !== 'number' || !Number.isSafeInteger(node.count) || node.count < 2 || node.count > 64)
+    return '[VALUE] Linear cut pattern count must be a whole number from 2 to 64 including the original cut.';
+  const dim = node.spacing;
+  const spacing = typeof dim === 'number' ? dim : textRecord(dim) && typeof dim.parameter === 'string' && Object.keys(dim).length === 1 ? parameters[dim.parameter] : undefined;
+  if (typeof spacing !== 'number' || !Number.isFinite(spacing) || spacing === 0 || Math.abs(spacing) > 10000)
+    return '[VALUE] Linear cut pattern spacing must be nonzero with magnitude at most 10000.';
+  const parent = node.parent;
+  if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side') ||
+    !leafBodies(nodes).some(ref => ref.node === parent.node && ref.side === 'solid'))
+    return '[BAD_REFERENCE] Linear cut pattern needs a current solid Difference reference.';
+  return rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes, 'Linear cut pattern');
+}
+
+/** Check Rectangular and explicit-source Linear patterns in saved and nested recipes. */
+export function rectangularPatternDocumentProblem(input: unknown): string | null {
+  const stack: unknown[] = [input], seen = new Set<object>();
+  while (stack.length) {
+    const value = stack.pop();
+    if (!textRecord(value) || seen.has(value)) continue;
+    seen.add(value);
+    if (seen.size > 2048) return '[VALUE] Rectangular cut pattern part tree exceeds the document budget.';
+    const parameters = textRecord(value.parameters) ? value.parameters as Record<string, number> : {};
+    if (Array.isArray(value.nodes)) for (let i = 0; i < value.nodes.length; i++) {
+      const node = value.nodes[i];
+      if (!textRecord(node) || node.suppressed === true) continue;
+      const validate = node.kind === 'rectangular-feature-pattern' ? rectangularFeaturePatternProblem
+        : node.kind === 'linear-feature-pattern' && node.source !== undefined ? priorLinearFeaturePatternProblem : null;
+      if (!validate) continue;
+      const why = validate(node, value.nodes.slice(0, i) as ModelNode[], parameters);
+      if (why) return why;
+    }
+    if (Array.isArray(value.instances)) for (const instance of value.instances) if (textRecord(instance)) stack.push(instance.doc);
+    if (textRecord(value.pendingParts)) for (const pending of Object.values(value.pendingParts)) if (textRecord(pending)) stack.push(pending.doc);
+  }
+  return null;
+}

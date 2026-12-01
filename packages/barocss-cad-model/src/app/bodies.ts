@@ -1,7 +1,9 @@
 // A body's own name, colour and visibility (StudioDoc.bodies). They are kept by the feature the body was
 // first made by — its first solid, found by following each feature back to what it was built on — so a
 // box keeps its colour when holes and fillets are added to it.
-import { featureLabel, parentsOf, type ModelNode, type StudioDoc } from '../engine/doc';
+import { featureLabel } from '../doc/labels';
+import { parentsOf } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { commands } from './commands';
 import { refOf } from './bodyRef';

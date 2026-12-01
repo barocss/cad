@@ -4,7 +4,7 @@
 // each reply uses the agent's core tools (./robotCore). A path is RS2's motion: poseAt plays it in time. Pose joint
 // values use the facade's units (§2), in and out: degrees for a turning joint, mm for a slide.
 import { refuse } from '@barocss/cad/api';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { JointSettings } from '../robot/joints';
 import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjcfOf, motionOf, poseAtOf, poseOf, problemsOf, sdfOf, sweepOf, treeOf, urdfOf, usdOf, withJoints, withMotion } from './robotCore';
 import type { MotionLimits, MotionPath } from '../robot/motion';

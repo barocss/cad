@@ -1,5 +1,5 @@
-import { featureId } from '../engine/ids';
-import type { ModelNode } from '../engine/doc';
+import { featureId } from '../doc/ids';
+import type { ModelNode } from '../doc/types';
 
 type Nodes = readonly ModelNode[];
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);

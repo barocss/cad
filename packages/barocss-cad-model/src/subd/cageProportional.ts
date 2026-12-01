@@ -1,5 +1,5 @@
 import { cageTopology, SubdError } from '@barocss/cad';
-import type { CageSession } from './cageEdit';
+import type { CageSession } from './cageTypes';
 
 /** Baseline cage-graph shortest edge-length distance, not Euclidean proximity. Creases are traversable.
  * Multiple seeds take minimum distance, never summed influence. Zero-length edges propagate zero distance. At and beyond radius weight is zero.

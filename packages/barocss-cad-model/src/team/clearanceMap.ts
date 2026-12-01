@@ -15,8 +15,9 @@ import { bearingHousingRef } from '../engine/bearingContext';
 // (a bearing on its shaft and in its housing, a key in its seat and its hub, an O-ring in its gland, a ring in its
 // groove, a bead on its joint) or a declared fit pair joins is `designed`, its source named, whatever its volume.
 import { booleanAnalytic, brepMassProperties, meshClearance, nearestDistance2, transformBrep, triangleBvh, type Brep, type TriangleBvh } from '@barocss/cad';
-import { placedBase, type PartInstance, type StudioDoc } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import { placedBase } from '../engine/placedDoc';
+import type { PartInstance, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { rotationMatrix } from '../engine/placement';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { bodyMesh, type DisplayMesh } from '../engine/mesh';

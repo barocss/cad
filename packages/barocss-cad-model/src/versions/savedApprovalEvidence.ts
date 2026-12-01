@@ -1,5 +1,5 @@
 import type { RequirementEvidence } from '../chat/requirementEvidence';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { Proposal } from '../engine/schema/proposals';
 import { documentRevision } from '../team/bundle';
 import { nestedRequirementScope } from '../team/requirementScope';

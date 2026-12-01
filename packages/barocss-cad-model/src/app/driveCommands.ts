@@ -3,7 +3,8 @@
 // built in. A sprocket's tooth form is derived (pivot-clearance); its tip Ø is the user's, prefilled three quarters of
 // the way from the seats' edge to the point (a starting value, said so in its label).
 import { sprocketLimits, chainLinks, sprocketPitchDiameter, type ChainRow, type DriveRow } from '@barocss/cad';
-import { withNode, type ModelNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import type { Command, Ctx, Field, Values } from './commands';
 import { r3Signed as r3 } from '../util/round';
 

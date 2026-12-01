@@ -4,10 +4,12 @@
 // measure, analysis), their subjects by names or selectors (A1: stable feature ids; selectors resolve to names).
 // `check_spec` runs every predicate against the part as it stands: pass, fail, or unknown with why (an assumed
 // material, a missing reference, an analysis that does not apply). Failures in full, passes by count.
-import { emptyDoc, featureLabel, leafBodies, prefixDoc, withNode, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type StudioDoc } from '../doc/types';
+import { featureLabel } from '../doc/labels';
+import { leafBodies, prefixDoc, withNode } from '../doc/graph';
 import type { BodyResult } from '../engine/evaluate';
 import { boundsOf } from '../engine/bounds';
-import { nodeIndexOf } from '../engine/ids';
+import { nodeIndexOf } from '../doc/ids';
 import { measureBetween, type MeasurePick } from '../app/measure';
 import { matchesFaceName, missingNamedEntityMessage, resolveEdge, resolveFace, resolveNames } from './names';
 import { factsOf, physicalTotalsOf } from './observe';

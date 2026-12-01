@@ -4,29 +4,18 @@
 // in it, so neither it nor what it descends from can change unseen. It moves draft → review → approved | rejected, and
 // only by the user's minted token (A8.3's channel); decided, it is never written again: a later change is a new draft
 // whose parent is the old one, and the old still verifies as what was approved then.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
+import type { Evaluate } from '../engine/evalMemo';
 import { checkBom, type Bom, type BomView } from './assembly';
 import { digestOf, partDigests } from '../util/digest';
 import { isUserToken, type UserToken } from './ecr';
-import { readInterfaces, type Interfaces } from './interfaces';
+import { readInterfaces } from './interfaces';
 import { freshnessOf, type Result } from './freshness';
-import type { Evaluate } from '../chat/tools';
 import { incompleteBeadReason } from '../frames/beadAccounting';
 import { refusal } from '../engine/refusal';
 
-export type BaselineState = 'draft' | 'review' | 'approved' | 'rejected';
-export interface Pins { interfaces: string; bom: string; parts: Record<string, string> }
-export interface Baseline {
-  id: string; kind: 'bom'; parent: string | null; parentDigest: string | null; state: BaselineState;
-  content: { bom: Bom; interfaces: Interfaces }; pins: Pins;
-  /** The analysis results it cites (A8.5b), as they were: each must be ok and current for the baseline to be approved. */
-  cites?: Result[];
-  /** Each move, by the user, and when. */
-  moves: { to: BaselineState; at: string }[];
-  /** The record's own digest (everything above). */
-  digest: string;
-}
-export interface BaselineLog { version: 1; baselines: Baseline[] }
+import type { Baseline, BaselineLog, BaselineState } from '../doc/domainTypes';
+export type { Baseline, BaselineLog, BaselineState, Pins } from '../doc/domainTypes';
 export type BaselineCode = 'APPROVAL_IS_THE_USERS' | 'BAD_TRANSITION' | 'BASELINE_FROZEN' | 'STALE_BASELINE' | 'STALE_RESULT' | 'RESULT_NOT_OK' | 'NO_BASELINE' | 'BOM_INVALID';
 export const readBaselines = (raw: unknown): BaselineLog => { const r = raw as BaselineLog | undefined; return r && r.version === 1 && Array.isArray(r.baselines) ? r : { version: 1, baselines: [] }; };
 

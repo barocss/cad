@@ -4,89 +4,18 @@
 import { isVec3 } from '../util/guards';
 import { refusal } from './refusal';
 
-export type Hex = `#${string}`;
-export interface Appearance {
-  color: Hex; metallic: number; roughness: number; opacity: number;
-  /** A material of the settings by name: its authored shader colours the surface (times the colour). */
-  shader?: string;
-  /** Both sides of each face lit (open or thin shells seen from inside); one side by default. */
-  twoSided?: boolean;
-  /** A colour map (an image, as a data URL) multiplied into the colour, box-projected: one repeat every `scale` mm. */
-  texture?: { image: string; scale: number };
-  /** Alpha cutout: where the texture's alpha is below this (0 – 1) nothing is drawn (holes, leaves, grilles). */
-  cutout?: number;
-  /** G15a: a surface finish drawn on the part (its marks' relief and roughness); none by default. */
-  finish?: AppearanceFinish;
-  /** G15a: a clear lacquer over it (paint), 0 – 1. */
-  clearcoat?: number;
-  /** G15a: an oil film's tint on its reflections, 0 – 1. */
-  film?: number;
-}
-/** The finishes a part's surface can show (G15a). */
-export const FINISH_KINDS = ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted'] as const;
-export type FinishKind = typeof FINISH_KINDS[number];
-/**
- * A surface finish: its kind, its marks' size or pitch (mm), how deep they look (0 – 1) and, for machined, turned,
- * brushed and knurled, the direction they follow (part frame; Z when none). Turned rings and a knurl centre on the body.
- */
-export interface AppearanceFinish { kind: FinishKind; scale: number; strength: number; axis?: [number, number, number] }
-export type RenderLight =
-  | { kind: 'directional'; direction: [number, number, number]; color: Hex; intensity: number; castShadow: boolean }
-  | { kind: 'point'; position: [number, number, number]; color: Hex; intensity: number; range: number; castShadow?: boolean; /** Emitter radius in world mm; zero keeps PCF when shadows are enabled. */ shadowRadius?: number }
-  | { kind: 'spot'; position: [number, number, number]; direction: [number, number, number]; color: Hex; intensity: number; range: number; angle: number; penumbra: number; castShadow?: boolean; /** Emitter radius in world mm; zero keeps PCF when shadows are enabled. */ shadowRadius?: number };
-export interface RenderEnvironment {
-  top: Hex; bottom: Hex;
-  /** Hemisphere ambient strength. */
-  ambient: number;
-  exposure: number;
-  toneMapping: 'none' | 'aces' | 'agx';
-  /** G15d.1's post: a colour grade, contrast and saturation (1 unchanged) and a vignette (0 none – 1); absent, none. */
-  post?: RenderPost;
-  occlusion: boolean;
-  /** A shadow catcher under the part. */
-  ground: boolean;
-  grid: boolean;
-  edges: boolean;
-  /** Image-based lighting: an equirectangular environment image (a data URL; its top row overhead) lighting the part, and its brightness. */
-  map?: { image: string; intensity: number };
-  /** G15b: a studio made by the viewer lighting the part instead (softboxes in a dark room, or a white cyclorama), and its
-   *  brightness; an image, when there is one, is used instead. */
-  studio?: { kind: StudioKind; intensity: number };
-}
-export const STUDIO_KINDS = ['softbox', 'cyclorama'] as const;
-export type StudioKind = typeof STUDIO_KINDS[number];
-/** G15d: the post — a grade, contrast and saturation (1 unchanged), a vignette and bloom (0 none – 1). */
-export interface RenderPost { grade: 'neutral' | 'warm' | 'cool'; contrast: number; saturation: number; vignette: number; bloom?: number;
-  /** G15d.3: positive view-axis focus distance (mm), and maximum blur radius (0–24 CSS px). Zero blur keeps focus but disables the effect. */
-  depthOfField?: { focus: number; blur: number };
-}
-export interface RenderCamera { target: [number, number, number]; distance: number; yaw: number; pitch: number; fovY: number; ortho: boolean }
-export interface RenderSettings {
-  version: 1;
-  /** By body key (BodyResult.key); bodies without one use the default. */
-  appearances: Record<string, Appearance>;
-  defaultAppearance: Appearance;
-  lights: RenderLight[];
-  environment: RenderEnvironment;
-  camera: RenderCamera | null;
-  /** Authored @shader materials by name. */
-  materials: Record<string, string>;
-  /** Props: a CSS-shaped scene source (Y up) placed in the part's Z-up world, sceneScale mm to its unit. */
-  scene: string;
-  sceneScale: number;
-  animation: RenderAnimation;
-}
-
-/** Keyframed body moves (linear between keys, held before the first and after the last) and a turntable. */
-export interface RenderKey { t: number; offset: [number, number, number] }
-export interface RenderAnimation {
-  /** Seconds. */
-  duration: number;
-  /** By body key, keys in time order. */
-  tracks: Record<string, RenderKey[]>;
-  /** One camera turn about the target over the duration. */
-  turntable: boolean;
-}
+import {
+  FINISH_KINDS, STUDIO_KINDS,
+  type Appearance, type AppearanceFinish, type FinishKind, type Hex, type RenderAnimation,
+  type RenderKey, type RenderLight, type RenderPost,
+  type RenderSettings, type StudioKind,
+} from '../doc/renderTypes';
+export {
+  FINISH_KINDS, STUDIO_KINDS,
+  type Appearance, type AppearanceFinish, type FinishKind, type Hex, type RenderAnimation,
+  type RenderCamera, type RenderEnvironment, type RenderKey, type RenderLight, type RenderPost,
+  type RenderSettings, type StudioKind,
+} from '../doc/renderTypes';
 
 /** Each animated body's offset at a time. */
 export function offsetsAt(a: RenderAnimation, t: number): Map<string, [number, number, number]> {

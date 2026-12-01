@@ -4,7 +4,7 @@
 // viewer's Steps panel. Step k's state is: installed = what steps before k introduce, active = what step k introduces, waiting = the
 // rest of the placed parts; the base part is always shown. A part in no step is shown at the last step only (and reported).
 // A step that names a part that is gone is kept and reported, never renamed to another part: occurrence ids are stable (patterns.ts).
-import type { AssemblyStep, StudioDoc } from '../engine/doc';
+import type { AssemblyStep, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { nextFreeId } from '../util/ids';
 import type { Edited } from './edit';

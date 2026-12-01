@@ -2,9 +2,9 @@
 // without loading the chat's tools.
 import type { Selection } from '../app/commands';
 import type { BodyResult } from '../engine/evaluate';
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 import type { DisplayFace } from '../engine/mesh';
-import { featureId, nodeIndexOf } from '../engine/ids';
+import { featureId, nodeIndexOf } from '../doc/ids';
 import { isObj, isVec3 } from '../util/guards';
 
 export interface NameSelection { faces: string[]; edges: string[]; bodies: string[] }

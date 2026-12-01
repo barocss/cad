@@ -1,5 +1,6 @@
 import { buildProfileLoop, CadNumericPolicy, checkBrep, loftSolid } from '@barocss/cad';
-import { usesOf, type ModelNode, type SketchNode } from '../engine/doc';
+import { usesOf } from '../doc/graph';
+import type { ModelNode, SketchNode } from '../doc/types';
 import { canonical } from '../util/revision';
 
 type Point = [number, number];

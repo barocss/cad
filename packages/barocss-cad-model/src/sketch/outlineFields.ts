@@ -2,9 +2,9 @@ import { refusal } from '../engine/refusal';
 // The feature editor's fields for a sketch drawn as a constrained outline: one per driving dimension kept
 // in the sketch node. Changing one re-solves the outline with all its constraints and rewrites the
 // profile; a value the constraints cannot take leaves the nodes unchanged.
-import type { ModelNode, SketchNode, SketchOutline } from '../engine/doc';
+import type { ModelNode, SketchNode, SketchOutline } from '../doc/types';
 import { bindSketchLengthNode, unbindSketchLengthNode, resolveDrivenSketch } from './driven';
-import type { BindableField, EditField } from '../app/editFields';
+import type { BindableField, EditField } from '../doc/editFieldTypes';
 import { outlineOf, profileOf } from './loops';
 import { commitDimension, dimensionLabel, dimensionValue, parsePatternCopyKey } from './rules';
 import { mainShape, outlinePolygon, rebindDims, replaceSketchProfile, resolveSketchDims, sketchShapes } from './reopen';

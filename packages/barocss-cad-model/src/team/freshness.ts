@@ -8,7 +8,7 @@ import { bearingDependencyKey } from '../engine/bearingContext';
 // an approval. A result belongs to the run that made it; one arriving after a later run opened is kept, marked late,
 // under its own run only. A result that failed, is not supported or did not converge has no value and no verdict: it
 // never reads as 0 or as a pass.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { Evaluate } from '../chat/tools';
 import { briefMaterial } from '../chat/brief';
@@ -31,31 +31,8 @@ import { beadAccounting, incompleteBeadReason } from '../frames/beadAccounting';
 import { isRefusal, refusal } from '../engine/refusal';
 import { nestedRequirementDoc, nestedRequirementScope } from './requirementScope';
 
-export type ResultKind = 'requirement' | 'check_spec' | 'keepout' | 'mass' | 'inertia' | 'dfm' | 'bom' | 'drawing';
-export type InputName = 'model' | 'material' | 'process' | 'interfaces' | 'references' | 'requirement' | 'requirements' | 'drafts' | 'drawing';
-export type ResultStatus = 'ok' | 'failed' | 'unsupported' | 'non_converged';
-export interface Fingerprint {
-  inputs: Partial<Record<InputName, string>>;
-  /** Each face it names, by its A1 signature then. */
-  faces?: Record<string, Sig>;
-  /** The stored references it relies on (A1's `where`: "mate m1"). */
-  refs?: string[];
-}
-export interface Result {
-  id: string; kind: ResultKind; subject: string; run: string;
-  /** The instance it is about; none: the document's own part (or the whole assembly, for a BOM). */
-  part?: string;
-  status: ResultStatus;
-  /** What it found; null when not ok. */
-  value: unknown;
-  /** Its number, where it has one (a mass, a measured value); null when not ok. */
-  number: number | null;
-  verdict?: 'pass' | 'fail' | 'unknown';
-  why?: string;
-  fingerprint: Fingerprint;
-  /** Arrived after a later run for the same kind and subject opened: kept under its own run only. */
-  late?: true;
-}
+import type { Fingerprint, InputName, Result, ResultKind, ResultStatus } from '../doc/domainTypes';
+export type { Fingerprint, InputName, Result, ResultKind, ResultStatus } from '../doc/domainTypes';
 
 // ——— the inputs
 /** The authored evaluation inputs, including section/weld and catalogue rows, recursively for placed parts. */

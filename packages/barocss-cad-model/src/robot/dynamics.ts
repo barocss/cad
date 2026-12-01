@@ -6,7 +6,7 @@
 // (RM2's forward kinematics; RM3's masses and centres). A gear follower moves with its leader, so its share is the
 // leader's too (virtual work: ×multiplier): `generalized` holds one value an independent joint. Standard gravity
 // 9.80665 m/s² (the CGPM's defined value) on −Z unless given; SI throughout (lengths in m).
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { rotationMatrix } from '../engine/placement';
 import type { JointTree } from './joints';

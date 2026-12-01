@@ -18,7 +18,7 @@ import { r3Signed as r3 } from '../../util/round';
 import { isObj } from '../../util/guards';
 import { revisionOf } from '../../util/revision';
 import { variabilityView } from '../variability';
-import { featureId } from '../../engine/ids';
+import { featureId } from '../../doc/ids';
 import { directInspectionRevision, visibleDirectGeometry } from '../sweepSource';
 import { heldFinishRecovery } from './heldFinishRecovery';
 

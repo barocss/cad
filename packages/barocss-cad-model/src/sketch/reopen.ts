@@ -1,7 +1,7 @@
 // A finished sketch node back as sketcher shapes, to edit it in place: the main profile as the current
 // shape (its kept outline with all constraints when it has one), more regions and holes beside it.
-import type { LoopSegment, SketchBand, SketchNode, SketchOutline } from '../engine/doc';
-import { NODE_EXTRA_FIELDS } from '../engine/doc';
+import type { LoopSegment, SketchBand, SketchNode, SketchOutline } from '../doc/types';
+import { NODE_EXTRA_FIELDS } from '../doc/types';
 import type { SketchShape } from './types';
 import { slotSegments, type P2 } from './profile';
 import { rulesWithoutCircle, type Polygon } from './rules';

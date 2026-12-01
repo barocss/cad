@@ -1,9 +1,10 @@
 import type { Command, Values } from './commands';
 import { followDraftCornerFillet } from './draftCornerFinish';
 import { draftBodyEnd, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, isDraftPull, type DraftPull } from './draftInputs';
-import { prefixDoc, type StudioDoc } from '../engine/doc';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import { followsRotatedPivotStock, pivotStockMode } from '../engine/pivotStock';
 import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';

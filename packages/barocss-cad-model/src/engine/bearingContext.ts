@@ -1,11 +1,12 @@
 // Explicit read-only assembly input for A9-7. Symbols survive derived spreads, never JSON Save/Open.
-import { type ModelNode, type StudioDoc } from './doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { placementOf } from './placement';
 import type { HousingPose } from './bearingHousing';
-import { bodyNodeOf } from './ids';
+import { bodyNodeOf } from '../doc/ids';
 import { problem, refusal, refused, type Problem } from './refusal';
 
-export interface BearingHousingRef { part: string; body: string }
+import type { BearingHousingRef } from '../doc/refTypes';
+export type { BearingHousingRef } from '../doc/refTypes';
 /** Optional host/part-dispatch input for the existing bearing command and feature editor. */
 export interface BearingAssemblyInput { root: StudioDoc; owner: string }
 export interface BearingHousingTarget { part: string; doc: StudioDoc; pose: HousingPose; hidden?: boolean }

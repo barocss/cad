@@ -9,11 +9,8 @@ import type { Joint, JointTree } from './joints';
 import { problem, refusal, refused, type Problem } from '../engine/refusal';
 
 /** A joint's limits along a saved motion: deg/s, deg/s², deg/s³ for a turning joint; mm/s, mm/s², mm/s³ for a slide. */
-export interface MotionLimits { velocity: number; acceleration: number; jerk?: number }
-/** A saved motion: its waypoints' joint values by key (absent: 0), its profile, and its limits by key (`default`: the rest). */
-export interface MotionPath { waypoints: Record<string, number>[]; profile?: 'trapezoid' | 's-curve'; limits?: Record<string, MotionLimits> }
-/** A named motion, as the robot settings keep it. */
-export interface Motion { name: string; path: MotionPath }
+import type { Motion, MotionLimits, MotionPath } from '../doc/domainTypes';
+export type { Motion, MotionLimits, MotionPath } from '../doc/domainTypes';
 
 const DEG = Math.PI / 180;
 const limitsIn = (l: MotionLimits, k: number): JointLimits => ({ v: l.velocity * k, a: l.acceleration * k, ...(l.jerk !== undefined ? { j: l.jerk * k } : {}) });

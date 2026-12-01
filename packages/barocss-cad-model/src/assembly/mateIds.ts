@@ -1,4 +1,4 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { nextFreeId } from '../util/ids';
 
 type MateOwner = Pick<StudioDoc, 'mates' | 'variability'>;

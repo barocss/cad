@@ -2,11 +2,11 @@
 // imported, placed in the assembly or into the base part — its holes read from its exact faces (inner cylinders); the
 // standoffs' screw axes from their library interfaces as placed. Each standoff's axis is compared with the board's
 // nearest parallel hole axis: the distance between the two axes is its offset.
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { faceTableOf } from '../assembly/faces';
 import { BASE, type Vec3 } from '../assembly/mates';
 import { rotationMatrix } from '../engine/placement';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 
 type LibraryNode = Extract<ModelNode, { kind: 'library' }>;
 const apply = (R: readonly number[], p: readonly number[], t: readonly number[] = [0, 0, 0]): Vec3 => [0, 1, 2].map(i => R[3 * i] * p[0] + R[3 * i + 1] * p[1] + R[3 * i + 2] * p[2] + t[i]) as Vec3;

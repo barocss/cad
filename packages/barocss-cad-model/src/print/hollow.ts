@@ -5,11 +5,12 @@
 // (the kernel's own difference: the part's outside stays exact), with a drain from the part's bottom into each
 // cavity component's floor. The kernel's mesh Boolean takes 16 000 triangles until F3: the cavity is simplified first
 // (R9's decimate, within e). Loops over typed arrays; no closures per node or cell.
-import { withNode, type BodyRef, type ModelNode, type StudioDoc } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { positionsArray, putKnownBlob, type BlobArray } from '../engine/blobs';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
-import { refOf } from '../app/bodyRef';
+import { refOf } from '../doc/bodyRef';
 import { marchingTetrahedra, nearestDistance2, rayHit, triangleBvh, voxelDepth, voxelInsideFlags, voxelNode, type TriangleBvh, type VoxelField } from '@barocss/cad';
 import { sha256Hex } from '../util/sha256';
 import { refusal } from '../engine/refusal';

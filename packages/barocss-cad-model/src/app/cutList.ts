@@ -2,11 +2,11 @@
 // grouped by the kernel. The studio's densities are the materials library's — every one an estimate (D67) — so the list
 // says so.
 import { cutList, type CutList } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
-import type { TableContent } from '../drawing/table';
+import type { TableContent } from '../doc/tableTypes';
 import { bodyName, materialIdOf } from './bodies';
-import { MATERIALS } from '../library/materials';
+import { MATERIALS } from '../doc/materials';
 
 export interface PartCutList extends CutList {
   /** Each piece's body key and its name, as the rows list them. */

@@ -1,5 +1,5 @@
 import { CadNumericPolicy, checkBrep, type Brep, type Curve } from '@barocss/cad';
-import type { SketchNode } from '../engine/doc';
+import type { SketchNode } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { isRefusal } from '../engine/refusal';
 import type { Ctx } from './commands';

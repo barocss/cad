@@ -1,7 +1,7 @@
 // The user's connector rows (R12c.7, D162): an opening, a mating body and a keep-out, each row citing its source or
 // flagged an estimate — none built in. A row an opening uses stays (remove the opening first).
 import { connectorRowProblem, type ConnectorRow } from '@barocss/cad';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 import { inheritedRowUsed } from './rowUsage';
 

@@ -1,4 +1,4 @@
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import type { BodyResult } from '../engine/evaluate';
 import { refusal } from '../engine/refusal';
 import { refOf, selectedBodies } from './bodyRef';

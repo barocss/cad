@@ -1,7 +1,8 @@
 import { connectorKeepOut } from '@barocss/cad';
-import { prefixDoc, type StudioDoc } from '../engine/doc';
+import { prefixDoc } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { evaluateDoc } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import type { Keepout } from '../engine/schema/references';
 import { canonical } from '../util/revision';

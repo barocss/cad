@@ -14,23 +14,19 @@
 // (export, RM4, writes metres); joint values are 0 at the pose the mates solve to.
 import { hostOf } from '../engine/occurrences';
 import { checkPlacedSpurGears, spurGearDimensions, type GearPlacement } from '@barocss/cad';
-import type { PartInstance, StudioDoc } from '../engine/doc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import { BASE, mateFacesOf, mateRefusal, type FaceTable, type Mate, type MateFace, type Vec3 } from '../assembly/mates';
 import { rotationMatrix } from '../engine/placement';
 import { add, cross, dot, len, sub } from '../engine/vec3';
-import { exportNames, checkFrame, readFrames, resolveFrame, type FrameCode, type FrameSettings, type ToolFrame } from './frames';
-import { readMotions, type Motion } from './motion';
+import { exportNames, checkFrame, readFrames, resolveFrame, type FrameCode, type ToolFrame } from './frames';
+import { readMotions } from './motion';
 import { camFacesOf, camLiftOf, camValue, type CamFace, type CamLift } from './cam';
 import { jointSettingsIn } from './units';
 
 export const ROBOT_VERSION = 1;
 export type JointType = 'fixed' | 'revolute' | 'continuous' | 'prismatic';
-/** Latest stored/public limits and ratings: degrees or mm; N·mm or N; degree/s or mm/s. */
-export interface JointSettings { lower?: number; upper?: number; effort?: number; velocity?: number }
-/** The robot settings a document keeps (`doc.robot`, versioned): the base link, and each joint's settings by its key. */
-/** `frames` (O12): named tool and sensor frames on links, kept beside the joints (robot/frames.ts). */
-/** `motions` (RS2): named paths through joint-space waypoints (robot/motion.ts), in degrees or mm. */
-export interface RobotSettings { version: 1; base?: string; joints?: Record<string, JointSettings>; frames?: Record<string, FrameSettings>; motions?: Motion[] }
+import type { JointSettings, RobotSettings } from '../doc/domainTypes';
+export type { JointSettings, RobotSettings } from '../doc/domainTypes';
 
 export interface Link { id: string; /** The part it is (base or an instance id); null for a dummy link in a joint chain. */ part: string | null; name: string }
 export interface Joint {

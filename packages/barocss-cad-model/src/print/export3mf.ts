@@ -3,10 +3,10 @@ import { hasExportTriangles } from '../engine/exportMeshAdmission';
 // AM5 (D76): the part (and its shown instances) as a 3MF model — each visible body an object with its material, colour
 // and face colours; with a print direction (AM4) the build items are turned so it points up, set down on the bed and
 // centred on the printer's bed when one is chosen.
-import type { BodyLook, StudioDoc } from '../engine/doc';
+import type { BodyLook, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { bodyName, lookOf } from '../app/bodies';
-import { materialData, printerProfile } from '../library/materials';
+import { materialData, printerProfile } from '../doc/materials';
 import type { ThreeMfModel, ThreeMfObject } from './threemf';
 import type { DisplayMesh } from '../engine/mesh';
 import { compactLump, lumpName, lumpTriangles } from '../engine/lumps';

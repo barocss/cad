@@ -2,7 +2,8 @@
 // on" and "align" do: a picked face of the body to move, then a click on the face it goes to. The body is
 // turned (a quarter or half turn about X, Y or Z through its centre) when the faces do not already face each
 // other, then moved so they touch — or touch with their middles lined up — with an optional gap.
-import { withNode, type AlignFace, type Axis, type ModelNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
+import type { AlignFace, Axis, ModelNode } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { Command, Ctx, Values } from './commands';
 import { dot, cross } from '../engine/vec3';
@@ -11,7 +12,7 @@ type V3 = [number, number, number];
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 const r6 = (x: number) => Math.round(x * 1e6) / 1e6 || 0;
 import { refOf } from './bodyRef';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { CadPartLimits } from '@barocss/cad';
 

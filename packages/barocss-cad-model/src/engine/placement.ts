@@ -1,25 +1,11 @@
 // An instance's rotation and placement (R4 C1: the math assembly/mates.ts and engine/doc.ts each held, gathered in the
 // engine so the document no longer imports the assembly solver): the rotation matrix of its X → Y → Z angles, the
 // kernel turns that apply it, the angles of a matrix back, and the placement the kernel gives every body.
-import type { PartInstance } from './doc';
+import type { PartInstance } from '../doc/types';
 import type { Vec3 } from './vec3';
+import { axisAngle, DEG, matMul, rotationMatrix, type Mat3 } from '../util/rotation';
 
-export type Mat3 = [number, number, number, number, number, number, number, number, number];
-export const matMul = (a: Mat3, b: Mat3): Mat3 => {
-  const r = new Array(9).fill(0) as Mat3;
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j];
-  return r;
-};
-/** Rotation by `angle` radians about the unit `axis` (Rodrigues). */
-export function axisAngle(axis: Vec3, angle: number): Mat3 {
-  const [x, y, z] = axis, c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
-  return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c];
-}
-export const DEG = Math.PI / 180;
-/** An instance's rotation (degrees about X, then Y, then Z, as placedDoc applies it): R = Rz · Ry · Rx. */
-export function rotationMatrix(rotation: readonly number[]): Mat3 {
-  return matMul(axisAngle([0, 0, 1], rotation[2] * DEG), matMul(axisAngle([0, 1, 0], rotation[1] * DEG), axisAngle([1, 0, 0], rotation[0] * DEG)));
-}
+export { axisAngle, DEG, matMul, rotationMatrix, type Mat3 };
 /**
  * An instance's rotation as kernel turns, applied in order: X → Y → Z when the X and Y angles are quarter
  * turns (the kernel turns about X and Y by those only), else the same rotation exactly as Z turns between

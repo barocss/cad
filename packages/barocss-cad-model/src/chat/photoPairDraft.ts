@@ -1,4 +1,4 @@
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import type { Op } from '../engine/schema/proposals';
 import { addPart, type AddPartOptions } from '../assembly/edit';
 import { photoLayerBounds, type measurePhotoPair } from './photoPair';

@@ -4,7 +4,7 @@
 // lookupFit / fitLimits at the dimension's own size), `(est.)` after it when a row is an estimate. No limit is built in:
 // a class with no row for that size keeps its class alone and is a typed issue (FIT_ROW_MISSING) saying what to load.
 import { fitLimits, isHoleClass, lookupFit, FitError } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { UNPRINTABLE_FIT_LIMITS, type LengthFormat } from './standard';
 
 /** A length as the sheet's units print it (11 ③b; absent: mm, as before). */

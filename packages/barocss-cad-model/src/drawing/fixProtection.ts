@@ -1,4 +1,4 @@
-import type { DrawingFix } from './issues';
+import type { DrawingFix } from './collision2d';
 import type { DrawingSettings } from './types';
 
 /** Authored controls an explicit fix would delete; automatic fixes must retain them. */

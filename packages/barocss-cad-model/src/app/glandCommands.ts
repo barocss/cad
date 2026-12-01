@@ -1,7 +1,7 @@
 // O-ring glands (R12c.5, D159): one face picked — a shaft's outside (piston), a bore (rod) or a flat face — and the user's
 // O-ring row; the groove and the ring as two nodes. The prefilled groove sizes come from target squeeze and fill taken in
 // O2's ranges (estimates, said so in the labels); the user's own sizes take their place.
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import type { Command, Ctx, Values } from './commands';
 import { r3Signed as r3 } from '../util/round';
 

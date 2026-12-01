@@ -1,14 +1,9 @@
 import { CadNumericPolicy, CadPartError, checkOutput, evaluateCadPart, faceGeometry, type CadPartFeature } from '@barocss/cad';
-import type { BodyRef, DocPlane, SketchNode, StudioDoc } from './doc';
-import { featureId } from './ids';
+import type { BodyRef, DocPlane, SketchNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 
-export interface PocketFloorBinding {
-  readonly version: 1;
-  readonly sourceFeature: string;
-  readonly face: string;
-  readonly min: readonly [number, number];
-  readonly max: readonly [number, number];
-}
+import type { PocketFloorBinding } from '../doc/refTypes';
+export type { PocketFloorBinding } from '../doc/refTypes';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= CadNumericPolicy.coordinateAbs;

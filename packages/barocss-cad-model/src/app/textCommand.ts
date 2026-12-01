@@ -1,4 +1,6 @@
-import { textNodeProblem, withNode, type ModelNode, type StudioDoc } from '../engine/doc';
+import { textNodeProblem } from '../doc/validate';
+import { withNode } from '../doc/graph';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { fontSourceError, readFontSource, type FontSource } from '../engine/font/source';
 import { hasBlob } from '../engine/blobs';
 import { refusal } from '../engine/refusal';

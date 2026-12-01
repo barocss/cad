@@ -1,6 +1,6 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { Op } from '../engine/schema/proposals';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { nestedRequirementScope } from '../team/requirementScope';
 import { freshnessOf } from '../team/freshness';
 import { digestOf, requirementEvidenceRevision } from '../util/digest';

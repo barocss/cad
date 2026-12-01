@@ -50,7 +50,8 @@
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",
-    "@barocss/cad-projection": "workspace:*"
+    "@barocss/cad-projection": "workspace:*",
+    "zod": "4.6.5"
   },
   "devDependencies": {
     "typescript": "5.9.2",

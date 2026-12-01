@@ -3,7 +3,7 @@
 // table's) or the estimate flag. The table is checked whole by the kernel's `sectionTableProblem` first, so a table the
 // kernel would refuse never half-loads.
 import { lookupSection, sectionTableProblem, type SectionTable } from '@barocss/cad';
-import type { FrameSectionRow } from '../engine/doc';
+import type { FrameSectionRow } from '../doc/types';
 
 /** A file's contents that look like a section table (`kind` one of FR's and `rows` of sizes), as opposed to library rows. */
 export const isSectionTable = (j: unknown): boolean => typeof j === 'object' && j !== null && !Array.isArray(j) && Array.isArray((j as { rows?: unknown }).rows) && typeof (j as { kind?: unknown }).kind === 'string';

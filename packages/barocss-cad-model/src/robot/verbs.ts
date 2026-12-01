@@ -5,7 +5,7 @@
 import { looksDocOf } from '../assembly/looks';
 import { cutDocOf, withCutNodes } from '../assembly/cuts';
 import { convexHull, type GearPlacement } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { placeBody, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { BASE } from '../assembly/mates';
 import { tablesFor } from '../assembly/faces';

@@ -1,9 +1,10 @@
 // What an agent observes of the part (A2.1): after every change, compact facts and how they changed; on request,
 // a face's or an edge's detail with its neighbours and the feature that made it. Plain numbers, names and keys:
 // no mesh index is exposed.
-import { featureLabel, type StudioDoc } from '../engine/doc';
+import { featureLabel } from '../doc/labels';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { nodeIndexOf } from '../engine/ids';
+import { nodeIndexOf } from '../doc/ids';
 import { bodyMaterialOf } from '../app/bodies';
 import { materialFact } from '../analysis/analysis';
 import { roundFaceAxis } from '../app/measure';

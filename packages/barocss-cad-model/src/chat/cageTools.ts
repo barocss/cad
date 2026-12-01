@@ -4,8 +4,8 @@
 // Under D41 a move is a value edit of the node (its faces and creases unchanged) and applies at L2; any other
 // change is a change of topology, which L2 proposes.
 import { SubdError, type CageValidation } from '@barocss/cad';
-import type { ModelNode, StudioDoc } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { commitDrag, emptyCageSel, runOp, selectedVertices, selectionCentre, startSession, transformCageSelection, validationOf, type CageOp, type CageSelection, type CageSession, type StudioCage } from '../subd/cageEdit';
 import { cageLocalDirection } from '../subd/cageLocalDirection';
 import type { ToolDefinition } from './api';

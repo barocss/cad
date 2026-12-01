@@ -9,14 +9,15 @@
 // meshes' chord tolerance (a curved face's sag, r(1 − cos(π/32)) at the studio's 8 segments a quarter); a verdict
 // within that tolerance of the limit is **undecided**, never a pass.
 import { meshClearance, symmetricEigen3 } from '@barocss/cad';
-import type { StudioDoc, DocPlane, ModelNode } from '../engine/doc';
-import { emptyDoc, withNode } from '../engine/doc';
+import type { StudioDoc, DocPlane, ModelNode } from '../doc/types';
+import { emptyDoc } from '../doc/types';
+import { withNode } from '../doc/graph';
 import { partBreps, placeBody, type BodyResult } from '../engine/evaluate';
 import { measureChords, unmeasured, type DisplayMesh, type Vec3 } from '../engine/mesh';
 import { rotationMatrix } from '../engine/placement';
 import type { Mat3 } from '../robot/inertia';
 import { refOf } from '../app/bodyRef';
-import { bodyKeyFor } from '../engine/ids';
+import { bodyKeyFor } from '../doc/ids';
 import { stepLengthUnit } from '../engine/stepUnits';
 import { isVec3 as isV3 } from '../util/guards';
 import { nextFreeId } from '../util/ids';
@@ -25,14 +26,9 @@ import { REFERENCE_CODES, type Evaluate, type Placement, type Reference, type Da
 import { isRefusal, refusal } from '../engine/refusal';
 
 
-export const readReferences = (raw: unknown): ReferenceSet => {
-  const r = raw as ReferenceSet | undefined;
-  return r && r.version === 1 && Array.isArray(r.references) ? { version: 1, references: r.references, datums: Array.isArray(r.datums) ? r.datums : [], keepouts: Array.isArray(r.keepouts) ? r.keepouts : [] } : { version: 1, references: [], datums: [], keepouts: [] };
-};
-/** A reference's id prefix: its faces are named `<id>.face<k>` (STEP) or `<id>.region<k>` (a mesh). */
-export const REFERENCE_PREFIX = /^ref\d+[._]/;
-/** Whether a name is a reference's face, edge or body: no feature may use it (REFERENCE_LOCKED). */
-export const isReferenceName = (name: unknown) => typeof name === 'string' && (REFERENCE_PREFIX.test(name) || /^ref\d+$/.test(name));
+import { REFERENCE_PREFIX, datumWorld, isReferenceName, readReferences } from '../engine/datumReferences';
+export { REFERENCE_PREFIX, datumWorld, isReferenceName, readReferences };
+
 const nextId = (prefix: string, taken: readonly { id: string }[]) => nextFreeId(prefix, new Set(taken.map(x => x.id)));
 
 // ——— evaluation
@@ -68,13 +64,6 @@ export function placeReference(local: readonly BodyResult[], at: Placement): Bod
 }
 const turn = (m: readonly number[], v: readonly number[]): Vec3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 const add = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-/** A datum where its reference is placed (the part's coordinates). */
-export function datumWorld(set: ReferenceSet, d: Datum): Datum {
-  const ref = d.of ? set.references.find(r => r.id === d.of!.reference) : undefined;
-  if (!ref) return d;
-  const m = matrixOf(ref.at);
-  return { ...d, origin: add(turn(m, d.origin), ref.at.position), ...(d.normal ? { normal: turn(m, d.normal) } : {}), ...(d.xAxis ? { xAxis: turn(m, d.xAxis) } : {}), ...(d.direction ? { direction: turn(m, d.direction) } : {}) };
-}
 
 // ——— datums fitted to a face's vertices
 const sub = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

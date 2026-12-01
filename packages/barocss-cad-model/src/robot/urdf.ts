@@ -10,7 +10,7 @@
 // What URDF cannot hold is refused, typed: an unsupported motion, bad or missing limits (a revolute or prismatic joint
 // needs lower, upper, effort and velocity), a link whose inertia fails its checks, a part with no hull.
 import { convexHull, encodeBinaryStl, HullError } from '@barocss/cad';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { rotationMatrix } from '../engine/placement';
 import type { Joint, JointTree } from './joints';

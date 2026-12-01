@@ -1,6 +1,6 @@
 import { CadNumericPolicy, CadPartLimits, ExtrudedProfileLimits, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, queryFaceEditCapabilities, type Brep, type BrepFace, type CadPartFeature, type Point } from '@barocss/cad';
-import { NODE_EXTRA_FIELDS, type DocPlane, type FaceEndExtrudeNode, type ModelNode, type NodeExtras, type SketchNode, type StudioDoc } from './doc';
-import { featureId } from './ids';
+import { NODE_EXTRA_FIELDS, type DocPlane, type FaceEndExtrudeNode, type ModelNode, type NodeExtras, type SketchNode, type StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { finiteBinary64Integer as exact } from './binary64';
 

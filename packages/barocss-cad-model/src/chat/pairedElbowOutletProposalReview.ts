@@ -1,7 +1,9 @@
 import type { Brep } from '@barocss/cad';
-import { bodyKey, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, withNode, type BodyRef, type StudioDoc } from '../engine/doc';
+import { bodyKey, withNode } from '../doc/graph';
+import { isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource } from '../doc/validateFaceEdits';
+import type { BodyRef, StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { captureSignatures } from '../engine/references';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';

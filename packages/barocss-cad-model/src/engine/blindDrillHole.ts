@@ -1,5 +1,5 @@
 import { isObj } from '../util/guards';
-import { NODE_EXTRA_FIELDS } from './doc';
+import { NODE_EXTRA_FIELDS } from '../doc/types';
 
 const fields = new Set(['kind', 'parent', 'center', 'radius', 'depth', 'face']);
 const parameter = (value: unknown): boolean =>

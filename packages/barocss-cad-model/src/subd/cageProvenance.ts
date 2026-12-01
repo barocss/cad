@@ -1,4 +1,4 @@
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 import { canonical } from '../util/revision';
 type SubdNode = Extract<ModelNode, { kind: 'subd' }>;
 /** Opening or cancelling cage editing does not erase a recipe; actual cage changes do. */

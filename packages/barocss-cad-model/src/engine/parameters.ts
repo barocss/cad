@@ -4,8 +4,8 @@ import { bindSketchLengthNode, unbindSketchLengthNode } from '../sketch/driven';
 // value. The studio's Parameters panel, the agent's features.parameters action and the facade's withParameters call
 // these. Pure: the document is evaluated by whoever uses it. The codes and texts are the facade's
 // (packages/barocss-cad/src/api/part.ts): PARAMETER_UNKNOWN, PARAMETER_NAME, VALUE, PARAMETER_UNBINDABLE.
-import type { ModelNode, StudioDoc } from './doc';
-import { nodeIndexOf } from './ids';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { nodeIndexOf } from '../doc/ids';
 import { refusal, type CadModelCode } from './refusal';
 import { editFields, type BindableField } from '../app/editFields';
 

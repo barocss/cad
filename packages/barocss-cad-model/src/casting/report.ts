@@ -4,14 +4,14 @@
 // the thinnest wall (IM4's ray) against the family's least and typical; every face's exact draft (IM2) against the
 // family's least (fails) and achievable (warns); the general tolerance where a page gives it. A family with no value read
 // for the process is unknown and said so.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { partMaterial } from '../app/bodies';
-import { materialData, type CastFamily, type ProcessProfile, type ProcessThreshold } from '../library/materials';
+import { materialData, type CastFamily, type ProcessProfile, type ProcessThreshold } from '../doc/materials';
 import { castingProfileOf, hasCastingRules, noCastingRules } from '../engine/castingRuleRows';
 import { wallsOf } from '../mould/walls';
 import { draftField, type DraftFace } from '../mould/draft';
-import type { PrintabilityReport, PrintRule } from '../print/rules';
+import type { PrintRule } from '../doc/reportTypes';
 import { solidification, type Solidification } from './solidification';
 import { machinedFaces, machiningOf, machiningView, partExtent, shrinkByDimension, shrinkOf, shrinkView, type MachiningAllowance, type ShrinkAllowance } from './allowances';
 import { r3, r6 } from '../util/round';
@@ -51,7 +51,14 @@ export function castingDraftLimits(doc: StudioDoc, bodies: readonly BodyResult[]
 }
 
 /** The casting report for a die- or sand-casting profile; `direction` overrides the mould's pull. */
-export function castability(doc: StudioDoc, bodies: readonly BodyResult[], profile: ProcessProfile, options: { direction?: readonly number[] } = {}): PrintabilityReport {
+export interface CastingReport {
+  readonly process: string;
+  readonly direction: [number, number, number] | null;
+  readonly rules: readonly PrintRule[];
+  readonly casting: CastingSummary;
+}
+
+export function castability(doc: StudioDoc, bodies: readonly BodyResult[], profile: ProcessProfile, options: { direction?: readonly number[] } = {}): CastingReport {
   // (O7c: the limits and allowances are the document's rows; with none, each rule reading them is unknown, and says why.)
   profile = castingProfileOf(doc, profile.id) ?? profile;
   const rules: PrintRule[] = hasCastingRules(doc, profile.id) ? [] : [{ id: 'casting-rules', level: 'feasible', status: 'unknown', message: noCastingRules(profile.id), why: 'none is built in: the person loads their foundry\'s rules' }];

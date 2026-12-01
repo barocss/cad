@@ -1,4 +1,5 @@
-import { parentsOf, type LoopSegment, type ModelNode } from '../engine/doc';
+import { parentsOf } from '../doc/graph';
+import type { LoopSegment, ModelNode } from '../doc/types';
 import type { EditField } from './editFields';
 import { racetrackPathPattern } from './profileCommands';
 

@@ -1,7 +1,9 @@
 import { queryFaceEditCapabilities } from '@barocss/cad';
-import { exactSemicylinderCapSource, exactSemicylinderSecondOffset, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isExactCylinderOffsetChain, sweepOffsetPlaneSource, offsetFaceGroup, prefixDoc, usesOf, type BodyRef, type ModelNode, type StudioDoc } from '../engine/doc';
+import { exactSemicylinderCapSource, exactSemicylinderSecondOffset, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isExactCylinderOffsetChain, sweepOffsetPlaneSource } from '../doc/validateFaceEdits';
+import { offsetFaceGroup, prefixDoc, usesOf } from '../doc/graph';
+import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluateDoc, partBreps } from '../engine/evaluate';
-import { bodyKeyFor, featureId } from '../engine/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import type { DisplayFace } from '../engine/mesh';
 import { toSig } from '../engine/references';
 import { signaturesOf } from '../engine/rematch';

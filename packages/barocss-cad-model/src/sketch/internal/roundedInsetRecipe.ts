@@ -1,7 +1,7 @@
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
-import { withNode } from '../../engine/doc';
-import type { LoopSegment, RoundedRectangleInsetNode, SketchNode, StudioDoc } from '../../engine/doc';
-import { nextSerial } from '../../engine/ids';
+import { withNode } from '../../doc/graph';
+import type { LoopSegment, RoundedRectangleInsetNode, SketchNode, StudioDoc } from '../../doc/types';
+import { nextSerial } from '../../doc/ids';
 import { refusal } from '../../engine/refusal';
 import { profileOf } from '../loops';
 import { arcOf, type P2 } from '../profile';

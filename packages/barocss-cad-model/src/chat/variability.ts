@@ -1,7 +1,7 @@
 // O11's chat actions: the assembly's inputs (set_inputs) and its variants (set_variants), written to the master
 // document's `variability` only — the master's parts, instances and mates are never written. Each change is checked
 // whole (checkVariability), and a variant it names is regenerated from the master (variantOf) before it is kept.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { Binding, Input, InputValue, Variability, Variant } from '../engine/schema/variability';
 import { checkVariability, variantOf, VARIANT_CODES } from '../assembly/variability';
 import { firstProblem, isRefusal } from '../engine/refusal';

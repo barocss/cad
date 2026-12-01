@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// eslint-disable-next-line no-restricted-imports
 import { part as modelPart, BarocssError as ModelError } from '@barocss/cad-model/api';
 import { part as cadPart, BarocssError, type MassResult } from '@barocss/cad/api';
+// eslint-disable-next-line no-restricted-imports
 import { bodiesOf, massOf } from '@barocss/cad-model/api/core';
 
 // Declared package entries compiled from workspace source; this is not packed-package consumer proof.

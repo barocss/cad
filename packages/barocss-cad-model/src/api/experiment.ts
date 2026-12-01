@@ -1,4 +1,4 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { materialIdOf } from '../app/bodies';
 import { MATERIALS } from '../library/materials';
 import { bodiesOf } from './core';

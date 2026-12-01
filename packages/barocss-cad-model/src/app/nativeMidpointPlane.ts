@@ -1,8 +1,8 @@
 import { CadNumericPolicy, checkBrep, type Brep, type BrepFace } from '@barocss/cad';
 import { finiteBinary64Integer } from '../engine/binary64';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
-import { bodyKeyFor, featureId } from '../engine/ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { yAxisOf, type SketchPlane } from '../sketch/plane';

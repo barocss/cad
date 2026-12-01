@@ -2,9 +2,9 @@ import { CadPartLimits, ExtrudedProfileLimits } from '@barocss/cad';
 import { isEditableBox, isEditableCylinder } from '../app/editCommand';
 import { nativeSolidLine } from '../app/nativeSolidLine';
 import { isOriginalBoxCorner, originalBox, type OriginalBox } from '../app/originalBoxCorners';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import { matchesFaceName } from './names';
 
 export const BROWSER_PROPOSAL_AUTHOR = 'browser';

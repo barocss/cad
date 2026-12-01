@@ -1,8 +1,8 @@
 import { CadNumericPolicy } from '@barocss/cad';
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from './evaluate';
 import { isHeldConstantFinishGroup, validFinishGroupEdge } from './heldFinishGroup';
-import { bodyKeyFor, featureId } from './ids';
+import { bodyKeyFor, featureId } from '../doc/ids';
 import type { DisplayEdge, Vec3 } from './mesh';
 
 export function heldChamferThroughHole(doc: StudioDoc, index: number, bodies: readonly BodyResult[]) {

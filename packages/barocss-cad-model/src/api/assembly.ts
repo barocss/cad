@@ -4,7 +4,7 @@
 // variants, frames. `.doc` is the StudioDoc the agent's tools, the studio and save/open use; every change is the one the
 // tool writes (./assemblyCore), the assembly solved again after it. Results are plain data.
 import { Location, refuse, type BodyQuery, type FaceQuery, type Vec3 } from '@barocss/cad/api';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { assemblyStepProblems, stepStateOf, stepsOf } from '../assembly/steps';
 import type { MateKind } from '../assembly/mates';
 import type { PatternOrientation } from '../assembly/patterns';

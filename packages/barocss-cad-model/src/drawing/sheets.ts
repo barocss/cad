@@ -10,51 +10,11 @@
 // for what only a drawing set shows (SHEET n OF N, the sheet index, the cross-references). `mergeSheet` writes an edit made
 // on those settings back into the whole drawing's.
 import { problem, type Problem } from '../engine/refusal';
-import { VIEW_IDS, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections, type DrawingDimension, type DrawingInspectionItem, type DrawingNote, type DrawingRevisionMarker, type DrawingSection, type DrawingSettings, type DrawingTable, type ViewId } from './types';
-import { FIRST_SHEET_ID, type RevisionMarkerSheetEntry } from './revisionMarkers';
-import type { DrawingDetail } from './detail';
+import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, RevisionMarkerSheetEntry, SheetContext, ViewId } from '../doc/drawingTypes';
+import { VIEW_IDS, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
+import { FIRST_SHEET_ID } from './revisionMarkers';
 
-/** A sheet after the first: its id (kept when it is renamed), an optional name, size and scale (absent: the drawing's `sheet`; the largest that fits), and the view ids drawn on it. */
-export interface DrawingSheet { id: string; name?: string; size?: 'A4' | 'A3'; scale?: number; views: string[] }
-/** What the settings of one sheet of a drawing set carry beyond the sheet's own views and annotations. Numbers are the sheets', counted from 1. */
-export interface SheetContext {
-  n: number; of: number;
-  /** Every sheet's name and size, the first included. */
-  sheets: { name: string; size: 'A4' | 'A3' }[];
-  /** The sheet each view, section and detail is drawn on. */
-  where: Record<string, number>;
-  /** Every shown standard view, on whatever sheet. */
-  allViews: ViewId[];
-  /** Existing dimension IDs reserved by the other sheets. */
-  dimensionIdsOnOtherSheets?: readonly string[];
-  /** All saved control targets, including missing dimensions owned by a different sheet. */
-  heldDimensionIds?: readonly string[];
-  /** Details whose circle is on this sheet but whose view is on another; details drawn here whose circle is on another. */
-  circleOnly: string[]; viewOnly: string[];
-  /** The same for removed sections: the cutting line is here, the section on another; the section is here, its line on another. */
-  lineOnly: string[]; sectionViewOnly: string[];
-  /** The views the file lists that this drawing does not have (first sheet only; plain words). */
-  stale: string[];
-  /** Whether balloons (a drawing-level setting) are drawn on this sheet: where the first view they can sit on is. (Weld symbols follow each joint's own view.) */
-  balloonsHere: boolean;
-  /** The datum letters the whole drawing has (features and targets), and the first datum feature of each letter: a frame on this sheet may name a datum on another, and a repeated letter is reported once. */
-  /** Datum IDs in the whole drawing, reserved for newly generated suggestions. */
-  datumIds?: readonly string[];
-  /** Note IDs in the whole drawing, reserved for newly generated suggestions. */
-  noteIds?: readonly string[];
-  /** Frame IDs in the whole drawing, reserved for newly generated suggestions. */
-  frameIds?: readonly string[];
-  /** Section/detail letters and retained section references across the whole drawing. */
-  sectionLetters?: readonly string[];
-  datumLetters: string[]; datumFirst: Record<string, string>;
-  /** Ordered sheet identity and paper sizes across the whole drawing (for revision marker zone/sheet summary). */
-  sheetEntries?: readonly RevisionMarkerSheetEntry[];
-  /** Whole-drawing revision markers (for Sheet 1 revision table summary and cross-sheet ID allocation). */
-  allRevisionMarkers?: readonly DrawingRevisionMarker[];
-  /** Whole-drawing dimensions and inspection items (for Sheet 1 INSPECTION LIST table and multi-sheet numbering). */
-  allDimensions?: readonly DrawingDimension[];
-  allInspectionItems?: readonly DrawingInspectionItem[];
-}
+export type { DrawingSheet, SheetContext };
 
 export const MAX_SHEETS = 12;
 const idOk = (x: unknown): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(x);

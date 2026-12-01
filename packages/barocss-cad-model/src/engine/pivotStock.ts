@@ -1,4 +1,5 @@
-import { isBoxReplacementSource, isStraightPolygonReplacementSource, type ModelNode } from './doc';
+import { isBoxReplacementSource, isStraightPolygonReplacementSource } from '../doc/validateFaceEdits';
+import type { ModelNode } from '../doc/types';
 import type { BodyResult } from './evaluate';
 
 type RotatedPivotStockMode = 'rotated' | 'rotated-polygon';

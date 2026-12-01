@@ -1,11 +1,11 @@
 // DR-6b first slice: face datum features. Saved edge references retain their existing metadata and diagnostics.
 import { problem, type Problem } from '../engine/refusal';
 import { isVec3 } from '../util/guards';
-import type { DrawingDatum, DrawingViews, EdgeRef, Vec3, ViewId, XY } from './types';
+import type { DrawingDatum, DrawingFace, DrawingFaceRef, EdgeRef, ViewId, XY } from '../doc/drawingTypes';
+import type { Vec3 } from '../doc/refTypes';
+import type { DrawingViews } from './types';
 
-export interface DrawingFace { name: string; points: Vec3[] }
-/** A hint to the nearest current boundary vertex of this exact face, not a sampled surface point. */
-export interface DrawingFaceRef { face: string; near: Vec3 }
+export type { DrawingFace, DrawingFaceRef };
 
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const label = (x: unknown): x is string => typeof x === 'string' && !!x.trim() && x.length <= 512;

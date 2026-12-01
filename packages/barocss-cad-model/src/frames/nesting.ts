@@ -6,7 +6,7 @@
 // exactly, by branch and bound, up to EXACT_PIECES pieces (FR S0's P2: first-fit-decreasing can be a bar worse); past
 // that, or the search's node budget spent, by first-fit-decreasing, its gap to the lower bound said. The waste is exact:
 // the bars' length less the pieces' and the kerfs'.
-import type { FrameStockRow, StudioDoc } from '../engine/doc';
+import type { FrameStockRow, StudioDoc } from '../doc/types';
 import type { PartCutList } from '../app/cutList';
 
 export type { FrameStockRow };

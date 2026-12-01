@@ -1,7 +1,7 @@
 import type { PocketFloorBinding } from '../engine/pocketFloor';
 // The sketch's state types (PKG-b, B1): the shapes a sketch is drawn with, the tool, the anchor and the state — the
 // model's (sketch/*), not the viewport's. viewport/Viewport.tsx re-exports them for the UI.
-import type { PlanarFaceOutlineInsetAssociation, SketchBand } from '../engine/doc';
+import type { PlanarFaceOutlineInsetAssociation, SketchBand } from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
 import type { SketchLinearPattern } from './linearPattern';

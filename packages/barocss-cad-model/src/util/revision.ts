@@ -57,3 +57,16 @@ export function fnv64(s: string): string {
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 ^= c; h1 = Math.imul(h1, 0x01000193) >>> 0; h2 ^= c; h2 = Math.imul(h2, 0x01000193) >>> 0; h2 = (h2 ^ (h1 >>> 7)) >>> 0; }
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }
+
+/** The revision after `rev`: A → B … Z → AA, 01 → 02, 1 → 2; none → A. */
+export function nextRevision(rev: string | undefined): string {
+  if (!rev || rev === '-') return 'A';
+  if (/^\d+$/.test(rev)) return String(Number(rev) + 1).padStart(rev.length, '0');
+  if (/^[A-Z]+$/.test(rev)) {
+    const n = [...rev].reduce((t, c) => t * 26 + c.charCodeAt(0) - 64, 0) + 1;
+    let s = '', k = n;
+    while (k > 0) { const r = (k - 1) % 26; s = String.fromCharCode(65 + r) + s; k = Math.floor((k - 1) / 26); }
+    return s;
+  }
+  return rev + '.1';
+}

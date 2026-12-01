@@ -5,10 +5,9 @@
 // the breaks before the view's scale (`toSheet`), so dimensions, marks and leaders follow, and a dimension across a break
 // reads its true length while drawn shorter.
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
-import type { XY } from './types';
+import type { DrawingBreak, XY } from '../doc/drawingTypes';
 
-/** A break (DR-2): the part between `from` and `to` along a model axis (mm) left out of the orthographic views. */
-export interface DrawingBreak { axis: 'x' | 'y' | 'z'; from: number; to: number }
+export type { DrawingBreak };
 export const BREAK_AXES = ['x', 'y', 'z'] as const;
 /** The gap a break leaves on the paper (sheet mm), between its two break lines. */
 export const BREAK_GAP = 6;

@@ -11,13 +11,14 @@
 // wall (a sketch, a T-slot extrusion) has none, said. A record whose joint is gone is kept and listed as orphaned.
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
-import { nodeIndexOf } from '../engine/ids';
-import { frameGeometry, type Dim, type InlineSection, type MemberSection, type StudioDoc } from '../engine/doc';
+import { nodeIndexOf } from '../doc/ids';
+import { frameGeometry } from '../doc/graph';
+import type { Dim, InlineSection, MemberSection, StudioDoc } from '../doc/types';
 import { faceBoundary } from '../app/faceProfile';
 import { partCutList } from '../app/cutList';
 import { evaluatePart } from '../engine/evaluate';
 import { beadIdOf, beadRefusal } from '../engine/part';
-import type { TableContent } from '../drawing/table';
+import type { TableContent } from '../doc/tableTypes';
 import type { BeadSharedComponent, BeadSharedSeam } from '@barocss/cad';
 import { beadAccounting, type BeadAccounting } from './beadAccounting';
 

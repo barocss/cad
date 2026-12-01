@@ -1,4 +1,4 @@
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from './evaluate';
 import { bodyName } from '../app/bodies';
 

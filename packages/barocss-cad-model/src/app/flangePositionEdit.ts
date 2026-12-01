@@ -1,8 +1,8 @@
-import type { ModelNode, StudioDoc } from '../engine/doc';
-import { bodyKeyFor } from '../engine/ids';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { bodyKeyFor } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { EditField } from './editFields';
+import type { EditField } from '../doc/editFieldTypes';
 const POSITIONS = ['material-inside','material-outside','bend-outside'];
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const only = (v: object, keys: string[]) => Object.keys(v).every(k => keys.includes(k));

@@ -1,5 +1,5 @@
-import type { BodyRef, StudioDoc } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import type { BodyRef, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { revolveAxisStock } from '../engine/revolveAxis';
 import type { Command, Values } from './commands';

@@ -1,7 +1,6 @@
-import {
-  exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isAnnularReplacementSource, isBoredPlateReplacementSource, isBoxReplacementSource, isCylinderReplacementSource, isDraftedFaceReplacementSource, isPairedFiveSpanCapPlaneSource,
-  isStraightPolygonReplacementSource, pairedFiveSpanOppositeReplacementSourceIndex, withNode, type StudioDoc,
-} from '../engine/doc';
+import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isAnnularReplacementSource, isBoredPlateReplacementSource, isBoxReplacementSource, isCylinderReplacementSource, isDraftedFaceReplacementSource, isPairedFiveSpanCapPlaneSource, isStraightPolygonReplacementSource, pairedFiveSpanOppositeReplacementSourceIndex } from '../doc/validateFaceEdits';
+import { withNode } from '../doc/graph';
+import type { StudioDoc } from '../doc/types';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import type { Command, Ctx } from './commands';

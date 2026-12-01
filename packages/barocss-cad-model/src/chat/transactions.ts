@@ -1,8 +1,9 @@
 // Transactions for agents (A4.1): a batch of tool calls applied all or nothing, tried first as a dry run if
 // asked; client op ids so a retried batch is not applied twice; checkpoints of the part to go back to and to
 // compare with. A diff is by stable feature id (A1): what was added, changed (before → after) and deleted.
-import { featureLabel, type ModelNode, type StudioDoc } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import { featureLabel } from '../doc/labels';
+import type { ModelNode, StudioDoc } from '../doc/types';
+import { featureId } from '../doc/ids';
 
 /** A node without what the studio keeps about its references (signatures, marks): what the feature is. */
 const essence = (n: ModelNode) => { const rest: Partial<ModelNode> = { ...n }; delete rest.sigs; delete rest.rematched; delete rest.held; return JSON.stringify(rest); };

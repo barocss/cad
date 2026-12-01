@@ -1,4 +1,4 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { boughtOf } from '../engine/elements';
 import type { DrawingSettings } from './types';

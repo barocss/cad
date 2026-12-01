@@ -4,22 +4,8 @@
 import { insideRing, segmentDistance } from '../engine/geom2';
 import { sampleOutline, type P2 } from './profile';
 
-export type SketchPatternAxis = 'x' | 'y';
-
-export interface SketchLinearPattern {
-  /** Monotonic pattern identity in the outline (e.g. 'sp1'), never reused after deletion. */
-  id: string;
-  /** Index of the attached seed circle in `Polygon.circles`. */
-  seedCircle: number;
-  /** Linear direction axis ('x' or 'y'). */
-  axis: SketchPatternAxis;
-  /** Direction sign (+1 or -1 along `axis`). */
-  sign: -1 | 1;
-  /** Fixed positive center-to-center spacing in mm. */
-  spacing: number;
-  /** Total count including the seed (ordinal 0 = seed, 1..count-1 = derived copies). */
-  count: number;
-}
+import type { SketchLinearPattern } from '../doc/sketchTypes';
+export type { SketchLinearPattern, SketchPatternAxis } from '../doc/sketchTypes';
 
 export interface DerivedPatternCircle {
   patternId: string;

@@ -1,8 +1,8 @@
 // The v2 `model` and `history` groups' handlers and the ops runner they share (R3, moved from chat/tools.ts): a
 // batch of ops or a script run on a copy, all or nothing, and the session's checkpoints. The tools' runner comes in as
 // `run` (no module imports chat/tools); otherwise verbatim.
-import type { ModelNode } from '../../engine/doc';
-import { bodyKeyFor, featureId, nodeIndexOf } from '../../engine/ids';
+import type { ModelNode } from '../../doc/types';
+import { bodyKeyFor, featureId, nodeIndexOf } from '../../doc/ids';
 import { v1Call } from '../groups';
 import { parse, runScript, SCRIPT_CODES, SCRIPT_VERSION, type ScriptHost, type ScriptRun } from '../script';
 import { changeOf, factsOf } from '../observe';

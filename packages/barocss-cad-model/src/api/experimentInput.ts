@@ -1,4 +1,4 @@
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { canonical, fnv64 } from '../util/revision';
 import { refuse } from './refusal';
 

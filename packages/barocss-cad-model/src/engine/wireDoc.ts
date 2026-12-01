@@ -7,7 +7,7 @@ import { provenanceOfTree, registerShopRowProvenance, resolveShopTree, type Shop
 // nodes sent by id. Nodes are immutable (an edit makes a new object), so each node object crosses to
 // the worker once; later requests name it. Both sides keep the same table and forget, at the same
 // request, the nodes no request has named for a while (they process the requests in one order).
-import type { ModelNode, StudioDoc } from './doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { bearingContextOf, bearingHousingRef, withBearingContext, type BearingAssemblyContext } from './bearingContext';
 import { blobRefs, dropBlobs, getBlob, onBlobsEvicted, putKnownBlob, type BlobArray } from './blobs';
 

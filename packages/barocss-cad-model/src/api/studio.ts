@@ -6,8 +6,10 @@
 // a facade-built StudioDoc is the one the agent's tools would write, `made` and signatures and all.
 import { BarocssError, bracketedCode, refuse, type Bound, type FeatureSpec, type PartBackend } from '@barocss/cad/api';
 import { queryEdgeFilletCapability } from '@barocss/cad';
-import { emptyDoc, featureLabel, withNode, type ModelNode, type StudioDoc } from '../engine/doc';
-import { withIds } from '../engine/ids';
+import { emptyDoc, type ModelNode, type StudioDoc } from '../doc/types';
+import { featureLabel } from '../doc/labels';
+import { withNode } from '../doc/graph';
+import { withIds } from '../doc/ids';
 import { addParameters, bindParameter, withParameters as coreWithParameters } from '../engine/parameters';
 import { commandById, givenValues, type Ctx, type Values } from '../app/commands';
 import { resolveNames } from '../chat/names';

@@ -1,7 +1,8 @@
-import { usesOf, type ModelNode, type SketchNode } from '../engine/doc';
-import { featureId } from '../engine/ids';
+import { usesOf } from '../doc/graph';
+import type { ModelNode, SketchNode } from '../doc/types';
+import { featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
-import type { EditField } from './editFields';
+import type { EditField } from '../doc/editFieldTypes';
 import { copyLoftSection, planeOf } from './profiles';
 import { xyPlane, yAxisOf } from '../sketch/plane';
 import { resolveSketchDims } from '../sketch/reopen';

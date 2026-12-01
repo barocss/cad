@@ -2,9 +2,11 @@
 import { CadNumericPolicy, CadPartLimits, brepFromPrismatic, checkBrep, prismaticFromProfile, prismaticMassProperties, queryFaceEditCapabilities, reevaluate, transformBrep, type Brep, type BrepFace, type Curve, type Surface } from '@barocss/cad';
 import { fillFeaturePatternSpec } from '@barocss/cad/api';
 import { finiteBinary64Integer } from '../engine/binary64';
-import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource, leafBodies, perpendicularAnnularOffsetEnd, type SketchNode, type StudioDoc } from '../engine/doc';
+import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource, perpendicularAnnularOffsetEnd } from '../doc/validateFaceEdits';
+import { leafBodies } from '../doc/graph';
+import type { SketchNode, StudioDoc } from '../doc/types';
 import { evaluateDoc, massOfRef, partBreps, snapshotOf, type BodyResult } from '../engine/evaluate';
-import { bodyKeyFor, featureId, withIds } from '../engine/ids';
+import { bodyKeyFor, featureId, withIds } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { toSig, type Sig } from '../engine/references';
 import { signaturesOf } from '../engine/rematch';

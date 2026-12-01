@@ -5,19 +5,14 @@
 // the old revision, the leases on them. Only the user decides one (APPROVAL_IS_THE_USERS): approved, the interfaces
 // become its `next` (their revision moves), and every lease it touches expires — its holder's next patch is refused
 // CONTRACT_MOVED until the Architect renews it; rejected, nothing changes.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { interfacesRevision, readInterfaces, type Interfaces } from './interfaces';
 import type { Lease, PartPatch } from './parts';
 import { digestOf, partDigests } from '../util/digest';
 import { refusal } from '../engine/refusal';
 
-export interface EcrChange { item: string; kind: 'added' | 'removed' | 'changed'; parts: string[] }
-export interface EcrImpact { parts: string[]; requirements: string[]; openPatches: string[]; leases: string[] }
-/** An approved ECR's pin (A8.4b): the exact interfaces approved and the part revisions they were approved against, by
- * content digest, and the record's own digest (the ECR without `pin.record`). */
-export interface EcrPin { interfaces: string; parts: Record<string, string>; record: string }
-export interface Ecr { id: string; by: string; base: string; next: Interfaces; changes: EcrChange[]; impact: EcrImpact; status: 'open' | 'approved' | 'rejected'; decided?: { by: 'user'; at: string }; reason?: string; pin?: EcrPin }
-export interface EcrLog { version: 1; ecrs: Ecr[] }
+import type { Ecr, EcrChange, EcrImpact, EcrLog } from '../doc/domainTypes';
+export type { Ecr, EcrChange, EcrImpact, EcrLog, EcrPin } from '../doc/domainTypes';
 export type EcrCode = 'NO_CHANGE' | 'STALE_ECR' | 'NO_ECR' | 'DECIDED' | 'APPROVAL_IS_THE_USERS';
 
 // ——— the user's channel: decisions no role can write

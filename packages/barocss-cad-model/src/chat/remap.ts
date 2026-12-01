@@ -6,7 +6,7 @@
 //     ones (a sketch, a body, a gear's mate: engine/doc's index references, the ones `renumber` rewrites).
 // Each is moved by identity: an index is the feature at that place in the source's order (its id), found by its id in
 // the destination's order; an id the sequence made is the one the destination handed out in its place.
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 import { renumber } from './features';
 import type { Op } from '../engine/schema/proposals';
 import { CAGE_MUTATORS } from './cageTools';

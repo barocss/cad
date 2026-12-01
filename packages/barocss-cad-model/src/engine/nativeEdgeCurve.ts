@@ -1,4 +1,4 @@
-import type { StudioDoc } from './doc';
+import type { StudioDoc } from '../doc/types';
 import type { DisplayEdge } from './mesh';
 import type { NurbsCurve } from './curveSource';
 import { partBreps } from './evaluate';

@@ -1,5 +1,7 @@
 import { fillFeaturePatternSpec, type FillFeaturePatternRegion } from '@barocss/cad/api';
-import { leafBodies, NODE_EXTRA_FIELDS, rectangularFeaturePatternSourceProblem, type BodyRef, type ModelNode, type StudioDoc } from './doc';
+import { leafBodies } from '../doc/graph';
+import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
+import { rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { refusal } from './refusal';
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

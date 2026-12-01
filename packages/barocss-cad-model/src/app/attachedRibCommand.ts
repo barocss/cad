@@ -1,5 +1,5 @@
 import { CadNumericPolicy } from '@barocss/cad';
-import { withNode } from '../engine/doc';
+import { withNode } from '../doc/graph';
 import type { Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { boxShellSelection } from './boxShellSelection';

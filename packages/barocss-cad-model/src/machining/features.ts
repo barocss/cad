@@ -5,7 +5,7 @@
 // comes in two pieces of one face). Holes are CNC2's (through, blind, counterbored, tapped); a boss is a convex exact
 // cylinder standing on a plane that faces along its axis. Each feature has its exact sizes, its faces and the setup
 // that reaches it.
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { rayHit, triangleBvh } from '@barocss/cad';

@@ -2,7 +2,7 @@ import { nestedParameterOps } from '../chat/nestedParameterProposal';
 import { isCurrentRequirement, requirementEvidenceOf, type RequirementEvidence } from '../chat/requirementEvidence';
 import { expectedOf, modelHash } from '../chat/spec';
 import type { Evaluate } from '../chat/tools';
-import type { PartInstance, StudioDoc } from '../engine/doc';
+import type { PartInstance, StudioDoc } from '../doc/types';
 import type { AcceptanceEvidence, Proposal } from '../engine/schema/proposals';
 import type { Requirement } from '../engine/schema/spec';
 import { nestedRequirementScope } from '../team/requirementScope';

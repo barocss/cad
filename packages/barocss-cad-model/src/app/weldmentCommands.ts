@@ -1,7 +1,8 @@
 // Weldment plates (FRk1, D165): a gusset in the corner of two picked members of one frame, an end cap over (or a plug
 // in) a picked member's square end. The kernel places each by the members as built and refuses what does not fit
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
-import { frameGeometry, withNode, type Dim, type ModelNode } from '../engine/doc';
+import { frameGeometry, withNode } from '../doc/graph';
+import type { Dim, ModelNode } from '../doc/types';
 import type { Command, Ctx, Field } from './commands';
 import { refusal } from '../engine/refusal';
 

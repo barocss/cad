@@ -1,7 +1,7 @@
 import { tessellateBrep } from '@barocss/cad';
-import { emptyDoc, type Dim, type ModelNode, type StudioDoc } from '../engine/doc';
+import { emptyDoc, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
 import { brepsFor } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 
 type HoleNode = Extract<ModelNode, { kind: 'hole' }>;
 export type CasualHole = { id: string; index: number; label: 'A' | 'B'; diameter: number; x: number; y: number };

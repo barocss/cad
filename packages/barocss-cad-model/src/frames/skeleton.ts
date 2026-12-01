@@ -2,7 +2,9 @@
 // follows (engine/doc.ts `frameGeometry`, read at every evaluation). Editing the skeleton moves every frame on it; what
 // would break them is refused, typed, naming the frames: deleting a skeleton or sketch a frame follows (chat/features.ts
 // deleteFeature), and an edit taking away a segment of a followed skeleton or a point its segments used.
-import { featureLabel, followsIndex, frameGeometry, type ModelNode, type StudioDoc } from '../engine/doc';
+import { featureLabel } from '../doc/labels';
+import { followsIndex, type ModelNode, type StudioDoc } from '../doc/types';
+import { frameGeometry } from '../doc/graph';
 import { sketch3dRefusal, solveSketch3D, type BoundConstraint3D, type Constraint3D, type Solve3D, type V3 } from './sketch3d';
 import { revisionOf } from '../util/revision';
 import { isRefusal, problem, refusal, type CadModelCode, type Problem } from '../engine/refusal';

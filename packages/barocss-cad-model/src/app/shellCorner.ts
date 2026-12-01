@@ -1,7 +1,7 @@
 import { queryClosedLShellWallLimit } from '@barocss/cad';
-import type { BodyRef, Dim, ModelNode } from '../engine/doc';
+import type { BodyRef, Dim, ModelNode } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { featureId } from '../engine/ids';
+import { featureId } from '../doc/ids';
 import type { Ctx } from './commands';
 
 export const shellCornerOptions = [

@@ -1,5 +1,5 @@
 import { CadNumericPolicy, CadPartLimits, checkOutput, evaluateCadPart, type CadPartFeature } from '@barocss/cad';
-import type { DocPlane, StudioDoc } from './doc';
+import type { DocPlane, StudioDoc } from '../doc/types';
 import { refusal } from './refusal';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);

@@ -1,5 +1,5 @@
 import { CadPartLimits } from '@barocss/cad';
-import type { ModelNode } from '../engine/doc';
+import type { ModelNode } from '../doc/types';
 import type { Vec3 } from '../engine/mesh';
 import { toSig } from '../engine/references';
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);

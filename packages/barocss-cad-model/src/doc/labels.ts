@@ -1,0 +1,196 @@
+// Human-readable UI labels for CAD feature nodes, shapes, planes, and frame sections.
+import { bevelSpiral, bevelTeeth, frameSegmentCount, wormOf } from './graph';
+import type { Dim, Made, MemberSection, ModelNode } from './types';
+
+export const fmt = (v: number) => Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+
+/** Preserve source cap identity without implying a world-space direction. */
+export function offsetFaceEndLabel(face: unknown): string {
+  return typeof face === 'string' && /\.top$/.test(face) ? 'Top end' : typeof face === 'string' && /\.bottom$/.test(face) ? 'Bottom end' : '';
+}
+function offsetFaceLabelSuffix(face: unknown): string { const end = offsetFaceEndLabel(face); return end ? ` · ${end}` : ''; }
+
+/** A shape command's solid by its shape and main sizes: Box 32×32×16, Cylinder Ø16×24, Sphere Ø20 … */
+export function shapeLabel(made: Made): string {
+  const v = (k: string) => fmt(Number(made.values[k])), d = (k: string) => fmt(Number(made.values[k]) * 2);
+  switch (made.command) {
+    case 'offset-face': {
+      const distance = made.values?.d;
+      return typeof distance === 'number' && Number.isFinite(distance)
+        ? `Offset face ${distance > 0 ? '+' : ''}${distance} mm${offsetFaceLabelSuffix(made.values.face)}` : 'Offset face';
+    }
+    case 'box': return `Box ${v('w')}×${v('d')}×${v('h')}`;
+    case 'cylinder': return `Cylinder Ø${d('r')}×${v('h')}`;
+    case 'sphere': return `Sphere Ø${d('r')}`;
+    case 'cone': return Number(made.values.rt) > 0 ? `Frustum Ø${d('r')}–Ø${d('rt')}×${v('h')}` : `Cone Ø${d('r')}×${v('h')}`;
+    case 'torus': return `Torus Ø${d('R')}×Ø${d('r')}`;
+    case 'tube': return `Tube Ø${d('r')}/Ø${d('ri')}×${v('h')}`;
+    case 'wedge': return `Wedge ${v('w')}×${v('d')}×${v('h')}`;
+    case 'prism': return `Prism ${v('n')}-sided ${v('s')}×${v('h')}`;
+    case 'fastener': {
+      const size = String(made.values.size), kind = String(made.values.kind);
+      return kind === 'hex-nut' ? `Nut ${size}` : kind === 'washer' ? `Washer ${size}` : `${kind === 'socket-screw' ? 'Cap screw' : kind === 'csk-screw' ? 'Csk screw' : 'Bolt'} ${size}×${String(made.values.length)}`;
+    }
+    default: return made.command;
+  }
+}
+
+/** A plane's left side as written: [1, 1, 0] → "X+Y", [1, 0, -0.5] → "X−0.5Z". */
+export function planeText(n: readonly number[]): string {
+  const out = n.map((c, k) => ({ c: Math.round(c * 1000) / 1000, a: 'XYZ'[k] })).filter(t => t.c !== 0)
+    .map((t, j) => `${t.c < 0 ? '−' : j ? '+' : ''}${Math.abs(t.c) === 1 ? '' : Math.abs(t.c)}${t.a}`).join('');
+  return out || '0';
+}
+
+/** Whether gear node `i` is helical: its own helix angle, or that of the gear it meshes with. */
+function helical(nodes: readonly ModelNode[], i: number, guard = 0): boolean {
+  const n = nodes[i];
+  if (n?.kind === 'internal-gear') return !!n.helixAngle;
+  return n?.kind === 'gear' && guard < 64 && (!!n.helixAngle || (!!n.mesh && helical(nodes, n.mesh.gear, guard + 1)));
+}
+
+/** A member's section in a feature's label (FR1, D123): `RHS 40×40×3`, `Tube Ø33.7×2.6`, `L 50×30×5`, `C 80×40`, `T-slot 20×40`. */
+export function sectionLabel(s: MemberSection, n: (v: Dim) => string): string {
+  switch (s.kind) {
+    case 'rect-tube': return `RHS ${n(s.width)}×${n(s.height)}×${n(s.wall)}`;
+    case 'round-tube': return `Tube Ø${n(s.diameter)}×${n(s.wall)}`;
+    case 'angle': return `L ${n(s.legX)}×${n(s.legY)}×${n(s.thickness)}`;
+    case 'channel': return `C ${n(s.height)}×${n(s.width)}${s.flangeSlope !== undefined && s.flangeSlope !== 0 ? ` · slope ${n(s.flangeSlope)}` : ''}`;
+    case 'i-beam': return `I/H ${n(s.height)}×${n(s.width)}×${n(s.web)}×${n(s.flange)} · slope ${n(s.flangeSlope)}`;
+    case 'tslot': return `T-slot ${n(s.size)}${s.cells === 2 ? `×${typeof s.size === 'number' ? fmt(2 * s.size) : '2a'}` : ''}`;
+    case 'sketch': return `sketch ${s.sketch + 1}`;
+    case 'library': return s.id;
+  }
+}
+
+/** A member's length, its line's (numbers only; a parametric end reads as such). */
+function memberLength(node: Extract<ModelNode, { kind: 'frame-member' }>): string {
+  const p = [...node.start, ...node.end];
+  if (!p.every(v => typeof v === 'number')) return 'parametric';
+  const [a, b, c, d, e, f] = p as number[];
+  return `${fmt(Math.hypot(d - a, e - b, f - c))} mm`;
+}
+
+export function featureLabel(node: ModelNode, index: number, nodes: readonly ModelNode[]): string {
+  const n = (v: Dim) => typeof v === 'number' ? fmt(v) : v.parameter;
+  if ('made' in node && node.made) return shapeLabel(node.made);
+  switch (node.kind) {
+    case 'text': return `Text · ${node.text}`;
+    case 'cylindrical-wrap': return 'Cylindrical wrap';
+    case 'offset-face': return (node.target ? 'Offset face to plane' : `Offset face ${node.distance > 0 ? '+' : ''}${node.distance} mm`) + offsetFaceLabelSuffix(node.faces[0]);
+    case 'replace-face': return 'Replace face';
+    case 'band-surface': return 'Band surface';
+    case 'text-relief': return `${node.mode === 'emboss' ? 'Text emboss' : 'Text engrave'} · ${node.text}`;
+    case 'driven-sketch': return 'Sketch · driven outline';
+    case 'rounded-rectangle-inset': return 'Sketch · rounded inset';
+    case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile}`;
+    case 'face-end-extrude': return 'Extrude to face';
+    case 'region-extrude': return `Extrude region ${n(node.height)}`;
+    case 'extrude': {
+      if (node.cutDepth === 'through') return 'Extrude · Through all';
+      const s = nodes[node.sketch];
+      const kind = s && s.kind === 'sketch' && s.profile === 'circle' ? 'Cylinder' : 'Extrude';
+      return `${kind} ${n(node.height)}${node.draft ? ` · ${node.draft}°` : ''}`;
+    }
+    case 'revolve': return `Revolve ${node.angle}°`;
+    case 'delete-face': return node.sigs?.[node.faces[0]]?.k === 'plane'
+      ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
+      : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';
+    case 'blind-drill-hole': return `Blind drill Ø${typeof node.radius === 'number' ? fmt(node.radius * 2) : node.radius.parameter}`;
+    case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${typeof node.radius === 'number' ? fmt(node.radius * 2) : node.radius.parameter}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
+    case 'chamfer': return `Chamfer ${n(node.distance)}`;
+    case 'draft': return node.hingeEdge === undefined ? `Draft ${fmt(node.angle)}° × ${node.faces.length}` : `Pivot face ${fmt(node.angle)}°`;
+    case 'full-round': return `Full round × ${node.faces.length}`;
+    case 'face-fillet': return `Face fillet ${n(node.radius)}`;
+    case 'face-thread': return (node.diameter !== undefined ? `Thread M${n(node.diameter)}×${n(node.pitch)}` : `Thread ×${n(node.pitch)}`) + (node.hand === 'left' ? ' LH' : '');
+    case 'thicken': {
+      const labels = { sampled: 'Thicken', 'exact-planar': 'Exact planar Thicken', 'exact-cylinder': 'Exact cylinder Thicken' };
+      return `${labels[node.mode ?? 'sampled']} ${node.name} ${n(node.thickness)}`;
+    }
+    case 'sheet-base': return `Sheet plate T${n(node.thickness)}`;
+    case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°`;
+    case 'frame-member': return `Member ${sectionLabel(node.section, n)} · ${memberLength(node)}`;
+    case 'frame': { const k = frameSegmentCount(nodes, node); return `Frame ${sectionLabel(node.section, n)} · ${k} member${k === 1 ? '' : 's'}${node.follows ? ` · on ${'part' in node.follows ? `${node.follows.part}'s sketch ${node.follows.sketch}` : 'skeleton' in node.follows ? `skeleton ${node.follows.skeleton + 1}` : `sketch ${node.follows.sketch + 1}`}` : ''}`; }
+    case 'skeleton': return `Skeleton${node.name ? ` ${node.name}` : ''} · ${node.points.length} points, ${node.segments.length} segments`;
+    case 'sheet-corner-relief': return `Corner relief ${node.shape} ${n(node.size)}`;
+    case 'sheet-contour': return `Sheet profile T${n(node.thickness)}${node.path.length > 2 ? ` · ${node.path.length - 2} bend${node.path.length > 3 ? 's' : ''}` : ''}`;
+    case 'sew': return `Sew ${node.names.length} surfaces`;
+    case 'fillet': return (node.radii ? `Fillet R${n(node.radii[0].radius)}→${n(node.radii[node.radii.length - 1].radius)}` : `Fillet R${n(node.radius)}`) + (node.section?.kind === 'conic' ? ` conic ρ${fmt(node.section.rho)}` : node.section?.kind === 'g2' ? ' G2' : '');
+    case 'align': return 'Align';
+    case 'union': return node.bossPattern ? 'Joined boss pattern' : 'Union';
+    case 'intersect': return 'Intersect';
+    case 'difference': return 'Subtract';
+    case 'rib': {
+      const faces = Object.entries(node.sigs ?? {});
+      if (faces.length !== 1) return 'Rib';
+      const [name, sig] = faces[0], sign = sig?.d?.[2];
+      const [x0, y0, z0] = node.min, [x1, y1, z1] = node.max;
+      if (sig?.k !== 'plane' || !Number.isFinite(sig.p?.[2]) || (sign !== 1 && sign !== -1)
+        || typeof x0 !== 'number' || typeof y0 !== 'number' || typeof z0 !== 'number'
+        || typeof x1 !== 'number' || typeof y1 !== 'number' || typeof z1 !== 'number') return 'Rib';
+      const height = sign === 1 ? z1 - sig.p[2] : sig.p[2] - z0;
+      return `Rib · ${sign === 1 ? 'Top' : 'Bottom'} ${name} · ${fmt(x1 - x0)} × ${fmt(y1 - y0)} × ${fmt(height)} mm`;
+    }
+    case 'rectangular-relief': return node.mode === 'emboss' ? 'Rectangular emboss' : 'Rectangular engrave';
+    case 'translate': return 'Move';
+    case 'rotate': return `Rotate ${node.angle}°`;
+    case 'mirror': return `${node.keep === false ? 'Reflect' : 'Mirror'} ${node.plane.toUpperCase()}`;
+    case 'scale': return `Scale ×${node.factor}`;
+    case 'linear-pattern': return `Pattern ×${node.count}`;
+    case 'linear-span-pattern': return `Pattern ×${node.count} · span ${n(node.span)}`;
+    case 'linear-feature-pattern': return `Cut pattern ×${node.count}`;
+    case 'fill-feature-pattern': return `Fill cut pattern ${node.count} × ${node.count2}`;
+    case 'curve-feature-pattern': return `Path cut pattern ×${node.count}`;
+    case 'rectangular-feature-pattern': return `Cut pattern ${node.count} × ${node.count2}`;
+    case 'circular-pattern': return `Circular ×${node.count}`;
+    case 'split': return node.normal ? `Split ${planeText(node.normal)} = ${n(node.at)}` : `Split ${node.axis.toUpperCase()}=${n(node.at)}`;
+    case 'separate': return 'Separate pieces';
+    case 'decimate': return `Simplify mesh ${node.triangles !== undefined ? `to ${node.triangles.toLocaleString('en-US')} triangles` : node.ratio !== undefined ? `to ${+(100 * node.ratio).toPrecision(3)}%` : `within ${fmt(node.maxError ?? 0)} mm`}`;
+    case 'shell': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${node.thickness.parameter}`;
+    case 'shell-walls': return 'Shell · Per face';
+    case 'import': return `Import ${node.name}`;
+    case 'mesh': return `Mesh ${node.name}`;
+    case 'subd': return `SubD ${node.name} (${node.cage.faces.length} ${node.cage.faces.every(f => f.length === 4) ? 'quads' : 'faces'})`;
+    case 'library': return node.name;
+    case 'rack': {
+      if (!node.mesh) return `Rack m${n(node.module)} × ${node.teeth}`;
+      const parent = nodes?.[node.mesh.gear];
+      return parent?.kind === 'gear' ? `Rack m${n(parent.module)} × ${node.teeth}`
+        : `Rack linked to feature ${node.mesh.gear + 1} × ${node.teeth}`;
+    }
+    case 'bearing': return `Bearing ${node.row} on step ${node.step}`;
+    case 'oring-gland': return `O-ring gland (${node.gland}) for ${node.ring}`;
+    case 'oring': return `O-ring in n${node.gland}`;
+    case 'connector-opening': return `Connector opening for ${node.row}`;
+    case 'connector-body': return `Connector body in n${node.opening}`;
+    case 'gusset': return `Gusset ${fmt(node.legs[0])} × ${fmt(node.legs[1])} × ${fmt(node.thickness)} at point ${node.point} of n${node.frame}`;
+    case 'end-cap': return `End cap ${node.fit === 'over' ? 'over' : 'in'} member ${node.member + 1}'s ${node.end}, ${fmt(node.thickness)} thick`;
+    case 'key': return `Key ${node.width !== undefined ? `${fmt(node.width)} wide, ` : ''}${fmt(node.height)} high${node.length !== undefined ? `, ${fmt(node.length)} long` : ''} in keyseat ${node.keyseat}`;
+    case 'keyway': return `Keyway ${n(node.width)} × ${n(node.depth)}`;
+    case 'retaining-ring': return `Retaining ring ${fmt(node.thickness)} to Ø${fmt(node.outerDiameter)} in groove ${node.groove}`;
+    case 'pin': return `Pin${node.diameter !== undefined ? ` Ø${fmt(node.diameter)}` : ''} in hole ${node.hole}`;
+    case 'shaft': { const L = node.steps.reduce((s, x) => s + (typeof x.length === 'number' ? x.length : NaN), 0), d = node.steps.map(x => typeof x.diameter === 'number' ? x.diameter : NaN); return `Shaft ${node.steps.length} step${node.steps.length === 1 ? '' : 's'} Ø${fmt(Math.min(...d))}–Ø${fmt(Math.max(...d))} × ${fmt(L)}${node.steps.some(x => x.keyseats?.length) ? ', keyed' : ''}`; }
+    case 'spring': return node.type === 'extension' ? `Extension spring d${n(node.wire)} × Ø${n(node.diameter)}, ${fmt(node.activeCoils)} coils (${node.hooks === 'crossover' ? 'crossover hooks' : 'machine loops'})`
+      : node.type === 'torsion' ? `Torsion spring d${n(node.wire)} × Ø${n(node.diameter)}, ${fmt(node.activeCoils)} coils`
+      : `${node.ends === 'open' ? 'Open' : node.ends === 'closed' ? 'Closed' : 'Ground'} spring d${n(node.wire)} × Ø${n(node.diameter)}, ${fmt(node.activeCoils)} coils`;
+    case 'sprocket': return `Sprocket z${node.teeth} for ${node.row}, tip Ø${fmt(node.tip)}`;
+    case 'pulley': return `Pulley for ${node.row}${node.teeth ? ` z${node.teeth}` : node.diameter ? ` Ø${fmt(node.diameter)}` : ''}`;
+    case 'belt': return `${node.row} on features ${node.wheels[0] + 1} and ${node.wheels[1] + 1}`;
+    case 'coupling': return `Coupling ${node.row}`;
+    case 'cam': { const top = Math.max(...node.segments.map(g => g.to ?? 0)), osc = node.motion === 'oscillating'; return `Cam for ${osc ? 'an oscillating' : 'a'} ${node.follower === 'flat' ? 'flat-faced' : 'roller'} follower, base R${fmt(node.base)}, ${osc ? `swing ${fmt(top)}°` : `lift ${fmt(top)}`}`; }
+    case 'worm-wheel': return `Throated worm wheel m_x${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${node.teeth}`;
+    case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
+    case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }
+    case 'internal-gear': return `${node.helixAngle ? 'Helical internal gear mn' : 'Internal gear m'}${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${node.teeth}`;
+    case 'gear': return `${node.helixAngle || (node.mesh && nodes && helical(nodes, node.mesh.gear)) ? 'Helical gear mn' : 'Spur gear m'}${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${node.teeth}`;
+    case 'thread': return node.hex?.internal ? `Nut M${fmt(node.diameter)}×${fmt(node.pitch)}` : `${node.hex ? 'Bolt' : 'Threaded rod'} M${fmt(node.diameter)}×${fmt(node.pitch)} × ${fmt(node.length ?? 0)}`;
+    case 'loft': {
+      const twoRuled = node.sections.length === 2 && !Object.hasOwn(node, 'guide') && !Object.hasOwn(node, 'guides')
+        && node.sections.every(section => section !== null && typeof section === 'object' && !Array.isArray(section) && !Object.hasOwn(section, 'frame'));
+      return `Loft ${node.sections.length} sections${node.smooth && !twoRuled ? ' · smooth' : ''}`;
+    }
+    case 'sweep': return `Pipe ${node.path.length === 1 ? '1 step' : `${node.path.length} steps`}`;
+    case 'sweep-curve': return `Sweep along ${node.name}`;
+  }
+  return `Feature ${index + 1}`;
+}

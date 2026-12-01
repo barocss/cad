@@ -4,8 +4,11 @@ import { fillPatternDocumentProblem } from './fillFeaturePattern';
 // A sub-assembly as one part: a document's own features, then each visible instance's features placed as
 // they stand (their mates were solved when the file was saved), renumbered after them. Inserted into
 // another assembly, it is then one instance with several bodies whose faces mate like any part's.
-import { directFaceDocumentProblem, placedDoc, prefixDoc, type BodyRef, type Dim, type MemberSection, type ModelNode, type StudioDoc } from './doc';
-import { nextSerial, renameFeatureIds, withIds } from './ids';
+import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
+import { placedDoc } from './placedDoc';
+import { prefixDoc } from '../doc/graph';
+import type { BodyRef, Dim, MemberSection, ModelNode, StudioDoc } from '../doc/types';
+import { nextSerial, renameFeatureIds, withIds } from '../doc/ids';
 import { cutsOf } from './assemblyCut';
 import { refusal } from './refusal';
 import { regionExtrudeProblem } from './regionExtrude';

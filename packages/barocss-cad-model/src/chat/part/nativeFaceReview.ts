@@ -1,5 +1,5 @@
 import { faceGeometry, inspectTwoThroughBorePlate, type Brep } from '@barocss/cad';
-import type { StudioDoc } from '../../engine/doc';
+import type { StudioDoc } from '../../doc/types';
 import { partBreps, type BodyResult } from '../../engine/evaluate';
 import { revisionOf } from '../../util/revision';
 import { fail, json, type ChatState, type ToolOutcome } from '../toolKit';

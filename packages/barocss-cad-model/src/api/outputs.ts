@@ -7,7 +7,7 @@
 // The output tools evaluate through an async evaluate, so the outputs that use one are async here too; the inputs and
 // the drawing are sync, as their core functions are. A refusal is the core's code, passed through (§6).
 import { BarocssError, bracketedCode, refuse, type Vec3 } from '@barocss/cad/api';
-import type { StudioDoc } from '../engine/doc';
+import type { StudioDoc } from '../doc/types';
 import { evaluateDoc, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { PROCESSES } from '../engine/schema/brief';
 import { MATERIALS_DATA, processProfile } from '../library/materials';

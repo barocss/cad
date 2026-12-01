@@ -1,7 +1,9 @@
 // Frames (FR1, D123): a structural member — a section square to a line from one point to another, extruded its length.
 // The kernel takes no section size and no radius by default (D122: a catalogue of sizes is the user's own data); the
 // palette's prefills are estimates for a first try, said so in their labels, and every one is a field to change.
-import { sectionLabel, withNode, type FrameAnchor, type FrameCorners, type FrameNotch, type MemberSection, type ModelNode } from '../engine/doc';
+import { sectionLabel } from '../doc/labels';
+import { withNode } from '../doc/graph';
+import type { FrameAnchor, FrameCorners, FrameNotch, MemberSection, ModelNode } from '../doc/types';
 import type { Command, Ctx, Field, Values } from './commands';
 import { refusal } from '../engine/refusal';
 

@@ -23,7 +23,7 @@ export {
 };
 import { isOrthographicView } from './foreshorten';
 import type { Resolved } from './dimensions';
-import { PENS, placementOf, type Mark, type MarkGroup } from './sheet';
+import { PENS, placementOf, type Mark, type MarkGroup } from './sheetTypes';
 import { textCorners } from './text';
 import type { SheetLayout } from './views';
 

@@ -1,5 +1,5 @@
 // A copied world-mm seam guide. Later source edits do not drive the authored loft.
-import type { ModelNode, StudioDoc } from '../engine/doc';
+import type { ModelNode, StudioDoc } from '../doc/types';
 import { directNow } from '../engine/directModule';
 
 type Guide = NonNullable<Extract<ModelNode, { kind: 'loft' }>['guide']>;

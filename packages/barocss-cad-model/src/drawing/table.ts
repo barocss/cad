@@ -2,15 +2,15 @@
 // its cells as text — so the SVG, PDF and DXF writers draw it as they draw anything. A bold title row spanning the
 // columns, a header row (`label [unit]`), then the rows; each column as wide as its widest text plus a pad each side.
 // Numbers are shown to their column's digits (absent: up to 2, trailing zeros dropped) and aligned right; text left.
-import type { Mark } from './sheet';
+import type { Mark } from './sheetTypes';
 import { textWidth } from './text';
-import type { TableCell, TableColumn, TableCorner, XY } from './types';
+import type { TableCell, TableColumn, TableContent } from '../doc/tableTypes';
+import type { TableCorner, XY } from './types';
+export type { TableContent } from '../doc/tableTypes';
 
 export const TABLE_TEXT = 2.5;
 export const TABLE_ROW = 5;
 export const TABLE_PAD = 1.5;
-/** What a table shows: given, or a source's. `notes`: lines under it (a source's basis, its estimates). */
-export interface TableContent { title?: string; columns: TableColumn[]; rows: TableCell[][]; notes?: string[] }
 export interface TableLayout { box: [number, number, number, number]; widths: number[]; rowHeight: number; marks: Mark[] }
 
 /** A cell as shown: a number to its column's digits, null as '—'. */

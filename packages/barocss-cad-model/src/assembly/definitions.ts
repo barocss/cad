@@ -4,8 +4,8 @@ import { fillPatternDocumentProblem } from '../engine/fillFeaturePattern';
 // definition, so a new revision accepted for it is every one of theirs; a copy made independent gets a
 // definition of its own. A new revision is loaded on purpose and waits beside the assembly until it is
 // accepted (each instance keeps its place, its mates re-solve) or dismissed.
-import type { PartInstance, StudioDoc } from '../engine/doc';
-import { nextRevision } from '../drawing/types';
+import type { PartInstance, StudioDoc } from '../doc/types';
+import { nextRevision } from '../util/revision';
 import { nextFreeId } from '../util/ids';
 import { curvePatternDocumentProblem } from '../engine/curveFeaturePattern';
 import { drivenRefusal, expandPatterns } from './patterns';

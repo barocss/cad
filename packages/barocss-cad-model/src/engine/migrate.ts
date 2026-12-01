@@ -5,7 +5,7 @@ import { splitOutputDocumentProblem } from './splitOutput';
 import { assertPocketFloorBindings } from './pocketFloor';
 import { assertDrivenSketchNode } from '../sketch/driven';
 import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
-import { MATERIALS } from '../library/materials';
+import { MATERIALS } from '../doc/materials';
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { circularPatternSpanProblem } from './circularPatternSpan';
 import { alignDocumentProblem } from './alignRecipe';
@@ -18,8 +18,11 @@ import { curvePatternDocumentProblem } from './curveFeaturePattern';
 import { documentConnectorError } from '../assembly/connectors';
 // Reading a saved .bcad file: its format and schema checked, what was filled in said, one from an older
 // or newer studio or with unknown features refused — the file itself is left as it is until it is saved again.
-import { directFaceDocumentProblem, rectangularPatternDocumentProblem, textDocumentProblem, prefixDoc, NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from './doc';
-import { withIds } from './ids';
+import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
+import { rectangularPatternDocumentProblem, textDocumentProblem } from '../doc/validate';
+import { prefixDoc } from '../doc/graph';
+import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
+import { withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentBearingHousing } from './bearingContext';

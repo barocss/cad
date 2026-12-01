@@ -3,7 +3,8 @@
 // (`element`), with the user's row it was checked against, so the drawing's tables and callouts and the BOM read the
 // numbers, not the notes' text. Its shape is kept stable: the GPU lane's overlays and later analyses read it too.
 import type { BeadReport, BearingReport, BeltReport, CadPartSnapshot, CamReport, ConnectorReport, CouplingReport, EndCapReport, GlandReport, GussetReport, HookedSpringReport, KeyReport, KeywayReport, PinReport, PulleyReport, RingReport, ShaftReport, SpringReport, SprocketReport } from '@barocss/cad';
-import { featureLabel as featureLabelOf, type ModelNode, type StudioDoc } from './doc';
+import { featureLabel as featureLabelOf } from '../doc/labels';
+import type { ModelNode, StudioDoc } from '../doc/types';
 
 export type ElementReport =
   | { kind: 'spring'; report: SpringReport | HookedSpringReport }
