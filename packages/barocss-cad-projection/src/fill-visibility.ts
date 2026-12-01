@@ -149,37 +149,60 @@ function compact(polygon: XY[]): XY[] {
   const result = distinctConsecutive(polygon);
   return result.length >= 3 && area(result) > 0 && polygonAreaSign(result) > 0 ? result : [];
 }
-/** Split a convex polygon by one affine half-plane, retaining identical shared crossing coordinates. */
-function split(polygon: readonly XY[], value: (point: XY) => number): { inside: XY[]; outside: XY[] } {
-  const inside: XY[] = [], outside: XY[] = [];
-  for (let i = 0; i < polygon.length; i++) {
-    const a = polygon[i], b = polygon[(i + 1) % polygon.length], av = value(a), bv = value(b), ain = av >= 0, bin = bv >= 0;
-    if (!Number.isFinite(av) || !Number.isFinite(bv)) fail('NUMERIC', 'a clipping depth or half-plane overflowed.');
-    (ain ? inside : outside).push(a);
-    if (ain !== bin) {
-      const t = av / (av - bv), crossing: XY = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-      if (!crossing.every(Number.isFinite)) fail('NUMERIC', 'a polygon crossing is not representable.');
-      inside.push(crossing); outside.push(crossing);
-    }
-  }
-  return { inside: compact(inside), outside: compact(outside) };
+let _splitVals = new Float64Array(64);
+function ensureSplitVals(n: number): Float64Array {
+  if (n > _splitVals.length) _splitVals = new Float64Array(Math.max(n, _splitVals.length * 2));
+  return _splitVals;
 }
 function subtract(polygon: XY[], occluder: readonly XY[], spend: (count: number) => void): XY[][] {
   let retained = polygon;
   const result: XY[][] = [];
   for (let i = 0; i < occluder.length && retained.length; i++) {
-    spend(retained.length);
-    const a = occluder[i], b = occluder[(i + 1) % occluder.length], dx = b[0] - a[0], dy = b[1] - a[1];
-    const parts = split(retained, point => {
-      const first = dx * (point[1] - a[1]), second = dy * (point[0] - a[0]), value = first - second;
-      return Math.abs(value) <= 64 * Number.EPSILON * (Math.abs(first) + Math.abs(second)) ? 0 : value;
-    });
+    const n = retained.length;
+    spend(n);
+    const a = occluder[i], b = occluder[(i + 1) % occluder.length];
+    const ax = a[0], ay = a[1], dx = b[0] - ax, dy = b[1] - ay;
+    const vals = ensureSplitVals(n);
+    let inCount = 0;
+    for (let k = 0; k < n; k++) {
+      const point = retained[k];
+      const first = dx * (point[1] - ay), second = dy * (point[0] - ax), value = first - second;
+      const v = Math.abs(value) <= 64 * Number.EPSILON * (Math.abs(first) + Math.abs(second)) ? 0 : value;
+      if (!Number.isFinite(v)) fail('NUMERIC', 'a clipping depth or half-plane overflowed.');
+      vals[k] = v;
+      if (v >= 0) inCount++;
+    }
     // No point survives all occluder half-planes: it has no area intersection
     // with the original polygon. Earlier outside pieces must not partition an
     // unchanged polygon along unrelated tessellation edges.
-    if (!parts.inside.length) return [polygon];
-    if (parts.outside.length) result.push(parts.outside);
-    retained = parts.inside;
+    if (inCount === 0) return [polygon];
+    if (inCount === n) {
+      if (i === 0) {
+        const compacted = compact(retained);
+        if (!compacted.length) return [polygon];
+        retained = compacted;
+      }
+      continue;
+    }
+    const inside: XY[] = [], outside: XY[] = [];
+    for (let k = 0; k < n; k++) {
+      const next = k + 1 < n ? k + 1 : 0;
+      const pa = retained[k], pb = retained[next], av = vals[k], bv = vals[next];
+      const ain = av >= 0, bin = bv >= 0;
+      if (ain) inside.push(pa); else outside.push(pa);
+      if (ain !== bin) {
+        const t = av / (av - bv);
+        const cx = pa[0] + (pb[0] - pa[0]) * t, cy = pa[1] + (pb[1] - pa[1]) * t;
+        if (!Number.isFinite(cx) || !Number.isFinite(cy)) fail('NUMERIC', 'a polygon crossing is not representable.');
+        const crossing: XY = [cx, cy];
+        inside.push(crossing); outside.push(crossing);
+      }
+    }
+    const insideCompact = compact(inside);
+    if (!insideCompact.length) return [polygon];
+    const outsideCompact = compact(outside);
+    if (outsideCompact.length) result.push(outsideCompact);
+    retained = insideCompact;
   }
   return result;
 }
@@ -198,34 +221,56 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
   const limits = workLimits(requestedLimits);
   if (input.length > limits.triangles) fail('BUDGET', 'triangle budget exceeded.');
   if (!input.length) return { fills: [], triangleCount: 0, polygonCount: 0 };
-  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity, hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity;
   let magnitude = 1;
   let selectedColor: string | undefined, singleSelectedColor = true;
-  for (const triangle of input) {
+  for (let i = 0; i < input.length; i++) {
+    const triangle = input[i];
     if (triangle.points.length !== 3) fail('INPUT', 'three projected vertices are required per triangle.');
     if (triangle.color !== undefined) {
       const color = colorOf(triangle.color);
       if (selectedColor === undefined) selectedColor = color;
       else if (color !== selectedColor) singleSelectedColor = false;
     } else singleSelectedColor = false;
-    for (const point of triangle.points) {
-      if (point.length !== 3 || !point.every(Number.isFinite)) fail('INPUT', 'finite projected XYZ triangle vertices are required.');
-      for (let axis = 0; axis < 3; axis++) { lo[axis] = Math.min(lo[axis], point[axis]); hi[axis] = Math.max(hi[axis], point[axis]); magnitude = Math.max(magnitude, Math.abs(point[axis])); }
+    for (let k = 0; k < 3; k++) {
+      const point = triangle.points[k];
+      if (point.length !== 3) fail('INPUT', 'finite projected XYZ triangle vertices are required.');
+      const x = point[0], y = point[1], z = point[2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) fail('INPUT', 'finite projected XYZ triangle vertices are required.');
+      if (x < lo0) lo0 = x; if (x > hi0) hi0 = x;
+      if (y < lo1) lo1 = y; if (y > hi1) hi1 = y;
+      if (z < lo2) lo2 = z; if (z > hi2) hi2 = z;
+      const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+      if (ax > magnitude) magnitude = ax;
+      if (ay > magnitude) magnitude = ay;
+      if (az > magnitude) magnitude = az;
     }
   }
-  const origin = lo.map((value, axis) => value / 2 + hi[axis] / 2), scale = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  const ox = lo0 / 2 + hi0 / 2, oy = lo1 / 2 + hi1 / 2, oz = lo2 / 2 + hi2 / 2;
+  const origin = [ox, oy, oz];
+  const scale = Math.max(hi0 - lo0, hi1 - lo1, hi2 - lo2);
   if (!Number.isFinite(scale)) fail('NUMERIC', 'projected coordinate extent overflowed.');
   if (!(scale > 0)) return { fills: [], triangleCount: 0, polygonCount: 0 };
   const tolerance = 64 * Number.EPSILON * Math.max(1, magnitude / scale), triangles: Triangle[] = [];
   if (!Number.isFinite(tolerance)) fail('NUMERIC', 'projected depth precision is not representable.');
   // Shared exact existing normalization; the eligible path does not retain its returned objects.
   const normalizeTriangle = (entry: FillTriangle, index: number): Triangle | undefined => {
-    const vertices = entry.points.map(point => point.map((value, axis) => (value - origin[axis]) / scale));
-    let points: [XY, XY, XY] = vertices.map(point => [point[0], point[1]] as XY) as [XY, XY, XY], z: [number, number, number] = vertices.map(point => point[2]) as [number, number, number];
-    let determinant = area(points);
+    const ep = entry.points, ep0 = ep[0], ep1 = ep[1], ep2 = ep[2];
+    const p0x = (ep0[0] - ox) / scale, p0y = (ep0[1] - oy) / scale, z0v = (ep0[2] - oz) / scale;
+    const p1x = (ep1[0] - ox) / scale, p1y = (ep1[1] - oy) / scale, z1v = (ep1[2] - oz) / scale;
+    const p2x = (ep2[0] - ox) / scale, p2y = (ep2[1] - oy) / scale, z2v = (ep2[2] - oz) / scale;
+    let determinant = (p1x - p0x) * (p2y - p0y) - (p1y - p0y) * (p2x - p0x);
     if (determinant === 0) return undefined; // An exactly edge-on projected triangle covers no area.
     if (!Number.isFinite(determinant)) fail('NUMERIC', 'a projected triangle area overflowed.');
-    if (determinant < 0) { points = [points[0], points[2], points[1]]; z = [z[0], z[2], z[1]]; determinant = -determinant; }
+    let points: [XY, XY, XY], z: [number, number, number];
+    if (determinant < 0) {
+      points = [[p0x, p0y], [p2x, p2y], [p1x, p1y]];
+      z = [z0v, z2v, z1v];
+      determinant = -determinant;
+    } else {
+      points = [[p0x, p0y], [p1x, p1y], [p2x, p2y]];
+      z = [z0v, z1v, z2v];
+    }
     const dx1 = points[1][0] - points[0][0], dy1 = points[1][1] - points[0][1], dx2 = points[2][0] - points[0][0], dy2 = points[2][1] - points[0][1];
     const du = ((z[1] - z[0]) * dy2 - (z[2] - z[0]) * dy1) / determinant, dv = (dx1 * (z[2] - z[0]) - dx2 * (z[1] - z[0])) / determinant;
     if (!Number.isFinite(du) || !Number.isFinite(dv)) fail('NUMERIC', 'a projected triangle depth plane is not representable.');
@@ -417,10 +462,18 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
     return { fills: Array.from(grouped, ([color, polygons]) => ({ color, polygons })).filter(fill => fill.polygons.length), triangleCount: normalizedCount, polygonCount };
   }
 
-  for (const target of triangles) {
+  const seenStamp = new Int32Array(triangles.length);
+  let stamp = 0;
+  const candBuf: number[] = [];
+  const compareAsc = (a: number, b: number) => a - b;
+
+  for (let ti = 0; ti < triangles.length; ti++) {
+    const target = triangles[ti];
     if (!target.color || target.target === false) continue;
     const pieces = retainedPieces(target.points, bounds, visitPieceIndex, reservePieceReferences);
-    const candidates = new Set<number>(), grid = gridFor(target.color);
+    const grid = gridFor(target.color);
+    let candList: readonly number[] = candBuf;
+    let candLen = 0;
     // Charge empty cell scans and duplicate references before filtering/deduplication.
     // Otherwise coincident same-color triangles can evade a later pair counter.
     if (grid.count && target.x1 > grid.x0 && target.x0 < grid.x1 && target.y1 > grid.y0 && target.y0 < grid.y1) {
@@ -428,36 +481,84 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
       const gx1 = cellIndex(Math.min(target.x1, grid.x1), grid.x0, grid.w, grid.size);
       const gy0 = cellIndex(Math.max(target.y0, grid.y0), grid.y0, grid.h, grid.size);
       const gy1 = cellIndex(Math.min(target.y1, grid.y1), grid.y0, grid.h, grid.size);
-      for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
-        if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
-        for (const index of grid.cells[y * grid.size + x]) {
+      if (!grid.coarseCells && gx0 === gx1 && gy0 === gy1) {
+        const cell = grid.cells[gy0 * grid.size + gx0];
+        candidateVisits += 1 + cell.length;
+        if (candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
+        candList = cell;
+        candLen = cell.length;
+      } else {
+        if (++stamp === 0x7fffffff) { seenStamp.fill(0); stamp = 1; }
+        candBuf.length = 0;
+        for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
           if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
-          candidates.add(index);
-        }
-      }
-      if (grid.coarseCells) {
-        const cx0 = cellIndex(Math.max(target.x0, grid.x0), grid.x0, grid.w, grid.coarseSize);
-        const cx1 = cellIndex(Math.min(target.x1, grid.x1), grid.x0, grid.w, grid.coarseSize);
-        const cy0 = cellIndex(Math.max(target.y0, grid.y0), grid.y0, grid.h, grid.coarseSize);
-        const cy1 = cellIndex(Math.min(target.y1, grid.y1), grid.y0, grid.h, grid.coarseSize);
-        for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) {
-          if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
-          for (const index of grid.coarseCells[y * grid.coarseSize + x]) {
+          const cell = grid.cells[y * grid.size + x];
+          for (let ci = 0; ci < cell.length; ci++) {
             if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
-            candidates.add(index);
+            const index = cell[ci];
+            if (seenStamp[index] !== stamp) { seenStamp[index] = stamp; candBuf.push(index); }
           }
         }
+        if (grid.coarseCells) {
+          const cx0 = cellIndex(Math.max(target.x0, grid.x0), grid.x0, grid.w, grid.coarseSize);
+          const cx1 = cellIndex(Math.min(target.x1, grid.x1), grid.x0, grid.w, grid.coarseSize);
+          const cy0 = cellIndex(Math.max(target.y0, grid.y0), grid.y0, grid.h, grid.coarseSize);
+          const cy1 = cellIndex(Math.min(target.y1, grid.y1), grid.y0, grid.h, grid.coarseSize);
+          for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) {
+            if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
+            const coarseCell: number[] = grid.coarseCells[y * grid.coarseSize + x];
+            for (let ci = 0; ci < coarseCell.length; ci++) {
+              if (++candidateVisits > limits.candidateVisits) fail('BUDGET', 'spatial candidate visit budget exceeded.');
+              const index = coarseCell[ci];
+              if (seenStamp[index] !== stamp) { seenStamp[index] = stamp; candBuf.push(index); }
+            }
+          }
+        }
+        candLen = candBuf.length;
+        if (candLen > 1) candBuf.sort(compareAsc);
       }
     }
-    for (const index of [...candidates].sort((a, b) => triangles[a].index - triangles[b].index)) {
-      const occluder = triangles[index];
+    const tp0x = target.points[0][0], tp0y = target.points[0][1], tz0 = target.z[0], tdu = target.du, tdv = target.dv;
+    for (let ci = 0; ci < candLen; ci++) {
+      const occluder = triangles[candList[ci]];
       if (occluder === target || occluder.color === target.color || occluder.z1 < target.z0 - tolerance || occluder.x0 >= target.x1 || occluder.x1 <= target.x0 || occluder.y0 >= target.y1 || occluder.y1 <= target.y0) continue;
       if (++pairs > limits.trianglePairs) fail('BUDGET', 'triangle-pair visibility budget exceeded.');
       const threshold = occluder.index < target.index ? -tolerance : tolerance;
       spend(3);
-      const footprint = split(occluder.points, point => depth(occluder, point) - depth(target, point) - threshold).inside;
-      if (!footprint.length) continue;
-      const cover = bounds(footprint);
+      const op = occluder.points, op0 = op[0], op1 = op[1], op2 = op[2];
+      const v0 = depth(occluder, op0) - (tz0 + tdu * (op0[0] - tp0x) + tdv * (op0[1] - tp0y)) - threshold;
+      const v1 = depth(occluder, op1) - (tz0 + tdu * (op1[0] - tp0x) + tdv * (op1[1] - tp0y)) - threshold;
+      const v2 = depth(occluder, op2) - (tz0 + tdu * (op2[0] - tp0x) + tdv * (op2[1] - tp0y)) - threshold;
+      if (!Number.isFinite(v0) || !Number.isFinite(v1) || !Number.isFinite(v2)) fail('NUMERIC', 'a clipping depth or half-plane overflowed.');
+      let footprint: XY[];
+      let cover: Bounds;
+      if (v0 < 0 && v1 < 0 && v2 < 0) continue;
+      if (v0 >= 0 && v1 >= 0 && v2 >= 0) {
+        if (polygonAreaSign(op) <= 0) continue;
+        spend(3);
+        footprint = op;
+        cover = occluder;
+      } else {
+        const inside: XY[] = [];
+        const vs0 = v0, vs1 = v1, vs2 = v2;
+        const pts: readonly XY[] = op;
+        const vs: readonly [number, number, number] = [vs0, vs1, vs2];
+        for (let k = 0; k < 3; k++) {
+          const next = k < 2 ? k + 1 : 0;
+          const pa = pts[k], pb = pts[next], av = vs[k], bv = vs[next];
+          const ain = av >= 0, bin = bv >= 0;
+          if (ain) inside.push(pa);
+          if (ain !== bin) {
+            const t = av / (av - bv);
+            const cx = pa[0] + (pb[0] - pa[0]) * t, cy = pa[1] + (pb[1] - pa[1]) * t;
+            if (!Number.isFinite(cx) || !Number.isFinite(cy)) fail('NUMERIC', 'a polygon crossing is not representable.');
+            inside.push([cx, cy]);
+          }
+        }
+        footprint = compact(inside);
+        if (!footprint.length) continue;
+        cover = bounds(footprint);
+      }
       for (const id of pieces.query(cover)) {
         const piece = pieces.get(id);
         spend(1); // Charge every piece visit, including bounds-only rejections.
@@ -534,11 +635,13 @@ export function projectFillVisibility(breps: readonly Brep[], basis: Pick<BrepPr
     const brep = breps[bodyIndex], colors = faceColors[bodyIndex], ids = new Set(brep.faces.map(face => face.id));
     for (const [face, color] of colors) { if (!ids.has(face)) fail('INPUT', `body ${bodyIndex} has no native face ${face}.`); colorOf(color); }
     const { mesh, outward } = preparedMeshFor(brep, segmentsPerQuarter);
-    const projected = Array.from({ length: mesh.positions.length / 3 }, (_, index): [number, number, number] => {
-      const x = mesh.positions[index * 3], y = mesh.positions[index * 3 + 1], z = mesh.positions[index * 3 + 2];
-      const dot = (vector: readonly number[]) => x * vector[0] + y * vector[1] + z * vector[2];
-      return [dot(basis.right), dot(basis.up), dot(basis.toward)];
-    });
+    const pos = mesh.positions, vertCount = pos.length / 3;
+    const r0 = r[0], r1 = r[1], r2 = r[2], u0 = u[0], u1 = u[1], u2 = u[2], t0 = t[0], t1 = t[1], t2 = t[2];
+    const projected: [number, number, number][] = new Array(vertCount);
+    for (let index = 0, o = 0; index < vertCount; index++, o += 3) {
+      const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+      projected[index] = [x * r0 + y * r1 + z * r2, x * u0 + y * u1 + z * u2, x * t0 + y * t1 + z * t2];
+    }
     const nativeFrontOnly = rightHanded && colors.size > 0 && outward;
     // On a verified closed outward solid whose faces all share one uniform color (or are
     // uniformly unselected), every strictly back-facing triangle is strictly behind a same-color
