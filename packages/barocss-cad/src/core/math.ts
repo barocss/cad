@@ -650,19 +650,53 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
       startV = sv; hintV = sv + dv; lastV = v; keptV = true;
     }
     const su = startU, sv = startV;
+    const rowStride = nv * 4, base = (su * nv + sv) * 4;
     if (!rational) {
       let x = 0, y = 0, z = 0, ux = 0, uy = 0, uz = 0, vx = 0, vy = 0, vz = 0;
-      for (let i = 0; i <= du; i++) {
-        let rx = 0, ry = 0, rz = 0, rvx = 0, rvy = 0, rvz = 0;
-        for (let j = 0, o = ((su + i) * nv + sv) * 4; j <= dv; j++, o += 4) {
-          const bvj = bv[j], dbvj = dbv[j], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-          rx += bvj * px; ry += bvj * py; rz += bvj * pz;
-          rvx += dbvj * px; rvy += dbvj * py; rvz += dbvj * pz;
+      if (dv === 1) {
+        const bv0 = bv[0], bv1 = bv[1], dbv0 = dbv[0], dbv1 = dbv[1];
+        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+          let px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+          let rx = bv0 * px, ry = bv0 * py, rz = bv0 * pz;
+          let rvx = dbv0 * px, rvy = dbv0 * py, rvz = dbv0 * pz;
+          px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
+          rx += bv1 * px; ry += bv1 * py; rz += bv1 * pz;
+          rvx += dbv1 * px; rvy += dbv1 * py; rvz += dbv1 * pz;
+          const bui = bu[i], dbui = dbu[i];
+          x += bui * rx; y += bui * ry; z += bui * rz;
+          ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+          vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
         }
-        const bui = bu[i], dbui = dbu[i];
-        x += bui * rx; y += bui * ry; z += bui * rz;
-        ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-        vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+      } else if (dv === 2) {
+        const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], dbv0 = dbv[0], dbv1 = dbv[1], dbv2 = dbv[2];
+        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+          let px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+          let rx = bv0 * px, ry = bv0 * py, rz = bv0 * pz;
+          let rvx = dbv0 * px, rvy = dbv0 * py, rvz = dbv0 * pz;
+          px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
+          rx += bv1 * px; ry += bv1 * py; rz += bv1 * pz;
+          rvx += dbv1 * px; rvy += dbv1 * py; rvz += dbv1 * pz;
+          px = pw[o + 9]; py = pw[o + 10]; pz = pw[o + 11];
+          rx += bv2 * px; ry += bv2 * py; rz += bv2 * pz;
+          rvx += dbv2 * px; rvy += dbv2 * py; rvz += dbv2 * pz;
+          const bui = bu[i], dbui = dbu[i];
+          x += bui * rx; y += bui * ry; z += bui * rz;
+          ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+          vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+        }
+      } else {
+        for (let i = 0, row = base; i <= du; i++, row += rowStride) {
+          let rx = 0, ry = 0, rz = 0, rvx = 0, rvy = 0, rvz = 0;
+          for (let j = 0, o = row; j <= dv; j++, o += 4) {
+            const bvj = bv[j], dbvj = dbv[j], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+            rx += bvj * px; ry += bvj * py; rz += bvj * pz;
+            rvx += dbvj * px; rvy += dbvj * py; rvz += dbvj * pz;
+          }
+          const bui = bu[i], dbui = dbu[i];
+          x += bui * rx; y += bui * ry; z += bui * rz;
+          ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+          vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+        }
       }
       if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) throw new Error('Evaluated coordinates must be finite');
       if (!(Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) && Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz))) return false;
@@ -674,18 +708,56 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
     let weight = 0, x = 0, y = 0, z = 0;
     let wu = 0, ux = 0, uy = 0, uz = 0;
     let wv = 0, vx = 0, vy = 0, vz = 0;
-    for (let i = 0; i <= du; i++) {
-      let rw = 0, rx = 0, ry = 0, rz = 0, rvw = 0, rvx = 0, rvy = 0, rvz = 0;
-      for (let j = 0, o = ((su + i) * nv + sv) * 4; j <= dv; j++, o += 4) {
-        const w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-        const fw = bv[j] * w, dw = dbv[j] * w;
+    if (dv === 1) {
+      const bv0 = bv[0], bv1 = bv[1], dbv0 = dbv[0], dbv1 = dbv[1];
+      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+        let w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+        let fw = bv0 * w, dw = dbv0 * w;
+        let rw = fw, rx = fw * px, ry = fw * py, rz = fw * pz;
+        let rvw = dw, rvx = dw * px, rvy = dw * py, rvz = dw * pz;
+        w = pw[o + 4]; px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
+        fw = bv1 * w; dw = dbv1 * w;
         rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
         rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
+        const bui = bu[i], dbui = dbu[i];
+        weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
+        wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+        wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
       }
-      const bui = bu[i], dbui = dbu[i];
-      weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
-      wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-      wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+    } else if (dv === 2) {
+      const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], dbv0 = dbv[0], dbv1 = dbv[1], dbv2 = dbv[2];
+      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+        let w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+        let fw = bv0 * w, dw = dbv0 * w;
+        let rw = fw, rx = fw * px, ry = fw * py, rz = fw * pz;
+        let rvw = dw, rvx = dw * px, rvy = dw * py, rvz = dw * pz;
+        w = pw[o + 4]; px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
+        fw = bv1 * w; dw = dbv1 * w;
+        rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
+        rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
+        w = pw[o + 8]; px = pw[o + 9]; py = pw[o + 10]; pz = pw[o + 11];
+        fw = bv2 * w; dw = dbv2 * w;
+        rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
+        rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
+        const bui = bu[i], dbui = dbu[i];
+        weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
+        wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+        wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+      }
+    } else {
+      for (let i = 0, row = base; i <= du; i++, row += rowStride) {
+        let rw = 0, rx = 0, ry = 0, rz = 0, rvw = 0, rvx = 0, rvy = 0, rvz = 0;
+        for (let j = 0, o = row; j <= dv; j++, o += 4) {
+          const w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+          const fw = bv[j] * w, dw = dbv[j] * w;
+          rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
+          rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
+        }
+        const bui = bu[i], dbui = dbu[i];
+        weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
+        wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+        wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+      }
     }
     if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
     const px = x / weight, py = y / weight, pz = z / weight;
@@ -725,9 +797,10 @@ function parameterAt(left: number, right: number, index: number, count: number):
 export function sampleCurve(curve: Curve, count: number): CurveSample[] {
   sampleCount(count);
   const [left, right] = curveDomain(curve);
+  const ev = curveEvaluator(curve);
   return Array.from({ length: count }, (_, index) => {
     const parameter = parameterAt(left, right, index, count);
-    return { parameter, point: curvePoint(curve, parameter) };
+    return { parameter, point: ev(parameter) };
   });
 }
 
@@ -737,11 +810,16 @@ export function sampleSurface(surface: Surface, countU: number, countV: number):
   sampleCount(countV);
   requireValue(countU * countV <= MAX_SAMPLES, 'Surface sample count must not exceed 4096');
   const domain = surfaceDomain(surface);
+  const [u0, u1] = domain.u;
+  const [v0, v1] = domain.v;
+  const evInto = surfaceEvaluatorInto(surface);
+  const tmp = new Float64Array(3);
   return Array.from({ length: countU }, (_, i) => {
-    const u = parameterAt(domain.u[0], domain.u[1], i, countU);
+    const u = parameterAt(u0, u1, i, countU);
     return Array.from({ length: countV }, (_, j) => {
-      const v = parameterAt(domain.v[0], domain.v[1], j, countV);
-      return { u, v, point: surfacePoint(surface, u, v) };
+      const v = parameterAt(v0, v1, j, countV);
+      evInto(u, v, tmp);
+      return { u, v, point: [tmp[0], tmp[1], tmp[2]] };
     });
   });
 }
