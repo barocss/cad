@@ -2222,11 +2222,12 @@ const wrapped = part('Wrapped cylinder')
 const doc = wrapped.doc;
 ```
 
-This supports one rectangle on an original upright cylinder centered on the world Z axis.
-Original UV must satisfy `0 < u0 < u1 < 0.5` and `0 < v0 < v1 < 1`; height must equal the
-source radius. Mass comes from the evaluated closed reference. Literal stored-coefficient
-closure/mass and native-SI accuracy are not certified. Further consuming features refuse.
-Reopening the recipe rebuilds its provider; a copied output cannot supply mass authority.
+This supports one rectangle on an original upright cylinder at any XY center.
+Original UV must satisfy `0 < u0 < u1 < 0.5` and `0 < v0 < v1 < 1`; height can be any positive
+value within the modeling range. Mass comes from the evaluated closed reference. Literal
+stored-coefficient closure/mass and native-SI accuracy are not certified. Downstream features
+can consume the resulting solid. Reopening the recipe rebuilds its provider; a copied output
+cannot supply mass authority.
 See the [Studio flow and remaining limits](/studio/features#cylindrical-wrap).
 
 ## Solid lofts with a copied guide

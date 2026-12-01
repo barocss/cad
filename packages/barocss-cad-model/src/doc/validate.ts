@@ -107,7 +107,7 @@ export function bandSurfaceNodeProblem(input: unknown, nodes: readonly ModelNode
   return null;
 }
 
-/** Structural admission; the kernel proves source identity, native margins and fixed radial height. */
+/** Structural admission; the kernel proves source identity, native margins and radial height bounds. */
 export function cylindricalWrapNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
   if (!textRecord(input) || input.kind !== 'cylindrical-wrap') return 'Cylindrical wrap: a rectangle modifier is required.';
   const allowed = new Set(['kind', 'parent', 'faces', 'rectangle', 'height', ...NODE_EXTRA_FIELDS]);
@@ -119,7 +119,7 @@ export function cylindricalWrapNodeProblem(input: unknown, parameters: Readonly<
   if (!textRecord(r) || Object.keys(r).sort().join(',') !== 'u,v' || !Array.isArray(r.u) || !Array.isArray(r.v) || r.u.length !== 2 || r.v.length !== 2 || [...r.u, ...r.v].some(x => typeof x !== 'number' || !Number.isFinite(x))) return 'Cylindrical wrap: rectangle needs finite native u and v intervals.';
   if (!(0 < r.u[0] && r.u[0] < r.u[1] && r.u[1] < 0.5 && 0 < r.v[0] && r.v[0] < r.v[1] && r.v[1] < 1)) return 'Cylindrical wrap: require 0 < u0 < u1 < 0.5 and 0 < v0 < v1 < 1.';
   const h = textDimension(input.height, parameters);
-  if (h === null || h <= 0) return 'Cylindrical wrap: height must resolve to a positive native length equal to the source radius.';
+  if (h === null || h <= 0) return 'Cylindrical wrap: height must resolve to a positive native length.';
   if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Cylindrical wrap: the authored feature id is invalid.';
   if (input.suppressed !== undefined && input.suppressed !== true) return 'Cylindrical wrap: suppressed, when present, must be true.';
   if (input.bought !== undefined && typeof input.bought !== 'boolean') return 'Cylindrical wrap: bought must be boolean.';

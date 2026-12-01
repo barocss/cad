@@ -1119,12 +1119,12 @@ try {
     assert.match(await page.locator('.hud').innerText(), /first native quarter/);
     await field('U start (native)').fill('0.1'); await field('U end (native)').fill('0.4');
     await field('V start (native)').fill('0.2'); await field('V end (native)').fill('0.7');
-    await field('Height (must equal radius)').fill('10'); await field('Height (must equal radius)').blur(); await hudReady();
+    await field('Height').fill('10'); await field('Height').blur(); await hudReady();
     await page.waitForFunction(() => document.querySelector('.hud .status')?.textContent === 'preview', null, { timeout: 30000 }); await iso(); await snap('cylindrical-wrap-preview');
-    await field('Height (must equal radius)').fill('9'); await field('Height (must equal radius)').blur(); await hudReady();
+    await field('Height').fill('0'); await field('Height').blur(); await hudReady();
     await page.waitForFunction(() => document.querySelector('.hud .status')?.textContent !== 'preview');
     assert.deepEqual((await doc()).nodes, base.nodes); assert.equal(await page.locator('.hud button', { hasText: 'Apply' }).isDisabled(), true);
-    await field('Height (must equal radius)').fill('10'); await field('Height (must equal radius)').blur(); await hudReady();
+    await field('Height').fill('10'); await field('Height').blur(); await hudReady();
     await page.waitForFunction(() => document.querySelector('.hud .status')?.textContent === 'preview', null, { timeout: 30000 });
     await page.locator('.hud button', { hasText: 'Apply' }).click();
     await page.waitForFunction(() => window.__studioDoc.nodes.at(-1)?.kind === 'cylindrical-wrap' && window.__studioFresh === true); await idle();

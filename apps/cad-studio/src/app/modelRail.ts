@@ -43,11 +43,11 @@ export function contextualModelCommand(ctx: Ctx, current: boolean) {
   if (!edges.length && faces.length === 1) {
     const face = faces[0];
     const body = ctx.bodies[face.body];
-    if (body && !body.cylindricalWrap && body.mesh.faces[face.face] && hole.available(ctx).ok) return hole;
+    if (body && body.mesh.faces[face.face] && hole.available(ctx).ok) return hole;
   }
   if (!faces.length && edges.length) {
     const body = ctx.bodies[edges[0].body];
-    if (body && body.family !== 'faceted' && !body.band && !body.cylindricalWrap && body.role !== 'infill'
+    if (body && body.family !== 'faceted' && !body.band && body.role !== 'infill'
       && edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])
       && fillet.available(ctx).ok) return fillet;
   }
@@ -79,7 +79,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     const body = ctx.bodies[face.body];
     if (!body || !body.mesh.faces[face.face]) return [];
     pushIfAvailable(sketch, 'Sketch');
-    if (!body.cylindricalWrap) pushIfAvailable(hole, 'Hole');
+    pushIfAvailable(hole, 'Hole');
     pushIfAvailable(offsetFace, 'Offset');
     pushIfAvailable(shell, 'Shell');
     return chips;
@@ -88,7 +88,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   // Edge(s) selected -> Fillet, Chamfer
   if (!faces.length && !bodies.length && edges.length > 0) {
     const body = ctx.bodies[edges[0].body];
-    if (!body || body.family === 'faceted' || body.band || body.cylindricalWrap || body.role === 'infill') return [];
+    if (!body || body.family === 'faceted' || body.band || body.role === 'infill') return [];
     if (!edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])) return [];
     pushIfAvailable(fillet, 'Fillet');
     pushIfAvailable(chamfer, 'Chamfer');

@@ -9,11 +9,11 @@ import type { Command, Ctx, Field, Values } from './commands';
 
 type Wrap = Extract<ModelNode, { kind: 'cylindrical-wrap' }>;
 const KEYS = new Set(['u0', 'u1', 'v0', 'v1', 'height']);
-const HINT = "One rectangle on the selected cylinder's original +Y half, first native quarter. 0 < U start < U end < 0.5; 0 < V start < V end < 1. Height must equal the cylinder radius. No text or holes.";
+const HINT = "One rectangle on the selected cylinder's original +Y half, first native quarter. 0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range. No text or holes.";
 function regionSteps(): { label: string; text: string; done: boolean }[] {
   return [
     { label: 'Region', text: 'Original +Y half, first native quarter', done: true },
-    { label: 'Limits', text: '0 < U start < U end < 0.5; 0 < V start < V end < 1. Height must equal the cylinder radius. One rectangle only; no text or holes.', done: true },
+    { label: 'Limits', text: '0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range. One rectangle only; no text or holes.', done: true },
   ];
 }
 function picked(ctx: Ctx) {
@@ -28,7 +28,7 @@ function fields(): Field[] {
     { key: 'u1', label: 'U end (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
     { key: 'v0', label: 'V start (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
     { key: 'v1', label: 'V end (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
-    { key: 'height', label: 'Height (must equal radius)', kind: 'mm', min: 0, max: 10000 },
+    { key: 'height', label: 'Height', kind: 'mm', min: 0, max: 10000 },
   ];
 }
 function numberValue(value: number | string | undefined, key: string): number {
