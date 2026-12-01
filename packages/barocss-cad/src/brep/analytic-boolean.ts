@@ -34,7 +34,7 @@ import { evaluateCurve, curveDomain, curveEvaluator, validateCurve } from '../co
 import { catmullRom, chainNeighbours, surfaceIsoclines } from '../nurbs/surfaces/surface-isocline.js';
 import { chainCurve, intersectPatches, SurfaceIntersectionError, type IntersectionChain, type Patch } from '../intersect/surface-intersection.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
-import { booleanTolerancesFromBase, booleanTolerancesMM, geometryScaleMM, type BooleanTolerances } from '../numeric-policy.js';
+import { booleanTolerancesFromBase, booleanTolerancesMM, geometryScaleMM, linearToleranceMM, type BooleanTolerances } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { Bvh2, Bvh3, hashCell3, SpatialHash3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
@@ -168,14 +168,21 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
     if (k < inner.length && Math.abs(inner[k] - u) <= 1e-9) { F.push(inner[k]); isBreak.push(true); k++; continue; }
     F.push(u); isBreak.push(false);
   }
-  let table: { p: XY[]; data: Float64Array; Farr: Float64Array; uniform: boolean } | null | false = null, n = F.length - 1, lastA = 0;
+  let table: { p: XY[]; data: Float64Array; Farr: Float64Array; uniform: boolean; exactMask: Uint8Array | null } | null | false = null, n = F.length - 1, lastA = 0;
   const build = () => {
     // (Beside a pole the map turns fast — much of a turn of u where a curve passes a ball's pole 0.02 mm off, between two
     // of the 128 samples — and the Hermite pieces overshoot there, a loop in the domain. Samples are added where the curve
     // passes nearer a pole than twice their spacing. L4 fuzz 20261024 #138, D250.)
     if (s.poles.length) { nearPoles(F, isBreak, s.poles, at3, t0, span, s.size); n = F.length - 1; }
-    const p: XY[] = [], dl: (XY | null)[] = [], dr: (XY | null)[] = [];
+    const p: XY[] = [], P3s: P3[] = [], dl: (XY | null)[] = [], dr: (XY | null)[] = [];
     const lo = Math.min(t0, t1), hi = Math.max(t0, t1);
+    const fit3dTol = 10 * linearToleranceMM(s.size);
+    const uMin = Math.min(s.U[0] * s.ku, s.U[1] * s.ku), uMax = Math.max(s.U[0] * s.ku, s.U[1] * s.ku);
+    const vMin = Math.min(s.V[0] * s.kv, s.V[1] * s.kv), vMax = Math.max(s.V[0] * s.kv, s.V[1] * s.kv);
+    const domainPad = 1e-12 * (s.size + 1);
+    const inDomain = (ux: number, vx: number): boolean => ux >= uMin - domainPad && ux <= uMax + domainPad && vx >= vMin - domainPad && vx <= vMax + domainPad;
+    const poleReach = 1e-3 * (s.size + 1);
+    const eval3 = (ux: number, vx: number): P3 => s.ev(Math.min(s.U[1], Math.max(s.U[0], ux / s.ku)), Math.min(s.V[1], Math.max(s.V[0], vx / s.kv)));
     /**
      * The domain rate of the curve for its tangent dP at the domain point q (null where the Jacobian is singular). `toward`:
      * the side of the domain the curve leaves q into, the surface's derivatives taken on that side (across a C0 knot line of
@@ -205,25 +212,63 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       const r1 = su0 * dP[0] + su1 * dP[1] + su2 * dP[2], r2 = sv0 * dP[0] + sv1 * dP[1] + sv2 * dP[2];
       return [(r1 * g22 - r2 * g12) / det * s.ku, (g11 * r2 - g12 * r1) / det * s.kv];
     };
-    for (let i = 0; i <= n; i++) {
-      const x = t0 + span * F[i], q = exact(x), P = at3(x);
-      p.push(q);
-      // At a pole the map's derivative comes from the neighbouring samples (below).
-      if (s.poles.some(o => len(sub(P, o.point)) <= 1e-6 * (s.size + 1))) { dl.push(null); dr.push(null); continue; }
-      const h = 1e-6 * span;
-      if (isBreak[i]) {
-        // Either side's tangent by a one-sided second-order difference, within that side's piece.
-        const side = (sg: 1 | -1): XY | null => {
-          const a = at3(x + sg * h), b = at3(x + sg * 2 * h), qa = exact(x + sg * 2 * h);
-          return rate(q, scale(add(scale(P, -3), sub(scale(a, 4), b)), 1 / (2 * sg * h)), [qa[0] - q[0], qa[1] - q[1]]);
-        };
-        dl.push(side(-1)); dr.push(side(1));
-        continue;
+    const sampleInto = (frac: number, brk: boolean, idx: number): void => {
+      const x = t0 + span * frac, q = exact(x), P = at3(x);
+      let l: XY | null = null, r: XY | null = null;
+      if (!s.poles.some(o => len(sub(P, o.point)) <= 1e-6 * (s.size + 1))) {
+        const h = 1e-6 * span;
+        if (brk) {
+          const side = (sg: 1 | -1): XY | null => {
+            const a = at3(x + sg * h), b = at3(x + sg * 2 * h), qa = exact(x + sg * 2 * h);
+            return rate(q, scale(add(scale(P, -3), sub(scale(a, 4), b)), 1 / (2 * sg * h)), [qa[0] - q[0], qa[1] - q[1]]);
+          };
+          l = side(-1); r = side(1);
+        } else {
+          const xa = Math.max(lo, Math.min(hi, x - h)), xb = Math.max(lo, Math.min(hi, x + h));
+          const d = rate(q, scale(sub(at3(xb), at3(xa)), 1 / (xb - xa)));
+          l = d; r = d;
+        }
       }
-      const xa = Math.max(lo, Math.min(hi, x - h)), xb = Math.max(lo, Math.min(hi, x + h));
-      const d = rate(q, scale(sub(at3(xb), at3(xa)), 1 / (xb - xa)));
-      dl.push(d); dr.push(d);
+      if (idx >= p.length) {
+        p.push(q); P3s.push(P); dl.push(l); dr.push(r);
+      } else {
+        F.splice(idx, 0, frac); isBreak.splice(idx, 0, brk);
+        p.splice(idx, 0, q); P3s.splice(idx, 0, P); dl.splice(idx, 0, l); dr.splice(idx, 0, r);
+      }
+    };
+    for (let i = 0; i <= n; i++) sampleInto(F[i], isBreak[i], i);
+    const intervalOvershoots = (p0: XY, r0: XY, p1: XY, l1: XY, H: number, P0: P3, P1: P3, xm: number): boolean => {
+      if (!inDomain(p0[0], p0[1]) || !inDomain(p1[0], p1[1])) return false;
+      if (s.poles.length) {
+        const Pm = at3(xm);
+        for (const o of s.poles) {
+          if (len(sub(P0, o.point)) <= poleReach || len(sub(P1, o.point)) <= poleReach || len(sub(Pm, o.point)) <= poleReach) return false;
+        }
+      }
+      const qm0 = 0.5 * (p0[0] + p1[0]) + 0.125 * (r0[0] - l1[0]) * H;
+      const qm1 = 0.5 * (p0[1] + p1[1]) + 0.125 * (r0[1] - l1[1]) * H;
+      if (!inDomain(qm0, qm1)) return true;
+      if (!inDomain(p0[0] + r0[0] * H / 3, p0[1] + r0[1] * H / 3) || !inDomain(p1[0] - l1[0] * H / 3, p1[1] - l1[1] * H / 3)) return true;
+      const dp0 = p1[0] - p0[0], dp1 = p1[1] - p0[1];
+      const tolU = 0.5 * Math.abs(dp0) + 1e-3 * (Math.abs(uMax - uMin) + 1);
+      const tolV = 0.5 * Math.abs(dp1) + 1e-3 * (Math.abs(vMax - vMin) + 1);
+      const skewed = Math.abs(r0[0] * H - dp0) > tolU || Math.abs(l1[0] * H - dp0) > tolU
+        || Math.abs(r0[1] * H - dp1) > tolV || Math.abs(l1[1] * H - dp1) > tolV;
+      return skewed && len(sub(eval3(qm0, qm1), at3(xm))) > fit3dTol;
+    };
+    // Adaptively subdivide non-pole interior intervals where steep inverse Jacobians cause Hermite overshoot or 3D error.
+    for (let i = 0; i + 1 < F.length;) {
+      const hFrac = F[i + 1] - F[i], H = hFrac * span, r0 = dr[i], l1 = dl[i + 1];
+      if (hFrac > 1 / 32768 && F.length < 2048 && r0 && l1) {
+        const fm = 0.5 * (F[i] + F[i + 1]);
+        if (intervalOvershoots(p[i], r0, p[i + 1], l1, H, P3s[i], P3s[i + 1], t0 + span * fm)) {
+          sampleInto(fm, false, i + 1);
+          continue;
+        }
+      }
+      i++;
     }
+    n = F.length - 1;
     // Second-order one-sided differences over the (uneven) samples where the Jacobian is singular.
     const fill = (d: (XY | null)[]): XY[] | false => {
       const out: XY[] = [];
@@ -238,6 +283,14 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
     };
     const L = fill(dl), R = fill(dr);
     if (!L || !R) return false;
+    let exactMask: Uint8Array | null = null;
+    for (let i = 0; i < n; i++) {
+      const H = (F[i + 1] - F[i]) * span;
+      if (intervalOvershoots(p[i], R[i], p[i + 1], L[i + 1], H, P3s[i], P3s[i + 1], t0 + span * 0.5 * (F[i] + F[i + 1]))) {
+        exactMask ??= new Uint8Array(n);
+        exactMask[i] = 1;
+      }
+    }
     const data = new Float64Array((n + 1) * 6);
     for (let i = 0, o = 0; i <= n; i++, o += 6) {
       data[o] = p[i][0]; data[o + 1] = p[i][1];
@@ -245,7 +298,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       data[o + 4] = R[i][0]; data[o + 5] = R[i][1];
     }
     const Farr = Float64Array.from(F);
-    return { p, data, Farr, uniform: inner.length === 0 && n === N };
+    return { p, data, Farr, uniform: inner.length === 0 && n === N, exactMask };
   };
   return x => {
     if (table === null) table = build();
@@ -271,6 +324,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
     const fa = Farr[a], h = Farr[b] - fa, u = (f - fa) / h;
     if (u <= 0) return table.p[a];
     if (u >= 1) return table.p[b];
+    if (table.exactMask && table.exactMask[a]) return exact(x);
     const u2 = u * u, u3 = u2 * u, H = h * span;
     const h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * H, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * H;
     const d = table.data, oa = a * 6, ob = b * 6;

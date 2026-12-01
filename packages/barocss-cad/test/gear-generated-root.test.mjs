@@ -233,3 +233,44 @@ test('STEP out and back: the same volume, the fillets\' names', () => {
   close(brepMassProperties(back, 1).volume, brepMassProperties(brep, 1).volume, 1e-6 * brepMassProperties(brep, 1).volume, 'round trip');
   assert.ok(back.faces.some(f => f.name === 'g.filletL#1') && back.faces.some(f => f.name === 'g.filletR#16'));
 });
+
+test('issue #1166: horizontal, off-center, oblique, tight-base-circle, and undercut helical splits of spur-gear@1 pass strict B-rep validation and STEP round-trip', () => {
+  const doc = D([
+    { id: 'g', kind: 'spur-gear', module: 2, teeth: 16, faceWidth: 10, bore: 8, center: [0, 0], generator: 'spur-gear@1' },
+    { id: 's', kind: 'split', target: 'g', axis: 'z', at: 5 },
+  ]);
+  const snap = evaluateCadPart(doc);
+  const halves = [outputOf(snap, 's/0').brep, outputOf(snap, 's/1').brep];
+  for (const half of halves) {
+    const rep = checkBrep(half, { strict: true });
+    assert.ok(rep.valid, rep.issues.join('\n'));
+    const vol = brepMassProperties(half, 1).volume;
+    close(vol, 3686.4035, 0.05, 'split half volume');
+    const back = importStep(exportStep([half], { name: 'split_half' }));
+    const stepRep = checkBrep(back, { strict: true });
+    assert.ok(stepRep.valid, stepRep.issues.join('\n'));
+    close(brepMassProperties(back, 1).volume, vol, 1e-6 * vol, 'split half STEP round trip');
+  }
+  close(brepMassProperties(halves[0], 1).volume, brepMassProperties(halves[1], 1).volume, 1e-6, 'equal halves');
+
+  const variants = [
+    ['z=17 split z=5', { kind: 'spur-gear', module: 2, teeth: 17, faceWidth: 10, bore: 8, center: [0, 0], generator: 'spur-gear@1' }, { axis: 'z', at: 5 }],
+    ['z=12 split z=5', { kind: 'spur-gear', module: 2, teeth: 12, faceWidth: 10, bore: 8, center: [0, 0], generator: 'spur-gear@1' }, { axis: 'z', at: 5 }],
+    ['z=16 split z=3', { kind: 'spur-gear', module: 2, teeth: 16, faceWidth: 10, bore: 8, center: [0, 0], generator: 'spur-gear@1' }, { axis: 'z', at: 3 }],
+    ['z=16 oblique split', { kind: 'spur-gear', module: 2, teeth: 16, faceWidth: 10, bore: 8, center: [0, 0], generator: 'spur-gear@1' }, { normal: [0.1, 0, 1], at: 5 }],
+    ['helical z=16 split z=5', { kind: 'spur-gear', normalModule: 2, helixAngle: 15, hand: 'right', teeth: 16, faceWidth: 10, bore: 8, center: [0, 0], generator: 'spur-gear@1' }, { axis: 'z', at: 5 }],
+  ];
+  for (const [label, gearSpec, splitSpec] of variants) {
+    const whole = evaluateCadPart(D([{ id: 'g', ...gearSpec }]));
+    const wholeVol = brepMassProperties(outputOf(whole, 'g').brep, 1).volume;
+    const out = evaluateCadPart(D([{ id: 'g', ...gearSpec }, { id: 's', kind: 'split', target: 'g', ...splitSpec }]));
+    const pieces = [outputOf(out, 's/0').brep, outputOf(out, 's/1').brep];
+    let sumVol = 0;
+    for (const piece of pieces) {
+      const rep = checkBrep(piece, { strict: true });
+      assert.ok(rep.valid, `${label}: ${rep.issues.join('\n')}`);
+      sumVol += brepMassProperties(piece, 1).volume;
+    }
+    close(sumVol, wholeVol, 1e-4 * wholeVol, `${label} total volume`);
+  }
+});

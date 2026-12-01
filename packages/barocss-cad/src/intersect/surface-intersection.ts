@@ -7,6 +7,7 @@ import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
+import { linearToleranceMM } from '../numeric-policy.js';
 
 type XY = [number, number];
 export interface Patch {
@@ -707,8 +708,9 @@ export function intersectPatches(A: Patch, B: Patch, options: {
 /**
  * A chain as a C¹ curve on t ∈ [0, 1] (cubic Hermite between consecutive points, by chord length).
  * With the two patches, every chain step is first subdivided in four by points corrected onto both
- * surfaces (in the plane normal to the curve), with their tangents: the interpolant then deviates
- * from the intersection by about (step / 4)⁴ κ³ / 384, far below tolerance, at no cost per evaluation.
+ * surfaces (in the plane normal to the curve), with their tangents, and any sub-interval whose
+ * Hermite midpoint deviates past the linear modeling tolerance is adaptively refined onto both
+ * surfaces (e.g. near an involute's base circle where curvature spikes).
  */
 export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; readonly B: Patch }): (t: number) => Point {
   const close = <T>(xs: readonly T[]) => chain.closed ? [...xs, xs[0]] : [...xs];
@@ -721,9 +723,44 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       dx: add(add(scale(P[i], g00 / d), scale(T[i], g10)), add(scale(P[i + 1], g01 / d), scale(T[i + 1], g11))) };
   };
   if (on) {
+    let modelScale = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      modelScale = Math.max(modelScale, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+    }
+    const fitTol = 10 * linearToleranceMM(modelScale);
     const uvA = close(chain.uvA), uvB = close(chain.uvB), P: Point[] = [pts[0]], T: Point[] = [tans[0]];
+    const refine = (x0: Point, t0: Point, a0: XY, b0: XY, x1: Point, t1: Point, a1: XY, b1: XY, depth: number): void => {
+      const d = len(sub(x1, x0));
+      if (d <= fitTol || depth >= 8) { P.push(x1); T.push(t1); return; }
+      const turn = dot(t0, t1);
+      const { x, dx } = hermite([x0, x1], [t0, t1], 0, d, 0.5);
+      const dir = unit(dx);
+      if (turn > 0.999999 && len(sub(dir, t0)) < 1e-4) { P.push(x1); T.push(t1); return; }
+      const seedA: XY = [(a0[0] + a1[0]) * 0.5, (a0[1] + a1[1]) * 0.5];
+      const seedB: XY = [(b0[0] + b1[0]) * 0.5, (b0[1] + b1[1]) * 0.5];
+      let r = onBoth(on.A, on.B, project(on.A, x, seedA), project(on.B, x, seedB), { o: x, n: dir });
+      if (!r || !nearBox(on.A, r.pa) || !nearBox(on.B, r.pb)) {
+        r = onBoth(on.A, on.B, project(on.A, x, a0), project(on.B, x, b0), { o: x, n: dir });
+      }
+      if (r && len(sub(r.x, x)) < d * 0.5 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
+        const c = cross(normalOf(on.A, r.pa), normalOf(on.B, r.pb));
+        const cl = len(c);
+        // Skip near-tangent intersections (small |nA x nB|) where onBoth across branches shifts cusps;
+        // enter adaptive refinement only past 3 * baseTol (leaving mild arcs untouched), then refine to baseTol.
+        if (len(sub(r.x, x)) > (depth === 0 ? 3 * fitTol : fitTol) && cl > 0.05) {
+          const rt = scale(c, 1 / cl);
+          const tMid = dot(rt, dir) < 0 ? scale(rt, -1) : rt;
+          refine(x0, t0, a0, b0, r.x, tMid, r.pa, r.pb, depth + 1);
+          refine(r.x, tMid, r.pa, r.pb, x1, t1, a1, b1, depth + 1);
+          return;
+        }
+      }
+      P.push(x1); T.push(t1);
+    };
     for (let i = 0; i + 1 < pts.length; i++) {
       const d = len(sub(pts[i + 1], pts[i])) || 1;
+      const subs: { x: Point; t: Point; a: XY; b: XY }[] = [{ x: pts[i], t: tans[i], a: uvA[i], b: uvB[i] }];
       for (let j = 1; j < 4; j++) {
         const { x, dx } = hermite(pts, tans, i, d, j / 4), k = j < 2 ? i : i + 1, dir = unit(dx);
         const r = onBoth(on.A, on.B, project(on.A, x, uvA[k]), project(on.B, x, uvB[k]), { o: x, n: dir });
@@ -731,10 +768,14 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
         // −21091 and the point found lay on the surface's extension, 1.2e-5 mm off the ball. L4 fuzz 110, D235.)
         if (r && len(sub(r.x, x)) < d / 4 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
           const t = unit(cross(normalOf(on.A, r.pa), normalOf(on.B, r.pb)));
-          P.push(r.x); T.push(dot(t, dir) < 0 ? scale(t, -1) : t);
+          subs.push({ x: r.x, t: dot(t, dir) < 0 ? scale(t, -1) : t, a: r.pa, b: r.pb });
         }
       }
-      P.push(pts[i + 1]); T.push(tans[i + 1]);
+      subs.push({ x: pts[i + 1], t: tans[i + 1], a: uvA[i + 1], b: uvB[i + 1] });
+      for (let sIdx = 0; sIdx + 1 < subs.length; sIdx++) {
+        const a = subs[sIdx], b = subs[sIdx + 1];
+        refine(a.x, a.t, a.a, a.b, b.x, b.t, b.a, b.b, 0);
+      }
     }
     pts = P; tans = T;
   }
