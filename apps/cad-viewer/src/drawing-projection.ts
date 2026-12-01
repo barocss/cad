@@ -63,7 +63,7 @@ export function viewerStateToProjectionItems(state: ViewerState | null): Project
         modelId: entry.modelId,
         surfaceId: entry.packet.surfaceId,
       };
-      if (visibleKeys.size > 0 && !visibleKeys.has(refKey(ref))) continue;
+      if (!visibleKeys.has(refKey(ref))) continue;
       const id = `${entry.modelId}:${entry.packet.surfaceId}`;
       if (seenIds.has(id)) continue;
       seenIds.add(id);
