@@ -46,12 +46,12 @@ export function boundParameters(nodes: readonly ModelNode[], picked: readonly nu
 /** Sketch nodes no later node uses: the profiles waiting for a feature. */
 export function unusedSketches(nodes: readonly ModelNode[], includeRegionSources = false): number[] {
   const used = new Set(nodes.flatMap(node => includeRegionSources && node.kind === 'region-extrude' ? [] : parentsOf(node)));
-  return nodes.flatMap((n, i) => (n.kind === 'sketch' || n.kind === 'driven-sketch') && !used.has(i) ? [i] : []);
+  return nodes.flatMap((n, i) => (n.kind === 'sketch' || n.kind === 'driven-sketch' || n.kind === 'fit-mesh-section') && !used.has(i) ? [i] : []);
 }
 /** The sketches a profile command works on: the picked ones, else the newest unused one. */
 export function pickedSketches(nodes: readonly ModelNode[], picked: readonly number[] | undefined): number[] {
   const free = unusedSketches(nodes);
-  if (picked?.length) return picked.filter(i => nodes[i]?.kind === 'sketch' || nodes[i]?.kind === 'driven-sketch');
+  if (picked?.length) return picked.filter(i => nodes[i]?.kind === 'sketch' || nodes[i]?.kind === 'driven-sketch' || nodes[i]?.kind === 'fit-mesh-section');
   return free.length ? [free[free.length - 1]] : [];
 }
 

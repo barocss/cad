@@ -931,6 +931,51 @@ const allCommands: Command[] = [
       return withNode(ctx.doc, { kind: 'decimate', parent: refOf(body), ratio: keep / 100, ...(maxError > 0 ? { maxError } : {}), ...(crease > 0 ? { featureAngle: crease } : {}) });
     },
   },
+  {
+    id: 'convert-mesh-to-cad', label: 'Convert to B-Rep', icon: 'cad-solid', hint: 'Recognize planar, cylindrical, conical, and spherical faces from a mesh body into a watertight editable B-rep solid exportable to STEP', group: 'modify', keywords: 'convert mesh to cad brep stl reverse engineer analytic cylinder plane step',
+    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : no('Select one mesh body (an imported STL, OBJ or scan).'); },
+    fields: () => [
+      { key: 'planarAngle', label: 'Planar angle', kind: 'deg', min: 0.5, max: 15 },
+      { key: 'smoothAngle', label: 'Smooth angle', kind: 'deg', min: 10, max: 85 },
+      { key: 'keepUnrecognizedFacets', label: 'Unrecognized regions', kind: 'choice', options: [{ value: 'keep', label: 'Preserve facets' }, { value: 'planar', label: 'Triangulate planar' }] },
+    ],
+    defaults: () => ({ planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' }),
+    build: (ctx, v) => {
+      const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
+      const planarAngle = Number(v.planarAngle);
+      const smoothAngle = Number(v.smoothAngle);
+      return withNode(ctx.doc, {
+        kind: 'convert-mesh-to-cad',
+        parent: refOf(body),
+        ...(Number.isFinite(planarAngle) && planarAngle > 0 ? { planarAngle } : {}),
+        ...(Number.isFinite(smoothAngle) && smoothAngle > 0 ? { smoothAngle } : {}),
+        keepUnrecognizedFacets: v.keepUnrecognizedFacets !== 'planar',
+      });
+    },
+  },
+  {
+    id: 'fit-mesh-section', label: 'Fit section curves', icon: 'cad-sketch', hint: 'Slice a mesh body with a plane and fit closed 2D lines, circular arcs, and circles ready for Extrude or Revolve', group: 'create', keywords: 'fit curves mesh section slice stl sketch profile extrude revolve',
+    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && Boolean(ctx.bodies[b[0]]) ? ok : no('Select one mesh or solid body to slice.'); },
+    fields: () => [
+      { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'xy', label: 'XY (Z axis)' }, { value: 'xz', label: 'XZ (Y axis)' }, { value: 'yz', label: 'YZ (X axis)' }] },
+      { key: 'offset', label: 'Offset', kind: 'mm' },
+    ],
+    defaults: ctx => {
+      const b = ctx.bodies[selectedBodies(ctx.selection)[0]];
+      const cz = b ? Math.round(((b.mesh.bounds.min[2] + b.mesh.bounds.max[2]) * 0.5) * 100) / 100 : 0;
+      return { plane: 'xy', offset: cz };
+    },
+    build: (ctx, v) => {
+      const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
+      const pl = v.plane === 'xz' || v.plane === 'yz' ? v.plane : 'xy';
+      return withNode(ctx.doc, {
+        kind: 'fit-mesh-section',
+        target: refOf(body),
+        plane: pl,
+        offset: Number(v.offset) || 0,
+      });
+    },
+  },
   shellCommand,
   // Sketch a profile beside the axis; finishing it offers the revolve (about the sketch's Y axis by default).
   // Sketch the bottom section; finishing it lofts it to a top section above.

@@ -18,7 +18,7 @@ function groupTool(name: string): ToolDefinition {
   const g = GROUPS[name], actions = Object.keys(g.actions);
   if (name === 'model') { const t = handler('run_script'); return { name, description: v2Text(t.description), input_schema: t.input_schema }; }
   if (name === 'describe') return {
-    name, description: 'On request: {"tool"} its actions; {"tool", "action"} that action\'s full description and arguments; {"command"} a command\'s selection and values; {"feature"} a feature kind\'s node JSON. Ask before using an action, command or feature kind the first time.',
+    name, description: 'On request: {"tool"} actions; {"tool","action"} args/schema; {"command"} command values; {"feature"} node JSON. Call before first use.',
     input_schema: { type: 'object', properties: { tool: { type: 'string' }, action: { type: 'string' }, command: { type: 'string' }, feature: { type: 'string' } }, additionalProperties: false },
   };
   const extra = name === 'features' ? ` Commands: ${FEATURE_COMMANDS.join(', ')}. Feature kinds: ${featureKinds().join(', ')}.` : '';
@@ -35,7 +35,7 @@ const PHRASES: [string, string][] = [
   ['(propose)', '(proposals.propose)'], ['inspect gives', 'query.inspect gives'], ['ops of propose', 'ops of proposals.propose'],
 ];
 export const SYSTEM_PROMPT_V2 = v2Text(PHRASES.reduce((p, [a, b]) => p.split(a).join(b), SYSTEM_PROMPT))
-  .replace(/\n\n/, '\n\nTools take an "action": query.measure is the query tool with action "measure". describe gives an action\'s arguments, a command\'s values or a feature kind\'s JSON when you need them.\n\n');
+  .replace(/\n\n/, '\n\nTools take "action": e.g. query.measure uses action "measure". Use describe for args, values, or JSON.\n\n');
 
 /** A tool as MCP lists it: title, annotations and, where the result has a fixed shape, its output schema. */
 export function listed(t: ToolDefinition) {

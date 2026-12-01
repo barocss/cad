@@ -11,6 +11,8 @@ import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-b
 import { importStep } from '../io/step.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { validateSurface } from '../core/math.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { convertMeshToCad } from '../mesh/mesh-to-cad.js';
 import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers } from './part-model.js';
 
 /** An import or mesh feature's evaluation (part-model.ts's operation() for these kinds). */
@@ -116,6 +118,51 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
         const pieces = splitBodies(brepOf(target[0], at));
         if (pieces.length < 2) fail('SELECTION', 'the body is in one piece: there is nothing to separate');
         return { kind: 'solid', parts: pieces.map(brep => ({ solid: { kind: 'brep', brep } as Solid })) };
+      };
+    }
+    case 'convert-mesh-to-cad': {
+      const hasTarget = f.target !== undefined;
+      const hasArrays = f.positions !== undefined || f.indices !== undefined;
+      if (hasTarget === hasArrays) fail('INPUT', 'convert-mesh-to-cad requires either target OR positions/indices');
+      let targetPart: ReturnType<Tools['solids']> | undefined;
+      if (hasTarget) {
+        targetPart = solids(f.target, 'target');
+        if (targetPart.length !== 1) fail('REFERENCE', 'convert-mesh-to-cad expects one target part');
+      } else {
+        const P = f.positions as unknown, I = f.indices as unknown;
+        if (!meshArrayOk(P, 'positions')) fail('INPUT', 'positions must be x, y, z numbers within ±10000 mm');
+        const nv = (P as ArrayLike<number>).length / 3;
+        if (I !== undefined && !meshArrayOk(I, 'indices', nv)) fail('INPUT', `indices must be three vertex numbers a triangle, at most ${CadPartLimits.meshTriangles} triangles`);
+      }
+      return () => {
+        try {
+          const inputMesh = targetPart
+            ? (() => {
+              const s = targetPart[0].solid;
+              if (s.kind === 'brep' && s.brep.faces.every(isFacetFace)) {
+                const tri = facetTriangles(s.brep);
+                return { positions: tri.positions, indices: tri.indices };
+              }
+              const m = tessellateBrep(brepOf(targetPart[0], at));
+              return { positions: m.positions, indices: m.indices };
+            })()
+            : { positions: f.positions as ArrayLike<number>, indices: f.indices as ArrayLike<number> | undefined };
+          const converted = convertMeshToCad(inputMesh, {
+            id: at,
+            ...(typeof f.planarAngle === 'number' ? { planarAngleDeg: f.planarAngle } : {}),
+            ...(typeof f.smoothAngle === 'number' ? { smoothAngleDeg: f.smoothAngle } : {}),
+            ...(typeof f.residualTolerance === 'number' ? { residualToleranceMM: f.residualTolerance } : {}),
+            ...(typeof f.keepUnrecognizedFacets === 'boolean' ? { keepUnrecognizedFacets: f.keepUnrecognizedFacets } : {}),
+          });
+          return {
+            kind: 'solid',
+            parts: [{ solid: { kind: 'brep', brep: converted.brep }, recognition: converted.report }],
+          };
+        } catch (cause) {
+          if (isMeshBrepError(cause)) fail('GEOMETRY', cause.message);
+          if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, ''));
+          throw cause;
+        }
       };
     }
   }

@@ -596,3 +596,23 @@ export type {
   ProjectCurveReport,
   ProjectCurveResult,
 } from './features/project-curve.js';
+export { convertMeshToCad } from './mesh/mesh-to-cad.js';
+export type {
+  MeshToCadInput,
+  ConvertMeshToCadOptions,
+  RecognizedPrimitiveKind,
+  RecognizedFaceReport,
+  MeshToCadReport,
+  MeshToCadResult,
+} from './mesh/mesh-to-cad.js';
+export { fitCurvesToMeshSection } from './mesh/mesh-section-fit.js';
+export type {
+  MeshSectionPlaneSpec,
+  MeshSectionPlaneInput,
+  NumericCadPartSketchPlane,
+  FitMeshSectionOptions,
+  MeshSectionFittedLoop,
+  MeshSectionRegion,
+  MeshSectionFitResult,
+} from './mesh/mesh-section-fit.js';
+export { stlToStep, type StlToStepOptions } from './io/stl-to-step.js';

@@ -23,6 +23,8 @@ const difference = findCmd('difference');
 const intersect = findCmd('intersect');
 const interference = findCmd('interference');
 const planeAlongPath = findCmd('plane-along-path');
+const convertMeshToCad = findCmd('convert-mesh-to-cad');
+const fitMeshSection = findCmd('fit-mesh-section');
 
 /** Backward-compatible primary model commands (always Sketch + Extrude). */
 export const primaryModelCommands = [sketch, extrude] as const;
@@ -166,9 +168,14 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Single body selected -> Shell, Mirror, Place on face, Center Between Faces
+  // Single body selected -> Convert to B-Rep / Fit Section (if faceted mesh), plus Shell, Mirror, Place on face, Center Between Faces
   if (!faces.length && !edges.length && pickedBodies.length === 1) {
-    if (!ctx.bodies[pickedBodies[0]]) return [];
+    const pickedBody = ctx.bodies[pickedBodies[0]];
+    if (!pickedBody) return [];
+    if (pickedBody.family === 'faceted') {
+      pushIfAvailable(convertMeshToCad, 'Convert to B-Rep');
+      pushIfAvailable(fitMeshSection, 'Fit Section');
+    }
     pushIfAvailable(shell, 'Shell');
     pushIfAvailable(mirror, 'Mirror');
     pushIfAvailable(placeOnFace, 'Place on face');

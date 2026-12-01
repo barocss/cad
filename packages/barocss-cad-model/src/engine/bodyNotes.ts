@@ -161,6 +161,19 @@ export function decimateNotes(r: NonNullable<CadPartSnapshot['outputs'][number][
     ...(r.refused.flip + r.refused.topology ? [{ text: `${count(r.refused.flip + r.refused.topology)} collapses refused: they would fold a triangle or break the surface` }] : []),
   ];
 }
+/** Summary notes for a mesh converted into analytic B-rep faces. */
+export function recognitionNotes(r: NonNullable<CadPartSnapshot['outputs'][number]['recognition']>): { text: string; warning?: boolean }[] {
+  const parts: string[] = [];
+  if (r.primitives.plane) parts.push(`${r.primitives.plane} plane${r.primitives.plane === 1 ? '' : 's'}`);
+  if (r.primitives.cylinder) parts.push(`${r.primitives.cylinder} cylindrical`);
+  if (r.primitives.cone) parts.push(`${r.primitives.cone} conical`);
+  if (r.primitives.sphere) parts.push(`${r.primitives.sphere} spherical`);
+  if (r.primitives.facets) parts.push(`${r.primitives.facets} faceted`);
+  return [
+    { text: `Converted ${r.inputTriangles.toLocaleString('en-US')} triangles → ${r.analyticFaces}/${r.faceCount} analytic faces (${parts.join(', ')})` },
+    { text: `Max fit deviation ${+r.maxVertexErrorMM.toPrecision(3)} mm · watertight: ${r.watertight ? 'yes' : 'no'} · strict B-rep: ${r.strictValid ? 'valid' : 'invalid'}` },
+  ];
+}
 /** A gear's report as lines for the body's panel (R6a, D54). */
 export function gearNotes(g: NonNullable<CadPartSnapshot['outputs'][number]['gear']>): { text: string; warning?: boolean }[] {
   const d = g.dimensions, mm = (x: number) => +x.toFixed(4);

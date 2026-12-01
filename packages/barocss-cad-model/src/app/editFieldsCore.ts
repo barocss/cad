@@ -529,6 +529,17 @@ export function editFieldsCore(
       number('crease', 'Crease angle', '°', n => (n as D).featureAngle ?? 0, (n, v) => v > 0 ? { ...(n as D), featureAngle: v } : without(n as D, 'featureAngle'));
       break;
     }
+    case 'convert-mesh-to-cad': {
+      type C = Extract<ModelNode, { kind: 'convert-mesh-to-cad' }>;
+      number('planarAngle', 'Planar angle', '°', n => (n as C).planarAngle ?? 2.5, (n, v) => ({ ...(n as C), planarAngle: v }));
+      number('smoothAngle', 'Smooth angle', '°', n => (n as C).smoothAngle ?? 42, (n, v) => ({ ...(n as C), smoothAngle: v }));
+      break;
+    }
+    case 'fit-mesh-section': {
+      type F = Extract<ModelNode, { kind: 'fit-mesh-section' }>;
+      number('offset', 'Offset', 'mm', (n, ctx) => ctx.num((n as F).offset ?? 0), (n, v) => ({ ...(n as F), offset: v }));
+      break;
+    }
     case 'shell':
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
       number('t', 'Wall', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));

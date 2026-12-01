@@ -83,6 +83,8 @@ const SPECS: Record<string, Spec> = {
   'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left' },
   // (R9, D85: a mesh body simplified; its keep and bounds are values.)
   decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
+  'convert-mesh-to-cad': { parent: 'ref', 'planarAngle?': 'num', 'smoothAngle?': 'num', 'residualTolerance?': 'num', 'keepUnrecognizedFacets?': 'bool' },
+  'fit-mesh-section': { target: 'ref', 'plane?': 'any', 'planeRef?': 'any', 'offset?': 'dim', 'lineTolerance?': 'num', 'arcTolerance?': 'num', 'minCircleVertices?': 'count' },
   chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
   fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section' },
@@ -488,6 +490,10 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   }
   if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
   if (n.kind === 'hole' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
+  if (n.kind === 'fit-mesh-section') {
+    (n as { target: BodyRef }).target = ref(n.target);
+    if (n.planeRef !== undefined) n.planeRef = map(n.planeRef);
+  }
   if (n.kind === 'align') n.target = 'plane' in n.target ? { plane: map(n.target.plane) } : { ...n.target, body: ref(n.target.body) };
   if ((n.kind === 'rectangular-feature-pattern' || n.kind === 'linear-feature-pattern' || n.kind === 'fill-feature-pattern' || n.kind === 'curve-feature-pattern') && n.source)
     n.source = ref(n.source);

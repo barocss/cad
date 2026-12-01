@@ -151,6 +151,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.face ? { face: name(node.face) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
     };
+    case 'fit-mesh-section': return {
+      ...node,
+      target: ref(node.target),
+      ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
+    };
     default: return { ...node, parent: ref(node.parent) };
   }
 }

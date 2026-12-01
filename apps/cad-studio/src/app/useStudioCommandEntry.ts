@@ -6,6 +6,7 @@ import type { Values } from '@barocss/cad-model/app/commands';
 import { extrudeProfile, isIndependentExtrudeJoinProfile } from '@barocss/cad-model/app/profileCommands';
 import { pickedSketches, planeOf } from '@barocss/cad-model/app/profiles';
 import type { SketchNode, StudioDoc } from '@barocss/cad-model/engine/doc';
+import { resolveFitMeshSectionSketch } from '@barocss/cad-model/engine/part';
 import type { OpenScope } from '../state/openOwnership';
 import { offsetFaceLaunchView } from '../viewport/offsetFaceLaunchView';
 import type { ViewportHandle } from '../viewport/Viewport';
@@ -69,7 +70,10 @@ export function prepareStudioFeatureCommand({ launch, evaluated, viewport, initi
     const pickedFace = selection.faces.length === 1 ? ctx.bodies[selection.faces[0].body]?.mesh.faces[selection.faces[0].face] : null;
     const normal = cmd === ATTACHED_RIB ? ribAttachment(ctx)?.attachment.d
       : ['mounting-boss', 'lip-groove', 'snap-fit', 'vent'].includes(cmd.id) ? pickedFace?.normal ?? null
-      : face ? planeOf(face.node).normal : i !== undefined ? planeOf(evaluated.nodes[i] as SketchNode).normal : null;
+      : face ? planeOf(face.node).normal
+      : i !== undefined
+        ? planeOf(evaluated.nodes[i]?.kind === 'fit-mesh-section' ? resolveFitMeshSectionSketch(evaluated, i) : evaluated.nodes[i] as SketchNode).normal
+        : null;
     const camera = viewport.current?.camera;
     if (normal && camera) {
       const forward = camera.basis().forward;

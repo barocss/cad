@@ -17,15 +17,15 @@ import { linearSpanPatternInput, linearSpanPatternProblem } from './linearSpanPa
 import { assertJoinedBossPattern } from './joinedBossPattern';
 import { curvePatternDocumentProblem, resolveCurveFeaturePatternPath } from './curveFeaturePattern';
 import { curveBodyPatternDocumentProblem, resolveCurveBodyPatternGuide } from './curveBodyPattern';
-import { lowerPlaneAlongPathFeature, planeAlongPathDocumentProblem } from './planeAlongPath';
+import { evaluatePlaneAlongPathNode, lowerPlaneAlongPathFeature, planeAlongPathDocumentProblem } from './planeAlongPath';
 import { resolveShopTree } from './shopRows';
 // The studio document as a kernel part document: a node is the feature of its stable id (`n<k>`, see ids.ts),
 // so persistent face and edge names read `n1.side0`, `n1.top`, `n2.side0|n1.top` and keep their names as other
 // features come and go; a kernel output `n5` / `n5/0` / `n5/1` is the studio body `b5` / `b5_negative` /
 // `b5_positive` (keyed by the id too); the solids of a STEP file holding several are `n5/k`, `b5_part<k>`.
-import type { BearingRow, ChainRow, ConnectorRow, DriveRow, FitTable, ORingRow } from '@barocss/cad';
+import type { BearingRow, ChainRow, ConnectorRow, DriveRow, FitTable, MeshSectionPlaneInput, ORingRow } from '@barocss/cad';
 import { getBlob } from './blobs';
-import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
+import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, fitCurvesToMeshSection, isFacetFace, tessellateBrep, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
 import { readFontSource } from './font/source';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';
 import { cross, dot, scale, sub, unit } from './vec3';
@@ -286,6 +286,25 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'split': return { ...at, kind: 'split', target: ref(node.parent), ...(node.normal ? { normal: node.normal } : { axis: node.axis }), at: node.at };
     case 'separate': return { ...at, kind: 'separate', target: ref(node.parent) };
     case 'decimate': return { ...at, kind: 'decimate', target: ref(node.parent), ...(node.ratio !== undefined ? { ratio: node.ratio } : {}), ...(node.triangles !== undefined ? { triangles: node.triangles } : {}), ...(node.maxError !== undefined ? { maxError: node.maxError } : {}), ...(node.featureAngle !== undefined ? { featureAngle: node.featureAngle } : {}) };
+    case 'convert-mesh-to-cad': return {
+      ...at,
+      kind: 'convert-mesh-to-cad',
+      target: ref(node.parent),
+      ...(node.planarAngle !== undefined ? { planarAngle: node.planarAngle } : {}),
+      ...(node.smoothAngle !== undefined ? { smoothAngle: node.smoothAngle } : {}),
+      ...(node.residualTolerance !== undefined ? { residualTolerance: node.residualTolerance } : {}),
+      ...(node.keepUnrecognizedFacets !== undefined ? { keepUnrecognizedFacets: node.keepUnrecognizedFacets } : {}),
+    };
+    case 'fit-mesh-section': return {
+      ...at,
+      kind: 'fit-mesh-section',
+      target: ref(node.target),
+      ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane !== undefined ? { plane: node.plane } : {}),
+      ...(node.offset !== undefined ? { offset: node.offset } : {}),
+      ...(node.lineTolerance !== undefined ? { lineTolerance: node.lineTolerance } : {}),
+      ...(node.arcTolerance !== undefined ? { arcTolerance: node.arcTolerance } : {}),
+      ...(node.minCircleVertices !== undefined ? { minCircleVertices: node.minCircleVertices } : {}),
+    };
     case 'sweep': return { ...at, kind: 'sweep', sketch: id(node.sketch), path: node.path };
     case 'sweep-curve': return { ...at, kind: 'sweep-curve', sketch: id(node.sketch),
       ...(node.pathNode !== undefined
@@ -715,6 +734,62 @@ export function currentPocketSketch(doc: StudioDoc, index: number): SketchNode {
   return resolved;
 }
 
+const fitMeshSectionSketches = new WeakMap<StudioDoc, Map<number, SketchNode>>();
+/** Resolve a `fit-mesh-section` node to its fitted closed 2D SketchNode on the slicing plane. */
+export function resolveFitMeshSectionSketch(doc: StudioDoc, index: number): SketchNode {
+  const node = doc.nodes[index];
+  if (node?.kind !== 'fit-mesh-section') throw refusal('BAD_REFERENCE', 'Select a section curve feature.');
+  const cached = fitMeshSectionSketches.get(doc)?.get(index);
+  if (cached) return cached;
+  const prefix = prefixDoc(doc, index);
+  const snap = partSnapshot(prefix);
+  const targetId = featureId(doc.nodes, node.target.node);
+  const suffix = node.target.side === 'negative' ? '/0' : node.target.side === 'positive' ? '/1' : '';
+  const targetOut = snap.outputs.find(o => o.id === `${targetId}${suffix}`)
+    ?? snap.outputs.find(o => o.id === targetId);
+  if (!targetOut) throw refusal('BAD_REFERENCE', 'Section target solid is not available in the evaluated prefix.');
+  let planeInput: MeshSectionPlaneInput | undefined = node.plane;
+  if (node.planeRef !== undefined) {
+    const brepsById = new Map(snap.outputs.map(o => [o.id, o.brep]));
+    planeInput = evaluatePlaneAlongPathNode(
+      prefix,
+      node.planeRef,
+      buildPartDocument(prefixDoc(doc, node.planeRef)).features,
+      brepsById,
+    ).plane;
+  }
+  const params = doc.parameters ?? {};
+  const offset = node.offset === undefined ? 0 : dimNumber(node.offset, params);
+  const inputMesh = targetOut.brep.faces.every(isFacetFace)
+    ? targetOut.brep
+    : tessellateBrep(targetOut.brep);
+  const fitted = fitCurvesToMeshSection(inputMesh, {
+    ...(planeInput !== undefined ? { plane: planeInput } : {}),
+    offset,
+    ...(node.lineTolerance !== undefined ? { lineToleranceMM: node.lineTolerance } : {}),
+    ...(node.arcTolerance !== undefined ? { arcToleranceMM: node.arcTolerance } : {}),
+    ...(node.minCircleVertices !== undefined ? { minCircleVertices: node.minCircleVertices } : {}),
+  });
+  const s = fitted.sketch;
+  const plane: DocPlane = {
+    origin: [s.plane.origin[0], s.plane.origin[1], s.plane.origin[2]],
+    normal: [s.plane.normal[0], s.plane.normal[1], s.plane.normal[2]],
+    xAxis: [s.plane.xAxis[0], s.plane.xAxis[1], s.plane.xAxis[2]],
+  };
+  const holes = s.holes?.map(loop => loop.map(seg => seg.kind === 'arc'
+    ? ({ kind: 'arc' as const, start: [seg.start[0], seg.start[1]] as [number, number], center: [seg.center[0], seg.center[1]] as [number, number], direction: seg.direction })
+    : ({ kind: 'line' as const, start: [seg.start[0], seg.start[1]] as [number, number] })));
+  const resolved: SketchNode = s.profile === 'circle'
+    ? { kind: 'sketch', profile: 'circle', center: [s.center[0], s.center[1]], radius: s.radius, plane, ...(holes?.length ? { holes } : {}) }
+    : { kind: 'sketch', profile: 'loop', segments: s.segments.map(seg => seg.kind === 'arc'
+      ? ({ kind: 'arc' as const, start: [seg.start[0], seg.start[1]] as [number, number], center: [seg.center[0], seg.center[1]] as [number, number], direction: seg.direction })
+      : ({ kind: 'line' as const, start: [seg.start[0], seg.start[1]] as [number, number] })), plane, ...(holes?.length ? { holes } : {}) };
+  let cache = fitMeshSectionSketches.get(doc);
+  if (!cache) fitMeshSectionSketches.set(doc, cache = new Map());
+  cache.set(index, resolved);
+  return resolved;
+}
+
 /** The current native axis for a linked Revolve's edit controls. */
 const linkedAxes = new WeakMap<StudioDoc, Map<number, ReturnType<typeof resolveRevolveAxis>>>();
 export function currentLinkedRevolveAxis(doc: StudioDoc, index: number): ReturnType<typeof resolveRevolveAxis> | undefined {
@@ -913,6 +988,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     }
     if (node.kind === 'project-curve') {
       if (node.suppressed || gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
+      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+      return;
+    }
+    if (node.kind === 'fit-mesh-section') {
+      if (node.suppressed || gone.has(node.target.node) || (node.planeRef !== undefined && gone.has(node.planeRef))) { gone.add(i); return; }
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }

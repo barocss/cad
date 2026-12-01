@@ -188,7 +188,7 @@ export const isSketchNode = (node: ModelNode): node is (SketchNode | DrivenSketc
   node.kind === 'sketch' || node.kind === 'driven-sketch' || node.kind === 'rounded-rectangle-inset';
 export const isConstructionPlaneNode = (node: ModelNode): node is PlaneAlongPathNode & NodeExtras =>
   node.kind === 'plane-along-path';
-export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && node.kind !== 'plane-along-path' && node.kind !== 'project-curve';
+export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && node.kind !== 'plane-along-path' && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section';
 
 /** The refusals of a frame's following geometry. */
 export type FrameGeometryCode = 'FRAME_SKELETON_UNKNOWN' | 'FRAME_SKELETON_POINT' | 'FRAME_SKETCH_UNKNOWN' | 'FRAME_SKETCH_CURVED' | 'FRAME_PART_SCOPE' | 'FRAME_PART_UNKNOWN' | 'FRAME_PART_FEATURE_GONE';
