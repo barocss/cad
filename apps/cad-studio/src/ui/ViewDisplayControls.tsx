@@ -19,7 +19,7 @@ import { InfoTip } from './InfoTip';
 import { ExplodeButton } from './ExplodeButton';
 import { ContactStopToolbarChip } from './ContactStopControl';
 import type { ContactStopController } from '../viewport/useContactStopController';
-import { MapLegend, MouldLegend } from './MapLegend';
+import { MapLegend, MouldLegend, ThicknessUnavailableLegend } from './MapLegend';
 import { SectionBar } from './SectionBar';
 
 type StateSetter<T> = Dispatch<SetStateAction<T>>;
@@ -90,6 +90,8 @@ export interface ViewAnalysisControls {
   mapKind: AnalysisMap;
   setMapKind: StateSetter<AnalysisMap>;
   mapLegend: ScalarMap | null;
+  mapUnavailableReason?: string | null;
+  mapNote?: string | null;
   mapScope: MapSourceScope;
   mapHover: number | null;
   setMapHover: StateSetter<number | null>;
@@ -138,7 +140,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
   const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
-  const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
+  const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
   const { pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection, contactStop } = picking;
   const [sketchCameraProblem, setSketchCameraProblem] = useState<{ doc: StudioDoc; message: string } | null>(null);
   const sketchCameraAction = (action: () => void) => {
@@ -162,7 +164,11 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         {/* (What stands above the row, stacked so nothing overlaps: the maps' legends, the previews and display
             toggles, then the section bar nearest the row. None of it covers the history bar or the timeline.) */}
         <div className="corner-stack">
-    {mapLegend && <MapLegend map={mapLegend} hover={mapHover} scope={mapScope} />}
+    {mapLegend ? (
+      <MapLegend map={mapLegend} hover={mapHover} scope={mapScope} note={mapNote} />
+    ) : mapKind === 'thickness' && mapUnavailableReason ? (
+      <ThicknessUnavailableLegend scope={mapScope} reason={mapUnavailableReason} />
+    ) : null}
     {(mapKind === 'parting' || mapKind === 'halves') && <MouldLegend kind={mapKind} result={mouldResult} pull={!!doc.mould?.pull} spread={mouldSpread} onSpread={setMouldSpread} />}
         {/* (The previews' toggles stacked above the row, at its right: never over the history bar or the timeline.) */}
         {displayOpen && <div className="previews" role="group" aria-label="Previews">

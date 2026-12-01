@@ -9,7 +9,12 @@ import { materialData, processProfile } from '@barocss/cad-model/library/materia
 import { draftSamples } from '@barocss/cad-model/mould/draft';
 import { accessSamples } from '@barocss/cad-model/machining/access';
 import { castingDraftLimits } from '@barocss/cad-model/casting/report';
-import { refinedWallThickness, type AnalysisTriangleMesh } from './thicknessAnalysis';
+import { isKnownNonSolidSheet, refinedWallThickness, type AnalysisTriangleMesh } from './thicknessAnalysis';
+
+export interface ThicknessAvailability {
+  readonly unavailableReason: string | null;
+  readonly note: string | null;
+}
 
 export interface ScalarMap {
   /** The body (BodyResult.key) it colours. */
@@ -42,10 +47,12 @@ export function thicknessLimits(doc: StudioDoc, body: BodyResult): ThicknessLimi
  * the process makes and under the material's moulding range's low end; green at the nominal; orange to the
  * thick-section limit (nominal over the process's adjacent-wall ratio); purple past it.
  */
-export function thicknessMap(doc: StudioDoc, body: BodyResult, limits: ThicknessLimits = thicknessLimits(doc, body)): ScalarMap {
+export function thicknessMap(doc: StudioDoc, body: BodyResult, limits: ThicknessLimits = thicknessLimits(doc, body)): ScalarMap | null {
+  if (isKnownNonSolidSheet(body)) return null;
   const w = refinedWallThickness(body);
+  if (w.nominal === null || !Number.isFinite(w.nominal) || !(w.nominal > 0)) return null;
   const values = w.values;
-  const nominal = w.nominal ?? 1, limit = nominal / limits.ratio;
+  const nominal = w.nominal, limit = nominal / limits.ratio;
   const hi = Math.max(2 * nominal, w.thick95 ?? 0, 1e-6), thin = Math.max(limits.minWall ?? 0, limits.materialMin ?? 0);
   // (Hard edges at the thresholds: two stops a hair apart.)
   const eps = 1e-6 * hi, stops: [number, string][] = [];
@@ -114,9 +121,38 @@ export function accessStep(bodies: readonly BodyResult[]): number {
   return Math.max(0.1, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 200);
 }
 
+/** Summarize Wall Thickness availability and mixed unmeasured non-solid surfaces for Studio's legend. */
+export function thicknessAvailability(bodies: readonly BodyResult[], maps: readonly ScalarMap[] | null): ThicknessAvailability {
+  if (!bodies.length) return { unavailableReason: null, note: null };
+  const sheetCount = bodies.filter(isKnownNonSolidSheet).length;
+  const measuredCount = maps?.length ?? 0;
+  if (measuredCount === 0) {
+    if (sheetCount === bodies.length) {
+      return {
+        unavailableReason: sheetCount === 1
+          ? 'Unavailable — open surface / sheet body has no solid wall thickness.'
+          : 'Unavailable — surface / sheet bodies have no solid wall thickness.',
+        note: null,
+      };
+    }
+    return {
+      unavailableReason: sheetCount > 0
+        ? 'Unavailable — no measurable solid wall thickness.'
+        : 'Unavailable — no finite wall cross-section.',
+      note: null,
+    };
+  }
+  const unmeasured = bodies.length - measuredCount;
+  if (unmeasured <= 0) return { unavailableReason: null, note: null };
+  const note = sheetCount > 0 && sheetCount === unmeasured
+    ? `${sheetCount} ${sheetCount === 1 ? 'surface' : 'surfaces'} unmeasured`
+    : `${unmeasured} ${unmeasured === 1 ? 'body' : 'bodies'} unmeasured`;
+  return { unavailableReason: null, note };
+}
+
 /** The maps of a kind for the bodies shown (draft needs the mould's pull: none without one). */
 export function mapsOf(kind: MapKind, doc: StudioDoc, bodies: readonly BodyResult[]): ScalarMap[] {
-  if (kind === 'thickness') return bodies.map(b => thicknessMap(doc, b));
+  if (kind === 'thickness') return bodies.map(b => thicknessMap(doc, b)).filter((m): m is ScalarMap => m !== null);
   if (kind === 'access') return accessMaps(bodies);
   const pull = doc.mould?.pull;
   if (!pull) return [];

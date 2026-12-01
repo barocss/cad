@@ -17,7 +17,7 @@ function labelled(map: ScalarMap, lo: number, span: number): ScalarMap['threshol
 }
 const fmt = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
 
-export function MapLegend({ map, hover, scope = 'Body mesh' }: { map: ScalarMap; hover: number | null; scope?: MapSourceScope }) {
+export function MapLegend({ map, hover, scope = 'Body mesh', note }: { map: ScalarMap; hover: number | null; scope?: MapSourceScope; note?: string | null }) {
   const [lo, hi] = map.range, span = Math.max(1e-12, hi - lo), at = (v: number) => `${(((v - lo) / span) * 100).toFixed(2)}%`;
   const gradient = `linear-gradient(to right, ${map.legend.stops.map(([v, c]) => `${c} ${at(v)}`).join(', ')})`;
   return (
@@ -29,6 +29,20 @@ export function MapLegend({ map, hover, scope = 'Body mesh' }: { map: ScalarMap;
         {map.thresholds.map(t => <div key={t.label} className="map-legend-mark" style={{ left: at(t.value) }} title={`${t.label}: ${fmt(t.value)} ${map.unit}`} />)}
       </div>
       <div className="map-legend-scale mono"><span>{fmt(lo)}</span>{labelled(map, lo, span).map(t => <span key={t.label} style={{ left: at(t.value) }}>{fmt(t.value)}</span>)}<span>{fmt(hi)} {map.unit}</span></div>
+      {note && <div className="muted small" aria-label="Map unmeasured note">{note}</div>}
+    </div>
+  );
+}
+
+/** Legend state shown when Wall Thickness cannot be measured for the active bodies (e.g. open SubD/surface sheets). */
+export function ThicknessUnavailableLegend({ scope = 'Body mesh', reason }: { scope?: MapSourceScope; reason: string }) {
+  return (
+    <div className="card map-legend" role="group" aria-label="Map legend">
+      <div className="map-legend-head">
+        <span>Wall thickness<span className="muted small block" aria-label="Map source scope">{scope}</span></span>
+        <span className="mono" aria-label="Map value">—</span>
+      </div>
+      <div className="muted" aria-label="Thickness unavailable">{reason}</div>
     </div>
   );
 }

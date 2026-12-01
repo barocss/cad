@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { subdBrep } from '@barocss/cad';
 import { boxCage } from '../src/app/primitives';
 import { nativeBodyTopology } from '../src/engine/bodyTopology';
-import { emptyDoc, type StudioDoc } from '../src/engine/doc';
+import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { decodeStudioFile, encodeStudioFile, readStudioFileWithCache } from '../src/engine/container';
+import { readStudioDoc } from '../src/engine/migrate';
 import { deferMasses, evaluateDoc, evaluatePart, evaluatePreview, forgetSnapshots } from '../src/engine/evaluate';
 const box = () => boxCage(30, 20, 16, 2, [0, 0, 0]);
 const hole = () => { const cage = box(); return { ...cage, faces: cage.faces.slice(1) }; };
@@ -60,4 +62,25 @@ test('validated count distinguishes one output containing two native solids', ()
     faces: [...a.faces, ...b.faces], loops: [...a.loops, ...b.loops],
     coedges: [...a.coedges, ...b.coedges], edges: [...a.edges, ...b.edges], vertices: [...a.vertices, ...b.vertices] };
   assert.deepEqual(nativeBodyTopology(joined), { kind: 'solid', bodyCount: 2, openShells: 0, boundaryEdges: 0 });
+});
+
+test('native encodeStudioFile -> decodeStudioFile -> readStudioDoc and instant-open cache preserve sheet and solid topology', async () => {
+  const openDoc = withNode(emptyDoc(), { kind: 'subd', name: 'Topology box', cage: hole() });
+  const initial = evaluateDoc(openDoc, 105);
+  assert.ok(initial.ok);
+  assert.equal(initial.bodies[0].topology?.kind, 'sheet');
+  assert.equal(initial.bodies[0].topology?.openShells, 1);
+
+  const bytes = encodeStudioFile(openDoc);
+  const { text } = await decodeStudioFile(bytes);
+  const reopened = readStudioDoc(text);
+  assert.ok('doc' in reopened);
+  const reEvaluated = evaluateDoc(reopened.doc, 106);
+  assert.ok(reEvaluated.ok);
+  assert.deepEqual(reEvaluated.bodies[0].topology, initial.bodies[0].topology);
+
+  const cachedBytes = encodeStudioFile(openDoc, { cachedBodies: initial.bodies });
+  const cachedRead = await readStudioFileWithCache(cachedBytes);
+  assert.ok('doc' in cachedRead && cachedRead.cachedBodies?.length === 1);
+  assert.deepEqual(cachedRead.cachedBodies[0].topology, initial.bodies[0].topology);
 });

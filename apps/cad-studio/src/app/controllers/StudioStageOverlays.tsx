@@ -60,7 +60,7 @@ export function StudioStageOverlays({
     printing, viewBackend, section, setSection, sectionHatchOn, setSectionHatchOn,
     sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
-    mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
+    mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
     pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
@@ -305,7 +305,7 @@ export function StudioStageOverlays({
           sectionExclusion: sectionExclusionControls,
           vertexMove: sectionVertex.controls,
         }}
-        analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
+        analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
         picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, setSelection }}
         explodeStore={robotMotion.explodeStore}
       />

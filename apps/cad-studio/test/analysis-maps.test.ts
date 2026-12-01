@@ -24,6 +24,7 @@ const holedPlate = (): StudioDoc => {
 
 test('G6 the thickness map: refined analysis triangles capture true local wall thickness; range and thresholds follow the refined field and moulding rules (O-G6)', () => {
   const doc = shelled(), [b] = bodiesOf(doc), m = thicknessMap(doc, b);
+  assert.ok(m, 'thicknessMap returns a map for a measurable solid');
   assert.equal(m.per, 'triangle');
   assert.equal(m.body, b.key);
   assert.ok(m.mesh, 'thicknessMap builds a spatially refined analysis mesh');
@@ -44,6 +45,7 @@ test('G6 the thickness map: refined analysis triangles capture true local wall t
   assert.ok(Math.abs(m.thresholds[1].value - nominal / 0.6) < 1e-12);
   // Moulded: the process's thinnest wall marked, and red under it.
   const moulded = { ...doc, process: 'injection' }, mm = thicknessMap(moulded, b), lim = thicknessLimits(moulded, b);
+  assert.ok(mm);
   assert.ok(lim.minWall !== null && mm.thresholds.some(x => x.label === 'the process\'s thinnest' && x.value === lim.minWall), JSON.stringify(mm.thresholds));
   assert.equal(lim.ratio, processProfile('injection')!.thresholds.adjacentWallRatio?.value ?? 0.6);
   if (lim.minWall! < nominal) assert.deepEqual(mm.legend.stops.slice(0, 2).map(x => x[1]), ['#d7301f', '#d7301f']);
@@ -93,6 +95,7 @@ test('G6 the renderer: a body\'s field set once per map and cleared; the mould\'
   }).bodies[0];
   const surface = bodyEntry.surface;
   const map = thicknessMap(doc, bodies[0]);
+  assert.ok(map);
   r.setScalarMaps([map]); r.setScalarMaps([map]);
   assert.equal(log.scalars, 1, 'set once for the same map');
   const activeSurface = bodyEntry.analysisSurface ?? surface;

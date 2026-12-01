@@ -6,7 +6,7 @@ import type { EngineClient } from '../engine/client';
 import type { Lanes } from '../engine/lanes';
 import type { SketchState, ViewportHandle } from './Viewport';
 import { useGpuAccessMaps } from './useGpuMaps';
-import { mapsOf, type MapKind } from './scalarMaps';
+import { mapsOf, thicknessAvailability, type MapKind } from './scalarMaps';
 type MouldResult = Awaited<ReturnType<EngineClient['mould']>> | 'working' | null;
 export function useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch, previewBodies, viewport, engine,
   revision, lanes, mouldResult, setMouldResult, mouldSpread, halvesShownRef, viewBackend }: {
@@ -38,6 +38,19 @@ export function useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, renderin
     ? { pull: mouldResult.pull, loops: mouldResult.loops, plus: mapKind === 'halves' ? mouldResult.plus : [], minus: mapKind === 'halves' ? mouldResult.minus : [], spread: mouldSpread } : null, [mouldResult, mapKind, mouldSpread]);
   halvesShownRef.current = !!mouldShown && (mouldShown.plus.length + mouldShown.minus.length) > 0;
   const mapLegend = scalarMaps?.[0] && viewBackend === 'webgpu' ? scalarMaps[0] : null;
+  const thicknessStatus = useMemo(
+    () => (mapsShown && mapKind === 'thickness' && viewBackend === 'webgpu'
+      ? thicknessAvailability(shownBodies, scalarMaps)
+      : { unavailableReason: null, note: null }),
+    [mapsShown, mapKind, viewBackend, shownBodies, scalarMaps],
+  );
 
-  return { scalarMaps, isoclines, mouldShown, mapLegend };
+  return {
+    scalarMaps,
+    isoclines,
+    mouldShown,
+    mapLegend,
+    mapUnavailableReason: thicknessStatus.unavailableReason,
+    mapNote: thicknessStatus.note,
+  };
 }
