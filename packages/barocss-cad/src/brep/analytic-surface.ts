@@ -56,7 +56,7 @@ export const arcAt = (k: Extract<Curve3, { kind: 'arc' }>, phi: number): P3 => a
 
 const _paramD1 = new Float64Array(9), _paramP0 = new Float64Array(3), _paramP1 = new Float64Array(3), _paramP2 = new Float64Array(3);
 const _normD1 = new Float64Array(9), _normP0 = new Float64Array(3), _normP1 = new Float64Array(3), _normP2 = new Float64Array(3);
-const _extD1 = new Float64Array(9), _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
+const _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
 const _lenP0 = new Float64Array(3), _lenP1 = new Float64Array(3);
 const packedGridCache = new WeakMap<Nurbs, Float64Array>();
 function packedGridOf(s: Nurbs): Float64Array {
@@ -273,16 +273,7 @@ export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   if (s.kind !== 'nurbs') return to3(f, p);
   const u = p[0] / s.ku, v = p[1] / s.kv, cu = Math.min(s.U[1], Math.max(s.U[0], u)), cv = Math.min(s.V[1], Math.max(s.V[0], v));
   if (cu === u && cv === v) return s.ev(cu, cv);
-  const du = u - cu, dv = v - cv;
-  const d1Into = s.d1Into;
-  if (d1Into && d1Into(cu, cv, _extD1)) {
-    return [
-      _extD1[0] + _extD1[3] * du + _extD1[6] * dv,
-      _extD1[1] + _extD1[4] * du + _extD1[7] * dv,
-      _extD1[2] + _extD1[5] * du + _extD1[8] * dv,
-    ];
-  }
-  const h = 1e-7;
+  const h = 1e-7, du = u - cu, dv = v - cv;
   const evInto = s.evInto;
   if (evInto) {
     // When du !== 0, evaluate (ia, cv) before (cu, cv) so (cu, cv) hits cached cv and any subsequent (cu, ib) hits cached cu.
