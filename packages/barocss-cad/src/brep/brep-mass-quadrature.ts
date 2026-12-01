@@ -41,16 +41,23 @@ const RULE: readonly (readonly [number, number, number, number])[] = (() => {
  */
 const centre: Point = [0, 0, 0];
 function accumulate(I: number[], p: Point, n: Point, w: number) {
-  accumulateLocal(I, p[0] - centre[0], p[1] - centre[1], p[2] - centre[2], n, w);
+  accumulateLocalScalar(I, p[0] - centre[0], p[1] - centre[1], p[2] - centre[2], n[0], n[1], n[2], w);
 }
 /** All face fields use the same body origin; the closed body's integrals move back only once. */
-function accumulateLocal(I: number[], x: number, y: number, z: number, n: Point, w: number) {
-  const nx = n[0] * w, ny = n[1] * w, nz = n[2] * w;
-  I[0] += x * nx; I[1] += x * x / 2 * nx; I[2] += y * y / 2 * ny; I[3] += z * z / 2 * nz;
-  I[4] += x * x * x / 3 * nx; I[5] += y * y * y / 3 * ny; I[6] += z * z * z / 3 * nz;
-  I[7] += x * x * y / 2 * nx; I[8] += x * x * z / 2 * nx; I[9] += y * y * z / 2 * ny;
+function accumulateLocalScalar(I: number[], x: number, y: number, z: number, n0: number, n1: number, n2: number, w: number) {
+  const nx = n0 * w, ny = n1 * w, nz = n2 * w;
+  const x2 = x * x, y2 = y * y, z2 = z * z;
+  I[0] += x * nx; I[1] += x2 / 2 * nx; I[2] += y2 / 2 * ny; I[3] += z2 / 2 * nz;
+  I[4] += x2 * x / 3 * nx; I[5] += y2 * y / 3 * ny; I[6] += z2 * z / 3 * nz;
+  I[7] += x2 * y / 2 * nx; I[8] += x2 * z / 2 * nx; I[9] += y2 * z / 2 * ny;
 }
-const normal: Point = [0, 0, 0];
+const _spu = new Float64Array(3);
+const _smu = new Float64Array(3);
+const _sp0 = new Float64Array(3);
+const _spv = new Float64Array(3);
+const _smv = new Float64Array(3);
+const _segA: [number, number, number] = [0, 0, 0];
+const _segB: [number, number, number] = [0, 0, 0];
 
 /**
  * The indices of the (at most) four grid points nearest p, nearest first, into `out`; their count. Equal distances
@@ -116,9 +123,12 @@ const gaussOf = (n: number) => { let r = rules.get(n); if (!r) rules.set(n, r = 
  */
 function planarIntegrals(brep: Brep, face: BrepFace, n: Point, o: Point, maps: Maps): number[] | null {
   const { loops, coedges, edges } = maps;
-  const e1 = (() => { const a: Point = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = dot(a, n), v: Point = [a[0] - n[0] * d, a[1] - n[1] * d, a[2] - n[2] * d], l = Math.hypot(...v); return v.map(x => x / l) as Point; })();
+  const n0 = n[0], n1 = n[1], n2 = n[2];
+  const e1 = (() => { const a: Point = Math.abs(n0) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = dot(a, n), v: Point = [a[0] - n0 * d, a[1] - n1 * d, a[2] - n2 * d], l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l] as Point; })();
   const e2 = cross(n, e1), I = Array(11).fill(0) as number[];
-  const P = (s: number, t: number): Point => [o[0] + s * e1[0] + t * e2[0], o[1] + s * e1[1] + t * e2[1], o[2] + s * e1[2] + t * e2[2]];
+  const ox = o[0], oy = o[1], oz = o[2], cx = centre[0], cy = centre[1], cz = centre[2];
+  const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
+  const g4x = G4.x, g4w = G4.w;
   for (const loopId of face.loops) for (const cid of loops.get(loopId)!.coedges) {
     const co = coedges.get(cid)!, curve = edges.get(co.edge)!.curve, [t0, t1] = curveDomain(curve), d1 = curveD1Evaluator(curve);
     const knots = [t0, ...curve.knots.filter(k => k > t0 && k < t1), t1].filter((k, i, all) => i === 0 || k > all[i - 1]);
@@ -126,14 +136,22 @@ function planarIntegrals(brep: Brep, face: BrepFace, n: Point, o: Point, maps: M
     const compressed = compressedChordRules(curve, G12);
     if (!ordinary || compressed === null) return null;
     for (let k = 0; k + 1 < knots.length; k++) {
-      const a = knots[k], b = knots[k + 1], rule = compressed?.[k] ?? ordinary;
-      rule.x.forEach((x, g) => {
-        const { point, derivative } = d1(a + (b - a) * x), d = sub(point, o), s = dot(d, e1), t = dot(d, e2), dt = dot(derivative, e2) * (b - a) * rule.w[g] * sense;
+      const a = knots[k], b = knots[k + 1], span = b - a, rule = compressed?.[k] ?? ordinary;
+      const rx = rule.x, rw = rule.w;
+      for (let g = 0; g < rx.length; g++) {
+        const { point, derivative } = d1(a + span * rx[g]);
+        const dx = point[0] - ox, dy = point[1] - oy, dz = point[2] - oz;
+        const s = dx * e1x + dy * e1y + dz * e1z, t = dx * e2x + dy * e2y + dz * e2z;
+        const dt = (derivative[0] * e2x + derivative[1] * e2y + derivative[2] * e2z) * span * rw[g] * sense;
+        const bx = ox + t * e2x, by = oy + t * e2y, bz = oz + t * e2z, sdt = s * dt;
         // H(s, t)·dt: the field integrated across from s = 0.
-        G4.x.forEach((y, j) => accumulate(I, P(s * y, t), n, G4.w[j] * s * dt));
+        for (let j = 0; j < g4x.length; j++) {
+          const sy = s * g4x[j];
+          accumulateLocalScalar(I, (bx + sy * e1x) - cx, (by + sy * e1y) - cy, (bz + sy * e1z) - cz, n0, n1, n2, g4w[j] * sdt);
+        }
         // The face's area: ∫∫ 1 ds dt = ∮ s dt.
-        I[10] += s * dt;
-      });
+        I[10] += sdt;
+      }
     }
   }
   return I;
@@ -194,10 +212,23 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     for (let t = face.indexOffset; t < face.indexOffset + face.indexCount; t += 3) tris.push([ix[t], ix[t + 1], ix[t + 2]]);
     // Flat triangles: exact for planar faces (the rule integrates the degree-4 field exactly).
     let areaSum = 0;
-    for (const [a, b, c] of tris) {
-      const A = point(a), B = point(b), C = point(c), n = cross(sub(B, A), sub(C, A)).map(x => x / 2) as Point, tri = Array(10).fill(0) as number[];
-      for (const [wa, wb, wc, w] of RULE) accumulate(tri, [wa * A[0] + wb * B[0] + wc * C[0], wa * A[1] + wb * B[1] + wc * C[1], wa * A[2] + wb * B[2] + wc * C[2]], n, w);
-      tri.forEach((x, k) => { flat[k] += x; }); areaSum += Math.hypot(...n);
+    const cx = centre[0], cy = centre[1], cz = centre[2];
+    const triAcc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let ti = 0; ti < tris.length; ti++) {
+      const tri = tris[ti], oa = tri[0] * 3, ob = tri[1] * 3, oc = tri[2] * 3;
+      const ax = P[oa], ay = P[oa + 1], az = P[oa + 2];
+      const bx = P[ob], by = P[ob + 1], bz = P[ob + 2];
+      const cx0 = P[oc], cy0 = P[oc + 1], cz0 = P[oc + 2];
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx0 - ax, vy = cy0 - ay, vz = cz0 - az;
+      const n0 = (uy * vz - uz * vy) / 2, n1 = (uz * vx - ux * vz) / 2, n2 = (ux * vy - uy * vx) / 2;
+      triAcc.fill(0);
+      for (let ri = 0; ri < RULE.length; ri++) {
+        const r = RULE[ri], wa = r[0], wb = r[1], wc = r[2];
+        accumulateLocalScalar(triAcc, (wa * ax + wb * bx + wc * cx0) - cx, (wa * ay + wb * by + wc * cy0) - cy, (wa * az + wb * bz + wc * cz0) - cz, n0, n1, n2, r[3]);
+      }
+      for (let k = 0; k < 10; k++) flat[k] += triAcc[k];
+      areaSum += Math.hypot(n0, n1, n2);
     }
     // Curved: each vertex's (u, v) (from the tessellation, else inverted), the triangle mapped through the surface.
     let fp: FaceParameters | undefined = parameters.get(face.faceId);
@@ -212,7 +243,8 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     const domain = fp.domain ? fp.domain.map(([a, b, c]) => [a + face.vertexOffset, b + face.vertexOffset, c + face.vertexOffset] as [number, number, number]) : tris;
     const uvArea = ([a, b, c]: readonly number[]) => { const qa = uv[a - face.vertexOffset], qb = uv[b - face.vertexOffset], qc = uv[c - face.vertexOffset]; return ((qb[0] - qa[0]) * (qc[1] - qa[1]) - (qb[1] - qa[1]) * (qc[0] - qa[0])) / 2; };
     let du = 0, dv = 0; for (const q of uv) { du = Math.max(du, Math.abs(q[0] - uv[0][0])); dv = Math.max(dv, Math.abs(q[1] - uv[0][1])); }
-    const hu = 1e-6 * (du || 1), hv = 1e-6 * (dv || 1), dom = surfaceDomain(surfaces.get(face.faceId)!);
+    const S = surfaces.get(face.faceId)!;
+    const hu = 1e-6 * (du || 1), hv = 1e-6 * (dv || 1), dom = surfaceDomain(S);
     // Both derivative stencils and inversion must use the evaluator's coordinate system.
     // A cylinder frame uses arc length/height, not the NURBS knot domain: it runs free.
     const own = fp.own === true; sink.lu0 = own ? dom.u[0] : -Infinity; sink.lu1 = own ? dom.u[1] : Infinity; sink.lv0 = own ? dom.v[0] : -Infinity; sink.lv1 = own ? dom.v[1] : Infinity;
@@ -221,18 +253,24 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     const J = (u: number, v: number) => { if (fp.analytic) { const [du, dv] = fp.analytic.partials(u, v); return cross(du, dv); } const cu = stencilU(sink, u), cv = stencilV(sink, v); return cross(sub(at(cu + hu, v), at(cu - hu, v)), sub(at(u, cv + hv), at(u, cv - hv))); };
     // Which way the parameter map turns against the outward winding: from the face's largest triangle.
     let sigma = 0, best = 0;
-    for (const t of tris) {
-      const o = cross(sub(point(t[1]), point(t[0])), sub(point(t[2]), point(t[0]))), l = Math.hypot(...o); if (!(l > best)) continue;
-      const [qa, qb, qc] = t.map(i => uv[i - face.vertexOffset]), s0 = Math.sign(dot(J((qa[0] + qb[0] + qc[0]) / 3, (qa[1] + qb[1] + qc[1]) / 3), o)) * Math.sign(uvArea(t));
+    const off = face.vertexOffset;
+    for (let ti = 0; ti < tris.length; ti++) {
+      const t = tris[ti], oa = t[0] * 3, ob = t[1] * 3, oc = t[2] * 3;
+      const ux = P[ob] - P[oa], uy = P[ob + 1] - P[oa + 1], uz = P[ob + 2] - P[oa + 2];
+      const vx = P[oc] - P[oa], vy = P[oc + 1] - P[oa + 1], vz = P[oc + 2] - P[oa + 2];
+      const ox = uy * vz - uz * vy, oy = uz * vx - ux * vz, oz = ux * vy - uy * vx;
+      const l = Math.hypot(ox, oy, oz); if (!(l > best)) continue;
+      const qa = uv[t[0] - off], qb = uv[t[1] - off], qc = uv[t[2] - off];
+      const j = J((qa[0] + qb[0] + qc[0]) / 3, (qa[1] + qb[1] + qc[1]) / 3);
+      const s0 = Math.sign(j[0] * ox + j[1] * oy + j[2] * oz) * Math.sign(uvArea(t));
       if (s0) { sigma = s0; best = l; }
     }
     if (!sigma) { if (areaSum <= tinyArea) { flatInto(cubed, flat, areaSum); continue; } return null; }
     // (The hottest loop of a curved body's mass: no callbacks or temporary vectors per point.)
-    const off = face.vertexOffset;
-    sink.at = at; sink.hu = hu; sink.hv = hv; sink.sigma = sigma; sink.curved = curved; sink.vec = curvedVec; sink.area = 0; sink.signed = 0; sink.dropped = 0;
+    sink.at = at; sink.atInto = own && !fp.analytic ? surfaceEvaluatorInto(S) : null; sink.hu = hu; sink.hv = hv; sink.sigma = sigma; sink.curved = curved; sink.vec = curvedVec; sink.area = 0; sink.signed = 0; sink.dropped = 0;
     // (Each domain triangle cut along the surface's knot lines first, so the rule never spans a knot: FRk8b, D167.)
-    const S = surfaces.get(face.faceId)!, us = own ? interiorKnots(S.knotsU, dom.u) : [], vs = own ? interiorKnots(S.knotsV, dom.v) : [];
-    for (const t of domain) cellTriangles(sink, uv[t[0] - off], uv[t[1] - off], uv[t[2] - off], us, vs);
+    const us = own ? interiorKnots(S.knotsU, dom.u) : [], vs = own ? interiorKnots(S.knotsV, dom.v) : [];
+    for (let ti = 0; ti < domain.length; ti++) { const t = domain[ti]; cellTriangles(sink, uv[t[0] - off], uv[t[1] - off], uv[t[2] - off], us, vs); }
     // The surface over the domain and the flat triangles share the boundary samples: their areas differ by the
     // surface's sag inside the triangles alone, a few % at most at 8 segments a quarter. Coverage gone wrong
     // shows as much more. (Before the strips: those add the chord error, no small part of a thin face's area.)
@@ -255,29 +293,38 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     // twice would add its strip twice.)
     // (A pole counts where the face reaches it: a ball's patch away from both poles — a corner blend's, D93 — is a plain
     // trimmed face.)
-    const span = Math.max(du, dv, 1e-300), poles = polesOf(surfaces.get(face.faceId)!).filter(q => uv.some(x => Math.abs(x[q.along === 0 ? 1 : 0] - q.at) <= 1e-9 * span)).map(q => q.point);
-    const pole = poles.length > 0, users = new Map<string, { t: number; e: number }[]>();
+    const span = Math.max(du, dv, 1e-300), poles = polesOf(S).filter(q => uv.some(x => Math.abs(x[q.along === 0 ? 1 : 0] - q.at) <= 1e-9 * span)).map(q => q.point);
+    const pole = poles.length > 0, users = new Map<string, number>();
     // (Beside a pole: within a thousandth of the face's size of it, the same at every step, so that the parts
     // extrapolated keep one form of error.)
     let poleNear = 0;
     if (pole) { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < face.vertexCount; i++) for (let k = 0; k < 3; k++) { const x = P[(face.vertexOffset + i) * 3 + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; } poleNear = 1e-3 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]); }
     for (let t = 0; t < domain.length; t++) {
-      const [i, j, k] = domain[t], qa = uv[i - off], qb = uv[j - off], qc = uv[k - off];
+      const tri = domain[t], i = tri[0], j = tri[1], k = tri[2], qa = uv[i - off], qb = uv[j - off], qc = uv[k - off];
       // (A triangle with two corners at one point bounds nothing; one of three distinct points in a line — three samples
       // of a straight run of the boundary, left by the ear clipping — does: its two short chords are the edge's. D179.)
       if ((qb[0] - qa[0]) * (qc[1] - qa[1]) - (qb[1] - qa[1]) * (qc[0] - qa[0]) === 0) {
-        const A = point(i), B = point(j), C = point(k);
-        if ((A[0] === B[0] && A[1] === B[1] && A[2] === B[2]) || (B[0] === C[0] && B[1] === C[1] && B[2] === C[2]) || (C[0] === A[0] && C[1] === A[1] && C[2] === A[2])) continue;
+        const oi = i * 3, oj = j * 3, ok = k * 3;
+        if ((P[oi] === P[oj] && P[oi + 1] === P[oj + 1] && P[oi + 2] === P[oj + 2])
+          || (P[oj] === P[ok] && P[oj + 1] === P[ok + 1] && P[oj + 2] === P[ok + 2])
+          || (P[ok] === P[oi] && P[ok + 1] === P[oi + 1] && P[ok + 2] === P[oi + 2])) continue;
         if ((qa[0] === qb[0] && qa[1] === qb[1]) || (qb[0] === qc[0] && qb[1] === qc[1]) || (qc[0] === qa[0] && qc[1] === qa[1])) continue;
       }
-      for (let e = 0; e < 3; e++) { const key = segmentKey(point(domain[t][e]), point(domain[t][(e + 1) % 3])), l = users.get(key); if (l) l.push({ t, e }); else users.set(key, [{ t, e }]); }
+      for (let e = 0; e < 3; e++) {
+        const ia = tri[e] * 3, ib = tri[e === 2 ? 0 : e + 1] * 3;
+        _segA[0] = P[ia]; _segA[1] = P[ia + 1]; _segA[2] = P[ia + 2];
+        _segB[0] = P[ib]; _segB[1] = P[ib + 1]; _segB[2] = P[ib + 2];
+        const key = segmentKey(_segA, _segB);
+        users.set(key, users.has(key) ? -1 : t * 3 + e);
+      }
     }
-    for (const [key, list] of users) {
-      if (list.length !== 1) continue;
+    for (const [key, packed] of users) {
+      if (packed < 0) continue;
       const seg = segments.get(key);
       if (!seg) continue;
       {
-        const tri = domain[list[0].t], a = tri[list[0].e], b = tri[(list[0].e + 1) % 3];
+        const tIdx = (packed / 3) | 0, eIdx = packed - tIdx * 3;
+        const tri = domain[tIdx], a = tri[eIdx], b = tri[eIdx === 2 ? 0 : eIdx + 1];
         // (The segment's parameters in the direction a → b.)
         const pa = point(a), fromA = seg.from[0] === pa[0] && seg.from[1] === pa[1] && seg.from[2] === pa[2];
         sink.ev = curveEvaluator(seg.curve); sink.d1 = curveD1Evaluator(seg.curve);
@@ -386,7 +433,7 @@ function curveMoment(curve: Curve, moments: Map<Curve, Point>): Point {
  * its derivatives, the orientation `sigma`, the integrals, its vector area and area; for its trims' strips the
  * edge's evaluators `ev` (points) and `d1` (with derivatives).
  */
-const sink = { at: null as unknown as (u: number, v: number) => Point, analytic: undefined as FaceParameters['analytic'], hu: 0, hv: 0, u0: 0, u1: 1, v0: 0, v1: 1, lu0: 0, lu1: 1, lv0: 0, lv1: 1, dropped: 0, sigma: 1, curved: [] as number[], vec: [0, 0, 0] as Point, area: 0, signed: 0,
+const sink = { at: null as unknown as (u: number, v: number) => Point, atInto: null as ((u: number, v: number, out: Float64Array | number[]) => void) | null, analytic: undefined as FaceParameters['analytic'], hu: 0, hv: 0, u0: 0, u1: 1, v0: 0, v1: 1, lu0: 0, lu1: 1, lv0: 0, lv1: 1, dropped: 0, sigma: 1, curved: [] as number[], vec: [0, 0, 0] as Point, area: 0, signed: 0,
   ev: null as unknown as (t: number) => Point, d1: null as unknown as (t: number) => CurveD1Result };
 /**
  * Where a derivative's central difference about u is taken: u itself, else (u within a step of its domain's edge — a
@@ -464,23 +511,37 @@ function triangle(s: typeof sink, qa: XY, qb: XY, qc: XY): void {
  * chord takes off). (The hottest loop of a curved body's mass: no callbacks or temporary vectors per point.)
  */
 function surfacePoint(s: typeof sink, u: number, v: number, k: number, I: number[], vec: Point): void {
-  const at = s.at, hu = s.hu, hv = s.hv;
+  const hu = s.hu, hv = s.hv;
   if (s.analytic) {
-    const [du, dv] = s.analytic.partials(u, v), n = cross(du, dv);
-    accumulate(I, at(u, v), n, k);
-    const a = Math.hypot(...n);
-    vec[0] += n[0] * k; vec[1] += n[1] * k; vec[2] += n[2] * k; s.area += a * Math.abs(k); s.signed += a * k;
+    const [du, dv] = s.analytic.partials(u, v);
+    const n0 = du[1] * dv[2] - du[2] * dv[1], n1 = du[2] * dv[0] - du[0] * dv[2], n2 = du[0] * dv[1] - du[1] * dv[0];
+    const p = s.at(u, v);
+    accumulateLocalScalar(I, p[0] - centre[0], p[1] - centre[1], p[2] - centre[2], n0, n1, n2, k);
+    const a = Math.hypot(n0, n1, n2);
+    vec[0] += n0 * k; vec[1] += n1 * k; vec[2] += n2 * k; s.area += a * Math.abs(k); s.signed += a * k;
     return;
   }
   // (The point itself between the two stencils: each of its parameters then repeats the call before, and the evaluator
   // keeps that basis. K13, D244.)
-  const cu = stencilU(s, u), cv = stencilV(s, v), pu = at(cu + hu, v), mu = at(cu - hu, v), p = at(u, v), pv = at(u, cv + hv), mv = at(u, cv - hv), su = 2 * hu, sv = 2 * hv;
-  const ux = (pu[0] - mu[0]) / su, uy = (pu[1] - mu[1]) / su, uz = (pu[2] - mu[2]) / su, vx = (pv[0] - mv[0]) / sv, vy = (pv[1] - mv[1]) / sv, vz = (pv[2] - mv[2]) / sv;
+  const cu = stencilU(s, u), cv = stencilV(s, v), su = 2 * hu, sv = 2 * hv;
+  let px: number, py: number, pz: number, ux: number, uy: number, uz: number, vx: number, vy: number, vz: number;
+  const atInto = s.atInto;
+  if (atInto) {
+    atInto(cu + hu, v, _spu); atInto(cu - hu, v, _smu); atInto(u, v, _sp0); atInto(u, cv + hv, _spv); atInto(u, cv - hv, _smv);
+    px = _sp0[0]; py = _sp0[1]; pz = _sp0[2];
+    ux = (_spu[0] - _smu[0]) / su; uy = (_spu[1] - _smu[1]) / su; uz = (_spu[2] - _smu[2]) / su;
+    vx = (_spv[0] - _smv[0]) / sv; vy = (_spv[1] - _smv[1]) / sv; vz = (_spv[2] - _smv[2]) / sv;
+  } else {
+    const at = s.at, pu = at(cu + hu, v), mu = at(cu - hu, v), p = at(u, v), pv = at(u, cv + hv), mv = at(u, cv - hv);
+    px = p[0]; py = p[1]; pz = p[2];
+    ux = (pu[0] - mu[0]) / su; uy = (pu[1] - mu[1]) / su; uz = (pu[2] - mu[2]) / su;
+    vx = (pv[0] - mv[0]) / sv; vy = (pv[1] - mv[1]) / sv; vz = (pv[2] - mv[2]) / sv;
+  }
   // The mesh is wound outward throughout: sigma times the signed (u, v) area is outward.
-  normal[0] = uy * vz - uz * vy; normal[1] = uz * vx - ux * vz; normal[2] = ux * vy - uy * vx;
-  accumulate(I, p, normal, k);
-  const a = Math.hypot(normal[0], normal[1], normal[2]);
-  vec[0] += normal[0] * k; vec[1] += normal[1] * k; vec[2] += normal[2] * k; s.area += a * Math.abs(k); s.signed += a * k;
+  const n0 = uy * vz - uz * vy, n1 = uz * vx - ux * vz, n2 = ux * vy - uy * vx;
+  accumulateLocalScalar(I, px - centre[0], py - centre[1], pz - centre[2], n0, n1, n2, k);
+  const a = Math.hypot(n0, n1, n2);
+  vec[0] += n0 * k; vec[1] += n1 * k; vec[2] += n2 * k; s.area += a * Math.abs(k); s.signed += a * k;
 }
 // (A strip's edge parameters and their derivatives at the t nodes, and its integrals before they are kept.)
 const ST = gauss(8), SS = gauss(4), PROBES = [0.5, 0.25, 0.75], stripC = new Float64Array(16), stripD = new Float64Array(16), stripI = Array(10).fill(0) as number[], stripVec: Point = [0, 0, 0];
@@ -1030,15 +1091,49 @@ function patchIntegrals(face: BrepFace, I: number[]): boolean {
   const bu = spanBases(S.knotsU, S.degreeU, spans(S.knotsU, U), gu, cu), bv = spanBases(S.knotsV, S.degreeV, spans(S.knotsV, V), gv, cv);
   // Center before weighting and column sums: late subtraction cannot recover a tiny derivative
   // lost between large absolute homogeneous coordinates. Native poles remain untouched.
-  const nu = S.controlPoints.length, nv = S.controlPoints[0].length, Pw = new Float64Array(4 * nu * nv);
-  for (let r = 0; r < nu; r++) for (let c = 0; c < nv; c++) { const w = S.weights[r][c], q = S.controlPoints[r][c], o = 4 * (r * nv + c); Pw[o] = (q[0] - centre[0]) * w; Pw[o + 1] = (q[1] - centre[1]) * w; Pw[o + 2] = (q[2] - centre[2]) * w; Pw[o + 3] = w; }
-  const p = S.degreeU, q = S.degreeV, R = new Float64Array(4 * (q + 1)), Ru = new Float64Array(4 * (q + 1));
+  const nu = S.controlPoints.length, nv = S.controlPoints[0].length, p = S.degreeU, q = S.degreeV;
+  const cx = centre[0], cy = centre[1], cz = centre[2];
+  if (!rational) {
+    const P = new Float64Array(3 * nu * nv);
+    for (let r = 0; r < nu; r++) {
+      const pRow = S.controlPoints[r], rBase = r * nv;
+      for (let c = 0; c < nv; c++) {
+        const pt = pRow[c], o = 3 * (rBase + c);
+        P[o] = pt[0] - cx; P[o + 1] = pt[1] - cy; P[o + 2] = pt[2] - cz;
+      }
+    }
+    const R = new Float64Array(3 * (q + 1)), Ru = new Float64Array(3 * (q + 1));
+    for (let a = 0; a < bu.length; a++) {
+      const A = bu[a], aw = A.weights, aLen = sign * A.length;
+      for (let i = 0; i < aw.length; i++) {
+        const aiW = aLen * aw[i];
+        for (let b = 0; b < bv.length; b++) {
+          const B = bv[b], bw = B.weights, abW = aiW * B.length;
+          uSumsPoly(P, nv, A.first, B.first, p, q, A.N, A.D, i, R, Ru);
+          for (let j = 0; j < bw.length; j++) patchPointPoly(I, R, Ru, B.N, B.D, j, q, abW * bw[j]);
+        }
+      }
+    }
+    return true;
+  }
+  const Pw = new Float64Array(4 * nu * nv);
+  for (let r = 0; r < nu; r++) {
+    const pRow = S.controlPoints[r], wRow = S.weights[r], rBase = r * nv;
+    for (let c = 0; c < nv; c++) {
+      const w = wRow[c], pt = pRow[c], o = 4 * (rBase + c);
+      Pw[o] = (pt[0] - cx) * w; Pw[o + 1] = (pt[1] - cy) * w; Pw[o + 2] = (pt[2] - cz) * w; Pw[o + 3] = w;
+    }
+  }
+  const R = new Float64Array(4 * (q + 1)), Ru = new Float64Array(4 * (q + 1));
   for (let a = 0; a < bu.length; a++) {
-    const A = bu[a];
-    for (let i = 0; i < A.weights.length; i++) for (let b = 0; b < bv.length; b++) {
-      const B = bv[b];
-      uSums(Pw, nv, A.first, B.first, p, q, A.N, A.D, i, R, Ru);
-      for (let j = 0; j < B.weights.length; j++) patchPoint(I, R, Ru, B.N, B.D, j, q, sign * A.weights[i] * B.weights[j] * A.length * B.length);
+    const A = bu[a], aw = A.weights, aLen = sign * A.length;
+    for (let i = 0; i < aw.length; i++) {
+      const aiW = aLen * aw[i];
+      for (let b = 0; b < bv.length; b++) {
+        const B = bv[b], bw = B.weights, abW = aiW * B.length;
+        uSums(Pw, nv, A.first, B.first, p, q, A.N, A.D, i, R, Ru);
+        for (let j = 0; j < bw.length; j++) patchPoint(I, R, Ru, B.N, B.D, j, q, abW * bw[j]);
+      }
     }
   }
   return true;
@@ -1106,36 +1201,66 @@ function basisDerivatives(knots: readonly number[], p: number, k: number, t: num
     D[o + r] = d;
   }
 }
+/** At Gauss point i in u of a non-rational span pair: stride-3 column sums Σ_r N_r P and Σ_r N′_r P. */
+function uSumsPoly(P: Float64Array, nv: number, ru: number, cv: number, p: number, q: number, N: Float64Array, D: Float64Array, i: number, R: Float64Array, Ru: Float64Array): void {
+  const o = i * (p + 1), stride = 3 * nv;
+  for (let s = 0; s <= q; s++) {
+    let x = 0, y = 0, z = 0, xu = 0, yu = 0, zu = 0;
+    for (let r = 0, at = 3 * (ru * nv + cv + s); r <= p; r++, at += stride) {
+      const n = N[o + r], d = D[o + r], px = P[at], py = P[at + 1], pz = P[at + 2];
+      x += n * px; y += n * py; z += n * pz;
+      xu += d * px; yu += d * py; zu += d * pz;
+    }
+    const k = 3 * s;
+    R[k] = x; R[k + 1] = y; R[k + 2] = z;
+    Ru[k] = xu; Ru[k + 1] = yu; Ru[k + 2] = zu;
+  }
+}
+/** At Gauss point j in v of a non-rational patch: exact polynomial point & partials (w ≡ 1, wu ≡ 0, wv ≡ 0), into I. */
+function patchPointPoly(I: number[], R: Float64Array, Ru: Float64Array, N: Float64Array, D: Float64Array, j: number, q: number, weight: number): void {
+  const o = j * (q + 1);
+  let px = 0, py = 0, pz = 0, ux = 0, uy = 0, uz = 0, vx = 0, vy = 0, vz = 0;
+  for (let s = 0, k = 0; s <= q; s++, k += 3) {
+    const n = N[o + s], d = D[o + s], rx = R[k], ry = R[k + 1], rz = R[k + 2];
+    px += n * rx; py += n * ry; pz += n * rz;
+    ux += n * Ru[k]; uy += n * Ru[k + 1]; uz += n * Ru[k + 2];
+    vx += d * rx; vy += d * ry; vz += d * rz;
+  }
+  const n0 = uy * vz - uz * vy, n1 = uz * vx - ux * vz, n2 = ux * vy - uy * vx;
+  accumulateLocalScalar(I, px, py, pz, n0, n1, n2, weight);
+  I[10] += Math.hypot(n0, n1, n2) * Math.abs(weight);
+}
 /** At Gauss point i in u of a span pair: for each pole column s of the v span, Σ_r N_r Pw and Σ_r N′_r Pw (homogeneous). */
 function uSums(Pw: Float64Array, nv: number, ru: number, cv: number, p: number, q: number, N: Float64Array, D: Float64Array, i: number, R: Float64Array, Ru: Float64Array): void {
-  const o = i * (p + 1);
+  const o = i * (p + 1), stride = 4 * nv;
   for (let s = 0; s <= q; s++) {
     let x = 0, y = 0, z = 0, w = 0, xu = 0, yu = 0, zu = 0, wu = 0;
-    for (let r = 0; r <= p; r++) {
-      const n = N[o + r], d = D[o + r], at = 4 * ((ru + r) * nv + cv + s);
-      x += n * Pw[at]; y += n * Pw[at + 1]; z += n * Pw[at + 2]; w += n * Pw[at + 3];
-      xu += d * Pw[at]; yu += d * Pw[at + 1]; zu += d * Pw[at + 2]; wu += d * Pw[at + 3];
+    for (let r = 0, at = 4 * (ru * nv + cv + s); r <= p; r++, at += stride) {
+      const n = N[o + r], d = D[o + r], px = Pw[at], py = Pw[at + 1], pz = Pw[at + 2], pw = Pw[at + 3];
+      x += n * px; y += n * py; z += n * pz; w += n * pw;
+      xu += d * px; yu += d * py; zu += d * pz; wu += d * pw;
     }
-    R[4 * s] = x; R[4 * s + 1] = y; R[4 * s + 2] = z; R[4 * s + 3] = w;
-    Ru[4 * s] = xu; Ru[4 * s + 1] = yu; Ru[4 * s + 2] = zu; Ru[4 * s + 3] = wu;
+    const k = 4 * s;
+    R[k] = x; R[k + 1] = y; R[k + 2] = z; R[k + 3] = w;
+    Ru[k] = xu; Ru[k + 1] = yu; Ru[k + 2] = zu; Ru[k + 3] = wu;
   }
 }
 /** At Gauss point j in v: the surface point and its partials (the quotient rule from the homogeneous sums), into I. */
 function patchPoint(I: number[], R: Float64Array, Ru: Float64Array, N: Float64Array, D: Float64Array, j: number, q: number, weight: number): void {
   const o = j * (q + 1);
   let x = 0, y = 0, z = 0, w = 0, xu = 0, yu = 0, zu = 0, wu = 0, xv = 0, yv = 0, zv = 0, wv = 0;
-  for (let s = 0; s <= q; s++) {
-    const n = N[o + s], d = D[o + s], k = 4 * s;
-    x += n * R[k]; y += n * R[k + 1]; z += n * R[k + 2]; w += n * R[k + 3];
+  for (let s = 0, k = 0; s <= q; s++, k += 4) {
+    const n = N[o + s], d = D[o + s], rx = R[k], ry = R[k + 1], rz = R[k + 2], rw = R[k + 3];
+    x += n * rx; y += n * ry; z += n * rz; w += n * rw;
     xu += n * Ru[k]; yu += n * Ru[k + 1]; zu += n * Ru[k + 2]; wu += n * Ru[k + 3];
-    xv += d * R[k]; yv += d * R[k + 1]; zv += d * R[k + 2]; wv += d * R[k + 3];
+    xv += d * rx; yv += d * ry; zv += d * rz; wv += d * rw;
   }
   const px = x / w, py = y / w, pz = z / w;
   const ux = (xu - px * wu) / w, uy = (yu - py * wu) / w, uz = (zu - pz * wu) / w, vx = (xv - px * wv) / w, vy = (yv - py * wv) / w, vz = (zv - pz * wv) / w;
-  normal[0] = uy * vz - uz * vy; normal[1] = uz * vx - ux * vz; normal[2] = ux * vy - uy * vx;
+  const n0 = uy * vz - uz * vy, n1 = uz * vx - ux * vz, n2 = ux * vy - uy * vx;
   // The projected point is already local. Re-adding and subtracting the origin would lose bits again.
-  accumulateLocal(I, px, py, pz, normal, weight);
-  I[10] += Math.hypot(normal[0], normal[1], normal[2]) * Math.abs(weight);
+  accumulateLocalScalar(I, px, py, pz, n0, n1, n2, weight);
+  I[10] += Math.hypot(n0, n1, n2) * Math.abs(weight);
 }
 /** A knot vector's distinct values inside the domain, ends included. */
 function spans(knots: readonly number[], range: readonly number[]): number[] {
