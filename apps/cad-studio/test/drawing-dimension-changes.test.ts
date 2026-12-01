@@ -124,3 +124,12 @@ test('removing an additional sheet returns inherited legacy section dimensions t
  assert.deepEqual(r.changes[0].before!.sheet,{id:'S2',number:2,name:'Second'});assert.deepEqual(r.changes[0].after!.sheet,{id:null,number:1,name:'Sheet 1'});
  assert.equal(r.changes[0].after!.view,'section:A');assert.deepEqual(r.changes[0].before!.definition,r.changes[0].after!.definition);assert.equal(JSON.stringify([from,to]),saved);
 });
+test('dimension {value} template and rectangular detail metadata stay admitted without incomplete failures',()=>{
+ const {from,to}=changed({template:'{value} TYP.'});
+ const r=drawingDimensionChanges(from,to);
+ assert.deepEqual(r.incomplete,[]);
+ assert.equal((r.changes[0].after!.definition as DrawingDimension).template,'{value} TYP.');
+ const withRect=structuredClone(to);
+ withRect.drawing!.details=[{id:'B',view:'top',shape:'rect',center:[10,5],width:12,height:8,radius:6}];
+ assert.deepEqual(drawingDimensionChanges(to,withRect).incomplete,[]);
+});

@@ -2,6 +2,7 @@
 import type { BrepProjection, ProjectedCurve } from '@barocss/cad';
 import type { ResolvedArcCenterline } from './arcCenterline';
 import type { BalloonPlaced } from './balloons';
+import type { ResolvedBaselineGroup } from './baseline';
 import type { ResolvedBisectorCenterline } from './bisectorCenterline';
 import type { ResolvedCenterMarkGroup } from './centerMarkGroup';
 import type { ResolvedCenterOfMass } from './centerOfMass';
@@ -19,7 +20,7 @@ import { textCorners } from './text';
 import {
   detailLetter, isDetailRef, isSectionRef, sameSection, sectionHatchVisibilitySupported,
   sectionLetter, sectionsOf, type DimView, type DrawingSection, type DrawingSettings,
-  type DrawingViews, type SectionViewId, type ViewId, type XY,
+  type DrawingViews, type PictorialViewId, type SectionViewId, type ViewId, type XY,
 } from './types';
 import { sectionDepth, toSheet, type Orientation, type SectionExtent, type SectionPlacement, type SheetLayout, type ViewPlacement } from './views';
 import type { ResolvedVirtualSharp } from './virtualSharp';
@@ -98,7 +99,7 @@ export function sectionExtents(settings: DrawingSettings, sections?: readonly Sh
   return out;
 }
 
-export interface MarkGroup { role: 'frame' | 'title' | 'view' | 'label' | 'dimension' | 'section' | 'note' | 'datum' | 'control' | 'table' | 'weld' | 'balloon' | 'detail'; id?: string; view?: DimView; datumTarget?: true; standaloneFrame?: true; arcCenterline?: true; centerMarkGroup?: true; bisectorCenterline?: true; virtualSharp?: true; centerOfMass?: true; ordinateGroup?: true; holeTable?: true; revisionMarker?: true; inspectionItem?: true; edgeCondition?: true; marks: Mark[] }
+export interface MarkGroup { role: 'frame' | 'title' | 'view' | 'label' | 'dimension' | 'section' | 'note' | 'datum' | 'control' | 'table' | 'weld' | 'balloon' | 'detail'; id?: string; view?: DimView | PictorialViewId; datumTarget?: true; standaloneFrame?: true; arcCenterline?: true; centerMarkGroup?: true; bisectorCenterline?: true; virtualSharp?: true; centerOfMass?: true; ordinateGroup?: true; baselineGroup?: true; holeTable?: true; revisionMarker?: true; inspectionItem?: true; edgeCondition?: true; marks: Mark[] }
 export interface SheetSectionPlaced { id: string; view: SectionViewId; placement: SectionPlacement; projection: BrepProjection; form?: 'removed' | 'revolved'; on?: ViewId }
 export interface SheetDetail { id: string; view: DetailParent; scale: number; placement: ViewPlacement; projection: BrepProjection }
 export interface Sheet {
@@ -112,6 +113,7 @@ export interface Sheet {
   virtualSharps?: readonly ResolvedVirtualSharp[];
   centerOfMass?: readonly ResolvedCenterOfMass[];
   ordinateGroups?: readonly ResolvedOrdinateGroup[];
+  baselineGroups?: readonly ResolvedBaselineGroup[];
   holeTables?: readonly ResolvedHoleTable[];
   revisionMarkers?: readonly ResolvedRevisionMarker[];
   inspectionItems?: readonly ResolvedInspectionItem[];

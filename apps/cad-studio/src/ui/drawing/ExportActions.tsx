@@ -1,8 +1,9 @@
 // The drawing's EXPORT (O16: split from DrawingWorkspace, on shadcn's components): SVG, PDF, DXF (2000 or R12), a section's DXF alone.
 import { useEffect, useRef } from 'react';
 import type { DxfVersion } from '@barocss/cad';
-import { VIEWS, scaleLabel } from '@barocss/cad-model/drawing/views';
-import { VIEW_IDS, type DrawingSettings } from '@barocss/cad-model/drawing/types';
+import { allViewsFor, scaleLabel } from '@barocss/cad-model/drawing/views';
+import { ALL_VIEW_IDS, type DrawingSettings } from '@barocss/cad-model/drawing/types';
+import type { PdfTextMode } from '@barocss/cad-model/drawing';
 import type { useDrawingSheet } from '../useDrawingSheet';
 import { Icon } from '../atoms';
 import { AuditDisclosure } from '../AuditDisclosure';
@@ -13,15 +14,16 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 
 type Sheet = ReturnType<typeof useDrawingSheet>;
-export function ExportActions({ canExportDimensionCsv, exportDimensionCsv, canExportInspectionCsv, exportInspectionCsv, sheets = 1, sheet, canExportPdf, layout, views, cuts, settings, dxfVersion, setDxfVersion, dxfCut, setDxfSection, exportSvg, exportPdf, exportDxf, exportSectionDxf, confirmation }: {
+export function ExportActions({ canExportDimensionCsv, exportDimensionCsv, canExportInspectionCsv, exportInspectionCsv, sheets = 1, sheet, canExportPdf, layout, views, cuts, settings, dxfVersion, setDxfVersion, pdfTextMode = 'text', setPdfTextMode, dxfCut, setDxfSection, exportSvg, exportPdf, exportDxf, exportSectionDxf, confirmation }: {
   /** 11 ④: how many sheets the drawing has (the PDF has them all; the SVG and the DXF are of the sheet shown). */ sheets?: number;
   canExportDimensionCsv: boolean; exportDimensionCsv(): void;
   canExportInspectionCsv: boolean; exportInspectionCsv(): void;
   sheet: Sheet['sheet']; canExportPdf: boolean; layout: Sheet['layout']; views: Sheet['views']; cuts: Sheet['cuts']; settings: DrawingSettings;
-  dxfVersion: DxfVersion; setDxfVersion(v: DxfVersion): void; dxfCut: Sheet['cuts'][number] | undefined; setDxfSection(id: string): void;
+  dxfVersion: DxfVersion; setDxfVersion(v: DxfVersion): void; pdfTextMode?: PdfTextMode; setPdfTextMode?(m: PdfTextMode): void; dxfCut: Sheet['cuts'][number] | undefined; setDxfSection(id: string): void;
   confirmation: { format: string; messages: string[]; onCancel(): void; onConfirm(): void } | null;
   exportSvg(): void; exportPdf(): void; exportDxf(): void; exportSectionDxf(): void;
 }) {
+  const allViewDefs = allViewsFor();
   const { compatNotes, allNotes, compatIds } = collectDrawingExportNotes(sheet);
   const confirmPanel = useRef<HTMLDivElement>(null);
   const pendingFormat = confirmation?.format;
@@ -35,6 +37,9 @@ export function ExportActions({ canExportDimensionCsv, exportDimensionCsv, canEx
           <Button variant="ghost" disabled={!canExportDimensionCsv} onClick={exportDimensionCsv} aria-label="Export dimension CSV" title="Current-sheet dimensions (mm)">Dimension CSV</Button>
           <Button variant="ghost" disabled={!canExportInspectionCsv} onClick={exportInspectionCsv} aria-label="Export inspection CSV" title="All-sheet numbered inspection items">Inspection CSV</Button>
           <Button variant="ghost" disabled={!canExportPdf} onClick={exportPdf} aria-label="Export PDF" title={sheets > 1 ? `All ${sheets} sheets, 1 page each` : undefined}>PDF</Button>
+          {setPdfTextMode && <NativeSelect className={CONTROL} aria-label="PDF text mode" value={pdfTextMode} onChange={e => setPdfTextMode(e.target.value as PdfTextMode)} title="Selectable PDF fonts or outlined vector strokes">
+            <option value="text">PDF: Text</option><option value="outline">PDF: Outline</option>
+          </NativeSelect>}
           <Button variant="ghost" disabled={!sheet} onClick={exportDxf} aria-label="Export DXF" title="Sheet as DXF (1:1 mm, layered)">DXF</Button>
           <NativeSelect className={CONTROL} aria-label="DXF version" value={dxfVersion} onChange={e => setDxfVersion(e.target.value as DxfVersion)} title="DXF 2000 or R12">
             <option value="AC1015">2000</option><option value="AC1009">R12</option>
@@ -51,7 +56,7 @@ export function ExportActions({ canExportDimensionCsv, exportDimensionCsv, canEx
         </div>}
         {sheet && (
           <div className="empty" {...cadContractAttrs({ status: 'ready' })}>
-            {scaleLabel(layout!.scale)} · {settings.sheet} · {VIEW_IDS.map(id => `${VIEWS[id].label.toLowerCase()} ${views![id].edges.length}`).join(', ')} edges
+            {scaleLabel(layout!.scale)} · {settings.sheet} · {ALL_VIEW_IDS.filter(id => !!views?.[id]).map(id => `${allViewDefs[id].label.toLowerCase()} ${views![id]!.edges.length}`).join(', ')} edges
           </div>
         )}
         <AuditDisclosure

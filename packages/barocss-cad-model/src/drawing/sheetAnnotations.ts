@@ -12,7 +12,7 @@ import {
 } from './sheetTypes';
 import { frameValue, PLAIN, unitsLabel, type FrameRounding, type StandardPreset } from './standard';
 import { fitText, textCorners, textWidth } from './text';
-import { VIEW_IDS, type DrawingDatum, type DrawingFrame, type DrawingNote, type DrawingSettings, type DrawingViews, type ViewId, type XY } from './types';
+import { ALL_VIEW_IDS, type DrawingDatum, type DrawingFrame, type DrawingNote, type DrawingSettings, type DrawingViews, type ViewId, type XY } from './types';
 import { scaleLabel, sectionDepth, sectionFrame, TITLE_BLOCK, toSheet, type Orientation, type SectionPlacement, type SheetLayout, type ViewPlacement } from './views';
 
 /** The title's room: from 2 mm in to 2 mm short of the projection symbol (its left edge at 59 mm from the right). */
@@ -38,7 +38,7 @@ export function titleBlock(layout: SheetLayout, settings: DrawingSettings, meta:
   marks.push({ kind: 'text', at: [x0 + 2, y0 + 11], ...fitText(meta.title, 5, true, TITLE_ROOM, 3), anchor: 'start', bold: true });
   marks.push({ kind: 'text', at: [x1 - 2, y0 + 4], text: 'barocss cad-studio', size: 1.8, anchor: 'end' });
   if (meta.source) marks.push({ kind: 'text', at: [x1 - 2, y0 + 8], text: `SRC ${meta.source}`, size: 1.8, anchor: 'end' });
-  const ctx = settings.sheetContext, anyView = VIEW_IDS.some(id => !layout.views[id].hidden);
+  const ctx = settings.sheetContext, anyView = ALL_VIEW_IDS.some(id => layout.views[id] && !layout.views[id]!.hidden);
   const cells: [string, string][] = [['SCALE', ctx && !anyView ? 'AS NOTED' : scaleLabel(layout.scale)], ['UNITS', unitsLabel(p)], ['DATE', meta.date], ['REV', settings.revision ?? '-'], ['SHEET', ctx ? `${ctx.n} OF ${ctx.of} ${settings.sheet}` : settings.sheet]];
   cells.forEach(([k, val], i) => {
     marks.push({ kind: 'text', at: [cols[i] + 2, mid + 4], text: k, size: 1.8, anchor: 'start' });

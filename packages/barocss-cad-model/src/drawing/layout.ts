@@ -17,7 +17,7 @@ import { drawingIssues, fixAll, issueContext, quadsOverlap, segmentHitsQuad, Seg
 import { presetFor } from './standard';
 import { basicBox, dimensionMarks, frameMarks, placementOf, sectionExtents, type Mark } from './sheet';
 import { ORIENTATIONS, SCALES, layoutSheet, scaleLabel, viewsFor, type Orientation } from './views';
-import { ROOM_SIDES, VIEW_IDS, type DimView, type DrawingSettings, type DrawingViews, type ViewId, type ViewRoom, type XY } from './types';
+import { ALL_VIEW_IDS, ROOM_SIDES, VIEW_IDS, type DimView, type DrawingSettings, type DrawingViews, type SheetViewId, type ViewId, type ViewRoom, type XY } from './types';
 
 export const AUTO_LAYOUT_VERSION = 'cad-studio-auto-layout-v1';
 
@@ -31,7 +31,7 @@ export const MIN_HOLE_ON_PAPER_MM = 2.5;
 
 export interface AutoLayoutReport {
   contract: typeof AUTO_LAYOUT_VERSION;
-  views: ViewId[]; dropped: ViewId[];
+  views: SheetViewId[]; dropped: SheetViewId[];
   scale: number; sheet: DrawingSettings['sheet'];
   /** Layouts tried (each a round of layout and Auto-dimension). */
   tried: number;
@@ -60,8 +60,8 @@ export function rightAddsNothing(views: DrawingViews): boolean {
 }
 
 /** The views to show: as set, less a right view that adds nothing and holds no retained annotations. */
-export function chooseViews(views: DrawingViews, settings: DrawingSettings): { views: ViewId[]; dropped: ViewId[] } {
-  const base = settings.views ?? [...VIEW_IDS];
+export function chooseViews(views: DrawingViews, settings: DrawingSettings): { views: SheetViewId[]; dropped: SheetViewId[] } {
+  const base: SheetViewId[] = settings.views ?? [...VIEW_IDS];
   const keptInRight = retainedDimensions(settings).some(d => d.view === 'right') || (settings.notes ?? []).some(n => n.leader?.view === 'right');
   if (base.includes('right') && !keptInRight && rightAddsNothing(views)) return { views: base.filter(v => v !== 'right'), dropped: ['right'] };
   return { views: base, dropped: [] };
@@ -133,7 +133,7 @@ function labelClearance(ctx: IssueContext, id: string, view: DimView): (marks: M
   boxes.push(...(ctx.sheet.tables ?? []).map(t => rectangle(t.box)));
   const grid = new SegmentGrid(labelSegments(held.flatMap(g => g.marks)));
   const host = ctx.sheet.sections?.find(s => s.form === 'revolved' && `section:${s.id}` === view)?.on;
-  const areas = VIEW_IDS.filter(v => v !== view && v !== host && !ctx.layout.views[v].hidden).map(v => ctx.layout.views[v].box)
+  const areas = ALL_VIEW_IDS.filter(v => v !== view && v !== host && ctx.layout.views[v] && !ctx.layout.views[v]!.hidden).map(v => ctx.layout.views[v]!.box)
     .concat((ctx.layout.sections ?? []).filter(v => `section:${v.section}` !== view).map(v => v.box),
       (ctx.sheet.sections ?? []).filter(v => v.form === 'removed' && `section:${v.id}` !== view).map(v => v.placement.box),
       (ctx.sheet.details ?? []).filter(v => `detail:${v.id}` !== view).map(v => v.placement.box)).map(rectangle);
@@ -255,7 +255,7 @@ export function autoLayout(i: SheetInputs): { settings: DrawingSettings; report:
 }
 
 /** The chosen settings, the scale left automatic where the layout would pick it anyway. */
-function finish(i: SheetInputs, settings: DrawingSettings, dims: AutoDimensionReport, left: DrawingIssue[], views: ViewId[], dropped: ViewId[], tried: number, readable: boolean): { settings: DrawingSettings; report: AutoLayoutReport } {
+function finish(i: SheetInputs, settings: DrawingSettings, dims: AutoDimensionReport, left: DrawingIssue[], views: SheetViewId[], dropped: SheetViewId[], tried: number, readable: boolean): { settings: DrawingSettings; report: AutoLayoutReport } {
   const scale = settings.scale!, { scale: _s, ...rest } = settings; void _s;
   const auto = layoutSheet(i.views, rest, sectionExtents(rest, i.sections)).scale;
   const out: DrawingSettings = i.settings.scale === undefined && auto === scale ? rest : settings;

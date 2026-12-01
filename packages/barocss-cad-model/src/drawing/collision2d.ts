@@ -8,15 +8,15 @@ import type { buildSheet } from './sheet';
 import { PENS, type Mark, type MarkGroup, type Sheet, type SheetSection } from './sheetTypes';
 import { textCorners } from './text';
 import {
-  baseViewOf, detailLetter, isDetailRef, isSectionRef, isViewId, sectionLetter, VIEW_IDS,
+  ALL_VIEW_IDS, baseViewOf, detailLetter, isDetailRef, isSectionRef, isViewId, sectionLetter, VIEW_IDS,
   type DimPoint, type DimView, type DrawingDimension, type DrawingSettings, type DrawingViews,
-  type SectionViewId, type ViewId, type XY,
+  type PictorialViewId, type SectionViewId, type SheetViewId, type ViewId, type XY,
 } from './types';
 import type { SheetLayout } from './views';
 
 export const DRAWING_ISSUES_VERSION = 'cad-studio-drawing-issues-v1';
 
-export type DrawingIssueCode = 'SHEET_SET' | 'UNIT_PRECISION' | 'FORESHORTEN_INVALID' | 'LINEAR_ARROWS_CROWDED' | 'CROSSING_BREAK_CONFLICT' | 'CROSSING_BREAK_INACTIVE' | 'EXTENSION_JOG_INVALID' | 'DIM_ON_HIDDEN' | 'ARC_CENTERLINE_LOST' | 'CENTER_MARK_GROUP_LOST' | 'BISECTOR_CENTERLINE_LOST' | 'VIRTUAL_SHARP_LOST' | 'CENTER_OF_MASS_LOST' | 'ORDINATE_ORIGIN_LOST' | 'ORDINATE_MEMBER_LOST' | 'HOLE_TABLE_ORIGIN_LOST' | 'HOLE_TABLE_MEMBER_LOST' | 'REVISION_MARKER_ORPHAN' | 'REVISION_MARKER_OFF_SHEET' | 'INSPECTION_ITEM_LOST' | 'INSPECTION_ITEM_STALE' | 'INSPECTION_NUMBER_REUSED' | 'EDGE_CONDITION_LOST' | 'EDGE_CONDITION_AMBIGUOUS' | 'DATUM_LOST' | 'FRAME_LOST' | 'FRAME_VIEW_MISSING' | 'DATUM_UNDEFINED' | 'FRAME_RULE' | 'DATUM_TWICE' | 'VIEW_NEEDED' | 'DIMENSION_LOST' | 'TEXT_OVERLAP' | 'TEXT_OVER_LINES' | 'OFF_SHEET' | 'VIEWS_DONT_FIT' | 'DUPLICATE' | 'REMATCHED' | 'HOLE_SIZE_MISSING' | 'HOLE_NOT_LOCATED' | 'STEP_NOT_LOCATED' | 'OVERALL_MISSING' | 'TABLE_SOURCE' | 'WELD_NOT_SHOWN' | 'BALLOON_NOT_CLEAR' | 'BALLOON_NO_EDGE' | 'FIT_ROW_MISSING' | 'FOLLOWED_CHANGED' | 'DETAIL_PARENT_MISSING' | 'DETAIL_EMPTY' | 'DETAIL_NO_ROOM' | 'BREAK_NO_VIEW' | 'SECTION_NO_ROOM' | 'SECTION_NO_VIEW' | 'DATUM_TARGET_OUTSIDE' | DatumTargetFailureCode | NoteTargetFailureCode;
+export type DrawingIssueCode = 'SHEET_SET' | 'UNIT_PRECISION' | 'FORESHORTEN_INVALID' | 'LINEAR_ARROWS_CROWDED' | 'CROSSING_BREAK_CONFLICT' | 'CROSSING_BREAK_INACTIVE' | 'EXTENSION_JOG_INVALID' | 'DIM_ON_HIDDEN' | 'ARC_CENTERLINE_LOST' | 'CENTER_MARK_GROUP_LOST' | 'BISECTOR_CENTERLINE_LOST' | 'VIRTUAL_SHARP_LOST' | 'CENTER_OF_MASS_LOST' | 'ORDINATE_ORIGIN_LOST' | 'ORDINATE_MEMBER_LOST' | 'BASELINE_ORIGIN_LOST' | 'BASELINE_MEMBER_LOST' | 'HOLE_TABLE_ORIGIN_LOST' | 'HOLE_TABLE_MEMBER_LOST' | 'REVISION_MARKER_ORPHAN' | 'REVISION_MARKER_OFF_SHEET' | 'INSPECTION_ITEM_LOST' | 'INSPECTION_ITEM_STALE' | 'INSPECTION_NUMBER_REUSED' | 'EDGE_CONDITION_LOST' | 'EDGE_CONDITION_AMBIGUOUS' | 'DATUM_LOST' | 'FRAME_LOST' | 'FRAME_VIEW_MISSING' | 'DATUM_UNDEFINED' | 'FRAME_RULE' | 'DATUM_TWICE' | 'VIEW_NEEDED' | 'DIMENSION_LOST' | 'TEXT_OVERLAP' | 'TEXT_OVER_LINES' | 'OFF_SHEET' | 'VIEWS_DONT_FIT' | 'DUPLICATE' | 'REMATCHED' | 'HOLE_SIZE_MISSING' | 'HOLE_NOT_LOCATED' | 'STEP_NOT_LOCATED' | 'OVERALL_MISSING' | 'TABLE_SOURCE' | 'WELD_NOT_SHOWN' | 'BALLOON_NOT_CLEAR' | 'BALLOON_NO_EDGE' | 'FIT_ROW_MISSING' | 'FOLLOWED_CHANGED' | 'DETAIL_PARENT_MISSING' | 'DETAIL_EMPTY' | 'DETAIL_NO_ROOM' | 'BREAK_NO_VIEW' | 'SECTION_NO_ROOM' | 'SECTION_NO_VIEW' | 'DATUM_TARGET_OUTSIDE' | DatumTargetFailureCode | NoteTargetFailureCode;
 
 export type DrawingFix =
   | { kind: 'remove'; dim: string }
@@ -27,6 +27,8 @@ export type DrawingFix =
   | { kind: 'remove-center-of-mass'; id: string }
   | { kind: 'remove-ordinate-group'; id: string }
   | { kind: 'remove-ordinate-member'; groupId: string; memberId: string }
+  | { kind: 'remove-baseline-group'; id: string }
+  | { kind: 'remove-baseline-member'; groupId: string; memberId: string }
   | { kind: 'remove-hole-table'; id: string }
   | { kind: 'remove-hole-table-member'; tableId: string; memberId: string }
   | { kind: 'remove-revision-marker'; id: string }
@@ -38,7 +40,7 @@ export type DrawingFix =
   | { kind: 'accept'; dim: string }
   | { kind: 'scale'; scale?: number; sheet?: 'A3' }
   | { kind: 'auto-dimension' }
-  | { kind: 'show-view'; view: ViewId }
+  | { kind: 'show-view'; view: SheetViewId }
   | { kind: 'remove-datum'; datum: string }
   | { kind: 'remove-frame'; frame: string }
   | { kind: 'remove-detail'; detail: string }
@@ -55,7 +57,7 @@ export interface DrawingIssue {
   datumTargets?: string[];
   frames?: string[];
   welds?: string[];
-  view?: DimView;
+  view?: DimView | PictorialViewId;
   at?: XY;
   fix?: DrawingFix;
 }
@@ -194,7 +196,7 @@ export function segments(m: Mark, out: [XY, XY][]): void {
   }
 }
 
-export interface Owner { kind: 'dimension' | 'note' | 'label' | 'datum' | 'table' | 'weld' | 'balloon' | 'frame'; id?: string; view?: DimView; datumTarget?: true }
+export interface Owner { kind: 'dimension' | 'note' | 'label' | 'datum' | 'table' | 'weld' | 'balloon' | 'frame'; id?: string; view?: DimView | PictorialViewId; datumTarget?: true }
 export interface Placed { owner: Owner; boxes: Quad[]; lines: [XY, XY][]; points: XY[] }
 
 export function placedOf(g: MarkGroup): Placed {
@@ -255,12 +257,12 @@ export function linearPolygonsOverlap(a: readonly XY[], b: readonly XY[]): boole
   return true;
 }
 
-export function otherViewAreas(layout: SheetLayout, sheet: Pick<Sheet, 'details' | 'sections'>, own: DimView | undefined): readonly [number, number, number, number][] {
+export function otherViewAreas(layout: SheetLayout, sheet: Pick<Sheet, 'details' | 'sections'>, own: DimView | PictorialViewId | undefined): readonly [number, number, number, number][] {
   const host = sheet.sections?.find(x => x.form === 'revolved' && `section:${x.id}` === own)?.on;
-  return VIEW_IDS.filter(v => v !== own && v !== host && !layout.views[v].hidden).map(v => layout.views[v].box).concat((layout.sections ?? []).filter(x => `section:${x.section}` !== own).map(x => x.box), (sheet.sections ?? []).filter(x => x.form === 'removed' && `section:${x.id}` !== own).map(x => x.placement.box), (sheet.details ?? []).filter(x => `detail:${x.id}` !== own).map(x => x.placement.box));
+  return ALL_VIEW_IDS.filter(v => v !== own && v !== host && layout.views[v] && !layout.views[v]!.hidden).map(v => layout.views[v]!.box).concat((layout.sections ?? []).filter(x => `section:${x.section}` !== own).map(x => x.box), (sheet.sections ?? []).filter(x => x.form === 'removed' && `section:${x.id}` !== own).map(x => x.placement.box), (sheet.details ?? []).filter(x => `detail:${x.id}` !== own).map(x => x.placement.box));
 }
 
-export function onOtherView(layout: SheetLayout, sheet: Pick<Sheet, 'details' | 'sections'>, b: Quad, own: DimView | undefined): boolean {
+export function onOtherView(layout: SheetLayout, sheet: Pick<Sheet, 'details' | 'sections'>, b: Quad, own: DimView | PictorialViewId | undefined): boolean {
   return otherViewAreas(layout, sheet, own).some(([x0, y0, x1, y1]) => quadsOverlap(b, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]));
 }
 
@@ -278,9 +280,9 @@ export function rematched(d: DrawingDimension): boolean {
   return d.kind === 'linear' ? point(d.a) || point(d.b) : d.kind === 'angle' ? d.a.was !== undefined || d.b.was !== undefined : d.kind === 'arc-length' ? d.arc.was !== undefined : d.kind === 'chamfer' ? d.chamfer.was !== undefined || d.adjacent.was !== undefined : d.kind === 'radial-thickness' || d.kind === 'circle-separation' ? d.first.was !== undefined || d.second.was !== undefined : d.kind === 'cylinder-diameter' ? d.cylinder.was !== undefined : d.kind === 'pcd' ? d.ring.some(m => m.was !== undefined) : d.was !== undefined;
 }
 
-export const baseView = (sheet: Pick<Sheet, 'sections' | 'details'>, v: DimView): ViewId => baseViewOf(v, sheet.sections ?? [], sheet.details ?? []);
-export const viewName = (v: DimView) => isSectionRef(v) ? `section ${sectionLetter(v)}–${sectionLetter(v)}` : isDetailRef(v) ? `detail ${detailLetter(v)}` : `the ${v} view`;
-export const twice = (a: DimView, b: DimView) => isViewId(a) && isViewId(b) ? `${a} and ${b} view` : `${isViewId(a) ? `${a} view` : viewName(a)} and ${isViewId(b) ? `${b} view` : viewName(b)}`;
+export const baseView = (sheet: Pick<Sheet, 'sections' | 'details'>, v: DimView | PictorialViewId): ViewId => baseViewOf(isViewId(v) || isSectionRef(v) || isDetailRef(v) ? v : 'iso', sheet.sections ?? [], sheet.details ?? []);
+export const viewName = (v: DimView | PictorialViewId) => isSectionRef(v) ? `section ${sectionLetter(v)}–${sectionLetter(v)}` : isDetailRef(v) ? `detail ${detailLetter(v)}` : `the ${v} view`;
+export const twice = (a: DimView | PictorialViewId, b: DimView | PictorialViewId) => isViewId(a) && isViewId(b) ? `${a} and ${b} view` : `${isViewId(a) ? `${a} view` : viewName(a)} and ${isViewId(b) ? `${b} view` : viewName(b)}`;
 
 export function datumLetter(sheet: Sheet, id: string, target?: true): string {
   const t = sheet.groups.find(g => g.role === 'datum' && g.id === id && g.datumTarget === target)?.marks.find(m => m.kind === 'text');

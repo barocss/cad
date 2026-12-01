@@ -15,7 +15,7 @@ import { frameValue, presetFor, presetOf, type DrawingStandard, type FrameRoundi
 import { frameMarks, hatch, placementOf, projectionOf, type Head, type LineRole, type Mark, type MarkGroup, type Sheet } from './sheet';
 import { symbolMarks, type Side } from './welds';
 import { fromSheet, type SheetLayout, type ViewPlacement } from './views';
-import { isSectionRef, sectionLetter, sectionsOf, type DimView, type DrawingDimension, type DrawingFrame, type DrawingSettings, type DrawingViews, type Tolerance, type XY } from './types';
+import { isPictorialView, isSectionRef, sectionLetter, sectionsOf, type DimView, type DrawingDimension, type DrawingFrame, type DrawingSettings, type DrawingViews, type Tolerance, type XY } from './types';
 import type { WeldJoint } from '../frames/welds';
 
 export const MODEL_ANNOTATIONS_VERSION = 'model-annotations-v1';
@@ -90,7 +90,7 @@ export function modelAnnotations(i: AnnotationInputs): ModelAnnotations {
     if (g.datumTarget && omittedTargets.has(g.id)) continue;
     const view = g.role === 'control' ? controlView(i, g) : g.view;
     if (!view) continue;
-    if (view === 'iso') { left.push({ id: g.id, why: 'in the isometric view: no plane of the model' }); continue; }
+    if (isPictorialView(view)) { left.push({ id: g.id, why: `in the ${view === 'iso' ? 'isometric' : view} view: no plane of the model` }); continue; }
     const v = placementOf(i.layout, i.sheet, view), pr = projectionOf(i.views, i.sheet, view);
     if (!v || !pr) { left.push({ id: g.id, why: `its view (${view}) is not on the sheet` }); continue; }
     const item = itemOf(i, g, view, v, pr);

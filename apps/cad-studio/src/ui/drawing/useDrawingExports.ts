@@ -12,7 +12,7 @@ import { scaleLabel, type Orientation } from '@barocss/cad-model/drawing/views';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { sectionDxfDocument, sheetDxf } from '@barocss/cad-model/io/dxf';
-import { pdfMissing, sheetsPdf } from '@barocss/cad-model/io/pdf';
+import { pdfMissing, sheetsPdf, type PdfTextMode } from '@barocss/cad-model/io/pdf';
 import { sheetSvg } from '@barocss/cad-model/io/svg';
 import type { EngineClient } from '../../engine/client';
 import { downloadBytes } from '../files';
@@ -98,6 +98,7 @@ export function useDrawingExports({
   };
 
   const [dxfVersion, setDxfVersion] = useState<DxfVersion>('AC1015');
+  const [pdfTextMode, setPdfTextMode] = useState<PdfTextMode>('text');
   const [exportLoss, setExportLoss] = useState<{ format: ExportFormat; sheet: NonNullable<typeof sheet>; name: string; settings: DrawingSettings; version?: DxfVersion; messages: string[]; write: () => void } | null>(null);
   const exportConfirmation = sheet && exportLoss?.sheet === sheet && exportLoss.name === fileName && exportLoss.settings === wholeSettings && (exportLoss.version === undefined || exportLoss.version === dxfVersion) && !busy ? exportLoss : null;
 
@@ -134,8 +135,8 @@ export function useDrawingExports({
     const losses = scope.kind === 'assembly' ? all.flatMap((page, index) => occurrenceLosses(page.dimensions, model.instances)
       .map(loss => `${sheetName(wholeSettings, index)} · ${occurrenceLossText(loss)}`)) : [];
     confirmExport('PDF', losses, () => {
-      downloadBytes(sheetsPdf(all, title), `${fileName}.pdf`, 'application/pdf');
-      const missing = [...new Set(all.flatMap(pdfMissing))];
+      downloadBytes(sheetsPdf(all, title, { textMode: pdfTextMode }), `${fileName}.pdf`, 'application/pdf');
+      const missing = pdfTextMode === 'text' ? [...new Set(all.flatMap(pdfMissing))] : [];
       if (missing.length) onToast({ title: 'PDF written, with some characters as ?', hint: `The PDF's standard fonts cannot show ${missing.map(c => `“${c}”`).join(' ')}: they print as ?. The SVG export keeps them.`, detail: '' });
     });
   };
@@ -212,6 +213,8 @@ export function useDrawingExports({
     exportDimensionCsv,
     dxfVersion,
     setDxfVersion,
+    pdfTextMode,
+    setPdfTextMode,
     exportConfirmation,
     setExportLoss,
     exportSvg,

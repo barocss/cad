@@ -1,12 +1,16 @@
 // Pure drawing view/section/detail identifier helpers (zero upward drawing/ dependencies).
-import type { DetailRef, DimView, DrawingSection, DrawingSettings, SectionRef, ViewId } from '../doc/drawingTypes';
+import type { DetailRef, DimView, DrawingSection, DrawingSettings, PictorialViewId, SectionRef, SheetViewId, ViewId } from '../doc/drawingTypes';
 
 export const VIEW_IDS: readonly ViewId[] = ['front', 'top', 'right', 'iso'];
+export const PICTORIAL_VIEW_IDS: readonly PictorialViewId[] = ['iso', 'dimetric', 'trimetric'];
+export const ALL_VIEW_IDS: readonly SheetViewId[] = ['front', 'top', 'right', 'iso', 'dimetric', 'trimetric'];
+export const isPictorialView = (v: string): v is PictorialViewId => v === 'iso' || v === 'dimetric' || v === 'trimetric';
+export const isSheetViewId = (v: string): v is SheetViewId => (ALL_VIEW_IDS as readonly string[]).includes(v);
 export const isSectionRef = (v: string): v is SectionRef => /^section:[A-Z]{1,2}$/.test(v);
 export const sectionLetter = (v: SectionRef) => v.slice(8);
 export const isDetailRef = (v: string): v is DetailRef => /^detail:[A-Z]{1,2}$/.test(v);
 export const detailLetter = (v: DetailRef) => v.slice(7);
-/** One of the four views (not a section's or a detail's). */
+/** One of the four core views (not a section's or a detail's). */
 export const isViewId = (v: string): v is ViewId => (VIEW_IDS as readonly string[]).includes(v);
 /** The view whose axes a view, a section or a detail is drawn in (a section's view; a detail's parent's); unknown: the front. */
 export function baseViewOf(v: DimView, sections: readonly { id: string; view: ViewId }[], details: readonly { id: string; view: DimView }[] = []): ViewId {

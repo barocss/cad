@@ -73,6 +73,21 @@ export function checkSavedAnnotationRefs(raw: unknown): Problem[] {
       }
     }
   }
+  if (Array.isArray(raw.baselineGroups)) {
+    for (let i = 0; i < raw.baselineGroups.length; i++) {
+      const item = raw.baselineGroups[i];
+      if (!isRecord(item)) continue;
+      const originIssue = checkRef(item.origin, `baselineGroups[${i}].origin`);
+      if (originIssue) return [originIssue];
+      if (!Array.isArray(item.members)) continue;
+      for (let j = 0; j < item.members.length; j++) {
+        const m = item.members[j];
+        if (!isRecord(m)) continue;
+        const memberIssue = checkRef(m.point, `baselineGroups[${i}].members[${j}].point`);
+        if (memberIssue) return [memberIssue];
+      }
+    }
+  }
   if (Array.isArray(raw.holeTables)) {
     for (let i = 0; i < raw.holeTables.length; i++) {
       const item = raw.holeTables[i];

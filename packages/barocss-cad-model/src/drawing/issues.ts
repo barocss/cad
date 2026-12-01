@@ -198,6 +198,14 @@ export function drawingIssues(ctx: IssueContext): DrawingIssue[] {
       else if (m.member.point.was !== undefined) out.push({ code: 'REMATCHED', severity: 'warning', message: `Ordinate ${og.group.id}.${m.member.id} in ${viewName(og.group.view)}: its reference was matched again after an edit. Check it.`, view: og.group.view });
     }
   }
+  for (const bg of sheet.baselineGroups ?? []) {
+    if (!bg.ok) { out.push({ code: 'BASELINE_ORIGIN_LOST', severity: 'error', message: `Baseline group ${bg.group.id} in ${viewName(bg.group.view)} is lost: ${bg.reason}`, view: bg.group.view, fix: { kind: 'remove-baseline-group', id: bg.group.id } }); continue; }
+    if (bg.group.origin.was !== undefined) out.push({ code: 'REMATCHED', severity: 'warning', message: `Baseline group ${bg.group.id} in ${viewName(bg.group.view)}: its origin reference was matched again after an edit. Check it.`, view: bg.group.view });
+    for (const m of bg.members) {
+      if (!m.ok) out.push({ code: 'BASELINE_MEMBER_LOST', severity: 'error', message: `Baseline ${bg.group.id}.${m.member.id} in ${viewName(bg.group.view)} is lost: ${m.reason}`, view: bg.group.view, fix: { kind: 'remove-baseline-member', groupId: bg.group.id, memberId: m.member.id } });
+      else if (m.member.point.was !== undefined) out.push({ code: 'REMATCHED', severity: 'warning', message: `Baseline ${bg.group.id}.${m.member.id} in ${viewName(bg.group.view)}: its reference was matched again after an edit. Check it.`, view: bg.group.view });
+    }
+  }
   for (const ht of sheet.holeTables ?? []) {
     if (!ht.ok) { out.push({ code: 'HOLE_TABLE_ORIGIN_LOST', severity: 'error', message: `Hole table ${ht.table.id} in ${viewName(ht.table.view)} is lost: ${ht.reason}`, view: ht.table.view, fix: { kind: 'remove-hole-table', id: ht.table.id } }); continue; }
     if (ht.table.origin.was !== undefined) out.push({ code: 'REMATCHED', severity: 'warning', message: `Hole table ${ht.table.id} in ${viewName(ht.table.view)}: its origin reference was matched again after an edit. Check it.`, view: ht.table.view });

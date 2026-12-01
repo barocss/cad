@@ -38,6 +38,7 @@ import { MIN_CENTER_MARK_GROUP_MEMBERS, newCenterMarkGroupId, pickCenterMarkGrou
 import { newBisectorCenterlineId, pickBisectorCenterlineEdge, resolveBisectorCenterline } from '@barocss/cad-model/drawing/bisectorCenterline';
 import { newVirtualSharpId, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
 import { newCenterOfMassId } from '@barocss/cad-model/drawing/centerOfMass';
+import { baselineAxisFor, newBaselineGroupId, newBaselineMemberId } from '@barocss/cad-model/drawing';
 import { newOrdinateGroupId, newOrdinateMemberId, ordinateAxisFor } from '@barocss/cad-model/drawing/ordinate';
 import { HOLE_TABLE_MAX_MEMBERS, holeTagOk, newHoleTableId, newHoleTableMemberId, nextHoleTableTag, qualifyHoleTableRim } from '@barocss/cad-model/drawing/holeTable';
 import { borderZoneFor, newRevisionMarkerId, sheetIdForIndex } from '@barocss/cad-model/drawing/revisionMarkers';
@@ -51,7 +52,7 @@ import { drawingOccurrencePath } from '@barocss/cad-model/drawing/dimensionRefer
 import { diameterRims } from './drawing/diameterRims';
 import { Button } from '@/components/ui/button';
 import { BreaksList } from './drawing/BreaksList';
-import { VIEW_IDS, annotatedDetailLetters, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, sectionsOf, withSections, type CircleSeparationMode, type DrawingArcCenterline, type DrawingBisectorCenterline, type DrawingCenterMarkGroup, type DrawingCenterOfMass, type DrawingEdgeCondition, type DrawingHoleTable, type DrawingHoleTableMember, type DrawingInspectionItem, type DrawingOrdinateGroup, type DrawingRevisionMarker, type DrawingVirtualSharp, type DimView, type DrawingNote, type EdgeRef, type DrawingDimension, type DrawingSettings, type DrawingViews, type SectionViewId, type Vec3, type ViewId, type XY } from '@barocss/cad-model/drawing/types';
+import { ALL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, isDetailRef, isPictorialView, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, sectionsOf, withSections, type CircleSeparationMode, type DetailShape, type DrawingArcCenterline, type DrawingBaselineGroup, type DrawingBisectorCenterline, type DrawingCenterMarkGroup, type DrawingCenterOfMass, type DrawingEdgeCondition, type DrawingHoleTable, type DrawingHoleTableMember, type DrawingInspectionItem, type DrawingOrdinateGroup, type DrawingRevisionMarker, type DrawingVirtualSharp, type DimView, type DrawingNote, type EdgeRef, type DrawingDimension, type DrawingSettings, type DrawingViews, type SectionViewId, type Vec3, type ViewId, type XY } from '@barocss/cad-model/drawing/types';
 import { downloadBytes } from './files';
 import { ShortcutHelp } from './ShortcutHelp';
 import { today, useDrawingSheet } from './useDrawingSheet';
@@ -226,7 +227,8 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     if (!loss.length) { run(); return; }
     setControlDeletion({ settings: wholeSettings, model, sheet: current, loss, run });
   };
-  const [drag, setDrag] = useState<DimensionGroupDrag | { id: string; place: XY } | { ordinate: string; lineCoord: number } | { edgeCondition: string; place: XY } | { target: string; original: DrawingDatumTarget; place: XY } | { note: string; at: XY; grab: XY } | { revisionMarker: string; at: XY; grab: XY } | { inspectionItem: string; offset: XY; startPointer: XY; initialOffset: XY } | { detail: string; original: DrawingDetail; owner: object; initialAt: XY; initialPointer: XY; at: XY; grab: XY } | { removed: string; at: XY; grab: XY } | { pan: XY; box: [number, number, number, number] } | null>(null);
+  const [drag, setDrag] = useState<DimensionGroupDrag | { id: string; place: XY } | { ordinate: string; lineCoord: number } | { baseline: string; lineCoord: number } | { edgeCondition: string; place: XY } | { target: string; original: DrawingDatumTarget; place: XY } | { note: string; at: XY; grab: XY } | { revisionMarker: string; at: XY; grab: XY } | { inspectionItem: string; offset: XY; startPointer: XY; initialOffset: XY } | { detail: string; original: DrawingDetail; owner: object; initialAt: XY; initialPointer: XY; at: XY; grab: XY } | { removed: string; at: XY; grab: XY } | { pan: XY; box: [number, number, number, number] } | null>(null);
+  const [detailShape, setDetailShape] = useState<DetailShape>('circle');
   const cancelDimensionGroupDrag = () => setDrag(current => current && 'dimensionGroup' in current ? null : current);
   const clearDimensionGroup = () => { setDimensionGroup(null); cancelDimensionGroupDrag(); };
   /** The selected note's text while it is typed, and the selected dimension's tolerance fields. */
@@ -340,7 +342,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     let best: DimView | null = null, bestD = 30;
     // (DR-4: a revolved section lies on its view: inside its box, it is taken before the view.)
     const near = (id: DimView, [x0, y0, x1, y1]: readonly number[], over = 0) => { const d = Math.max(x0 - q[0], q[0] - x1, y0 - q[1], q[1] - y1, 0); if (d - (d === 0 ? over : 0) < bestD) { bestD = d - (d === 0 ? over : 0); best = id; } };
-    for (const id of VIEW_IDS) if (!layout.views[id].hidden) near(id, layout.views[id].box);
+    for (const id of VIEW_IDS) { const v = layout.views[id]; if (v && !v.hidden) near(id, v.box); }
     // (O148 X2: the sections as placed, dimensioned as views are.)
     for (const x of sheet?.sections ?? []) near(`section:${x.id}`, x.placement.box, x.form === 'revolved' ? 1 : 0);
     // (DR-1: the details as drawn, dimensioned as views are.)
@@ -350,7 +352,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const snaps = useMemo(() => {
     if (!views) return null;
     const byView: Partial<Record<DimView, SnapPoint[]>> = {
-      ...Object.fromEntries(VIEW_IDS.map(id => [id, snapPoints(views[id])])),
+      ...Object.fromEntries(ALL_VIEW_IDS.filter(id => !!views[id]).map(id => [id, snapPoints(views[id]!)])),
       ...Object.fromEntries((sheet?.sections ?? []).map(x => [`section:${x.id}`, snapPoints(x.projection)])),
       ...Object.fromEntries((sheet?.details ?? []).map(x => [`detail:${x.id}`, snapPoints(x.projection)])),
     };
@@ -395,7 +397,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
         : edgeAt(pr, at, 6 * mmPerPx() / v.scale, !showDetailHidden(settings, view)) };
     }
     if (tool === 'diameter' && isViewId(view)) {
-      const visibleRimOnly = !settings.hidden || view === 'iso';
+      const visibleRimOnly = !settings.hidden || isPictorialView(view);
       const projection = v.breaks ? clipProjectionOutside(pr, v.breaks) : pr;
       const rims = diameterRims(projection, at, 6 * mmPerPx() / v.scale, tol, visibleRimOnly, scope.kind === 'assembly');
       return { q, view, at, snap: null, edge: rims[0] ?? null, visibleRimOnly, rims };
@@ -405,19 +407,27 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     if (tool === 'arc-length' || tool === 'chamfer' || tool === 'radial-thickness' || tool === 'cylinder-diameter' || tool === 'circle-separation' || tool === 'arc-centerline' || tool === 'center-mark-group' || tool === 'bisector-centerline' || tool === 'virtual-sharp' || tool === 'edge-condition') return { q, view, at, snap: null, edge: edgeAt(pr, at, 6 * mmPerPx() / v.scale, true) };
     if (tool === 'reflex-angle') return { q, view, at, snap: null, edge: view === 'top' && !v.breaks?.length
       ? edgeAt(pr, at, 6 * mmPerPx() / v.scale, true) : null };
-    const breaks = tool === 'linear' || tool === 'ordinate' || tool === 'angle' || tool === 'radius' ? v.breaks : undefined;
+    const breaks = tool === 'linear' || tool === 'ordinate' || tool === 'baseline' || tool === 'angle' || tool === 'radius' ? v.breaks : undefined;
     return { q, view, at, ...drawingBrokenPick(pr, snaps[view] ?? [], at, tol, 6 * mmPerPx() / v.scale, breaks) };
   }, [sheetPoint, layout, views, snaps, viewAt, sheet, tool, pending?.kind, settings, scope.kind, currentReattachment]);
 
   /** Placing a dimension (its points picked): where it goes, read in its own view wherever the pointer is on the sheet —
    *  beyond the views' reach too (hoverAt finds a view only within 30 mm), so a click out on the paper places it. */
   const placingAt = (clientX: number, clientY: number): Hover | null => {
-    if (!pending || pending.kind === 'note' || pending.kind === 'detail-center' || pending.kind === 'arc-centerline' || pending.kind === 'center-mark-group' || pending.kind === 'bisector-centerline' || pending.kind === 'virtual-sharp' || pending.kind === 'ordinate-members' || pending.kind === 'hole-table' || ((pending.kind === 'linear' || pending.kind === 'angle') && !pending.b) || (pending.kind === 'chamfer' && !pending.adjacent) || ((pending.kind === 'radial-thickness' || pending.kind === 'circle-separation') && !pending.second) || (pending.kind === 'cylinder-diameter' && !pending.cylinder)) return null;
+    if (!pending || pending.kind === 'note' || pending.kind === 'detail-center' || pending.kind === 'arc-centerline' || pending.kind === 'center-mark-group' || pending.kind === 'bisector-centerline' || pending.kind === 'virtual-sharp' || pending.kind === 'ordinate-members' || pending.kind === 'baseline-members' || pending.kind === 'hole-table' || ((pending.kind === 'linear' || pending.kind === 'angle') && !pending.b) || (pending.kind === 'chamfer' && !pending.adjacent) || ((pending.kind === 'radial-thickness' || pending.kind === 'circle-separation') && !pending.second) || (pending.kind === 'cylinder-diameter' && !pending.cylinder)) return null;
     const q = sheetPoint(clientX, clientY), v = q && placementAt(pending.view);
     return q && v ? { q, view: pending.view, at: fromSheet(v, q), snap: null, edge: null } : null;
   };
 
   const commitDims = (dimensions: DrawingDimension[]) => onChange({ ...settings, dimensions });
+  const changeDimensionTemplate = (id: string, template: string | undefined) => {
+    const clean = template?.trim();
+    commitDims(settings.dimensions.map(d => {
+      if (d.id !== id) return d;
+      if (!clean) { const { template: _t, ...rest } = d; void _t; return rest as DrawingDimension; }
+      return { ...d, template: clean };
+    }));
+  };
   const resolveDimensionGroup = (ids: readonly [string, string]) => {
     if (!groupReady || !sheet || !layout || currentModel.current !== model ||
         liveProjectionAction.current !== projectionActionOwner) return;
@@ -715,9 +725,9 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     // Where a dimension goes is read in its own view, wherever the pointer is.
     if (pending?.kind === 'note') { addNote(h.q, pending.leader); return; }
     if (tool === 'detail') { pickDetail(h); return; }
-    const placing = pending && pending.kind !== 'arc-centerline' && pending.kind !== 'center-mark-group' && pending.kind !== 'bisector-centerline' && pending.kind !== 'virtual-sharp' && pending.kind !== 'ordinate-members' && ((pending.kind !== 'linear' && pending.kind !== 'angle' && pending.kind !== 'chamfer' && pending.kind !== 'radial-thickness' && pending.kind !== 'cylinder-diameter' && pending.kind !== 'circle-separation') || (pending.kind === 'chamfer' ? !!pending.adjacent : pending.kind === 'radial-thickness' || pending.kind === 'circle-separation' ? !!pending.second : pending.kind === 'cylinder-diameter' ? !!pending.cylinder : !!pending.b));
+    const placing = pending && pending.kind !== 'arc-centerline' && pending.kind !== 'center-mark-group' && pending.kind !== 'bisector-centerline' && pending.kind !== 'virtual-sharp' && pending.kind !== 'ordinate-members' && pending.kind !== 'baseline-members' && ((pending.kind !== 'linear' && pending.kind !== 'angle' && pending.kind !== 'chamfer' && pending.kind !== 'radial-thickness' && pending.kind !== 'cylinder-diameter' && pending.kind !== 'circle-separation') || (pending.kind === 'chamfer' ? !!pending.adjacent : pending.kind === 'radial-thickness' || pending.kind === 'circle-separation' ? !!pending.second : pending.kind === 'cylinder-diameter' ? !!pending.cylinder : !!pending.b));
     const into = placing ? placementAt(pending.view) : null, place = placing && into ? fromSheet(into, h.q) : h.at;
-    if (h.view === 'iso' && !placing) { setMessage('Dimensions go on the front, top and right views.'); return; }
+    if (isPictorialView(h.view) && !placing) { setMessage('Dimensions go on the front, top and right views.'); return; }
     const pr = projectionAt(placing ? pending.view : h.view); if (!pr) return;
     if (tool === 'linear') {
       if (pending?.kind === 'linear' && pending.b) {
@@ -1349,6 +1359,55 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       setMessage(null);
       return;
     }
+    if (tool === 'baseline') {
+      if (scope.kind !== 'part') { setMessage('Baseline dimension sets use a part drawing.'); return; }
+      if (pending?.kind === 'baseline-origin') {
+        if (pending.source.projection !== views || pending.source.settings !== settings || busy) {
+          cancel(); setMessage('The drawing changed. Pick the baseline origin again.'); return;
+        }
+        const originView = pointIn(pr, pending.origin, bodyMassSources);
+        const axis = baselineAxisFor(originView, place);
+        const lineCoord = Math.round((axis === 'horizontal' ? place[1] : place[0]) * 1000) / 1000;
+        const group: DrawingBaselineGroup = {
+          id: newBaselineGroupId(wholeSettings.baselineGroups),
+          view: pending.view,
+          axis,
+          origin: pending.origin,
+          lineCoord,
+          members: [],
+        };
+        if (!onChange({ ...settings, baselineGroups: [...(settings.baselineGroups ?? []), group] })) return;
+        setPending({ kind: 'baseline-members', view: pending.view, groupId: group.id });
+        setSelected({ kind: 'baseline-group', id: group.id });
+        setSelectedTarget(null);
+        setSelectedFrame(null);
+        setMessage(null);
+        return;
+      }
+      if (!isViewId(h.view) || isPictorialView(h.view)) {
+        setMessage('Baseline dimension sets are supported only on ordinary front, top, and right views.'); return;
+      }
+      if (placementAt(h.view)?.breaks?.length) {
+        setMessage('Baseline dimension sets are not supported on a broken view.'); return;
+      }
+      if (pending?.kind === 'baseline-members') {
+        if (pending.view !== h.view) { setMessage(`Pick baseline members in the ${viewLabel(pending.view)}.`); return; }
+        if (!h.snap) { setMessage('Click an edge end, circle centre, or reference point to add a baseline member.'); return; }
+        const currentGroup = settings.baselineGroups?.find(g => g.id === pending.groupId);
+        if (!currentGroup) { cancel(); setMessage('The baseline group is no longer on this sheet.'); return; }
+        const member = { id: newBaselineMemberId(currentGroup.members), point: h.snap.ref };
+        if (!onChange({
+          ...settings,
+          baselineGroups: settings.baselineGroups!.map(g => g.id === currentGroup.id ? { ...g, members: [...g.members, member] } : g),
+        })) return;
+        setMessage(null);
+        return;
+      }
+      if (!h.snap) { setMessage('Click an edge end or circle centre to set the baseline datum origin.'); return; }
+      setPending({ kind: 'baseline-origin', view: h.view as SectionViewId, origin: h.snap.ref, source: { projection: views, settings } });
+      setMessage(null);
+      return;
+    }
     if (tool === 'hole-table') {
       if (scope.kind !== 'part') { setMessage('Hole tables are supported only on base-part drawings.'); return; }
       if (!isViewId(h.view) || h.view === 'iso') {
@@ -1400,10 +1459,32 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     if (pending?.kind === 'detail') {
       const into = placementAt(pending.view);
       if (!into || into.hidden) return;
-      const at = fromSheet(into, h.q), radius = Math.round(Math.hypot(at[0] - pending.center[0], at[1] - pending.center[1]) * 100) / 100;
+      const at = fromSheet(into, h.q);
+      const shape = pending.shape ?? detailShape;
+      if (shape === 'rect') {
+        const width = Math.round(Math.abs(at[0] - pending.center[0]) * 2 * 100) / 100;
+        const height = Math.round(Math.abs(at[1] - pending.center[1]) * 2 * 100) / 100;
+        if (!(width > 0 && height > 0)) { setMessage('Click away from the centre diagonally to set the rectangle width and height.'); return; }
+        const radius = Math.round(Math.max(width, height) / 2 * 100) / 100;
+        if (moving) {
+          const detail = { ...moving.detail, shape: 'rect' as const, center: pending.center, width, height, radius };
+          if (commitWhole({ ...wholeSettings, details: wholeSettings.details?.map(d => d.id === detail.id ? detail : d) })) {
+            setPending(null);
+            setTool('select');
+          }
+          return;
+        }
+        const used = [...(wholeSettings.details ?? []).map(d => d.id), ...reservedDetailLetters(wholeSettings)];
+        const id = nextSectionId([{ id: 'A', view: 'front', at: 0 }, ...sectionsOf(wholeSettings)], used);
+        onChange({ ...settings, details: [...(settings.details ?? []), { id, view: pending.view, shape: 'rect', center: pending.center, width, height, radius }] });
+        setPending(null); return;
+      }
+      const radius = Math.round(Math.hypot(at[0] - pending.center[0], at[1] - pending.center[1]) * 100) / 100;
       if (!(radius > 0)) { setMessage('Click away from the centre: that is how far the circle reaches.'); return; }
       if (moving) {
-        const detail = { ...moving.detail, center: pending.center, radius };
+        const { shape: _s, width: _w, height: _h, ...cleanMoving } = moving.detail;
+        void _s; void _w; void _h;
+        const detail = { ...cleanMoving, center: pending.center, radius };
         if (commitWhole({ ...wholeSettings, details: wholeSettings.details?.map(d => d.id === detail.id ? detail : d) })) {
           setPending(null);
           setTool('select');
@@ -1422,7 +1503,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     }
     if (!(DETAIL_PARENTS as readonly string[]).includes(h.view) && !isSectionRef(h.view)) { setMessage('A detail enlarges part of the front, top or right view, or of a section.'); return; }
     const c = h.snap?.at ?? h.at;
-    setPending({ kind: 'detail', view: h.view as DetailParent, center: [Math.round(c[0] * 100) / 100, Math.round(c[1] * 100) / 100], ...(moving ? { moving } : {}) });
+    setPending({ kind: 'detail', view: h.view as DetailParent, center: [Math.round(c[0] * 100) / 100, Math.round(c[1] * 100) / 100], shape: moving ? (moving.detail.shape === 'rect' ? 'rect' : 'circle') : detailShape, ...(moving ? { moving } : {}) });
   };
 
   const removeDetail = (id: string) => {
@@ -1580,6 +1661,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       const vsId = (e.target as Element).closest?.('g.virtual-sharp[data-virtual-sharp]')?.getAttribute('data-virtual-sharp') ?? null;
       const comId = (e.target as Element).closest?.('g.center-of-mass[data-center-of-mass]')?.getAttribute('data-center-of-mass') ?? null;
       const ordId = (e.target as Element).closest?.('g.ordinate-group[data-ordinate-group]')?.getAttribute('data-ordinate-group') ?? null;
+      const bgId = (e.target as Element).closest?.('g.baseline-group[data-baseline-group]')?.getAttribute('data-baseline-group') ?? null;
       const htId = (e.target as Element).closest?.('g.hole-table[data-hole-table]')?.getAttribute('data-hole-table') ?? null;
       const rmId = (e.target as Element).closest?.('g.revision-marker[data-revision-marker]')?.getAttribute('data-revision-marker') ?? null;
       const iiId = (e.target as Element).closest?.('g.inspection-item[data-inspection-item]')?.getAttribute('data-inspection-item') ?? null;
@@ -1592,10 +1674,11 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       const vs = !d && !n && !ac && !cmg && !cl && vsId ? settings.virtualSharps?.find(x => x.id === vsId) : undefined;
       const com = !d && !n && !ac && !cmg && !cl && !vs && comId ? settings.centerOfMass?.find(x => x.id === comId) : undefined;
       const ord = !d && !n && !ac && !cmg && !cl && !vs && !com && ordId ? settings.ordinateGroups?.find(x => x.id === ordId) : undefined;
-      const ht = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && htId ? settings.holeTables?.find(x => x.id === htId) : undefined;
-      const rm = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !ht && rmId ? settings.revisionMarkers?.find(x => x.id === rmId) : undefined;
-      const ii = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !ht && !rm && iiId ? settings.inspectionItems?.find(x => x.id === iiId) : undefined;
-      const ec = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !ht && !rm && !ii && ecId ? settings.edgeConditions?.find(x => x.id === ecId) : undefined;
+      const bg = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && bgId ? settings.baselineGroups?.find(x => x.id === bgId) : undefined;
+      const ht = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !bg && htId ? settings.holeTables?.find(x => x.id === htId) : undefined;
+      const rm = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !bg && !ht && rmId ? settings.revisionMarkers?.find(x => x.id === rmId) : undefined;
+      const ii = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !bg && !ht && !rm && iiId ? settings.inspectionItems?.find(x => x.id === iiId) : undefined;
+      const ec = !d && !n && !ac && !cmg && !cl && !vs && !com && !ord && !bg && !ht && !rm && !ii && ecId ? settings.edgeConditions?.find(x => x.id === ecId) : undefined;
       if (d && e.shiftKey) {
         if (activeDimensionGroup) {
           const pair = activeDimensionGroup.pair;
@@ -1624,11 +1707,12 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
         return;
       }
       clearDimensionGroup();
-      setSelected(d ? { kind: 'dimension', id: d.id } : n ? { kind: 'note', id: n.id } : ac ? { kind: 'arc-centerline', id: ac.id } : cmg ? { kind: 'center-mark-group', id: cmg.id } : cl ? { kind: 'bisector-centerline', id: cl.id } : vs ? { kind: 'virtual-sharp', id: vs.id } : com ? { kind: 'center-of-mass', id: com.id } : ord ? { kind: 'ordinate-group', id: ord.id } : ht ? { kind: 'hole-table', id: ht.id } : rm ? { kind: 'revision-marker', id: rm.id } : ii ? { kind: 'inspection-item', id: ii.id } : ec ? { kind: 'edge-condition', id: ec.id } : null);
+      setSelected(d ? { kind: 'dimension', id: d.id } : n ? { kind: 'note', id: n.id } : ac ? { kind: 'arc-centerline', id: ac.id } : cmg ? { kind: 'center-mark-group', id: cmg.id } : cl ? { kind: 'bisector-centerline', id: cl.id } : vs ? { kind: 'virtual-sharp', id: vs.id } : com ? { kind: 'center-of-mass', id: com.id } : ord ? { kind: 'ordinate-group', id: ord.id } : bg ? { kind: 'baseline-group', id: bg.id } : ht ? { kind: 'hole-table', id: ht.id } : rm ? { kind: 'revision-marker', id: rm.id } : ii ? { kind: 'inspection-item', id: ii.id } : ec ? { kind: 'edge-condition', id: ec.id } : null);
       setNoteDraft(null); setTolDraft({});
       if (n) setNoteDraft(n.text);
       if (d) setDrag({ id: d.id, place: d.place });
       else if (ord) setDrag({ ordinate: ord.id, lineCoord: ord.lineCoord });
+      else if (bg) setDrag({ baseline: bg.id, lineCoord: bg.lineCoord });
       else if (ec) setDrag({ edgeCondition: ec.id, place: ec.place });
       else if (n && qd) setDrag({ note: n.id, at: n.at, grab: [qd[0] - n.at[0], qd[1] - n.at[1]] });
       else if (rm && qd) setDrag({ revisionMarker: rm.id, at: rm.at, grab: [qd[0] - rm.at[0], qd[1] - rm.at[1]] });
@@ -1638,7 +1722,15 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       (e.currentTarget as Element).setPointerCapture(e.pointerId);
       return;
     }
-    const h = hoverAt(e.clientX, e.clientY) ?? placingAt(e.clientX, e.clientY); if (h) click(h);
+    const h = hoverAt(e.clientX, e.clientY) ?? placingAt(e.clientX, e.clientY);
+    if (h) click(h);
+    else if (layout) {
+      const q = sheetPoint(e.clientX, e.clientY);
+      if (q && (['dimetric', 'trimetric'] as const).some(pid => {
+        const pv = layout.views[pid];
+        return pv && !pv.hidden && q[0] >= pv.box[0] && q[0] <= pv.box[2] && q[1] >= pv.box[1] && q[1] <= pv.box[3];
+      })) setMessage('Dimensions go on the front, top and right views.');
+    }
   };
   const onPointerMove = (e: React.PointerEvent) => {
     if (currentJogDrag) {
@@ -1695,6 +1787,14 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       }
       return;
     }
+    if (drag && 'baseline' in drag) {
+      const bg = settings.baselineGroups?.find(g => g.id === drag.baseline), q = sheetPoint(e.clientX, e.clientY);
+      if (bg && q && layout) {
+        const at = fromSheet(layout.views[bg.view], q);
+        setDrag({ baseline: bg.id, lineCoord: Math.round((bg.axis === 'horizontal' ? at[1] : at[0]) * 100) / 100 });
+      }
+      return;
+    }
     if (drag && 'target' in drag) {
       const target = settings.datumTargets?.find(t => t.id === drag.target), q = sheetPoint(e.clientX, e.clientY);
       if (target && q && layout) setDrag({ ...drag, place: fromSheet(layout.views[target.view], q) });
@@ -1742,6 +1842,13 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       const ord = settings.ordinateGroups?.find(g => g.id === drag.ordinate);
       if (ord && Math.abs(ord.lineCoord - drag.lineCoord) > 1e-6) {
         onChange({ ...settings, ordinateGroups: settings.ordinateGroups!.map(g => g.id === ord.id ? { ...g, lineCoord: drag.lineCoord } : g) });
+      }
+      setDrag(null); return;
+    }
+    if (drag && 'baseline' in drag) {
+      const bg = settings.baselineGroups?.find(g => g.id === drag.baseline);
+      if (bg && Math.abs(bg.lineCoord - drag.lineCoord) > 1e-6) {
+        onChange({ ...settings, baselineGroups: settings.baselineGroups!.map(g => g.id === bg.id ? { ...g, lineCoord: drag.lineCoord } : g) });
       }
       setDrag(null); return;
     }
@@ -1898,6 +2005,46 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     onChange({
       ...settings,
       ordinateGroups: settings.ordinateGroups!.map(g => g.id === groupId ? { ...g, lineCoord: Math.round((g.lineCoord + delta) * 1000) / 1000 } : g),
+    });
+  };
+
+  const toggleOrdinateAutoSpace = (groupId: string) => {
+    if (busy || !sourceCurrent) return;
+    const group = settings.ordinateGroups?.find(g => g.id === groupId);
+    if (!group) return;
+    onChange({
+      ...settings,
+      ordinateGroups: settings.ordinateGroups!.map(g => {
+        if (g.id !== groupId) return g;
+        if (g.autoSpace === false) {
+          const { autoSpace: _a, ...rest } = g; void _a;
+          return rest;
+        }
+        return { ...g, autoSpace: false };
+      }),
+    });
+  };
+
+  const removeBaselineMember = (groupId: string, memberId: string) => {
+    if (busy || !sourceCurrent) return;
+    const group = settings.baselineGroups?.find(g => g.id === groupId);
+    if (!group) return;
+    onChange({
+      ...settings,
+      baselineGroups: settings.baselineGroups!.map(g => g.id !== groupId ? g : {
+        ...g,
+        members: g.members.filter(m => m.id !== memberId),
+      }),
+    });
+  };
+
+  const moveBaselineLine = (groupId: string, delta: number) => {
+    if (busy || !sourceCurrent) return;
+    const group = settings.baselineGroups?.find(g => g.id === groupId);
+    if (!group) return;
+    onChange({
+      ...settings,
+      baselineGroups: settings.baselineGroups!.map(g => g.id === groupId ? { ...g, lineCoord: Math.round((g.lineCoord + delta) * 1000) / 1000 } : g),
     });
   };
 
@@ -2125,6 +2272,13 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       if (kept.length) next.ordinateGroups = kept;
       else delete next.ordinateGroups;
       if (!onChange(next)) return;
+    } else if (kind === 'baseline-group') {
+      if (settings.baselineGroups?.filter(bg => bg.id === id).length !== 1) return;
+      const kept = settings.baselineGroups.filter(bg => bg.id !== id);
+      const next = { ...settings };
+      if (kept.length) next.baselineGroups = kept;
+      else delete next.baselineGroups;
+      if (!onChange(next)) return;
     } else if (kind === 'center-of-mass') {
       if (settings.centerOfMass?.filter(cm => cm.id === id).length !== 1) return;
       const kept = settings.centerOfMass.filter(cm => cm.id !== id);
@@ -2234,13 +2388,13 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       const p = new DOMPoint(x, y).matrixTransform(m); return { x: p.x, y: p.y };
     };
     w.__studioDrawing = () => sheet && { scale: layout?.scale, dimensions: sheet.dimensions.map(r => r.ok ? { id: r.dim.id, text: r.text, value: r.value } : { id: r.dim.id, lost: r.reason }),
-      hidden: Object.fromEntries(VIEW_IDS.map(id => [id, views![id].edges.reduce((n, e) => n + e.pieces.filter(p => !p.visible).length, 0)])),
+      hidden: Object.fromEntries(ALL_VIEW_IDS.filter(id => !!views?.[id]).map(id => [id, views![id]!.edges.reduce((n, e) => n + e.pieces.filter(p => !p.visible).length, 0)])),
       section: cutA ? (cutA.result.ok ? { rings: cutA.result.rings.length, edges: cutA.result.projection.edges.length } : { error: cutA.result.error }) : null,
       sections: (cutsMade ?? []).map(c => ({ id: c.id, view: c.view, at: c.at, ...(c.result.ok ? { rings: c.result.rings.length, edges: c.result.projection.edges.length } : { error: c.result.error }) })),
       placedSections: (layout?.sections ?? []).map(p => ({ id: p.section, of: p.of, box: p.box })),
       apartSections: (sheet.sections ?? []).filter(x => x.form).map(x => ({ id: x.id, form: x.form, ...(x.on ? { on: x.on } : {}), scale: x.placement.scale, box: x.placement.box, edges: x.projection.edges.length })),
       details: (sheet.details ?? []).map(d => ({ id: d.id, view: d.view, scale: d.scale, box: d.placement.box, edges: d.projection.edges.length })),
-      boxes: Object.fromEntries(VIEW_IDS.map(id => [id, layout!.views[id].box])), breaks: Object.fromEntries(VIEW_IDS.filter(id => layout!.views[id].breaks).map(id => [id, layout!.views[id].breaks])),
+      boxes: Object.fromEntries(ALL_VIEW_IDS.filter(id => !!layout?.views[id]).map(id => [id, layout!.views[id]!.box])), breaks: Object.fromEntries(VIEW_IDS.filter(id => layout!.views[id].breaks).map(id => [id, layout!.views[id].breaks])),
       issues: issues.map(x => ({ code: x.code, severity: x.severity, ...(x.fix ? { fix: x.fix.kind } : {}), ...(x.tables ? { tables: x.tables } : {}) })),
       tables: (sheet.tables ?? []).map(x => ({ id: x.id, box: x.box, ...(x.error ? { error: x.error } : {}) })),
       ...(sheet.welds ? { welds: { placed: sheet.welds.placed.map(p => ({ label: p.label, view: p.view })), unshown: sheet.welds.unshown } } : {}),
@@ -2250,6 +2404,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       ...(sheet.virtualSharps ? { virtualSharps: sheet.virtualSharps.map(r => r.ok ? { id: r.item.id, view: r.item.view, point: r.geometry.point, point3: r.geometry.point3, angleDeg: r.geometry.angleDeg } : { id: r.item.id, view: r.item.view, lost: r.reason }) } : {}),
       ...(sheet.centerOfMass ? { centerOfMass: sheet.centerOfMass.map(r => r.ok ? { id: r.item.id, view: r.item.view, bodyKey: r.item.bodyKey, hidden: !!r.item.hidden, diameter: r.geometry.diameter, point: r.geometry.point, centroid3: r.geometry.centroid3, massMethod: r.geometry.massMethod } : { id: r.item.id, view: r.item.view, bodyKey: r.item.bodyKey, hidden: !!r.item.hidden, lost: r.reason }) } : {}),
       ...(sheet.ordinateGroups ? { ordinateGroups: sheet.ordinateGroups.map(r => r.ok ? { id: r.group.id, view: r.group.view, axis: r.group.axis, lineCoord: r.group.lineCoord, origin: r.origin, originText: r.originText, members: r.members.map(m => m.ok ? { id: m.member.id, value: m.value, text: m.text, jog: m.jog } : { id: m.member.id, lost: m.reason }) } : { id: r.group.id, view: r.group.view, axis: r.group.axis, lost: r.reason }) } : {}),
+      ...(sheet.baselineGroups ? { baselineGroups: sheet.baselineGroups.map(r => r.ok ? { id: r.group.id, view: r.group.view, axis: r.group.axis, lineCoord: r.group.lineCoord, origin: r.origin, members: r.members.map(m => m.ok ? { id: m.member.id, value: m.value, text: m.text, tier: m.tier } : { id: m.member.id, lost: m.reason }) } : { id: r.group.id, view: r.group.view, axis: r.group.axis, lost: r.reason }) } : {}),
       ...(sheet.holeTables ? { holeTables: sheet.holeTables.map(r => r.ok ? { id: r.table.id, view: r.table.view, origin: r.origin2, hasLostMember: r.hasLostMember, members: r.members.map(m => m.ok ? { id: m.member.id, tag: m.member.tag, owner: m.member.owner, x: m.x, y: m.y, diameter: m.diameter, xText: m.xText, yText: m.yText, sizeText: m.sizeText } : { id: m.member.id, tag: m.member.tag, owner: m.member.owner, lost: m.reason }) } : { id: r.table.id, view: r.table.view, lost: r.reason }) } : {}),
       ...(sheet.revisionMarkers ? { revisionMarkers: sheet.revisionMarkers.map(r => r.ok ? { id: r.marker.id, revision: r.marker.revision, sheet: r.marker.sheet, sheetNumber: r.sheetNumber, zone: r.zone, at: r.marker.at, hidden: !!r.marker.hidden } : { id: r.marker.id, revision: r.marker.revision, sheet: r.marker.sheet, code: r.code, lost: r.reason }) } : {}),
       ...(allInspectionResolved.length ? { inspectionItems: allInspectionResolved.map(r => ({ id: r.item.id, number: r.item.number, dim: r.item.dim, status: r.status, sheetNumber: r.sheetNumber, view: r.view, nominalMm: r.nominalMm, displayText: r.displayText, tolerance: r.tolerance, reusedFromRevision: r.reusedFromRevision, reason: r.reason })) } : {}),
@@ -2262,7 +2417,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
 
   const {
     exportableSheet, canExportPdf, dimensionCsvReady, exportDimensionCsv,
-    dxfVersion, setDxfVersion, exportConfirmation, setExportLoss,
+    dxfVersion, setDxfVersion, pdfTextMode, setPdfTextMode, exportConfirmation, setExportLoss,
     exportSvg, exportPdf, exportDxf, dxfCut, exportSectionDxf, autoDimension, turnTo,
   } = useDrawingExports({
     engine, sheetPipeline, wholeSettings, settings, current, sheetTotal, drawingSetWantsBom,
@@ -2294,6 +2449,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       return moved ? sheetGroupsSvg(moved.preview, null, null, null, selectedDimensionIds) : sheetMarkup;
     }
     if ('ordinate' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, ordinateGroups: (settings.ordinateGroups ?? []).map(g => g.id === drag.ordinate ? { ...g, lineCoord: drag.lineCoord } : g) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
+    if ('baseline' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, baselineGroups: (settings.baselineGroups ?? []).map(g => g.id === drag.baseline ? { ...g, lineCoord: drag.lineCoord } : g) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('edgeCondition' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, edgeConditions: (settings.edgeConditions ?? []).map(ec => ec.id === drag.edgeCondition ? { ...ec, place: drag.place } : ec) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('target' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, datumTargets: (settings.datumTargets ?? []).map(t => t.id === drag.target ? { ...t, place: drag.place } : t) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('detail' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, details: (settings.details ?? []).map(d => d.id === drag.detail ? { ...d, at: drag.at } : d) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
@@ -2306,7 +2462,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   }, [drag, views, layout, sheet, sheetMarkup, settings, title, selected, selectedTarget, weldJoints, bodyMassSources, bom, svgSectionTextClearance,
     activeDimensionGroup, selectedDimensionIds]);
 
-  const hint = message ?? (radiusMove ? "Click the sheet to move the shortened leader origin. Esc cancels." : null) ?? (currentReattachment ? `Select a rim in the ${viewLabel(currentReattachment.original.view)} · Esc cancels` : null) ?? (pending ? (pending.kind === 'standalone-frame' ? `Click the sheet to place the frame. View: ${viewLabel(pending.view)}. Esc cancels.` : pending.kind === 'datum-target' ? 'Click where the target symbol goes · Esc cancels' : pending.kind === 'datum-line' ? 'Now the other end of the target line · Esc cancels' : pending.kind === 'note' ? 'Click where the note’s text goes · Esc cancels' : pending.kind === 'detail-center' ? `Select the centre of Detail ${pending.moving.detail.id} on the ${viewLabel(pending.view)} · Esc cancels` : pending.kind === 'detail' ? 'Now how far the detail’s circle reaches · Esc cancels' : pending.kind === 'radial-thickness' ? (!pending.first ? 'Select the first concentric full circle · Esc cancels' : !pending.second ? 'Now select the second concentric full circle · Esc cancels' : 'Click where the radial thickness goes · Esc cancels') : pending.kind === 'cylinder-diameter' ? (!pending.cylinder ? 'Select a visible cylinder side silhouette · Esc cancels' : 'Click where the side diameter goes · Esc cancels') : pending.kind === 'circle-separation' ? (!pending.first ? 'Select the first disjoint full circle · Esc cancels' : !pending.second ? 'Now select the second disjoint full circle · Esc cancels' : `Click where the ${circleGapMode} circle gap goes · Esc cancels`) : pending.kind === 'arc-centerline' ? 'Now click the second concentric partial circular arc · Esc cancels' : pending.kind === 'center-mark-group' ? `${pending.members.length} hole${pending.members.length === 1 ? '' : 's'} selected${pending.members.length < MIN_CENTER_MARK_GROUP_MEMBERS ? ` — pick at least ${MIN_CENTER_MARK_GROUP_MEMBERS - pending.members.length} more collinear hole${MIN_CENTER_MARK_GROUP_MEMBERS - pending.members.length === 1 ? '' : 's'}` : ' — click Create row or pick more collinear holes'} · Esc cancels` : pending.kind === 'bisector-centerline' ? 'Now click the second parallel equal-span straight edge · Esc cancels' : pending.kind === 'virtual-sharp' ? 'Now click the second non-parallel straight edge · Esc cancels' : pending.kind === 'ordinate-origin' ? 'Click above/below (horizontal) or beside (vertical) the origin to place the ordinate baseline · Esc cancels' : pending.kind === 'ordinate-members' ? `Click points in the ${viewLabel(pending.view)} to add ordinate members to ${pending.groupId} · Esc finishes` : pending.kind === 'hole-table' ? `${pending.members.length}/${HOLE_TABLE_MAX_MEMBERS} hole${pending.members.length === 1 ? '' : 's'} selected in ${viewLabel(pending.view)} — click plain through-hole rims, then Create hole table · Esc cancels` : pending.kind === 'edge-condition' ? 'Click where the edge-condition symbol goes · Esc cancels' : pending.kind === 'chamfer' ? (!pending.chamfer ? 'Select the 45° chamfer bevel edge · Esc cancels' : !pending.adjacent ? 'Now click an adjacent straight wall sharing a corner with the bevel · Esc cancels' : 'Click where the chamfer callout goes · Esc cancels') : pending.kind === 'angle' ? (pending.b ? (pending.mode ? 'Click to place the reflex angle · Esc cancels' : 'Choose the side of the corner to measure, then click to place the angle · Esc cancels') : 'Now the second edge · Esc cancels') : pending.kind === 'linear' && !pending.b ? 'Now the second point · Esc cancels' : pending.kind === 'diameter' && pending.owner ? `${pending.owner} · Click where the dimension goes · Esc cancels` : 'Click where the dimension goes · Esc cancels') : tool === 'select' ? null : tool === 'datum-target' ? (targetDraft.kind === 'point' ? 'Click a straight edge endpoint · Esc cancels' : targetDraft.kind === 'line' ? 'Click the first end of the target line · Esc cancels' : 'Click the centre of the target area · Esc cancels') : TOOLS.find(t => t.tool === tool)!.hint);
+  const hint = message ?? (radiusMove ? "Click the sheet to move the shortened leader origin. Esc cancels." : null) ?? (currentReattachment ? `Select a rim in the ${viewLabel(currentReattachment.original.view)} · Esc cancels` : null) ?? (pending ? (pending.kind === 'standalone-frame' ? `Click the sheet to place the frame. View: ${viewLabel(pending.view)}. Esc cancels.` : pending.kind === 'datum-target' ? 'Click where the target symbol goes · Esc cancels' : pending.kind === 'datum-line' ? 'Now the other end of the target line · Esc cancels' : pending.kind === 'note' ? 'Click where the note’s text goes · Esc cancels' : pending.kind === 'detail-center' ? `Select the centre of Detail ${pending.moving.detail.id} on the ${viewLabel(pending.view)} · Esc cancels` : pending.kind === 'detail' ? ((pending.shape ?? detailShape) === 'rect' ? 'Click a corner diagonally across from the centre to size the detail rectangle · Esc cancels' : 'Now how far the detail’s circle reaches · Esc cancels') : pending.kind === 'radial-thickness' ? (!pending.first ? 'Select the first concentric full circle · Esc cancels' : !pending.second ? 'Now select the second concentric full circle · Esc cancels' : 'Click where the radial thickness goes · Esc cancels') : pending.kind === 'cylinder-diameter' ? (!pending.cylinder ? 'Select a visible cylinder side silhouette · Esc cancels' : 'Click where the side diameter goes · Esc cancels') : pending.kind === 'circle-separation' ? (!pending.first ? 'Select the first disjoint full circle · Esc cancels' : !pending.second ? 'Now select the second disjoint full circle · Esc cancels' : `Click where the ${circleGapMode} circle gap goes · Esc cancels`) : pending.kind === 'arc-centerline' ? 'Now click the second concentric partial circular arc · Esc cancels' : pending.kind === 'center-mark-group' ? `${pending.members.length} hole${pending.members.length === 1 ? '' : 's'} selected${pending.members.length < MIN_CENTER_MARK_GROUP_MEMBERS ? ` — pick at least ${MIN_CENTER_MARK_GROUP_MEMBERS - pending.members.length} more collinear hole${MIN_CENTER_MARK_GROUP_MEMBERS - pending.members.length === 1 ? '' : 's'}` : ' — click Create row or pick more collinear holes'} · Esc cancels` : pending.kind === 'bisector-centerline' ? 'Now click the second parallel equal-span straight edge · Esc cancels' : pending.kind === 'virtual-sharp' ? 'Now click the second non-parallel straight edge · Esc cancels' : pending.kind === 'ordinate-origin' ? 'Click above/below (horizontal) or beside (vertical) the origin to place the ordinate baseline · Esc cancels' : pending.kind === 'ordinate-members' ? `Click points in the ${viewLabel(pending.view)} to add ordinate members to ${pending.groupId} · Esc finishes` : pending.kind === 'baseline-origin' ? 'Click above/below (horizontal) or beside (vertical) the datum origin to place the baseline dimension line · Esc cancels' : pending.kind === 'baseline-members' ? `Click points in the ${viewLabel(pending.view)} to stack baseline dimensions onto ${pending.groupId} · Esc finishes` : pending.kind === 'hole-table' ? `${pending.members.length}/${HOLE_TABLE_MAX_MEMBERS} hole${pending.members.length === 1 ? '' : 's'} selected in ${viewLabel(pending.view)} — click plain through-hole rims, then Create hole table · Esc cancels` : pending.kind === 'edge-condition' ? 'Click where the edge-condition symbol goes · Esc cancels' : pending.kind === 'chamfer' ? (!pending.chamfer ? 'Select the 45° chamfer bevel edge · Esc cancels' : !pending.adjacent ? 'Now click an adjacent straight wall sharing a corner with the bevel · Esc cancels' : 'Click where the chamfer callout goes · Esc cancels') : pending.kind === 'angle' ? (pending.b ? (pending.mode ? 'Click to place the reflex angle · Esc cancels' : 'Choose the side of the corner to measure, then click to place the angle · Esc cancels') : 'Now the second edge · Esc cancels') : pending.kind === 'linear' && !pending.b ? 'Now the second point · Esc cancels' : pending.kind === 'diameter' && pending.owner ? `${pending.owner} · Click where the dimension goes · Esc cancels` : 'Click where the dimension goes · Esc cancels') : tool === 'select' ? null : tool === 'datum-target' ? (targetDraft.kind === 'point' ? 'Click a straight edge endpoint · Esc cancels' : targetDraft.kind === 'line' ? 'Click the first end of the target line · Esc cancels' : 'Click the centre of the target area · Esc cancels') : TOOLS.find(t => t.tool === tool)!.hint);
   const {
     selDim, extensionReady, extensionOwner, liveExtensionOwner, extensionPreview, decimalsReady, changeDimensionDecimals,
     radiusReady, radiusPlacement, currentRadiusMove, radiusPoint, checkRadiusOrigin, editRadius, radiusPreview,
@@ -2449,6 +2605,10 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
             <Button variant={circleGapMode === 'min' ? 'default' : 'outline'} size="xs" aria-label="Circle gap Min" aria-pressed={circleGapMode === 'min'} onClick={() => setCircleGapMode('min')}>Min</Button>
             <Button variant={circleGapMode === 'max' ? 'default' : 'outline'} size="xs" aria-label="Circle gap Max" aria-pressed={circleGapMode === 'max'} onClick={() => setCircleGapMode('max')}>Max</Button>
           </div>}
+          {tool === 'detail' && <div className="dw-rim-choice" style={{ pointerEvents: 'auto' }} role="group" aria-label="Detail crop shape">
+            <Button variant={detailShape === 'circle' ? 'default' : 'outline'} size="xs" aria-label="Detail shape Circle" aria-pressed={detailShape === 'circle'} onClick={() => setDetailShape('circle')}>Circle</Button>
+            <Button variant={detailShape === 'rect' ? 'default' : 'outline'} size="xs" aria-label="Detail shape Rect" aria-pressed={detailShape === 'rect'} onClick={() => setDetailShape('rect')}>Rect</Button>
+          </div>}
           {pending?.kind === 'center-mark-group' && <div className="dw-rim-choice" style={{ pointerEvents: 'auto' }} role="group" aria-label="Hole row actions">
             <Button variant="default" size="xs" aria-label="Create hole row" disabled={pending.members.length < MIN_CENTER_MARK_GROUP_MEMBERS || busy} onClick={commitCenterMarkGroup}>Create row ({pending.members.length})</Button>
             <Button variant="ghost" size="xs" aria-label="Cancel hole row" onClick={cancel}>Cancel</Button>
@@ -2475,7 +2635,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
 
               <SheetsMenu whole={wholeSettings} current={current} onChange={(next, then) => { if (commitWhole(next) && then !== undefined) selectSheet(then); }} />
 
-              <DetailsList crop={crop} settings={settings} sheet={sheet} layout={layout} onChange={onChange} onRemove={removeDetail} />
+              <DetailsList crop={crop} settings={settings} sheet={sheet} layout={layout} onChange={onChange} onRemove={removeDetail} detailShape={detailShape} setDetailShape={setDetailShape} />
 
               <BreaksList settings={settings} views={views} onChange={onChange} onRefused={why => onToast({ title: 'Break unchanged', hint: why, detail: '' })} />
             </>,
@@ -2490,7 +2650,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
                 {noteAttach.choices?.points.map((point, i) => <Button key={i} variant="ghost" onClick={() => chooseNoteEndpoint(noteAttach.choices!.view, point)}>{point.edge} · {point.endpoint} · {point.near.join(', ')}</Button>)}
               </div>}
 
-              <DimensionsList decimalsReady={decimalsReady} onDecimals={changeDimensionDecimals}
+              <DimensionsList decimalsReady={decimalsReady} onDecimals={changeDimensionDecimals} onTemplate={changeDimensionTemplate}
                 foreshortenMovingId={currentRadiusMove?.dim.id} onForeshorten={id => { editRadius(id, 'add'); }}
                 onForeshortenMove={id => { if (radiusReady && selDim?.id === id && radiusPlacement && !radiusPlacement.hidden && !radiusPlacement.breaks?.length) {
                   cancel(); setDrag(null); setTool('select'); setRadiusMove({ owner: extensionOwner, dim: selDim }); svg.current?.focus();
@@ -2527,8 +2687,12 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
                 onToggleCenterOfMassHidden={toggleCenterOfMassHidden}
                 onStartOrdinateMembers={(view, groupId) => { setTool('ordinate'); setPending({ kind: 'ordinate-members', view, groupId }); setMessage(null); }}
                 onMoveOrdinateBaseline={moveOrdinateBaseline}
+                onToggleOrdinateAutoSpace={toggleOrdinateAutoSpace}
                 onToggleOrdinateMemberJog={toggleOrdinateMemberJog}
                 onRemoveOrdinateMember={removeOrdinateMember}
+                onStartBaselineMembers={(view, groupId) => { setTool('baseline'); setPending({ kind: 'baseline-members', view, groupId }); setMessage(null); }}
+                onMoveBaselineLine={moveBaselineLine}
+                onRemoveBaselineMember={removeBaselineMember}
                 onNudgeHoleTable={nudgeHoleTable}
                 onRenameHoleTableTag={renameHoleTableTag}
                 onMoveHoleTableRow={moveHoleTableRow}
@@ -2578,7 +2742,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
                 onAdd={view => placeFrame(view)} onMove={frame => { if (frame.dim === undefined) placeFrame(frame.view, frame); }} onRemove={removeFrame} />
             </>,
             export: <>
-              <ExportActions canExportDimensionCsv={!!dimensionCsvReady} exportDimensionCsv={exportDimensionCsv} canExportInspectionCsv={!!exportableSheet && allInspectionResolved.length > 0 && !busy && sourceCurrent} exportInspectionCsv={exportInspectionCsv} sheets={sheetTotal} sheet={exportableSheet} canExportPdf={canExportPdf} layout={layout} views={views} cuts={cuts} settings={settings} dxfVersion={dxfVersion} setDxfVersion={version => { setExportLoss(null); setDxfVersion(version); }} dxfCut={dxfCut} setDxfSection={setDxfSection} exportSvg={exportSvg} exportPdf={exportPdf} exportDxf={exportDxf} exportSectionDxf={exportSectionDxf}
+              <ExportActions canExportDimensionCsv={!!dimensionCsvReady} exportDimensionCsv={exportDimensionCsv} canExportInspectionCsv={!!exportableSheet && allInspectionResolved.length > 0 && !busy && sourceCurrent} exportInspectionCsv={exportInspectionCsv} sheets={sheetTotal} sheet={exportableSheet} canExportPdf={canExportPdf} layout={layout} views={views} cuts={cuts} settings={settings} dxfVersion={dxfVersion} setDxfVersion={version => { setExportLoss(null); setDxfVersion(version); }} pdfTextMode={pdfTextMode} setPdfTextMode={setPdfTextMode} dxfCut={dxfCut} setDxfSection={setDxfSection} exportSvg={exportSvg} exportPdf={exportPdf} exportDxf={exportDxf} exportSectionDxf={exportSectionDxf}
                 confirmation={exportConfirmation && { format: exportConfirmation.format, messages: exportConfirmation.messages,
                   onCancel: () => setExportLoss(null), onConfirm: () => { setExportLoss(null); exportConfirmation.write(); } }} />
             </>,

@@ -13,5 +13,6 @@ export * from './drawing/tolerance';
 export * from './drawing/layout';
 export * from './drawing/table';
 export * from './drawing/welds';
+export * from './drawing/baseline';
 export { sheetSvg, sheetsSvg } from './io/svg';
-export { sheetPdf, sheetsPdf, pdfMissing } from './io/pdf';
+export { sheetPdf, sheetsPdf, pdfMissing, type PdfTextMode, type PdfExportOptions } from './io/pdf';

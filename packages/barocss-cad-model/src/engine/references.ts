@@ -119,6 +119,7 @@ function writable(d: StudioDoc): StudioDoc {
   if (d.drawing?.virtualSharps) out.drawing = { ...(out.drawing ?? d.drawing), virtualSharps: d.drawing.virtualSharps.map(vs => ({ ...vs, first: { ...vs.first }, second: { ...vs.second } })) };
   if (d.drawing?.centerOfMass) out.drawing = { ...(out.drawing ?? d.drawing), centerOfMass: d.drawing.centerOfMass.map(cm => ({ ...cm })) };
   if (d.drawing?.ordinateGroups) out.drawing = { ...(out.drawing ?? d.drawing), ordinateGroups: d.drawing.ordinateGroups.map(og => ({ ...og, origin: writableDimPoint(og.origin), members: og.members.map(m => ({ ...m, point: writableDimPoint(m.point) })) })) };
+  if (d.drawing?.baselineGroups) out.drawing = { ...(out.drawing ?? d.drawing), baselineGroups: d.drawing.baselineGroups.map(bg => ({ ...bg, origin: writableDimPoint(bg.origin), members: bg.members.map(m => ({ ...m, point: writableDimPoint(m.point) })) })) };
   if (d.drawing?.holeTables) out.drawing = { ...(out.drawing ?? d.drawing), holeTables: d.drawing.holeTables.map(ht => ({ ...ht, origin: writableDimPoint(ht.origin), members: ht.members.map(m => ({ ...m, rim: { ...m.rim } })) })) };
   if (d.bodies) { const bodies: NonNullable<StudioDoc['bodies']> = {}; for (const [k, look] of Object.entries(d.bodies)) bodies[k] = { ...look }; out.bodies = bodies; }
   return out;
@@ -224,6 +225,12 @@ export function referencesOf(source: StudioDoc, readOnly = false): { doc: Studio
       pushPointRefs(`ordinate-group ${og.id}.${m.id}`, m.point as unknown as Pointed & { edge: string; at?: string; ring?: (Pointed & { edge: string })[]; second?: Pointed & { edge: string } });
     }
   }
+  for (const bg of doc.drawing?.baselineGroups ?? []) {
+    pushPointRefs(`baseline-group ${bg.id} origin`, bg.origin as unknown as Pointed & { edge: string; at?: string; ring?: (Pointed & { edge: string })[]; second?: Pointed & { edge: string } });
+    for (const m of bg.members) {
+      pushPointRefs(`baseline-group ${bg.id}.${m.id}`, m.point as unknown as Pointed & { edge: string; at?: string; ring?: (Pointed & { edge: string })[]; second?: Pointed & { edge: string } });
+    }
+  }
   for (const ht of doc.drawing?.holeTables ?? []) {
     pushPointRefs(`hole-table ${ht.id} origin`, ht.origin as unknown as Pointed & { edge: string; at?: string; ring?: (Pointed & { edge: string })[]; second?: Pointed & { edge: string } });
     for (const m of ht.members) {
@@ -284,6 +291,10 @@ function unsigned(doc: StudioDoc): boolean {
   for (const og of doc.drawing?.ordinateGroups ?? []) {
     if (unsignedDimPoint(og.origin)) return true;
     if (og.members.some(m => unsignedDimPoint(m.point))) return true;
+  }
+  for (const bg of doc.drawing?.baselineGroups ?? []) {
+    if (unsignedDimPoint(bg.origin)) return true;
+    if (bg.members.some(m => unsignedDimPoint(m.point))) return true;
   }
   for (const ht of doc.drawing?.holeTables ?? []) {
     if (unsignedDimPoint(ht.origin)) return true;

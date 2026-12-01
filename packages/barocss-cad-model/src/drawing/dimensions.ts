@@ -8,7 +8,7 @@ import { dot } from '../engine/vec3';
 import type { DrawingFrame } from './controls';
 import { nextFreeId } from '../util/ids';
 import { formatNumber, type LengthFormat, type UnitPrecision } from './standard';
-import type { DrawingDetail } from './detail';
+import { detailHalfExtents, isRectDetail, type DrawingDetail } from './detail';
 import { reflexAngle } from './reflexAngle';
 import { resolveArcLengthEdge } from './arcLength';
 import { resolveChamferEdges } from './chamferDim';
@@ -208,6 +208,19 @@ export type Resolved = (
   | { ok: true; kind: 'pcd'; dim: Extract<DrawingDimension, { kind: 'pcd' }>; center: XY; center3: Vec3; radius: number; members: XY[]; even: boolean; value: number; text: string; alt?: string }) & { /** Transient common nominal precision selected by the sheet when an explicit tolerance and fit share it. Never authored or saved. */ shownPrecision?: UnitPrecision; /** Transient fractional-inch fallback marker when a nonzero plain inch value is smaller than half the fraction grid. Never authored or saved. */ fractionFallback?: 'below-grid' }
   | { ok: false; dim: DrawingDimension; reason: string };
 
+export function readDimensionTemplate(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 80 || /[\x00-\x1f\x7f]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function applyDimensionTemplate(valueText: string, template?: string): string {
+  const clean = readDimensionTemplate(template);
+  if (!clean) return valueText;
+  return clean.includes('{value}') ? clean.replaceAll('{value}', valueText) : clean;
+}
+
 /** A value to 0.01 mm, leading zero kept and trailing zeros trimmed: the metric rule of both standards (standard.ts `formatNumber` takes another). */
 export const fmtMM = (v: number) => formatNumber(v);
 
@@ -290,7 +303,16 @@ export function closestDetailRim(arcs: readonly CircularArc[], label: XY): XY | 
   }
   return best;
 }
-export function resolveDimension(views: Partial<Record<DimView, BrepProjection>> & Pick<DrawingViews, 'nativeTop'>, dim: DrawingDimension, detail?: Pick<DrawingDetail, 'center' | 'radius'>, showHidden = false, detailParent?: BrepProjection, comSources?: ReadonlyMap<string, DrawingBodyMassSource>): Resolved {
+export type DetailScope = Pick<DrawingDetail, 'center' | 'radius' | 'shape' | 'width' | 'height'>;
+function circleInsideDetail(center: XY, r: number, detail: DetailScope): boolean {
+  if (isRectDetail(detail)) {
+    const [hw, hh] = detailHalfExtents(detail);
+    return center[0] - r >= detail.center[0] - hw - 1e-9 && center[0] + r <= detail.center[0] + hw + 1e-9
+      && center[1] - r >= detail.center[1] - hh - 1e-9 && center[1] + r <= detail.center[1] + hh + 1e-9;
+  }
+  return Math.hypot(center[0] - detail.center[0], center[1] - detail.center[1]) + r <= detail.radius + 1e-9;
+}
+export function resolveDimension(views: Partial<Record<DimView, BrepProjection>> & Pick<DrawingViews, 'nativeTop'>, dim: DrawingDimension, detail?: DetailScope, showHidden = false, detailParent?: BrepProjection, comSources?: ReadonlyMap<string, DrawingBodyMassSource>): Resolved {
   const pr = views[dim.view];
   if (!pr) return { ok: false, dim, reason: `Its view (${dim.view}) is not on the sheet.` };
   // A missing projected reference does not establish that its source feature was deleted.
@@ -431,7 +453,7 @@ export function resolveDimension(views: Partial<Record<DimView, BrepProjection>>
   const value = dim.kind === 'diameter' ? 2 * nominalRadius : nominalRadius;
   const center = inView(pr, best.circle.center);
   let detailArcs: CircularArc[] | undefined;
-  if (dim.kind === 'diameter' && detail && Math.hypot(center[0] - detail.center[0], center[1] - detail.center[1]) + r > detail.radius + 1e-9) {
+  if (dim.kind === 'diameter' && detail && !circleInsideDetail(center, r, detail)) {
     detailArcs = [];
     const radius2 = r * r, tolerance = 1e-10 * radius2;
     for (const { curve, visible } of best.pieces) {

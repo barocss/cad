@@ -11,7 +11,42 @@ export type { ProjectedFill } from './fill-visibility.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 export type { FaceGuideStyle } from './face-guide-strokes.js';
 export { rasterSegment, rasterDepthTriangle, rasterFillMeshes, type ProjectedRasterFillMesh, type ProjectedRasterFillFace } from './raster.js';
-export { VIEW_IDS, VIEWS, viewsFor, ORIENTATIONS, type Orientation, type ViewId } from './views.js';
+export {
+  VIEW_IDS,
+  VIEWS,
+  viewsFor,
+  ORIENTATIONS,
+  AXONOMETRIC_VIEW_IDS,
+  EXTENDED_VIEW_IDS,
+  dimetricView,
+  trimetricView,
+  allViewsFor,
+  isExtendedViewId,
+  viewProjectionMatrix,
+  type Orientation,
+  type ViewId,
+  type AxonometricViewId,
+  type ExtendedViewId,
+  type ViewProjectionMatrix,
+} from './views.js';
+export {
+  clipSegmentToDisk,
+  clipSegmentToRect,
+  clipCurveToRegion,
+  clipRingToRect,
+  clipProjectionToRegion,
+  createDetailView,
+  detailRegionBounds,
+  formatDetailScaleLabel,
+  isRectDetailRegion,
+  validateDetailRegion,
+  type DetailShape,
+  type DetailCircleRegion,
+  type DetailRectRegion,
+  type DetailRegion,
+  type DetailViewOptions,
+  type DetailViewResult,
+} from './detail.js';
 export { curvePoints } from './curves.js';
 export { encodePng } from './png.js';
 export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@barocss/cad';
@@ -28,6 +63,26 @@ export type { VisualDiffOptions, VisualDiffResult, VisualDiffViewSummary } from 
 export { explodeBreps, explodeProjectionItems } from './explode.js';
 export type { ExplodeOptions, ExplodedBrepsResult } from './explode.js';
 
+import {
+  createDetailView,
+  detailRegionBounds,
+  formatDetailScaleLabel,
+  isRectDetailRegion,
+  validateDetailRegion,
+  type DetailRegion,
+} from './detail.js';
+
+export interface DetailRenderSpec {
+  id: string;
+  /** Parent view id in `doc.views` (defaults to the first view in `doc.views`). */
+  parentId?: string;
+  region: DetailRegion;
+  /** Enlargement factor relative to the parent view (default: 2 -> "2:1"). */
+  scale?: number;
+  /** Override caption (default: `DETAIL <id> (<scale>:1)`). */
+  label?: string;
+}
+
 export interface RenderOptions {
   /** Default: 1000 × 1000 for four views; 500 × 500 for one. */
   width?: number;
@@ -41,6 +96,8 @@ export interface RenderOptions {
   compactFills?: boolean;
   /** Emit semantic `data-item`, `data-face`, `data-edge-kind`, and `data-visible` attributes on SVG edges and fills. Default: false. */
   semanticMetadata?: boolean;
+  /** Optional magnified detail views placed alongside the parent view(s). SVG only. */
+  details?: readonly DetailRenderSpec[];
 }
 interface Cell {
   id: string;
@@ -165,9 +222,105 @@ function fillSemanticAttrs(doc: ProjectionDocument, color: string): string {
 
 /** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
 export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
-  const { width, height, cells } = layout(doc, options);
+  const base = layout(doc, options);
   const semantic = options.semanticMetadata === true;
-  const groups = cells.map(cell => {
+  const padding = options.padding ?? 28;
+  const calloutsByView = new Map<string, string[]>();
+  const detailGroups: string[] = [];
+  let svgWidth = base.width;
+  let svgHeight = base.height;
+
+  if (options.details?.length) {
+    let cursorY = padding;
+    let maxDetailWidth = 0;
+    const detailItems = options.details.map((spec, idx) => {
+      const parentId = spec.parentId ?? doc.views[0]?.id;
+      const parentView = doc.views.find(v => v.id === parentId);
+      const parentCell = base.cells.find(c => c.id === parentId);
+      if (!parentView || !parentCell) {
+        throw new Error(`Detail view "${spec.id}" references unknown parent view "${String(parentId)}".`);
+      }
+      validateDetailRegion(spec.region);
+      const factor = spec.scale ?? 2;
+      if (!Number.isFinite(factor) || factor <= 0) throw new Error(`Detail scale for "${spec.id}" must be positive.`);
+      const built = createDetailView(parentView, { id: spec.id, region: spec.region, scale: factor, label: spec.label });
+      const bounds = detailRegionBounds(spec.region);
+      const dx = bounds.max[0] - bounds.min[0];
+      const dy = bounds.max[1] - bounds.min[1];
+      const detailScale = parentCell.scale * factor;
+      const wPx = dx * detailScale;
+      const hPx = dy * detailScale;
+      maxDetailWidth = Math.max(maxDetailWidth, wPx + 2 * padding);
+      return { built, parentCell, factor, detailScale, bounds, dx, dy, wPx, hPx, idx };
+    });
+
+    const detailColX = base.width;
+    const detailColW = Math.max(base.width / (doc.views.length === 1 ? 1 : 2), maxDetailWidth);
+    svgWidth = base.width + detailColW;
+
+    for (const item of detailItems) {
+      const { built, parentCell, factor, detailScale, wPx, hPx, idx } = item;
+      const [cx, cy] = built.region.center;
+      const calloutX = parentCell.ox + cx * parentCell.scale;
+      const calloutY = parentCell.oy - cy * parentCell.scale;
+      let calloutSvg = '';
+      if (isRectDetailRegion(built.region)) {
+        const rw = built.region.width * parentCell.scale;
+        const rh = built.region.height * parentCell.scale;
+        calloutSvg = `<g class="detail-callout" data-detail-callout="${xml(built.id)}">` +
+          `<rect x="${calloutX - rw / 2}" y="${calloutY - rh / 2}" width="${rw}" height="${rh}" fill="none" stroke="#1e2026" stroke-width="1.1" stroke-dasharray="5 3"/>` +
+          `<text x="${calloutX + rw / 2 + 4}" y="${calloutY - rh / 2 - 4}" font-family="sans-serif" font-size="13" font-weight="600" fill="#1e2026">${xml(built.id)}</text>` +
+          `</g>`;
+      } else {
+        const rr = built.region.radius * parentCell.scale;
+        const off = rr * Math.SQRT1_2 + 4;
+        calloutSvg = `<g class="detail-callout" data-detail-callout="${xml(built.id)}">` +
+          `<circle cx="${calloutX}" cy="${calloutY}" r="${rr}" fill="none" stroke="#1e2026" stroke-width="1.1" stroke-dasharray="5 3"/>` +
+          `<text x="${calloutX + off}" y="${calloutY - off}" font-family="sans-serif" font-size="13" font-weight="600" fill="#1e2026">${xml(built.id)}</text>` +
+          `</g>`;
+      }
+      const list = calloutsByView.get(parentCell.id) ?? [];
+      list.push(calloutSvg);
+      calloutsByView.set(parentCell.id, list);
+
+      const centerX = detailColX + detailColW / 2;
+      const centerY = cursorY + hPx / 2 + 12;
+      const dox = centerX - cx * detailScale;
+      const doy = centerY + cy * detailScale;
+      const clipId = `detail-clip-${xml(built.id)}-${idx}`;
+      const clipGeom = isRectDetailRegion(built.region)
+        ? `<rect x="${cx - built.region.width / 2}" y="${cy - built.region.height / 2}" width="${built.region.width}" height="${built.region.height}"/>`
+        : `<circle cx="${cx}" cy="${cy}" r="${built.region.radius}"/>`;
+      const guides = faceGuideStrokes(built.projection, detailScale, options.faceGuideStyle);
+      let dPaths = '';
+      for (const visible of [false, true]) {
+        if (!visible && options.hiddenLines !== true) continue;
+        const ink = (visible ? inkOrder(built.projection.edges) : built.projection.edges)
+          .flatMap(edge => inkCurves(edge, visible, guides).map(curve =>
+            `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`))
+          .join('');
+        dPaths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
+      }
+      const borderGeom = isRectDetailRegion(built.region)
+        ? `<rect x="${centerX - wPx / 2}" y="${centerY - hPx / 2}" width="${wPx}" height="${hPx}" fill="none" stroke="#1e2026" stroke-width="1.2"/>`
+        : `<circle cx="${centerX}" cy="${centerY}" r="${built.region.radius * detailScale}" fill="none" stroke="#1e2026" stroke-width="1.2"/>`;
+      const caption = built.label || `DETAIL ${built.id} (${formatDetailScaleLabel(factor)})`;
+      const labelY = centerY + hPx / 2 + 20;
+      detailGroups.push(
+        `<g data-detail="${xml(built.id)}" data-parent-view="${xml(built.parentId)}" data-detail-scale="${factor}">` +
+        `<g transform="translate(${dox} ${doy}) scale(${detailScale} ${-detailScale})">` +
+        `<defs><clipPath id="${clipId}">${clipGeom}</clipPath></defs>` +
+        `<g clip-path="url(#${clipId})">${dPaths}</g></g>` +
+        borderGeom +
+        `<text x="${centerX}" y="${labelY}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#1e2026">${xml(caption)}</text>` +
+        `</g>`,
+      );
+      cursorY = labelY + padding;
+    }
+    svgHeight = Math.max(base.height, cursorY);
+  }
+
+  const groups = base.cells.map(cell => {
     if (cell.rasterFills?.length && !cell.fills) {
       throw new Error('SVG export requires vector fills (use fillMode: "vector").');
     }
@@ -189,9 +342,10 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
-    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>`;
+    const callouts = calloutsByView.get(cell.id)?.join('') ?? '';
+    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${callouts}`;
   }).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}${detailGroups.join('')}</svg>`;
 }
 /** CPU image, with antialiased lines and 64-step-per-turn arc samples. No DOM, GPU, or canvas. */
 export async function renderPng(doc: ProjectionDocument, options: RenderOptions = {}): Promise<Uint8Array> {

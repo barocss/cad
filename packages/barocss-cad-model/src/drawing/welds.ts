@@ -13,7 +13,8 @@ import type { Mark, MarkGroup } from './sheet';
 import { toSheet, type SheetLayout, type ViewPlacement } from './views';
 import type { BrepProjection } from '@barocss/cad';
 import type { LengthFormat } from './standard';
-import type { DrawingViews, ViewId, XY } from './types';
+import { ALL_VIEW_IDS } from './types';
+import type { DrawingViews, SheetViewId, ViewId, XY } from './types';
 
 const plainSize: LengthFormat = mm => String(+mm.toFixed(2));
 export const WELD_VIEWS: readonly ViewId[] = ['front', 'top', 'right'];
@@ -60,7 +61,7 @@ export function seamEdge(pr: BrepProjection, face: string): { name: string; mid:
  * order a single sheet uses, and its symbol drawn on that view's sheet only (`mine`); a joint seen in none is `unshown`
  * on the first sheet only (`reportUnshown`), so it is warned once, as on one sheet.
  */
-export function weldSymbols(layout: SheetLayout, views: DrawingViews, joints: readonly WeldJoint[], f?: LengthFormat, set?: { shown: readonly ViewId[]; mine(view: ViewId): boolean; reportUnshown: boolean }, textHeight = TEXT): WeldSymbols {
+export function weldSymbols(layout: SheetLayout, views: DrawingViews, joints: readonly WeldJoint[], f?: LengthFormat, set?: { shown: readonly SheetViewId[]; mine(view: SheetViewId): boolean; reportUnshown: boolean }, textHeight = TEXT): WeldSymbols {
   checkTextHeight(textHeight);
   const found: { j: WeldJoint; label: string; view: ViewId; tip: XY; edge: string; side: Side }[] = [], unshown: string[] = [];
   joints.forEach((j, k) => {
@@ -153,7 +154,7 @@ function clear(box: Rect, layout: SheetLayout, taken: readonly Rect[]): boolean 
   const f = layout.frame;
   if (box[0] < f[0] + CLEAR || box[1] < f[1] + CLEAR || box[2] > f[2] - CLEAR || box[3] > f[3] - CLEAR) return false;
   if (meets(box, layout.title, CLEAR)) return false;
-  for (const id of ['front', 'top', 'right', 'iso'] as const) { const v = layout.views[id]; if (!v.hidden && meets(box, v.box, CLEAR)) return false; }
+  for (const id of ALL_VIEW_IDS) { const v = layout.views[id]; if (v && !v.hidden && meets(box, v.box, CLEAR)) return false; }
   for (const x of layout.sections ?? []) if (meets(box, x.box, CLEAR)) return false;
   for (const t of taken) if (meets(box, t, CLEAR)) return false;
   return true;

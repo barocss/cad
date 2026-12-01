@@ -16,16 +16,26 @@ import { Button } from '@/components/ui/button';
 
 const parentName = (view: string) => view.startsWith('section:') ? `section ${view.slice(8)}–${view.slice(8)}` : `${view} view`;
 
-export function DetailsList({ settings, sheet, layout, onChange, onRemove, crop }: { settings: DrawingSettings; sheet: Sheet | null; layout: SheetLayout | null; onChange(next: DrawingSettings): void; onRemove(id: string): void; crop: { owner: object; ready: boolean; annotated: ReadonlySet<string>; apply(detail: DrawingDetail, fields: DetailCropFields, owner: object): string | null } }) {
+export function DetailsList({ settings, sheet, layout, onChange, onRemove, crop, detailShape, setDetailShape }: { settings: DrawingSettings; sheet: Sheet | null; layout: SheetLayout | null; onChange(next: DrawingSettings): void; onRemove(id: string): void; crop: { owner: object; ready: boolean; annotated: ReadonlySet<string>; apply(detail: DrawingDetail, fields: DetailCropFields, owner: object): string | null }; detailShape?: 'circle' | 'rect'; setDetailShape?(shape: 'circle' | 'rect'): void }) {
   const list = settings.details ?? [];
-  if (!list.length) return null;
+  if (!list.length && !setDetailShape) return null;
   const set = (next: DrawingSettings['details']) => { const rest = { ...settings }; delete rest.details; onChange(next?.length ? { ...rest, details: next } : rest); };
   return <>
-    <div className="card-title">DETAILS</div>
+    <div className="card-title">DETAILS
+      {setDetailShape && <span className="muted" style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
+        {(['circle', 'rect'] as const).map(mode => (
+          <Button key={mode} variant={detailShape === mode ? 'default' : 'ghost'} size="xs"
+            aria-label={`Detail crop shape ${mode === 'circle' ? 'Circle' : 'Rect'}`}
+            aria-pressed={detailShape === mode}
+            onClick={() => setDetailShape(mode)}>{mode === 'circle' ? 'Circle' : 'Rect'}</Button>
+        ))}
+      </span>}
+    </div>
     {list.map(d => {
       const shown = sheet?.details?.find(x => x.id === d.id), missing = sheet?.detailsMissing?.find(x => x.id === d.id);
+      const shapeTag = d.shape === 'rect' && d.width && d.height ? `${d.width}×${d.height}` : `R${d.radius}`;
       return <div key={d.id} className={FIELD} style={{ flexWrap: 'wrap' }} aria-label={`Detail ${d.id}`}>
-        <span>Detail {d.id} · {parentName(d.view)}</span>
+        <span>Detail {d.id} · {parentName(d.view)} ({shapeTag})</span>
         <SheetScaleControl owner={settings} label={`Detail ${d.id} scale`} target={`detail ${d.id}`} value={d.scale}
           automatic={layout ? detailScale(d, layout.scale) : undefined} onChange={scale => {
             set(list.map(x => { if (x.id !== d.id) return x; const rest = { ...x }; delete rest.scale; return scale === undefined ? rest : { ...rest, scale }; }));
@@ -61,17 +71,39 @@ function DetailCropEditor({ detail, crop }: { detail: DrawingDetail; crop: {
     : !crop.ready ? 'Wait for the current drawing before editing its crop.' : undefined;
   if (!current) return <div style={{ flexBasis: '100%', minWidth: 0 }}>
     <Button ref={opener} variant="ghost" size="xs" aria-label={`Edit detail ${detail.id} crop`} disabled={!!reason} title={reason}
-      onClick={() => setDraft({ owner: crop.owner, fields: { x: String(detail.center[0]), y: String(detail.center[1]), radius: String(detail.radius) }, error: null })}>Edit crop</Button>
+      onClick={() => setDraft({
+        owner: crop.owner,
+        fields: {
+          shape: detail.shape === 'rect' ? 'rect' : 'circle',
+          x: String(detail.center[0]),
+          y: String(detail.center[1]),
+          radius: String(detail.radius),
+          width: String(detail.width ?? detail.radius * 2),
+          height: String(detail.height ?? detail.radius * 2),
+        },
+        error: null,
+      })}>Edit crop</Button>
     {reason && <div className="empty">{locked ? 'Crop locked by dimensions or geometric controls. Scale and paper position remain editable.' : reason}</div>}
   </div>;
+  const shape = current.fields.shape ?? 'circle';
+  const dimFields = shape === 'rect'
+    ? ([['x', 'center X'], ['y', 'center Y'], ['width', 'width'], ['height', 'height']] as const)
+    : ([['x', 'center X'], ['y', 'center Y'], ['radius', 'radius']] as const);
   return <div style={{ flexBasis: '100%', minWidth: 0, display: 'flex', flexWrap: 'wrap', gap: 4 }} aria-label={`Detail ${detail.id} crop editor`} onKeyDown={e => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
   }}>
-    <div style={{ flexBasis: '100%' }}>Crop on the parent view · model mm (not paper position)</div>
-    {([['x', 'center X'], ['y', 'center Y'], ['radius', 'radius']] as const).map(([key, label]) => <label key={key} style={{ flex: '1 1 100px', minWidth: 0 }}>
+    <div style={{ flexBasis: '100%', display: 'flex', gap: 6, alignItems: 'center' }}>
+      <span>Crop on the parent view · model mm</span>
+      {(['circle', 'rect'] as const).map(s => (
+        <Button key={s} variant={shape === s ? 'default' : 'ghost'} size="xs"
+          aria-label={`Detail ${detail.id} shape ${s}`}
+          onClick={() => setDraft({ ...current, fields: { ...current.fields, shape: s }, error: null })}>{s === 'circle' ? 'Circle' : 'Rect'}</Button>
+      ))}
+    </div>
+    {dimFields.map(([key, label]) => <label key={key} style={{ flex: '1 1 88px', minWidth: 0 }}>
       {label} (model mm)
       <input style={{ width: '100%', maxWidth: '100%', minWidth: 0 }} className={CONTROL} type="text" inputMode="decimal" aria-label={`Detail ${detail.id} ${label} (model mm)`}
-        value={current.fields[key]} onChange={e => setDraft({ ...current, fields: { ...current.fields, [key]: e.target.value }, error: null })} />
+        value={current.fields[key] ?? ''} onChange={e => setDraft({ ...current, fields: { ...current.fields, [key]: e.target.value }, error: null })} />
     </label>)}
     <Button size="xs" aria-label={`Apply detail ${detail.id} crop`} disabled={!!reason} onClick={() => {
       const error = crop.apply(detail, current.fields, current.owner);
