@@ -1,5 +1,6 @@
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
@@ -311,3 +312,392 @@ export const finishSize = (sides: { w: Point }[], size: number, kind: EdgeFinish
   const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
   return kind === 'fillet' ? size / Math.tan(alpha / 2) : size;
 };
+
+/** Straight planar edge fillet metadata on one shared planar face for competing-contact validation. */
+export interface PlaneFilletCandidate {
+  readonly edge: Brep['edges'][number];
+  readonly faceId: string;
+  readonly p0: Point;
+  readonly p1: Point;
+  readonly w: Point;
+  readonly setbackFactor: number;
+  readonly run: readonly [number, number];
+}
+
+/** Deterministic conflict describing competing fillets that over-consume a shared planar face. */
+export interface CompetingFilletConflict {
+  readonly faceId: string;
+  readonly faceName: string;
+  readonly entityIds: readonly string[];
+  readonly limit: number;
+  readonly message: string;
+}
+
+interface HalfPlane2 {
+  readonly nx: number;
+  readonly ny: number;
+  readonly c: number;
+}
+
+interface PlaneItem2D {
+  readonly edge: Brep['edges'][number];
+  readonly a: XY;
+  readonly L: number;
+  readonly t: XY;
+  readonly w: XY;
+  readonly k: number;
+  readonly sMin: number;
+  readonly sMax: number;
+  readonly corridor: readonly HalfPlane2[];
+}
+
+function signedArea2D(poly: readonly XY[]): number {
+  let area = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area * 0.5;
+}
+
+function clipPolygonHalfPlane(poly: readonly XY[], hp: HalfPlane2): XY[] {
+  const n = poly.length;
+  if (n < 3) return [];
+  const out: XY[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const da = hp.nx * a[0] + hp.ny * a[1] - hp.c;
+    const db = hp.nx * b[0] + hp.ny * b[1] - hp.c;
+    const inA = da >= 0;
+    const inB = db >= 0;
+    if (inA && inB) {
+      out.push(b);
+    } else if (inA && !inB) {
+      const denom = da - db;
+      const t = denom === 0 ? 0 : da / denom;
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    } else if (!inA && inB) {
+      const denom = da - db;
+      const t = denom === 0 ? 0 : da / denom;
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      out.push(b);
+    }
+  }
+  return out;
+}
+
+function clipRings2D(
+  outers: readonly (readonly XY[])[],
+  holes: readonly (readonly XY[])[],
+  hps: readonly HalfPlane2[],
+): { outers: XY[][]; holes: XY[][] } {
+  const nextOuters: XY[][] = [];
+  for (const ring of outers) {
+    let cur: readonly XY[] = ring;
+    for (const hp of hps) {
+      cur = clipPolygonHalfPlane(cur, hp);
+      if (cur.length < 3) break;
+    }
+    if (cur.length >= 3) nextOuters.push(cur as XY[]);
+  }
+  const nextHoles: XY[][] = [];
+  for (const ring of holes) {
+    let cur: readonly XY[] = ring;
+    for (const hp of hps) {
+      cur = clipPolygonHalfPlane(cur, hp);
+      if (cur.length < 3) break;
+    }
+    if (cur.length >= 3) nextHoles.push(cur as XY[]);
+  }
+  return { outers: nextOuters, holes: nextHoles };
+}
+
+function ringsArea2D(outers: readonly (readonly XY[])[], holes: readonly (readonly XY[])[]): number {
+  let area = 0;
+  for (const ring of outers) area += Math.abs(signedArea2D(ring));
+  for (const ring of holes) area -= Math.abs(signedArea2D(ring));
+  return Math.max(0, area);
+}
+
+function faceRings2D(
+  body: Brep,
+  face: Brep['faces'][number],
+  origin: Point,
+  eu: Point,
+  ev: Point,
+): { outers: XY[][]; holes: XY[][] } {
+  const loopById = new Map(body.loops.map(l => [l.id, l]));
+  const coedgeById = new Map(body.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(body.edges.map(e => [e.id, e]));
+  const to2 = (p: Point): XY => {
+    const d = sub(p, origin);
+    return [dot(d, eu), dot(d, ev)];
+  };
+  const outers: XY[][] = [];
+  const holes: XY[][] = [];
+  for (const loopId of face.loops) {
+    const loop = loopById.get(loopId);
+    if (!loop) continue;
+    const pts: XY[] = [];
+    for (const cid of loop.coedges) {
+      const c = coedgeById.get(cid);
+      const e = c ? edgeById.get(c.edge) : undefined;
+      if (!c || !e) continue;
+      if (e.curve.degree === 1 && e.curve.controlPoints.length === 2) {
+        const pt = c.sense === 'forward' ? e.curve.controlPoints[0] : e.curve.controlPoints[1];
+        pts.push(to2(pt));
+      } else {
+        const [t0, t1] = curveDomain(e.curve);
+        const samples = 32;
+        for (let i = 0; i < samples; i++) {
+          const t = c.sense === 'forward' ? t0 + (t1 - t0) * i / samples : t1 - (t1 - t0) * i / samples;
+          pts.push(to2(evaluateCurve(e.curve, t)));
+        }
+      }
+    }
+    if (pts.length >= 3) {
+      if (loop.kind === 'inner') holes.push(pts);
+      else outers.push(pts);
+    }
+  }
+  return { outers, holes };
+}
+
+function ringToSegments(pts: readonly XY[], reverse = false): CurveSegment2[] {
+  const segs: CurveSegment2[] = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = reverse ? pts[(n - i) % n] : pts[i];
+    const b = reverse ? pts[n - 1 - i] : pts[(i + 1) % n];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0) segs.push({ kind: 'line', a, b });
+  }
+  return segs;
+}
+
+function orientRingCCW(pts: readonly XY[], wantCCW: boolean): CurveSegment2[] {
+  const area = signedArea2D(pts);
+  const reverse = wantCCW ? area < 0 : area > 0;
+  return ringToSegments(pts, reverse);
+}
+
+function stripPolygonSegments(item: PlaneItem2D, radius: number): CurveSegment2[] | null {
+  const depth = item.k * radius;
+  if (!(depth > 0)) return null;
+  const x0 = item.a[0] + item.t[0] * item.sMin;
+  const y0 = item.a[1] + item.t[1] * item.sMin;
+  const x1 = item.a[0] + item.t[0] * item.sMax;
+  const y1 = item.a[1] + item.t[1] * item.sMax;
+  const wx = item.w[0] * depth;
+  const wy = item.w[1] * depth;
+  const quad: XY[] = [[x0, y0], [x1, y1], [x1 + wx, y1 + wy], [x0 + wx, y0 + wy]];
+  return orientRingCCW(quad, true);
+}
+
+function remainingFaceArea(
+  baseRings: readonly (readonly CurveSegment2[])[],
+  items: readonly PlaneItem2D[],
+  radius: number,
+  arrangeTol: number,
+): number {
+  let regions: CurveRegion2[] = [{ outer: baseRings[0] ?? [], holes: baseRings.slice(1) }];
+  if (!regions[0].outer.length) return 0;
+  for (const item of items) {
+    const strip = stripPolygonSegments(item, radius);
+    if (!strip || strip.length < 3) continue;
+    const next: CurveRegion2[] = [];
+    for (const reg of regions) {
+      const regRings: (readonly CurveSegment2[])[] = [reg.outer];
+      for (const hole of reg.holes) regRings.push(hole);
+      const diff = booleanCurveRegions(regRings, [strip], 'difference', arrangeTol);
+      for (const out of diff) next.push(out);
+    }
+    regions = next;
+    if (!regions.length) return 0;
+  }
+  let area = 0;
+  for (const reg of regions) area += regionArea(reg);
+  return area;
+}
+
+function pairLimitOnRing(
+  ring: readonly XY[],
+  ei: PlaneItem2D,
+  ej: PlaneItem2D,
+  wia: number,
+  wja: number,
+  curLimit: number,
+): number {
+  let rLimit = curLimit;
+  for (let m = 0; m < ring.length; m++) {
+    const p = ring[m];
+    const qPt = ring[(m + 1) % ring.length];
+    const rpi = Math.max(0, ei.w[0] * p[0] + ei.w[1] * p[1] - wia) / ei.k;
+    const rpj = Math.max(0, ej.w[0] * p[0] + ej.w[1] * p[1] - wja) / ej.k;
+    const vp = rpi > rpj ? rpi : rpj;
+    if (vp < rLimit) rLimit = vp;
+
+    const gp = (ei.w[0] * p[0] + ei.w[1] * p[1] - wia) / ei.k - (ej.w[0] * p[0] + ej.w[1] * p[1] - wja) / ej.k;
+    const gq = (ei.w[0] * qPt[0] + ei.w[1] * qPt[1] - wia) / ei.k - (ej.w[0] * qPt[0] + ej.w[1] * qPt[1] - wja) / ej.k;
+    if ((gp < 0 && gq > 0) || (gp > 0 && gq < 0)) {
+      const u = gp / (gp - gq);
+      const mx = p[0] + (qPt[0] - p[0]) * u;
+      const my = p[1] + (qPt[1] - p[1]) * u;
+      const rmi = Math.max(0, ei.w[0] * mx + ei.w[1] * my - wia) / ei.k;
+      const rmj = Math.max(0, ej.w[0] * mx + ej.w[1] * my - wja) / ej.k;
+      const vm = rmi > rmj ? rmi : rmj;
+      if (vm < rLimit) rLimit = vm;
+    }
+  }
+  return rLimit;
+}
+
+/**
+ * Detect competing or opposing straight planar fillets sharing `face` that consume the available
+ * face span and would produce a G0 ridge or silently drop solid height.
+ */
+export function findCompetingFilletOnPlane(
+  body: Brep,
+  face: Brep['faces'][number],
+  candidates: readonly PlaneFilletCandidate[],
+  size: number,
+  tol: number,
+  scaleMM: number,
+): CompetingFilletConflict | null {
+  if (candidates.length < 2) return null;
+  const faceGeo = geoOf(face, scaleMM);
+  const faceNormal = outwardNormal(faceGeo, candidates[0].p0);
+  if (faceGeo.kind !== 'plane' || !faceNormal) return null;
+
+  const origin = candidates[0].p0;
+  const eu = unit(candidates[0].w);
+  const ev = cross(faceNormal, eu);
+  const { outers, holes } = faceRings2D(body, face, origin, eu, ev);
+  const faceArea = ringsArea2D(outers, holes);
+  if (!(faceArea > 1e-12 * scaleMM * scaleMM)) return null;
+
+  const items: PlaneItem2D[] = [];
+  for (const cand of candidates) {
+    const d0 = sub(cand.p0, origin);
+    const d1 = sub(cand.p1, origin);
+    const a: XY = [dot(d0, eu), dot(d0, ev)];
+    const b: XY = [dot(d1, eu), dot(d1, ev)];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const L = Math.hypot(dx, dy);
+    if (!(L > 1e-12 * scaleMM)) continue;
+    const t: XY = [dx / L, dy / L];
+    const wx = dot(cand.w, eu);
+    const wy = dot(cand.w, ev);
+    const wl = Math.hypot(wx, wy);
+    if (!(wl > 1e-12)) continue;
+    const w: XY = [wx / wl, wy / wl];
+    const k = cand.setbackFactor;
+    if (!(k > 0) || !Number.isFinite(k)) continue;
+    const back = size * k;
+    const g = Math.max(back, size) * 0.5;
+    const extent = (back + 2 * g) * 2;
+    const sMin = -cand.run[0] * extent;
+    const sMax = L + cand.run[1] * extent;
+    const wa = w[0] * a[0] + w[1] * a[1];
+    const ta = t[0] * a[0] + t[1] * a[1];
+    const corridor: HalfPlane2[] = [
+      { nx: w[0], ny: w[1], c: wa },
+      { nx: t[0], ny: t[1], c: ta + sMin },
+      { nx: -t[0], ny: -t[1], c: -(ta + sMax) },
+    ];
+    items.push({ edge: cand.edge, a, L, t, w, k, sMin, sMax, corridor });
+  }
+  if (items.length < 2) return null;
+
+  const slack = 1e3 * tol;
+  const faceName = face.name ?? face.id;
+  let best: CompetingFilletConflict | null = null;
+
+  for (let i = 0; i < items.length; i++) {
+    const ei = items[i];
+    const wia = ei.w[0] * ei.a[0] + ei.w[1] * ei.a[1];
+    const depthI = size * ei.k;
+    const capI: HalfPlane2 = { nx: -ei.w[0], ny: -ei.w[1], c: -(wia + depthI) };
+    for (let j = i + 1; j < items.length; j++) {
+      const ej = items[j];
+      if (ei.edge.id === ej.edge.id) continue;
+      if (
+        ei.edge.vertices[0] === ej.edge.vertices[0] ||
+        ei.edge.vertices[0] === ej.edge.vertices[1] ||
+        ei.edge.vertices[1] === ej.edge.vertices[0] ||
+        ei.edge.vertices[1] === ej.edge.vertices[1]
+      ) {
+        continue;
+      }
+      if (ei.w[0] * ej.w[0] + ei.w[1] * ej.w[1] >= -1e-9) continue;
+
+      const corridorHPs: HalfPlane2[] = [];
+      for (const hp of ei.corridor) corridorHPs.push(hp);
+      for (const hp of ej.corridor) corridorHPs.push(hp);
+      const q = clipRings2D(outers, holes, corridorHPs);
+      const qArea = ringsArea2D(q.outers, q.holes);
+      if (!(qArea > 1e-10 * scaleMM * scaleMM)) continue;
+
+      const wja = ej.w[0] * ej.a[0] + ej.w[1] * ej.a[1];
+      let rLimit = Infinity;
+      for (const ring of q.outers) rLimit = pairLimitOnRing(ring, ei, ej, wia, wja, rLimit);
+      for (const ring of q.holes) rLimit = pairLimitOnRing(ring, ei, ej, wia, wja, rLimit);
+
+      if (!(size > rLimit + slack)) continue;
+      const depthJ = size * ej.k;
+      const capJ: HalfPlane2 = { nx: -ej.w[0], ny: -ej.w[1], c: -(wja + depthJ) };
+      const overlap = clipRings2D(q.outers, q.holes, [capI, capJ]);
+      if (!(ringsArea2D(overlap.outers, overlap.holes) > 0)) continue;
+
+      const limit = Math.max(0, rLimit);
+      const e1Name = ei.edge.name ?? ei.edge.id;
+      const e2Name = ej.edge.name ?? ej.edge.id;
+      if (!best || limit < best.limit) {
+        best = {
+          faceId: face.id,
+          faceName,
+          entityIds: [e1Name, e2Name, faceName],
+          limit,
+          message: `edges ${e1Name} and ${e2Name} on face ${faceName}: fillet ${+size.toFixed(6)} mm exceeds available face span (max radius ${+limit.toFixed(6)} mm)`,
+        };
+      }
+    }
+  }
+  if (best) return best;
+
+  // Whole-face consumption check (covers corner-sharing multi-edge triangles/polygons).
+  if (outers.length === 1) {
+    const baseRings: CurveSegment2[][] = [orientRingCCW(outers[0], true)];
+    for (const h of holes) baseRings.push(orientRingCCW(h, false));
+    const arrangeTol = Math.min(1e-8 * scaleMM, slack * 0.05);
+    const rTest = Math.max(0, size - slack);
+    if (rTest > 0) {
+      const rem = remainingFaceArea(baseRings, items, rTest, arrangeTol);
+      if (!(rem > 0)) {
+        let lo = 0;
+        let hi = size;
+        for (let iter = 0; iter < 48; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (remainingFaceArea(baseRings, items, mid, arrangeTol) > 1e-12 * scaleMM * scaleMM) lo = mid;
+          else hi = mid;
+        }
+        const limit = Math.max(0, lo);
+        const edgeNames: string[] = [];
+        for (const item of items) edgeNames.push(item.edge.name ?? item.edge.id);
+        const entities: string[] = [];
+        for (const name of edgeNames) entities.push(name);
+        entities.push(faceName);
+        return {
+          faceId: face.id,
+          faceName,
+          entityIds: entities,
+          limit,
+          message: `edges ${edgeNames.join(', ')} consume face ${faceName}: fillet ${+size.toFixed(6)} mm exceeds available face span (max radius ${+limit.toFixed(6)} mm)`,
+        };
+      }
+    }
+  }
+  return null;
+}
