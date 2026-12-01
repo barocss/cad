@@ -112,8 +112,27 @@ export function surfaceDomain(surface: Surface): { u: [number, number]; v: [numb
 /** Compute the local nonzero basis functions. The right endpoint uses the last span. */
 export function basis(knots: number[], degree: number, count: number, parameter: number): { start: number; values: number[] } {
   const values = Array<number>(degree + 1).fill(0);
-  const start = basisInto(knots, degree, count, parameter, values, Array<number>(degree + 1).fill(0), Array<number>(degree + 1).fill(0));
+  const left = knots[degree], right = knots[count], scale = Math.max(1, Math.abs(left), Math.abs(right));
+  const start = basisInto(knots, degree, count, parameter, left, right, scale, degree, values, Array<number>(degree + 1).fill(0), Array<number>(degree + 1).fill(0));
   return { start, values };
+}
+
+/** Locate the unique knot span for parameter ∈ [left, right], fast-pathing hintSpan before binary search. */
+function findSpan(
+  knots: ArrayLike<number>, degree: number, count: number, parameter: number, right: number, hintSpan: number,
+): number {
+  if (parameter === right) return count - 1;
+  if (hintSpan >= degree && hintSpan < count && knots[hintSpan] <= parameter && parameter < knots[hintSpan + 1]) {
+    return hintSpan;
+  }
+  let low = degree;
+  let high = count;
+  while (high - low > 1) {
+    const mid = (low + high) >> 1;
+    if (knots[mid] <= parameter) low = mid;
+    else high = mid;
+  }
+  return low;
 }
 
 /**
@@ -123,25 +142,13 @@ export function basis(knots: number[], degree: number, count: number, parameter:
  */
 function basisInto(
   knots: ArrayLike<number>, degree: number, count: number, parameter: number,
+  left: number, right: number, scale: number, hintSpan: number,
   values: Float64Array | number[], distancesLeft: Float64Array | number[], distancesRight: Float64Array | number[],
 ): number {
-  const left = knots[degree];
-  const right = knots[count];
   if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
     throw new Error('Parameter is outside the knot domain');
   }
-  let span = count - 1;
-  if (parameter !== right) {
-    let low = degree;
-    let high = count;
-    while (high - low > 1) {
-      const mid = (low + high) >> 1;
-      if (knots[mid] <= parameter) low = mid;
-      else high = mid;
-    }
-    span = low;
-  }
-  const scale = Math.max(1, Math.abs(left), Math.abs(right));
+  const span = findSpan(knots, degree, count, parameter, right, hintSpan);
   if (degree === 1) {
     const kl = knots[span], kr = knots[span + 1], a = parameter - kl, b = kr - parameter;
     const dl = scale === 1 ? a : (Number.isFinite(a) ? a / scale : parameter / scale - kl / scale);
@@ -176,6 +183,41 @@ function basisInto(
     values[2] = v2;
     return span - 2;
   }
+  if (degree === 3) {
+    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
+    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
+    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
+    const den1 = dr1 + dl1;
+    const n10 = den1 === 0 ? 0 : dr1 / den1;
+    const n11 = den1 === 0 ? 0 : dl1 / den1;
+    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
+    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
+    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
+    const den20 = dr1 + dl2;
+    const n20 = (den20 === 0 ? 0 : dr1 / den20) * n10;
+    const s20 = (den20 === 0 ? 0 : dl2 / den20) * n10;
+    const den21 = dr2 + dl1;
+    const n21 = s20 + (den21 === 0 ? 0 : dr2 / den21) * n11;
+    const n22 = (den21 === 0 ? 0 : dl1 / den21) * n11;
+    const kl3 = knots[span - 2], kr3 = knots[span + 3], a3 = parameter - kl3, b3 = kr3 - parameter;
+    const dl3 = scale === 1 ? a3 : (Number.isFinite(a3) ? a3 / scale : parameter / scale - kl3 / scale);
+    const dr3 = scale === 1 ? b3 : (Number.isFinite(b3) ? b3 / scale : kr3 / scale - parameter / scale);
+    const den30 = dr1 + dl3;
+    const v0 = (den30 === 0 ? 0 : dr1 / den30) * n20;
+    const s30 = (den30 === 0 ? 0 : dl3 / den30) * n20;
+    const den31 = dr2 + dl2;
+    const v1 = s30 + (den31 === 0 ? 0 : dr2 / den31) * n21;
+    const s31 = (den31 === 0 ? 0 : dl2 / den31) * n21;
+    const den32 = dr3 + dl1;
+    const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
+    const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new Error('Knot arithmetic exceeded the finite range');
+    values[0] = v0;
+    values[1] = v1;
+    values[2] = v2;
+    values[3] = v3;
+    return span - 3;
+  }
   values[0] = 1;
   for (let level = 1; level <= degree; level++) {
     const kl = knots[span + 1 - level], kr = knots[span + level], a = parameter - kl, b = kr - parameter;
@@ -205,29 +247,17 @@ function basisInto(
  */
 function basisD1Into(
   knots: ArrayLike<number>, degree: number, count: number, parameter: number,
+  left: number, right: number, scale: number, hintSpan: number,
   values: Float64Array, derivs: Float64Array,
   lower: Float64Array, distancesLeft: Float64Array, distancesRight: Float64Array,
 ): number {
-  const left = knots[degree];
-  const right = knots[count];
   if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
     throw new Error('Parameter is outside the knot domain');
   }
-  let span = count - 1;
-  if (parameter !== right) {
-    let low = degree;
-    let high = count;
-    while (high - low > 1) {
-      const mid = (low + high) >> 1;
-      if (knots[mid] <= parameter) low = mid;
-      else high = mid;
-    }
-    span = low;
-    if (parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
-      return -1;
-    }
+  const span = findSpan(knots, degree, count, parameter, right, hintSpan);
+  if (parameter !== right && parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
+    return -1;
   }
-  const scale = Math.max(1, Math.abs(left), Math.abs(right));
   if (degree === 1) {
     const kl = knots[span], kr = knots[span + 1], a = parameter - kl, b = kr - parameter;
     const dl = scale === 1 ? a : (Number.isFinite(a) ? a / scale : parameter / scale - kl / scale);
@@ -275,6 +305,53 @@ function basisD1Into(
     derivs[1] = dv1;
     derivs[2] = t1;
     return span - 2;
+  }
+  if (degree === 3) {
+    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
+    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
+    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
+    const den1 = dr1 + dl1;
+    const n10 = den1 === 0 ? 0 : dr1 / den1;
+    const n11 = den1 === 0 ? 0 : dl1 / den1;
+    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
+    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
+    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
+    const den20 = dr1 + dl2;
+    const n20 = (den20 === 0 ? 0 : dr1 / den20) * n10;
+    const s20 = (den20 === 0 ? 0 : dl2 / den20) * n10;
+    const den21 = dr2 + dl1;
+    const n21 = s20 + (den21 === 0 ? 0 : dr2 / den21) * n11;
+    const n22 = (den21 === 0 ? 0 : dl1 / den21) * n11;
+    const kl3 = knots[span - 2], kr3 = knots[span + 3], a3 = parameter - kl3, b3 = kr3 - parameter;
+    const dl3 = scale === 1 ? a3 : (Number.isFinite(a3) ? a3 / scale : parameter / scale - kl3 / scale);
+    const dr3 = scale === 1 ? b3 : (Number.isFinite(b3) ? b3 / scale : kr3 / scale - parameter / scale);
+    const den30 = dr1 + dl3;
+    const v0 = (den30 === 0 ? 0 : dr1 / den30) * n20;
+    const s30 = (den30 === 0 ? 0 : dl3 / den30) * n20;
+    const den31 = dr2 + dl2;
+    const v1 = s30 + (den31 === 0 ? 0 : dr2 / den31) * n21;
+    const s31 = (den31 === 0 ? 0 : dl2 / den31) * n21;
+    const den32 = dr3 + dl1;
+    const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
+    const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new Error('Knot arithmetic exceeded the finite range');
+    const d0 = kr1 - kl3;
+    const t0 = (d0 === 0 || n20 === 0) ? 0 : (Number.isFinite(d0) ? 3 * n20 / d0 : (3 * n20 / scale) / (kr1 / scale - kl3 / scale));
+    const d1 = kr2 - kl2;
+    const t1 = (d1 === 0 || n21 === 0) ? 0 : (Number.isFinite(d1) ? 3 * n21 / d1 : (3 * n21 / scale) / (kr2 / scale - kl2 / scale));
+    const d2 = kr3 - kl1;
+    const t2 = (d2 === 0 || n22 === 0) ? 0 : (Number.isFinite(d2) ? 3 * n22 / d2 : (3 * n22 / scale) / (kr3 / scale - kl1 / scale));
+    const dv0 = 0 - t0, dv1 = t0 - t1, dv2 = t1 - t2;
+    if (!(Number.isFinite(t0) && Number.isFinite(t1) && Number.isFinite(t2) && Number.isFinite(dv0) && Number.isFinite(dv1) && Number.isFinite(dv2))) return -1;
+    values[0] = v0;
+    values[1] = v1;
+    values[2] = v2;
+    values[3] = v3;
+    derivs[0] = dv0;
+    derivs[1] = dv1;
+    derivs[2] = dv2;
+    derivs[3] = t2;
+    return span - 3;
   }
   values[0] = 1;
   for (let level = 1; level <= degree; level++) {
@@ -381,25 +458,38 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
   validateCurve(curve);
   const P = curve.controlPoints, W = curve.weights, p = curve.degree, n = P.length;
   const knots = Float64Array.from(curve.knots);
+  const left = knots[p], right = knots[n], scale = Math.max(1, Math.abs(left), Math.abs(right));
   const pw = new Float64Array(n * 4);
+  let rational = false;
   for (let i = 0; i < n; i++) {
-    const o = i * 4, pole = P[i];
-    pw[o] = W[i]; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
+    const o = i * 4, pole = P[i], w = W[i];
+    if (w !== 1) rational = true;
+    pw[o] = w; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
   }
   const c0 = P.every(pole => Object.is(pole[0], P[0][0]));
   const c1 = P.every(pole => Object.is(pole[1], P[0][1]));
   const c2 = P.every(pole => Object.is(pole[2], P[0][2]));
   const k0 = P[0][0], k1 = P[0][1], k2 = P[0][2];
   const b = new Float64Array(p + 1), l = new Float64Array(p + 1), r = new Float64Array(p + 1);
+  let hintSpan = p;
   // The same arithmetic as evaluateCurve (bit-identical points), without its per-call allocation and
   // with contiguous Float64Array control points/weights/knots for cache locality.
   return t => {
-    const s = basisInto(knots, p, n, t, b, l, r);
+    const s = basisInto(knots, p, n, t, left, right, scale, hintSpan, b, l, r);
+    hintSpan = s + p;
     let weight = 0, x = 0, y = 0, z = 0;
-    for (let i = 0, o = s * 4; i <= p; i++, o += 4) {
-      const factor = b[i] * pw[o];
-      weight += factor;
-      x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+    if (!rational) {
+      for (let i = 0, o = s * 4; i <= p; i++, o += 4) {
+        const factor = b[i];
+        weight += factor;
+        x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+      }
+    } else {
+      for (let i = 0, o = s * 4; i <= p; i++, o += 4) {
+        const factor = b[i] * pw[o];
+        weight += factor;
+        x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+      }
     }
     if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
     const rx = x / weight, ry = y / weight, rz = z / weight;
@@ -410,6 +500,8 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
 
 interface PreparedSurface {
   du: number; dv: number; nu: number; nv: number;
+  leftU: number; rightU: number; scaleU: number;
+  leftV: number; rightV: number; scaleV: number;
   knotsU: Float64Array; knotsV: Float64Array; pw: Float64Array;
   c0: boolean; c1: boolean; c2: boolean; k0: number; k1: number; k2: number;
   rational: boolean;
@@ -419,6 +511,8 @@ function prepareSurface(surface: Surface): PreparedSurface {
   validateSurface(surface);
   const P = surface.controlPoints, W = surface.weights, du = surface.degreeU, dv = surface.degreeV, nu = P.length, nv = P[0].length;
   const knotsU = Float64Array.from(surface.knotsU), knotsV = Float64Array.from(surface.knotsV);
+  const leftU = knotsU[du], rightU = knotsU[nu], scaleU = Math.max(1, Math.abs(leftU), Math.abs(rightU));
+  const leftV = knotsV[dv], rightV = knotsV[nv], scaleV = Math.max(1, Math.abs(leftV), Math.abs(rightV));
   const pw = new Float64Array(nu * nv * 4);
   let rational = false;
   for (let i = 0; i < nu; i++) {
@@ -433,26 +527,90 @@ function prepareSurface(surface: Surface): PreparedSurface {
   const c0 = P.every(row => row.every(pole => Object.is(pole[0], k0)));
   const c1 = P.every(row => row.every(pole => Object.is(pole[1], k1)));
   const c2 = P.every(row => row.every(pole => Object.is(pole[2], k2)));
-  return { du, dv, nu, nv, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational };
+  return { du, dv, nu, nv, leftU, rightU, scaleU, leftV, rightV, scaleV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational };
 }
 
 /** An evaluator for one surface, validated once, writing [x, y, z] into caller-owned `out` (zero allocations). */
 export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, out: Float64Array | number[]) => void {
-  const { du, dv, nu, nv, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2 } = prepareSurface(surface);
+  const { du, dv, nu, nv, leftU, rightU, scaleU, leftV, rightV, scaleV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
   const bu = new Float64Array(du + 1), lu = new Float64Array(du + 1), ru = new Float64Array(du + 1);
   const bv = new Float64Array(dv + 1), lv = new Float64Array(dv + 1), rv = new Float64Array(dv + 1);
-  let keptU = false, lastU = 0, startU = 0, keptV = false, lastV = 0, startV = 0;
+  const rowStride = nv * 4;
+  let keptU = false, lastU = 0, startU = 0, hintU = du;
+  let keptV = false, lastV = 0, startV = 0, hintV = dv;
+  // Single monomorphic closure keeps V8 call sites inlineable while unrolling common dv = 1, 2, 3 paths.
   return (u, v, out) => {
-    if (!keptU || !Object.is(u, lastU)) { keptU = false; startU = basisInto(knotsU, du, nu, u, bu, lu, ru); lastU = u; keptU = true; }
-    if (!keptV || !Object.is(v, lastV)) { keptV = false; startV = basisInto(knotsV, dv, nv, v, bv, lv, rv); lastV = v; keptV = true; }
-    const su = startU, sv = startV;
+    if (!keptU || !Object.is(u, lastU)) { keptU = false; startU = basisInto(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, lu, ru); hintU = startU + du; lastU = u; keptU = true; }
+    if (!keptV || !Object.is(v, lastV)) { keptV = false; startV = basisInto(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, lv, rv); hintV = startV + dv; lastV = v; keptV = true; }
     let weight = 0, x = 0, y = 0, z = 0;
-    for (let i = 0; i <= du; i++) {
-      const bui = bu[i];
-      for (let j = 0, o = ((su + i) * nv + sv) * 4; j <= dv; j++, o += 4) {
-        const factor = bui * bv[j] * pw[o];
-        weight += factor;
-        x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+    const base = (startU * nv + startV) * 4;
+    if (!rational) {
+      if (dv === 1) {
+        const bv0 = bv[0], bv1 = bv[1];
+        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+          const bui = bu[i];
+          const f0 = bui * bv0; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
+          const f1 = bui * bv1; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
+        }
+      } else if (dv === 2) {
+        const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2];
+        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+          const bui = bu[i];
+          const f0 = bui * bv0; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
+          const f1 = bui * bv1; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
+          const f2 = bui * bv2; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
+        }
+      } else if (dv === 3) {
+        const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], bv3 = bv[3];
+        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+          const bui = bu[i];
+          const f0 = bui * bv0; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
+          const f1 = bui * bv1; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
+          const f2 = bui * bv2; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
+          const f3 = bui * bv3; weight += f3; x += f3 * pw[o + 13]; y += f3 * pw[o + 14]; z += f3 * pw[o + 15];
+        }
+      } else {
+        for (let i = 0, row = base; i <= du; i++, row += rowStride) {
+          const bui = bu[i];
+          for (let j = 0, o = row; j <= dv; j++, o += 4) {
+            const factor = bui * bv[j];
+            weight += factor;
+            x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+          }
+        }
+      }
+    } else if (dv === 1) {
+      const bv0 = bv[0], bv1 = bv[1];
+      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+        const bui = bu[i];
+        const f0 = bui * bv0 * pw[o]; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
+        const f1 = bui * bv1 * pw[o + 4]; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
+      }
+    } else if (dv === 2) {
+      const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2];
+      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+        const bui = bu[i];
+        const f0 = bui * bv0 * pw[o]; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
+        const f1 = bui * bv1 * pw[o + 4]; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
+        const f2 = bui * bv2 * pw[o + 8]; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
+      }
+    } else if (dv === 3) {
+      const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], bv3 = bv[3];
+      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+        const bui = bu[i];
+        const f0 = bui * bv0 * pw[o]; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
+        const f1 = bui * bv1 * pw[o + 4]; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
+        const f2 = bui * bv2 * pw[o + 8]; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
+        const f3 = bui * bv3 * pw[o + 12]; weight += f3; x += f3 * pw[o + 13]; y += f3 * pw[o + 14]; z += f3 * pw[o + 15];
+      }
+    } else {
+      for (let i = 0, row = base; i <= du; i++, row += rowStride) {
+        const bui = bu[i];
+        for (let j = 0, o = row; j <= dv; j++, o += 4) {
+          const factor = bui * bv[j] * pw[o];
+          weight += factor;
+          x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+        }
       }
     }
     if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
@@ -468,28 +626,28 @@ export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, o
  * non-finite derivative arithmetic so callers can fall back safely to finite differences.
  */
 export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Float64Array | number[]) => boolean {
-  const { du, dv, nu, nv, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
+  const { du, dv, nu, nv, leftU, rightU, scaleU, leftV, rightV, scaleV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
   const bu = new Float64Array(du + 1), dbu = new Float64Array(du + 1), lowU = new Float64Array(du);
   const lu = new Float64Array(du + 1), ru = new Float64Array(du + 1);
   const bv = new Float64Array(dv + 1), dbv = new Float64Array(dv + 1), lowV = new Float64Array(dv);
   const lv = new Float64Array(dv + 1), rv = new Float64Array(dv + 1);
-  const vLeft = knotsV[dv], vRight = knotsV[nv];
-  let keptU = false, lastU = 0, startU = 0, keptV = false, lastV = 0, startV = 0;
+  let keptU = false, lastU = 0, startU = 0, hintU = du;
+  let keptV = false, lastV = 0, startV = 0, hintV = dv;
   return (u, v, out) => {
     if (!keptU || !Object.is(u, lastU)) {
       keptU = false;
-      const su = basisD1Into(knotsU, du, nu, u, bu, dbu, lowU, lu, ru);
+      const su = basisD1Into(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, dbu, lowU, lu, ru);
       if (su < 0) {
-        if (!(Number.isFinite(v) && v >= vLeft && v <= vRight)) throw new Error('Parameter is outside the knot domain');
+        if (!(Number.isFinite(v) && v >= leftV && v <= rightV)) throw new Error('Parameter is outside the knot domain');
         return false;
       }
-      startU = su; lastU = u; keptU = true;
+      startU = su; hintU = su + du; lastU = u; keptU = true;
     }
     if (!keptV || !Object.is(v, lastV)) {
       keptV = false;
-      const sv = basisD1Into(knotsV, dv, nv, v, bv, dbv, lowV, lv, rv);
+      const sv = basisD1Into(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, dbv, lowV, lv, rv);
       if (sv < 0) return false;
-      startV = sv; lastV = v; keptV = true;
+      startV = sv; hintV = sv + dv; lastV = v; keptV = true;
     }
     const su = startU, sv = startV;
     if (!rational) {
