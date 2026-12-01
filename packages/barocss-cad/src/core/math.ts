@@ -117,13 +117,20 @@ export function basis(knots: number[], degree: number, count: number, parameter:
   return { start, values };
 }
 
-/** Locate the unique knot span for parameter ∈ [left, right], fast-pathing hintSpan before binary search. */
+/** Locate the unique knot span for parameter ∈ [left, right], fast-pathing hintSpan and adjacent spans before binary search. */
 function findSpan(
   knots: ArrayLike<number>, degree: number, count: number, parameter: number, right: number, hintSpan: number,
 ): number {
   if (parameter === right) return count - 1;
-  if (hintSpan >= degree && hintSpan < count && knots[hintSpan] <= parameter && parameter < knots[hintSpan + 1]) {
-    return hintSpan;
+  if (hintSpan >= degree && hintSpan < count) {
+    if (knots[hintSpan] <= parameter) {
+      if (parameter < knots[hintSpan + 1]) return hintSpan;
+      const next = hintSpan + 1;
+      if (next < count && knots[next] <= parameter && parameter < knots[next + 1]) return next;
+    } else {
+      const prev = hintSpan - 1;
+      if (prev >= degree && knots[prev] <= parameter && parameter < knots[hintSpan]) return prev;
+    }
   }
   let low = degree;
   let high = count;
@@ -150,9 +157,17 @@ function basisInto(
   }
   const span = findSpan(knots, degree, count, parameter, right, hintSpan);
   if (degree === 1) {
-    const kl = knots[span], kr = knots[span + 1], a = parameter - kl, b = kr - parameter;
-    const dl = scale === 1 ? a : (Number.isFinite(a) ? a / scale : parameter / scale - kl / scale);
-    const dr = scale === 1 ? b : (Number.isFinite(b) ? b / scale : kr / scale - parameter / scale);
+    const kl = knots[span], kr = knots[span + 1];
+    let dl: number, dr: number;
+    if (scale === 1) {
+      dl = parameter - kl; dr = kr - parameter;
+    } else if (Number.isFinite(kr - kl)) {
+      dl = (parameter - kl) / scale; dr = (kr - parameter) / scale;
+    } else {
+      const a = parameter - kl, b = kr - parameter;
+      dl = Number.isFinite(a) ? a / scale : parameter / scale - kl / scale;
+      dr = Number.isFinite(b) ? b / scale : kr / scale - parameter / scale;
+    }
     const den = dr + dl;
     const v0 = den === 0 ? 0 : dr / den;
     const v1 = den === 0 ? 0 : dl / den;
@@ -162,15 +177,24 @@ function basisInto(
     return span - 1;
   }
   if (degree === 2) {
-    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
-    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
-    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
+    const kl1 = knots[span], kr1 = knots[span + 1], kl2 = knots[span - 1], kr2 = knots[span + 2];
+    let dl1: number, dr1: number, dl2: number, dr2: number;
+    if (scale === 1) {
+      dl1 = parameter - kl1; dr1 = kr1 - parameter;
+      dl2 = parameter - kl2; dr2 = kr2 - parameter;
+    } else if (Number.isFinite(kr2 - kl2)) {
+      dl1 = (parameter - kl1) / scale; dr1 = (kr1 - parameter) / scale;
+      dl2 = (parameter - kl2) / scale; dr2 = (kr2 - parameter) / scale;
+    } else {
+      const a1 = parameter - kl1, b1 = kr1 - parameter, a2 = parameter - kl2, b2 = kr2 - parameter;
+      dl1 = Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale;
+      dr1 = Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale;
+      dl2 = Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale;
+      dr2 = Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale;
+    }
     const den1 = dr1 + dl1;
     const n0 = den1 === 0 ? 0 : dr1 / den1;
     const n1 = den1 === 0 ? 0 : dl1 / den1;
-    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
-    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
-    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
     const den20 = dr1 + dl2;
     const v0 = (den20 === 0 ? 0 : dr1 / den20) * n0;
     const s0 = (den20 === 0 ? 0 : dl2 / den20) * n0;
@@ -184,24 +208,36 @@ function basisInto(
     return span - 2;
   }
   if (degree === 3) {
-    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
-    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
-    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
+    const kl1 = knots[span], kr1 = knots[span + 1];
+    const kl2 = knots[span - 1], kr2 = knots[span + 2];
+    const kl3 = knots[span - 2], kr3 = knots[span + 3];
+    let dl1: number, dr1: number, dl2: number, dr2: number, dl3: number, dr3: number;
+    if (scale === 1) {
+      dl1 = parameter - kl1; dr1 = kr1 - parameter;
+      dl2 = parameter - kl2; dr2 = kr2 - parameter;
+      dl3 = parameter - kl3; dr3 = kr3 - parameter;
+    } else if (Number.isFinite(kr3 - kl3)) {
+      dl1 = (parameter - kl1) / scale; dr1 = (kr1 - parameter) / scale;
+      dl2 = (parameter - kl2) / scale; dr2 = (kr2 - parameter) / scale;
+      dl3 = (parameter - kl3) / scale; dr3 = (kr3 - parameter) / scale;
+    } else {
+      const a1 = parameter - kl1, b1 = kr1 - parameter, a2 = parameter - kl2, b2 = kr2 - parameter, a3 = parameter - kl3, b3 = kr3 - parameter;
+      dl1 = Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale;
+      dr1 = Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale;
+      dl2 = Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale;
+      dr2 = Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale;
+      dl3 = Number.isFinite(a3) ? a3 / scale : parameter / scale - kl3 / scale;
+      dr3 = Number.isFinite(b3) ? b3 / scale : kr3 / scale - parameter / scale;
+    }
     const den1 = dr1 + dl1;
     const n10 = den1 === 0 ? 0 : dr1 / den1;
     const n11 = den1 === 0 ? 0 : dl1 / den1;
-    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
-    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
-    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
     const den20 = dr1 + dl2;
     const n20 = (den20 === 0 ? 0 : dr1 / den20) * n10;
     const s20 = (den20 === 0 ? 0 : dl2 / den20) * n10;
     const den21 = dr2 + dl1;
     const n21 = s20 + (den21 === 0 ? 0 : dr2 / den21) * n11;
     const n22 = (den21 === 0 ? 0 : dl1 / den21) * n11;
-    const kl3 = knots[span - 2], kr3 = knots[span + 3], a3 = parameter - kl3, b3 = kr3 - parameter;
-    const dl3 = scale === 1 ? a3 : (Number.isFinite(a3) ? a3 / scale : parameter / scale - kl3 / scale);
-    const dr3 = scale === 1 ? b3 : (Number.isFinite(b3) ? b3 / scale : kr3 / scale - parameter / scale);
     const den30 = dr1 + dl3;
     const v0 = (den30 === 0 ? 0 : dr1 / den30) * n20;
     const s30 = (den30 === 0 ? 0 : dl3 / den30) * n20;
@@ -540,8 +576,8 @@ export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, o
   let keptV = false, lastV = 0, startV = 0, hintV = dv;
   // Single monomorphic closure keeps V8 call sites inlineable while unrolling common dv = 1, 2, 3 paths.
   return (u, v, out) => {
-    if (!keptU || !Object.is(u, lastU)) { keptU = false; startU = basisInto(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, lu, ru); hintU = startU + du; lastU = u; keptU = true; }
-    if (!keptV || !Object.is(v, lastV)) { keptV = false; startV = basisInto(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, lv, rv); hintV = startV + dv; lastV = v; keptV = true; }
+    if (!keptU || u !== lastU || (u === 0 && !Object.is(u, lastU))) { keptU = false; startU = basisInto(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, lu, ru); hintU = startU + du; lastU = u; keptU = true; }
+    if (!keptV || v !== lastV || (v === 0 && !Object.is(v, lastV))) { keptV = false; startV = basisInto(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, lv, rv); hintV = startV + dv; lastV = v; keptV = true; }
     let weight = 0, x = 0, y = 0, z = 0;
     const base = (startU * nv + startV) * 4;
     if (!rational) {
