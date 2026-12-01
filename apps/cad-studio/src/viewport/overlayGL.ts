@@ -5,14 +5,14 @@ import { overlayCount, overlayTriangles, type OverlayDrawing } from './overlayDr
 
 const SURFACE = `#version 300 es
 layout(location=0) in vec3 aPosition;
-uniform mat4 uVP;
-void main() { gl_Position = uVP * vec4(aPosition, 1.0); }`;
+uniform mat4 uVP; uniform float uDepthBias;
+void main() { vec4 p = uVP * vec4(aPosition, 1.0); p.z -= uDepthBias * p.w; gl_Position = p; }`;
 const LIT = `#version 300 es
 layout(location=0) in vec3 aPosition;
 layout(location=1) in vec3 aNormal;
-uniform mat4 uVP;
+uniform mat4 uVP; uniform float uDepthBias;
 out vec3 vNormal;
-void main() { vNormal = aNormal; gl_Position = uVP * vec4(aPosition, 1.0); }`;
+void main() { vNormal = aNormal; vec4 p = uVP * vec4(aPosition, 1.0); p.z -= uDepthBias * p.w; gl_Position = p; }`;
 const LINE = `#version 300 es
 layout(location=0) in vec2 aCorner;
 layout(location=1) in vec3 aA;
@@ -40,8 +40,10 @@ void main() {
   float k = 0.45 + 0.55 * abs(dot(n, uEye));
   color = vec4(uColor.rgb * k, uColor.a);
 }`;
+/** Clip-space Z bias for decal triangle overlays: beats near-(-1) WebGL2 ortho/float-depth rounding while staying behind lines (8e-5). */
+const DECAL_DEPTH_BIAS = 4e-6;
 interface Draw { source: OverlayDrawing; vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; count: number; triangles: boolean; indexed: boolean; lit: boolean }
-interface Program { value: WebGLProgram; vp: WebGLUniformLocation | null; color: WebGLUniformLocation | null; viewport: WebGLUniformLocation | null; width: WebGLUniformLocation | null; eye: WebGLUniformLocation | null }
+interface Program { value: WebGLProgram; vp: WebGLUniformLocation | null; color: WebGLUniformLocation | null; viewport: WebGLUniformLocation | null; width: WebGLUniformLocation | null; eye: WebGLUniformLocation | null; depthBias: WebGLUniformLocation | null }
 
 export class OverlayGL {
   private readonly uploaded = new Map<OverlayDrawing, Draw>();
@@ -74,7 +76,7 @@ export class OverlayGL {
       }
       gl.linkProgram(value);
       if (!gl.getProgramParameter(value, gl.LINK_STATUS)) throw new Error(`${this.label} overlay program: ` + gl.getProgramInfoLog(value));
-      return { value, vp: gl.getUniformLocation(value, 'uVP'), color: gl.getUniformLocation(value, 'uColor'), viewport: gl.getUniformLocation(value, 'uViewport'), width: gl.getUniformLocation(value, 'uWidth'), eye: gl.getUniformLocation(value, 'uEye') };
+      return { value, vp: gl.getUniformLocation(value, 'uVP'), color: gl.getUniformLocation(value, 'uColor'), viewport: gl.getUniformLocation(value, 'uViewport'), width: gl.getUniformLocation(value, 'uWidth'), eye: gl.getUniformLocation(value, 'uEye'), depthBias: gl.getUniformLocation(value, 'uDepthBias') };
     } catch (error) { gl.deleteProgram(value); throw error; }
     finally { for (const shader of shaders) gl.deleteShader(shader); }
   }
@@ -124,20 +126,27 @@ export class OverlayGL {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    let decalOn = false;
     try {
       for (const pass of [0, 1]) for (const draw of this.uploaded.values()) {
         if (draw.source.visible === false || draw.triangles !== (pass === 0)) continue;
+        const decal = draw.triangles && !!draw.source.decal;
+        if (decal !== decalOn) {
+          if (decal) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-2, -2); }
+          else gl.disable(gl.POLYGON_OFFSET_FILL);
+          decalOn = decal;
+        }
         const p = !draw.triangles ? this.line : draw.lit ? this.lit : this.surface, source = draw.source;
         gl.useProgram(p.value); gl.uniformMatrix4fv(p.vp, false, vp);
         gl.uniform4f(p.color, source.color[0], source.color[1], source.color[2], source.opacity);
         if (!draw.triangles) { gl.uniform2f(p.viewport, width / 2, height / 2); gl.uniform1f(p.width, (source.width ?? 1) * dpr / 2); }
-        else if (draw.lit) gl.uniform3f(p.eye, eye[0], eye[1], eye[2]);
+        else { gl.uniform1f(p.depthBias, decal ? DECAL_DEPTH_BIAS : 0); if (draw.lit) gl.uniform3f(p.eye, eye[0], eye[1], eye[2]); }
         gl.bindVertexArray(draw.vao);
         if (!draw.triangles) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, draw.count);
         else if (draw.indexed) gl.drawElements(gl.TRIANGLES, draw.count, gl.UNSIGNED_INT, 0);
         else gl.drawArrays(gl.TRIANGLES, 0, draw.count);
       }
-    } finally { gl.bindVertexArray(null); gl.depthFunc(gl.LESS); gl.depthMask(true); }
+    } finally { if (decalOn) gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindVertexArray(null); gl.depthFunc(gl.LESS); gl.depthMask(true); }
   }
 
   get size(): number { return this.uploaded.size; }

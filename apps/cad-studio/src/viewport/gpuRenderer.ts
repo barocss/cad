@@ -433,7 +433,7 @@ export class GpuRenderer implements ViewRenderer {
         const triangles = overlayTriangles(source), lit = triangles && !!source.lit && !!source.normals;
         const mesh = this.viewer.add({ positions: source.positions, normals: source.normals, indices: source.indices, topology: triangles ? 'triangles' : 'lines' }, {
           name: prefix + source.name, pickable: false, castShadow: false, receiveShadow: false, cap: false, clipped: false, bounded: false,
-          material: { color: source.color, opacity: source.opacity, unlit: !lit, doubleSided: true, lineWidth: source.width ?? 1 },
+          material: { color: source.color, opacity: source.opacity, unlit: !lit, doubleSided: true, ...(triangles && source.decal ? { decal: true } : {}), lineWidth: source.width ?? 1 },
         });
         // Display overlays never become native face/edge-pick depth occluders.
         meshes.set(source, mesh); mesh.pickTransparent = true;

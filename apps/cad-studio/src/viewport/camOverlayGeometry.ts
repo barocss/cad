@@ -126,9 +126,9 @@ export class CamOverlayGeometry {
     }
     if (this.removalSource !== display.removal.geometry) {
       const g = display.removal.geometry;
-      this.remaining = { name: 'remaining', positions: camToWorld(g.positions, this.world), normals: g.normals && directionsToWorld(g.normals, this.world), indices: g.indices, topology: 'triangles', color: [0.94, 0.57, 0.12], opacity: 0.58, lit: true };
+      this.remaining = { name: 'remaining', positions: camToWorld(g.positions, this.world), normals: g.normals && directionsToWorld(g.normals, this.world), indices: g.indices, topology: 'triangles', color: [0.94, 0.57, 0.12], opacity: 0.58, lit: true, decal: true };
       const o = display.removal.overcut;
-      this.overcut = { name: 'overcut', positions: camToWorld(o.positions, this.world), normals: o.normals && directionsToWorld(o.normals, this.world), topology: 'triangles', color: [0.95, 0.12, 0.12], opacity: 0.9, lit: true };
+      this.overcut = { name: 'overcut', positions: camToWorld(o.positions, this.world), normals: o.normals && directionsToWorld(o.normals, this.world), topology: 'triangles', color: [0.95, 0.12, 0.12], opacity: 0.9, lit: true, decal: true };
       this.removalSource = g;
     }
     if (this.progress !== display.progress) { this.done = paths(display, this.world, display.progress); this.progress = display.progress; }
