@@ -781,19 +781,58 @@ function sidePointInto(evInto: (u: number, v: number, out: Float64Array | number
   if (k < 2) evInto(U[k], V[0] + (V[1] - V[0]) * s, out);
   else evInto(U[0] + (U[1] - U[0]) * s, V[k - 2], out);
 }
+function sidePoint(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], k: number, s: number): Point {
+  return k < 2 ? at(U[k], V[0] + (V[1] - V[0]) * s) : at(U[0] + (U[1] - U[0]) * s, V[k - 2]);
+}
+function sideDistance(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], k: number, s: number, p: Point): number {
+  const q = sidePoint(at, U, V, k, s);
+  return Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+}
+function nearBoundarySampled(
+  at: (u: number, v: number) => Point,
+  U: readonly number[], V: readonly number[], sides: readonly Float64Array[], p: Point, near: number,
+): boolean {
+  let side = 0, best = 0, bestD = Infinity;
+  const px = p[0], py = p[1], pz = p[2];
+  for (let k = 0; k < 4; k++) {
+    const s = sides[k];
+    for (let i = 0, o = 0; i <= ISO_SAMPLES; i++, o += 3) {
+      const dx = s[o] - px, dy = s[o + 1] - py, dz = s[o + 2] - pz;
+      if (Math.abs(dx) > bestD || Math.abs(dy) > bestD || Math.abs(dz) > bestD) continue;
+      const d = Math.hypot(dx, dy, dz);
+      if (d <= near) return true;
+      if (d < bestD) { bestD = d; side = k; best = i; }
+    }
+  }
+  if (bestD <= near) return true;
+  let a = Math.max(0, best - 1) / ISO_SAMPLES, b = Math.min(ISO_SAMPLES, best + 1) / ISO_SAMPLES;
+  let x1 = b - INV_PHI * (b - a), x2 = a + INV_PHI * (b - a);
+  let f1 = sideDistance(at, U, V, side, x1, p), f2 = sideDistance(at, U, V, side, x2, p);
+  for (let it = 0; it < 60 && b - a > 1e-15; it++) {
+    if (f1 < f2) { b = x2; x2 = x1; f2 = f1; x1 = b - INV_PHI * (b - a); f1 = sideDistance(at, U, V, side, x1, p); }
+    else { a = x1; x1 = x2; f1 = f2; x2 = a + INV_PHI * (b - a); f2 = sideDistance(at, U, V, side, x2, p); }
+  }
+  return Math.min(bestD, f1, f2) <= near;
+}
 /**
  * Whether p lies within `near` of the domain boundary's image: exact point-to-segment distance on linear sides,
  * else nearest cached sample refined by chord projection and guarded chord-secant / Brent minimization.
+ * Also supports raw sampled `Float64Array[]` grids with exact golden-section refinement.
  * (A sample within `near` settles it: the search only lowers the distance. K13, D244.)
  */
 function nearBoundary(
-  evInto: (u: number, v: number, out: Float64Array | number[]) => void,
-  U: readonly number[], V: readonly number[], sides: readonly BoundarySide[], p: Point, near: number,
+  evInto: ((u: number, v: number, out: Float64Array | number[]) => void) | ((u: number, v: number) => Point),
+  U: readonly number[], V: readonly number[], sides: readonly BoundarySide[] | readonly Float64Array[], p: Point, near: number,
 ): boolean {
+  if (sides[0] instanceof Float64Array) {
+    return nearBoundarySampled(evInto as (u: number, v: number) => Point, U, V, sides as readonly Float64Array[], p, near);
+  }
+  const ev = evInto as (u: number, v: number, out: Float64Array | number[]) => void;
+  const bSides = sides as readonly BoundarySide[];
   let side = -1, best = 0, bestD = Infinity, bestD2 = Infinity;
   const near2 = near * near, px = p[0], py = p[1], pz = p[2];
   for (let k = 0; k < 4; k++) {
-    const sd = sides[k], s = sd.pts;
+    const sd = bSides[k], s = sd.pts;
     if (sd.linear) {
       const ax = s[0], ay = s[1], az = s[2], dx = s[3] - ax, dy = s[4] - ay, dz = s[5] - az;
       const l2 = dx * dx + dy * dy + dz * dz;
@@ -819,7 +858,7 @@ function nearBoundary(
   if (bestD <= near) return true;
   if (side < 0) return false;
   // Try linear chord projection on the adjacent sample chord(s) first: converges in 1 eval for low-curvature sides.
-  const pts = sides[side].pts;
+  const pts = bSides[side].pts;
   const i0 = Math.max(0, best - 1), i1 = Math.min(ISO_SAMPLES, best + 1);
   for (let seg = i0; seg < i1; seg++) {
     const o0 = 3 * seg, o1 = o0 + 3;
@@ -830,7 +869,7 @@ function nearBoundary(
       const t = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / l2));
       if (t > 0 && t < 1) {
         const sProj = (seg + t) / ISO_SAMPLES;
-        sidePointInto(evInto, U, V, side, sProj, _sideTmp);
+        sidePointInto(ev, U, V, side, sProj, _sideTmp);
         const ex = _sideTmp[0] - px, ey = _sideTmp[1] - py, ez = _sideTmp[2] - pz;
         if (ex * ex + ey * ey + ez * ez <= near2 && Math.hypot(ex, ey, ez) <= near) return true;
       }
@@ -838,12 +877,12 @@ function nearBoundary(
   }
   let a = i0 / ISO_SAMPLES, b = i1 / ISO_SAMPLES;
   const span = b - a;
-  let m1 = b - span * INV_PHI, m2 = a + span * INV_PHI;
-  sidePointInto(evInto, U, V, side, m1, _sideTmp);
+  const m1 = b - span * INV_PHI, m2 = a + span * INV_PHI;
+  sidePointInto(ev, U, V, side, m1, _sideTmp);
   const x1 = _sideTmp[0], y1 = _sideTmp[1], z1 = _sideTmp[2];
   const f1 = (x1 - px) * (x1 - px) + (y1 - py) * (y1 - py) + (z1 - pz) * (z1 - pz);
   if (f1 <= near2 && Math.hypot(x1 - px, y1 - py, z1 - pz) <= near) return true;
-  sidePointInto(evInto, U, V, side, m2, _sideTmp);
+  sidePointInto(ev, U, V, side, m2, _sideTmp);
   const x2 = _sideTmp[0], y2 = _sideTmp[1], z2 = _sideTmp[2];
   const f2 = (x2 - px) * (x2 - px) + (y2 - py) * (y2 - py) + (z2 - pz) * (z2 - pz);
   if (f2 <= near2 && Math.hypot(x2 - px, y2 - py, z2 - pz) <= near) return true;
@@ -898,7 +937,7 @@ function nearBoundary(
       u = Math.abs(d) >= tol1 ? x + d : x + (d >= 0 ? tol1 : -tol1);
     }
     if (u <= a || u >= b) u = xm;
-    sidePointInto(evInto, U, V, side, u, _sideTmp);
+    sidePointInto(ev, U, V, side, u, _sideTmp);
     const ux = _sideTmp[0], uy = _sideTmp[1], uz = _sideTmp[2];
     const ex = ux - px, ey = uy - py, ez = uz - pz;
     const fu = ex * ex + ey * ey + ez * ez;

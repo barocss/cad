@@ -539,7 +539,6 @@ function ruledFrame(S: Surface) {
 const INV_PHI = (Math.sqrt(5) - 1) / 2;
 const INV_PHI2 = 1 - INV_PHI;
 // Reusable module-private scratch buffers for non-reentrant hot loops (newtonUV, invert, normalAt, ruledFrame).
-const _d1 = new Float64Array(9);
 const _p0 = new Float64Array(3);
 const _pa = new Float64Array(3);
 const _pb = new Float64Array(3);
@@ -1215,44 +1214,27 @@ function localInversion(S: Surface, rings: readonly (readonly Point[])[], origin
   }
   return { inversion: { ...original, atInto, d1Into, seedP }, origin };
 }
-/** Newton steps from a seed (a, b) to the surface point nearest (px, py, pz), using zero-alloc analytical D1 with FD fallback. */
+/** Newton steps from a seed (a, b) to the surface point nearest (px, py, pz), using zero-alloc inward finite differences. */
 function newtonUV(x: Inversion, startA: number, startB: number, px: number, py: number, pz: number, outUV: Float64Array): void {
-  const { atInto, d1Into, U, V } = x;
+  const { atInto, U, V } = x;
   const u0 = U[0], u1 = U[1], v0 = V[0], v1 = V[1];
   const tolU = 1e-14 * (u1 - u0), tolV = 1e-14 * (v1 - v0);
   let a = startA, b = startB;
   for (let it = 0; it < 40; it++) {
-    let qx = 0, qy = 0, qz = 0;
-    let sux = 0, suy = 0, suz = 0;
-    let svx = 0, svy = 0, svz = 0;
-    let g11 = 0, g12 = 0, g22 = 0, det = 0;
-    let useFd = !d1Into(a, b, _d1);
-    if (!useFd) {
-      qx = _d1[0]; qy = _d1[1]; qz = _d1[2];
-      sux = _d1[3]; suy = _d1[4]; suz = _d1[5];
-      svx = _d1[6]; svy = _d1[7]; svz = _d1[8];
-      g11 = sux * sux + suy * suy + suz * suz;
-      g12 = sux * svx + suy * svy + suz * svz;
-      g22 = svx * svx + svy * svy + svz * svz;
-      det = g11 * g22 - g12 * g12;
-      if (!(Math.abs(det) >= 1e-300)) useFd = true;
-    }
-    if (useFd) {
-      const h = 1e-7, ia = inward(a, U, h), ib = inward(b, V, h);
-      const da = ia - a, db = ib - b;
-      atInto(ia, b, _pa);
-      atInto(a, b, _p0);
-      atInto(a, ib, _pb);
-      qx = _p0[0]; qy = _p0[1]; qz = _p0[2];
-      const invDa = 1 / da, invDb = 1 / db;
-      sux = (_pa[0] - qx) * invDa; suy = (_pa[1] - qy) * invDa; suz = (_pa[2] - qz) * invDa;
-      svx = (_pb[0] - qx) * invDb; svy = (_pb[1] - qy) * invDb; svz = (_pb[2] - qz) * invDb;
-      g11 = sux * sux + suy * suy + suz * suz;
-      g12 = sux * svx + suy * svy + suz * svz;
-      g22 = svx * svx + svy * svy + svz * svz;
-      det = g11 * g22 - g12 * g12;
-      if (Math.abs(det) < 1e-300) break;
-    }
+    const h = 1e-7, ia = inward(a, U, h), ib = inward(b, V, h);
+    const da = ia - a, db = ib - b;
+    atInto(ia, b, _pa);
+    atInto(a, b, _p0);
+    atInto(a, ib, _pb);
+    const qx = _p0[0], qy = _p0[1], qz = _p0[2];
+    const invDa = 1 / da, invDb = 1 / db;
+    const sux = (_pa[0] - qx) * invDa, suy = (_pa[1] - qy) * invDa, suz = (_pa[2] - qz) * invDa;
+    const svx = (_pb[0] - qx) * invDb, svy = (_pb[1] - qy) * invDb, svz = (_pb[2] - qz) * invDb;
+    const g11 = sux * sux + suy * suy + suz * suz;
+    const g12 = sux * svx + suy * svy + suz * svz;
+    const g22 = svx * svx + svy * svy + svz * svz;
+    const det = g11 * g22 - g12 * g12;
+    if (Math.abs(det) < 1e-300) break;
     const rx = px - qx, ry = py - qy, rz = pz - qz;
     const r1 = rx * sux + ry * suy + rz * suz;
     const r2 = rx * svx + ry * svy + rz * svz;
@@ -1430,9 +1412,7 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   // or degenerate derivatives, and inward pole limit matching the established scale threshold.
   const normalSurface = localNormalSurface(S);
   const normalAtInto = normalSurface ? surfaceEvaluatorInto(normalSurface) : atInto;
-  const normalD1Into = normalSurface ? surfaceD1Into(normalSurface) : getWorldD1Into();
-  const spanU = U[1] - U[0], spanV = V[1] - V[0], scaleSq = (Lu + Lv + 1) ** 2;
-  const minAnalyticNormal = 1e-8 * scaleSq / (spanU * spanV);
+  const scaleSq = (Lu + Lv + 1) ** 2;
   const minFdNormal = 1e-20 * scaleSq;
   const normalAtFd = (u: number, v: number, out: Float64Array): number => {
     const h = 1e-6, a = inward(u, U, h), b = inward(v, V, h);
@@ -1446,23 +1426,7 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     out[0] = nx; out[1] = ny; out[2] = nz;
     return Math.hypot(nx, ny, nz);
   };
-  const epsU = 1e-12 * spanU, epsV = 1e-12 * spanV;
   const normalUnitAt = (u: number, v: number, out: Float64Array): boolean => {
-    // Use zero-alloc analytical D1 across the smooth interior (with FD fallback on C0 interior knots
-    // or degenerate derivatives). Domain-boundary points use the zero-alloc inward FD stencil so
-    // shared-seam normal smoothing (e.g. symmetric SubD face-guide tie-breaking) and turning-angle
-    // endpoint counts retain exact parity with the established one-sided stencil.
-    if (u > U[0] + epsU && u < U[1] - epsU && v > V[0] + epsV && v < V[1] - epsV && normalD1Into(u, v, _d1)) {
-      const ux = _d1[3], uy = _d1[4], uz = _d1[5];
-      const vx = _d1[6], vy = _d1[7], vz = _d1[8];
-      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const l = Math.hypot(nx, ny, nz);
-      if (l > minAnalyticNormal) {
-        out[0] = nx / l; out[1] = ny / l; out[2] = nz / l;
-        return true;
-      }
-      return false;
-    }
     const l = normalAtFd(u, v, out);
     if (l > minFdNormal) {
       out[0] /= l; out[1] /= l; out[2] /= l;

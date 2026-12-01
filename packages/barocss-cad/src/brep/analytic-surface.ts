@@ -59,12 +59,10 @@ const _normD1 = new Float64Array(9), _normP0 = new Float64Array(3), _normP1 = ne
 const _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
 const _lenP0 = new Float64Array(3), _lenP1 = new Float64Array(3);
 
-function evalNurbsD1OrFD(
+function evalNurbsFD(
   s: Nurbs, a: number, b: number, h: number,
   out: Float64Array, p0: Float64Array, p1: Float64Array, p2: Float64Array,
 ): void {
-  const d1 = s.d1Into;
-  if (d1 && d1(a, b, out)) return;
   const uSpan = s.U[1] - s.U[0], vSpan = s.V[1] - s.V[0];
   const ia = a + h * uSpan <= s.U[1] ? a + h * uSpan : a - h * uSpan;
   const ib = b + h * vSpan <= s.V[1] ? b + h * vSpan : b - h * vSpan;
@@ -129,7 +127,7 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
   const newton = (start: XY): XY => {
     let a = start[0], b = start[1];
     for (let it = 0; it < 30; it++) {
-      evalNurbsD1OrFD(s, a, b, 1e-7, _paramD1, _paramP0, _paramP1, _paramP2);
+      evalNurbsFD(s, a, b, 1e-7, _paramD1, _paramP0, _paramP1, _paramP2);
       const rx = x0 - _paramD1[0], ry = x1 - _paramD1[1], rz = x2 - _paramD1[2];
       const sux = _paramD1[3], suy = _paramD1[4], suz = _paramD1[5];
       const svx = _paramD1[6], svy = _paramD1[7], svz = _paramD1[8];
@@ -141,10 +139,8 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
       const det = g11 * g22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) break;
       const da = (r1 * g22 - r2 * g12) / det, db = (g11 * r2 - g12 * r1) / det;
-      const na = Math.min(u1, Math.max(u0, a + da)), nb = Math.min(v1, Math.max(v0, b + db));
-      const held = na === a && nb === b;
-      a = na; b = nb;
-      if (held || (Math.abs(da) < tolU && Math.abs(db) < tolV)) break;
+      a = Math.min(u1, Math.max(u0, a + da)); b = Math.min(v1, Math.max(v0, b + db));
+      if (Math.abs(da) < tolU && Math.abs(db) < tolV) break;
     }
     return [a, b];
   };
@@ -173,7 +169,7 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
   return p;
 }
 export const nurbsNormal = (s: Nurbs, p: XY): P3 => {
-  evalNurbsD1OrFD(s, p[0], p[1], 1e-6, _normD1, _normP0, _normP1, _normP2);
+  evalNurbsFD(s, p[0], p[1], 1e-6, _normD1, _normP0, _normP1, _normP2);
   const sux = _normD1[3], suy = _normD1[4], suz = _normD1[5];
   const svx = _normD1[6], svy = _normD1[7], svz = _normD1[8];
   const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
