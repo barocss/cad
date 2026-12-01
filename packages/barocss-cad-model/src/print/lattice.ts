@@ -13,6 +13,10 @@ import { refusal } from '../engine/refusal';
 
 export type LatticeCode = 'NOT_HOLLOW' | 'BAD_VALUES' | 'GRID_TOO_FINE' | 'NO_LATTICE' | 'UNDRAINED';
 const MAX_DRAIN_ROUNDS = 64;
+// Disconnected wall-touching fragments smaller than both 1% of the lattice's wall-touching volume and 2% of one unit
+// cell (L³) are trim-boundary slivers (e.g., gyroid corner caps or drain-rim chips), not structural lattice components.
+const SLIVER_VOLUME_FRACTION = 0.01;
+const SLIVER_CELL_FRACTION = 0.02;
 export interface LatticeOptions { cell: number; k: number; h?: number }
 export interface LatticeReport {
   cell: number; k: number; h: number; t: number; nodes: number;
@@ -215,12 +219,26 @@ export function planLattice(doc: StudioDoc, bodies: readonly BodyResult[], o: La
   const grid: Grid = { ...cav, phi: field.psi }, mesh = marchingTetrahedra(grid), depth = depthBins(orig.mesh, hol.t + 2 * h);
   const snapped = snapToWall(mesh, cav, field.psi, depth, hol.t, tau, origin, L, k, columns, up);
   // (Pieces: those touching the cavity's wall are kept, a loose fragment dropped. Touching is a vertex at the wall's exact
-  // depth t, to 2τ — the snapped ones; the grid's φ_c only picks the candidates.)
-  const kept: { positions: number[]; indices: number[] }[] = []; let dropped = 0, droppedVolume = 0;
+  // depth t, to 2τ — the snapped ones; the grid's φ_c only picks the candidates. Tiny disconnected wall-boundary slivers
+  // below both 1% of wall-touching volume and 2% of one unit cell (L³) are pruned while preserving valid multi-component lattices.)
+  const touching: { piece: { positions: number[]; indices: number[] }; volume: number }[] = [];
+  let dropped = 0, droppedVolume = 0;
   for (const piece of meshPieces(mesh)) {
     let touches = false;
     for (let v = 0; v < piece.positions.length && !touches; v += 3) if (phiAt(cav, [piece.positions[v], piece.positions[v + 1], piece.positions[v + 2]]) <= h && Math.abs(depthAt(depth, piece.positions[v], piece.positions[v + 1], piece.positions[v + 2]) - hol.t) <= 2 * tau) touches = true;
-    if (touches) kept.push(piece); else { dropped++; droppedVolume += meshVolume(piece.positions, piece.indices); }
+    const volume = meshVolume(piece.positions, piece.indices);
+    if (touches && volume > 0) touching.push({ piece, volume });
+    else { dropped++; droppedVolume += Math.max(0, volume); }
+  }
+  const kept: { positions: number[]; indices: number[] }[] = [];
+  if (touching.length) {
+    let totalTouching = 0, maxTouching = 0;
+    for (const item of touching) { totalTouching += item.volume; if (item.volume > maxTouching) maxTouching = item.volume; }
+    const sliverLimit = Math.min(SLIVER_VOLUME_FRACTION * totalTouching, SLIVER_CELL_FRACTION * L * L * L);
+    for (const item of touching) {
+      if (item.volume >= sliverLimit || item.volume === maxTouching) kept.push(item.piece);
+      else { dropped++; droppedVolume += item.volume; }
+    }
   }
   if (!kept.length) throw refusal('NO_LATTICE', `no lattice is left in the cavity at L ${L}, k ${k}`);
   const all = { positions: [] as number[], indices: [] as number[] };

@@ -1,12 +1,14 @@
-import { marchingTetrahedra, meshVolume, voxelInsideFlags } from '@barocss/cad';
+import { checkBrep, marchingTetrahedra, meshVolume, voxelInsideFlags } from '@barocss/cad';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluatePart, exportStudioStep, type BodyResult } from '../src/engine/evaluate';
+import { withNode } from '../src/doc/graph';
+import type { ModelNode } from '../src/doc/types';
+import { evaluatePart, exportStudioStep, partBreps, type BodyResult } from '../src/engine/evaluate';
 import { emptyDoc, type StudioDoc } from '../src/engine/doc';
 import { dispatchTool, type ChatState } from '../src/chat/tools';
 import { interference, massProperties } from '../src/analysis/analysis';
 import { threeMfModelOf } from '../src/print/export3mf';
-import { cavityField, planHollow } from '../src/print/hollow';
+import { cavityField, meshPieces, planHollow } from '../src/print/hollow';
 import { awayFromZero, gyroid, gyroidFraction, gyroidGradient, latticeField, mixedTetrahedra, planLattice, weldTau } from '../src/print/lattice';
 import { isRefusal } from '../src/engine/refusal';
 
@@ -48,7 +50,10 @@ test('filled: the solid one component, nothing loose; every empty region drained
   console.log(`AM7b fill: ${report.pieces} piece(s), ${report.dropped.count} dropped (${report.dropped.volume.toFixed(2)} mm³), ${report.drains.length} drain(s) added (${report.joined} joined), ${report.snapped} wall vertices snapped, ${report.triangles} triangles, lattice ${report.volume.toFixed(1)} mm³, ${report.mixed} mixed tets`);
   // (The lattice: the facet bodies, its pieces, their volumes its own; the shell: the B-rep, its drains added.)
   const lats = e.bodies.filter(b => b.family === 'faceted'), shell = e.bodies.find(b => b.family !== 'faceted')!;
+  assert.equal(report.pieces, 1, 'corner sliver pruned, leaving one connected lattice body');
+  assert.ok(report.dropped.count >= 1 && report.dropped.volume > 0 && report.dropped.volume < 0.1, JSON.stringify(report.dropped));
   assert.equal(lats.length, report.pieces); assert.ok(Math.abs(lats.reduce((s, b) => s + b.volume!, 0) - report.volume) <= 1e-6 * report.volume);
+  for (const { key, brep } of partBreps(out)) assert.equal(checkBrep(brep, { strict: true }).valid, true, `strict B-rep check failed for ${key}`);
   assert.ok(report.drains.length >= 1, 'a sheet gyroid leaves two labyrinths: at least one more drain');
   assert.ok(shell.volume! < shellVolume, 'the new drains cut through the shell');
   // (Each body's voxels at h/4, OR'd — one triangle soup's parity would flip where the lattice meets the shell's wall: the
@@ -104,4 +109,74 @@ test('STEP leaves the infill out and says so (by its role, not its name); 3MF an
   const model = threeMfModelOf(out, [{ doc: out, bodies: e.bodies }], 'part'); assert.ok(typeof model !== 'string', String(model));
   assert.equal(model.objects.length, e.bodies.length);
   assert.equal(massProperties(out, e.bodies).length, e.bodies.length);
+});
+
+// Issue #1163: prune tiny disconnected wall-corner / drain-rim slivers while keeping strict-valid B-reps and intended multi-chamber lattices.
+test('issue #1163: prunes tiny disconnected wall-corner and drain-rim slivers on box and cylinder lattices with strict-valid B-rep', async () => {
+  // 1) Studio default hollowed 40×30×20 box (t=2, drain=4, L=8, k=0.6, h=0.5): previously emitted 2 tiny 24-tri slivers (~0.021 & ~0.014 mm³).
+  const box = await hollowBox(40, 30, 20, 2, 4);
+  const boxLat = planLattice(box.doc, box.bodies, { cell: 8, k: 0.6, h: 0.5 });
+  assert.equal(boxLat.report.pieces, 1, 'box lattice has a single connected component');
+  assert.equal(meshPieces(boxLat.mesh).length, 1);
+  assert.ok(boxLat.report.dropped.count >= 2, `expected corner + drain slivers dropped, got ${boxLat.report.dropped.count}`);
+  assert.ok(boxLat.report.dropped.volume > 0 && boxLat.report.dropped.volume < 0.2, JSON.stringify(boxLat.report.dropped));
+  const boxMeshNode = boxLat.doc.nodes.at(-1) as { kind: string; pieces?: number };
+  assert.equal(boxMeshNode.kind, 'mesh');
+  assert.equal(boxMeshNode.pieces, undefined, 'single-piece lattice mesh omits pieces split');
+  const boxEval = await evaluate(boxLat.doc);
+  assert.ok(boxEval.ok);
+  const boxLats = boxEval.bodies.filter(b => b.family === 'faceted');
+  assert.equal(boxLats.length, 1);
+  assert.ok(Math.abs(boxLats[0].volume! - boxLat.report.volume) <= 1e-6 * boxLat.report.volume);
+  assert.ok(boxLat.report.volume > 5700 && boxLat.report.volume < 6100, `unexpected box lattice volume ${boxLat.report.volume}`);
+  for (const { key, brep } of partBreps(boxLat.doc)) assert.equal(checkBrep(brep, { strict: true }).valid, true, `box strict B-rep failed for ${key}`);
+
+  // 2) Hollowed cylinder (r=20, h=20, t=2, drain=4, L=8, k=0.6): previously left ~6,141 mm³ primary + 2 micro-slivers at curved wall boundary.
+  const cylCmd = await dispatchTool({ doc: emptyDoc(), bodies: [] }, 'run_command', { command: 'cylinder', values: { r: 20, h: 20, x: 0, y: 0, z: 0 } }, evaluate);
+  assert.ok(!cylCmd.isError, cylCmd.content);
+  const cylEval0 = await evaluate(cylCmd.state.doc); assert.ok(cylEval0.ok);
+  const cylHol = planHollow(cylCmd.state.doc, cylEval0.bodies, { t: 2, drain: 4 });
+  assert.equal(cylHol.report.route, 'exact');
+  const cylEval1 = await evaluate(cylHol.doc); assert.ok(cylEval1.ok);
+  const cylLat = planLattice(cylHol.doc, cylEval1.bodies, { cell: 8, k: 0.6 });
+  assert.equal(cylLat.report.pieces, 1, 'cylinder lattice has a single connected component');
+  assert.equal(meshPieces(cylLat.mesh).length, 1);
+  assert.ok(cylLat.report.dropped.count >= 2, `expected curved-wall slivers dropped, got ${cylLat.report.dropped.count}`);
+  assert.ok(cylLat.report.dropped.volume > 0 && cylLat.report.dropped.volume < 0.2, JSON.stringify(cylLat.report.dropped));
+  const cylEval2 = await evaluate(cylLat.doc); assert.ok(cylEval2.ok);
+  const cylLats = cylEval2.bodies.filter(b => b.family === 'faceted');
+  assert.equal(cylLats.length, 1);
+  assert.ok(Math.abs(cylLats[0].volume! - cylLat.report.volume) <= 1e-6 * cylLat.report.volume);
+  assert.ok(cylLat.report.volume > 5900 && cylLat.report.volume < 6400, `unexpected cylinder lattice volume ${cylLat.report.volume}`);
+  for (const { key, brep } of partBreps(cylLat.doc)) assert.equal(checkBrep(brep, { strict: true }).valid, true, `cylinder strict B-rep failed for ${key}`);
+});
+
+test('issue #1163: preserves intended multi-chamber lattice components while pruning their corner slivers', async () => {
+  // Two chambers (30×30×18 and 18×18×16) joined by a thin 5×5 bridge (< 2t = 6), so exact hollowing creates two separate cavities.
+  const s: ChatState = { doc: emptyDoc(), bodies: [] };
+  let r = await dispatchTool(s, 'run_command', { command: 'box', values: { w: 30, d: 30, h: 18, x: 0, y: 0, z: 0 } }, evaluate); assert.ok(!r.isError);
+  r = await dispatchTool(r.state, 'run_command', { command: 'box', values: { w: 12, d: 5, h: 5, x: 28, y: 12.5, z: 0 } }, evaluate); assert.ok(!r.isError);
+  r = await dispatchTool(r.state, 'run_command', { command: 'box', values: { w: 18, d: 18, h: 16, x: 38, y: 6, z: 0 } }, evaluate); assert.ok(!r.isError);
+  let doc = r.state.doc;
+  let e = await evaluate(doc); assert.ok(e.ok);
+  doc = withNode(doc, { kind: 'union', left: e.bodies[0].ref!, right: e.bodies[1].ref! } as ModelNode);
+  e = await evaluate(doc); assert.ok(e.ok);
+  doc = withNode(doc, { kind: 'union', left: e.bodies[0].ref!, right: e.bodies[1].ref! } as ModelNode);
+  e = await evaluate(doc); assert.ok(e.ok);
+
+  const hol = planHollow(doc, e.bodies, { t: 3, drain: 3 });
+  assert.equal(hol.report.route, 'exact');
+  assert.equal(hol.report.cavities.length, 2, 'two distinct hollow chambers');
+  const eHol = await evaluate(hol.doc); assert.ok(eHol.ok);
+
+  const lat = planLattice(hol.doc, eHol.bodies, { cell: 6, k: 0.6, h: 0.75 });
+  assert.equal(lat.report.pieces, 2, 'both chamber lattices kept while corner slivers are pruned');
+  assert.ok(lat.report.dropped.count >= 3, `expected corner slivers dropped, got ${lat.report.dropped.count}`);
+  assert.ok(lat.report.dropped.volume > 0 && lat.report.dropped.volume < 5, JSON.stringify(lat.report.dropped));
+
+  const eLat = await evaluate(lat.doc); assert.ok(eLat.ok);
+  const lats = eLat.bodies.filter(b => b.family === 'faceted').sort((a, b) => b.volume! - a.volume!);
+  assert.equal(lats.length, 2);
+  assert.ok(lats[0].volume! > 2000 && lats[1].volume! > 400, `unexpected chamber volumes: ${lats.map(b => b.volume).join(', ')}`);
+  for (const { key, brep } of partBreps(lat.doc)) assert.equal(checkBrep(brep, { strict: true }).valid, true, `multi-chamber strict B-rep failed for ${key}`);
 });
