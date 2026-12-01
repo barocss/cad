@@ -806,3 +806,54 @@ button.chip.snap:hover { background: #3a3c41; }
 :root[data-theme='light'] .vp-overlay .sk-band-hover { stroke: #0f8f86; }
 .sk-band-err { color: #e5534b; font-size: 11px; margin: 6px 0 0; }
 :root[data-theme='light'] .sk-band-err { color: #c0392b; }
+
+/* #930: 3D error entity pulsing highlight overlay and anchored canvas diagnostic callout. */
+@keyframes error-diag-pulse {
+  0%, 100% { opacity: 0.95; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(1.45); }
+}
+@keyframes error-diag-stroke-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+.vp-overlay .error-diag-edge-halo { stroke: #191919; stroke-width: 6.5; stroke-linecap: round; opacity: 0.82; }
+.vp-overlay .error-diag-edge-stroke { stroke: #ff6b35; stroke-width: 3.2; stroke-linecap: round; animation: error-diag-stroke-pulse 1.5s ease-in-out infinite; }
+.vp-overlay .error-diag-entity-dot { fill: #ff9f43; stroke: #191919; stroke-width: 1.8; }
+.vp-overlay .error-diag-leader { stroke: #ff9f43; stroke-width: 1.5; stroke-dasharray: 4 3; opacity: 0.9; }
+.vp-overlay .error-diag-beacon-pulse { fill: rgba(255, 107, 53, 0.24); stroke: #ff6b35; stroke-width: 1.6; transform-box: fill-box; transform-origin: center; animation: error-diag-pulse 1.6s ease-in-out infinite; }
+.vp-overlay .error-diag-beacon-ring { fill: rgba(255, 159, 67, 0.25); stroke: #ff9f43; stroke-width: 2; }
+.vp-overlay .error-diag-beacon-core { fill: #ff4d4f; stroke: #191919; stroke-width: 1.2; }
+
+.error-diag-callout { position: absolute; z-index: 9; width: 310px; max-width: calc(100% - 32px); padding: 10px; display: flex; flex-direction: column; gap: 7px; border-color: #c86428; background: rgba(34, 21, 16, 0.96); color: #ffe3cc; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); pointer-events: auto; }
+.error-diag-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.error-diag-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px; background: rgba(255, 107, 53, 0.2); border: 1px solid rgba(255, 138, 76, 0.5); color: #ffb37b; font-size: 10px; font-weight: 600; flex-shrink: 0; }
+.error-diag-feature { font-size: 10.5px; color: #f5b88a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.error-diag-summary { font-size: 12px; line-height: 1.4; font-weight: 500; color: #fff2e6; }
+.error-diag-metrics { display: flex; flex-wrap: wrap; gap: 6px; font-size: 10.5px; }
+.error-diag-metric { padding: 1px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.07); }
+.error-diag-metric.measured { color: #ff8c7a; }
+.error-diag-metric.limit { color: #9be5a8; }
+.error-diag-metric.location { color: #ffd08a; }
+.error-diag-entities { display: flex; flex-wrap: wrap; gap: 4px; }
+.error-diag-entity-chip { padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255, 159, 67, 0.45); background: rgba(255, 159, 67, 0.14); color: #ffd4a3; font-size: 10.5px; cursor: pointer; }
+.error-diag-entity-chip:hover:not(:disabled) { background: rgba(255, 159, 67, 0.28); }
+.error-diag-entity-chip:disabled { cursor: default; opacity: 0.85; }
+.error-diag-actions, .hud-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.error-diag-apply, .error-diag-ai { display: inline-flex; align-items: center; gap: 4px; }
+.error-diag-detail { font-size: 10.5px; color: #f0be96; }
+.error-diag-detail summary { cursor: pointer; }
+.error-diag-detail code { display: block; margin-top: 4px; white-space: pre-wrap; word-break: break-word; font-size: 10px; opacity: 0.9; }
+
+.hud-error-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 2px; }
+.hud-error-code { font-size: 9.5px; padding: 0 5px; border-radius: 4px; background: rgba(255, 107, 53, 0.18); border: 1px solid rgba(255, 138, 76, 0.35); color: #ffb37b; }
+.hud-error-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; font-size: 10.5px; }
+
+:root[data-theme='light'] .error-diag-callout { background: #fff7f0; border-color: #e28743; color: #5b2806; box-shadow: 0 10px 26px rgba(91, 40, 6, 0.16); }
+:root[data-theme='light'] .error-diag-badge { background: #ffe4cc; border-color: #e28743; color: #9c3b07; }
+:root[data-theme='light'] .error-diag-summary { color: #3f1a03; }
+:root[data-theme='light'] .error-diag-metric { background: #f7e6d6; }
+:root[data-theme='light'] .error-diag-metric.measured { color: #b52b1d; }
+:root[data-theme='light'] .error-diag-metric.limit { color: #196b2c; }
+:root[data-theme='light'] .error-diag-metric.location { color: #7a4b06; }
+:root[data-theme='light'] .error-diag-entity-chip { background: #ffe8d2; border-color: #e2995a; color: #7a3b0a; }
+:root[data-theme='light'] .hud-error-code { background: #ffe4cc; border-color: #e2995a; color: #9c3b07; }

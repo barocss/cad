@@ -3,6 +3,13 @@ import type { FilletEndpoints } from '../app/filletEndpoints';
 import type { FilletPickedEdgeHighlight } from '../app/filletPickedEdgeHighlight';
 import { useViewportSketchFraming } from './useViewportSketchFraming';
 import { ContinuityLocation } from './ContinuityLocation';
+import {
+  computeCalloutPosition,
+  ErrorDiagnosticCallout,
+  ErrorDiagnosticSvgOverlay,
+  type ErrorDiagnosticActions,
+} from './ErrorDiagnosticOverlay';
+import type { ResolvedFeatureDiagnostic } from '../app/featureDiagnostic';
 import type { EdgeCurvatureMeasurement } from '@barocss/cad-model/engine/edgeCurvature';
 import { CurvatureComb } from './CurvatureComb';
 import { projectOverlaySegment } from './curvatureCombSegments';
@@ -115,6 +122,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   filletEndpoints?: FilletEndpoints | null;
   filletPickedEdgeHighlight?: FilletPickedEdgeHighlight | null;
   continuityLocation?: EdgeCurvatureMeasurement | null;
+  errorDiagnostic?: ResolvedFeatureDiagnostic | null;
+  errorDiagnosticActions?: ErrorDiagnosticActions;
   constraintInspection?: ConstraintInspectionStore;
   overlaidLine?: OverlaidLine;
   openEnds?: readonly SketchOpenEnd[];
@@ -1021,6 +1030,32 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     }
     if (props.continuityLocation && !props.modelUnavailable)
       items.push(<ContinuityLocation key="continuity-location" curve={props.continuityLocation} project={point => projectOverlaySegment(cam, point, point, w, h)?.[0] ?? null} />);
+    let errorCallout: React.ReactNode = null;
+    if (props.errorDiagnostic) {
+      const diag = props.errorDiagnostic;
+      const projectPt = (point: Vec3) => projectOverlaySegment(cam, point, point, w, h)?.[0] ?? null;
+      const projectedAnchor = diag.anchorPoint
+        ? projectPt([diag.anchorPoint[0], diag.anchorPoint[1], diag.anchorPoint[2]])
+        : null;
+      const pos = computeCalloutPosition(projectedAnchor, w, h);
+      items.push(
+        <ErrorDiagnosticSvgOverlay
+          key="error-diagnostic"
+          resolved={diag}
+          projectSegment={(a, b) => projectOverlaySegment(cam, a, b, w, h)}
+          projectPoint={projectPt}
+          calloutAnchor={projectedAnchor ? pos.leaderTarget : null}
+        />,
+      );
+      errorCallout = (
+        <ErrorDiagnosticCallout
+          key="error-diagnostic-callout"
+          resolved={diag}
+          position={{ left: pos.left, top: pos.top }}
+          {...props.errorDiagnosticActions}
+        />
+      );
+    }
     const sk = props.sketch;
     const workArea = sk?.editDim ? modelFitArea(c) : undefined;
     const dimensionArea = sk?.editDim ? workArea ? {
@@ -1185,7 +1220,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       items.push(<g key={'t' + k}><line x1={tx} y1={ty} x2={tx + x * 20} y2={ty + y * 20} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
         <text x={tx + x * 27} y={ty + y * 27 + 3} fontSize={9} textAnchor="middle" fill={color} fontFamily="IBM Plex Mono">{'XYZ'[k]}</text></g>);
     });
-    return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{cornerHandle}
+    return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{cornerHandle}{errorCallout}
       {!propsRef.current.sketch && <ViewCube right={basis.right} up={basis.up} forward={basis.forward} onLook={lookFrom} onOrbit={(dx, dy) => { camera.current.orbit(dx, dy); request(); }} />}</>;
   };
 
