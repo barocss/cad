@@ -1,17 +1,32 @@
-// Align: put a body's face on another body's face (or a body down on the floor), as CAD tools' "place
-// on" and "align" do: a picked face of the body to move, then a click on the face it goes to. The body is
-// turned (a quarter or half turn about X, Y or Z through its centre) when the faces do not already face each
-// other, then moved so they touch — or touch with their middles lined up — with an optional gap.
+// Align & Distribute:
+// - 1:1 Face Align / Drop-to-Floor: put a body's face on another body's face (or a body down on the floor).
+// - Multi-Body Align (2+ bodies or placed assembly instances): align along X, Y or Z to min, center or max,
+//   referenced to the first selected anchor or the collective selection bounds.
+// - Multi-Body Distribute (3+ bodies or placed assembly instances): keep the two outer bodies/instances fixed
+//   and evenly space the interior ones by equal center-to-center spacing or equal clear gaps.
 import { withNode } from '../doc/graph';
-import type { AlignFace, Axis, ModelNode } from '../doc/types';
-import type { BodyResult } from '../engine/evaluate';
-import type { Command, Ctx, Values } from './commands';
+import type { AlignFace, Axis, ModelNode, PartInstance, StudioDoc } from '../doc/types';
+import { evaluatePlaced, type BodyResult } from '../engine/evaluate';
+import { boundsOf } from '../engine/bounds';
+import { hostOf } from '../engine/occurrences';
+import { placedBase, placedDoc } from '../engine/placedDoc';
+import { placementOf } from '../engine/placement';
+import type { Command, Ctx, Field, Values } from './commands';
 import { dot, cross } from '../engine/vec3';
 
 type V3 = [number, number, number];
+type AlignMode = 'min' | 'center' | 'max';
+type AlignReference = 'anchor' | 'bounds';
+type DistributeMode = 'centers' | 'gaps';
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 const r6 = (x: number) => Math.round(x * 1e6) / 1e6 || 0;
-import { refOf } from './bodyRef';
+const AXIS_INDEX: Readonly<Record<Axis, 0 | 1 | 2>> = { x: 0, y: 1, z: 2 };
+const ALIGN_EDGE_LABELS: Readonly<Record<Axis, { min: string; max: string }>> = {
+  x: { min: 'Min (Left)', max: 'Max (Right)' },
+  y: { min: 'Min (Front)', max: 'Max (Back)' },
+  z: { min: 'Min (Bottom)', max: 'Max (Top)' },
+};
+import { refOf, selectedBodies } from './bodyRef';
 import { featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { CadPartLimits } from '@barocss/cad';
@@ -42,13 +57,257 @@ export function alignFaceBinding(ctx: Pick<Ctx, 'doc' | 'bodies'>, pick: { body:
   return { feature: featureId(ctx.doc.nodes, body.ref.node), face: face.nativePlaneName, ...face.nativeAlignFace };
 }
 
+interface BodyTarget {
+  kind: 'body';
+  id: string;
+  label: string;
+  body: BodyResult;
+}
+
+interface InstanceTarget {
+  kind: 'instance';
+  id: string;
+  label: string;
+  instance: PartInstance;
+}
+
+type MultiTarget = BodyTarget | InstanceTarget;
+type MultiTargetSelection =
+  | { kind: 'body'; items: BodyTarget[] }
+  | { kind: 'instance'; items: InstanceTarget[] }
+  | { error: string };
+
+function hasLinkedHousing(doc: StudioDoc): boolean {
+  return doc.nodes.some(n => n.kind === 'bearing' && !n.suppressed && n.housingRef !== undefined)
+    || !!doc.instances?.some(i => hasLinkedHousing(i.doc));
+}
+
+function uniqueInstanceIds(ids: readonly string[] | undefined): string[] {
+  if (!ids?.length) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function multiSelection(ctx: Ctx, minCount: number): MultiTargetSelection | null {
+  const bodyIndices = selectedBodies(ctx.selection);
+  const instanceIds = uniqueInstanceIds(ctx.instanceSelection);
+  if (bodyIndices.length && instanceIds.length) {
+    return { error: 'Select either bodies or placed assembly parts, not both.' };
+  }
+  if (bodyIndices.length >= minCount) {
+    const items: BodyTarget[] = [];
+    for (const index of bodyIndices) {
+      const body = ctx.bodies[index];
+      if (!body) return { error: 'Select current bodies to align or distribute.' };
+      items.push({ kind: 'body', id: body.key, label: ctx.doc.bodies?.[body.key]?.name || body.key, body });
+    }
+    return { kind: 'body', items };
+  }
+  if (instanceIds.length >= minCount) {
+    const instances = ctx.doc.instances ?? [];
+    const items: InstanceTarget[] = [];
+    for (const id of instanceIds) {
+      const matches = instances.filter(i => i.id === id);
+      if (id.includes('/') || matches.length !== 1) return { error: 'Select existing top-level placed parts only.' };
+      const instance = matches[0];
+      if (instance.hidden) return { error: `${instance.name} is hidden. Show it before aligning or distributing.` };
+      if (instance.savedPlacement) return { error: 'Posed occurrences cannot be aligned or distributed in this editor.' };
+      if (instance.doc.instances?.length || instance.doc.robot || instance.joints || ctx.doc.robot) {
+        return { error: 'Multi-part align and distribute support ordinary static parts, not sub-assemblies or jointed assemblies.' };
+      }
+      items.push({ kind: 'instance', id, label: instance.name || id, instance });
+    }
+    return { kind: 'instance', items };
+  }
+  return null;
+}
+
+function resolveBounds(ctx: Ctx, target: MultiTarget): { min: V3; max: V3 } {
+  if (target.kind === 'body') {
+    const { min, max } = target.body.mesh.bounds;
+    return { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] };
+  }
+  const cached = ctx.instanceBodies?.get(target.id);
+  if (cached?.length) {
+    const { min, max } = boundsOf(cached);
+    return { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] };
+  }
+  const evaluated = evaluatePlaced(placedDoc(target.instance, ctx.doc), placedBase(target.instance, ctx.doc), placementOf(target.instance), 0, 1);
+  if (!evaluated.ok || !evaluated.bodies.length) {
+    throw refusal('ALIGN_PICK', `Could not read geometry bounds for ${target.label}.`);
+  }
+  const { min, max } = boundsOf(evaluated.bodies);
+  return { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] };
+}
+
+function validateMovableInstance(doc: StudioDoc, instance: PartInstance, axis: 0 | 1 | 2, delta: number, label: string): [number, number, number] {
+  if (hasLinkedHousing(doc)) {
+    throw refusal('ALIGN_PICK', `${label}: linked bearing housings require individual placement review first.`);
+  }
+  if (instance.grounded) {
+    throw refusal('ALIGN_PICK', `${label}: ${instance.name} is fixed in place. Unfix it or keep it as the fixed anchor/end.`);
+  }
+  if (instance.pattern || doc.instancePatterns?.some(p => p.seed === instance.id)) {
+    throw refusal('ALIGN_PICK', `${label}: ${instance.name} belongs to a pattern. Move its seed separately or edit the pattern.`);
+  }
+  if (doc.mates?.some(m => hostOf(m.a.part) === instance.id || hostOf(m.b.part) === instance.id)) {
+    throw refusal('PART_MATED', `${label}: ${instance.name} is connected by a mate. Constrained parts are positioned by mates.`);
+  }
+  if (doc.assemblyCuts?.some(c => c.targets.some(t => hostOf(t) === instance.id))) {
+    throw refusal('ALIGN_PICK', `${label}: ${instance.name} has an assembly cut. Move cut targets separately.`);
+  }
+  const next: [number, number, number] = [...instance.position];
+  next[axis] = r6(instance.position[axis] + delta);
+  if (!next.every(Number.isFinite)) {
+    throw refusal('VALUE', `${label}: the requested position is outside the finite coordinate range.`);
+  }
+  return next;
+}
+
+function parseAxis(raw: unknown, label: string): Axis {
+  if (raw === 'x' || raw === 'y' || raw === 'z') return raw;
+  throw refusal('VALUE', `${label}: choose axis x, y, or z.`);
+}
+
+function parseAlignMode(raw: unknown): AlignMode {
+  if (raw === 'min' || raw === 'center' || raw === 'max') return raw;
+  throw refusal('VALUE', 'Align: choose mode min, center, or max.');
+}
+
+function parseAlignReference(raw: unknown): AlignReference {
+  if (raw === 'anchor' || raw === 'bounds') return raw;
+  throw refusal('VALUE', 'Align: choose reference anchor or bounds.');
+}
+
+function parseDistributeMode(raw: unknown): DistributeMode {
+  if (raw === 'centers' || raw === 'gaps') return raw;
+  throw refusal('VALUE', 'Distribute: choose mode centers or gaps.');
+}
+
+function axisCoord(bounds: { min: V3; max: V3 }, k: 0 | 1 | 2, mode: AlignMode): number {
+  if (mode === 'min') return bounds.min[k];
+  if (mode === 'max') return bounds.max[k];
+  return (bounds.min[k] + bounds.max[k]) / 2;
+}
+
+function applyAxisDeltas(
+  ctx: Ctx,
+  selection: Extract<MultiTargetSelection, { kind: 'body' | 'instance' }>,
+  axis: Axis,
+  deltas: ReadonlyMap<string, number>,
+  label: string,
+  noChangeMessage: string,
+): StudioDoc {
+  const k = AXIS_INDEX[axis];
+  const anyMove = [...deltas.values()].some(d => Math.abs(d) > 1e-6);
+  if (!anyMove) throw refusal('NO_CHANGE', noChangeMessage);
+  if (selection.kind === 'body') {
+    let doc = ctx.doc;
+    for (const item of selection.items) {
+      const d = r6(deltas.get(item.id) ?? 0);
+      if (Math.abs(d) <= 1e-6) continue;
+      const offset: V3 = [0, 0, 0];
+      offset[k] = d;
+      doc = withNode(doc, { kind: 'translate', parent: refOf(item.body), offset });
+    }
+    return doc;
+  }
+  const nextPositions = new Map<string, [number, number, number]>();
+  for (const item of selection.items) {
+    const d = r6(deltas.get(item.id) ?? 0);
+    if (Math.abs(d) <= 1e-6) continue;
+    nextPositions.set(item.id, validateMovableInstance(ctx.doc, item.instance, k, d, label));
+  }
+  if (!nextPositions.size) throw refusal('NO_CHANGE', noChangeMessage);
+  return {
+    ...ctx.doc,
+    instances: (ctx.doc.instances ?? []).map(inst => {
+      const position = nextPositions.get(inst.id);
+      return position ? { ...inst, position } : inst;
+    }),
+  };
+}
+
+function buildMultiAlign(ctx: Ctx, selection: Extract<MultiTargetSelection, { kind: 'body' | 'instance' }>, v: Values): StudioDoc {
+  const axis = parseAxis(v.axis ?? 'x', 'Align');
+  const mode = parseAlignMode(v.mode ?? 'min');
+  const reference = parseAlignReference(v.reference ?? 'anchor');
+  const k = AXIS_INDEX[axis];
+  const bounded = selection.items.map(item => ({ item, bounds: resolveBounds(ctx, item) }));
+  let targetCoord: number;
+  if (reference === 'anchor') {
+    targetCoord = axisCoord(bounded[0].bounds, k, mode);
+  } else {
+    const lo = Math.min(...bounded.map(b => b.bounds.min[k]));
+    const hi = Math.max(...bounded.map(b => b.bounds.max[k]));
+    targetCoord = mode === 'min' ? lo : mode === 'max' ? hi : (lo + hi) / 2;
+  }
+  const deltas = new Map<string, number>();
+  for (const { item, bounds } of bounded) {
+    const d = r6(targetCoord - axisCoord(bounds, k, mode));
+    deltas.set(item.id, Math.abs(d) <= 1e-6 ? 0 : d);
+  }
+  const noun = selection.kind === 'instance' ? 'parts' : 'bodies';
+  return applyAxisDeltas(ctx, selection, axis, deltas, 'Align', `The selected ${noun} are already aligned.`);
+}
+
+function buildDistribute(ctx: Ctx, selection: Extract<MultiTargetSelection, { kind: 'body' | 'instance' }>, v: Values): StudioDoc {
+  const axis = parseAxis(v.axis ?? 'x', 'Distribute');
+  const mode = parseDistributeMode(v.mode ?? 'gaps');
+  const k = AXIS_INDEX[axis];
+  const bounded = selection.items.map((item, order) => ({ item, order, bounds: resolveBounds(ctx, item) }));
+  const sorted = [...bounded].sort((a, b) => {
+    const ca = (a.bounds.min[k] + a.bounds.max[k]) / 2;
+    const cb = (b.bounds.min[k] + b.bounds.max[k]) / 2;
+    if (Math.abs(ca - cb) > 1e-9) return ca - cb;
+    if (Math.abs(a.bounds.min[k] - b.bounds.min[k]) > 1e-9) return a.bounds.min[k] - b.bounds.min[k];
+    if (Math.abs(a.bounds.max[k] - b.bounds.max[k]) > 1e-9) return a.bounds.max[k] - b.bounds.max[k];
+    return a.order - b.order;
+  });
+  const n = sorted.length;
+  const deltas = new Map<string, number>();
+  deltas.set(sorted[0].item.id, 0);
+  deltas.set(sorted[n - 1].item.id, 0);
+  if (mode === 'centers') {
+    const firstCenter = (sorted[0].bounds.min[k] + sorted[0].bounds.max[k]) / 2;
+    const lastCenter = (sorted[n - 1].bounds.min[k] + sorted[n - 1].bounds.max[k]) / 2;
+    const step = (lastCenter - firstCenter) / (n - 1);
+    for (let j = 1; j < n - 1; j++) {
+      const currentCenter = (sorted[j].bounds.min[k] + sorted[j].bounds.max[k]) / 2;
+      const d = r6(firstCenter + j * step - currentCenter);
+      deltas.set(sorted[j].item.id, Math.abs(d) <= 1e-6 ? 0 : d);
+    }
+  } else {
+    const avail = sorted[n - 1].bounds.min[k] - sorted[0].bounds.max[k];
+    let midSpan = 0;
+    for (let j = 1; j < n - 1; j++) midSpan += sorted[j].bounds.max[k] - sorted[j].bounds.min[k];
+    const gap = (avail - midSpan) / (n - 1);
+    let cursor = sorted[0].bounds.max[k];
+    for (let j = 1; j < n - 1; j++) {
+      const targetMin = cursor + gap;
+      const d = r6(targetMin - sorted[j].bounds.min[k]);
+      deltas.set(sorted[j].item.id, Math.abs(d) <= 1e-6 ? 0 : d);
+      cursor = targetMin + (sorted[j].bounds.max[k] - sorted[j].bounds.min[k]);
+    }
+  }
+  const noun = selection.kind === 'instance' ? 'parts' : 'bodies';
+  return applyAxisDeltas(ctx, selection, axis, deltas, 'Distribute', `The selected ${noun} are already evenly distributed.`);
+}
+
 function source(ctx: Ctx): { body: BodyResult; index: number; normal: V3; centroid: V3; name: string } | null {
+  if (ctx.instanceSelection?.length) return null;
   const { faces, edges } = ctx.selection;
-  if (faces.length !== 1 || edges.length) return null;
+  if (faces.length !== 1 || edges.length || selectedBodies(ctx.selection).length > 1) return null;
   const body = ctx.bodies[faces[0].body], f = body?.mesh.faces[faces[0].face];
   return f && f.kind === 'plane' ? { body, index: faces[0].body, normal: [...f.normal] as V3, centroid: [...f.centroid] as V3, name: f.name.split('+')[0] } : null;
 }
-const wholeBody = (ctx: Ctx) => ctx.selection.bodies.length === 1 && !ctx.selection.faces.length && !ctx.selection.edges.length ? ctx.bodies[ctx.selection.bodies[0]] : undefined;
+const wholeBody = (ctx: Ctx) => !ctx.instanceSelection?.length && ctx.selection.bodies.length === 1 && !ctx.selection.faces.length && !ctx.selection.edges.length ? ctx.bodies[ctx.selection.bodies[0]] : undefined;
 const target = (v: Values): { normal: V3; centroid: V3 } | null =>
   v.target === 'face' && v.tnx !== undefined ? { normal: [Number(v.tnx), Number(v.tny), Number(v.tnz)], centroid: [Number(v.tcx), Number(v.tcy), Number(v.tcz)] } : null;
 
@@ -56,17 +315,46 @@ export function awaitingAlignTarget(values: Values): boolean {
   return values.target === 'face' && !target(values);
 }
 
+function multiAlignFields(values?: Values): Field[] {
+  const axis: Axis = values?.axis === 'y' || values?.axis === 'z' ? values.axis : 'x';
+  const labels = ALIGN_EDGE_LABELS[axis];
+  return [
+    { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }] },
+    { key: 'mode', label: 'Align to', kind: 'choice', options: [{ value: 'min', label: labels.min }, { value: 'center', label: 'Center' }, { value: 'max', label: labels.max }] },
+    { key: 'reference', label: 'Reference', kind: 'choice', options: [{ value: 'anchor', label: 'First selected (anchor)' }, { value: 'bounds', label: 'Selection bounds' }] },
+  ];
+}
+
 export const alignCommand: Command = {
-  id: 'align', label: 'Align', icon: 'cad-align', group: 'modify', shortcut: 'A', keywords: 'place on put mate snap floor ground drop touch stack flush',
-  hint: 'Put a picked face on another body’s face (click it), or a body down on the floor',
-  available: ctx => source(ctx) || wholeBody(ctx) ? ok : no('Pick the flat face of the body to move (it goes face to face), or a body to put on the floor.'),
-  fields: ctx => [
-    { key: 'target', label: 'Onto', kind: 'choice', options: [...(source(ctx) ? [{ value: 'face', label: 'A face' }] : []), { value: 'floor', label: 'The floor (Z 0)' }] },
-    { key: 'align', label: 'Line up', kind: 'choice', options: [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }], when: v => v.target === 'face' },
-    { key: 'gap', label: 'Gap', kind: 'mm', min: 0, max: CadPartLimits.length },
-  ],
-  defaults: ctx => ({ target: source(ctx) ? 'face' : 'floor', align: 'centre', gap: 0 }),
+  id: 'align', label: 'Align', icon: 'cad-align', group: 'modify', shortcut: 'A',
+  keywords: 'place on put mate snap floor ground drop touch stack flush multi align min center max left right front back top bottom anchor bounds',
+  hint: 'Align 2+ bodies/parts along X, Y or Z (min/center/max), put a face onto another face, or drop a body on the floor',
+  available: ctx => {
+    const multi = multiSelection(ctx, 2);
+    if (multi) return 'error' in multi ? no(multi.error) : ok;
+    return source(ctx) || wholeBody(ctx) ? ok : no('Select two or more bodies/parts to align, pick a flat face to mate, or select one body to drop on the floor.');
+  },
+  fields: (ctx, values) => {
+    const multi = multiSelection(ctx, 2);
+    if (multi && !('error' in multi)) return multiAlignFields(values);
+    return [
+      { key: 'target', label: 'Onto', kind: 'choice', options: [...(source(ctx) ? [{ value: 'face', label: 'A face' }] : []), { value: 'floor', label: 'The floor (Z 0)' }] },
+      { key: 'align', label: 'Line up', kind: 'choice', options: [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }], when: v => v.target === 'face' },
+      { key: 'gap', label: 'Gap', kind: 'mm', min: 0, max: CadPartLimits.length },
+    ];
+  },
+  defaults: (ctx): Values => {
+    const multi = multiSelection(ctx, 2);
+    if (multi && !('error' in multi)) return { axis: 'x', mode: 'min', reference: 'anchor' };
+    return { target: source(ctx) ? 'face' : 'floor', align: 'centre', gap: 0 };
+  },
   steps: (ctx, v) => {
+    const multi = multiSelection(ctx, 2);
+    if (multi && !('error' in multi)) {
+      const noun = multi.kind === 'instance' ? 'Parts' : 'Bodies';
+      const refText = v.reference === 'bounds' ? 'selection bounds' : `anchor ${multi.items[0].label}`;
+      return [{ label: noun, text: `${multi.items.length} selected · ${refText}`, done: true }];
+    }
     const s = source(ctx), b = wholeBody(ctx);
     return [{ label: 'Move', text: s ? `face ${s.name}` : b ? 'the body (its lowest point)' : 'pick a face or a body', done: !!(s || b) },
       ...(awaitingAlignTarget(v) ? [{ label: 'Target', text: 'click a flat face of another body', done: false }] : [])];
@@ -80,6 +368,11 @@ export const alignCommand: Command = {
     return next;
   },
   build: (ctx, v) => {
+    const multi = multiSelection(ctx, 2);
+    if (multi) {
+      if ('error' in multi) throw refusal('ALIGN_PICK', multi.error);
+      return buildMultiAlign(ctx, multi, v);
+    }
     const s = source(ctx), body = s?.body ?? wholeBody(ctx); if (!body) throw refusal('ALIGN_PICK', 'Pick the face of the body to move.');
     const gap = Number(v.gap ?? 0);
     if (!Number.isFinite(gap) || gap < 0 || gap > CadPartLimits.length)
@@ -114,5 +407,33 @@ export const alignCommand: Command = {
     }
     if (delta.every(x => x === 0) && doc === ctx.doc) throw refusal('NO_CHANGE', 'It is already there.');
     return delta.every(x => x === 0) ? doc : withNode(doc, { kind: 'translate', parent, offset: delta });
+  },
+};
+
+export const distributeCommand: Command = {
+  id: 'distribute', label: 'Distribute', icon: 'cad-distribute', group: 'modify',
+  keywords: 'distribute space spacing evenly equal gap gaps center centers spread layout array multi align',
+  hint: 'Evenly distribute 3+ bodies or placed parts along X, Y or Z by centers or clear gaps (outer two stay fixed)',
+  available: ctx => {
+    const multi = multiSelection(ctx, 3);
+    if (!multi) return no('Select three or more bodies or placed parts to distribute.');
+    return 'error' in multi ? no(multi.error) : ok;
+  },
+  fields: () => [
+    { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }] },
+    { key: 'mode', label: 'Spacing', kind: 'choice', options: [{ value: 'gaps', label: 'Equal gaps' }, { value: 'centers', label: 'Equal centers' }] },
+  ],
+  defaults: () => ({ axis: 'x', mode: 'gaps' }),
+  steps: (ctx) => {
+    const multi = multiSelection(ctx, 3);
+    if (!multi || 'error' in multi) return [{ label: 'Bodies', text: 'select three or more bodies or parts', done: false }];
+    const noun = multi.kind === 'instance' ? 'Parts' : 'Bodies';
+    return [{ label: noun, text: `${multi.items.length} selected · outer two stay fixed`, done: true }];
+  },
+  build: (ctx, v) => {
+    const multi = multiSelection(ctx, 3);
+    if (!multi) throw refusal('ALIGN_PICK', 'Select three or more bodies or placed parts to distribute.');
+    if ('error' in multi) throw refusal('ALIGN_PICK', multi.error);
+    return buildDistribute(ctx, multi, v);
   },
 };

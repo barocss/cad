@@ -46,8 +46,11 @@ export function commandApplyReadiness(active: Active, scope: ModelScope): ApplyR
   const replaceAxis = id === REVOLVE_AXIS_EDIT;
   const sweep = id === SWEEP_CURVE;
   const needsCurrentModel = active.fillet || toFace || region || replaceAxis || sweep
-    || ['split', 'align', 'mirror', 'delete-face', OFFSET_FACE_EDIT, DRAFT_EDIT, PIVOT_FACE].includes(id);
-  if (needsCurrentModel && (ctx.doc !== scope.commandDoc || !scope.modelCurrent)) {
+    || ['split', 'align', 'distribute', 'mirror', 'delete-face', OFFSET_FACE_EDIT, DRAFT_EDIT, PIVOT_FACE].includes(id);
+  const staleDoc = (id === 'align' || id === 'distribute') && ctx.instanceSelection?.length
+    ? ctx.doc.nodes !== scope.commandDoc.nodes
+    : ctx.doc !== scope.commandDoc;
+  if (needsCurrentModel && (staleDoc || !scope.modelCurrent)) {
     return { kind: 'retire', clearRepeat: false };
   }
   if (['thicken', 'sew', 'offset-face'].includes(id) && ctx.doc !== scope.commandDoc) {

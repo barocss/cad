@@ -87,7 +87,7 @@ test('tool schemas: every buildable command is exposed and documented with the H
   const sel = (p: Partial<Selection>): Selection => ({ faces: [], edges: [], bodies: [], ...p });
   const selections: Record<string, Selection> = {
     hole: sel({ faces: [{ body: 0, face: top.index }] }), chamfer: sel({ edges: [{ body: 0, edge: 0 }] }), fillet: sel({ edges: [{ body: 0, edge: 0 }] }),
-    union: sel({ bodies: [0, 1] }), difference: sel({ bodies: [0, 1] }), intersect: sel({ bodies: [0, 1] }),
+    union: sel({ bodies: [0, 1] }), difference: sel({ bodies: [0, 1] }), intersect: sel({ bodies: [0, 1] }), align: sel({ bodies: [0, 1] }),
     draft: sel({ faces: [{ body: 0, face: s.bodies[0].mesh.faces.find(f => f.name === 'n1.side0')!.index }] }),
     'offset-face': sel({ faces: [{ body: 0, face: top.index }] }),
     // (A face fillet takes two flat faces of one body, not parallel; a full round the flat top of a wall.)
@@ -125,6 +125,13 @@ test('tool schemas: every buildable command is exposed and documented with the H
   const driveRows = { version: 1 as const, rows: [{ kind: 'chain' as const, id: 'c', pitch: 12.7, rollerDiameter: 8.51, estimate: true }, { kind: 'flat-belt' as const, id: 'f', width: 40, thickness: 3, estimate: true }, { kind: 'coupling' as const, id: 'k', bore: [12, 12] as [number, number], outside: 30, length: 40, estimate: true }] };
   const chained = await stateOf({ ...withNode(withNode(emptyDoc(), { kind: 'sprocket', row: 'c', teeth: 17, tip: 75, width: 7, center: [0, 0], generator: 'sprocket@0' }), { kind: 'sprocket', row: 'c', teeth: 17, tip: 75, width: 7, center: [150, 0], generator: 'sprocket@0' }), drives: driveRows });
   for (const id of CHAT_COMMANDS) {
+    if (id === 'distribute') {
+      const three = await stateOf(withNode(withNode(s.doc, { kind: 'sketch', profile: 'rectangle', min: [120, 0], max: [140, 16] }), { kind: 'extrude', sketch: 4, height: 12 }));
+      const ctx: Ctx = { doc: three.doc, bodies: three.bodies, selection: sel({ bodies: [0, 1, 2] }) }, cmd = commandById(id)!;
+      assert.ok(cmd.available(ctx).ok, id);
+      assert.deepEqual(new Set(cmd.fields!(ctx).map(f => f.key)), new Set(Object.keys(COMMAND_DOCS[id].values)), id);
+      continue;
+    }
     if (id === 'cylindrical-wrap') {
       const cylinder = await stateOf(cylCmd.build!(blank, { r: 10, h: 30, x: 0, y: 0, z: 0 }));
       const face = cylinder.bodies[0].mesh.faces.findIndex(f => f.name === 'n1.side0');

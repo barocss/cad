@@ -364,6 +364,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             doc={doc}
             moveBlocked={groupMoveBlocked}
             instances={doc.instances!.filter(i => instanceSel.includes(i.id))}
+            onAlign={() => { const cmd = commands.find(item => item.id === 'align'); if (cmd) start(cmd); }}
+            onDistribute={() => { const cmd = commands.find(item => item.id === 'distribute'); if (cmd) start(cmd); }}
             {...selectedInstanceActions({
               doc,
               selected: instanceSel,

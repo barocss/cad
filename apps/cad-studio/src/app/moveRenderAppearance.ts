@@ -1,17 +1,22 @@
 import { bodyKey, type StudioDoc } from '@barocss/cad-model/engine/doc';
 
-/** A Move transfers the source appearance to its new output and leaves the original available in rollback. */
+/** Move / Align / Distribute transfer source appearances to their new translated outputs and leave originals in rollback. */
 export function moveRenderAppearance(current: StudioDoc, candidate: StudioDoc): StudioDoc {
-  const index = candidate.nodes.length - 1;
-  const feature = candidate.nodes[index];
-  if (feature?.kind !== 'translate' || !current.render) return candidate;
-
-  const from = bodyKey(feature.parent, candidate.nodes);
-  const to = bodyKey({ node: index, side: 'solid' }, candidate.nodes);
-  const appearance = current.render.appearances[from];
-  if (!appearance || !Object.hasOwn(candidate.outputs, to)) return candidate;
+  if (!current.render || candidate.nodes.length <= current.nodes.length) return candidate;
+  let appearances: StudioDoc['render'] extends undefined ? never : NonNullable<StudioDoc['render']>['appearances'] | null = null;
+  for (let index = current.nodes.length; index < candidate.nodes.length; index++) {
+    const feature = candidate.nodes[index];
+    if (feature?.kind !== 'translate') continue;
+    const from = bodyKey(feature.parent, candidate.nodes);
+    const to = bodyKey({ node: index, side: 'solid' }, candidate.nodes);
+    const appearance = (appearances ?? current.render.appearances)[from];
+    if (!appearance || !Object.hasOwn(candidate.outputs, to)) continue;
+    if (!appearances) appearances = { ...current.render.appearances };
+    appearances[to] = appearance;
+  }
+  if (!appearances) return candidate;
   return {
     ...candidate,
-    render: { ...current.render, appearances: { ...current.render.appearances, [to]: appearance } },
+    render: { ...current.render, appearances },
   };
 }

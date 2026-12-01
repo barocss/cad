@@ -5,7 +5,7 @@ import { closedPerimeterFilletFailure } from './closedPerimeterFilletFailure';
 import { commandBuildFailure } from './commandBuildFailure';
 import { createPreviewLifetime, ownedPreview } from './previewLifetime';
 import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
-import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { prefixDoc, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { patchValues, shownFields, type Values } from '@barocss/cad-model/app/commands';
 import { bodyName } from '@barocss/cad-model/app/bodies';
@@ -25,7 +25,7 @@ interface CommandPreviewOptions {
   command: { activeStore: ValueStore<Active | null>; bearingRootCurrent: boolean };
   /** `wholeMs`: the last whole-document evaluation's time, the cost of a whole-part preview until one of this document is measured. */
   worker: { engine: EngineClient; nextRevision(): number; currentBearingDoc(): StudioDoc; wholeMs?(): number };
-  result: { setPreviewBodies: Dispatch<SetStateAction<BodyResult[] | null>>; previewFor: { current: string | null } };
+  result: { setPreviewBodies: Dispatch<SetStateAction<BodyResult[] | null>>; setPreviewInstances?: Dispatch<SetStateAction<readonly PartInstance[] | null>>; previewFor: { current: string | null } };
 }
 /** A whole-part preview slower than this (ms) makes a handle drag show only the part up to the dragged feature (roadmap 20 ①). */
 export const ROLL_AFTER_MS = 120;
@@ -43,7 +43,7 @@ function bisectValue(hd: { lastOk: number; bad: number | null; want: number; wal
 export function useCommandPreview({ command, worker, result }: CommandPreviewOptions) {
   const { activeStore, bearingRootCurrent } = command, setActive = activeStore.set;
   const { engine, nextRevision, currentBearingDoc, wholeMs } = worker;
-  const { setPreviewBodies, previewFor } = result;
+  const { setPreviewBodies, setPreviewInstances, previewFor } = result;
   // Live preview: re-evaluate the candidate whenever HUD values change. One evaluation at a time, the
   // newest values next (a drag sends many): the preview keeps up as fast as the kernel does, with no
   // wait before it starts; values typed into a box wait a moment so each keystroke is not evaluated.
@@ -64,7 +64,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
    * measures it again. (Keyed by the document, not the command: an idle handle's edit is a new command each time.)
    */
   const fullTimer = useRef(0), lifetime = useRef(createPreviewLifetime()), stopCurrent = useRef<(() => void) | undefined>(undefined);
-  const retire = useCallback(() => { lifetime.current.retire(); stopCurrent.current?.(); previewRun.current.next = null; window.clearTimeout(fullTimer.current); handleDrag.current = null; lastTyped.current = 0; previewFor.current = null; setPreviewBodies(null); }, [setPreviewBodies, previewFor]);
+  const retire = useCallback(() => { lifetime.current.retire(); stopCurrent.current?.(); previewRun.current.next = null; window.clearTimeout(fullTimer.current); handleDrag.current = null; lastTyped.current = 0; previewFor.current = null; setPreviewBodies(null); setPreviewInstances?.(null); }, [setPreviewBodies, setPreviewInstances, previewFor]);
   const wholeCost = useRef<{ doc: StudioDoc; ms: number } | null>(null);
   const watch = () => {
     // (R1d: run on each change of the command's values, followed in the store — the App does not render for a value typed
@@ -146,10 +146,20 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
           const current = activeStore.get();
           if (live && current?.cmd === cmd && current.values === values) {
             setPreviewBodies(null);
+            setPreviewInstances?.(null);
             setActive(a => a && a.cmd === cmd && a.values === values ? { ...a, preview: 'error', error: commandBuildFailure(cmd.id, e, ctx) } : a);
           }
           return;
         }
+        // Pure instance-placement commands (multi-instance Align / Distribute) preview directly via instance poses.
+        if (candidate.nodes === ctx.doc.nodes && candidate.instances !== ctx.doc.instances && (candidate.instances?.length ?? 0) === (ctx.doc.instances?.length ?? 0)) {
+          previewFor.current = JSON.stringify(values);
+          setPreviewBodies(null);
+          setPreviewInstances?.(candidate.instances ?? null);
+          setActive(a => a && a.cmd === cmd && a.ctx === ctx ? { ...a, preview: JSON.stringify(a.values) === JSON.stringify(values) ? 'ok' : 'busy', error: undefined } : a);
+          return;
+        }
+        setPreviewInstances?.(null);
         let shown = candidate, rolled = false;
         // A part it places as an instance (a fastener inserted as its own part) shows folded in as features.
         const placed = (candidate.instances ?? []).filter(i => !(ctx.doc.instances ?? []).some(j => j.id === i.id));

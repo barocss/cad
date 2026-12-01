@@ -2778,7 +2778,7 @@
       "BindableField [type]": "|src/doc/editFieldTypes.ts:type|DhS9ERXChm6oBLhrMK8z-7qh5djp06a9TMiHlZgjfGM",
       "BomPanelData [type]": "|src/bom/bom.ts:interface|srBEcngfl_hOKb7x99kmHE2XCfgoS__A4xTJU47d31k",
       "Command [type]": "|src/app/commands.ts:interface|AAD7tItauCcqz670wBZ5Gpdtuv9LTsTJGFIYzOWlaXQ",
-      "Ctx [type]": "|src/app/commands.ts:interface|4lE6rjJF2gxfK6TNvKpyt95WBA9E1bD-1l1Wuq7XydE",
+      "Ctx [type]": "|src/app/commands.ts:interface|XV0FIYgV7eCc7QFGkgXYKQciUcbPezYAfelgar2cq0k",
       "DimContext [type]": "|src/app/editFieldContext.ts:interface|iW1fHFzuqYE-LVS0kQliZ2NSIgKjoAew4ySxGiWScsk",
       "DocDropSettleOptions [type]": "|src/analysis/engineeringPhysics.ts:interface|8K0BsxoM3mcfLGQ3JSqu-TwRhJSTPSfjbaCMkpuhFmg",
       "DocDropSettleResult [type]": "|src/analysis/engineeringPhysics.ts:interface|sn1kLYRWyDkY3UK-tpJqelOerHcTXeVODbUaXVnekAo",
@@ -2912,6 +2912,7 @@
       "alignCommand [value]": "|src/app/alignCommand.ts:const|jQQ_evCfbtyXKFzF8DGvOHb9bqlYREGHrMA8qRji3B8",
       "alignFaceBinding [value]": "|src/app/alignCommand.ts:function|R-633jsWwYxjJCn2lSTBOoFTr_4VkTpGXFMz1-AfCOA",
       "awaitingAlignTarget [value]": "|src/app/alignCommand.ts:function|37AZTHzOnBxnMzaEWXIX55OXV2oMuCrgufKJp9sh0sA",
+      "distributeCommand [value]": "|src/app/alignCommand.ts:const|jQQ_evCfbtyXKFzF8DGvOHb9bqlYREGHrMA8qRji3B8",
       "turnAbout [value]": "|src/app/alignCommand.ts:function|xLx-NaPGkYQXD_rXg5nIsGSXPGoCWTZtblgfXIsZ5RY",
       "turnOnto [value]": "|src/app/alignCommand.ts:function|hHVmhn_tuesDanuX0WlYW1qo6gtNr8j4h-XltsjhMm4"
     },
@@ -3001,7 +3002,7 @@
     },
     "@barocss/cad-model ./app/commands": {
       "Command [type]": "|src/app/commands.ts:interface|AAD7tItauCcqz670wBZ5Gpdtuv9LTsTJGFIYzOWlaXQ",
-      "Ctx [type]": "|src/app/commands.ts:interface|4lE6rjJF2gxfK6TNvKpyt95WBA9E1bD-1l1Wuq7XydE",
+      "Ctx [type]": "|src/app/commands.ts:interface|XV0FIYgV7eCc7QFGkgXYKQciUcbPezYAfelgar2cq0k",
       "EdgeSel [type]": "|src/app/commands.ts:interface|eaBFPxjawRkJX3GqmRzNZ4syDQq102IxOwzkZL2Ka-A",
       "FaceSel [type]": "|src/app/commands.ts:interface|OPIRtDbp-ey8ZAHDbjXBkHQSS0mqp69v55Wn10A87TA",
       "Field [type]": "|src/app/commands.ts:type|MJJCXPTDBYnQ1hQeb6_LfywWlgfu2zS9_1JkyHrAwhw",

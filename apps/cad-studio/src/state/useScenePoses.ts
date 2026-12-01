@@ -15,10 +15,27 @@ import type { SketchState } from '@barocss/cad-model/sketch/types';
  */
 export function useScenePoses(doc: StudioDoc, instanceBodies: ReadonlyMap<string, { key: string; sourceKey: string; inst: PartInstance; bodies: BodyResult[] }>, bodies: BodyResult[],
   jointFk: Parameters<typeof instancePoses>[2], explode: number, section: Section | null, sketch: SketchState | null, gpuSection: boolean,
-  instDrag: { id: string; drag: InstanceDrag; settling: boolean; key: string } | null, excludedInstances?: readonly string[]) {
+  instDrag: { id: string; drag: InstanceDrag; settling: boolean; key: string } | null, excludedInstances?: readonly string[], previewInstances?: readonly PartInstance[] | null) {
   const instancesPlaced = useMemo(() => (doc.instances ?? []).filter(i => !i.hidden && instanceBodies.has(i.id)).map(i => { const b = instanceBodies.get(i.id)!, p = placementOf(b.inst); return { id: i.id, bodies: b.bodies, placement: poseMatrix({ R: Float64Array.from(p.m), t: Float64Array.from(p.t) }, undefined) }; }), [doc.instances, instanceBodies]);
   // (G1: posed and exploded by a matrix per instance on its meshes, not by moved copies of them: the meshes are made once.)
-  const instancePoseMap = useMemo(() => instancePoses(bodies, instancesPlaced, jointFk, explode), [instancesPlaced, explode, bodies, jointFk]);
+  const basePoseMap = useMemo(() => instancePoses(bodies, instancesPlaced, jointFk, explode), [instancesPlaced, explode, bodies, jointFk]);
+  const instancePoseMap = useMemo(() => {
+    if (!previewInstances?.length) return basePoseMap;
+    let poses: Map<string, Float64Array> | null = null;
+    for (const inst of previewInstances) {
+      const entry = instanceBodies.get(inst.id);
+      if (!entry) continue;
+      const dx = inst.position[0] - entry.inst.position[0];
+      const dy = inst.position[1] - entry.inst.position[1];
+      const dz = inst.position[2] - entry.inst.position[2];
+      if (!dx && !dy && !dz) continue;
+      if (!poses) poses = new Map(basePoseMap);
+      const shift = poseMatrix(undefined, [dx, dy, dz]);
+      const prior = poses.get(inst.id);
+      poses.set(inst.id, prior ? multiply(shift, prior) : shift);
+    }
+    return poses ?? basePoseMap;
+  }, [basePoseMap, previewInstances, instanceBodies]);
   const cpuInstanceSection = !!section && !sketch && !gpuSection;
   // A CPU section cuts the complete displayed placement, including a live drag, in world space.
   // The clipped copy must not receive that drag a second time after its cap has been made.

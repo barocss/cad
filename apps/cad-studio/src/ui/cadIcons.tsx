@@ -160,6 +160,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-scale': <>{face('M3.5 11.5h9v9h-9z', TONE.right)}{line('M3.5 11.5h9v9h-9z')}{ghost('M3.5 3.5h17v17')}{arrow([9, 15], [19.5, 4.5])}</>,
   // A block brought down onto another's top face.
   'cad-align': <>{block(0, 0, 0, 1, 1, 0.38, { accent: i => i === 2 })}<g transform="translate(0 -6.2)">{block(0.22, 0.22, 0.38, 0.78, 0.78, 0.8)}</g>{arrow([12, 0.9], [12, 4.6])}</>,
+  // Three blocks evenly spaced between two fixed outer guides.
+  'cad-distribute': <>{ac('M3.2 3.5v17M20.8 3.5v17')}{face('M5.4 7h2.8v10H5.4z', TONE.left)}{line('M5.4 7h2.8v10H5.4z')}{face('M10.4 5.5h3.2v13h-3.2z', 0, true)}{ac('M10.4 5.5h3.2v13h-3.2z')}{face('M15.8 7h2.8v10h-2.8z', TONE.right)}{line('M15.8 7h2.8v10h-2.8z')}</>,
   // A hex head bolt: the head, the shank with cosmetic thread lines.
   'cad-fastener': <>{cylinder(0.5, 0.18, -0.95, 0.35, 0.18)}{prism([[0.12, 0.35], [0.88, 0.35], [0.88, 0.62], [0.12, 0.62]], 0.12, 0.88)}{ac('M10.6 15.4l2.8 1.4M10.6 17.6l2.8 1.4M10.6 19.8l2.8 1.4')}</>,
   // A block and its copy beside it.

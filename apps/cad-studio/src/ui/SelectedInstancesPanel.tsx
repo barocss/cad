@@ -3,8 +3,8 @@ import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import { Button } from '@/components/ui/button';
 
 /** Explicit, atomic static-assembly changes; constrained placement and mate editing stay single-owner. */
-export function SelectedInstancesPanel({ doc, instances, moveBlocked, onGround, onTranslate, onRotate, onDuplicate }: {
-  doc: StudioDoc; moveBlocked: string | null; instances: readonly PartInstance[]; onGround(on: boolean): void; onTranslate(delta: readonly number[]): boolean; onDuplicate(delta: readonly number[]): boolean; onRotate(value: {axis: 'X' | 'Y' | 'Z'; angle: number; pivot: readonly number[]}): boolean;
+export function SelectedInstancesPanel({ doc, instances, moveBlocked, onGround, onTranslate, onRotate, onDuplicate, onAlign, onDistribute }: {
+  doc: StudioDoc; moveBlocked: string | null; instances: readonly PartInstance[]; onGround(on: boolean): void; onTranslate(delta: readonly number[]): boolean; onDuplicate(delta: readonly number[]): boolean; onRotate(value: {axis: 'X' | 'Y' | 'Z'; angle: number; pivot: readonly number[]}): boolean; onAlign?(): void; onDistribute?(): void;
 }) {
   const selection = JSON.stringify(instances.map(i => i.id));
   const [draft, setDraft] = useState({ doc, selection, moveBlocked, values: ['0', '0', '0'] });
@@ -21,6 +21,8 @@ export function SelectedInstancesPanel({ doc, instances, moveBlocked, onGround, 
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
       <Button variant="ghost" disabled={fixed === instances.length} onClick={() => onGround(true)}>Fix selected in place</Button>
       <Button variant="ghost" disabled={fixed === 0} onClick={() => onGround(false)}>Unfix selected</Button>
+      {onAlign && <Button variant="ghost" disabled={!!moveBlocked || instances.length < 2} onClick={onAlign}>Align…</Button>}
+      {onDistribute && <Button variant="ghost" disabled={!!moveBlocked || instances.length < 3} onClick={onDistribute}>Distribute…</Button>}
     </div>
     <div className="card-title" style={{ marginTop: 12 }}>MOVE TOGETHER · WORLD MM</div>
     <p className="small muted">Offset free visible parts equally, keeping their relative positions. Fixed, mated, patterned, cut or jointed parts are not moved.</p>

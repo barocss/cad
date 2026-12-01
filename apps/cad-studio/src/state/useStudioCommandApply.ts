@@ -1,7 +1,7 @@
 import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { carrySelection, patchValues, type Command, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
-import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { bodyKey, prefixDoc, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Active } from '../app/commandState';
 import type { FontUpload } from '../app/fontUpload';
@@ -42,6 +42,7 @@ interface StudioCommandApplyOptions {
     claimBodies: RefObject<boolean>;
     setBodies(bodies: BodyResult[]): void;
     setPreviewBodies(bodies: BodyResult[] | null): void;
+    setPreviewInstances?(instances: readonly PartInstance[] | null): void;
     setSelection: Dispatch<SetStateAction<Selection>>;
     setDirectSel(selection: string[]): void;
     setSketch(sketch: null): void;
@@ -60,7 +61,7 @@ export function useStudioCommandApply({ command, model, view, draft }: StudioCom
   const { activeStore, activeCommand, commandApply, bearingRootCurrent, commandDoc } = command;
   const { doc, evaluated, docNow, evaluatedRef, acceptanceScope, markerNow, fresh, busy, massReady,
     canChangeDocument, commitApply, stageFeatureCandidate } = model;
-  const { commandPreview, bodies, previewBodies, claimBodies, setBodies, setPreviewBodies, setSelection,
+  const { commandPreview, bodies, previewBodies, claimBodies, setBodies, setPreviewBodies, setPreviewInstances, setSelection,
     setDirectSel, setSketch, setToast, holeCloseFocus } = view;
   const { fontUpload, hudValues, setRestart } = draft;
   const { lastTyped, handleDrag } = commandPreview;
@@ -111,11 +112,34 @@ export function useStudioCommandApply({ command, model, view, draft }: StudioCom
     if (acceptedPreview && Object.keys(next.outputs).length && (next.instances?.length ?? 0) === (active.ctx.doc.instances?.length ?? 0)) {
       // Resolve the picks against the accepted topology before installing the preview's new indices.
       const acceptedBodies = bodies;
-      if (!clearSelection) setSelection(sel => carrySelection(sel, acceptedBodies, acceptedPreview));
+      if (!clearSelection) {
+        if ((active.cmd.id === 'align' || active.cmd.id === 'distribute') && next.nodes.length > active.ctx.doc.nodes.length) {
+          const translatedKeys = new Map<string, string>();
+          for (let index = active.ctx.doc.nodes.length; index < next.nodes.length; index++) {
+            const node = next.nodes[index];
+            if (node?.kind === 'translate') {
+              translatedKeys.set(bodyKey(node.parent, next.nodes), bodyKey({ node: index, side: 'solid' }, next.nodes));
+            }
+          }
+          const previewIndex = new Map(acceptedPreview.map((body, index) => [body.key, index]));
+          setSelection(sel => {
+            if (!sel.bodies.length || sel.faces.length || sel.edges.length) return carrySelection(sel, acceptedBodies, acceptedPreview);
+            const mapped = sel.bodies.flatMap(k => {
+              const oldKey = acceptedBodies[k]?.key;
+              if (!oldKey) return [];
+              const nextIndex = previewIndex.get(translatedKeys.get(oldKey) ?? oldKey);
+              return nextIndex === undefined ? [] : [nextIndex];
+            });
+            return { ...sel, bodies: mapped };
+          });
+        } else {
+          setSelection(sel => carrySelection(sel, acceptedBodies, acceptedPreview));
+        }
+      }
       setBodies(acceptedPreview); claimBodies.current = true;
     }
     holeCloseFocus(active);
-    setActive(null); setPreviewBodies(null); setSketch(null);
+    setActive(null); setPreviewBodies(null); setPreviewInstances?.(null); setSketch(null);
   }, [activeStore, commandApply, holeCloseFocus, commitApply, previewBodies, bodies, bearingRootCurrent, commandDoc, setSketch, acceptanceScope, doc, evaluated, commandPreview.retire, stageFeatureCandidate, fresh, busy, massReady]);
   const uploadFont = useCallback(async (key: string, file: File) => {
     const captured = activeStore.get();
