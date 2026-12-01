@@ -1,6 +1,7 @@
 // Shared part-model runtime primitives, errors, geometry transforms, and Boolean helpers.
 // Extracted from part-model.ts so feature-family modules (part-band, part-finish, part-shell, part-sheet,
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
+import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
 import { BrepError, isFacetFace, nurbsOf, type Brep } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
@@ -112,12 +113,16 @@ function resolvedArray(arr: readonly unknown[], parameters: Readonly<Record<stri
 }
 
 function resolvedRecord(rec: Record<string, unknown>, parameters: Readonly<Record<string, number>>, usedParams?: Map<string, number | undefined>): unknown {
-  const keys = Object.keys(rec);
-  if (keys.length === 1 && keys[0] === 'parameter' && typeof rec.parameter === 'string') {
-    const val = Object.hasOwn(parameters, rec.parameter) ? parameters[rec.parameter] : undefined;
-    if (usedParams) usedParams.set(rec.parameter, val);
-    return val;
+  if (isCadPartDimObject(rec)) {
+    if (usedParams) {
+      for (const name of cadPartDimParameters(rec)) {
+        usedParams.set(name, Object.hasOwn(parameters, name) ? parameters[name] : undefined);
+      }
+    }
+    const val = resolveCadPartDim(rec, parameters);
+    return val === null ? undefined : val;
   }
+  const keys = Object.keys(rec);
   const out: Record<string, unknown> = {};
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];

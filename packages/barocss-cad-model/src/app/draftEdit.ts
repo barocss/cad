@@ -12,6 +12,7 @@ import {
   isDraftPullVector,
   type DraftPullValue,
 } from './draftInputs';
+import { dimNumber } from '../doc/dim';
 import { prefixDoc } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
@@ -99,7 +100,7 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
   const node = editableDraft(doc, index);
   if (!node || node.hingeEdge !== undefined) return null;
   const pull = node.pull ?? 'z', storedNeutral = node.neutral;
-  const coordinate = typeof storedNeutral === 'number' ? storedNeutral : storedNeutral && doc.parameters[storedNeutral.parameter];
+  const coordinate = storedNeutral === undefined ? undefined : dimNumber(storedNeutral, doc.parameters);
   const validPull = isDraftPull(pull) || isDraftPullVector(pull);
   if (!validPull || storedNeutral !== undefined && !Number.isFinite(coordinate)) return null;
   const customPull = isDraftPullVector(pull) ? pull : undefined;

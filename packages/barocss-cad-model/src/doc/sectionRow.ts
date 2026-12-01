@@ -1,4 +1,5 @@
 // Pure structural section-library row validator (FRc, O117), shared by frames/ and chat/features.ts.
+import { resolveDim } from './dim';
 import { isObj } from '../util/guards';
 
 type InlineFieldType = 'dim' | 'num' | 'enum:1|2';
@@ -16,7 +17,7 @@ const MEMBER_SECTION_HELP = 'a section {"kind": "rect-tube" | "round-tube" | "an
 function checkInlineField(v: unknown, t: InlineFieldType, parameters: Readonly<Record<string, number>>): string | null {
   if (t === 'enum:1|2') return v === 1 || v === 2 || v === '1' || v === '2' ? null : 'one of 1, 2';
   if (t === 'num') return typeof v === 'number' && Number.isFinite(v) ? null : 'a number';
-  const ok = typeof v === 'number' ? Number.isFinite(v) : isObj(v) && typeof v.parameter === 'string' && v.parameter in parameters;
+  const ok = resolveDim(v, parameters) !== null;
   return ok ? null : 'a number (mm) or {"parameter": name} of a defined parameter';
 }
 

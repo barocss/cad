@@ -1,5 +1,5 @@
 import { racetrackPathPattern } from '../app/profileCommands';
-import type { StudioDoc } from '../doc/types';
+import { isPlainDimRef, type StudioDoc } from '../doc/types';
 import { bodyKeyFor } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
@@ -27,8 +27,8 @@ export function racetrackBoreProposal(doc: StudioDoc, proposal: Proposal) {
     typeof sketch.radius !== 'number' || sketch.center.some((coordinate, i) =>
       typeof coordinate !== 'number' || coordinate !== hole.center[i])) return;
   const [x, y] = hole.start;
-  const axis = typeof x === 'object' && x.parameter === parameter && y === hole.center[1] ? 0
-    : typeof y === 'object' && y.parameter === parameter && x === hole.center[0] ? 1 : undefined;
+  const axis = isPlainDimRef(x) && x.parameter === parameter && y === hole.center[1] ? 0
+    : isPlainDimRef(y) && y.parameter === parameter && x === hole.center[0] ? 1 : undefined;
   if (axis === undefined) return;
   const center = hole.center[axis];
   if (typeof center !== 'number') return;

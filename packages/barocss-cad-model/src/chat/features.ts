@@ -14,7 +14,7 @@ import { type BoundConstraint3D, type V3 } from '../frames/sketch3d';
 import { boundConstraints, boundRefusal, followersOf, SKELETON_CODES } from '../frames/skeleton';
 import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, usesOf } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, type BodyRef, type GearMesh, type ModelNode } from '../doc/nodeTypes';
-import type { PartInstance, StudioDoc } from '../doc/types';
+import { resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import { offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem, textNodeProblem, textReliefNodeProblem } from '../doc/validate';
 import { BASE, mateLabel } from '../assembly/mates';
 import type { CentreRef, DimPoint, DrawingDimension } from '../doc/drawingTypes';
@@ -256,7 +256,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
 
 function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], parameters: Record<string, number>, leaves: readonly BodyRef[], ctx: CheckContext = EMPTY_CHECK_CONTEXT): string | null {
   const dimSchema = dimWithParametersSchema(parameters);
-  const dim = (x: unknown) => typeof x === 'number' ? Number.isFinite(x) : isObj(x) && typeof x.parameter === 'string' && x.parameter in parameters;
+  const dim = (x: unknown) => resolveDim(x, parameters) !== null;
   const strictDim = (x: unknown) => dimSchema.safeParse(x).success;
   const pair = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every(dim);
   const loop = (x: unknown): string | null => {
@@ -312,9 +312,8 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'frame-bends': {
       const entry = (b: unknown) => {
         if (!isObj(b) || !Number.isInteger(b.point) || (b.point as number) < 0 || !dim(b.radius) || Object.keys(b).some(k => !['point', 'radius'].includes(k))) return false;
-        if (isObj(b.radius) && Object.keys(b.radius).length !== 1) return false;
-        const value = typeof b.radius === 'number' ? b.radius : parameters[(b.radius as { parameter: string }).parameter];
-        return Number.isFinite(value) && value > 0;
+        const value = resolveDim(b.radius, parameters);
+        return value !== null && value > 0;
       };
       return Array.isArray(v) && v.length <= 256 && Array.from(v).every(entry) ? null : 'a list of {point:nonnegative index,radius:positive length or parameter}; no extra fields';
     }
@@ -345,11 +344,11 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     }
     case 'frame-corners': {
       const kinds = ['mitre', 'butt', 'cope', 'order', 'none'];
-      const resolved = (x: unknown) => typeof x === 'number' ? x : isObj(x) && typeof x.parameter === 'string' ? parameters[x.parameter] : NaN;
-      const length = (x: unknown, positive = false) => dim(x) && (typeof x === 'number' || isObj(x) && Object.keys(x).length === 1) && Number.isFinite(resolved(x)) && (positive ? resolved(x) > 0 : resolved(x) >= 0);
+      const resolved = (x: unknown) => resolveDim(x, parameters) ?? NaN;
+      const length = (x: unknown, positive = false) => dim(x) && Number.isFinite(resolved(x)) && (positive ? resolved(x) > 0 : resolved(x) >= 0);
       const notch = (x: unknown) => {
         if (!isObj(x)) return false;
-        if (x.kind === 'holesaw') return Object.keys(x).every(k => ['kind', 'diameter', 'offset'].includes(k)) && length(x.diameter, true) && (x.offset === undefined || dim(x.offset) && Number.isFinite(resolved(x.offset)) && (typeof x.offset === 'number' || isObj(x.offset) && Object.keys(x.offset).length === 1));
+        if (x.kind === 'holesaw') return Object.keys(x).every(k => ['kind', 'diameter', 'offset'].includes(k)) && length(x.diameter, true) && (x.offset === undefined || dim(x.offset) && Number.isFinite(resolved(x.offset)));
         return x.kind === 'v' && Object.keys(x).every(k => ['kind', 'depth', 'angle'].includes(k)) && length(x.depth, true) && length(x.angle, true) && resolved(x.angle) < 180;
       };
       if (!isObj(v) || Object.keys(v).some(k => !['default', 'multi', 'tee', 'at', 'gap'].includes(k))) return 'corners has default, multi, tee, gap and at only';

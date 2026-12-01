@@ -4,7 +4,7 @@ import { rotationMatrix } from '../util/rotation';
 import { bodyKeyFor, featureId, nextSerial, nodeIndexOf as nodeIndexOfLocal, withIds } from './ids';
 import { splitOutputNodesProblem } from './splitOutput';
 import {
-  emptyDoc, followsIndex, frameSegmentEnds, isSketchNode, isSolidNode, STUDIO_DOC_FIELDS,
+  dimNumber, emptyDoc, followsIndex, frameSegmentEnds, isSketchNode, isSolidNode, STUDIO_DOC_FIELDS,
   type BodyRef, type Dim, type FrameGeometryCode, type Made, type ModelFrameSegment,
   type ModelNode, type PartInstance, type SketchNode, type StudioDoc,
 } from './types';
@@ -129,7 +129,7 @@ export function withNode(doc: StudioDoc, node: ModelNode): StudioDoc {
  */
 export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectangle', scale: number): SketchNode {
   if (sketch.profile === 'band') throw docRefusal('VALUE', 'A loft top needs a plain sketch: a band sketch must be resolved first.');
-  if (/"parameter":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
+  if (/"(parameter|expr)":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
   const pts: [number, number][] = sketch.profile === 'rectangle' ? [sketch.min, sketch.max].map(p => p.map(Number) as [number, number])
     : sketch.profile === 'circle' ? [[Number(sketch.center[0]) - Number(sketch.radius), Number(sketch.center[1]) - Number(sketch.radius)], [Number(sketch.center[0]) + Number(sketch.radius), Number(sketch.center[1]) + Number(sketch.radius)]]
       : sketch.profile === 'polygon' ? sketch.points.map(p => p.map(Number) as [number, number]) : sketch.segments.map(g => g.start.map(Number) as [number, number]);
@@ -260,7 +260,7 @@ function partSketchGeometry(f: { part: string; sketch: string }, parts: readonly
 }
 
 function sketchEdges(src: Extract<ModelNode, { kind: 'sketch' }>, at: number, parameters: Readonly<Record<string, number>>): { points: [Dim, Dim, Dim][]; segments: [number, number][] } | { code: FrameGeometryCode; error: string } {
-  const v = (d: Dim) => typeof d === 'number' ? d : parameters[d.parameter] ?? NaN;
+  const v = (d: Dim) => dimNumber(d, parameters);
   let uv: [number, number][];
   if (src.profile === 'rectangle') { const [a, b] = [src.min.map(v), src.max.map(v)]; uv = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]; }
   else if (src.profile === 'polygon') uv = src.points.map(p => [v(p[0]), v(p[1])]);

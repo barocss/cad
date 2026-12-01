@@ -3,7 +3,7 @@ import { point, distinct, nativeLine, positiveSize, isHeldConstantFinishGroup, h
   validFinishGroupEdge, type HeldFinish, type Parameters } from '@barocss/cad-model/engine/heldFinishGroup';
 export { heldFinishGroupProblems, validFinishGroupEdge } from '@barocss/cad-model/engine/heldFinishGroup';
 export type { HeldFinish } from '@barocss/cad-model/engine/heldFinishGroup';
-import type { Dim, ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
+import { formatDim, resolveDim, type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DisplayEdge, Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
@@ -14,7 +14,8 @@ type Candidate = {name:string;endpoints?:ReplacementEndpoints} | {error:string};
 /** Replacement review only; preserve authored parameter names and show their current value. */
 export function heldFinishRadiusText(dim: Dim, parameters: Parameters): string {
  if(typeof dim==='number')return String(dim);
- return `${dim.parameter} (${positiveSize(dim,parameters)?String(parameters[dim.parameter]):'unavailable'})`;
+ const resolved=resolveDim(dim,parameters);
+ return `${formatDim(dim)} (${resolved!==null&&resolved>0?String(resolved):'unavailable'})`;
 }
 export function heldFinishReplaceable(node: ModelNode | undefined, parameters: Parameters = {}): node is HeldFinish & { edges: [string] } {
  if(!node?.held || (node.kind!=='fillet'&&node.kind!=='chamfer') || node.edges.length!==1)return false;

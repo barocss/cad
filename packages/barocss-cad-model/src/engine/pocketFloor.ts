@@ -1,5 +1,5 @@
 import { CadNumericPolicy, CadPartError, checkOutput, evaluateCadPart, faceGeometry, type CadPartFeature } from '@barocss/cad';
-import type { BodyRef, DocPlane, SketchNode, StudioDoc } from '../doc/types';
+import { dimNumber, type BodyRef, type DocPlane, type SketchNode, type StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 
 import type { PocketFloorBinding } from '../doc/refTypes';
@@ -21,7 +21,7 @@ function sourceTool(doc: StudioDoc, body: BodyRef, index: number, face: string) 
   if (!Number.isInteger(body.node) || body.node < 0 || body.node >= index || source?.kind !== 'difference' || source.suppressed || !ref(source.tool) || source.tool.node >= body.node) return null;
   const tool = doc.nodes[source.tool.node];
   const profile = tool?.kind === 'extrude' ? doc.nodes[tool.sketch] : undefined;
-  const height = tool?.kind === 'extrude' ? (typeof tool.height === 'number' ? tool.height : doc.parameters?.[tool.height?.parameter]) : undefined;
+  const height = tool?.kind === 'extrude' ? dimNumber(tool.height, doc.parameters) : undefined;
   if (tool?.kind !== 'extrude' || tool.suppressed || tool.draft || tool.cutDepth || !finite(height) || height <= 0
     || face !== `${featureId(doc.nodes, source.tool.node)}.bottom`
     || profile?.kind !== 'sketch' || profile.profile !== 'rectangle' || profile.association || profile.pocketFloor

@@ -1,5 +1,6 @@
 // Zod single-source primitive schemas for barocss-cad-model documents, features, and tools.
 import { z } from 'zod';
+import { isValidDimExpr, resolveDim } from '../doc/dim';
 
 export const AxisSchema = z.enum(['x', 'y', 'z']);
 export const SignedAxisSchema = z.enum(['x', 'y', 'z', '-x', '-y', '-z']);
@@ -11,15 +12,31 @@ export const NonNegativeIntSchema = z.number().int().nonnegative();
 export const PositiveIntSchema = z.number().int().positive();
 export const PatternCountSchema = z.number().int().min(2);
 
-/** A numeric dimension in mm or a named parameter binding `{ parameter: string }`. */
-export const ParameterRefSchema = z.object({ parameter: z.string().min(1) }).strict();
+/** A numeric dimension in mm, linear parameter binding `{ parameter, scale?, offset? }`, or arithmetic `{ expr }`. */
+export const ParameterRefSchema = z.union([
+  z.object({
+    parameter: z.string().min(1),
+    scale: FiniteNumberSchema.refine(n => n !== 0, 'Scale must be non-zero').optional(),
+    offset: FiniteNumberSchema.optional(),
+  }).strict(),
+  z.object({
+    expr: z.string().refine(isValidDimExpr, 'Invalid dimension expression'),
+  }).strict(),
+]);
 export const DimSchema = z.union([FiniteNumberSchema, ParameterRefSchema]);
 
-/** Build a parameter-aware Dim schema that also verifies parameter existence. */
+/** Build a parameter-aware Dim schema that also verifies parameter existence and finite resolution. */
 export function dimWithParametersSchema(parameters: Readonly<Record<string, number>>) {
   return z.union([
     FiniteNumberSchema,
-    z.object({ parameter: z.string().refine(name => Object.prototype.hasOwnProperty.call(parameters, name), 'Unknown parameter') }).strict(),
+    z.object({
+      parameter: z.string().refine(name => Object.prototype.hasOwnProperty.call(parameters, name), 'Unknown parameter'),
+      scale: FiniteNumberSchema.refine(n => n !== 0, 'Scale must be non-zero').optional(),
+      offset: FiniteNumberSchema.optional(),
+    }).strict(),
+    z.object({
+      expr: z.string().refine(expr => resolveDim({ expr }, parameters) !== null, 'Invalid or unresolvable expression'),
+    }).strict(),
   ]);
 }
 

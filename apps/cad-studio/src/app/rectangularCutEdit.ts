@@ -1,5 +1,5 @@
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
-import { featureLabel, type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { dimNumber, featureLabel, type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { featureId } from '@barocss/cad-model/engine/ids';
 import { isDefaultPlane } from '@barocss/cad-model/sketch/plane';
@@ -12,7 +12,7 @@ function rectangularExtrusion(nodes: readonly ModelNode[], index: number, parame
     || sketch.on || sketch.association || sketch.outline || sketch.regions?.length || sketch.holes?.length
     || (sketch.plane && !isDefaultPlane(sketch.plane))) return null;
 
-  const value = (dim: Dim) => typeof dim === 'number' ? dim : Object.hasOwn(parameters, dim.parameter) ? parameters[dim.parameter] : NaN;
+  const value = (dim: Dim) => dimNumber(dim, parameters);
   const z = value(node.from ?? 0), h = value(node.height);
   const min = [value(sketch.min[0]), value(sketch.min[1]), z];
   const max = [value(sketch.max[0]), value(sketch.max[1]), z + h];
@@ -42,8 +42,8 @@ export function rectangularCutEditProblem(doc: StudioDoc, draft: readonly ModelN
 
     // The original cut and its copies share Z. Confirm that at least one old cell removed material.
     const first = pattern.axis === 'x' ? 0 : 1;
-    const spacing = typeof pattern.spacing === 'number' ? pattern.spacing : parameters[pattern.spacing.parameter];
-    const spacing2 = typeof pattern.spacing2 === 'number' ? pattern.spacing2 : parameters[pattern.spacing2.parameter];
+    const spacing = dimNumber(pattern.spacing, parameters);
+    const spacing2 = dimNumber(pattern.spacing2, parameters);
     const cells = pattern.count * pattern.count2;
     if (!Number.isSafeInteger(pattern.count) || !Number.isSafeInteger(pattern.count2)
       || pattern.count < 1 || pattern.count2 < 1 || cells > CadPartLimits.copies

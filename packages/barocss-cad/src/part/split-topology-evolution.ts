@@ -1,3 +1,4 @@
+import { resolveCadPartDim } from './part-dim.js';
 import { checkBrep, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { cardinalBoxOf } from './part-box-shell.js';
 import { assertEvaluatedSnapshot, CadPartError, CadPartLimits, outputOf, reevaluate } from './part-model.js';
@@ -87,7 +88,7 @@ function inputs(snapshot: CadPartSnapshot, featureId: string) {
   if (sketchIndex < 0 || sketchIndex >= parentIndex || sketch.kind !== 'sketch' || sketch.profile !== 'rectangle'
     || sketch.holes?.length || sketch.regions?.length)
     return refuse('CAPABILITY', featureId, 'one original rectangular sketch without holes or regions is required.');
-  const at = typeof split.at === 'number' ? split.at : doc.parameters[split.at.parameter], axis = axes.indexOf(split.axis!);
+  const at = resolveCadPartDim(split.at, doc.parameters) ?? NaN, axis = axes.indexOf(split.axis!);
   const sourceSnapshot = reevaluate(snapshot, { document: { ...doc, features: doc.features.slice(0, parentIndex + 1) } });
   const operation = reevaluate(snapshot, { document: { ...doc, features: doc.features.slice(0, index + 1) } });
   const source = qualify(outputOf(sourceSnapshot, parent.id), featureId), outputIds = [`${featureId}/0`, `${featureId}/1`];

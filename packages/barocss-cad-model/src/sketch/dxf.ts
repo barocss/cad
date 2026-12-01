@@ -2,7 +2,7 @@
 // cutter or another CAD program. Each loop a closed LWPOLYLINE with its arcs as bulges (a lone circle a
 // CIRCLE): the outer loop and the regions on PROFILE, holes on HOLES, construction shapes on CONSTRUCTION.
 import { writeDxf, type DxfDocument, type DxfEntity, type DxfVersion, type DxfWriteResult, type DxfXY } from '@barocss/cad';
-import type { Dim, LoopSegment, SketchNode } from '../doc/types';
+import { formatDim, resolveDim, type Dim, type LoopSegment, type SketchNode } from '../doc/types';
 import { slotSegments, type P2 } from './profile';
 import type { SketchShape } from './types';
 import { refusal } from '../engine/refusal';
@@ -21,8 +21,8 @@ const LINETYPES = [{ name: 'BC_CONSTRUCTION', description: 'Construction _ _ _ (
 
 function value(d: Dim, parameters: Readonly<Record<string, number>>): number {
   if (typeof d === 'number') return d;
-  const v = parameters[d.parameter];
-  if (typeof v !== 'number' || !Number.isFinite(v)) throw refusal('SKETCH_PARAMETER', `The sketch uses the parameter “${d.parameter}”, which has no value.`);
+  const v = resolveDim(d, parameters);
+  if (v === null) throw refusal('SKETCH_PARAMETER', `The sketch uses the parameter “${formatDim(d)}”, which has no value.`);
   return v;
 }
 const point = (p: readonly [Dim, Dim], parameters: Readonly<Record<string, number>>): DxfXY => [value(p[0], parameters), value(p[1], parameters)];

@@ -1,6 +1,6 @@
 // Human-readable UI labels for CAD feature nodes, shapes, planes, and frame sections.
 import { bevelSpiral, bevelTeeth, frameSegmentCount, wormOf } from './graph';
-import type { Dim, Made, MemberSection, ModelNode } from './types';
+import { formatDim, isDimLinear, type Dim, type Made, type MemberSection, type ModelNode } from './types';
 
 export const fmt = (v: number) => Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
 
@@ -72,7 +72,8 @@ function memberLength(node: Extract<ModelNode, { kind: 'frame-member' }>): strin
 }
 
 export function featureLabel(node: ModelNode, index: number, nodes: readonly ModelNode[]): string {
-  const n = (v: Dim) => typeof v === 'number' ? fmt(v) : v.parameter;
+  const n = (v: Dim) => formatDim(v, fmt);
+  const dia = (r: Dim) => typeof r === 'number' ? fmt(r * 2) : isDimLinear(r) && Math.abs((r.scale ?? 1) - 0.5) <= 1e-12 && !r.offset ? r.parameter : formatDim(r, fmt);
   if ('made' in node && node.made) return shapeLabel(node.made);
   switch (node.kind) {
     case 'text': return `Text · ${node.text}`;
@@ -96,8 +97,8 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'delete-face': return node.sigs?.[node.faces[0]]?.k === 'plane'
       ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
       : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';
-    case 'blind-drill-hole': return `Blind drill Ø${typeof node.radius === 'number' ? fmt(node.radius * 2) : node.radius.parameter}`;
-    case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${typeof node.radius === 'number' ? fmt(node.radius * 2) : node.radius.parameter}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
+    case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}`;
+    case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${dia(node.radius)}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;
     case 'draft': return node.hingeEdge === undefined ? `Draft ${fmt(node.angle)}° × ${node.faces.length}` : `Pivot face ${fmt(node.angle)}°`;
     case 'full-round': return `Full round × ${node.faces.length}`;
@@ -146,7 +147,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'split': return node.normal ? `Split ${planeText(node.normal)} = ${n(node.at)}` : `Split ${node.axis.toUpperCase()}=${n(node.at)}`;
     case 'separate': return 'Separate pieces';
     case 'decimate': return `Simplify mesh ${node.triangles !== undefined ? `to ${node.triangles.toLocaleString('en-US')} triangles` : node.ratio !== undefined ? `to ${+(100 * node.ratio).toPrecision(3)}%` : `within ${fmt(node.maxError ?? 0)} mm`}`;
-    case 'shell': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${node.thickness.parameter}`;
+    case 'shell': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${n(node.thickness)}`;
     case 'shell-walls': return 'Shell · Per face';
     case 'import': return `Import ${node.name}`;
     case 'mesh': return `Mesh ${node.name}`;
@@ -178,11 +179,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'belt': return `${node.row} on features ${node.wheels[0] + 1} and ${node.wheels[1] + 1}`;
     case 'coupling': return `Coupling ${node.row}`;
     case 'cam': { const top = Math.max(...node.segments.map(g => g.to ?? 0)), osc = node.motion === 'oscillating'; return `Cam for ${osc ? 'an oscillating' : 'a'} ${node.follower === 'flat' ? 'flat-faced' : 'roller'} follower, base R${fmt(node.base)}, ${osc ? `swing ${fmt(top)}°` : `lift ${fmt(top)}`}`; }
-    case 'worm-wheel': return `Throated worm wheel m_x${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${node.teeth}`;
+    case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
-    case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }
-    case 'internal-gear': return `${node.helixAngle ? 'Helical internal gear mn' : 'Internal gear m'}${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${node.teeth}`;
-    case 'gear': return `${node.helixAngle || (node.mesh && nodes && helical(nodes, node.mesh.gear)) ? 'Helical gear mn' : 'Spur gear m'}${typeof node.module === 'number' ? fmt(node.module) : node.module.parameter} z${node.teeth}`;
+    case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }
+    case 'internal-gear': return `${node.helixAngle ? 'Helical internal gear mn' : 'Internal gear m'}${n(node.module)} z${node.teeth}`;
+    case 'gear': return `${node.helixAngle || (node.mesh && nodes && helical(nodes, node.mesh.gear)) ? 'Helical gear mn' : 'Spur gear m'}${n(node.module)} z${node.teeth}`;
     case 'thread': return node.hex?.internal ? `Nut M${fmt(node.diameter)}×${fmt(node.pitch)}` : `${node.hex ? 'Bolt' : 'Threaded rod'} M${fmt(node.diameter)}×${fmt(node.pitch)} × ${fmt(node.length ?? 0)}`;
     case 'loft': {
       const twoRuled = node.sections.length === 2 && !Object.hasOwn(node, 'guide') && !Object.hasOwn(node, 'guides')

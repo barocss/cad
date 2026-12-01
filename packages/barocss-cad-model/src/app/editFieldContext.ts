@@ -1,6 +1,6 @@
 // Pure per-invocation parameter resolution context and immutable tree helpers for editFields.
 import type { EditField, Nodes } from '../doc/editFieldTypes';
-import type { Dim, ModelNode, StudioDoc } from '../doc/types';
+import { dimParameterNames, resolveDim, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
 import type { BearingAssemblyContext } from '../engine/bearingContext';
 import type { StudioFits } from '../engine/fits';
 
@@ -23,9 +23,14 @@ export function createDimContext(params: Readonly<Record<string, number>> | null
     seen,
     num(v: Dim | undefined): number {
       if (typeof v === 'number') return v;
-      if (v && params && v.parameter in params) {
-        seen.push(v.parameter);
-        return params[v.parameter];
+      if (v && params) {
+        const resolved = resolveDim(v, params);
+        if (resolved !== null) {
+          for (const name of dimParameterNames(v)) {
+            if (!seen.includes(name)) seen.push(name);
+          }
+          return resolved;
+        }
       }
       return NaN;
     },
@@ -49,7 +54,7 @@ export type RawNumberField = {
   get(nodes: Nodes, ctx?: DimContext): number;
   set(nodes: Nodes, value: number, ctx?: DimContext): ModelNode[];
   param?(nodes: Nodes): string | null;
-  bind?(nodes: Nodes, name: string): ModelNode[] | null;
+  bind?(nodes: Nodes, name: string, optionScale?: number): ModelNode[] | null;
 };
 
 export type RawEditField = RawNumberField | Exclude<EditField, { kind: 'number' }>;
@@ -98,6 +103,7 @@ export function changedLeaf(a: unknown, b: unknown, path: (string | number)[] = 
   if (!b || typeof b !== 'object' || !a || typeof a !== 'object') return 'many';
   let found: (string | number)[] | null = null;
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (k === 'made' && 'kind' in a && 'kind' in b) continue;
     if (k === 'outline' && (a as { kind?: string; profile?: string }).kind === 'sketch' && (b as { kind?: string; profile?: string }).kind === 'sketch'
       && (a as { profile?: string }).profile === 'rectangle' && (b as { profile?: string }).profile === 'rectangle') continue;
     const r = changedLeaf((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], [...path, Array.isArray(b) ? Number(k) : k]);

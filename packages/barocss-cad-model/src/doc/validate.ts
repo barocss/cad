@@ -1,6 +1,6 @@
 // Acceptance validators for text, band-surface, cylindrical-wrap, rectangular/linear feature patterns, and direct face edits.
 import { leafBodies } from './graph';
-import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, type BodyRef, type ModelNode } from './types';
+import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, resolveDim, type BodyRef, type ModelNode } from './types';
 import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
 
 export * from './validateFaceEdits';
@@ -169,8 +169,8 @@ export function rectangularFeaturePatternProblem(node: Record<string, unknown>, 
   const count = node.count, count2 = node.count2;
   if (typeof count !== 'number' || typeof count2 !== 'number' || !Number.isSafeInteger(count) || !Number.isSafeInteger(count2) || count < 1 || count2 < 1 || count > 64 || count2 > 64 || !Number.isSafeInteger(count * count2) || count * count2 > 64) return '[VALUE] Rectangular cut pattern counts must be whole numbers from 1 to 64, with product at most 64 including the original cut.';
   for (const key of ['spacing', 'spacing2']) {
-    const dim = node[key], value = typeof dim === 'number' ? dim : textRecord(dim) && typeof dim.parameter === 'string' && Object.keys(dim).length === 1 ? parameters[dim.parameter] : undefined;
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 10000) return `[VALUE] Rectangular cut pattern ${key} must be positive and at most 10000.`;
+    const value = resolveDim(node[key], parameters);
+    if (value === null || value <= 0 || value > 10000) return `[VALUE] Rectangular cut pattern ${key} must be positive and at most 10000.`;
   }
   const parent = node.parent;
   if (!textRecord(parent) || !Number.isInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) return '[BAD_REFERENCE] Rectangular cut pattern needs a solid difference reference.';
@@ -215,9 +215,8 @@ export function priorLinearFeaturePatternProblem(node: Record<string, unknown>, 
   if (node.axis !== 'x' && node.axis !== 'y') return '[VALUE] An earlier Linear cut pattern source needs direction X or Y.';
   if (typeof node.count !== 'number' || !Number.isSafeInteger(node.count) || node.count < 2 || node.count > 64)
     return '[VALUE] Linear cut pattern count must be a whole number from 2 to 64 including the original cut.';
-  const dim = node.spacing;
-  const spacing = typeof dim === 'number' ? dim : textRecord(dim) && typeof dim.parameter === 'string' && Object.keys(dim).length === 1 ? parameters[dim.parameter] : undefined;
-  if (typeof spacing !== 'number' || !Number.isFinite(spacing) || spacing === 0 || Math.abs(spacing) > 10000)
+  const spacing = resolveDim(node.spacing, parameters);
+  if (spacing === null || spacing === 0 || Math.abs(spacing) > 10000)
     return '[VALUE] Linear cut pattern spacing must be nonzero with magnitude at most 10000.';
   const parent = node.parent;
   if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side') ||

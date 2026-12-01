@@ -43,8 +43,9 @@ import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-sectio
 import type { Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
+import type { CadPartDim, CadPartDimExpr, CadPartDimLinear } from './part-dim.js';
 
-export type CadPartDim = number | { readonly parameter: string };
+export type { CadPartDim, CadPartDimExpr, CadPartDimLinear };
 export type ThickenMode = 'sampled' | 'exact-planar' | 'exact-cylinder';
 export type CadPartAxis = 'x' | 'y' | 'z';
 export type CadPartPoint2 = readonly [CadPartDim, CadPartDim];

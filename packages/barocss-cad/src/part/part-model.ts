@@ -1,3 +1,4 @@
+import { cadPartDimParameters, isCadPartDimExpr, isCadPartDimLinear, resolveCadPartDim } from './part-dim.js';
 // The B-rep part model (brep-core step 6): an authored feature list evaluated entirely on the shared
 // B-rep. Every output is one B-rep with persistent face and edge names; there are no per-family body
 // types and no fixed node, Boolean or finishing-operation counts.
@@ -242,7 +243,19 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     const fail = (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic): never => { throw new CadPartError(code, at, detail, undefined, diagnostic); };
     const dim = (v: CadPartDim | undefined, what: string, positive = false): number => {
       let x: unknown = v;
-      if (isRecord(v)) { const name = (v as { parameter: unknown }).parameter; if (typeof name !== 'string' || !Object.hasOwn(doc.parameters, name)) fail('PARAMETER', `${what}: unknown parameter ${String(name)}`); x = doc.parameters[name as string]; }
+      if (isRecord(v)) {
+        if (isCadPartDimLinear(v)) {
+          if (!Object.hasOwn(doc.parameters, v.parameter)) fail('PARAMETER', `${what}: unknown parameter ${v.parameter}`);
+          x = resolveCadPartDim(v, doc.parameters);
+        } else if (isCadPartDimExpr(v)) {
+          const missing = cadPartDimParameters(v).find(name => !Object.hasOwn(doc.parameters, name));
+          if (missing) fail('PARAMETER', `${what}: unknown parameter ${missing}`);
+          x = resolveCadPartDim(v, doc.parameters);
+        } else {
+          const name = (v as { parameter: unknown }).parameter;
+          fail('PARAMETER', `${what}: unknown parameter ${String(name)}`);
+        }
+      }
       if (typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > CadPartLimits.length) fail('PARAMETER', `${what} must be a finite length within ±10000 mm`);
       if (positive && !((x as number) > 0)) fail('PARAMETER', `${what} must be positive`);
       return x as number;

@@ -3,7 +3,7 @@
 // "Ø6.6 THRU  CBORE Ø11 × 6.5 DEEP", "Ø6.6 THRU  CSK Ø13 × 90°". Characters the PDF's fonts show.
 import type { ProjectedEdge } from '@barocss/cad';
 import { placedDoc } from '../engine/placedDoc';
-import type { ModelNode, StudioDoc } from '../doc/types';
+import { resolveDim, type ModelNode, type StudioDoc } from '../doc/types';
 import { nodeIndexOf } from '../doc/ids';
 import { holeCalloutGroups, holeCalloutKey, holesOf } from './holeCircles';
 import type { DrawingDimension, DrawingViews, ViewId } from './types';
@@ -16,13 +16,9 @@ const n = (v: unknown) => typeof v === 'number' ? Math.round(v * 1000) / 1000 : 
 const same = (a: readonly unknown[], b: readonly unknown[]) => n(a[0]) === n(b[0]) && n(a[1]) === n(b[1]);
 
 function lengthOf(value: unknown, parameters: Readonly<Record<string, number>>): number | null {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const key = (value as { parameter?: unknown }).parameter;
-    if (typeof key !== 'string' || !Object.hasOwn(parameters, key)) return null;
-    value = parameters[key];
-  }
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return value;
+  const resolved = resolveDim(value, parameters);
+  if (resolved === null || resolved <= 0) return null;
+  return resolved;
 }
 const holeSide = /^(.*?)(n\d+)(_p\d+)?\.side\d+/;
 const holeBottom = /^(.*?)(n\d+)(_p\d+)?\.bottom$/;

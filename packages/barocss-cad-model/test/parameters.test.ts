@@ -12,12 +12,16 @@ test('parameters: a feature value bound to a parameter reads its value; the part
   const bound = height.bind(doc.nodes, 'H')!;
   assert.deepEqual((bound[1] as { height: unknown }).height, { parameter: 'H' });
   assert.equal(height.get(bound), 15); assert.equal(height.param(bound), 'H');
-  // The width of the sketch (its far corner) takes W; the hole's diameter (stored as a radius) cannot.
+  // The width of the sketch (its far corner) takes W; the hole's diameter binds as a linear scaled radius (`scale: 0.5`).
   const width = editFields(bound, 1, doc.parameters).find(f => f.label.endsWith('Width')) as BindableField;
   const both = width.bind(bound, 'W')!;
   assert.ok(both, 'width binds');
   const dia = editFields(both, 2, doc.parameters).find(f => f.key === 'dia') as BindableField;
-  assert.equal(dia.bind(both, 'H'), null);
+  const withDia = dia.bind(both, 'H')!;
+  assert.ok(withDia, 'hole diameter binds linearly to radius');
+  assert.deepEqual((withDia[2] as { radius: unknown }).radius, { parameter: 'H', scale: 0.5 });
+  assert.equal(dia.get(withDia), 15);
+  assert.equal(dia.param(withDia), 'H');
   // Typing a number unbinds.
   assert.equal(height.param(height.set(both, 9)), null);
   // The kernel evaluates with the parameters; a new value changes the part.

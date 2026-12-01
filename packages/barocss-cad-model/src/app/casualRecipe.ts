@@ -38,7 +38,7 @@ export function compileCasualRecipe(source: string): Result {
   const parameters = new Map<string, number>(), names = new Set<string>();
   const declarations = new Map<string, Declaration>();
   const used = (feature: string, fields: Value[]) => {
-    for (const field of fields) if (typeof field.native !== 'number') declarations.get(field.native.parameter)?.uses.add(feature);
+    for (const field of fields) if (typeof field.native !== 'number' && 'parameter' in field.native) declarations.get(field.native.parameter)?.uses.add(feature);
   };
   const holes: Hole[] = [], nodes: ModelNode[] = [], resolvedDiameters: string[] = [];
   let base: { name: string; w: number; d: number } | undefined;
@@ -76,7 +76,7 @@ export function compileCasualRecipe(source: string): Result {
       const nativeId = stableHoleId(m[1]);
       if (typeof d.native !== 'number') resolvedDiameters.push(m[1]);
       nodes.push({ id:nativeId, kind:'hole', parent:{ node:nodes.length-1, side:'solid' }, center:[x.native,y.native], radius, axis:'z' });
-      names.add(m[1]); holes.push({ name:m[1], id:nativeId, x:x.value, y:y.value, diameter:d.value, ...(typeof d.native !== 'number' ? { diameterParam:d.native.parameter } : {}) });
+      names.add(m[1]); holes.push({ name:m[1], id:nativeId, x:x.value, y:y.value, diameter:d.value, ...(typeof d.native !== 'number' && 'parameter' in d.native ? { diameterParam:d.native.parameter } : {}) });
     } else if ((m = output.exec(code))) {
       if (!base || base.name !== m[1]) return bad(line, 'output에서 위에서 정의한 판을 선택하세요.');
       ended = true;

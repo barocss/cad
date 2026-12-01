@@ -32,7 +32,7 @@ import { mirrorCage, sprocketPitchDiameter, timingPitchDiameter } from '@barocss
 import type { BendTable, BeadSharedComponent, CadPartDocument, CadPartFeature, CadPartFrameOverride, CadPartNameSignature, CadPartSection } from '@barocss/cad';
 import type { Sig } from './references';
 import { frameGeometry, bevelSpiral, prefixDoc } from '../doc/graph';
-import { holeCentres, type TextNode, type TextReliefNode, type DocPlane, type Dim, type SketchNode, type BodyRef, type FrameOverride, type InlineSection, type MemberSection, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
+import { dimNumber, dimParameterNames, formatDim, holeCentres, isDimLinear, resolveDimTree, type TextNode, type TextReliefNode, type DocPlane, type Dim, type SketchNode, type BodyRef, type FrameOverride, type InlineSection, type MemberSection, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { rectangularPatternDocumentProblem, textDocumentProblem, textNodeProblem, textReliefNodeProblem } from '../doc/validate';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
@@ -391,7 +391,22 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
   }
 }
 
-function textValue(value: Dim): number { return typeof value === 'number' ? value : params[value.parameter]; }
+function textValue(value: Dim): number { return dimNumber(value, params); }
+
+function resolveFeatureDims(feature: CadPartFeature): CadPartFeature {
+  return resolveDimTree(feature, params, {
+    keepPlainRefs: true,
+    onUnresolved: v => {
+      if (isDimLinear(v)) {
+        if (!Object.hasOwn(params, v.parameter)) throw refusal('PARAMETER_UNKNOWN', `unknown parameter ${v.parameter}`);
+        throw refusal('VALUE', `dimension ${formatDim(v)} does not resolve to a finite length`);
+      }
+      const missing = dimParameterNames(v).find(name => !Object.hasOwn(params, name));
+      if (missing) throw refusal('PARAMETER_UNKNOWN', `unknown parameter ${missing}`);
+      throw refusal('VALUE', `expression ${JSON.stringify(v.expr)} does not resolve to a finite length`);
+    },
+  }) as CadPartFeature;
+}
 function textSnap(point: [number, number, number]): [number, number, number] {
   const out: [number, number, number] = [0, 0, 0];
   for (let i = 0; i < 3; i++) out[i] = Math.abs(point[i]) < 1e-12 ? 0 : Math.abs(Math.abs(point[i]) - 1) < 1e-12 ? Math.sign(point[i]) : point[i];
@@ -511,9 +526,9 @@ function checkTextExpansion(features: readonly CadPartFeature[]): void {
 function featuresOf(node: ModelNode, index: number, available: number = CadPartLimits.features): CadPartFeature[] {
   if (node.kind === 'text') return textFeatures(node, index, available);
   if (node.kind === 'text-relief') return textReliefFeatures(node, index, available);
-  if (node.kind === 'library') return [...node.features, ...placementOf(node), featureOf(node, index, current)];
-  if (node.kind !== 'hole' || !node.pattern || node.pattern.count <= 1) return [featureOf(node, index, current)];
-  const centres = holeCentres(node.center.map(Number), node.pattern), base = featureOf(node, index, current) as CadPartFeature & { target: string };
+  if (node.kind === 'library') return [...node.features, ...placementOf(node), resolveFeatureDims(featureOf(node, index, current))];
+  if (node.kind !== 'hole' || !node.pattern || node.pattern.count <= 1) return [resolveFeatureDims(featureOf(node, index, current))];
+  const centres = holeCentres(node.center.map(v => dimNumber(v, params)), node.pattern), base = resolveFeatureDims(featureOf(node, index, current)) as CadPartFeature & { target: string };
   // (A hole's copies: `base` is a hole; the cast keeps the spread from widening over other kinds with a target and a centre.)
   return centres.map((center, j) => ({ ...base, id: j === centres.length - 1 ? id(index) : `${id(index)}_p${j}`, center, target: j === 0 ? base.target : `${id(index)}_p${j - 1}` }) as CadPartFeature);
 }
@@ -784,7 +799,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     }
     if (node.kind === 'rib' && !node.suppressed && Object.hasOwn(node, 'sigs')) {
       const corners = resolveAttachedRib(doc, node, i, features);
-      features.push(featureOf({ ...node, ...corners }, i));
+      features.push(resolveFeatureDims(featureOf({ ...node, ...corners }, i)));
       return;
     }
     // Active cut patterns, ribs and reliefs must reach kernel source admission even when their parent is gone.

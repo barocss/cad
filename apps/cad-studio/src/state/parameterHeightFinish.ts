@@ -1,4 +1,4 @@
-import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { isPlainDimRef, prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
 import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { isRectangleFinishHeightResize, proveRectangleFinishResize } from './rectangleFinishResize';
@@ -16,7 +16,7 @@ function positiveFinish(dim: unknown, doc: StudioDoc): boolean {
  const key = (dim as { parameter: unknown }).parameter, ex = doc.nodes[1];
  // The changed Height parameter must have no second dimensional consumer.
  return typeof key === 'string' && Object.hasOwn(doc.parameters, key) && positive(doc.parameters[key])
-  && ex?.kind === 'extrude' && typeof ex.height === 'object' && ex.height !== null && key !== ex.height.parameter;
+  && ex?.kind === 'extrude' && isPlainDimRef(ex.height) && key !== ex.height.parameter;
 }
 const allowed = new Set(['format', 'schema', 'units', 'nextId', 'parameters', 'nodes', 'outputs']);
 function supported(doc: StudioDoc): boolean {
@@ -36,7 +36,7 @@ function proofCopies(before: StudioDoc, next: StudioDoc): [StudioDoc, StudioDoc]
  if (!same(rest(before), rest(next))) return null;
  const ex = before.nodes[1]; if (ex.kind !== 'extrude') return null;
  const binding = ex.height;
- if (!binding || typeof binding !== 'object' || Array.isArray(binding) || Object.keys(binding).length !== 1 || !Object.hasOwn(binding, 'parameter') || typeof binding.parameter !== 'string') return null;
+ if (!isPlainDimRef(binding)) return null;
  const key = binding.parameter, keys = Object.keys(before.parameters);
  if (!Object.hasOwn(before.parameters, key) || !Object.hasOwn(next.parameters, key) || keys.length !== Object.keys(next.parameters).length
   || !keys.every(k => Object.hasOwn(next.parameters, k) && (k === key || same(before.parameters[k], next.parameters[k])))) return null;

@@ -1,7 +1,6 @@
 // A finished sketch node back as sketcher shapes, to edit it in place: the main profile as the current
 // shape (its kept outline with all constraints when it has one), more regions and holes beside it.
-import type { LoopSegment, SketchBand, SketchNode, SketchOutline } from '../doc/types';
-import { NODE_EXTRA_FIELDS } from '../doc/types';
+import { dimParameterNames, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOutline } from '../doc/types';
 import type { SketchShape } from './types';
 import { slotSegments, type P2 } from './profile';
 import { rulesWithoutCircle, type Polygon } from './rules';
@@ -27,7 +26,7 @@ export function replaceSketchProfile(old: SketchNode, next: SketchNode): SketchN
     if (from[key] !== undefined) out[key] = from[key];
   return out as unknown as SketchNode;
 }
-const isRef = (v: unknown): v is { parameter: string } => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 1 && typeof (v as { parameter?: unknown }).parameter === 'string';
+const isRef = (v: unknown): v is DimLinear | DimExpr => isDimObject(v);
 
 function withoutOutlineHints(node: SketchNode): SketchNode {
   if (!Object.hasOwn(node, 'regionLengths') && !Object.hasOwn(node, 'holeOutlines')
@@ -39,14 +38,21 @@ function withoutOutlineHints(node: SketchNode): SketchNode {
   return geometry;
 }
 
-/** The sketch node with every `{ parameter }` reference replaced by its value now; a missing or non-finite parameter is refused. */
+/** The sketch node with every parameterized `Dim` reference/expression replaced by its value now; a missing or non-finite parameter is refused. */
 export function resolveSketchDims(node: SketchNode, params: Params = {}): SketchNode {
   const walk = (v: unknown): unknown => {
     if (isRef(v)) {
-      const x = Object.hasOwn(params, v.parameter) ? params[v.parameter] : undefined;
-      if (typeof x !== 'number') throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${v.parameter}, which this document does not have`);
-      if (!Number.isFinite(x)) throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${v.parameter}, which has no finite value`);
-      return x;
+      const resolved = resolveDim(v, params);
+      if (resolved !== null) return resolved;
+      if (isDimLinear(v)) {
+        const x = Object.hasOwn(params, v.parameter) ? params[v.parameter] : undefined;
+        if (typeof x !== 'number') throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${v.parameter}, which this document does not have`);
+        throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${v.parameter}, which has no finite value`);
+      }
+      const names = dimParameterNames(v);
+      const missing = names.find(name => !Object.hasOwn(params, name));
+      if (missing) throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${missing}, which this document does not have`);
+      throw refusal('PARAMETER_UNKNOWN', `the sketch uses expression ${JSON.stringify(v.expr)}, which has no finite value`);
     }
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
@@ -126,7 +132,7 @@ const named = (s: Slot) => s.named === true || s.sig === 'rectangle' || s.sig ==
 const sameLoop = (a: Slot, b: Slot) => a.sig === b.sig && a.leaves.every((x, i) => isRef(x) || (typeof x === 'number' && typeof b.leaves[i] === 'number' && SAME(x, b.leaves[i] as number)));
 const hasRef = (v: unknown): boolean => isRef(v) || (Array.isArray(v) ? v.some(hasRef) : !!v && typeof v === 'object' && Object.values(v).some(hasRef));
 /** Every reference in `v`, deep (the stored node's, wherever it is kept). */
-const refsIn = (v: unknown): { parameter: string }[] => isRef(v) ? [v] : Array.isArray(v) ? v.flatMap(refsIn) : v && typeof v === 'object' ? Object.values(v).flatMap(refsIn) : [];
+const refsIn = (v: unknown): (DimLinear | DimExpr)[] => isRef(v) ? [v] : Array.isArray(v) ? v.flatMap(refsIn) : v && typeof v === 'object' ? Object.values(v).flatMap(refsIn) : [];
 
 /**
  * The new node with `{ parameter }` restored where a loop of the stored node is still the same loop (same form and size,
@@ -139,7 +145,12 @@ const refsIn = (v: unknown): { parameter: string }[] => isRef(v) ? [v] : Array.i
 export function rebindDims(stored: SketchNode, next: SketchNode, params: Params = {}): { node: SketchNode; dropped: string[] } {
   const kept = new Set<unknown>();
   const walk = (a: unknown, b: unknown): unknown => {
-    if (isRef(a)) { const ok = typeof b === 'number' && Object.hasOwn(params, a.parameter) && SAME(params[a.parameter], b); if (ok) kept.add(a); return ok ? a : b; }
+    if (isRef(a)) {
+      const resolved = resolveDim(a, params);
+      const ok = typeof b === 'number' && resolved !== null && SAME(resolved, b);
+      if (ok) kept.add(a);
+      return ok ? a : b;
+    }
     // (Paired loops have the same form and size, so `a` has a value wherever `b` does.)
     if (Array.isArray(b)) return Array.isArray(a) ? b.map((x, i) => walk(a[i], x)) : b;
     if (b && typeof b === 'object' && a && typeof a === 'object' && !Array.isArray(a)) return Object.fromEntries(Object.entries(b).map(([k, x]) => [k, walk((a as Record<string, unknown>)[k], x)]));
@@ -154,7 +165,7 @@ export function rebindDims(stored: SketchNode, next: SketchNode, params: Params 
     const [o] = old.splice(i, 1);
     n.put(out, walk(o.value, n.value));
   }
-  const dropped = [...new Set(refsIn(withoutOutlineHints(stored)).filter(r => !kept.has(r)).map(r => r.parameter))];
+  const dropped = [...new Set(refsIn(withoutOutlineHints(stored)).filter(r => !kept.has(r)).flatMap(r => dimParameterNames(r)))];
   return { node: out as unknown as SketchNode, dropped };
 }
 

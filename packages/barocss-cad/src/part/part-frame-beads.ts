@@ -1,3 +1,4 @@
+import { resolveCadPartDim } from './part-dim.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { loopPerimeter, type BeadJointRef, type BeadReport, type BeadSharedComponent, type BeadSharedSeam } from '../frame-sheet/frame-weldment.js';
 import { BrepError, mergeBreps, nurbsOf, type Brep } from '../brep/brep-core.js';
@@ -187,10 +188,11 @@ type BeadEndGeometry = { readonly edges: readonly Brep['edges'][number][]; reado
 type BeadCandidate = { readonly feature: EndpointBead; readonly joint: BeadJointRef; readonly part?: Part; readonly end?: BeadEndGeometry; readonly leg?: number; readonly nominal?: Part; readonly error?: CadPartError };
 type SharedBeadPair = { readonly a: number; readonly b: number; readonly runs: readonly (readonly [Point, Point])[]; readonly overlap?: Brep; readonly uncertain: boolean };
 function beadDimension(v: unknown, parameters: Readonly<Record<string, number>>, at: string): number {
-  let x = v;
+  let x: unknown = v;
   if (isRecord(v)) {
-    if (typeof v.parameter !== 'string' || !Object.hasOwn(parameters, v.parameter)) throw new CadPartError('PARAMETER', at, 'leg: unknown parameter');
-    x = parameters[v.parameter];
+    const resolved = resolveCadPartDim(v, parameters);
+    if (resolved === null) throw new CadPartError('PARAMETER', at, 'leg: unknown parameter');
+    x = resolved;
   }
   if (typeof x !== 'number' || !Number.isFinite(x) || !(x > 0) || x > CadPartLimits.length) throw new CadPartError('PARAMETER', at, 'leg must be a finite positive length within 10000 mm');
   return x;

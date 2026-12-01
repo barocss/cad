@@ -90,10 +90,10 @@ test('the refusals are typed: unknown, misnamed and unbindable parameters, and w
     ['PARAMETER_NAME', () => part().parameter('2nd', 1)],
     ['PARAMETER_UNKNOWN', () => plate().withParameters({ H: 1 })],
     ['VALUE', () => plate().withParameters({ W: Number.NaN })],
-    // (A box whose width doesn't start at 0: the sketch holds x + w, two numbers — the ƒ editor can't bind it either.)
-    ['PARAMETER_UNBINDABLE', () => part().parameter('W', 10).box({ w: param('W'), d: 10, h: 10, x: 5 })],
-    // (A hole's diameter, stored as a radius: its options that bind are x and y.)
-    ['PARAMETER_UNBINDABLE', () => part().parameter('D', 4).box({ w: 10, d: 10, h: 10 }).hole(b => b.faces().facing('+z'), { d: param('D'), x: 5, y: 5 })],
+    // (A box's origin x moves two leaves: min[0] and max[0] — not bindable as a single leaf.)
+    ['PARAMETER_UNBINDABLE', () => part().parameter('X', 5).box({ w: 10, d: 10, h: 10, x: param('X') })],
+    // (A through hole has no depth field to bind.)
+    ['PARAMETER_UNBINDABLE', () => part().parameter('D', 4).box({ w: 10, d: 10, h: 10 }).hole(b => b.faces().facing('+z'), { type: 'through', d: 4, x: 5, y: 5, depth: param('D') })],
     ['FEATURE_UNKNOWN', () => plate().suppressed('n9')],
     ['UNAVAILABLE', () => plate().suppressed('n0')],
   ];
@@ -102,6 +102,6 @@ test('the refusals are typed: unknown, misnamed and unbindable parameters, and w
     assert.ok(e instanceof BarocssError, `${code}: ${String(e)}`);
     assert.equal(e.code, code, e.message);
   }
-  const hole = refusal(cases[5][1]) as BarocssError;
-  assert.match(hole.message, /x, y/);
+  const boxX = refusal(cases[4][1]) as BarocssError;
+  assert.match(boxX.message, /w, d, h/);
 });
