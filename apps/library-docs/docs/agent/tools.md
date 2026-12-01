@@ -209,4 +209,6 @@ system prompt. A test fails if it grows past that, so the detail stays behind `d
 These tables are generated from the contract's source (`chat/groups.ts`), and the docs check fails if they fall
 behind it.
 
+<TableFilterBar placeholder="Filter 132 agent actions (e.g. fillet, render, robot, drawing, propose)…" item-label="actions" />
+
 <!--@include: ./_tools.md-->

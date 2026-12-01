@@ -1,6 +1,12 @@
 # BaroCSS CAD
 
-BaroCSS CAD is a TypeScript CAD system for designing editable parts, reviewing geometry, and working with AI agents. It includes a native B-rep and NURBS kernel, a browser-based Studio, a separate Casual Studio, a standalone Viewer, and libraries for embedding CAD in other applications.
+**Cursor for Hardware** — a pure-TypeScript B-rep & NURBS CAD system for designing manufacturable parts, reviewing 3D/2D diffs, and building with AI agents right in the browser (**zero WASM**).
+
+It includes:
+- **CAD Studio** (`apps/cad-studio`) — 5-Workspace IA (`Design · Assemble · Draw · Manufacture · Render`), `⌘K` 3D Spatial Pin AI Copilot, Generative Variant Explorer, Quick-Fit mode, Cloud ProjectStore / OPFS WAL, 3D Merge Viewer, and 1-click Release Evidence Pack.
+- **BaroCSS Review** (`apps/cad-viewer`) — read-only `.bcad` & approval bundle review app with Before/After 3D diffs, interactive 2D HLR drawings, and Open-in-Studio handoff.
+- **Casual Studio** (`apps/casual-studio`) — lightweight parametric recipe & fit-to-dimensions workspace.
+- **Documentation & Showcase** (`apps/library-docs`) — guides, 77 interactive kernel algorithm visualizers, runnable samples, and AI-ready `/llms.txt` endpoints.
 
 ## Run from source
 
@@ -13,22 +19,24 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open [Studio](http://127.0.0.1:52020) to sketch and model parts, edit feature history, and save native `.bcad` documents. Use `pnpm dev:casual` for [Casual Studio](apps/casual-studio), a separate workspace for fitting an existing design to your dimensions. Use `pnpm dev:viewer` for the independent [Viewer](http://127.0.0.1:53032) or `pnpm dev:docs` for the documentation site.
+- **Studio**: `pnpm dev` → `http://127.0.0.1:52020` (append `?mode=quickfit&preset=nema17` for Quick-Fit mode)
+- **BaroCSS Review**: `pnpm dev:viewer` → `http://127.0.0.1:53032`
+- **Casual Studio**: `pnpm dev:casual`
+- **Docs & Showcase**: `pnpm dev:docs`
 
-## Libraries
+## Workspace packages
 
 | Package | Use it to |
 | --- | --- |
-| [`@barocss/cad`](packages/barocss-cad) | Build and inspect solids, evaluate NURBS geometry, and exchange CAD files. |
-| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Project solids, curves, trimmed surfaces, and meshes into SVG vectors and CPU PNG views without a browser or GPU. |
-| [`@barocss/cad-model`](packages/barocss-cad-model) | Work with editable Studio documents, assemblies, drawings, engineering checks, and agent tools. |
-| [`@barocss/cad-react`](packages/barocss-cad-react) | Compose CAD profiles and solids with React and display results through an existing Viewer. |
+| [`@barocss/cad`](packages/barocss-cad) | Build and inspect exact B-rep & NURBS solids, mass properties, and STEP/IGES/STL/DXF exchange files. |
+| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Project solids, curves, trimmed surfaces, and meshes into deterministic SVG vectors and CPU PNGs without a browser or GPU. |
+| [`@barocss/cad-model`](packages/barocss-cad-model) | Work with editable `.bcad` Studio documents, assemblies, 2D drawings, engineering checks, and 132 agent actions. |
+| [`@barocss/cad-react`](packages/barocss-cad-react) | Compose CAD geometry declaratively in JSX and embed `<CadViewport />` & `<CadDrawing />` via `@barocss/cad-react/sdk`. |
+| [`@barocss/cad-worker`](packages/barocss-cad-worker) | Run off-main-thread B-rep evaluation and parallel Generative Variant Explorer worker pools. |
 | [`@barocss/cad-interop`](packages/barocss-cad-interop) | Load native assets, adapt geometry to other renderers, and export GLB previews. |
-| [`@barocss/gpu`](packages/barocss-gpu) | Render meshes and scenes with WebGPU. |
-| [`@barocss/viewer`](packages/barocss-viewer) | Embed a CAD review canvas with selection and geometry inspection. |
-| [`@barocss/physics`](packages/barocss-physics) | Advance supported rigid-body, visual cloth, and visual water models at a fixed time step. |
-
-The current setup uses workspace packages. Each package README lists its entry points and how to validate it locally.
+| [`@barocss/gpu`](packages/barocss-gpu) | Render PBR scenes, shadows, and DFM compute analyses with WebGPU. |
+| [`@barocss/viewer`](packages/barocss-viewer) | Embed a framework-agnostic CAD review canvas with selection, inspection, and review snapshots. |
+| [`@barocss/physics`](packages/barocss-physics) | Run bounded fixed-step engineering physics checks. |
 
 ## Model a part in TypeScript
 
@@ -43,27 +51,30 @@ const thicker = plate.withParameters({ Thickness: 8 });
 console.log(thicker.mass({ density: 2.7 }).volume); // 32000 mm³
 ```
 
-## Work with an agent
+## Connect an AI agent (MCP & `/llms.txt`)
 
-Run the local MCP server against a document path. It uses the same modeling tools as Studio. Saved proposals can be opened and reviewed in Studio.
+Run the local MCP server (132 modeling, drawing, DFM, and robotics actions) against any `.bcad` document, or point coding agents at [`apps/library-docs/docs/public/llms.txt`](apps/library-docs/docs/public/llms.txt):
 
 ```sh
-node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad
+claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad
 ```
 
-The [MCP and CLI guide](apps/library-docs/docs/agent/cli.md) covers tools, autonomy settings, and scripting.
+See the [AI Copilot guide](apps/library-docs/docs/agent/index.md), [MCP and CLI guide](apps/library-docs/docs/agent/cli.md), and [AI-Ready Docs](apps/library-docs/docs/agent/ai-ready.md).
 
-## Develop
+## Build and verify
 
 ```sh
 pnpm build
 pnpm build:viewer
 pnpm build:casual
 pnpm build:docs
+pnpm --filter @barocss/library-docs check:docs
 pnpm --filter @barocss/cad test:api-smoke
 ```
 
-See the [documentation](apps/library-docs/docs/index.md), [roadmap](apps/cad-studio/handover/roadmap.md), [decision log](apps/cad-studio/handover/decisions.md), and [repository migration](docs/migration/README.md). Report defects in [CAD Issues](https://github.com/barocss/cad/issues).
+- **Public documentation & guides**: [`apps/library-docs/`](apps/library-docs/docs/index.md)
+- **Internal engineering & migration archives**: [`docs/engineering/`](docs/engineering/studio-app-boundaries.md), [`docs/migration/`](docs/migration/README.md), [`apps/cad-studio/handover/`](apps/cad-studio/handover/roadmap.md)
+- **Issues**: [CAD Issues](https://github.com/barocss/cad/issues)
 
 ## License
 

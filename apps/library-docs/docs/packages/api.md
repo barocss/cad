@@ -12,6 +12,8 @@ function resultSummary(id) {
 
 # Object API
 
+> **Quick jump:** [Start with CAD Model API](#start-with-the-cad-model-api) · [Interactive 3D API Results](#see-actual-api-results) · [CAD Kernel Part](#parts) · [Studio / Model Part](#studio-parts) · [Parameters & Configs](#parameters-configurations-and-suppression) · [Assemblies](#assemblies) · [Manufacturing](#manufacturing-inputs-and-outputs) · [Scenes](#scenes) · [Errors](#errors)
+
 ## Start with the CAD model API
 
 For ordinary modeling, start with `@barocss/cad-model/api`. It builds the model document used for editing,

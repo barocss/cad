@@ -848,9 +848,80 @@ job: see [@barocss/cad-model](/packages/cad-model/).
 
 ---
 
+<!-- Route: /packages/cad-projection/ -->
+
+# @barocss/cad-projection
+
+Headless, deterministic CPU hidden-line CAD geometry projection with exact SVG vector export and CPU-rendered PNG output — with **zero browser, GPU, DOM, canvas, React, or Studio dependencies**.
+
+`@barocss/cad-projection` builds on `@barocss/cad`'s exact B-rep hidden-line removal (`projectBrepHiddenLines`) and adds mixed-scene adaptation (B-rep solids, NURBS curves, UV-trimmed surfaces, triangle meshes, Direct sources), exact 2D fill visibility clipping, compact SVG export, and pure-CPU PNG rasterization for CI visual checks and multimodal AI verification (`query.render`).
+
+## Quick start
+
+```js
+import { evaluateCadPart } from '@barocss/cad';
+import { part } from '@barocss/cad/api';
+import {
+  projectGeometry,
+  projectGeometryFourViews,
+  renderSvg,
+  renderPng,
+} from '@barocss/cad-projection';
+```
+
+```js
+const bracket = part('Bracket')
+    .box({ w: 80, d: 40, h: 10 })
+    .hole(p => p.faces().facing('+z').first(), { d: 8, x: 20, y: 20 });
+
+  const snapshot = evaluateCadPart(bracket.doc);
+  const brep = snapshot.outputs[0].brep;
+  const items = [{ id: 'bracket', kind: 'brep', brep }];
+
+  const doc = projectGeometry(items, {
+    camera: { position: [240, -320, 220], target: [40, 20, 5], up: [0, 0, 1] },
+    fills: [{ item: 'bracket', color: '#dbeafe' }],
+  });
+
+  const svg = renderSvg(doc, { compactFills: true, hiddenLines: true });
+  const png = await renderPng(doc, { hiddenLines: true, width: 320, height: 240 });
+  const fourView = projectGeometryFourViews(items);
+```
+
+This sample runs directly in CI via `pnpm --filter @barocss/library-docs test:samples`.
+
+## Entry points
+
+| Subpath | Purpose |
+| --- | --- |
+| `@barocss/cad-projection` | Scene & B-rep projection (`projectGeometry`, `projectGeometryFourViews`, `projectBreps`, `projectDirectGeometry`, `projectModel`) + `renderSvg` / `renderPng` |
+| `@barocss/cad-projection/compression` | Zero-dependency `crc32`, `compress`, and `deflateZlib` utilities |
+| `@barocss/cad-projection/inspect` | Diagnostic inspection helpers for projected curves, visibility intervals, and coverage receipts |
+
+## Supported input coverage
+
+| Input kind | Item descriptor | Routing & notes |
+| --- | --- | --- |
+| Solid / sheet / facet B-rep | `{ id, kind: 'brep', brep }` | Exact kernel HLR (`projectBrepHiddenLines`) |
+| Free NURBS curve | `{ id, kind: 'curve', curve, interval? }` | Analytic lines & circles preserved; general curves adaptively sampled |
+| UV-trimmed NURBS surface | `{ id, kind: 'surface', surface, trims? }` | Exact UV slab arrangement decomposition |
+| Triangle mesh / soup | `{ id, kind: 'mesh', positions, indices, open? }` | Native facet adapter with non-manifold triangle-sheet fallback |
+| Direct / compiled model | `projectDirectGeometry` / `projectModel` | Atomic validation (`ProjectionSourceError`) without Studio imports |
+
+## Rendering options & boundaries
+
+- **`renderSvg(doc, options?)`**: Preserves exact lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), and `compactFills` (directed-edge cancellation). Also powers semantic SVG hit metadata in [`@barocss/cad-react/sdk`](/packages/cad-react/sdk) ``.
+- **`renderPng(doc, options?)`**: Deterministic RGB PNG (`Promise<Uint8Array>`) rasterized on CPU using standard `CompressionStream`.
+- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds). Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
+- **Scope separation**: ISO/ASME title blocks, GD&T callouts, and DXF/PDF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
+
+---
+
 <!-- Route: /packages/api -->
 
 # Object API
+
+> **Quick jump:** [Start with CAD Model API](#start-with-the-cad-model-api) · [Interactive 3D API Results](#see-actual-api-results) · [CAD Kernel Part](#parts) · [Studio / Model Part](#studio-parts) · [Parameters & Configs](#parameters-configurations-and-suppression) · [Assemblies](#assemblies) · [Manufacturing](#manufacturing-inputs-and-outputs) · [Scenes](#scenes) · [Errors](#errors)
 
 ## Start with the CAD model API
 
@@ -3724,6 +3795,70 @@ Treat compiled results as immutable. Logical compiler outputs may be normalized 
 D509 implements Loop, LineSegment, ArcSegment, Profile, Outer and Voids. The existing thirteen logical elements remain; the package now has nineteen. The 76 source-checkpoint controls (65 reused with unchanged inputs and 11 newly run), package/API types, lint and four semantic mutation controls pass. The selected all-six SegmentedProfiledPlate passes four original Viewer states and native proof. Returned-document Studio Open/F and the separate compound-metadata consumer pass at their saved source checkpoints. Current-source Studio continuation and fresh documentation verification are recorded separately from geometry evidence.
 
 Loop and Profile produce closed-profile data. Outer/Voids and LineSegment/ArcSegment are structural descriptors, not extra native features. Extrude.profile, old Rectangle/Circle/Polygon lowerings and staged identities remain compatible. Exact circle conversion uses the existing helper with no sampling. Regions, arbitrary plane/face inputs, constraints and Sweep/Loft adapters remain unexported. Holed Revolve keeps its own native admission and remains physically unqualified by this Extrude case. No universal contact/containment repair or refusal is promised. Part remains one logical Model result that can contain multiple native pieces.
+
+---
+
+<!-- Route: /packages/cad-react/sdk -->
+
+# React CAD SDK (`@barocss/cad-react/sdk`)
+
+While the root `@barocss/cad-react` entry provides declarative JSX geometry authoring (`<Part>`, `<Extrude>`, `<Hole>`), **`@barocss/cad-react/sdk`** ships ready-to-mount React components and hooks for building CAD viewers, configurators, and 2D drawing inspectors — the exact SDK powering [BaroCSS Review](/studio/review).
+
+## Public exports
+
+| Export | Kind | Purpose |
+| --- | --- | --- |
+| `CadViewport` | Component | Embeddable WebGPU/WebGL2 3D CAD viewport bound to evaluated display meshes or snapshots |
+| `CadDrawing` | Component | Interactive 2D HLR engineering drawing SVG view with semantic edge/face/item hit callbacks |
+| `useCadDocument` | Hook | Manages reactive `.bcad` / part document state, parameter overrides, and worker evaluation |
+| `useCadSelection` | Hook | Tracks typed 3D/2D entity selection (`surface`, `curve`, `edge`, `item`) across views |
+| `renderCadDrawingSvg` | Function | Headless SVG rendering helper over `@barocss/cad-projection` with semantic `data-*` attributes |
+| `extractDrawingHit` | Function | Maps pointer events on a `CadDrawing` SVG element to typed `CadDrawingHit` payloads |
+| `snapshotToDisplayMeshes` | Function | Converts an evaluated kernel/model snapshot into `CadViewport` display mesh packets |
+
+## Interactive 3D + 2D cross-highlighting
+
+Combine `CadViewport` and `CadDrawing` with `useCadSelection` to build split 3D/2D review surfaces:
+
+```tsx
+import { useState } from 'react';
+import {
+  CadViewport,
+  CadDrawing,
+  useCadSelection,
+  type CadDrawingHit,
+  type ProjectionItem,
+} from '@barocss/cad-react/sdk';
+
+export function PartReviewCard({ items }: { items: readonly ProjectionItem[] }) {
+  const selection = useCadSelection();
+  const [lastHit, setLastHit] = useState<CadDrawingHit | null>(null);
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      
+      <CadDrawing
+        items={items}
+        view="iso"
+        hiddenLines
+        onHit={hit => {
+          setLastHit(hit);
+          if (hit?.itemId) selection.select({ kind: 'item', id: hit.itemId });
+        }}
+      />
+      {lastHit && <pre>{JSON.stringify(lastHit)}</pre>}
+    </div>
+  );
+}
+```
+
+## Semantic 2D SVG hit callbacks
+
+`CadDrawing` wraps [`@barocss/cad-projection`](/packages/cad-projection/) and annotates projected paths with semantic metadata (`CadDrawingEdgeHit`, `CadDrawingFaceHit`, `CadDrawingItemHit`). Clicking a hidden line, silhouette edge, or filled face invokes `onHit` with the originating B-rep item and edge classification so inspectors and 3D viewports stay synchronized without DOM coordinate heuristics.
+
+## Headless JSX DSL (`@barocss/cad-react/dsl`)
+
+For server-side or worker-side declarative part generation without a DOM, import the headless compiler from `@barocss/cad-react/dsl`. For standard component props and compiler rules, see [Components and props](/packages/cad-react/components).
 
 ---
 

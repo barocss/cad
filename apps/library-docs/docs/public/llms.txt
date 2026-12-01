@@ -16,17 +16,19 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 
 ### Introduction
 - [What BaroCSS CAD is](/)
+- [Hardware showcase](/showcase/): Explore real manufacturable CAD workflows built on BaroCSS CAD's pure-TypeScript B-Rep kernel — from parametric brackets and WebGPU DFM maps to 6-DOF robot arms exported directly to MuJoCo and ROS 2.
 - [Getting started](/guide/getting-started): Design, prompt, and export your first manufacturable part in 60 seconds — right in the browser with pure TypeScript and WebGPU, zero WASM install.
 - [Concepts](/guide/concepts): A few rules run through every part of BaroCSS CAD. Knowing them makes the rest of these pages, and the studio's messages, easier to read.
 - [Robot motion](/guide/robot-motion): Physics supports [continuous primitive rotation](/packages/physics/profiles-and-lifecycle#isolated-noncubic-rotor) for admitted boxes, spheres and capsules. This does not qualify connected robot joint
-- [How it works](/how/): How the kernel and the packages around it compute what they compute: one page a topic, each with figures that play their steps, the formulas, where the code is and how the result is checked. Every sta
+- [How it works](/how/): BaroCSS CAD is not a black-box C++ binary — every B-rep Boolean, rolling-ball fillet, NURBS evaluator, exact HLR projection, and WebGPU pass is open TypeScript. Across **26 deep dives** and **77 inter
 
 ### CAD
 - [CAD](/packages/cad/): The CAD kernel. It is a boundary-representation (B-rep) modeller with NURBS curves and surfaces, written in TypeScript, with no WebAssembly and no external geometry library. The studio, the document m
 - [Modeling API](/packages/cad/modeling): A part is a `barocss-cad-part` document:
 - [B-rep, robustness and refusals](/packages/cad/robustness): Each solid output is a B-rep: surfaces, boundary curves and the topology that joins them. Native faces retain their surfaces; mesh inputs retain faceted faces. The Boolean algorithm depends on that re
 - [Exchange formats](/packages/cad/formats): These functions work on caller-supplied data. They do not open files, download results or save a document. Keep the report with the result; a report object is not the file content.
-- [Object API](/packages/api): For ordinary modeling, start with `@barocss/cad-model/api`. It builds the model document used for editing, materials, assemblies and drawings. The same API works in code without the Studio editor. Thi
+- [CAD Projection (2D HLR)](/packages/cad-projection/): Headless, deterministic CPU hidden-line CAD geometry projection with exact SVG vector export and CPU-rendered PNG output — with **zero browser, GPU, DOM, canvas, React, or Studio dependencies**.
+- [Object API](/packages/api): > **Quick jump:** [Start with CAD Model API](#start-with-the-cad-model-api) · [Interactive 3D API Results](#see-actual-api-results) · [CAD Kernel Part](#parts) · [Studio / Model Part](#studio-parts) ·
 - [Booleans of curved solids](/how/boolean): This page opens up the Boolean of two curved B-reps — the path [B-rep, robustness and refusals](/packages/cad/robustness#_3-curved-b-reps-intersect-the-surfaces-and-trim-their-face-domains) names *int
 - [NURBS curves and surfaces](/how/nurbs): The kernel's free-form geometry is NURBS: non-uniform rational B-splines. A curve is a list of control points, a weight for each and a knot vector; a surface is a grid of control points with a knot ve
 - [Tessellating a B-rep for display](/how/tessellation): A B-rep stores exact geometry: planes, cylinders and NURBS patches, bounded by exact curves. A screen, an STL file or a mesh Boolean needs triangles instead. `tessellateBrep(brep, { segmentsPerQuarter
@@ -80,6 +82,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 - [Rotate](/packages/cad-react/components/rotate): Rotates one solid with the existing Model body-rotation node. The component declares parameters; native backend code performs the transformation.
 - [Hole](/packages/cad-react/components/hole): Cuts one solid with the existing native Hole operation. Import Hole and HoleProps from @barocss/cad-react. This is a private workspace API.
 - [References and compiler](/packages/cad-react/references): Native IDs are generated automatically. Use a typed object ref when another branch must consume declared geometry. A handle describes a supported kind; it does not contain synchronous evaluated CAD ge
+- [React CAD SDK (/sdk)](/packages/cad-react/sdk): While the root `@barocss/cad-react` entry provides declarative JSX geometry authoring (`<Part>`, `<Extrude>`, `<Hole>`), **`@barocss/cad-react/sdk`** ships ready-to-mount React components and hooks fo
 - [Engine and Viewer](/packages/cad-react/engine-viewer): The package does not create a Worker or ship an engine client. Supply an existing implementation of `EnginePort`, a provenance-aware mass merger and a Viewer sink. Give one ModelHost exclusive evaluat
 - [Examples](/packages/cad-react/examples): These examples use current public package exports. The repository examples provide the complete injected-engine application: `packages/barocss-cad-react/examples/App.tsx`, `Bracket.tsx`, `TransformApp
 - [CAD Model support map](/packages/cad-react/support-map): CAD React is the first adapter subset, not a complete React facade over CAD Model. The D509 implementation has nineteen logical elements: six operation adapters (Extrude, Revolve, Union, Difference, T
@@ -118,7 +121,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 - [Rendering](/studio/rendering): The **Render** workspace sets how the part looks in a picture: its appearances, the lights, the background and the camera. It can also add props and animate the part.
 - [Files and projects](/studio/file-workflows): Keep an editable model and prepare the files that another application needs. Use project versions to keep past document states. Keep export source records beside the files they describe.
 - [Files and exports](/studio/files): **Save** writes the part as a `.bcad` file. It holds the model's history, so it reopens editable. A document with no mesh blob references is written as plain JSON. This includes older documents with m
-- [Projects and versions](/studio/projects): A project is a folder that holds your parts and their history. Inside it you can keep versions of a part, compare them, go back to one, and work on branches that merge back together. Everything stays 
+- [Projects and versions](/studio/projects): A project stores your parts, immutable version snapshots, branches, and merge history. BaroCSS CAD supports local folders, browser OPFS storage with crash-safe write-ahead logging (WAL), and optional 
 
 ### Viewer
 - [Viewer](/packages/viewer/): `@barocss/viewer` is currently used from source.

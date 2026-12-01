@@ -1,36 +1,51 @@
-# How it works
+# Kernel Engineering Deep Dive
 
-How the kernel and the packages around it compute what they compute: one page a topic, each with figures that play their
-steps, the formulas, where the code is and how the result is checked. Every statement is checked against the code as it
-is; the figures run small cases worked out in the page with the kernel's methods and constants.
+BaroCSS CAD is not a black-box C++ binary — every B-rep Boolean, rolling-ball fillet, NURBS evaluator, exact HLR projection, and WebGPU pass is open TypeScript. Across **26 deep dives** and **77 interactive Vue algorithm visualizers**, each page walks through the exact formulas, tolerances, source files, and verification tests from the live kernel.
 
-Use **Play**/**Pause**, the arrows or a step's number to go through a figure at your own pace. With reduced motion
-turned on in your system, each step is shown still.
+Use **Play** / **Pause**, arrow keys, or step numbers on any interactive diagram. With reduced motion enabled, every stage displays still.
 
-| Page | What it explains |
-|---|---|
-| [Booleans of curved solids](/how/boolean) | Surface intersections, splitting faces, classifying and stitching pieces |
-| [NURBS curves and surfaces](/how/nurbs) | Basis functions, weights, knot insertion, subdivision, degree elevation |
-| [Tessellating a B-rep for display](/how/tessellation) | Shared edge samples, density, ear clipping, curved faces |
-| [Volume, centroid and inertia](/how/mass-properties) | Divergence theorem, Green and Pappus closed forms, Gauss–Legendre on patches and trimmed faces, principal axes |
-| [Fillets: the rolling ball](/how/fillets) | Closed-form sections, the rolling ball, lofting the tool, refusals |
-| [Exact arithmetic for planar solids](/how/exact-boolean) | Binary64 as exact fractions, orientation signs, cutting faces, ray classification, the planar retry |
-| [Hidden lines for drawings](/how/hidden-lines) | Candidate curves, exact projection, silhouettes, visibility by sampling and bisection |
-| [Solving sketch constraints](/how/sketch-solver) | Constraints as residuals, damped Newton steps, degrees of freedom, arcs |
-| [Names that survive edits](/how/naming) | Face and edge names, #k numbering, references and their refusals |
-| [Booleans of upright extrusions](/how/prismatic) | Height intervals, section Booleans, merging slabs, rebuilding walls and caps |
-| [Meshes, native tools and the BVH](/how/mesh-boolean) | The mixed mesh/native Boolean, T-junction mending, the triangle hierarchy and its queries |
-| [Closest points on curves and surfaces](/how/closest-point) | Gauss–Newton projection onto surfaces, golden-section search on curves, the Boolean's projections |
-| [Where a curve meets a plane](/how/curve-roots) | Distance as a Bernstein polynomial, hull test, turning points and bisection, tangent refusals, spans |
-| [Lofts, sweeps and revolves](/how/loft-sweep) | Revolve on rational arcs, draft, sweeps with rotation-minimising frames, lofts |
-| [Threads, gears and springs](/how/threads-gears) | Involute flanks fitted to tolerance, gear pairs and contact ratio, helical threads, springs |
-| [Subdivision surfaces as exact B-splines](/how/subd) | Catmull–Clark rules, the cage as a bicubic net, phantom points, G1 caps at extraordinary vertices |
-| [Sheet metal: bends and the flat pattern](/how/sheet-metal) | Neutral layer and K-factor, bend allowance, bend tables, unfolding a B-rep, reliefs, DXF |
-| [Mesh processing: simplify, repair, offset](/how/mesh-processing) | Quadric decimation, repair and hole filling, shells and voxel offsets, distance and clearance |
-| [Tolerances and numbers](/how/tolerance) | Binary64 spacing, the numeric policy, the Boolean's multiples of ε, vertex merging, recorded tolerances |
-| [What makes a B-rep valid](/how/validity) | B-rep records, Euler–Poincaré, topological and strict geometric checks, refusals |
-| [Reading STEP and IGES](/how/import) | Part 21 records and the walk to a B-rep, seams, orientation flags, units, IGES columns and pointers |
-| [How results are checked](/how/verification) | Conformance cases, independent oracles, property and fuzz tests, fingerprints and differential runs |
-| [Rendering a model on the GPU](/how/gpu) | Buffers, the pass sequence, GGX/Smith/Schlick shading, shadow maps, section caps, picking, compute analyses |
-| [Assemblies, robots and drawings](/how/cad-model) | Mates as directions and rows, joint trees, damped IK, loop closure, auto-dimension and auto layout |
-| [Machining, printing and moulding checks](/how/manufacturing-previews) | Draft from exact normals, undercuts and parting lines, overhangs and support, wall rays, 3-axis access, casting |
+## 1. Exact Booleans, Topology & Numerical Foundations
+
+| Deep dive | What you explore interactively |
+| --- | --- |
+| [Booleans of curved solids](/how/boolean) | Surface-surface intersection marching, 2D face-domain arrangements, ray classification, and stitching (6 interactive figures) |
+| [Exact arithmetic for planar solids](/how/exact-boolean) | Binary64 exact fractions, orientation predicates, face cutting, and planar retry |
+| [Booleans of upright extrusions](/how/prismatic) | Height intervals, 2D section Booleans, slab merging, and wall/cap reconstruction |
+| [What makes a B-rep valid](/how/validity) | B-rep topology records, Euler–Poincaré invariants, and strict geometric checks |
+| [Tolerances and numbers](/how/tolerance) | Binary64 spacing, ε multiples, vertex merging, and recorded tolerance policy |
+| [How results are checked](/how/verification) | Conformance suites, independent oracles, property/fuzz testing, and fingerprints |
+
+## 2. NURBS, Fillets, Sweeps & Specialty Geometry
+
+| Deep dive | What you explore interactively |
+| --- | --- |
+| [NURBS curves and surfaces](/how/nurbs) | Basis functions, rational weights, knot insertion, subdivision, and degree elevation |
+| [Fillets: the rolling ball](/how/fillets) | Closed-form sections, rolling-ball spine Newton solver, tool lofting, and refusals |
+| [Lofts, sweeps and revolves](/how/loft-sweep) | Rational arc revolves, draft, rotation-minimising frames, and multi-section lofts |
+| [Closest points on curves and surfaces](/how/closest-point) | Gauss–Newton surface projection and golden-section curve search |
+| [Where a curve meets a plane](/how/curve-roots) | Bernstein distance polynomials, hull culling, turning points, and bisection |
+| [Subdivision surfaces as exact B-splines](/how/subd) | Catmull–Clark cages lowered to bicubic B-splines and G1 extraordinary caps |
+| [Threads, gears and springs](/how/threads-gears) | Exact involute gear flanks, contact ratios, helical threads, and springs |
+| [Sheet metal: bends and the flat pattern](/how/sheet-metal) | Neutral layer, K-factor, bend allowance tables, B-rep unfolding, and DXF |
+| [Text from font outlines](/how/text) | Static TrueType glyph outlines converted to exact parametric solids |
+
+## 3. 2D Projections, Tessellation, Meshes & Exchange
+
+| Deep dive | What you explore interactively |
+| --- | --- |
+| [Hidden lines for drawings](/how/hidden-lines) | Analytic silhouettes, exact projection, visibility intervals, and bisection (`@barocss/cad-projection`) |
+| [Tessellating a B-rep for display](/how/tessellation) | Shared edge sampling, adaptive density, ear clipping, and curved patch triangulation |
+| [Volume, centroid and inertia](/how/mass-properties) | Divergence theorem, Green/Pappus closed forms, Gauss–Legendre patch integration, and principal axes |
+| [Meshes, native tools and the BVH](/how/mesh-boolean) | Mixed mesh/native Booleans, T-junction mending, and BVH acceleration |
+| [Mesh processing: simplify, repair, offset](/how/mesh-processing) | Quadric decimation, hole filling, voxel/shell offsets, and clearance queries |
+| [Reading STEP and IGES](/how/import) | ISO 10303-21 Part 21 parsing, seam/orientation resolution, and IGES NURBS import |
+
+## 4. Constraints, Persistent Naming, Assemblies & GPU
+
+| Deep dive | What you explore interactively |
+| --- | --- |
+| [Solving sketch constraints](/how/sketch-solver) | Constraint residuals, damped Newton steps, degrees of freedom, and arcs |
+| [Names that survive edits](/how/naming) | Persistent face/edge lineage (TNP v2), `#k` disambiguation, and reference recovery |
+| [Assemblies, robots and drawings](/how/cad-model) | Mate solver, joint trees, damped IK, loop closure, and auto-dimensioning |
+| [Machining, printing and moulding checks](/how/manufacturing-previews) | Exact draft normals, undercuts, parting lines, print overhangs, and 3-axis tool access |
+| [Rendering a model on the GPU](/how/gpu) | WebGPU render passes, GGX/Smith/Schlick PBR, shadow maps, picking, and compute analyses |

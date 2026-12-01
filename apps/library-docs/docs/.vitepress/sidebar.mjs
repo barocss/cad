@@ -6,6 +6,7 @@ export const sidebar = [
     collapsed: true,
     items: [
       { text: 'What BaroCSS CAD is', link: '/', lane: 'coordinator' },
+      { text: 'Hardware showcase', link: '/showcase/', lane: 'outer' },
       { text: 'Getting started', link: '/guide/getting-started', lane: 'outer' },
       { text: 'Concepts', link: '/guide/concepts', lane: 'coordinator' },
       { text: 'Robot motion', link: '/guide/robot-motion', lane: 'physics-motion-2276' },
@@ -22,6 +23,7 @@ export const sidebar = [
       { text: 'B-rep, robustness and refusals', link: '/packages/cad/robustness', lane: 'kernel' },
       { text: 'Boolean operations in 3D', link: '/packages/cad/robustness#build-the-result-in-3d-one-stage-at-a-time', lane: 'kernel' },
       { text: 'Exchange formats', link: '/packages/cad/formats', lane: 'kernel' },
+      { text: 'CAD Projection (2D HLR)', link: '/packages/cad-projection/', lane: 'kernel' },
       {
         text: 'Object API',
         link: '/packages/api',
@@ -124,6 +126,7 @@ export const sidebar = [
         ],
       },
       { text: 'References and compiler', link: '/packages/cad-react/references', lane: 'outer' },
+      { text: 'React CAD SDK (/sdk)', link: '/packages/cad-react/sdk', lane: 'outer' },
       { text: 'Engine and Viewer', link: '/packages/cad-react/engine-viewer', lane: 'outer' },
       { text: 'Examples', link: '/packages/cad-react/examples', lane: 'outer' },
       { text: 'CAD Model support map', link: '/packages/cad-react/support-map', lane: 'outer' },
@@ -281,6 +284,7 @@ export const navigationSections = [
     text: 'Guide', link: '/guide/getting-started', group: 'Introduction',
     prefixes: [
       '/guide/',
+      '/showcase/',
       '/how/',
       '/',
     ],
@@ -289,6 +293,7 @@ export const navigationSections = [
     text: 'CAD', link: '/packages/cad/', group: 'CAD',
     prefixes: [
       '/packages/cad/',
+      '/packages/cad-projection/',
       '/packages/api',
       '/how/boolean',
       '/how/nurbs',
