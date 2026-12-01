@@ -16,8 +16,14 @@ export type {
 export {
   CadDrawing,
   renderCadDrawingSvg,
+  extractDrawingHit,
 } from './sdk-drawing.js';
 export type {
+  CadDrawingEdgeKind,
+  CadDrawingEdgeHit,
+  CadDrawingItemHit,
+  CadDrawingFaceHit,
+  CadDrawingHit,
   CadDrawingRenderInput,
   CadDrawingRenderResult,
   CadDrawingProps,

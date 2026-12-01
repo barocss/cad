@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 import { evaluateCadPart, transformBrep } from '@barocss/cad';
-import { projectBreps, projectFourViews, renderSvg, renderPng, encodePng, curveSvg, type ProjectionDocument, type ProjectionCamera, type ProjectedCurve } from '../src/index.js';
+import { projectBreps, projectFourViews, projectGeometry, renderSvg, renderPng, encodePng, curveSvg, type ProjectionDocument, type ProjectionCamera, type ProjectedCurve } from '../src/index.js';
 const breps = () => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
   { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
   { id: 'p', kind: 'extrude', sketch: 's', height: 8 },
@@ -176,4 +176,31 @@ test('invalid or ambiguous camera definitions are refused', () => {
   assert.throws(() => projectBreps(bodies, { camera: { ...camera, position: [NaN, 0, 0] } }), /finite/);
   assert.throws(() => projectBreps(bodies, { camera: { ...camera, target: [0, Infinity, 0] } }), /finite/);
   assert.throws(() => projectBreps(bodies, { camera: { position: [1, 0, 0], up: [0, 0, 1] } as unknown as ProjectionCamera }), /finite/);
+});
+
+test('renderSvg semanticMetadata emits data-item, data-face, data-edge-kind, and data-visible without altering default output', () => {
+  const [plate] = breps();
+  const topFace = plate.faces.find(f => f.name?.endsWith('.top'))!;
+  const doc = projectGeometry(
+    [{ kind: 'brep', id: 'bracket/left', brep: plate }],
+    { view: 'iso', fills: [{ item: 'bracket/left', face: topFace.name!, color: '#d0e2ff' }] },
+  );
+
+  // Default output remains byte-exact with semanticMetadata omitted or false.
+  const defaultSvg = renderSvg(doc, { hiddenLines: true });
+  const offSvg = renderSvg(doc, { hiddenLines: true, semanticMetadata: false });
+  assert.equal(defaultSvg, offSvg);
+  assert.doesNotMatch(defaultSvg, /\bdata-item="/);
+  assert.doesNotMatch(defaultSvg, /\bdata-face="/);
+  assert.doesNotMatch(defaultSvg, /\bdata-edge-kind="/);
+  assert.doesNotMatch(defaultSvg, /\bdata-visible="/);
+
+  // Enabled semanticMetadata annotates strokes and fills cleanly.
+  const enriched = renderSvg(doc, { hiddenLines: true, semanticMetadata: true });
+  assert.match(enriched, /data-item="bracket\/left"/);
+  assert.match(enriched, /data-edge-kind="(?:line|circle|curve|silhouette|tangent|face-guide)"/);
+  assert.match(enriched, /data-visible="true"/);
+  assert.match(enriched, /data-visible="false"/);
+  assert.match(enriched, new RegExp(`<path data-item="bracket/left" data-face="${topFace.id}" fill="#d0e2ff"`));
+  assert.match(enriched, /data-face="[^"]+"/);
 });
