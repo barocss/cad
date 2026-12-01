@@ -20,6 +20,7 @@ const GROUPS = {
     'empty-results.test.ts',
     'polygon-area.test.ts',
     'raster-coverage.test.ts',
+    'raster-fast-fill.test.ts',
     'rational-hull.test.ts',
     'face-guides.test.ts',
     'face-guide-strokes.test.ts',

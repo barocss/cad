@@ -508,7 +508,7 @@ interface PreparedBrepMesh {
   readonly outward: boolean;
 }
 const preparedBrepMeshes = new WeakMap<Brep, Map<number, PreparedBrepMesh>>();
-function preparedMeshFor(brep: Brep, segmentsPerQuarter: number): PreparedBrepMesh {
+export function preparedMeshFor(brep: Brep, segmentsPerQuarter: number): PreparedBrepMesh {
   let byQuality = preparedBrepMeshes.get(brep);
   if (!byQuality) preparedBrepMeshes.set(brep, byQuality = new Map());
   let entry = byQuality.get(segmentsPerQuarter);

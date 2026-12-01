@@ -1,43 +1,181 @@
-/** Shared CPU antialiased stroke primitive. Dash and phase are measured in image pixels. */
-export function rasterSegment(img: Uint8ClampedArray, W: number, H: number, x0: number, y0: number, x1: number, y1: number, width: number, r: number, g: number, b: number, dash: number, phase: number): number {
-  if (![W, H].every(n => Number.isInteger(n) && n > 0) || img.length !== W * H * 4 || ![x0, y0, x1, y1, width, r, g, b, dash, phase].every(n => Number.isFinite(n) && Math.abs(n) <= 1e12)) throw new Error('Raster stroke requires a valid image and finite bounded values.');
+import type { BrepProjection } from '@barocss/cad';
+import type { ProjectedFill } from './fill-visibility.js';
+
+export interface ProjectedRasterFillFace {
+  readonly faceId: string;
+  readonly indexOffset: number;
+  readonly indexCount: number;
+}
+
+export interface ProjectedRasterFillMesh {
+  readonly positions: ArrayLike<number>;
+  readonly indices: ArrayLike<number>;
+  readonly faces: readonly ProjectedRasterFillFace[];
+  readonly faceColors: ReadonlyMap<string, string>;
+}
+
+/** Shared CPU antialiased stroke primitive. Dash and phase are measured in image pixels.
+ * Uses an exact scanline strip bound per row: O(L * width) instead of O(L^2) on diagonals,
+ * producing bit-identical RGBA output to full bounding-box iteration.
+ */
+export function rasterSegment(
+  img: Uint8ClampedArray,
+  W: number,
+  H: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  r: number,
+  g: number,
+  b: number,
+  dash: number,
+  phase: number,
+): number {
+  if (
+    ![W, H].every(n => Number.isInteger(n) && n > 0) ||
+    img.length !== W * H * 4 ||
+    ![x0, y0, x1, y1, width, r, g, b, dash, phase].every(n => Number.isFinite(n) && Math.abs(n) <= 1e12)
+  ) {
+    throw new Error('Raster stroke requires a valid image and finite bounded values.');
+  }
   const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, l = Math.sqrt(l2), h = width / 2 + 1;
-  const xa = Math.max(0, Math.floor(Math.min(x0, x1) - h)), xb = Math.min(W - 1, Math.ceil(Math.max(x0, x1) + h)), ya = Math.max(0, Math.floor(Math.min(y0, y1) - h)), yb = Math.min(H - 1, Math.ceil(Math.max(y0, y1) + h));
-  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
-    const px = x + 0.5 - x0, py = y + 0.5 - y0, t = l2 > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / l2)) : 0;
-    if (dash > 0 && ((phase + t * l) % (2 * dash)) > dash) continue;
-    const ex = px - t * dx, ey = py - t * dy, d = Math.sqrt(ex * ex + ey * ey);
-    const a = width / 2 + 0.5 - d;
-    if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) continue;
-    const i = (y * W + x) * 4, k = Math.min(1, a);
-    img[i] = img[i] * (1 - k) + r * k; img[i + 1] = img[i + 1] * (1 - k) + g * k; img[i + 2] = img[i + 2] * (1 - k) + b * k;
+  const xa = Math.max(0, Math.floor(Math.min(x0, x1) - h));
+  const xb = Math.min(W - 1, Math.ceil(Math.max(x0, x1) + h));
+  const ya = Math.max(0, Math.floor(Math.min(y0, y1) - h));
+  const yb = Math.min(H - 1, Math.ceil(Math.max(y0, y1) + h));
+  if (xa > xb || ya > yb) return phase + l;
+
+  const invL2 = l2 > 0 ? 1 / l2 : 0;
+  const halfWidthPlusHalf = width / 2 + 0.5;
+  const hasDash = dash > 0;
+  const dashPeriod = 2 * dash;
+  const absDy = Math.abs(dy);
+  const useStrip = absDy > 1e-6 && xb - xa > 4 * h + 4;
+  const invDy = useStrip ? 1 / dy : 0;
+
+  for (let y = ya; y <= yb; y++) {
+    const pyAbs = y + 0.5;
+    const py = pyAbs - y0;
+    let rowXa = xa;
+    let rowXb = xb;
+    if (useStrip) {
+      let tA = (py - h) * invDy;
+      let tB = (py + h) * invDy;
+      if (tA > tB) {
+        const tmp = tA;
+        tA = tB;
+        tB = tmp;
+      }
+      if (tA < 0) tA = 0;
+      else if (tA > 1) tA = 1;
+      if (tB < 0) tB = 0;
+      else if (tB > 1) tB = 1;
+      const xA = x0 + tA * dx;
+      const xB = x0 + tB * dx;
+      const sLo = Math.floor(Math.min(xA, xB) - h);
+      const sHi = Math.ceil(Math.max(xA, xB) + h);
+      if (sLo > rowXa) rowXa = sLo;
+      if (sHi < rowXb) rowXb = sHi;
+      if (rowXa > rowXb) continue;
+    }
+    const rowOffset = y * W;
+    for (let x = rowXa; x <= rowXb; x++) {
+      const px = x + 0.5 - x0;
+      let t = l2 > 0 ? (px * dx + py * dy) * invL2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      if (hasDash && ((phase + t * l) % dashPeriod) > dash) continue;
+      const ex = px - t * dx, ey = py - t * dy;
+      const a = halfWidthPlusHalf - Math.sqrt(ex * ex + ey * ey);
+      if (a <= 0) continue;
+      const i = (rowOffset + x) * 4;
+      const k = a < 1 ? a : 1;
+      const invK = 1 - k;
+      img[i] = img[i] * invK + r * k;
+      img[i + 1] = img[i + 1] * invK + g * k;
+      img[i + 2] = img[i + 2] * invK + b * k;
+    }
   }
   return phase + l;
 }
 
-
 /** Shared triangle depth/ID primitive. Larger depth wins; ties keep the previous ID.
- * Keep Float32 depth storage and arithmetic identical to the existing Agent renderer.
+ * Keeps Float32 depth storage and exact IEEE-754 edge arithmetic identical to the legacy
+ * Agent renderer while early-rejecting outside pixels before division and hoisting row terms.
  */
-export function rasterDepthTriangle(ids: Int32Array, depth: Float32Array, W: number, H: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, id: number, independentThirdEdge = false): void {
-  const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx))), xb = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
-  const ya = Math.max(0, Math.floor(Math.min(ay, by, cy))), yb = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
-  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(area) < 1e-12) return;
-  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
-    const px = x + 0.5, py = y + 0.5;
-    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
-    // A fill's shared edge must use the same determinant with opposite signs on both triangles.
-    // Reconstructing it as 1-w0-w1 can reject both triangles at an exactly covered pixel center.
-    // Keep the original Agent depth path unchanged unless fill coverage explicitly opts in.
-    const w2 = independentThirdEdge ? ((ax - px) * (by - py) - (ay - py) * (bx - px)) / area : 1 - w0 - w1;
-    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-    const z = w0 * az + w1 * bz + w2 * cz, k = y * W + x;
-    if (z > depth[k]) { depth[k] = z; ids[k] = id; }
+export function rasterDepthTriangle(
+  ids: Int32Array,
+  depth: Float32Array,
+  W: number,
+  H: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  id: number,
+  independentThirdEdge = false,
+): void {
+  const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
+  const xb = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
+  const ya = Math.max(0, Math.floor(Math.min(ay, by, cy)));
+  const yb = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
+  if (xa > xb || ya > yb) return;
+  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (Math.abs(area) < 1e-12) return;
+  const positive = area > 0;
+
+  for (let y = ya; y <= yb; y++) {
+    const py = y + 0.5;
+    const ayPy = ay - py;
+    const byPy = by - py;
+    const cyPy = cy - py;
+    const rowOffset = y * W;
+    for (let x = xa; x <= xb; x++) {
+      const px = x + 0.5;
+      const e0 = (bx - px) * cyPy - byPy * (cx - px);
+      if (positive ? e0 < 0 : e0 > 0) continue;
+      const e1 = (cx - px) * ayPy - cyPy * (ax - px);
+      if (positive ? e1 < 0 : e1 > 0) continue;
+      let w0: number, w1: number, w2: number;
+      if (independentThirdEdge) {
+        const e2 = (ax - px) * byPy - ayPy * (bx - px);
+        if (positive ? e2 < 0 : e2 > 0) continue;
+        w0 = e0 / area;
+        w1 = e1 / area;
+        w2 = e2 / area;
+      } else {
+        w0 = e0 / area;
+        w1 = e1 / area;
+        w2 = 1 - w0 - w1;
+        if (w2 < 0) continue;
+      }
+      const z = w0 * az + w1 * bz + w2 * cz;
+      const k = rowOffset + x;
+      if (z > depth[k]) {
+        depth[k] = z;
+        ids[k] = id;
+      }
+    }
   }
 }
 
 /** Paint already-visible convex fill polygons with the shared CPU triangle mask. */
-export function rasterFillPolygons(img: Uint8ClampedArray, W: number, H: number, fills: readonly import('./fill-visibility.js').ProjectedFill[], scale: number, ox: number, oy: number): void {
+export function rasterFillPolygons(
+  img: Uint8ClampedArray,
+  W: number,
+  H: number,
+  fills: readonly ProjectedFill[],
+  scale: number,
+  ox: number,
+  oy: number,
+): void {
   if (!fills.length) return;
   const ids = new Int32Array(W * H).fill(-1), depth = new Float32Array(W * H).fill(-Infinity);
   const colors = fills.map(fill => [parseInt(fill.color.slice(1, 3), 16), parseInt(fill.color.slice(3, 5), 16), parseInt(fill.color.slice(5, 7), 16)]);
@@ -52,7 +190,100 @@ export function rasterFillPolygons(img: Uint8ClampedArray, W: number, H: number,
     }
   });
   for (let pixel = 0; pixel < ids.length; pixel++) {
-    const id = ids[pixel]; if (id < 0) continue;
-    const color = colors[id], at = pixel * 4; img[at] = color[0]; img[at + 1] = color[1]; img[at + 2] = color[2];
+    const id = ids[pixel];
+    if (id < 0) continue;
+    const color = colors[id], at = pixel * 4;
+    img[at] = color[0];
+    img[at + 1] = color[1];
+    img[at + 2] = color[2];
+  }
+}
+
+/** Fast O(T) Z-buffer raster fill directly from tessellated B-rep meshes without 2D polygon clipping.
+ * Unselected faces act as opaque occluders (id = 0) so foreground parts properly hide rear colored faces.
+ */
+export function rasterFillMeshes(
+  img: Uint8ClampedArray,
+  W: number,
+  H: number,
+  meshes: readonly ProjectedRasterFillMesh[],
+  basis: Pick<BrepProjection, 'right' | 'up' | 'toward'>,
+  scale: number,
+  ox: number,
+  oy: number,
+  cellX = 0,
+  cellY = 0,
+  cellW = W,
+  cellH = H,
+): void {
+  if (!meshes.length) return;
+  const cx0 = Math.max(0, Math.floor(cellX));
+  const cy0 = Math.max(0, Math.floor(cellY));
+  const cw = Math.min(W - cx0, Math.ceil(cellW));
+  const ch = Math.min(H - cy0, Math.ceil(cellH));
+  if (cw <= 0 || ch <= 0) return;
+
+  const ids = new Int32Array(cw * ch).fill(-1);
+  const depth = new Float32Array(cw * ch).fill(-Infinity);
+  const colorToId = new Map<string, number>();
+  const colors: [number, number, number][] = [];
+  const getColorId = (hex: string): number => {
+    let id = colorToId.get(hex);
+    if (id === undefined) {
+      id = colors.length + 1;
+      colorToId.set(hex, id);
+      colors.push([parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]);
+    }
+    return id;
+  };
+
+  const rx = basis.right[0], ry = basis.right[1], rz = basis.right[2];
+  const ux = basis.up[0], uy = basis.up[1], uz = basis.up[2];
+  const tx = basis.toward[0], ty = basis.toward[1], tz = basis.toward[2];
+  const localOx = ox - cx0;
+  const localOy = oy - cy0;
+
+  for (const mesh of meshes) {
+    const pos = mesh.positions;
+    const idx = mesh.indices;
+    const vCount = pos.length / 3;
+    const proj = new Float64Array(vCount * 3);
+    for (let v = 0; v < vCount; v++) {
+      const i = v * 3;
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      proj[i] = localOx + scale * (x * rx + y * ry + z * rz);
+      proj[i + 1] = localOy - scale * (x * ux + y * uy + z * uz);
+      proj[i + 2] = x * tx + y * ty + z * tz;
+    }
+    for (const face of mesh.faces) {
+      const hex = mesh.faceColors.get(face.faceId);
+      const id = hex !== undefined ? getColorId(hex) : 0;
+      const end = face.indexOffset + face.indexCount;
+      for (let t = face.indexOffset; t < end; t += 3) {
+        const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+        rasterDepthTriangle(
+          ids, depth, cw, ch,
+          proj[a], proj[a + 1], proj[a + 2],
+          proj[b], proj[b + 1], proj[b + 2],
+          proj[c], proj[c + 1], proj[c + 2],
+          id, true,
+        );
+      }
+    }
+  }
+
+  if (!colors.length) return;
+  for (let y = 0; y < ch; y++) {
+    const srcRow = y * cw;
+    const dstRow = (cy0 + y) * W + cx0;
+    for (let x = 0; x < cw; x++) {
+      const id = ids[srcRow + x];
+      if (id <= 0) continue;
+      const color = colors[id - 1];
+      const at = (dstRow + x) * 4;
+      img[at] = color[0];
+      img[at + 1] = color[1];
+      img[at + 2] = color[2];
+    }
   }
 }
