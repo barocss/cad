@@ -460,6 +460,14 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     }
     return c;
   };
+  const cloneCurve = (c: Curve, cid: string): Curve => ({
+    kind: 'curve',
+    id: cid,
+    degree: c.degree,
+    knots: c.knots.slice(),
+    controlPoints: c.controlPoints.map((q): Point => [q[0], q[1], q[2]]),
+    weights: c.weights.slice(),
+  });
   const curveOf = (k: number, z: number, cid: string) => { const pc = pieces[k]; return segmentCurve(profileSegment(pc.seg, P[pc.lo], P[pc.hi]), z, cid); };
 
   // 3. Faces.
@@ -528,7 +536,14 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       const uv = (q: Point): Point => up ? [(q[0] - x0) / (x1 - x0), (q[1] - y0) / (y1 - y0), 0] : [(q[1] - y0) / (y1 - y0), (q[0] - x0) / (x1 - x0), 0];
       const loops = rings.map((ring, g) => ({ kind: (g === 0 ? 'outer' : 'inner') as 'outer' | 'inner', uses: ring.map(({ piece: k, forward }) => {
         const e = cachedCurveAt(k, level);
-        return hUse(k, forward, level, f, up ? 'upFace' : 'downFace', { ...e, id: 'pcurve', controlPoints: e.controlPoints.map(uv) });
+        return hUse(k, forward, level, f, up ? 'upFace' : 'downFace', {
+          kind: 'curve',
+          id: 'pcurve',
+          degree: e.degree,
+          knots: e.knots.slice(),
+          controlPoints: e.controlPoints.map(uv),
+          weights: e.weights.slice(),
+        });
       }) }));
       // Naming uses the authored stored height, not geometric proximity to another cap.
       const q = interiorPoint(region), source = capsAtZ?.find(cp => cp.regions.some(r => inRegion(q, r)));
@@ -619,7 +634,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     else {
       const [k, level] = key.slice(1).replace(/[ab]$/, '').split('_').map(Number);
       const cached = curveCache.get(k * levelCount + level);
-      curve = cached ? { ...cached, id: eid } : curveOf(k, levels[level], eid);
+      curve = cached ? cloneCurve(cached, eid) : curveOf(k, levels[level], eid);
       const segment = pieces[k].seg;
       if (authoredCircle && segment.kind === 'arc' && segment.r === authoredCircle.radius
         && segment.c[0] === authoredCircle.center[0] && segment.c[1] === authoredCircle.center[1]) authoredEdges?.set(eid, segment.r);
