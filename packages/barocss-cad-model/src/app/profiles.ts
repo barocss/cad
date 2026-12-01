@@ -85,12 +85,14 @@ export function profileMiddle(stored: SketchNode | DrivenSketchNode, params: Par
 
 /** Copy the current outline onto the saved Loft frame without moving its world geometry. */
 export function copyLoftSection(node: SketchNode | DrivenSketchNode, source: number, base: SketchPlane, params: Params, exact = false): { segments: LoopSegment[]; z: number } | { error: string } {
-  return projectLoftSection(valued(node, params, source), source, base, exact);
+  const projected = projectLoftSection(valued(node, params, source), source, base, exact, false);
+  if ('error' in projected) return projected;
+  return { segments: projected.segments, z: projected.z };
 }
 
-function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlane, exact = false): ReturnType<typeof copyLoftSection> {
+function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlane, exact = false, allowHoles = false): { segments: LoopSegment[]; holes?: LoopSegment[][]; z: number } | { error: string } {
   const p = planeOf(sketch);
-  if (sketch.regions?.length || sketch.holes?.length) return { error: `Sketch ${source + 1} has holes or several shapes: a loft section is one closed shape.` };
+  if (sketch.regions?.length || (!allowHoles && sketch.holes?.length)) return { error: `Sketch ${source + 1} has holes or several shapes: a loft section is one closed shape.` };
   const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   if (dot(p.normal, base.normal) < 1 - 1e-9) return { error: `Sketch ${source + 1} is not on a plane parallel to the first section's (facing the same way).` };
   const z = dot([p.origin[0] - base.origin[0], p.origin[1] - base.origin[1], p.origin[2] - base.origin[2]], base.normal);
@@ -99,10 +101,12 @@ function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlan
     const l = toLocal(base, toWorld(p, [num(q[0]), num(q[1])]));
     return [snap(l[0]), snap(l[1])];
   };
-  const segments: LoopSegment[] = loopOf(sketch).map(s => s.kind === 'arc'
+  const carrySegment = (s: LoopSegment): LoopSegment => s.kind === 'arc'
     ? { kind: 'arc', start: carry(s.start), center: carry(s.center), direction: s.direction }
-    : { kind: 'line', start: carry(s.start) });
-  return { segments, z: snap(z) };
+    : { kind: 'line', start: carry(s.start) };
+  const segments: LoopSegment[] = loopOf(sketch).map(carrySegment);
+  const holes: LoopSegment[][] | undefined = sketch.holes?.length ? sketch.holes.map(hole => hole.map(carrySegment)) : undefined;
+  return { segments, ...(holes ? { holes } : {}), z: snap(z) };
 }
 
 /** Two-guide seams share the actual sketch vertices in world mm. Keep their exact coordinates. */
@@ -146,11 +150,15 @@ export function loftSections(nodes: readonly ModelNode[], picked: readonly numbe
   if (picked.length < 2) return { error: 'Pick two or more sketches (Shift-click) to loft through.' };
   const sketches = picked.map(i => ({ i, n: valued(nodes[i] as SketchNode | DrivenSketchNode, params, i) })), base = planeOf(sketches[0].n);
   const out: { node: SketchNode; z: number; source: number }[] = [];
+  let expectedHoles: number | undefined;
   for (const { i, n } of sketches) {
-    const section = projectLoftSection(n, i, base);
+    const section = projectLoftSection(n, i, base, false, true);
     if ('error' in section) return section;
-    const { segments, z } = section;
-    out.push({ node: { kind: 'sketch', profile: 'loop', segments, ...(sketches[0].n.plane ? { plane: { origin: [...base.origin] as Vec3, normal: [...base.normal] as Vec3, xAxis: [...base.xAxis] as Vec3 } } : {}) }, z, source: i });
+    const { segments, holes, z } = section;
+    const holeCount = holes?.length ?? 0;
+    if (expectedHoles === undefined) expectedHoles = holeCount;
+    else if (holeCount !== expectedHoles) return { error: `Sketch ${i + 1} has ${holeCount} hole(s): all loft sections must have ${expectedHoles} hole(s).` };
+    out.push({ node: { kind: 'sketch', profile: 'loop', segments, ...(holes ? { holes } : {}), ...(sketches[0].n.plane ? { plane: { origin: [...base.origin] as Vec3, normal: [...base.normal] as Vec3, xAxis: [...base.xAxis] as Vec3 } } : {}) }, z, source: i });
   }
   out.sort((a, b) => a.z - b.z);
   // Measured from the lowest section's plane (the first height 0).

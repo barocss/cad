@@ -20,6 +20,7 @@ import { combineMassProperties, prismaticMassProperties, brepMassProperties, typ
 import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { validateProfileHoles2D } from '../features/holed-profile.js';
 import type { BeadSharedComponent } from '../frame-sheet/frame-weldment.js';
 import type { FacetPatch, Point } from '../types.js';
 import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
@@ -437,21 +438,39 @@ export function rotate(s: Solid, axis: CadPartAxis, deg: number, pivot: Point, r
  * plane, a radius to its side), each placed where the last one ended; the pieces meet in whole
  * cross-sections and are joined.
  */
-export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readonly SweepStep[], at: string, fail: (code: CadPartErrorCode, detail: string) => never, through?: XY, sideTags?: readonly string[]): { brep: Brep; mass: (density: number) => MassProperties } {
+export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readonly SweepStep[], at: string, fail: (code: CadPartErrorCode, detail: string) => never, through?: XY, sideTags?: readonly string[], holes?: readonly (readonly ProfileSegmentInput[])[], holeTags?: readonly (readonly string[])[]): { brep: Brep; mass: (density: number) => MassProperties } {
   if (profiling) profiling.sweeps++;
   // The path runs through the profile's centroid (or a given point): the profile is moved there, the body back.
-  const centre = through ?? buildProfileLoop(profile, { maximumSegments: 1024 }).centroid;
-  const outer: ProfileSegmentInput[] = profile.map(g => g.kind === 'line' ? { kind: 'line', start: [g.start[0] - centre[0], g.start[1] - centre[1]] } : { ...g, start: [g.start[0] - centre[0], g.start[1] - centre[1]], center: [g.center[0] - centre[0], g.center[1] - centre[1]] });
+  const outerLoop = buildProfileLoop(profile, { maximumSegments: 1024 });
+  const holeList = holes?.length ? holes : undefined;
+  if (holeList) {
+    if (holeTags && holeTags.length !== holeList.length) fail('INPUT', 'sweep: holeTags must have one list per hole');
+    if ((sideTags && !holeTags) || (holeTags && !sideTags)) fail('INPUT', 'sweep: sideTags and holeTags must be paired when holes are tagged');
+    const holeLoops = holeList.map(h => buildProfileLoop(h, { maximumSegments: 1024 }));
+    validateProfileHoles2D(outerLoop, holeLoops, 'sweep');
+  }
+  const centre = through ?? outerLoop.centroid;
+  const shiftSegments = (segments: readonly ProfileSegmentInput[]): ProfileSegmentInput[] => segments.map(g => g.kind === 'line'
+    ? { kind: 'line', start: [g.start[0] - centre[0], g.start[1] - centre[1]] }
+    : { ...g, start: [g.start[0] - centre[0], g.start[1] - centre[1]], center: [g.center[0] - centre[0], g.center[1] - centre[1]] });
+  const outer = shiftSegments(profile);
+  const shiftedHoles = holeList?.map(shiftSegments);
   let o: Point = [centre[0], centre[1], 0], x: Point = [1, 0, 0], y: Point = [0, 1, 0], z: Point = [0, 0, 1];
-  // (Ids are identifiers; the pieces' faces are named `${at}.s${k}.…`.)
-  const place = (b: Brep, k: number): Brep => transformBrep(b, { matrix: [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]], offset: [o[0], o[1], o[2]] }, n => n.split(`${at}_s${k}`).join(`${at}.s${k}`));
+  // (Ids are identifiers; the pieces' faces are named `${at}.s${k}.…`, normalizing untagged bend bores `_hole` -> `.hole`.)
+  const place = (b: Brep, k: number): Brep => transformBrep(b, { matrix: [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]], offset: [o[0], o[1], o[2]] }, n => n.split(`${at}_s${k}_hole`).join(`${at}.s${k}.hole`).split(`${at}_s${k}`).join(`${at}.s${k}`));
   const rot = (v: Point, d: Point, t: number): Point => add(add(scale(v, Math.cos(t)), scale(cross(d, v), Math.sin(t))), scale(d, dot(d, v) * (1 - Math.cos(t))));
   // Each piece's mass in its own frame; these add only when the pieces are glued without overlap.
   const pieces: Brep[] = [], masses: { local: (density: number) => MassProperties; axes: [Point, Point, Point]; offset: Point }[] = [];
   steps.forEach((st, k) => {
     const tag = `${at}_s${k}`;
     if (st.kind === 'straight') {
-      const prism = prismaticFromProfile({ outer, height: st.length, tag, ...(sideTags ? { sideTags: { outer: sideTags } } : {}) });
+      const prism = prismaticFromProfile({
+        outer,
+        ...(shiftedHoles ? { holes: shiftedHoles } : {}),
+        height: st.length,
+        tag,
+        ...(sideTags ? { sideTags: { outer: sideTags, ...(holeTags ? { holes: holeTags } : {}) } } : {}),
+      });
       masses.push({ local: d => prismaticMassProperties(prism, d), axes: [x, y, z], offset: o });
       pieces.push(place(brepFromPrismatic(prism, { id: tag }), k));
       o = add(o, scale(z, st.length));
@@ -461,11 +480,11 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
     const side = st.toward, sx = side === 'x' ? 1 : side === '-x' ? -1 : 0, sy = side === 'y' ? 1 : side === '-y' ? -1 : 0;
     const origin: XY = [sx * st.radius, sy * st.radius], direction: XY = sx ? [0, 1] : [1, 0];
     let turned: Brep;
-    try { turned = revolveProfile({ id: tag, profile: outer, axis: { origin, direction }, angle: st.angle, ...(sideTags ? { sideTags } : {}) }); }
+    const revInput = { id: tag, profile: outer, ...(shiftedHoles ? { holes: shiftedHoles } : {}), axis: { origin, direction }, angle: st.angle, ...(sideTags ? { sideTags } : {}), ...(holeTags ? { holeTags } : {}) };
+    try { turned = revolveProfile(revInput); }
     catch (cause) { if (cause instanceof BrepError && /axis/.test(cause.message)) fail('PARAMETER', `bend ${k}: the profile crosses or touches the bend's axis between vertices (increase the radius towards ${side}; contact at profile vertices may be supported)`); throw cause; }
     pieces.push(place(turned!, k));
-    const input = { id: tag, profile: outer, axis: { origin, direction }, angle: st.angle };
-    masses.push({ local: d => revolveMassProperties(input, d), axes: [x, y, z], offset: o });
+    masses.push({ local: d => revolveMassProperties(revInput, d), axes: [x, y, z], offset: o });
     // The frame turns about the axis by the bend's angle (z towards the side).
     const sideDir = sx ? scale(x, sx) : scale(y, sy), d = unit(cross(z, sideDir)), A = add(o, scale(sideDir, st.radius)), t = st.angle * Math.PI / 180;
     o = add(A, rot(sub(o, A), d, t)); x = rot(x, d, t); y = rot(y, d, t); z = rot(z, d, t);
