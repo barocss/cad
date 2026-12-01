@@ -34,8 +34,8 @@ export type CadModelCode =
   | 'FRAME_NAME' | 'FRAME_LINK_MISSING' | 'FRAME_LINK_STALE' | 'FRAME_POSE'
   // assembly inputs and variants
   | 'INPUT_RANGE' | 'INPUT_TYPE' | 'INPUT_TARGET' | 'INPUT_CHOICE' | 'INPUT_NAME' | 'INPUT_CONFLICT' | 'INPUT_DEFAULT' | 'VARIANT_UNKNOWN'
-  // print preview
-  | 'PRINT_PREVIEW_INPUT'
+  // print preview & named inspection views
+  | 'PRINT_PREVIEW_INPUT' | 'INSPECTION_VIEW_INPUT'
   // bearings and their housings
   | 'BEARING_HOUSING_REFERENCE' | 'BEARING_HOUSING_SCOPE' | 'BEARING_HOUSING_CYCLE' | 'BEARING_HOUSING_POSE' | 'BEARING_HOUSING_EVALUATION'
   // rows

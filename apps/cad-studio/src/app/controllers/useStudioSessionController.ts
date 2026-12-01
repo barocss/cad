@@ -5,7 +5,8 @@ import { placeReference, readReferences } from '@barocss/cad-model/chat/referenc
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
-import { emptyDoc, prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, prefixDoc, type InspectionView, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
 import { withParameters } from '@barocss/cad-model/engine/parameters';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
@@ -531,6 +532,22 @@ export function useStudioSessionController() {
     try { const next = withPrintPreviewSettings(doc, patch); pushUndo(); if (!setDoc(next)) return; setDirty(true); }
     catch (error) { setToast({ title: 'Print settings not changed', hint: error instanceof Error ? error.message : String(error), detail: '' }); }
   }, [doc, marker, acceptanceScope]);
+  const commitInspectionViews = useCallback((nextViews: readonly InspectionView[]): boolean => {
+    if (!canChangeDocument()) return false;
+    try {
+      const next = withInspectionViews(doc, nextViews);
+      pushUndo();
+      if (!setDoc(next)) return false;
+      setDirty(true);
+      return true;
+    } catch (error) {
+      setToast({ title: 'Inspection views not changed', hint: error instanceof Error ? error.message : String(error), detail: '' });
+      return false;
+    }
+  }, [doc, marker, acceptanceScope]);
+  const inspectionCameraClaimedGen = useRef(-1);
+  const docGenerationNow = useRef(docGeneration);
+  docGenerationNow.current = docGeneration;
   const commitPrintDirection = useCallback((direction: Vec3 | undefined) => {
     if (!canChangeDocument()) return;
     const next = { ...doc }; if (direction) next.print = { direction }; else delete next.print;
@@ -984,7 +1001,7 @@ export function useStudioSessionController() {
       if (fresh && !busy && markerNow.current === null && shownDocNow.current === doc) return;
       return engine.part(prefixDoc(doc, doc.nodes.length), revision.current++, 'read');
     },
-    fit: () => viewport.current?.fit(),
+    fit: () => { if (inspectionCameraClaimedGen.current !== docGenerationNow.current) viewport.current?.fit(); },
     getUnappliedSaveHint: () => (cageEdRef.current?.session ? 'The cage draft is not included. Use Done, then save to include it.' : null),
     onNotice: setToast,
   });
@@ -1098,11 +1115,14 @@ export function useStudioSessionController() {
       pending: !!(!viewBackend || !fresh || busy || workerFailure || shownDoc !== doc),
       blocked: !!(rendering || drawing || sketch || active || measure || section || marker !== null || variants.showing
         || previewMode !== 'none' || shownPreviewBodies || routePreviewBodies || ghost || compareOverlay
+        || workingComparison || candidateReview?.shown || parameterEdit || stepsDisp
         || inPlace || cageEd.session || skel.session || assembly.draft || exploded || bodyDrag || instDrag
         || isolatedInstances || directShown.length || viewAnalysis || mapKind || editNode !== null || routePanelOpen || routeVisualDoc || animatedAt),
     },
     live: { doc: docNow, worker: workerSessionNow, open: openIntent, opening: () => project.opening() },
     getCamera: () => viewport.current?.getCamera() ?? null,
+    commitViews: commitInspectionViews,
+    onClaimCamera: () => { inspectionCameraClaimedGen.current = docGenerationNow.current; },
   });
   const mateFaces = !!assembly.draft || (!!assembly.selected && !!singleTop(instanceSel));
   const { referenceBrowser, refMarks, refChoices, referenceLabels, previewReference, settleRef, showRefChoices,

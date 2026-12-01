@@ -444,6 +444,7 @@
 | `[INPUT_RANGE]` | `assembly` | … = …: true or false |
 | `[INPUT_TARGET]` | `assembly` | …: … is driven by pattern …; bind … instead of an occurrence |
 | `[INPUT_TYPE]` | `assembly`, `chat` | … (…) cannot drive … |
+| `[INSPECTION_VIEW_INPUT]` | `engine` | …: … |
 | `[ITEM_DELETED_EDITED]` | `versions` | … “…” was deleted on one branch and changed on the other |
 | `[JOINT_LIMIT]` | `robot` | waypoint …: … = … is outside its limits … to … |
 | `[JOINT_MIMIC]` | `robot` | … follows another joint: give its leader |

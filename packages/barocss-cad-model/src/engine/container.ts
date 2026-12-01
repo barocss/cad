@@ -12,7 +12,8 @@
 import { arrayOf, blobRefs, blobTypeOf, getBlob, missingBlobs, putKnownBlob, sha256, type BlobArray, type BlobType } from './blobs';
 import { readStudioDoc } from './migrate';
 import type { StudioDoc } from '../doc/types';
-import { isRefusal, refusal } from './refusal';
+import { isRefusal, refusal, refused } from './refusal';
+import { checkDocumentInspectionViews } from './inspectionViews';
 import { regionExtrudeProblem } from './regionExtrude';
 import { assertRouteBundleDocument } from './routeBundle';
 import { assertSavedDrawingDocument } from './savedDrawing';
@@ -28,6 +29,8 @@ export function encodeStudioFile(doc: StudioDoc): Uint8Array {
   validateRoundedInsetDocument(doc, true);
   assertSavedDrawingDocument(doc);
   assertRouteBundleDocument(doc);
+  const [inspectionProblem] = checkDocumentInspectionViews(doc);
+  if (inspectionProblem) throw refused(inspectionProblem);
   const regionProblem = regionExtrudeProblem(doc, true);
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   return encodeDocument(doc);
