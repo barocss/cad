@@ -34,9 +34,19 @@ export function rasterSegment(
   phase: number,
 ): number {
   if (
-    ![W, H].every(n => Number.isInteger(n) && n > 0) ||
+    !Number.isInteger(W) || W <= 0 ||
+    !Number.isInteger(H) || H <= 0 ||
     img.length !== W * H * 4 ||
-    ![x0, y0, x1, y1, width, r, g, b, dash, phase].every(n => Number.isFinite(n) && Math.abs(n) <= 1e12)
+    !Number.isFinite(x0) || Math.abs(x0) > 1e12 ||
+    !Number.isFinite(y0) || Math.abs(y0) > 1e12 ||
+    !Number.isFinite(x1) || Math.abs(x1) > 1e12 ||
+    !Number.isFinite(y1) || Math.abs(y1) > 1e12 ||
+    !Number.isFinite(width) || Math.abs(width) > 1e12 ||
+    !Number.isFinite(r) || Math.abs(r) > 1e12 ||
+    !Number.isFinite(g) || Math.abs(g) > 1e12 ||
+    !Number.isFinite(b) || Math.abs(b) > 1e12 ||
+    !Number.isFinite(dash) || Math.abs(dash) > 1e12 ||
+    !Number.isFinite(phase) || Math.abs(phase) > 1e12
   ) {
     throw new Error('Raster stroke requires a valid image and finite bounded values.');
   }
@@ -130,37 +140,117 @@ export function rasterDepthTriangle(
   const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
   if (Math.abs(area) < 1e-12) return;
   const positive = area > 0;
+  const useSpan = xb - xa > 16;
+  const abMinY = ay < by ? ay : by, abMaxY = ay > by ? ay : by, abDy = by - ay, abDx = bx - ax;
+  const bcMinY = by < cy ? by : cy, bcMaxY = by > cy ? by : cy, bcDy = cy - by, bcDx = cx - bx;
+  const caMinY = cy < ay ? cy : ay, caMaxY = cy > ay ? cy : ay, caDy = ay - cy, caDx = ax - cx;
+  const abHoriz = Math.abs(abDy) <= 1e-6, bcHoriz = Math.abs(bcDy) <= 1e-6, caHoriz = Math.abs(caDy) <= 1e-6;
+  const abSlope = abHoriz ? 0 : abDx / abDy;
+  const bcSlope = bcHoriz ? 0 : bcDx / bcDy;
+  const caSlope = caHoriz ? 0 : caDx / caDy;
 
   for (let y = ya; y <= yb; y++) {
     const py = y + 0.5;
+    let rowXa = xa;
+    let rowXb = xb;
+    if (useSpan) {
+      const pyLo = py - 1e-6, pyHi = py + 1e-6;
+      let spanLo = Infinity;
+      let spanHi = -Infinity;
+      if (pyHi >= abMinY && pyLo <= abMaxY) {
+        if (abHoriz) {
+          if (ax < spanLo) spanLo = ax; if (ax > spanHi) spanHi = ax;
+          if (bx < spanLo) spanLo = bx; if (bx > spanHi) spanHi = bx;
+        } else {
+          const yc = py < abMinY ? abMinY : py > abMaxY ? abMaxY : py;
+          const xi = ax + (yc - ay) * abSlope;
+          if (xi < spanLo) spanLo = xi; if (xi > spanHi) spanHi = xi;
+        }
+      }
+      if (pyHi >= bcMinY && pyLo <= bcMaxY) {
+        if (bcHoriz) {
+          if (bx < spanLo) spanLo = bx; if (bx > spanHi) spanHi = bx;
+          if (cx < spanLo) spanLo = cx; if (cx > spanHi) spanHi = cx;
+        } else {
+          const yc = py < bcMinY ? bcMinY : py > bcMaxY ? bcMaxY : py;
+          const xi = bx + (yc - by) * bcSlope;
+          if (xi < spanLo) spanLo = xi; if (xi > spanHi) spanHi = xi;
+        }
+      }
+      if (pyHi >= caMinY && pyLo <= caMaxY) {
+        if (caHoriz) {
+          if (cx < spanLo) spanLo = cx; if (cx > spanHi) spanHi = cx;
+          if (ax < spanLo) spanLo = ax; if (ax > spanHi) spanHi = ax;
+        } else {
+          const yc = py < caMinY ? caMinY : py > caMaxY ? caMaxY : py;
+          const xi = cx + (yc - cy) * caSlope;
+          if (xi < spanLo) spanLo = xi; if (xi > spanHi) spanHi = xi;
+        }
+      }
+      if (spanLo > spanHi) continue;
+      const sLo = Math.floor(spanLo) - 1;
+      const sHi = Math.ceil(spanHi) + 1;
+      if (sLo > rowXa) rowXa = sLo;
+      if (sHi < rowXb) rowXb = sHi;
+      if (rowXa > rowXb) continue;
+    }
     const ayPy = ay - py;
     const byPy = by - py;
     const cyPy = cy - py;
     const rowOffset = y * W;
-    for (let x = xa; x <= xb; x++) {
-      const px = x + 0.5;
-      const e0 = (bx - px) * cyPy - byPy * (cx - px);
-      if (positive ? e0 < 0 : e0 > 0) continue;
-      const e1 = (cx - px) * ayPy - cyPy * (ax - px);
-      if (positive ? e1 < 0 : e1 > 0) continue;
-      let w0: number, w1: number, w2: number;
+    if (positive) {
       if (independentThirdEdge) {
-        const e2 = (ax - px) * byPy - ayPy * (bx - px);
-        if (positive ? e2 < 0 : e2 > 0) continue;
-        w0 = e0 / area;
-        w1 = e1 / area;
-        w2 = e2 / area;
+        for (let x = rowXa; x <= rowXb; x++) {
+          const px = x + 0.5;
+          const e0 = (bx - px) * cyPy - byPy * (cx - px);
+          if (e0 < 0) continue;
+          const e1 = (cx - px) * ayPy - cyPy * (ax - px);
+          if (e1 < 0) continue;
+          const e2 = (ax - px) * byPy - ayPy * (bx - px);
+          if (e2 < 0) continue;
+          const z = (e0 / area) * az + (e1 / area) * bz + (e2 / area) * cz;
+          const k = rowOffset + x;
+          if (z > depth[k]) { depth[k] = z; ids[k] = id; }
+        }
       } else {
-        w0 = e0 / area;
-        w1 = e1 / area;
-        w2 = 1 - w0 - w1;
-        if (w2 < 0) continue;
+        for (let x = rowXa; x <= rowXb; x++) {
+          const px = x + 0.5;
+          const e0 = (bx - px) * cyPy - byPy * (cx - px);
+          if (e0 < 0) continue;
+          const e1 = (cx - px) * ayPy - cyPy * (ax - px);
+          if (e1 < 0) continue;
+          const w0 = e0 / area, w1 = e1 / area, w2 = 1 - w0 - w1;
+          if (w2 < 0) continue;
+          const z = w0 * az + w1 * bz + w2 * cz;
+          const k = rowOffset + x;
+          if (z > depth[k]) { depth[k] = z; ids[k] = id; }
+        }
       }
-      const z = w0 * az + w1 * bz + w2 * cz;
-      const k = rowOffset + x;
-      if (z > depth[k]) {
-        depth[k] = z;
-        ids[k] = id;
+    } else if (independentThirdEdge) {
+      for (let x = rowXa; x <= rowXb; x++) {
+        const px = x + 0.5;
+        const e0 = (bx - px) * cyPy - byPy * (cx - px);
+        if (e0 > 0) continue;
+        const e1 = (cx - px) * ayPy - cyPy * (ax - px);
+        if (e1 > 0) continue;
+        const e2 = (ax - px) * byPy - ayPy * (bx - px);
+        if (e2 > 0) continue;
+        const z = (e0 / area) * az + (e1 / area) * bz + (e2 / area) * cz;
+        const k = rowOffset + x;
+        if (z > depth[k]) { depth[k] = z; ids[k] = id; }
+      }
+    } else {
+      for (let x = rowXa; x <= rowXb; x++) {
+        const px = x + 0.5;
+        const e0 = (bx - px) * cyPy - byPy * (cx - px);
+        if (e0 > 0) continue;
+        const e1 = (cx - px) * ayPy - cyPy * (ax - px);
+        if (e1 > 0) continue;
+        const w0 = e0 / area, w1 = e1 / area, w2 = 1 - w0 - w1;
+        if (w2 < 0) continue;
+        const z = w0 * az + w1 * bz + w2 * cz;
+        const k = rowOffset + x;
+        if (z > depth[k]) { depth[k] = z; ids[k] = id; }
       }
     }
   }
