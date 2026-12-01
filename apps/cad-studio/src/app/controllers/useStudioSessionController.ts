@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
-import { bodyName, lookOf, withLook } from '@barocss/cad-model/app/bodies';
-import { setInstanceLook } from '@barocss/cad-model/assembly';
+import { lookOf } from '@barocss/cad-model/app/bodies';
+import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
@@ -1732,20 +1732,25 @@ export function useStudioSessionController() {
   const hiddenCursorInstances = useMemo<HiddenCursorCandidateInstance[]>(() => {
     const out: HiddenCursorCandidateInstance[] = [];
     for (const inst of doc.instances ?? []) {
-      const anyLookHiddenOrGhost = Object.values(inst.looks ?? {}).some(l => l.hidden || l.ghost);
-      if (!inst.hidden && !inst.ghost && !anyLookHiddenOrGhost) continue;
+      const effectiveLooks = instanceLooks.get(inst.id);
+      const anyRawLookHiddenOrGhost = Object.values(inst.looks ?? {}).some(l => l.hidden || l.ghost);
+      const anyEffectiveLookHiddenOrGhost = effectiveLooks
+        ? Array.from(effectiveLooks.values()).some(l => l.hidden || l.ghost)
+        : false;
+      if (!inst.hidden && !inst.ghost && !anyRawLookHiddenOrGhost && !anyEffectiveLookHiddenOrGhost) continue;
       const candidateBodies = instanceBodies.get(inst.id)?.bodies ?? lastHiddenInstBodiesRef.current.get(inst.id);
       if (!candidateBodies?.length) continue;
       out.push({
         id: inst.id,
         name: inst.name,
         bodies: candidateBodies,
+        looks: effectiveLooks,
         hidden: inst.hidden,
         ghost: inst.ghost,
       });
     }
     return out;
-  }, [doc.instances, instanceBodies]);
+  }, [doc.instances, instanceBodies, instanceLooks]);
 
   const [peekHit, setPeekHit] = useState<HiddenCursorHit | null>(null);
   useEffect(() => { setPeekHit(null); }, [doc, marker]);
@@ -1753,45 +1758,32 @@ export function useStudioSessionController() {
 
   const restoreHiddenTarget = useCallback((hit: HiddenCursorHit) => {
     const current = docNow.current;
-    if (hit.kind === 'body') {
-      const body = shownBodies[hit.bodyIndex];
-      if (!body) return;
-      if (sketchSession.commitBodyVisibility(withLook(current, body, { hidden: false, ghost: false }))) {
-        setToast({
-          title: `Restored ${bodyName(current, body)}`,
-          hint: hit.state === 'hidden' ? 'Body visible in the model again.' : 'Body opaque and pickable again.',
-          detail: '',
-        });
+    const candidateInstanceBodies = hit.kind === 'instance-body'
+      ? (instanceBodies.get(hit.instanceId)?.bodies ?? lastHiddenInstBodiesRef.current.get(hit.instanceId))
+      : undefined;
+    const plan = planHiddenTargetRestore({
+      doc: current,
+      hit,
+      shownBodies,
+      candidateInstanceBodies,
+    });
+    if (plan.kind === 'unavailable') {
+      setToast({ title: plan.title, hint: plan.hint, detail: '' });
+      setPeekHit(null);
+      return;
+    }
+    if (plan.kind === 'body') {
+      if (sketchSession.commitBodyVisibility(plan.doc)) {
+        setToast({ title: plan.title, hint: plan.hint, detail: '' });
       }
       setPeekHit(null);
       return;
     }
-    const inst = (current.instances ?? []).find(i => i.id === hit.instanceId);
-    if (!inst) return;
-    if (inst.pattern) {
-      setToast({ title: 'Restore on pattern seed', hint: `${inst.name} follows its pattern.`, detail: '' });
-      return;
-    }
-    let nextDoc = current;
-    if (inst.hidden || inst.ghost) {
-      nextDoc = {
-        ...nextDoc,
-        instances: (nextDoc.instances ?? []).map(i => i.id === inst.id ? { ...i, hidden: undefined, ghost: undefined } : i),
-      };
-    }
-    const bodyLook = inst.looks?.[hit.bodyKey];
-    if (bodyLook?.hidden || bodyLook?.ghost) {
-      nextDoc = setInstanceLook(nextDoc, { part: inst.id, body: hit.bodyKey, patch: { hidden: null, ghost: null } }).doc;
-    }
-    if (nextDoc !== current && commitInstances(nextDoc.instances ?? [])) {
-      setToast({
-        title: `Restored ${inst.name}`,
-        hint: hit.state === 'hidden' ? 'Instance visible in the model again.' : 'Instance opaque and pickable again.',
-        detail: '',
-      });
+    if (commitInstances(plan.doc.instances ?? [])) {
+      setToast({ title: plan.title, hint: plan.hint, detail: '' });
     }
     setPeekHit(null);
-  }, [docNow, shownBodies, sketchSession, commitInstances, setToast]);
+  }, [docNow, shownBodies, instanceBodies, sketchSession, commitInstances, setToast]);
 
   const restoreHiddenUnderCursor = useCallback(() => {
     const hit = viewport.current?.findHiddenUnderCursor() ?? null;

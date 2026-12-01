@@ -341,6 +341,36 @@ test('Show Hidden / Ghost Body Under Cursor raycast and peek preview work for bo
   assert.equal(b.surface.visible, true);
   assert.equal(b.edges.visible, true);
   assert.deepEqual(b.surface.outline, accent);
+
+  // World-placed instance bodies carrying InstanceItem.placement must not apply placement a second time
+  const translated = {
+    ...innerBody,
+    mesh: {
+      ...innerBody.mesh,
+      positions: Float32Array.from(innerBody.mesh.positions, (v, i) => (i % 3 === 0 ? v + 30 : v)),
+      bounds: {
+        min: [innerBody.mesh.bounds.min[0] + 30, innerBody.mesh.bounds.min[1], innerBody.mesh.bounds.min[2]] as [number, number, number],
+        max: [innerBody.mesh.bounds.max[0] + 30, innerBody.mesh.bounds.max[1], innerBody.mesh.bounds.max[2]] as [number, number, number],
+      },
+    },
+  };
+  const hitTranslated = findHiddenOrGhostUnderCursor({
+    rayOrigin: [30, 0, 100],
+    rayDir: [0, 0, -1],
+    bodies: [],
+    instances: [{
+      id: 'p2',
+      name: 'Moved Ghost',
+      bodies: [translated],
+      placement: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 30, 0, 0, 1]),
+      looks: new Map([[translated.key, { ghost: true }]]),
+    } as never],
+  });
+  assert.equal(hitTranslated?.kind, 'instance-body');
+  if (hitTranslated?.kind === 'instance-body') {
+    assert.equal(hitTranslated.instanceId, 'p2');
+    assert.equal(hitTranslated.state, 'ghost');
+  }
 });
 
 test('UI controls render Ghost toggle, 10-100% opacity slider, Isolate context selector, and Peek toggle', () => {

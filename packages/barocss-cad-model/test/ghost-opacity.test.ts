@@ -146,3 +146,43 @@ test('Issue #1211: chat place_part tool sets and clears ghost and opacity', asyn
   assert.equal(inst.looks?.b1?.ghost, true);
   assert.equal(inst.looks?.b1?.opacity, 0.3);
 });
+
+test('Issue #1245: occurrence-local ghost: false overrides inherited definition ghost without mutating siblings and round-trips through .bcad', async () => {
+  const baseDoc = rectanglePart(20, 20, 10);
+  const footDef: StudioDoc = {
+    ...rectanglePart(10, 10, 8),
+    bodies: { b1: { name: 'Ghosted Foot', ghost: true } },
+  };
+  const withFirst = addPart(baseDoc, { name: 'Inherited Ghost', doc: footDef, position: [-15, 0, 0] }).doc;
+  const withBoth = addPart(withFirst, { name: 'Sibling Ghost', doc: footDef, position: [15, 0, 0] }).doc;
+
+  const restored = setInstanceLook(withBoth, { part: 'p1', body: 'b1', patch: { ghost: false } }).doc;
+  const p1Ev = evaluatePart(restored.instances![0].doc, 1);
+  const p2Ev = evaluatePart(restored.instances![1].doc, 1);
+  assert.ok(p1Ev.ok && p2Ev.ok);
+
+  const p1Look = instanceLookOf(restored.instances![0], p1Ev.bodies[0]);
+  const p2Look = instanceLookOf(restored.instances![1], p2Ev.bodies[0]);
+  assert.equal(p1Look.ghost, false);
+  assert.equal(p1Look.from.ghost, 'occurrence');
+  assert.equal(p2Look.ghost, true);
+  assert.equal(p2Look.from.ghost, 'definition');
+  assert.equal(restored.instances![0].doc.bodies?.b1?.ghost, true);
+
+  // Binary and JSON .bcad round-trip keep the occurrence-local override and sibling inheritance
+  const bytes = encodeStudioFile(restored);
+  const reopenedBin = await readStudioFile(bytes);
+  assert.ok('doc' in reopenedBin);
+  assert.equal(instanceLookOf(reopenedBin.doc.instances![0], p1Ev.bodies[0]).ghost, false);
+  assert.equal(instanceLookOf(reopenedBin.doc.instances![1], p2Ev.bodies[0]).ghost, true);
+
+  const reopenedJson = readStudioDoc(JSON.stringify(restored));
+  assert.ok('doc' in reopenedJson);
+  assert.equal(instanceLookOf(reopenedJson.doc.instances![0], p1Ev.bodies[0]).ghost, false);
+  assert.equal(instanceLookOf(reopenedJson.doc.instances![1], p2Ev.bodies[0]).ghost, true);
+
+  // Resetting the occurrence override restores definition inheritance
+  const reset = resetInstanceLook(restored, { part: 'p1', body: 'b1', field: 'ghost' }).doc;
+  assert.equal(instanceLookOf(reset.instances![0], p1Ev.bodies[0]).ghost, true);
+  assert.equal(instanceLookOf(reset.instances![0], p1Ev.bodies[0]).from.ghost, 'definition');
+});
