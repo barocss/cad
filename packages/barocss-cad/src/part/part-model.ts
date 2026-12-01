@@ -61,6 +61,7 @@ import { finishOperation } from './part-finish.js';
 import { meshOperation } from './part-mesh.js';
 import { shellOperation, brepBodies } from './part-shell.js';
 import { bandOperation } from './part-band.js';
+import { projectCurveOperation } from './part-project-curve.js';
 import { sheetOperation } from './part-sheet.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
@@ -89,8 +90,8 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
-import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartSnapshot, Solid, Part, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Part, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
 
@@ -335,7 +336,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
       const author = doc.features.find(f => f.id === id);
       if (part !== null && author?.kind === 'frame' && author.bends !== undefined && result!.kind === 'solid') part = result!.parts.findIndex(p => p.member?.frame?.member === part);
 
-      if (part !== null && !(Number.isInteger(part) && part >= 0 && result!.kind === 'solid' && part < result!.parts.length)) fail('REFERENCE', `${what}: ${r} is not a part`);
+      if (part !== null && !(Number.isInteger(part) && part >= 0 && ((result!.kind === 'solid' && part < result!.parts.length) || (result!.kind === 'curve' && part < result!.curves.length)))) fail('REFERENCE', `${what}: ${r} is not a part`);
       return { id, part, result: result!, author };
     };
     const solids = (r: unknown, what: string, allowEmpty = false): Part[] => {
@@ -543,7 +544,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
       } else {
         const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
         // (O19: stored names checked against what they named before the feature builds on them, D277.)
-        const expect = f.kind === 'shell' ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' ? expectedThen(f, tools, expect, run) : run;
+        const expect = f.kind === 'shell' ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' && f.kind !== 'project-curve' ? expectedThen(f, tools, expect, run) : run;
         // Named results belong to their feature: equal geometry under another id has different persistent names.
         const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
         const reused = lookup(key, inputs);
@@ -562,10 +563,15 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     results.set(at, result); features.push({ id: at, kind: f.kind, dependencies: [...new Set(deps)] });
     if (profile) { profile[at] = Object.freeze({ wallTime: (performance.now() - started) / 1000, calls: Object.freeze(profiling!) }); setProfiling(null); }
   }
-  // Outputs: parts not consumed by a later feature.
+  // Outputs: parts not consumed by a later feature, plus first-class 3D curve outputs.
   const outputs: CadPartOutput[] = [];
+  const curveOutputs: CadPartCurveOutput[] = [];
   for (const feature of doc.features) {
     const result = results.get(feature.id)!, used = consumed.get(feature.id);
+    if (result.kind === 'curve') {
+      curveOutputs.push(Object.freeze({ id: feature.id, feature: feature.id, curves: Object.freeze([...result.curves]), report: result.report }));
+      continue;
+    }
     if (result.kind !== 'solid' || used === 'all') continue;
     result.parts.forEach((part, k) => {
       if (used?.has(k) || empty(part.solid)) return;
@@ -573,7 +579,9 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     });
   }
   const snapshot: CadPartSnapshot = {
-    document: commitFrozenDocument(doc, pendingMemos), outputs: Object.freeze(outputs), features: deepFreeze(features), recomputation: deepFreeze({ evaluated, reused: reusedIds }),
+    document: commitFrozenDocument(doc, pendingMemos), outputs: Object.freeze(outputs),
+    ...(curveOutputs.length ? { curves: Object.freeze(curveOutputs) } : {}),
+    features: deepFreeze(features), recomputation: deepFreeze({ evaluated, reused: reusedIds }),
     ...(profile ? { profile: Object.freeze(profile) } : undefined),
   };
   snapshotState.set(snapshot, { cache, ...(options ? { options } : {}) });
@@ -731,7 +739,7 @@ function sideTagsOf(v: unknown, drawn: { outer: readonly unknown[]; regions?: re
 }
 
 function exactSweepFaceEditSource(author: CadPartFeature | undefined, ref: Tools['ref']) {
-  if (author?.kind !== 'sweep-curve' || author.mode !== 'exact') return;
+  if (author?.kind !== 'sweep-curve' || author.mode !== 'exact' || !author.path) return;
   const sketch = ref(author.sketch, 'face edit sweep sketch').result;
   if (sketch.kind !== 'sketch' || sketch.regions?.length) return;
   const frame = sketch.frame?.m ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -1220,14 +1228,20 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
-      const target = solids(f.target, 'target'), face = f.face, given = f.curves as unknown, names = f.names as unknown;
+      const target = solids(f.target, 'target'), face = f.face, given = f.curves as unknown, projRef = f.projectedCurve as unknown, names = f.names as unknown;
       if (typeof face !== 'string' || !face) fail('INPUT', 'face must be a face name');
-      if ((given === undefined) === (f.pull === undefined)) fail('INPUT', 'give curves, or pull for the isocline (one of them)');
+      const sourceCount = (given !== undefined ? 1 : 0) + (projRef !== undefined ? 1 : 0) + (f.pull !== undefined ? 1 : 0);
+      if (sourceCount !== 1) fail('INPUT', 'give curves, projectedCurve, or pull for the isocline (one of them)');
       if (target.length !== 1) fail('REFERENCE', 'split one part at a time (name it as id/k)');
       if (names !== undefined && (!Array.isArray(names) || !names.every(n => typeof n === 'string'))) fail('INPUT', 'names must list the pieces\' names');
       const pull = f.pull === undefined ? null : xyz(f.pull as CadPartPoint3, 'pull');
       let curves: Curve[] | null = null;
-      if (given !== undefined) {
+      if (projRef !== undefined) {
+        const picked = ref(projRef, 'projectedCurve');
+        if (picked.result.kind !== 'curve') return fail('REFERENCE', `projectedCurve: ${picked.id} is not a curve feature`);
+        const curveRes = picked.result as Extract<Result, { kind: 'curve' }>;
+        curves = picked.part === null ? [...curveRes.curves] : [curveRes.curves[picked.part]];
+      } else if (given !== undefined) {
         if (!Array.isArray(given) || !given.length || given.length > CadPartLimits.edges) fail('INPUT', 'curves must list 1 to 64 NURBS curves');
         curves = (given as Record<string, unknown>[]).map((c, i) => {
           if (!isRecord(c)) fail('INPUT', `curves[${i}] must be a NURBS curve { degree, knots, controlPoints, weights }`);
@@ -1247,12 +1261,25 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     }
     case 'shell': case 'shell-walls': case 'thicken': return shellOperation(f, t, HELPERS);
     case 'band-surface': return bandOperation(f, t);
+    case 'project-curve': return projectCurveOperation(f, t);
     case 'sweep-curve': {
       const sketch = ref(f.sketch, 'sketch').result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
-      const sk = sketch as Extract<Result, { kind: 'sketch' }>, path = f.path as Record<string, unknown>;
-      if (!isRecord(path)) fail('INPUT', 'path must be a NURBS curve { degree, knots, controlPoints, weights }');
-      const curve = { kind: 'curve' as const, id: 'path', degree: path.degree as number, knots: path.knots as number[], controlPoints: path.controlPoints as Point[], weights: path.weights as number[] };
+      const sk = sketch as Extract<Result, { kind: 'sketch' }>;
+      let curve: Curve;
+      if (f.pathCurve !== undefined) {
+        const picked = ref(f.pathCurve, 'pathCurve');
+        if (picked.result.kind !== 'curve' || picked.result.curves.length === 0) {
+          return fail('REFERENCE', `pathCurve: ${picked.id} is not a curve feature`);
+        }
+        const curveRes = picked.result as Extract<Result, { kind: 'curve' }>;
+        const chosen = picked.part === null ? curveRes.curves[0] : curveRes.curves[picked.part];
+        curve = { kind: 'curve', id: 'path', degree: chosen.degree, knots: [...chosen.knots], controlPoints: chosen.controlPoints.map(p => [...p] as Point), weights: [...chosen.weights] };
+      } else {
+        const path = f.path as Record<string, unknown>;
+        if (!isRecord(path)) fail('INPUT', 'path must be a NURBS curve { degree, knots, controlPoints, weights }');
+        curve = { kind: 'curve' as const, id: 'path', degree: path.degree as number, knots: path.knots as number[], controlPoints: path.controlPoints as Point[], weights: path.weights as number[] };
+      }
       try { validateCurve(curve); } catch (cause) { fail('INPUT', `path: ${cause instanceof Error ? cause.message : String(cause)}`); }
       const mode = f.mode;
       if (mode !== undefined && mode !== 'exact' && mode !== 'exact-straight') fail('INPUT', 'sweep mode must be "exact" or "exact-straight" when provided');

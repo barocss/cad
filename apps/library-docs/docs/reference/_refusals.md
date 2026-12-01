@@ -201,6 +201,9 @@
 | `[PRISMATIC_SOLID]` | `core/error-codes.ts (declared)`, `features` | … |
 | `[PROFILE]` | `core/error-codes.ts (declared)` | — |
 | `[PROFILE_BUDGET_EXCEEDED]` | `core/error-codes.ts (declared)` | — |
+| `[PROJECT_CURVE_CURVE]` | `part` | provide a sketch or curves to project |
+| `[PROJECT_CURVE_DIRECTION]` | `part` | mode must be "along-direction" or "closest-point" |
+| `[PROJECT_CURVE_FACES]` | `part` | target must name a body |
 | `[QUERY]` | `core/error-codes.ts (declared)` | — |
 | `[R12_NEEDS_TOLERANCE]` | `core/error-codes.ts (declared)` | — |
 | `[R12_UNSUPPORTED]` | `core/error-codes.ts (declared)` | — |

@@ -326,12 +326,24 @@ export interface CurveBodyPatternNode {
   anchor?: CurveBodyPatternAnchor;
   result?: CurveBodyPatternResultMode;
 }
+/** Associative 3D curve(s) projected from a 2D sketch or explicit NURBS curve(s) onto one or more faces of a target body. */
+export interface ProjectCurveNode {
+  kind: 'project-curve';
+  parent: BodyRef;
+  faces: string[];
+  sketch?: number;
+  curves?: SweepCurvePath[];
+  mode: 'along-direction' | 'closest-point';
+  direction?: [number, number, number];
+  trimToFace?: boolean;
+  name?: string;
+}
 /** What the studio keeps on any node besides the feature itself. */
 export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<string, string>; sigs?: Record<string, Sig>; held?: string; bought?: boolean };
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | ProjectCurveNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
   | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }
@@ -358,7 +370,7 @@ type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleIns
   | { kind: 'rectangular-relief'; parent: BodyRef; min: [Dim, Dim]; max: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave' }
   | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; outputSide?: 'negative' | 'positive' }
   | { kind: 'sweep'; sketch: number; path: ({ kind: 'straight'; length: Dim } | { kind: 'bend'; radius: Dim; angle: number; toward: 'x' | '-x' | 'y' | '-y' })[] }
-  | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; routeBundleMember?: { bundleId: string; memberId: string } }
+  | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; pathNode?: number; pathPiece?: number; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; routeBundleMember?: { bundleId: string; memberId: string } }
   | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
   | { kind: 'import'; name: string; step: string; solids?: number }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
@@ -406,7 +418,7 @@ type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleIns
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
   | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left' }
-  | { kind: 'split-face'; parent: BodyRef; face: string; pull: [number, number, number]; names?: string[] }
+  | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
   | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection } & (
       | { radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
       | { radius?: Dim; radii: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }

@@ -3,7 +3,7 @@ import { carrySelection, type Selection } from '@barocss/cad-model/app/commands'
 import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluationKey } from '@barocss/cad-model/engine/evalMemo';
-import type { BodyResult, EvalResult } from '@barocss/cad-model/engine/evaluate';
+import type { BodyResult, EvalResult, ProjectedCurveResult } from '@barocss/cad-model/engine/evaluate';
 import { routeBundleDocumentIdentity } from '@barocss/cad-model/engine/routeBundle';
 import type { StudioNotice } from '../app/studioNotice';
 import type { EngineClient } from '../engine/client';
@@ -78,6 +78,7 @@ interface ModelEvaluationOptions {
     reportDuration(ms: number): void;
     rebuildStore: { set(value: { doc: StudioDoc; result: EvalResult }): void };
     setBodies(bodies: BodyResult[]): void;
+    setProjectedCurves?(curves: ProjectedCurveResult[]): void;
     setBodiesFor(doc: StudioDoc): void;
     chatSelection: RefObject<NameSelection | null>;
     setSelection: Dispatch<SetStateAction<Selection>>;
@@ -95,7 +96,7 @@ export function useStudioModelEvaluation({ model, owner, work, params, worker, e
   const { parameterEdit, parameterEditNow, parameterRequest, setParameterEdit } = params;
   const { engine, revision, importWorkerRecovery } = worker;
   const { evaluationEvidence, routeAcceptedHandoff, claimBodies } = evidence;
-  const { setBusy, reportDuration, rebuildStore, setBodies, setBodiesFor, chatSelection, setSelection, repeatCommand, clearFailedInspection, setToast } = install;
+  const { setBusy, reportDuration, rebuildStore, setBodies, setProjectedCurves, setBodiesFor, chatSelection, setSelection, repeatCommand, clearFailedInspection, setToast } = install;
 
   // A display-only commit does not rerun the main effect: release its reservation on the same exact input.
   useEffect(() => { workOwnership.current = settleWorkReservation(workOwnership.current, doc, evaluated); }, [doc, evaluated, acceptanceScope]);
@@ -192,7 +193,7 @@ export function useStudioModelEvaluation({ model, owner, work, params, worker, e
       if (result.ok) {
         evaluationEvidence.remember(key, result);
         const prev = readBodies();
-        setBodies(result.bodies); setBodiesFor(evaluated); claimBodies.current = false;
+        setBodies(result.bodies); setProjectedCurves?.(result.projectedCurves ?? []); setBodiesFor(evaluated); claimBodies.current = false;
         if (handoff) evaluationEvidence.markInstalled(result, docNow.current, evaluated);
         if (chatSelection.current) setSelection(resolveNames(result.bodies, chatSelection.current).selection); else setSelection(sel => carrySelection(sel, prev, result.bodies));
         repeatCommand();

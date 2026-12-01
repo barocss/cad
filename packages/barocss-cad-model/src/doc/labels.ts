@@ -87,6 +87,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'offset-face': return (node.target ? 'Offset face to plane' : `Offset face ${node.distance > 0 ? '+' : ''}${node.distance} mm`) + offsetFaceLabelSuffix(node.faces[0]);
     case 'replace-face': return 'Replace face';
     case 'band-surface': return 'Band surface';
+    case 'project-curve': return node.name ? `Project curve · ${node.name}` : `Project curve (${node.mode === 'closest-point' ? 'closest' : 'direction'})`;
     case 'text-relief': return `${node.mode === 'emboss' ? 'Text emboss' : 'Text engrave'} · ${node.text}`;
     case 'driven-sketch': return 'Sketch · driven outline';
     case 'rounded-rectangle-inset': return 'Sketch · rounded inset';

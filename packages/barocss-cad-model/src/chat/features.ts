@@ -69,6 +69,7 @@ const SPECS: Record<string, Spec> = {
   vent: { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'boundary?': 'enum:rectangle|circle', 'center?': 'dim2', 'width?': 'dim', 'height?': 'dim', pattern: 'enum:linear|honeycomb|radial', 'rimWidth?': 'dim', sparWidth: 'dim', slotWidth: 'dim', 'depth?': 'dim', 'angle?': 'num', 'spokeCount?': 'num' },
   'offset-face': { parent: 'ref', faces: 'names1', 'distance?': 'num', 'target?': 'any' },
   'cylindrical-wrap': { parent: 'ref', faces: 'names1', rectangle: 'any', height: 'dim' },
+  'project-curve': { parent: 'ref', faces: 'names1', 'sketch?': 'sketch', 'curves?': 'any', mode: 'enum:along-direction|closest-point', 'direction?': 'vec3', 'trimToFace?': 'bool', 'name?': 'text' },
   // (B2: thickness and side are listed only so their refusal names exact thicken, #2258.)
   'band-surface': { 'version?': 'any', a: 'any', b: 'any', 'flip?': 'bool', 'thickness?': 'any', 'side?': 'any' },
   'text-relief': { parent: 'ref', faces: 'names1', text: 'text', font: 'any', size: 'dim', depth: 'dim', at: 'dim2', mode: 'enum:emboss|engrave', tolerance: 'num', 'tracking?': 'dim' },
@@ -551,7 +552,7 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
       : { ...recipe, distance });
   }
   if (node.kind === 'draft' && node.hingeEdge !== undefined) return withExtras({ ...node, faces: node.faces.map(r), hingeEdge: r(node.hingeEdge) });
-  if (node.kind === 'draft' || node.kind === 'full-round') return withExtras({ ...node, faces: node.faces.map(r) });
+  if (node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'project-curve') return withExtras({ ...node, faces: node.faces.map(r) });
   if (node.kind === 'cylindrical-wrap' || node.kind === 'text-relief') return withExtras({ ...node, faces: [r(node.faces[0])] });
   if (node.kind === 'face-fillet') return withExtras({ ...node, faces: [r(node.faces[0]), r(node.faces[1])] });
   if (node.kind === 'band-surface') return withExtras({ ...node, a: { ...node.a, edges: node.a.edges.map(r) }, b: { ...node.b, edges: node.b.edges.map(r) } });
@@ -562,7 +563,7 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
 /** The persistent names a node is built on. */
 const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path' && n.source.kind === 'edge' ? [n.source.edge]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {

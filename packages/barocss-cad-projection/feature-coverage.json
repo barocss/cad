@@ -17,6 +17,7 @@
     "rectangular-relief": "test/reducer-robot.test.ts",
     "profile-relief": "test/operation-matrix.test.ts",
     "cylindrical-wrap": "test/remaining-modeling.test.ts",
+    "project-curve": "test/project-curve.test.ts",
     "full-round": "test/authored-features.test.ts",
     "face-thread": "test/authored-features.test.ts",
     "face-fillet": "test/remaining-modeling.test.ts",

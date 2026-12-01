@@ -281,11 +281,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'separate': return { ...at, kind: 'separate', target: ref(node.parent) };
     case 'decimate': return { ...at, kind: 'decimate', target: ref(node.parent), ...(node.ratio !== undefined ? { ratio: node.ratio } : {}), ...(node.triangles !== undefined ? { triangles: node.triangles } : {}), ...(node.maxError !== undefined ? { maxError: node.maxError } : {}), ...(node.featureAngle !== undefined ? { featureAngle: node.featureAngle } : {}) };
     case 'sweep': return { ...at, kind: 'sweep', sketch: id(node.sketch), path: node.path };
-    case 'sweep-curve': return { ...at, kind: 'sweep-curve', sketch: id(node.sketch), path: node.path,
+    case 'sweep-curve': return { ...at, kind: 'sweep-curve', sketch: id(node.sketch),
+      ...(node.pathNode !== undefined
+        ? { pathCurve: node.pathPiece !== undefined ? `${id(node.pathNode)}/${node.pathPiece}` : id(node.pathNode) }
+        : { path: node.path }),
       ...(node.guide !== undefined ? { guide: node.guide?.path ?? node.guide } : {}),
       ...(node.sectionLaw !== undefined ? { sectionLaw: node.sectionLaw } : {}),
       ...(node.frameLaw !== undefined ? { frameLaw: node.frameLaw } : {}),
       ...(node.mode !== undefined ? { mode: node.mode } : {}) };
+    case 'project-curve': return { ...at, kind: 'project-curve', target: ref(node.parent), faces: [...node.faces],
+      ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+      ...(node.curves !== undefined ? { curves: structuredClone(node.curves) } : {}),
+      mode: node.mode,
+      ...(node.direction !== undefined ? { direction: [...node.direction] } : {}),
+      ...(node.trimToFace !== undefined ? { trimToFace: node.trimToFace } : {}),
+      ...expectOf(node, node.faces) };
     case 'loft': {
       const guidedOrFramed = Object.hasOwn(node, 'guide') || Object.hasOwn(node, 'guides') || node.sections.some(s => Object.hasOwn(s, 'frame'));
       return { ...at, kind: 'loft',
@@ -461,7 +471,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.length !== undefined ? { length: node.length } : {}), ...(node.end ? { end: node.end } : {}), ...(node.relief !== undefined ? { relief: node.relief } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.hand ? { hand: node.hand } : {}) };
     case 'face-fillet': return { ...at, kind: 'face-fillet', target: ref(node.parent), faces: [node.faces[0], node.faces[1]], radius: node.radius, ...expectOf(node, node.faces) };
     case 'full-round': return { ...at, kind: 'full-round', target: ref(node.parent), faces: node.faces, ...(node.along ? { along: node.along } : {}), ...expectOf(node, node.faces) };
-    case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face, pull: node.pull, ...(node.names ? { names: node.names } : {}) } as CadPartFeature;
+    case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,
+      ...(node.curveNode !== undefined ? { projectedCurve: id(node.curveNode) } : node.curves !== undefined ? { curves: structuredClone(node.curves) } : { pull: node.pull }),
+      ...(node.names ? { names: node.names } : {}) } as CadPartFeature;
     case 'fillet': return { ...at, kind: 'fillet', target: ref(node.parent), edges: node.edges, ...(node.radii ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) } : { radius: node.radius }), ...(node.section ? { section: node.section } : {}), ...expectOf(node, node.edges) };
   }
 }
@@ -880,6 +892,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         delete resolved.association;
         features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
       } else features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+      return;
+    }
+    if (node.kind === 'project-curve') {
+      if (node.suppressed || gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
+      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
     const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';

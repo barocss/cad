@@ -3364,3 +3364,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   }
   return result;
 }
+
+/** Build analytic/NURBS face descriptors and 2D trimmed parameter regions for every face of a B-rep. */
+export function buildAnalyticFaces(brep: Brep, tol: number): GFace[] {
+  return facesOf(brep, 0, tol);
+}

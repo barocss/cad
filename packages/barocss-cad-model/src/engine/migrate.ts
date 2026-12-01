@@ -36,6 +36,7 @@ import { patternsProblem, savedPatternOrientationProblem } from '../assembly/pat
 import { assemblyCutsProblem } from '../assembly/cuts';
 import { assemblyStepsProblem } from '../assembly/steps';
 import { assertRouteBundleDocument } from './routeBundle';
+import { projectCurveNodeProblem } from './projectCurve';
 import { assertSavedDrawingDocument } from './savedDrawing';
 import { valuesProblem } from './jointValues';
 import { sketch3dRefusal, type Constraint3D, type V3 } from '../frames/sketch3d';
@@ -47,7 +48,7 @@ import { hasEndpointMarker, savedEndpointPerpendicularProblem } from '../sketch/
 // Only schemas 3 and 4 are read; explicit route bundles require reader support for 4.
 export const SCHEMA = 3;
 const MAX_READ_SCHEMA = 4;
-const KINDS = new Set(['plane-along-path', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'offset-face', 'replace-face', 'delete-face', 'text', 'text-relief', 'sketch', 'extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-corner-relief', 'frame-member', 'frame']);
+const KINDS = new Set(['plane-along-path', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'offset-face', 'replace-face', 'delete-face', 'text', 'text-relief', 'sketch', 'extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-corner-relief', 'frame-member', 'frame']);
 
 export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] } | { error: string } {
   let raw: unknown;
@@ -87,10 +88,21 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   const unknown = [...new Set((o.nodes as Record<string, unknown>[]).map(n => String(n?.kind)).filter(k => !KINDS.has(k)))];
   if (unknown.length) return { error: `This model has features this cad-studio does not know: ${unknown.join(', ')}.` };
   for (const node of o.nodes) {
+    if (record(node) && node.kind === 'project-curve') {
+      const problem = projectCurveNodeProblem(node);
+      if (problem) return { error: problem };
+    }
     if (record(node) && node.kind === 'split-face') {
       if (typeof node.face !== 'string' || !node.face.trim()) return { error: 'Split face needs a non-empty face name.' };
-      if (!Array.isArray(node.pull) || node.pull.length !== 3 || node.pull.some(v => typeof v !== 'number' || !Number.isFinite(v)) || Math.hypot(node.pull[0], node.pull[1], node.pull[2]) <= 0) {
+      const hasPull = node.pull !== undefined, hasCurveNode = node.curveNode !== undefined, hasCurves = node.curves !== undefined;
+      if ((hasPull ? 1 : 0) + (hasCurveNode ? 1 : 0) + (hasCurves ? 1 : 0) !== 1) {
+        return { error: 'Split face needs a non-zero finite pull vector [x, y, z], a projected curve node, or curves.' };
+      }
+      if (hasPull && (!Array.isArray(node.pull) || node.pull.length !== 3 || node.pull.some(v => typeof v !== 'number' || !Number.isFinite(v)) || Math.hypot(node.pull[0], node.pull[1], node.pull[2]) <= 0)) {
         return { error: 'Split face needs a non-zero finite pull vector [x, y, z].' };
+      }
+      if (hasCurveNode && (!Number.isInteger(node.curveNode) || (node.curveNode as number) < 0)) {
+        return { error: 'Split face curveNode must be a valid node index.' };
       }
       if (node.names !== undefined && (!Array.isArray(node.names) || node.names.some(v => typeof v !== 'string' || !v.trim()))) {
         return { error: 'Split face names must be an array of non-empty strings.' };

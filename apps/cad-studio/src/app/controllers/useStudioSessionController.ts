@@ -10,7 +10,7 @@ import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
 import { withParameters } from '@barocss/cad-model/engine/parameters';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { BodyResult, ProjectedCurveResult } from '@barocss/cad-model/engine/evaluate';
 import { nextSerial } from '@barocss/cad-model/engine/ids';
 import { defaultRender, type RenderSettings } from '@barocss/cad-model/engine/render';
 import { resolveShopRows } from '@barocss/cad-model/engine/shopRows';
@@ -211,6 +211,8 @@ export function useStudioSessionController() {
     cutListView, help, palette, historyOpen, failingOnly, decidedShown,
   } = viewState;
   const { sketch, previewBodies, bodyDrag, cutDraft, restart, historyMenu, objectSnapKinds, notice } = cmdState;
+  const [projectedCurves, setProjectedCurves] = useState<ProjectedCurveResult[]>([]);
+  const [previewProjectedCurves, setPreviewProjectedCurves] = useState<ProjectedCurveResult[] | null>(null);
   const { chatRunning, chatOutbox, reopenedTaskRun, decidedTaskRun } = aiState;
 
   const {
@@ -471,7 +473,7 @@ export function useStudioSessionController() {
     worker: { engine, revision, importWorkerRecovery },
     evidence: { evaluationEvidence, routeAcceptedHandoff, claimBodies },
     install: {
-      setBusy, reportDuration: ms => setLastMs(lastEvalMs.current = ms), rebuildStore, setBodies, setBodiesFor, chatSelection, setSelection,
+      setBusy, reportDuration: ms => setLastMs(lastEvalMs.current = ms), rebuildStore, setBodies, setProjectedCurves, setBodiesFor, chatSelection, setSelection,
       repeatCommand: () => { const repeat = commandApply.takeRepeat(); if (repeat) setRestart(repeat); },
       clearFailedInspection: () => { setSelection(emptySel); setPick(null); setMeasure(null); setMenu(null); },
       setToast,
@@ -511,7 +513,7 @@ export function useStudioSessionController() {
       const entry = instanceBodies.get(item.id);
       return entry?.bodies.length ? [{ id: item.id, bodies: entry.bodies }] : [];
     });
-  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel,
+  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, projectedCurves, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel,
     rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' },
     ...(selectedPlaceInstance ? { selectedInstance: selectedPlaceInstance } : {}),
     ...(placedInstanceTargets.length ? { placedInstances: placedInstanceTargets } : {}) };
@@ -690,7 +692,7 @@ export function useStudioSessionController() {
   const commandPreview = useCommandPreview({
     command: { activeStore, bearingRootCurrent },
     worker: { engine, nextRevision: () => revision.current++, currentBearingDoc: () => bearingEditScope.current.doc, wholeMs: () => lastEvalMs.current },
-    result: { setPreviewBodies, setPreviewInstances, previewFor },
+    result: { setPreviewBodies, setPreviewInstances, setPreviewProjectedCurves, previewFor },
   });
   const { handleDrag, lastTyped } = commandPreview;
   const activeJoinView = active?.independentExtrude ? joinView : undefined;
@@ -1362,8 +1364,11 @@ export function useStudioSessionController() {
   const directFill = useDirectFill({ doc, selected: directSel, ready: directDraftReady && directReady, current: ownsDirectDraft, commit: (next, id) => commitDirect(next, [id]) });
   const viewportDirect = useMemo(() => {
     const items = sewPreviewDirect(directShown, active?.cmd.id, active?.ctx, sewCandidateShown);
-    return bridge.preview.length || directFill.preview.length ? [...items, ...bridge.preview, ...directFill.preview] : items;
-  }, [directShown, active?.cmd.id, active?.ctx, sewCandidateShown, bridge.preview, directFill.preview]);
+    const projected = (previewProjectedCurves ?? projectedCurves).flatMap(c => c.display);
+    return projected.length || bridge.preview.length || directFill.preview.length
+      ? [...items, ...projected, ...bridge.preview, ...directFill.preview]
+      : items;
+  }, [directShown, projectedCurves, previewProjectedCurves, active?.cmd.id, active?.ctx, sewCandidateShown, bridge.preview, directFill.preview]);
   viewBodiesRef.current = viewBodies;
   sectionPickRef.current = viewportSelection.sectionPick;
 

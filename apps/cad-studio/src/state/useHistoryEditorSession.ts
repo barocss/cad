@@ -73,7 +73,7 @@ export function createHistoryFeatureNavigation({ doc, editNode, hasEditorDraft, 
       if (owns && !owns()) return;
       onOpened?.();
       changes.prepare(index, node);
-      if (node.kind === 'text' || node.kind === 'text-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'band-surface') {
+      if (node.kind === 'text' || node.kind === 'text-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'band-surface' || node.kind === 'project-curve') {
         const command = editCommand(index, doc.nodes, doc);
         if (command) {
           changes.openCommand(command);
