@@ -71,6 +71,7 @@ import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } fr
 import type { EndpointBead } from './part-frame.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
+import { isAbortError, reportStageProgress, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
 import { boxFaceReplacementFrame, offsetBoxCapIfAdmitted, offsetBoxWallIfAdmitted, offsetBoxWallAfterOffsetIfAdmitted, offsetDraftedFace, replaceRectangularSolidFace } from '../features/drafted-cap-offset.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
@@ -281,9 +282,24 @@ type Cache = Map<string, { deps: readonly Result[]; result: Result }[]>;
 export function evaluateCadPart(input: CadPartDocument, previous?: Cache, options: CadPartEvaluationOptions = {}): CadPartSnapshot {
   const was = facetLimit, wasProfiling = profiling;
   setFacetLimit(Math.min(FACET_EXPLODE_TRIANGLES, options.facetExplodeTriangles ?? FACET_EXPLODE_TRIANGLES));
-  try { return evaluateWith(input, previous, options); }
-  finally { setFacetLimit(was); setProfiling(wasProfiling); }
+  try {
+    return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => evaluateWith(input, previous, options));
+  } finally { setFacetLimit(was); setProfiling(wasProfiling); }
 }
+
+const FEATURE_STAGE_LABEL: Readonly<Record<string, string>> = {
+  fillet: 'Fillet',
+  'face-fillet': 'Fillet',
+  chamfer: 'Chamfer',
+  subd: 'SubD',
+  union: 'Boolean',
+  difference: 'Boolean',
+  intersection: 'Boolean',
+  shell: 'Shell',
+  'shell-walls': 'Shell',
+  thicken: 'Shell',
+};
+const featureStageLabel = (kind: string): string => FEATURE_STAGE_LABEL[kind] ?? kind;
 function evaluateWith(input: CadPartDocument, previous: Cache | undefined, options: CadPartEvaluationOptions): CadPartSnapshot {
   const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>(), pendingMemos: PendingFeatureMemo[] = [];
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
@@ -300,7 +316,11 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     if (entry instanceof CadPartError) throw entry;
     return entry;
   };
-  for (const feature of doc.features) {
+  const totalFeatures = Math.max(1, doc.features.length);
+  for (let featureIndex = 0; featureIndex < doc.features.length; featureIndex++) {
+    const feature = doc.features[featureIndex];
+    throwIfCancelled(options.signal);
+    reportStageProgress(featureStageLabel(feature.kind), featureIndex, totalFeatures, feature.id, feature.id);
     const at = feature.id, deps: string[] = [];
     let started = 0;
     if (profile) { setProfiling({ booleans: 0, planarBooleans: 0, tessellations: 0, sweeps: 0, shells: 0, finishes: 0 }); started = performance.now(); }
@@ -554,6 +574,7 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
         remember(key, inputs, result);
       }
     } catch (cause) {
+      if (isAbortError(cause)) throw cause;
       if (cause instanceof CadPartError) throw cause;
       const binding = boundaryBindingRefusal(cause);
       if (binding) throw new CadPartError(binding.code, at, binding.message);
@@ -565,6 +586,8 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
     if (profile) { profile[at] = Object.freeze({ wallTime: (performance.now() - started) / 1000, calls: Object.freeze(profiling!) }); setProfiling(null); }
   }
   // Outputs: parts not consumed by a later feature, plus first-class 3D curve outputs.
+  throwIfCancelled(options.signal);
+  if (doc.features.length > 0) reportStageProgress('Complete', doc.features.length, doc.features.length);
   const outputs: CadPartOutput[] = [];
   const curveOutputs: CadPartCurveOutput[] = [];
   for (const feature of doc.features) {
@@ -603,12 +626,13 @@ export function outputOf(snapshot: CadPartSnapshot, id: string): CadPartOutput {
  * A snapshot evaluated again: with new parameter values (`parameters`, each one the document declares), or another
  * document (`document`); every feature whose resolved definition is unchanged is reused.
  */
-export function reevaluate(snapshot: CadPartSnapshot, change: { readonly parameters: Readonly<Record<string, number>> } | { readonly document: CadPartDocument }): CadPartSnapshot {
+export function reevaluate(snapshot: CadPartSnapshot, change: { readonly parameters: Readonly<Record<string, number>> } | { readonly document: CadPartDocument }, options?: CadPartEvaluationOptions): CadPartSnapshot {
   const st = snapshotState.get(snapshot), doc = snapshot.document;
-  if ('document' in change) return evaluateCadPart(change.document, st?.cache, st?.options);
+  const merged = options ? { ...st?.options, ...options } : st?.options;
+  if ('document' in change) return evaluateCadPart(change.document, st?.cache, merged);
   const parameters = { ...doc.parameters };
   for (const [k, v] of Object.entries(change.parameters)) { if (!Object.hasOwn(parameters, k)) throw new CadPartError('PARAMETER', null, `unknown parameter ${k}`); parameters[k] = v; }
-  return evaluateCadPart({ ...doc, parameters }, st?.cache, st?.options);
+  return evaluateCadPart({ ...doc, parameters }, st?.cache, merged);
 }
 /** A snapshot's document as saved text (a mesh's typed arrays written as plain arrays). */
 export const saveCadPart = (snapshot: CadPartSnapshot): string => JSON.stringify(snapshot.document, (_, v) => isMeshArray(v) ? Array.from(v) : v) + '\n';
@@ -1418,6 +1442,7 @@ function boxSolid(min: Point, max: Point, tag: string): Solid {
 
 /** Upright Booleans stay upright; otherwise both bodies must be planar for the exact polyhedral Boolean. */
 export function boolean(a: Solid, b: Solid, op: 'union' | 'difference' | 'intersection', at: string, edgeFitTolerance?: number): Solid {
+  throwIfCancelled();
   return booleanImpl(a, b, op, at, edgeFitTolerance);
 }
 setBooleanDispatcher(boolean);

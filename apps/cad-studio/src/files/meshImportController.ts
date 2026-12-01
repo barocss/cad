@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react';
 import type { ImportOwner } from './importedFile';
-import { DEFAULT_REPAIR, type MeshDiagnosis, type MeshRepairResult, type MeshRepairSteps } from '@barocss/cad';
+import { DEFAULT_REPAIR, isAbortError, type CadOperationProgress, type MeshDiagnosis, type MeshRepairResult, type MeshRepairSteps } from '@barocss/cad';
 import { emptyDoc, withNode, type MeshRepairRecord, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { getBlob, meshNodeBlobs, positionsArray, putBlob } from '@barocss/cad-model/engine/blobs';
@@ -59,7 +59,8 @@ export function createMeshImportController(options: () => MeshImportOptions, onC
   let snapshot = {};
   const changed = () => { snapshot = {}; onChange(); for (const listener of listeners) listener(); };
   let meshQuestion: MeshQuestion | null = null, repairQuestion: RepairQuestion | null = null;
-  let stageValue: string | null = null, stageOwner: ImportOwner | null = null;
+  let stageValue: string | null = null, stageProgressValue: CadOperationProgress | null = null, stageOwner: ImportOwner | null = null;
+  let stageAbort: AbortController | null = null;
   let task = 0;
   let cachedQuestion: MeshQuestion | null = null, cachedMesh: ReturnType<typeof meshInMM> | null = null;
   const current = (owner: ImportOwner | undefined) => !owner || owner.isCurrent();
@@ -84,7 +85,17 @@ export function createMeshImportController(options: () => MeshImportOptions, onC
     repairQuestion = next ? { ...next, owner: next.owner ?? options().captureOwner() } : null;
     stageValue = null; changed();
   };
-  const setStage = (value: string | null) => { stageValue = value; stageOwner = options().captureOwner(); changed(); };
+  const setStage = (value: string | null, progress?: CadOperationProgress | null) => {
+    stageValue = value;
+    stageProgressValue = value === null ? null : progress ?? null;
+    stageOwner = options().captureOwner();
+    changed();
+  };
+  const beginStageAbort = (): AbortSignal => {
+    stageAbort?.abort();
+    stageAbort = new AbortController();
+    return stageAbort.signal;
+  };
   const begin = (owner: ImportOwner = options().captureOwner()) => {
     const token = ++task;
     return () => token === task && owner.isCurrent();
@@ -92,13 +103,15 @@ export function createMeshImportController(options: () => MeshImportOptions, onC
   const wait = async <T,>(pending: Promise<T>, valid: () => boolean): Promise<T | null> => {
     try { return await pending; }
     catch (error) {
+      if (isAbortError(error)) { if (valid()) setStage(null); return null; }
       if (valid()) { setStage(null); options().onNotice({ title: 'Could not complete this mesh operation', hint: error instanceof Error ? error.message : String(error), detail: '' }); }
       return null;
     }
   };
   const stopStage = () => {
     if (stageValue === null || !current(stageOwner ?? undefined)) return;
-    task++; stageValue = null;
+    task++; stageValue = null; stageProgressValue = null;
+    stageAbort?.abort(); stageAbort = null;
     const mesh = question(), repair = repairQuestionNow();
     options().onStop();
     const owner = options().captureOwner();
@@ -163,8 +176,9 @@ export function createMeshImportController(options: () => MeshImportOptions, onC
     const repairAsk = repairQuestionNow(); if (!repairAsk) return;
     const { engine, onNotice } = options();
     const valid = begin(repairAsk.owner);
+    const signal = beginStageAbort();
     setStage('weld');
-    const r = await wait(engine.repair(repairAsk.positions, repairAsk.indices, repairAsk.steps, st => { if (valid()) setStage(st); }), valid);
+    const r = await wait(engine.repair(repairAsk.positions, repairAsk.indices, repairAsk.steps, st => { if (valid()) setStage(st); }, { signal, onProgress: p => { if (valid()) setStage(p.stage, p); } }), valid);
     if (!r || !valid()) return;
     setStage(null);
     if ('error' in r) { if (r.error !== 'stopped') onNotice({ title: 'Could not repair this mesh', hint: r.error, detail: '' }); return; }
@@ -208,9 +222,11 @@ export function createMeshImportController(options: () => MeshImportOptions, onC
   };
   return { subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,
-    invalidate() { task++; stageValue = null; },
+    invalidate() { task++; stageValue = null; stageProgressValue = null; stageAbort?.abort(); stageAbort = null; },
     get meshAsk() { return question(); }, setMeshAsk, get meshInUnit() { return converted(); },
     get stage() { return current(stageOwner ?? undefined) ? stageValue : null; }, setStage,
+    get stageProgress() { return current(stageOwner ?? undefined) ? stageProgressValue : null; },
+    beginStageAbort,
     get repairAsk() { return repairQuestionNow(); }, setRepairAsk,
     stopStage, openMesh, openMeshNode: (input: MeshOpenInput) => openMeshNode(input), checkRepair, applyRepair, editRepair, removeRepair };
 }

@@ -32,7 +32,7 @@ import { proposalDrawingCallouts } from './proposalDrawingCallouts';
 import { runRobotSweep, runRobotWorkspace, type RobotSweepInput, type RobotWorkspaceInput } from './robotTasks';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
-import { checkOutput, diagnoseMesh, massPropertiesOf, repairMesh, stepMeshes, stepSizeProblem, stepTessellatedChars, type MeshRepairSteps } from '@barocss/cad';
+import { CadOperationAbortError, checkOutput, diagnoseMesh, isAbortError, massPropertiesOf, repairMesh, stepMeshes, stepSizeProblem, stepTessellatedChars, type CadOperationProgress, type MeshRepairSteps } from '@barocss/cad';
 
 /** The STEP reply over the wire: the file, or the refusal's words (R7.3c: exportStudioStep throws; the wire keeps `{ error }`). */
 function stepReply(doc: StudioDoc, name: string, meshes?: 'auto' | 'tessellated' | 'planar', rootScope?: StudioStepRootScope): ReturnType<typeof exportStudioStep> | { error: string } {
@@ -121,7 +121,8 @@ export type WorkerRequest =
   | { type: 'robotWorkspace'; id: number; input: RobotWorkspaceInput }
   /** A mesh checked and repaired (M3, D47), off the main thread; a repair posts its stages as it goes. */
   | { type: 'diagnose'; id: number; positions: ArrayLike<number>; indices: ArrayLike<number> }
-  | { type: 'repair'; id: number; positions: ArrayLike<number>; indices: ArrayLike<number>; steps: MeshRepairSteps };
+  | { type: 'repair'; id: number; positions: ArrayLike<number>; indices: ArrayLike<number>; steps: MeshRepairSteps }
+  | { type: 'cancel'; id: number };
 
 const wire = new WireReceiver(), meshesOut = new MeshSender();
 // (The kept meshes are handed out as they are; the sender copies only what the client does not hold.)
@@ -160,9 +161,30 @@ function massTick(): void {
   if (partMasses.length) { massTicking = true; setTimeout(massTick, 0); }
 }
 if (typeof self !== 'undefined') {
+  const activeControllers = new Map<number, AbortController>();
+  const cancelledIds = new Set<number>();
+  const startOp = (id: number, post: (data: unknown, transfer?: Transferable[]) => void): AbortController | null => {
+    if (cancelledIds.delete(id)) {
+      post({ id, cancelled: true, error: 'Operation cancelled' });
+      return null;
+    }
+    const controller = new AbortController();
+    activeControllers.set(id, controller);
+    return controller;
+  };
+  const endOp = (id: number, controller: AbortController) => {
+    if (activeControllers.get(id) === controller) activeControllers.delete(id);
+    cancelledIds.delete(id);
+  };
   self.onmessage = (event: MessageEvent<WorkerRequest>) => {
-    lastRequestAt = performance.now();
     const post = (data: unknown, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(data, transfer);
+    if (event.data.type === 'cancel') {
+      cancelledIds.add(event.data.id);
+      activeControllers.get(event.data.id)?.abort();
+      return;
+    }
+    lastRequestAt = performance.now();
+    const emitProgress = (id: number) => (progress: CadOperationProgress) => post({ id, progress });
     if (event.data.type === 'diagnose') {
       const { id, positions, indices } = event.data;
       try { post({ id, diagnosis: diagnoseMesh(positions, indices) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
@@ -180,26 +202,49 @@ if (typeof self !== 'undefined') {
     }
     if (event.data.type === 'stepMeshes') {
       const { id, step } = event.data;
+      const controller = startOp(id, post);
+      if (!controller) return;
       // Too large: refused unread (D49); no tessellated record: not a mesh file, and not parsed twice.
       const tooLarge = stepSizeProblem(step);
-      if (tooLarge) { post({ id, error: tooLarge }); return; }
-      if (!stepTessellatedChars(step)) { post({ id, meshes: null }); return; }
-      try { const m = stepMeshes(step); post({ id, meshes: m }, m ? m.flatMap(x => [x.positions.buffer, x.indices.buffer]) : []); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+      if (tooLarge) { endOp(id, controller); post({ id, error: tooLarge }); return; }
+      if (!stepTessellatedChars(step)) { endOp(id, controller); post({ id, meshes: null }); return; }
+      try {
+        const m = stepMeshes(step, { signal: controller.signal, onProgress: emitProgress(id) });
+        post({ id, meshes: m }, m ? m.flatMap(x => [x.positions.buffer, x.indices.buffer]) : []);
+      } catch (e) {
+        if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+        else post({ id, error: e instanceof Error ? e.message : String(e) });
+      } finally { endOp(id, controller); }
       return;
     }
     if (event.data.type === 'stepAssembly') {
       const { id, step, name } = event.data;
+      const controller = startOp(id, post);
+      if (!controller) return;
       const tooLarge = stepSizeProblem(step);
-      if (tooLarge) { post({ id, error: tooLarge }); return; }
-      try { post({ id, assembly: importStudioStepAssembly(step, name) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+      if (tooLarge) { endOp(id, controller); post({ id, error: tooLarge }); return; }
+      try {
+        post({ id, assembly: importStudioStepAssembly(step, name, { signal: controller.signal, onProgress: emitProgress(id) }) });
+      } catch (e) {
+        if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+        else post({ id, error: e instanceof Error ? e.message : String(e) });
+      } finally { endOp(id, controller); }
       return;
     }
     if (event.data.type === 'repair') {
       const { id, positions, indices, steps } = event.data;
+      const controller = startOp(id, post);
+      if (!controller) return;
       try {
-        const r = repairMesh(positions, indices, steps, stage => post({ id, progress: stage }));
+        const r = repairMesh(positions, indices, steps, stage => {
+          if (controller.signal.aborted) throw new CadOperationAbortError();
+          post({ id, progress: stage });
+        });
         post({ id, repair: r }, [r.positions.buffer, r.indices.buffer, r.fill.buffer]);
-      } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+      } catch (e) {
+        if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+        else post({ id, error: e instanceof Error ? e.message : String(e) });
+      } finally { endOp(id, controller); }
       return;
     }
     // (The documents unpacked in the order the client packed them: the request's, then a placed part's base.)
@@ -289,15 +334,27 @@ if (typeof self !== 'undefined') {
     if (request.type === 'evaluate' || request.type === 'part' || request.type === 'placed' || request.type === 'preview' || request.type === 'section') {
       const deferred = request.type === 'evaluate';
       if (request.type === 'evaluate') partMasses.length = 0;
+      const controller = startOp(request.id, post);
+      if (!controller) return;
+      const evalOpts = { signal: controller.signal, onProgress: emitProgress(request.id) };
       deferMasses(deferred);
       let result: EvalResult;
       try {
         if (request.type === 'placed') result = evaluatePlaced(request.doc, base!, request.place, request.revision);
-        else if (request.type === 'part') result = evaluatePart(request.doc, request.revision, 8, request.slot, request.screwWinding);
+        else if (request.type === 'part') result = evaluatePart(request.doc, request.revision, 8, request.slot, request.screwWinding, evalOpts);
         else if (request.type === 'preview' || request.type === 'section') {
-          result = evaluatePreview(request.doc, request.revision, 8, request.type, request.type === 'preview' ? request.cutFeature : undefined, request.type === 'preview' ? request.flangeFeature : undefined);
-        } else result = evaluateDoc(request.doc, request.revision, 8, true, request.screwWinding);
-      } finally { deferMasses(false); }
+          result = evaluatePreview(request.doc, request.revision, 8, request.type, request.type === 'preview' ? request.cutFeature : undefined, request.type === 'preview' ? request.flangeFeature : undefined, evalOpts);
+        } else result = evaluateDoc(request.doc, request.revision, 8, true, request.screwWinding, evalOpts);
+      } catch (e) {
+        if (isAbortError(e)) {
+          post({ id: request.id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
+          return;
+        }
+        throw e;
+      } finally {
+        deferMasses(false);
+        endOp(request.id, controller);
+      }
       const out = meshesOut.pack(replySlot(request), result);
       const nativeMass = 'nativeSource' in request && result.ok ? result.bodies.map(b => nativeMassEnvelope(request.nativeSource, b)) : [];
       (self as unknown as Worker).postMessage({ id: request.id, result: out.result, nativeMass }, out.transfer);

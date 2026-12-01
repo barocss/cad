@@ -846,11 +846,18 @@ export type Result =
   | { readonly kind: 'solid'; readonly parts: readonly Part[] }
   | { readonly kind: 'curve'; readonly curves: readonly Curve[]; readonly report: ProjectCurveReport };
 
+import type { CadOperationProgress } from '../core/cancel.js';
+
 /**
  * `facetExplodeTriangles`: the F0 planar-path limit for this evaluation (FACET_PREVIEW_TRIANGLES for a preview; default
  * FACET_EXPLODE_TRIANGLES). `profile` (O10, D228): the snapshot's `profile`, each feature's own wall time and kernel calls.
  */
-export interface CadPartEvaluationOptions { readonly facetExplodeTriangles?: number; readonly profile?: boolean }
+export interface CadPartEvaluationOptions {
+  readonly facetExplodeTriangles?: number;
+  readonly profile?: boolean;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: CadOperationProgress) => void;
+}
 /**
  * A feature's kernel calls during its evaluation (`profile`), counted at the part model's own entry points: its Boolean
  * dispatcher (`booleans`), the planar Boolean (`planarBooleans`), tessellations it makes, sweeps (the stepped and the

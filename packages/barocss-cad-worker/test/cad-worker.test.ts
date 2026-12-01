@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { starterDoc } from '@barocss/cad-model/engine/doc';
+import { isAbortError } from '@barocss/cad';
 import {
+  EngineClient,
   Lanes,
   createAnalysisWorkerRouter,
   createDefaultEnginePort,
   createSyncEnginePort,
   stepMetadata,
   receiveStepMetadata,
+  type CadOperationProgress,
 } from '../src/index';
 
 test('Lanes marks superseded requests stale and preserves independent lanes', async () => {
@@ -86,4 +89,83 @@ test('stepMetadata round-trips STEP metadata cleanly', () => {
   receiveStepMetadata(copy, meta);
   assert.deepEqual(copy.bodies, doc.bodies);
   assert.deepEqual(copy.drawing, doc.drawing);
+});
+
+test('createSyncEnginePort supports mid-operation AbortSignal cancellation and progress callbacks', async () => {
+  const syncPort = createSyncEnginePort();
+  const doc = starterDoc();
+  const progress: CadOperationProgress[] = [];
+  const full = await syncPort.evaluate(doc, 1, undefined, { onProgress: p => progress.push(p) });
+  assert.ok(full && full.ok);
+  assert.ok(progress.length >= 1);
+
+  const ac = new AbortController();
+  await assert.rejects(
+    syncPort.evaluate(doc, 2, undefined, {
+      signal: ac.signal,
+      onProgress: () => ac.abort('cancelled by user'),
+    }),
+    err => isAbortError(err) && err.name === 'AbortError',
+  );
+
+  // Port remains usable after an aborted evaluation.
+  const next = await syncPort.evaluate(doc, 3);
+  assert.ok(next && next.ok && next.revision === 3);
+  syncPort.dispose();
+});
+
+test('EngineClient emits progress messages and posts cancel on mid-flight AbortSignal abort', async () => {
+  const posted: unknown[] = [];
+  let terminated = 0;
+  let fakeWorker!: {
+    onmessage: ((event: MessageEvent) => void) | null;
+    onerror: ((event: ErrorEvent) => void) | null;
+    onmessageerror: (() => void) | null;
+    postMessage(msg: unknown): void;
+    terminate(): void;
+  };
+  const client = new EngineClient({
+    createWorker: () => {
+      fakeWorker = {
+        onmessage: null,
+        onerror: null,
+        onmessageerror: null,
+        postMessage(msg: unknown) { posted.push(msg); },
+        terminate() { terminated++; },
+      };
+      return fakeWorker as unknown as Worker;
+    },
+  });
+
+  const doc = starterDoc();
+  const progress: CadOperationProgress[] = [];
+  const ac = new AbortController();
+  const pending = client.evaluate(doc, 1, undefined, {
+    signal: ac.signal,
+    onProgress: p => progress.push(p),
+  });
+
+  assert.equal(posted.length, 1);
+  const reqId = (posted[0] as { id: number; type: string }).id;
+  fakeWorker.onmessage?.({
+    data: { id: reqId, progress: { stage: 'Boolean', completed: 1, total: 2, fraction: 0.5 } },
+  } as MessageEvent);
+  assert.equal(progress.length, 1);
+  assert.equal(progress[0].stage, 'Boolean');
+
+  ac.abort('stop');
+  await assert.rejects(pending, err => isAbortError(err) && err.name === 'AbortError');
+  assert.deepEqual(posted[1], { type: 'cancel', id: reqId });
+  assert.equal(terminated, 0);
+
+  // Subsequent STEP assembly request receives progress cleanly.
+  const stepAc = new AbortController();
+  const stepPending = client.stepAssembly('ISO-10303-21;', 'part', { signal: stepAc.signal });
+  const stepId = (posted[2] as { id: number; type: string }).id;
+  stepAc.abort();
+  await assert.rejects(stepPending, err => isAbortError(err));
+  assert.deepEqual(posted[3], { type: 'cancel', id: stepId });
+
+  client.dispose();
+  assert.equal(terminated, 1);
 });

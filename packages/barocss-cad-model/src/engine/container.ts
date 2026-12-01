@@ -25,7 +25,24 @@ const MAGIC = 'BCADPACK', VERSION = 1;
 const pad8 = (n: number) => (n + 7) & ~7;
 
 
-/** The file's bytes: plain JSON (indented, as before) without blobs; the container with them. Throws when a named blob is missing. */
+function validateSerializedDocRoundTrip(docJson: string): void {
+  let decodedJson: string;
+  try {
+    const utf8 = new TextEncoder().encode(docJson);
+    decodedJson = new TextDecoder('utf-8', { fatal: true }).decode(utf8);
+  } catch (error) {
+    throw refusal('VALUE', `Cannot save .bcad: serialized text is not valid UTF-8 (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  if (decodedJson !== docJson) {
+    throw refusal('VALUE', 'Cannot save .bcad: document contains invalid text characters that do not round-trip cleanly.');
+  }
+  const roundTrip = readStudioDoc(decodedJson);
+  if ('error' in roundTrip) {
+    throw refusal('VALUE', `Cannot save .bcad: round-trip read validation failed so the file would not reopen (${roundTrip.error}).`);
+  }
+}
+
+/** The file's bytes: plain JSON (indented, as before) without blobs; the container with them. Throws when a named blob is missing or fails round-trip validation. */
 export function encodeStudioFile(doc: StudioDoc): Uint8Array {
   validateRoundedInsetDocument(doc, true);
   assertSavedDrawingDocument(doc);
@@ -41,9 +58,20 @@ export function encodeStudioFile(doc: StudioDoc): Uint8Array {
 
 function encodeDocument(doc: StudioDoc): Uint8Array {
   const refs = [...blobRefs(doc)];
-  if (!refs.length) return new TextEncoder().encode(JSON.stringify(doc, null, 2));
-  const enc = new TextEncoder(), chunks: { header: Uint8Array; payload: Uint8Array }[] = [];
-  chunks.push({ header: enc.encode(JSON.stringify({ kind: 'document' })), payload: enc.encode(JSON.stringify(doc)) });
+  let docJson: string;
+  try {
+    docJson = refs.length ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
+  } catch (error) {
+    throw refusal('VALUE', `Cannot save .bcad: document serialization failed (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  if (typeof docJson !== 'string' || !docJson.length) {
+    throw refusal('VALUE', 'Cannot save .bcad: serialized payload is empty.');
+  }
+  validateSerializedDocRoundTrip(docJson);
+  const enc = new TextEncoder();
+  if (!refs.length) return enc.encode(docJson);
+  const chunks: { header: Uint8Array; payload: Uint8Array }[] = [];
+  chunks.push({ header: enc.encode(JSON.stringify({ kind: 'document' })), payload: enc.encode(docJson) });
   for (const h of refs) {
     const a = getBlob(h);
     if (!a) throw refusal('MESH_NOT_LOADED', `the mesh data ${h.slice(0, 12)}… is not loaded: it cannot be saved`);

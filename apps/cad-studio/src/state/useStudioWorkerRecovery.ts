@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import type { CadOperationProgress } from '@barocss/cad';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { EngineClient } from '../engine/client';
@@ -40,19 +41,29 @@ interface Inputs {
   beginOpenIntent(): void;
   cancelStepExport: RefObject<() => void>;
   setNotice(value: null): void;
+  evalAbort?: RefObject<AbortController | null>;
+  clearProgress?(): void;
 }
 
-export function useStudioWorkerRecovery({ busy, setBusy, work, parameters, worker, view, beginOpenIntent, cancelStepExport, setNotice }: Inputs) {
+export function useStudioWorkerRecovery({ busy, setBusy, work, parameters, worker, view, beginOpenIntent, cancelStepExport, setNotice, evalAbort, clearProgress }: Inputs) {
   const [slow, setSlow] = useState(false);
+  const localAbort = useRef<AbortController | null>(null);
+  const abortRef = evalAbort ?? localAbort;
   useEffect(() => {
-    if (!busy) { setSlow(false); return; }
+    if (!busy) { setSlow(false); clearProgress?.(); return; }
     const timeout = setTimeout(() => setSlow(true), 1000);
     return () => clearTimeout(timeout);
   }, [busy]);
 
   const { ownership, undoFor, completion, evidence } = work;
   const { request, edit, setEdit } = parameters;
+  const abortInFlightEvaluation = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    clearProgress?.();
+  }, [abortRef, clearProgress]);
   const invalidateDocumentWork = useCallback(() => {
+    abortInFlightEvaluation();
     ownership.current = invalidateWork(ownership.current);
     undoFor.current = null;
     completion.current = null;
@@ -62,10 +73,11 @@ export function useStudioWorkerRecovery({ busy, setBusy, work, parameters, worke
     evidence.clearHandoff();
     evidence.discardUninstalled();
     setBusy(false);
-  }, [ownership, undoFor, completion, request, edit, setEdit, evidence, setBusy]);
+  }, [abortInFlightEvaluation, ownership, undoFor, completion, request, edit, setEdit, evidence, setBusy]);
 
   // Pending work and cached geometry belong to the original worker session.
   const invalidateWorkerResults = () => {
+    abortInFlightEvaluation();
     view.setCandidateReview(null);
     evidence.reset();
     view.routeHandoff.current = null;
@@ -106,6 +118,7 @@ export function useStudioWorkerRecovery({ busy, setBusy, work, parameters, worke
     if (restartWorker()) worker.setImportRecovery(value => value + 1);
   };
   const stopDocumentWork = (doc: StudioDoc, evaluated: StudioDoc, top: WorkHistory<StudioDoc> | undefined) => {
+    abortInFlightEvaluation();
     if (!ownership.current.run) { setBusy(false); setSlow(false); return; }
     const stopped = stopOwnedWork(ownership.current, doc, evaluated, top);
     ownership.current = stopped.state;
