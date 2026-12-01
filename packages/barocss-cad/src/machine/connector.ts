@@ -13,7 +13,7 @@ import type { Point } from '../types.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
+import { extrudeSketchBrep, type MachineLoopSegment } from './machine-primitives.js';
 import { cross } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 
@@ -71,8 +71,10 @@ export function connectorSectionArea(s: ConnectorSection): number {
   return s.shape === 'stadium' ? (w - h) * h + Math.PI * h * h / 4 : s.shape === 'round' ? Math.PI * w * w / 4 : w * h - (4 - Math.PI) * r * r;
 }
 /** The section as a closed sketch loop about the origin, x along its width (counter-clockwise). */
-function loop(s: ConnectorSection): unknown[] {
-  const w = s.width / 2, h = s.height / 2, arc = (x: number, y: number, cx: number, cy: number) => ({ kind: 'arc', start: [x, y], center: [cx, cy], direction: 'ccw' }), line = (x: number, y: number) => ({ kind: 'line', start: [x, y] });
+function loop(s: ConnectorSection): MachineLoopSegment[] {
+  const w = s.width / 2, h = s.height / 2;
+  const arc = (x: number, y: number, cx: number, cy: number): MachineLoopSegment => ({ kind: 'arc', start: [x, y], center: [cx, cy], direction: 'ccw' });
+  const line = (x: number, y: number): MachineLoopSegment => ({ kind: 'line', start: [x, y] });
   if (s.shape === 'round') return [arc(w, 0, 0, 0), arc(-w, 0, 0, 0)];
   if (s.shape === 'stadium') { const a = w - h; return a > 0 ? [line(-a, -h), arc(a, -h, a, 0), line(a, h), arc(-a, h, -a, 0)] : [arc(w, 0, 0, 0), arc(-w, 0, 0, 0)]; }
   const r = s.cornerRadius ?? 0;
@@ -81,11 +83,10 @@ function loop(s: ConnectorSection): unknown[] {
 }
 /** A section extruded `height` along +Z from `z0`, its faces named under `id`. */
 function prism(id: string, s: ConnectorSection, z0: number, height: number, tag: string): Brep {
-  const segs = loop(s), sub = `${id}__${tag}`, doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
-    { id: `${sub}s`, kind: 'sketch', profile: 'loop', segments: segs, plane: { origin: [0, 0, z0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, sideTags: { outer: segs.map((_, i) => `${tag}${i + 1}`) } },
-    { id: sub, kind: 'extrude', sketch: `${sub}s`, height }] };
+  const segs = loop(s), sub = `${id}__${tag}`;
+  const extruded = extrudeSketchBrep(sub, { profile: 'loop', segments: segs, plane: { origin: [0, 0, z0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, sideTags: { outer: segs.map((_, i) => `${tag}${i + 1}`) } }, height);
   const prefix = `${sub}.side[`;
-  return transformBrep(outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), sub).brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  return transformBrep(extruded, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
     nm => nm.split('|').map(q => q.startsWith(prefix) ? `${id}.${q.slice(prefix.length, q.indexOf(']'))}${q.slice(q.indexOf(']') + 1)}` : q.startsWith(`${sub}.`) ? `${id}.${tag}.${q.slice(sub.length + 1)}` : q).join('|'));
 }
 const vol = (b: Brep) => brepMassProperties(b, 1, { quadratureSegments: 12 }).volume;

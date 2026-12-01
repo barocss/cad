@@ -17,7 +17,7 @@ import type { Brep } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
+import { extrudeSketchBrep, revolveSketchBrep, type MachineLoopSegment, type MachineSketchSpec } from './machine-primitives.js';
 import { lookupFit, FitError, type FitTable } from './fits.js';
 import type { Point } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
@@ -126,12 +126,11 @@ export function glandCheck(spec: GlandSpec): GlandReport {
 /** Where a gland stands: its axis (a point and direction), its groove's span along it, the side of the ring. */
 export interface GlandPlace { readonly origin: Point; readonly axis: Point; readonly from: number; readonly to: number; readonly ringCenterRadius: number; readonly ringCenterAlong: number }
 
-/** A part document's solid: one sketch extruded along its plane's normal. */
-function prism(id: string, sketch: Record<string, unknown>, height: number): Brep {
-  const doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: `${id}s`, kind: 'sketch', ...sketch }, { id, kind: 'extrude', sketch: `${id}s`, height }] };
-  return outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), id).brep;
+/** A single sketch extruded along its plane's normal. */
+function prism(id: string, sketch: MachineSketchSpec, height: number): Brep {
+  return extrudeSketchBrep(id, sketch, height);
 }
-const ring = (r: number) => [{ kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' }];
+const ring = (r: number): MachineLoopSegment[] => [{ kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' }];
 const frameOf = (origin: Point, a: Point): BrepAffine => {
   const x: Point = Math.abs(a[2]) < 0.9 ? [a[1], -a[0], 0] : [0, a[2], -a[1]], n = Math.hypot(...x), u: Point = [x[0] / n, x[1] / n, x[2] / n];
   const v: Point = [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]];
@@ -184,10 +183,13 @@ export function glandCut(target: Brep, spec: GlandSpec & { readonly face: string
 /** The O-ring in its gland as an exact torus (stretched section, at rest where it is stretched: a piston's groove bottom, a rod), and the free ring's overlap with what squeezes it (the bore, the rod gland's groove bottom, the face's flange) by the analytic Boolean. */
 export function oringInGland(report: GlandReport, place: GlandPlace, id: string): { readonly brep: Brep; readonly overlap: number } {
   const rs = report.stretchedCrossSection / 2, Rc = place.ringCenterRadius, sub = `${id}__t`;
-  const doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
-    { id: `${sub}s`, kind: 'sketch', profile: 'circle', center: [Rc, place.ringCenterAlong], radius: rs, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } },
-    { id: sub, kind: 'revolve', sketch: `${sub}s`, axis: { origin: [0, 0], direction: 'y' }, angle: 360 }] };
-  const local = transformBrep(outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), sub).brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, n => n.split(`${sub}.`).join(`${id}.`));
+  const revolved = revolveSketchBrep(
+    sub,
+    { profile: 'circle', center: [Rc, place.ringCenterAlong], radius: rs, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } },
+    { origin: [0, 0], direction: 'y' },
+    360,
+  );
+  const local = transformBrep(revolved, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, n => n.split(`${sub}.`).join(`${id}.`));
   // What squeezes it, in the gland's frame: beyond the bore (piston), beyond the groove's bottom (rod), above the face (face).
   let keep: Brep, overlap = 0;
   if (report.kind === 'piston') keep = prism(`${id}__b`, { profile: 'circle', center: [0, 0], radius: report.sealDiameter! / 2, plane: { origin: [0, 0, place.ringCenterAlong - 2 * rs - 1], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, 4 * rs + 2);

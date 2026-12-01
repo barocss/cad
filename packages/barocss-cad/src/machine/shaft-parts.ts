@@ -20,7 +20,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
+import { extrudeSketchBrep, type MachineSketchSpec } from './machine-primitives.js';
 import { fitLimits, type FitLimits, type FitTable } from './fits.js';
 import type { ShaftReport } from './shaft.js';
 import type { Point } from '../types.js';
@@ -55,10 +55,9 @@ export interface RingRow { readonly shaftDiameter?: number; readonly grooveDiame
 export interface RingReport { readonly groove: number; readonly thickness: number; readonly innerDiameter: number; readonly outerDiameter: number; readonly axialPlay: number; readonly estimate: boolean; readonly source?: string }
 export interface PinReport { readonly hole: number; readonly diameter: number; readonly length: number; readonly holeDiameter: number; readonly clearance: number }
 
-/** A tool's part document: one sketch extruded `height` along its plane's normal. */
-function prism(id: string, sketch: Record<string, unknown>, height: number): Brep {
-  const doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: `${id}s`, kind: 'sketch', ...sketch }, { id, kind: 'extrude', sketch: `${id}s`, height }] };
-  return outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), id).brep;
+/** A single sketch extruded `height` along its plane's normal. */
+function prism(id: string, sketch: MachineSketchSpec, height: number): Brep {
+  return extrudeSketchBrep(id, sketch, height);
 }
 const named = (b: Brep, name: string): Brep => transformBrep(b, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, () => name);
 /** A part's faces renamed from its tool's id to its own (`<tool>.top` → `<id>.top`). */
@@ -116,7 +115,7 @@ export function keySolid(shaft: PlacedShaft, spec: { readonly keyseat: number; r
   }
   if (play < -EPS) fail('KEY_FIT', `the key is ${mm(b)} wide in a ${mm(seat.width)} mm seat: model it at the seat's width and declare its width fit (classes from your fit tables) for an interference, or make it narrower`);
   // Built in the shaft's frame on +X, turned to the seat's angle, then placed with the shaft.
-  const rf = seat.floorRadius, z0 = seat.from + (floorLen - l) / 2, plane = { origin: [rf, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+  const rf = seat.floorRadius, z0 = seat.from + (floorLen - l) / 2, plane = { origin: [rf, 0, 0] as const, normal: [1, 0, 0] as const, xAxis: [0, 1, 0] as const };
   const local = ends === 'square' ? prism(`${id}__k`, { profile: 'rectangle', min: [-b / 2, z0], max: [b / 2, z0 + l], plane }, h)
     : prism(`${id}__k`, { profile: 'loop', segments: [{ kind: 'line', start: [b / 2, z0 + b / 2] }, { kind: 'arc', start: [b / 2, z0 + l - b / 2], center: [0, z0 + l - b / 2], direction: 'ccw' }, { kind: 'line', start: [-b / 2, z0 + l - b / 2] }, { kind: 'arc', start: [-b / 2, z0 + b / 2], center: [0, z0 + b / 2], direction: 'ccw' }], plane }, h);
   const brep = transformBrep(transformBrep(own(local, `${id}__k`, id), { matrix: turnZ(seat.angle) }), shaft.place);

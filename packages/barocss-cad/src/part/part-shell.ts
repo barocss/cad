@@ -30,7 +30,7 @@ import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
 import { validateSurface } from '../core/math.js';
 import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers, Part, Finish, SweepStep } from './part-model.js';
-import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, movedMass, profiling, sweepBrep } from './part-model.js';
+import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, movedMass, profiling, sweepBrep } from './part-runtime.js';
 import { finishEdges } from './part-finish.js';
 import { checkExpected, expectOf } from './part-expect.js';
 

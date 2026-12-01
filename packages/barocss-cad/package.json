@@ -27,6 +27,7 @@
   "files": ["src", "dist", "README.md", "LICENSE"],
   "scripts": {
     "lint": "node scripts/tool.mjs lint", "type-check": "node scripts/tool.mjs type-check",
+    "check:deps": "node ../../scripts/check-deps.mjs --check --pkg @barocss/cad",
     "build:library": "node scripts/tool.mjs build", "test": "node scripts/test.mjs",
     "test:api-smoke": "node scripts/tool.mjs build:fast && node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs",
     "test:consumer": "node scripts/consumer.mjs", "test:exchange": "node scripts/exchange.mjs",

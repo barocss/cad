@@ -6,7 +6,8 @@ import { booleanPrismatic, prismaticExtrude, type PrismaticSolid } from '../feat
 import { ExtrudedProfileLimits } from '../features/extruded-profile-solid.js';
 import { dot, sub } from '../core/vec3.js';
 import type { XY } from '../brep/curved-arrangement.js';
-import { brepOf, type Part, type Tools } from './part-model.js';
+import type { Part, Tools } from './part-model.js';
+import { brepOf } from './part-runtime.js';
 
 /** This admission binds the cavity to one literal, unplaced, unmodified authored circle extrusion. */
 export function originalCylinderCaps(reference: string, part: Part, t: Tools): { stock: PrismaticSolid; center: Readonly<XY>; radius: number } | undefined {

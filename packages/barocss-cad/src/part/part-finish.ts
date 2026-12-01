@@ -9,7 +9,7 @@ import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type X
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { faceReach, finishBrepEdges } from '../blend/edge-finish.js';
 import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
-import { brepOf, profiling, planarBoolean, planarBrep } from './part-model.js';
+import { brepOf, profiling, planarBoolean, planarBrep } from './part-runtime.js';
 import type { CadPartDim, CadPartPoint3, CadPartFeature, Result, Tools, PartHelpers, Part, Solid, CadPartErrorCode } from './part-model.js';
 
 const stationFractionTolerance = 1e-9;

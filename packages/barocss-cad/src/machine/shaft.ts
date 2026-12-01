@@ -23,7 +23,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
+import { extrudeSketchBrep, revolveSketchBrep, type MachineLoopSegment, type MachineSketchSpec } from './machine-primitives.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 
 export type ShaftDiagnosticCode = 'INVALID_INPUT' | 'SHAFT_STEPS' | 'KEYSEAT_DIMENSIONS' | 'GROOVE_DIMENSIONS' | 'HOLE_DIMENSIONS';
@@ -154,10 +154,9 @@ function section(spec: ShaftSpec): { segs: Seg[]; names: string[]; z: number[]; 
   return { segs, names, z, grooves };
 }
 
-/** A tool's part document: one sketch (`profile`) extruded `height` along its plane's normal. */
-function tool(id: string, sketch: Record<string, unknown>, height: number): Brep {
-  const doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: `${id}s`, kind: 'sketch', ...sketch }, { id, kind: 'extrude', sketch: `${id}s`, height }] };
-  return outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), id).brep;
+/** A single sketch (`profile`) extruded `height` along its plane's normal. */
+function tool(id: string, sketch: MachineSketchSpec, height: number): Brep {
+  return extrudeSketchBrep(id, sketch, height);
 }
 const turnZ = (b: Brep, deg: number): Brep => { if (!deg) return b; const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180); return transformBrep(b, { matrix: [c, -s, 0, s, c, 0, 0, 0, 1] }); };
 const renamed = (b: Brep, name: string): Brep => transformBrep(b, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, () => name);
@@ -167,11 +166,14 @@ export function shaftSolid(spec: ShaftSpec, options: { readonly id?: string } = 
   const id = (options.id ?? 'shaft').replace(/[^A-Za-z0-9_.-]/g, '_');
   if (!spec || typeof spec !== 'object') fail('INVALID_INPUT', 'a shaft is { steps, chamfers?, holes? }');
   const { segs, names, z, grooves } = section(spec), L = z[z.length - 1], sub = `${id}__r`;
-  const doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
-    { id: `${sub}s`, kind: 'sketch', profile: 'loop', segments: segs, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, sideTags: { outer: names.map(tagOf) } },
-    { id: sub, kind: 'revolve', sketch: `${sub}s`, axis: { origin: [0, 0], direction: 'y' }, angle: 360 }] };
+  const revolved = revolveSketchBrep(
+    sub,
+    { profile: 'loop', segments: segs as MachineLoopSegment[], plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, sideTags: { outer: names.map(tagOf) } },
+    { origin: [0, 0], direction: 'y' },
+    360,
+  );
   const prefix = `${sub}.side[`;
-  let brep = transformBrep(outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), sub).brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  let brep = transformBrep(revolved, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
     nm => nm.split('|').map(p => p.startsWith(prefix) ? `${id}.${nameOf(p.slice(prefix.length, p.indexOf(']')))}${p.slice(p.indexOf(']') + 1)}` : p).join('|'));
   // Keyseats, in order over the steps.
   const keyseats: ShaftKeyseatReport[] = [];

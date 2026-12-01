@@ -10,7 +10,7 @@ import { type BrepAffine } from '../brep/brep-transform.js';
 import { type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import type { CadPartDim, CadPartPoint2, CadPartSketchPlane, Result, Solid, CadPartFeature, Tools, PartHelpers, Part } from './part-model.js';
-import { affine, boolean, brepOf, exactVolume, faceVertices } from './part-model.js';
+import { affine, boolean, brepOf, exactVolume, faceVertices } from './part-runtime.js';
 
 const noSheet = '[NOT_A_SHEET] the target is not sheet metal. Select a body with a retained sheet report.';
 

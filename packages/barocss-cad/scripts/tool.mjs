@@ -15,6 +15,8 @@ if (mode === 'build:fast') {
   execFileSync(process.execPath, [resolve(dirname(require.resolve('eslint/package.json')), 'bin/eslint.js'), 'src'], { stdio: 'inherit' });
   // (The hot folders' code-shape counts may not grow: scripts/code-shape.mjs, P4.)
   execFileSync(process.execPath, [resolve(import.meta.dirname, 'code-shape.mjs'), '--check'], { stdio: 'inherit' });
+  // (No new runtime SCCs or upward layer violations: root scripts/check-deps.mjs, #905.)
+  execFileSync(process.execPath, [resolve(root, 'scripts/check-deps.mjs'), '--check', '--pkg', '@barocss/cad'], { stdio: 'inherit' });
 } else {
   if (mode === 'build') rmSync(resolve(import.meta.dirname, '../dist'), {recursive:true,force:true});
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json', ...(mode === 'type-check' ? ['--noEmit'] : [])], { stdio: 'inherit' });

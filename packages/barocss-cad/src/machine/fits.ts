@@ -20,7 +20,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
+import { extrudeSketchBrep } from './machine-primitives.js';
 import type { Point } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
@@ -150,11 +150,7 @@ const at = (c: Cyl, s: number): Point => [c.c[0] + c.a[0] * s, c.c[1] + c.a[1] *
 /** A solid cylinder of radius r on axis a from p, length L (a part document: a circle sketch extruded). */
 function cylinder(id: string, p: Point, a: Point, r: number, L: number): Brep {
   const x: Point = Math.abs(a[2]) < 0.9 ? [a[1], -a[0], 0] : [0, a[2], -a[1]], n = Math.hypot(...x), xAxis: Point = [x[0] / n, x[1] / n, x[2] / n];
-  const doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
-    { id: `${id}s`, kind: 'sketch', profile: 'circle', center: [0, 0], radius: r, plane: { origin: p, normal: a, xAxis } },
-    { id, kind: 'extrude', sketch: `${id}s`, height: L },
-  ] };
-  return outputOf(evaluateCadPart(doc as Parameters<typeof evaluateCadPart>[0]), id).brep;
+  return extrudeSketchBrep(id, { profile: 'circle', center: [0, 0], radius: r, plane: { origin: p, normal: a, xAxis } }, L);
 }
 
 /** A hole face and a shaft face: their limits and the pair at MMC and LMC by the analytic Boolean. */
