@@ -10,6 +10,8 @@ import { commandLaunchContext } from '../src/app/commandLaunchContext';
 import { commandApplyReadiness } from '../src/state/commandApply';
 import { CAD_ICONS } from '../src/ui/cadIcons';
 import { SelectedInstancesPanel } from '../src/ui/SelectedInstancesPanel';
+import { featureNumberInvalid } from '../src/app/featureNumberInput';
+import { contextualActionChips } from '../src/app/modelRail';
 
 test('moveRenderAppearance preserves appearances for all bodies translated by multi-body Align and Distribute', () => {
   let doc: StudioDoc = withNode(
@@ -88,4 +90,61 @@ test('commandLaunchContext carries assembly metadata for align and distribute, i
   }));
   assert.match(html, /Align…/);
   assert.match(html, /Distribute…/);
+});
+
+test('moveRenderAppearance preserves appearances across arbitrary-normal Align rotate+translate chains, and Studio validates signed gap, spinDeg, cad-snap, and chips', () => {
+  assert.ok('cad-snap' in CAD_ICONS);
+  assert.equal(featureNumberInvalid(-5, 'align-gap'), false);
+  assert.equal(featureNumberInvalid(5, 'align-gap'), false);
+  assert.equal(featureNumberInvalid(-10001, 'align-gap'), true);
+  assert.equal(featureNumberInvalid(90, 'align-spin'), false);
+  assert.equal(featureNumberInvalid(-90, 'align-spin'), false);
+  assert.equal(featureNumberInvalid(361, 'align-spin'), true);
+
+  let doc: StudioDoc = withNode(
+    withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] }),
+    { kind: 'extrude', sketch: 0, height: 40 },
+  );
+  doc = withNode(doc, { kind: 'split', parent: { node: 1, side: 'solid' }, axis: 'x', at: 40 / Math.SQRT2, normal: [1, 0, 1], outputSide: 'negative' });
+  doc = withNode(
+    withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [70, 10], max: [90, 18] }),
+    { kind: 'extrude', sketch: 3, height: 6 },
+  );
+  const eval0 = evaluateDoc(doc, 1);
+  assert.ok(eval0.ok);
+  const rampKey = eval0.bodies[0].key;
+  const blockKey = eval0.bodies[1].key;
+  const baseRender = defaultRender();
+  doc = {
+    ...doc,
+    render: {
+      ...baseRender,
+      appearances: {
+        [rampKey]: { ...baseRender.defaultAppearance, color: '#336699' },
+        [blockKey]: { ...baseRender.defaultAppearance, color: '#e67e22' },
+      },
+    },
+  };
+  const eval1 = evaluateDoc(doc, 1);
+  assert.ok(eval1.ok);
+  const rampFace = eval1.bodies[0].mesh.faces.findIndex(f => {
+    const n = f.exact?.kind === 'plane' ? f.exact.n : f.normal;
+    return Math.abs(n[0] - Math.SQRT1_2) < 1e-3 && Math.abs(n[2] - Math.SQRT1_2) < 1e-3;
+  });
+  const blockBottom = eval1.bodies[1].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] < -0.99);
+  const align = commandById('align')!;
+  const ctx: Ctx = { doc, bodies: eval1.bodies, selection: { faces: [{ body: 1, face: blockBottom }, { body: 0, face: rampFace }], edges: [], bodies: [] } };
+  const aligned = align.build!(ctx, { ...align.defaults!(ctx), spinDeg: 90, gap: -1.5 });
+  const transferred = moveRenderAppearance(doc, aligned);
+  const newKey = Object.keys(aligned.outputs).find(k => k !== rampKey)!;
+  assert.equal(transferred.render?.appearances[newKey]?.color, '#e67e22');
+  assert.equal(transferred.render?.appearances[rampKey]?.color, '#336699');
+
+  // Contextual chips offer Snap Move for 2 vertices or 2 edges on different bodies, and Align for 2 faces on different bodies
+  const twoFaceChips = contextualActionChips(ctx, true).map(c => c.command.id);
+  assert.deepEqual(twoFaceChips, ['align']);
+  const twoEdgeChips = contextualActionChips({ doc, bodies: eval1.bodies, selection: { faces: [], edges: [{ body: 1, edge: 0 }, { body: 0, edge: 0 }], bodies: [] } }, true).map(c => c.command.id);
+  assert.deepEqual(twoEdgeChips, ['snap-move']);
+  const twoVertexChips = contextualActionChips({ doc, bodies: eval1.bodies, selection: { faces: [], edges: [], bodies: [], vertices: [{ body: 1, at: [70, 10, 0] }, { body: 0, at: [0, 0, 0] }] } }, true).map(c => c.command.id);
+  assert.deepEqual(twoVertexChips, ['snap-move']);
 });

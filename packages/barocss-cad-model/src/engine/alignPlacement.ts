@@ -2,6 +2,7 @@ import { CadNumericPolicy, CadPartLimits, checkOutput, coedgeVertices, evaluateC
   type Brep, type BrepFace, type CadPartFeature, type CadPartOutput } from '@barocss/cad';
 import type { AlignNode, Axis, BodyRef, StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
+import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps, type Mat3 } from '../util/rotation';
 import { refusal } from './refusal';
 import { add, cross, dot, scale, sub, type Axis3, type Vec3 } from './vec3';
 
@@ -112,8 +113,16 @@ function bodyPivot(brep: Brep): Vec3 {
 /** Resolve the two accepted native faces in the preceding part and lower Align to rigid moves. */
 export function alignFeatures(doc: StudioDoc, node: AlignNode, index: number, prefix: readonly CadPartFeature[]): CadPartFeature[] {
   const id = featureId(doc.nodes, index);
-  if (!inRange(node.gap) || node.gap < 0 || (node.lineUp !== 'centre' && node.lineUp !== 'touch')) {
-    throw refusal('VALUE', 'Align: enter a nonnegative Gap and choose how the faces line up.');
+  const orientation = node.orientation ?? 'flush';
+  const spinDeg = node.spinDeg ?? 0;
+  if (!inRange(node.gap) || (node.lineUp !== 'centre' && node.lineUp !== 'touch')) {
+    throw refusal('VALUE', 'Align: enter a bounded Gap and choose how the faces line up.');
+  }
+  if (orientation !== 'flush' && orientation !== 'coplanar') {
+    throw refusal('VALUE', 'Align: choose orientation flush or coplanar.');
+  }
+  if (!Number.isFinite(spinDeg) || Math.abs(spinDeg) > 360) {
+    throw refusal('VALUE', 'Align: enter a Spin angle from −360° to 360°.');
   }
   if (prefix.length >= CadPartLimits.features) throw refusal('LIMIT', 'Align: the native feature limit was reached.');
   currentBody(doc, index, node.parent, node.source.feature, 'source');
@@ -124,21 +133,27 @@ export function alignFeatures(doc: StudioDoc, node: AlignNode, index: number, pr
   const sourceBody = solidOf(outputs, node.source.feature, 'source');
   const source = boundFace(sourceBody, node.source, 'source');
   const target = boundFace(solidOf(outputs, node.target.feature, 'target'), node.target, 'target');
-  const turn = turnBetween(source.normal, scale(target.normal, -1));
+  const want = orientation === 'coplanar' ? target.normal : scale(target.normal, -1);
+  const turn = turnBetween(source.normal, want);
+  const normalizedSpin = ((spinDeg % 360) + 360) % 360;
+  const hasSpin = Math.abs(normalizedSpin) > 1e-9 && Math.abs(normalizedSpin - 360) > 1e-9;
+  const baseMatrix: Mat3 = turn ? quarterTurn(turn.axis, turn.angle) as Mat3 : IDENTITY_MAT3;
+  const totalMatrix: Mat3 = hasSpin ? matMul(axisAngle(target.normal, spinDeg * DEG), baseMatrix) : baseMatrix;
+  const steps: Rotation[] = hasSpin ? rotationMatrixToSteps(totalMatrix) : turn ? [turn] : [];
   const features: CadPartFeature[] = [];
   let parent = node.source.feature, centre = source.centre;
-  if (turn) {
-    if (prefix.length + 2 > CadPartLimits.features) throw refusal('LIMIT', 'Align: the native feature limit was reached.');
-    const rotateId = `${id}_alignTurn`;
-    if (rotateId.length > 64 || prefix.some(feature => feature.id === rotateId)
-      || doc.nodes.some((_, i) => featureId(doc.nodes, i) === rotateId)) return badReference('the native rotation ID is unavailable.');
+  if (steps.length) {
+    if (prefix.length + steps.length + 1 > CadPartLimits.features) throw refusal('LIMIT', 'Align: the native feature limit was reached.');
     const pivot = bodyPivot(sourceBody);
     if (!pivot.every(inRange)) throw refusal('VALUE', 'Align: the rotation pivot is outside the native coordinate range.');
-    const matrix = quarterTurn(turn.axis, turn.angle);
-    const rotated = (p: Vec3): Vec3 => [dot(matrix.slice(0, 3), p), dot(matrix.slice(3, 6), p), dot(matrix.slice(6, 9), p)];
-    centre = add(rotated(centre), sub(pivot, rotated(pivot)));
-    features.push({ id: rotateId, kind: 'rotate', target: parent, ...turn, pivot });
-    parent = rotateId;
+    for (let stepIndex = 0; stepIndex < steps.length; stepIndex++) {
+      const rotateId = stepIndex === 0 ? `${id}_alignTurn` : `${id}_alignTurn${stepIndex}`;
+      if (rotateId.length > 64 || prefix.some(feature => feature.id === rotateId)
+        || doc.nodes.some((_, i) => featureId(doc.nodes, i) === rotateId)) return badReference('the native rotation ID is unavailable.');
+      features.push({ id: rotateId, kind: 'rotate', target: parent, ...steps[stepIndex], pivot });
+      parent = rotateId;
+    }
+    centre = add(applyMat3(totalMatrix, sub(centre, pivot)), pivot);
   }
   const difference = sub(target.centre, centre);
   const offset = node.lineUp === 'centre' ? add(difference, scale(target.normal, node.gap))

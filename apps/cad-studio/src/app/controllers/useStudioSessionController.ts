@@ -697,7 +697,7 @@ export function useStudioSessionController() {
   const activeJoinSource = active?.independentExtrude ? doc : undefined;
   useEffect(() => commandPreview.watch(), [active?.cmd, engine, bearingRootCurrent, activeStore, activeJoinView, activeJoinSource]);
 
-  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' || id === 'align' || id === 'distribute' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
+  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' || id === 'align' || id === 'distribute' || id === 'snap-move' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
   const { discardFeatureDraft, apply, uploadFont } = useStudioCommandApply({
     command: { activeStore, activeCommand: active?.cmd, commandApply, bearingRootCurrent, commandDoc },
     model: { doc, evaluated, docNow, evaluatedRef, markerNow, acceptanceScope, fresh, busy, massReady, canChangeDocument, commitApply, stageFeatureCandidate },

@@ -227,6 +227,8 @@ export interface RoundedRectangleInsetNode {
   sideMap: Record<string, string>;
 }
 
+export type AlignOrientation = 'flush' | 'coplanar';
+
 export interface AlignFace {
   feature: string;
   face: string;
@@ -242,6 +244,8 @@ export interface AlignNode {
   target: AlignFace & { body: BodyRef };
   gap: number;
   lineUp: 'touch' | 'centre';
+  orientation?: AlignOrientation;
+  spinDeg?: number;
 }
 
 export interface PlaceOnFaceNode {

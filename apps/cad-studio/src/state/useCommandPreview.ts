@@ -13,7 +13,7 @@ import { refOf } from '@barocss/cad-model/app/bodyRef';
 import { awaitingOffsetPlane } from '@barocss/cad-model/app/offsetPlanePick';
 import { awaitingExtrudeEndFace } from '@barocss/cad-model/app/extrudeEndFacePick';
 import { awaitingRevolveAxis } from '@barocss/cad-model/app/revolveAxisEdit';
-import { awaitingAlignTarget } from '@barocss/cad-model/app/alignCommand';
+import { awaitingAlignTarget, awaitingSnapTarget } from '@barocss/cad-model/app/alignCommand';
 import { awaitingPlaceOnFaceTarget, PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
 import { currentExtrudeJoin, prepareExtrudeJoin, resolveExtrudeJoin } from '@barocss/cad-model/app/profileCommands';
@@ -81,6 +81,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
       const joining = selectedExtrudeJoin(active);
       if ((awaitingExtrudeEndFace(active.cmd.id, active.values) && !joining) || awaitingOffsetPlane(active.cmd.id, active.values) || awaitingRevolveAxis(active.cmd.id, active.values)
         || awaitingMirrorPlane(active.cmd.id, active.values) || (active.cmd.id === 'align' && awaitingAlignTarget(active.values))
+        || (active.cmd.id === 'snap-move' && awaitingSnapTarget(active.values))
         || (active.cmd.id === PLACE_ON_FACE && awaitingPlaceOnFaceTarget(active.values))) {
         previewFor.current = null;
         setPreviewBodies(null);

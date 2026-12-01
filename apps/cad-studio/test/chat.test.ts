@@ -88,6 +88,7 @@ test('tool schemas: every buildable command is exposed and documented with the H
   const selections: Record<string, Selection> = {
     hole: sel({ faces: [{ body: 0, face: top.index }] }), chamfer: sel({ edges: [{ body: 0, edge: 0 }] }), fillet: sel({ edges: [{ body: 0, edge: 0 }] }),
     union: sel({ bodies: [0, 1] }), difference: sel({ bodies: [0, 1] }), intersect: sel({ bodies: [0, 1] }), align: sel({ bodies: [0, 1] }),
+    'snap-move': sel({ edges: [{ body: 0, edge: 0 }, { body: 1, edge: 0 }] }),
     draft: sel({ faces: [{ body: 0, face: s.bodies[0].mesh.faces.find(f => f.name === 'n1.side0')!.index }] }),
     'offset-face': sel({ faces: [{ body: 0, face: top.index }] }),
     // (A face fillet takes two flat faces of one body, not parallel; a full round the flat top of a wall.)

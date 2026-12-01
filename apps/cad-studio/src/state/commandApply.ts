@@ -1,4 +1,5 @@
 import type { Command, Ctx, Values } from '@barocss/cad-model/app/commands';
+import { awaitingAlignTarget, awaitingSnapTarget } from '@barocss/cad-model/app/alignCommand';
 import { awaitingExtrudeEndFace, EXTRUDE_END_FACE_EDIT, isExtrudeToFace } from '@barocss/cad-model/app/extrudeEndFacePick';
 import { awaitingOffsetPlane, isReferencePlaneEdit } from '@barocss/cad-model/app/offsetPlanePick';
 import { awaitingRevolveAxis, REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app/revolveAxisEdit';
@@ -47,7 +48,7 @@ export function commandApplyReadiness(active: Active, scope: ModelScope): ApplyR
   const replaceAxis = id === REVOLVE_AXIS_EDIT;
   const sweep = id === SWEEP_CURVE;
   const needsCurrentModel = active.fillet || toFace || region || replaceAxis || sweep
-    || ['split', 'align', 'distribute', PLACE_ON_FACE, 'mirror', 'delete-face', OFFSET_FACE_EDIT, DRAFT_EDIT, PIVOT_FACE].includes(id);
+    || ['split', 'align', 'distribute', 'snap-move', PLACE_ON_FACE, 'mirror', 'delete-face', OFFSET_FACE_EDIT, DRAFT_EDIT, PIVOT_FACE].includes(id);
   const staleDoc = (id === 'align' || id === 'distribute' || id === PLACE_ON_FACE) && (ctx.instanceSelection?.length || ctx.selectedInstance)
     ? ctx.doc.nodes !== scope.commandDoc.nodes
     : ctx.doc !== scope.commandDoc;
@@ -60,6 +61,7 @@ export function commandApplyReadiness(active: Active, scope: ModelScope): ApplyR
   if (active.upload || !scope.bearingRootCurrent) return { kind: 'blocked', clearRepeat: false };
   if (awaitingExtrudeEndFace(id, values) || awaitingOffsetPlane(id, values) || awaitingRevolveAxis(id, values) || awaitingMirrorPlane(id, values)
     || (id === PLACE_ON_FACE && awaitingPlaceOnFaceTarget(values))
+    || (id === 'align' && awaitingAlignTarget(values)) || (id === 'snap-move' && awaitingSnapTarget(values))
     || hasFilletInteriorProblem(active) || filletSectionNumberProblem(active) || hasActiveHudExpressionDraft(active)) return { kind: 'blocked', clearRepeat: true };
   if (active.preview === 'busy') return { kind: 'wait' };
   const preview = currentIndependentExtrudePreview(active);

@@ -10,7 +10,7 @@ import { smoothLoftHeightKey } from '@barocss/cad-model/app/smoothLoftHeight';
 import { smoothScrewAngleKey, smoothScrewWindingRule, smoothScrewPitchAdvance, smoothScrewPitchKey, smoothScrewTurns, smoothTurnAngleKey, smoothTurnAngleLimit, smoothTurnWidthBounds, smoothTurnWidthInvalid, smoothTurnWidthKey } from '@barocss/cad-model/app/smoothLoftTurn';
 
 export type FeatureNumberRule = 'pipe-angle' | 'nonzero' | 'thread-length' | 'nonnegative-mm' | 'nonnegative' | 'positive'
-  | 'align-gap' | 'open-unit' | 'smooth-turn-width' | 'draft-angle' | 'chamfer-angle' | 'scale-factor' | { signedAngleLimit: number; nonzero?: boolean } | { screwTurns: number } | { screwWinding: NonNullable<ReturnType<typeof smoothScrewWindingRule>> };
+  | 'align-gap' | 'align-spin' | 'open-unit' | 'smooth-turn-width' | 'draft-angle' | 'chamfer-angle' | 'scale-factor' | { signedAngleLimit: number; nonzero?: boolean } | { screwTurns: number } | { screwWinding: NonNullable<ReturnType<typeof smoothScrewWindingRule>> };
 
 export function commandNumberRule(command: string, key: string, operation?: unknown): FeatureNumberRule | undefined {
   if (command === 'face-thread') {
@@ -24,6 +24,7 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'scale' && key === 'factor') return 'scale-factor';
   if ((command === 'draft' || command === DRAFT_EDIT || command === PIVOT_FACE) && key === 'deg') return 'draft-angle';
   if (command === 'align' && key === 'gap') return 'align-gap';
+  if (command === 'align' && key === 'spinDeg') return 'align-spin';
   if (command === 'box' && (key === 'w' || key === 'd')) return 'positive';
   if (command === 'extrude' && key === 'h' && operation === 'cut') return 'positive';
   if ((command === 'box' || command === 'extrude') && key === 'h') return 'nonzero';
@@ -66,6 +67,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'chamfer' && (key === 'd' || key === 'd2')) return 'positive';
   if (node?.kind === 'chamfer' && key === 'angle') return 'chamfer-angle';
   if (node?.kind === 'align' && key === 'gap') return 'align-gap';
+  if (node?.kind === 'align' && key === 'spinDeg') return 'align-spin';
   if (node?.kind === 'blind-drill-hole' && (key === 'depth' || key === 'dia')) return 'positive';
   if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'vent') {
     return commandNumberRule(node.kind, key);
@@ -92,7 +94,8 @@ export function featureNumberInvalid(value: string | number, rule: FeatureNumber
   if (rule === 'nonnegative' || rule === 'nonnegative-mm' || rule === 'thread-length') return number < 0;
   if (rule === 'open-unit') return number <= 0 || number >= 1;
   if (rule === 'smooth-turn-width') return smoothTurnWidthInvalid(number);
-  if (rule === 'align-gap') return number < 0 || number > CadPartLimits.length;
+  if (rule === 'align-gap') return Math.abs(number) > CadPartLimits.length;
+  if (rule === 'align-spin') return Math.abs(number) > 360;
   return rule === 'positive' ? number <= 0 : number === 0;
 }
 
@@ -111,7 +114,8 @@ export function featureNumberRange(rule: FeatureNumberRule): string {
   if (rule === 'nonnegative') return '0 mm or greater · use 0 for the same radius';
   if (rule === 'open-unit') return 'Unitless section shape · greater than 0 and less than 1';
   if (rule === 'smooth-turn-width') return `Greater than ${smoothTurnWidthBounds.min} mm and at most ${smoothTurnWidthBounds.max} mm`;
-  if (rule === 'align-gap') return `From 0 to ${CadPartLimits.length} mm`;
+  if (rule === 'align-gap') return `From −${CadPartLimits.length} to ${CadPartLimits.length} mm`;
+  if (rule === 'align-spin') return 'From −360° to 360°';
   return rule === 'positive' ? 'Greater than 0 mm' : 'Any number except 0 mm';
 }
 
@@ -130,7 +134,8 @@ export function featureNumberBounds(rule: FeatureNumberRule | undefined): { min?
   if (rule === 'chamfer-angle') return { min: 0, max: 90 };
   if (rule === 'open-unit') return { min: 0, max: 1 };
   if (rule === 'smooth-turn-width') return smoothTurnWidthBounds;
-  if (rule === 'align-gap') return { min: 0, max: CadPartLimits.length };
+  if (rule === 'align-gap') return { min: -CadPartLimits.length, max: CadPartLimits.length };
+  if (rule === 'align-spin') return { min: -360, max: 360 };
   return rule === 'positive' || rule === 'nonnegative' || rule === 'nonnegative-mm' || rule === 'thread-length' ? { min: 0 } : {};
 }
 

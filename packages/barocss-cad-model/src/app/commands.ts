@@ -31,7 +31,7 @@ import { textCommand } from './textCommand';
 import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { textReliefCommand } from './textReliefCommand';
-import { alignCommand, distributeCommand } from './alignCommand';
+import { alignCommand, distributeCommand, snapMoveCommand } from './alignCommand';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
 import { fastenerCommand } from './fasteners';
 import { mountCommand } from './mounts';
@@ -111,8 +111,8 @@ export interface Command {
   action?: 'sketch' | 'measure' | 'interference' | 'cage' | 'assembly-cut';
   /** Arrows in the viewport that drag one of the values (see viewport/gizmo.ts FeatureHandle). */
   handles?(ctx: Ctx, values: Values): HandleSpec[];
-  /** A face or edge clicked in the viewport while it runs (a revolve's axis): new values, or why it cannot be used. */
-  onPick?(ctx: Ctx, values: Values, hit: { face: FaceSel | null; edge: EdgeSel | null }): Values | { error: string } | null;
+  /** A face, edge, or vertex clicked in the viewport while it runs (e.g., revolve axis, align face, snap target): new values, or why it cannot be used. */
+  onPick?(ctx: Ctx, values: Values, hit: { face: FaceSel | null; edge: EdgeSel | null; vertex?: VertexSel | null }): Values | { error: string } | null;
   /** What it works on, shown at the top of its HUD: each pick done or still to make. */
   steps?(ctx: Ctx, values: Values): { label: string; text: string; done: boolean }[];
   /**
@@ -941,6 +941,7 @@ const allCommands: Command[] = [
   },
   alignCommand,
   distributeCommand,
+  snapMoveCommand,
   placeOnFaceCommand,
   {
     id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
