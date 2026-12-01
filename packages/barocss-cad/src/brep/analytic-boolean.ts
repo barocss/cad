@@ -52,6 +52,7 @@ export type AnalyticBooleanOperation = 'union' | 'intersection' | 'difference';
 const AT_QUARTERS: readonly number[] = [0, 0.25, 0.5, 0.75, 1], AT_FIFTHS: readonly number[] = [0, 0.2, 0.4, 0.6, 0.8, 1], AT_TENTHS: readonly number[] = [0, 0.1, 0.3, 0.5, 0.7, 0.9, 1];
 const INNER_QUARTERS: readonly number[] = [0.25, 0.5, 0.75], INNER_3: readonly number[] = [0.2, 0.5, 0.8], INNER_TENTHS: readonly number[] = [0.1, 0.3, 0.5, 0.7, 0.9], NEAR_ENDS_3: readonly number[] = [0.1, 0.5, 0.9];
 const ZERO3: P3 = [0, 0, 0];
+const _rateD1 = new Float64Array(9);
 
 function appendAll<T>(dst: T[], src: readonly T[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]);
@@ -190,25 +191,30 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
      */
     const rate = (q: XY, dP: P3, toward?: XY): XY | null => {
       const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv));
-      const hu = 1e-7 * (s.U[1] - s.U[0]), hv = 1e-7 * (s.V[1] - s.V[0]);
-      const su = toward && toward[0] * s.ku < 0 ? -1 : 1, sv = toward && toward[1] * s.kv < 0 ? -1 : 1;
-      const ua = u + su * hu <= s.U[1] && u + su * hu >= s.U[0] ? u + su * hu : u - su * hu;
-      const va = v + sv * hv <= s.V[1] && v + sv * hv >= s.V[0] ? v + sv * hv : v - sv * hv;
-      const invDu = 1 / (ua - u), invDv = 1 / (va - v);
       let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
-      const evInto = s.evInto;
-      if (evInto) {
-        evInto(ua, v, _abP1); evInto(u, v, _abP0); evInto(u, va, _abP2);
-        su0 = (_abP1[0] - _abP0[0]) * invDu; su1 = (_abP1[1] - _abP0[1]) * invDu; su2 = (_abP1[2] - _abP0[2]) * invDu;
-        sv0 = (_abP2[0] - _abP0[0]) * invDv; sv1 = (_abP2[1] - _abP0[1]) * invDv; sv2 = (_abP2[2] - _abP0[2]) * invDv;
+      if (!toward && s.d1Into && s.d1Into(u, v, _rateD1)) {
+        su0 = _rateD1[3]; su1 = _rateD1[4]; su2 = _rateD1[5];
+        sv0 = _rateD1[6]; sv1 = _rateD1[7]; sv2 = _rateD1[8];
       } else {
-        const Q = s.ev(u, v), Qu = s.ev(ua, v), Qv = s.ev(u, va);
-        su0 = (Qu[0] - Q[0]) * invDu; su1 = (Qu[1] - Q[1]) * invDu; su2 = (Qu[2] - Q[2]) * invDu;
-        sv0 = (Qv[0] - Q[0]) * invDv; sv1 = (Qv[1] - Q[1]) * invDv; sv2 = (Qv[2] - Q[2]) * invDv;
+        const hu = 1e-7 * (s.U[1] - s.U[0]), hv = 1e-7 * (s.V[1] - s.V[0]);
+        const su = toward && toward[0] * s.ku < 0 ? -1 : 1, sv = toward && toward[1] * s.kv < 0 ? -1 : 1;
+        const ua = u + su * hu <= s.U[1] && u + su * hu >= s.U[0] ? u + su * hu : u - su * hu;
+        const va = v + sv * hv <= s.V[1] && v + sv * hv >= s.V[0] ? v + sv * hv : v - sv * hv;
+        const invDu = 1 / (ua - u), invDv = 1 / (va - v);
+        const evInto = s.evInto;
+        if (evInto) {
+          evInto(ua, v, _abP1); evInto(u, v, _abP0); evInto(u, va, _abP2);
+          su0 = (_abP1[0] - _abP0[0]) * invDu; su1 = (_abP1[1] - _abP0[1]) * invDu; su2 = (_abP1[2] - _abP0[2]) * invDu;
+          sv0 = (_abP2[0] - _abP0[0]) * invDv; sv1 = (_abP2[1] - _abP0[1]) * invDv; sv2 = (_abP2[2] - _abP0[2]) * invDv;
+        } else {
+          const Q = s.ev(u, v), Qu = s.ev(ua, v), Qv = s.ev(u, va);
+          su0 = (Qu[0] - Q[0]) * invDu; su1 = (Qu[1] - Q[1]) * invDu; su2 = (Qu[2] - Q[2]) * invDu;
+          sv0 = (Qv[0] - Q[0]) * invDv; sv1 = (Qv[1] - Q[1]) * invDv; sv2 = (Qv[2] - Q[2]) * invDv;
+        }
       }
       const g11 = su0 * su0 + su1 * su1 + su2 * su2, g12 = su0 * sv0 + su1 * sv1 + su2 * sv2, g22 = sv0 * sv0 + sv1 * sv1 + sv2 * sv2;
       const det = g11 * g22 - g12 * g12;
-      if (!(det > 1e-24 * (g11 + g22) ** 2)) return null;
+      if (!(g11 > 0 && g22 > 0 && det > 1e-12 * g11 * g22)) return null;
       const r1 = su0 * dP[0] + su1 * dP[1] + su2 * dP[2], r2 = sv0 * dP[0] + sv1 * dP[1] + sv2 * dP[2];
       return [(r1 * g22 - r2 * g12) / det * s.ku, (g11 * r2 - g12 * r1) / det * s.kv];
     };
@@ -511,7 +517,7 @@ function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false):
   return brep.faces.map(face => {
     const cachedMeta = frozenFaceCache.get(face);
     const cacheHit = cachedMeta && cachedMeta.tol === tol && cachedMeta.exactDomainMap === exactDomainMap ? cachedMeta : undefined;
-    const surf = cacheHit ? cloneCachedSurf(cacheHit, face) : surfaceOf(face, tol), g = { surf };
+    const surf = cacheHit ? cloneCachedSurf(cacheHit, face) : surfaceOf(face, tol, true), g = { surf };
     const initRef = !cacheHit && surf.kind === 'cylinder' ? surf.ref : undefined;
     if (!cacheHit && surf.kind === 'nurbs' && exactDomainMap) surf.exactDomainMap = true;
     const outer = face.loops.find(l => loops.get(l)!.kind === 'outer')!, ordered = [outer, ...face.loops.filter(l => l !== outer)];

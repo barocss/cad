@@ -58,6 +58,12 @@ const _paramD1 = new Float64Array(9), _paramP0 = new Float64Array(3), _paramP1 =
 const _normD1 = new Float64Array(9), _normP0 = new Float64Array(3), _normP1 = new Float64Array(3), _normP2 = new Float64Array(3);
 const _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
 const _lenP0 = new Float64Array(3), _lenP1 = new Float64Array(3);
+const _planeD1 = new Float64Array(9), _planeP0 = new Float64Array(3), _planeP1 = new Float64Array(3), _planeP2 = new Float64Array(3);
+const CORNER_NUDGES: readonly (readonly [number, number])[] = [
+  [1e-3, 1e-3], [1e-2, 1e-2], [5e-2, 5e-2], [1e-1, 1e-1],
+  [1e-2, 0], [0, 1e-2], [5e-2, 0], [0, 5e-2], [1e-1, 0], [0, 1e-1],
+];
+const PLANE_CHECK_FRACS: readonly number[] = [0.02, 0.15, 0.35, 0.5, 0.65, 0.85, 0.98];
 const packedGridCache = new WeakMap<Nurbs, Float64Array>();
 function packedGridOf(s: Nurbs): Float64Array {
   let buf = packedGridCache.get(s);
@@ -175,12 +181,24 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
       const r1 = rx * sux + ry * suy + rz * suz;
       const r2 = rx * svx + ry * svy + rz * svz;
       const det = g11 * g22 - g12 * g12;
-      if (!(Math.abs(det) > 1e-300)) { lastDist = Math.hypot(rx, ry, rz); break; }
-      const da = (r1 * g22 - r2 * g12) / det, db = (g11 * r2 - g12 * r1) / det;
+      let da: number, db: number;
+      if (Math.abs(det) > 1e-12 * g11 * g22 && Math.abs(det) > 1e-300) {
+        da = (r1 * g22 - r2 * g12) / det;
+        db = (g11 * r2 - g12 * r1) / det;
+      } else if (g11 >= g22 && g11 > 1e-300) {
+        da = r1 / g11;
+        db = 0;
+      } else if (g22 > 1e-300) {
+        da = 0;
+        db = r2 / g22;
+      } else {
+        lastDist = Math.hypot(rx, ry, rz);
+        break;
+      }
       const na = Math.min(u1, Math.max(u0, a + da)), nb = Math.min(v1, Math.max(v0, b + db));
       const unchanged = na === a && nb === b;
       a = na; b = nb;
-      if (Math.abs(da) < tolU && Math.abs(db) < tolV) {
+      if (unchanged || (Math.abs(da) < tolU && Math.abs(db) < tolV)) {
         if (unchanged) {
           lastDist = Math.hypot(rx, ry, rz);
         } else {
@@ -198,9 +216,9 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
     return Math.hypot(q[0] - x0, q[1] - x1, q[2] - x2);
   };
   const from = hint ?? s.last;
-  let p = newton(from.p[0], from.p[1]);
-  const dp = lastDist <= acceptDist ? lastDist : near(p);
-  if (dp > acceptDist) {
+  let bestP = newton(from.p[0], from.p[1]);
+  let bestDist = lastDist <= acceptDist ? lastDist : near(bestP);
+  if (bestDist > acceptDist) {
     // (Grid points at a pole are skipped: their free parameter is arbitrary.)
     const buf = packedGridOf(s);
     if (buf.length > 0) {
@@ -211,12 +229,26 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         if (e < d) { d = e; bestU = buf[i]; bestV = buf[i + 1]; }
       }
       const q = newton(bestU, bestV);
-      const dq = lastDist < dp ? lastDist : near(q);
-      if (dq < dp) p = q;
+      const dq = lastDist < bestDist ? lastDist : near(q);
+      if (dq < bestDist) { bestP = q; bestDist = dq; }
+      if (bestDist > acceptDist) {
+        // When closest grid seed sits on a singular boundary/corner (e.g., 180-deg crease vertex),
+        // probe nearby interior offsets to escape the rank-deficient Jacobian.
+        const du = u1 - u0, dv = v1 - v0;
+        const sx = bestU > (u0 + u1) * 0.5 ? -1 : 1;
+        const sy = bestV > (v0 + v1) * 0.5 ? -1 : 1;
+        for (let i = 0; i < CORNER_NUDGES.length && bestDist > acceptDist; i++) {
+          const nu = Math.min(u1, Math.max(u0, bestU + sx * CORNER_NUDGES[i][0] * du));
+          const nv = Math.min(v1, Math.max(v0, bestV + sy * CORNER_NUDGES[i][1] * dv));
+          const qn = newton(nu, nv);
+          const dqn = lastDist < bestDist ? lastDist : near(qn);
+          if (dqn < bestDist) { bestP = qn; bestDist = dqn; }
+        }
+      }
     }
   }
-  from.p = p; if (hint) s.last.p = p;
-  return p;
+  from.p = bestP; if (hint) s.last.p = bestP;
+  return bestP;
 }
 export const nurbsNormal = (s: Nurbs, p: XY): P3 => {
   const d1Into = s.d1Into;
@@ -371,7 +403,101 @@ function analyticConsistentWithFace(face: BrepFace, tol: number): boolean {
   return true;
 }
 
-export function surfaceOf(face: BrepFace, tol: number): Surf {
+/**
+ * Recognizes a non-folded planar higher-degree NURBS patch (such as a SubD flat creased cap) as an analytic Plane.
+ * Convex-hull safety relies on strictly positive finite weights; interior D1 samples reject folded planar maps.
+ */
+function planarNurbsOf(S: Surface, sign: 1 | -1, tol: number): Plane | null {
+  if (S.degreeU < 2 || S.degreeV < 2) return null;
+  const rows = S.controlPoints, weights = S.weights;
+  if (rows.length < 2 || !rows[0] || rows[0].length < 2) return null;
+  let sx = 0, sy = 0, sz = 0, count = 0;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r], wRow = weights[r];
+    if (!wRow || row.length !== wRow.length) return null;
+    for (let c = 0; c < row.length; c++) {
+      const w = wRow[c];
+      if (!Number.isFinite(w) || w <= 0) return null;
+      const p = row[c];
+      sx += p[0]; sy += p[1]; sz += p[2]; count++;
+    }
+  }
+  if (count < 3) return null;
+  const ox = sx / count, oy = sy / count, oz = sz / count;
+  let ax = ox, ay = oy, az = oz, bestR2 = -1;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      const p = row[c], dx = p[0] - ox, dy = p[1] - oy, dz = p[2] - oz;
+      const r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > bestR2) { bestR2 = r2; ax = p[0]; ay = p[1]; az = p[2]; }
+    }
+  }
+  if (!(bestR2 > tol * tol)) return null;
+  const la = Math.sqrt(bestR2);
+  const e1x = (ax - ox) / la, e1y = (ay - oy) / la, e1z = (az - oz) / la;
+  let nx = 0, ny = 0, nz = 0, bestC2 = -1;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      const p = row[c], dx = p[0] - ox, dy = p[1] - oy, dz = p[2] - oz;
+      const cx = e1y * dz - e1z * dy, cy = e1z * dx - e1x * dz, cz = e1x * dy - e1y * dx;
+      const c2 = cx * cx + cy * cy + cz * cz;
+      if (c2 > bestC2) { bestC2 = c2; nx = cx; ny = cy; nz = cz; }
+    }
+  }
+  if (!(bestC2 > tol * tol)) return null;
+  const ln = Math.sqrt(bestC2);
+  nx /= ln; ny /= ln; nz /= ln;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      const p = row[c];
+      if (Math.abs((p[0] - ox) * nx + (p[1] - oy) * ny + (p[2] - oz) * nz) > tol) return null;
+    }
+  }
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+  const spanU = u1 - u0, spanV = v1 - v0;
+  if (!(spanU > 0 && spanV > 0)) return null;
+  const d1 = surfaceD1Into(S), ev = surfaceEvaluatorInto(S);
+  const hu = 1e-7 * spanU, hv = 1e-7 * spanV;
+  let dirSign = 0;
+  for (let i = 0; i < PLANE_CHECK_FRACS.length; i++) {
+    const u = u0 + PLANE_CHECK_FRACS[i] * spanU;
+    for (let j = 0; j < PLANE_CHECK_FRACS.length; j++) {
+      const v = v0 + PLANE_CHECK_FRACS[j] * spanV;
+      let sux: number, suy: number, suz: number, svx: number, svy: number, svz: number;
+      if (d1(u, v, _planeD1)) {
+        sux = _planeD1[3]; suy = _planeD1[4]; suz = _planeD1[5];
+        svx = _planeD1[6]; svy = _planeD1[7]; svz = _planeD1[8];
+      } else {
+        const ua = u + hu <= u1 ? u + hu : u - hu, va = v + hv <= v1 ? v + hv : v - hv;
+        ev(u, v, _planeP0); ev(ua, v, _planeP1); ev(u, va, _planeP2);
+        const invDu = 1 / (ua - u), invDv = 1 / (va - v);
+        sux = (_planeP1[0] - _planeP0[0]) * invDu; suy = (_planeP1[1] - _planeP0[1]) * invDu; suz = (_planeP1[2] - _planeP0[2]) * invDu;
+        svx = (_planeP2[0] - _planeP0[0]) * invDv; svy = (_planeP2[1] - _planeP0[1]) * invDv; svz = (_planeP2[2] - _planeP0[2]) * invDv;
+      }
+      const g11 = sux * sux + suy * suy + suz * suz;
+      const g22 = svx * svx + svy * svy + svz * svz;
+      const crx = suy * svz - suz * svy, cry = suz * svx - sux * svz, crz = sux * svy - suy * svx;
+      const cLen = Math.hypot(crx, cry, crz);
+      if (!(g11 > 0 && g22 > 0 && cLen > 1e-9 * Math.sqrt(g11 * g22))) return null;
+      const dotN = (crx * nx + cry * ny + crz * nz) / cLen;
+      if (Math.abs(dotN) < 1 - 1e-6) return null;
+      const sampleSign = dotN > 0 ? 1 : -1;
+      if (dirSign === 0) dirSign = sampleSign;
+      else if (dirSign !== sampleSign) return null;
+    }
+  }
+  if (dirSign === 0) return null;
+  const orient = sign * dirSign;
+  const rx = nx * orient, ry = ny * orient, rz = nz * orient;
+  const n: P3 = [rx === 0 ? 0 : rx, ry === 0 ? 0 : ry, rz === 0 ? 0 : rz];
+  const e1: P3 = [e1x === 0 ? 0 : e1x, e1y === 0 ? 0 : e1y, e1z === 0 ? 0 : e1z];
+  return { kind: 'plane', o: [ox, oy, oz], n, e1, e2: unit(cross(n, e1)) };
+}
+
+export function surfaceOf(face: BrepFace, tol: number, promotePlanarNurbs = false): Surf {
   const S = surfaceOfFace(face, 'analytic Boolean'), sign = face.sense === 'forward' ? 1 : -1;
   if (face.analytic && analyticConsistentWithFace(face, tol)) {
     const d = face.analytic;
@@ -426,6 +552,10 @@ export function surfaceOf(face: BrepFace, tol: number): Surf {
       const d = sub(centre, circle.c), radial = unit(sub(d, scale(a, dot(d, a))));
       return { kind: 'cylinder', c: circle.c, a, e1, e2, r: circle.r, s: dot(outward, radial) > 0 ? 1 : -1, ref: Math.atan2(dot(d, e2), dot(d, e1)) };
     }
+  }
+  if (promotePlanarNurbs) {
+    const plane = planarNurbsOf(S, sign as 1 | -1, tol);
+    if (plane) return plane;
   }
   return nurbsOf(S, sign as 1 | -1);
 }
