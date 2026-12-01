@@ -17,9 +17,13 @@ import {
   type CadPartDocument,
   type CadPartEvaluationOptions,
   type CadPartFeature,
+  type CadPartLoftSection,
   type CadPartLoopSegment,
   type CadPartSketchPlane,
   type CadPartSnapshot,
+  type CadPartSweepStep,
+  type LoftInput,
+  type LoftSectionFrame,
 } from '@barocss/cad';
 import {
   brepSelection,
@@ -36,26 +40,39 @@ import {
   type CadDslPoint2,
   type CadDslPoint3,
   type CadEdgeSelector,
+  type CadFaceSelector,
+  type CadMirrorPlane,
+  type CadSweepCurveMode,
+  type CadSweepCurvePath,
+  type CadSweepFrameLaw,
+  type CadSweepSectionLaw,
   type ChamferProps,
   type CircleProps,
   type CircularPatternProps,
   type CylinderProps,
   type DifferenceProps,
+  type DraftProps,
   type ExtrudeProps,
   type FilletProps,
   type HoleProps,
   type IntersectProps,
   type LinearPatternProps,
   type LineSegmentProps,
+  type LoftProps,
+  type LoftSectionProps,
   type LoopProps,
+  type MirrorProps,
   type OuterProps,
   type PartProps,
   type PolygonProps,
   type ProfileProps,
   type RectangleProps,
   type RevolveProps,
+  type RibProps,
   type RotateProps,
   type ShellProps,
+  type SplitProps,
+  type SweepProps,
   type TargetProps,
   type ToolsProps,
   type TranslateProps,
@@ -481,9 +498,235 @@ class DslCompilerSession {
     this.lastSnapshot = snapshot;
     const output = snapshot.outputs.find(o => o.id === targetId);
     if (!output) {
+      const multi = snapshot.outputs.filter(o => o.feature === targetId);
+      if (multi.length > 1) {
+        fail(
+          'CARDINALITY',
+          `Target feature "${targetId}" produced ${multi.length} bodies (${multi.map(o => o.id).join(', ')}); single-body selection requires a single solid target`,
+        );
+      }
       fail('EMPTY_SELECTION', `Target feature "${targetId}" produced no output body for selection`);
     }
     return brepSelection(output.brep, tessellateBrep(output.brep));
+  }
+
+  private checkFiniteTuple3(value: unknown, label: string): readonly [number, number, number] {
+    if (!Array.isArray(value) || value.length !== 3) {
+      fail('INVALID_PARAMETER', `${label} must be a 3-tuple of finite numbers`);
+    }
+    const coords = value.map((v, i) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        fail('INVALID_PARAMETER', `${label}[${i}] must be a finite number`);
+      }
+      return v;
+    });
+    return [coords[0], coords[1], coords[2]];
+  }
+
+  private checkNonZeroTuple3(value: unknown, label: string): readonly [number, number, number] {
+    const vec = this.checkFiniteTuple3(value, label);
+    if (!(Math.hypot(vec[0], vec[1], vec[2]) > 1e-12)) {
+      fail('INVALID_PARAMETER', `${label} must be a nonzero 3D vector`);
+    }
+    return vec;
+  }
+
+  private checkDraftPull(
+    value: unknown,
+    label: string,
+  ): { readonly value: CadPartAxis | '-x' | '-y' | '-z' | readonly [number, number, number]; readonly isVector: boolean } {
+    if (typeof value === 'string') {
+      if (value === 'x' || value === 'y' || value === 'z' || value === '-x' || value === '-y' || value === '-z') {
+        return { value, isVector: false };
+      }
+      if (value === '+x' || value === '+y' || value === '+z') {
+        return { value: value.slice(1) as CadPartAxis, isVector: false };
+      }
+      fail('INVALID_PARAMETER', `${label} must be 'x', 'y', 'z', '+x', '-x', '+y', '-y', '+z', '-z', or a nonzero 3D vector`);
+    }
+    if (Array.isArray(value)) {
+      return { value: this.checkNonZeroTuple3(value, label), isVector: true };
+    }
+    fail('INVALID_PARAMETER', `${label} must be a cardinal axis/direction or a nonzero 3D vector`);
+  }
+
+  private checkNurbsCurvePath(value: unknown, label: string): CadSweepCurvePath {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fail('INVALID_PARAMETER', `${label} must be a NURBS curve { degree, knots, controlPoints, weights }`);
+    }
+    const raw = value as Record<string, unknown>;
+    const degree = this.checkPositiveInt(raw.degree, `${label}.degree`, 1);
+    if (!Array.isArray(raw.knots) || raw.knots.length === 0 || !raw.knots.every(k => typeof k === 'number' && Number.isFinite(k))) {
+      fail('INVALID_PARAMETER', `${label}.knots must be a non-empty array of finite numbers`);
+    }
+    if (!Array.isArray(raw.controlPoints) || raw.controlPoints.length < degree + 1) {
+      fail('INVALID_PARAMETER', `${label}.controlPoints must contain at least degree + 1 (${degree + 1}) 3D points`);
+    }
+    const controlPoints = raw.controlPoints.map((pt, i) => this.checkFiniteTuple3(pt, `${label}.controlPoints[${i}]`));
+    if (
+      !Array.isArray(raw.weights)
+      || raw.weights.length !== controlPoints.length
+      || !raw.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+    ) {
+      fail('INVALID_PARAMETER', `${label}.weights must match controlPoints length with positive finite numbers`);
+    }
+    return {
+      degree,
+      knots: [...raw.knots],
+      controlPoints,
+      weights: [...raw.weights],
+    };
+  }
+
+  private checkLoftSectionFrame(value: unknown, label: string): LoftSectionFrame {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fail('INVALID_PARAMETER', `${label} must be an object { origin, xAxis, yAxis }`);
+    }
+    const raw = value as Record<string, unknown>;
+    return {
+      origin: this.checkFiniteTuple3(raw.origin, `${label}.origin`),
+      xAxis: this.checkNonZeroTuple3(raw.xAxis, `${label}.xAxis`),
+      yAxis: this.checkNonZeroTuple3(raw.yAxis, `${label}.yAxis`),
+    };
+  }
+
+  private checkLoftGuide(value: unknown, label: string): NonNullable<LoftInput['guide']> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fail('INVALID_PARAMETER', `${label} must be a quadratic-bezier, cubic-bezier, or nurbs guide object`);
+    }
+    const raw = value as Record<string, unknown>;
+    if (raw.kind === 'quadratic-bezier') {
+      if (!Array.isArray(raw.controlPoints) || raw.controlPoints.length !== 3) {
+        fail('INVALID_PARAMETER', `${label}.controlPoints must contain 3 3D points for quadratic-bezier`);
+      }
+      return {
+        kind: 'quadratic-bezier',
+        controlPoints: [
+          this.checkFiniteTuple3(raw.controlPoints[0], `${label}.controlPoints[0]`),
+          this.checkFiniteTuple3(raw.controlPoints[1], `${label}.controlPoints[1]`),
+          this.checkFiniteTuple3(raw.controlPoints[2], `${label}.controlPoints[2]`),
+        ],
+      };
+    }
+    if (raw.kind === 'cubic-bezier') {
+      if (!Array.isArray(raw.controlPoints) || raw.controlPoints.length !== 4) {
+        fail('INVALID_PARAMETER', `${label}.controlPoints must contain 4 3D points for cubic-bezier`);
+      }
+      return {
+        kind: 'cubic-bezier',
+        controlPoints: [
+          this.checkFiniteTuple3(raw.controlPoints[0], `${label}.controlPoints[0]`),
+          this.checkFiniteTuple3(raw.controlPoints[1], `${label}.controlPoints[1]`),
+          this.checkFiniteTuple3(raw.controlPoints[2], `${label}.controlPoints[2]`),
+          this.checkFiniteTuple3(raw.controlPoints[3], `${label}.controlPoints[3]`),
+        ],
+      };
+    }
+    if (raw.kind === 'nurbs') {
+      const degree = this.checkPositiveInt(raw.degree, `${label}.degree`, 1);
+      if (!Array.isArray(raw.knots) || raw.knots.length === 0 || !raw.knots.every(k => typeof k === 'number' && Number.isFinite(k))) {
+        fail('INVALID_PARAMETER', `${label}.knots must be a non-empty array of finite numbers`);
+      }
+      if (!Array.isArray(raw.controlPoints) || raw.controlPoints.length < degree + 1) {
+        fail('INVALID_PARAMETER', `${label}.controlPoints must contain at least degree + 1 (${degree + 1}) 3D points`);
+      }
+      return {
+        kind: 'nurbs',
+        degree,
+        knots: [...raw.knots],
+        controlPoints: raw.controlPoints.map((pt, i) => this.checkFiniteTuple3(pt, `${label}.controlPoints[${i}]`)),
+      };
+    }
+    fail('INVALID_PARAMETER', `${label}.kind must be 'quadratic-bezier', 'cubic-bezier', or 'nurbs'`);
+  }
+
+  private resolveFaces(
+    targetId: string,
+    label: string,
+    faces: readonly string[] | undefined,
+    selector: CadFaceSelector | undefined,
+    select: ((query: BodyQuery) => readonly string[]) | undefined,
+  ): readonly string[] {
+    const specified = [faces !== undefined, selector !== undefined, select !== undefined].filter(Boolean).length;
+    if (specified > 1) {
+      fail('EXCLUSIVE_INPUT', `${label} accepts only one of faces, selector, or select`);
+    }
+    if (specified === 0) {
+      fail('INVALID_PARAMETER', `${label} requires one of faces, selector, or select`);
+    }
+
+    if (faces !== undefined) {
+      if (!Array.isArray(faces) || faces.length === 0 || !faces.every(f => typeof f === 'string' && f.length > 0)) {
+        fail('INVALID_PARAMETER', `${label}.faces must be a non-empty array of persistent face names`);
+      }
+      if (faces.length > 64) {
+        fail('INVALID_PARAMETER', `${label}.faces accepts at most 64 face names`);
+      }
+      if (new Set(faces).size !== faces.length) {
+        fail('INVALID_PARAMETER', `${label}.faces must not contain duplicate face names`);
+      }
+      return [...faces];
+    }
+
+    const query = this.queryTarget(targetId);
+
+    if (select !== undefined) {
+      if (typeof select !== 'function') {
+        fail('INVALID_PARAMETER', `${label}.select must be a function receiving BodyQuery`);
+      }
+      const raw = select(query);
+      if (!Array.isArray(raw) || !raw.every(f => typeof f === 'string' && f.length > 0)) {
+        fail('INVALID_PARAMETER', `${label}.select must return an array of valid face names`);
+      }
+      const names = [...new Set(raw)];
+      if (names.length === 0) {
+        fail('EMPTY_SELECTION', `${label}.select matched no faces on target "${targetId}"`);
+      }
+      if (names.length > 64) {
+        fail('INVALID_PARAMETER', `${label}.select matched more than 64 faces on target "${targetId}"`);
+      }
+      return names;
+    }
+
+    const sel = selector!;
+    if (!sel || typeof sel !== 'object' || Array.isArray(sel)) {
+      fail('INVALID_PARAMETER', `${label}.selector must be a plain face selector object`);
+    }
+    if (sel.planar === true && sel.curved === true) {
+      fail('EXCLUSIVE_INPUT', `${label}.selector cannot set both planar and curved`);
+    }
+
+    let faceQuery = query.faces();
+    if (sel.facing !== undefined) {
+      const directions = Array.isArray(sel.facing) ? sel.facing : [sel.facing];
+      if (directions.length === 0) {
+        fail('INVALID_PARAMETER', `${label}.selector.facing must specify at least one cardinal direction`);
+      }
+      const matchedByDirection = new Set<string>();
+      for (const dir of directions) {
+        if (typeof dir !== 'string' || !isCardinalDirection(dir)) {
+          fail('INVALID_PARAMETER', `${label}.selector.facing direction must be one of +x, -x, +y, -y, +z, -z; got ${String(dir)}`);
+        }
+        for (const name of query.faces().facing(dir).names()) {
+          matchedByDirection.add(name);
+        }
+      }
+      faceQuery = faceQuery.where(face => matchedByDirection.has(face.name));
+    }
+    if (sel.planar === true) faceQuery = faceQuery.planar();
+    if (sel.curved === true) faceQuery = faceQuery.curved();
+    if (sel.sortBy !== undefined) faceQuery = faceQuery.sortBy(this.checkAxis(sel.sortBy, `${label}.selector.sortBy`));
+    if (sel.first !== undefined) faceQuery = faceQuery.first(this.checkPositiveInt(sel.first, `${label}.selector.first`, 1));
+    if (sel.last !== undefined) faceQuery = faceQuery.last(this.checkPositiveInt(sel.last, `${label}.selector.last`, 1));
+
+    const names = [...new Set(faceQuery.names())];
+    if (names.length === 0) {
+      fail('EMPTY_SELECTION', `${label}.selector matched no faces on target "${targetId}"`);
+    }
+    if (names.length > 64) {
+      fail('INVALID_PARAMETER', `${label}.selector matched more than 64 faces on target "${targetId}"`);
+    }
+    return names;
   }
 
   private resolveEdges(
@@ -949,6 +1192,345 @@ class DslCompilerSession {
           ...(p.floorThickness !== undefined ? { floorThickness: p.floorThickness } : {}),
           ...(p.ceilingThickness !== undefined ? { ceilingThickness: p.ceilingThickness } : {}),
           ...(p.join !== undefined ? { join: p.join } : {}),
+        });
+      }
+
+      case 'draft': {
+        const p = el.props as unknown as DraftProps;
+        const target = this.lowerSolid(this.singleChild(p.children, 'Draft'));
+        if (typeof p.angle !== 'number' || !Number.isFinite(p.angle) || p.angle === 0 || Math.abs(p.angle) >= 45) {
+          fail('INVALID_PARAMETER', 'Draft.angle must be a finite nonzero angle in (-45, 45) degrees');
+        }
+        const pull = p.pull !== undefined ? this.checkDraftPull(p.pull, 'Draft.pull') : undefined;
+        const neutral = p.neutral !== undefined ? this.checkDim(p.neutral, 'Draft.neutral') : undefined;
+        let hingeEdge: string | undefined;
+        if (p.hingeEdge !== undefined) {
+          if (typeof p.hingeEdge !== 'string' || p.hingeEdge.length === 0) {
+            fail('INVALID_PARAMETER', 'Draft.hingeEdge must be a non-empty persistent edge name');
+          }
+          if (neutral !== undefined) {
+            fail('EXCLUSIVE_INPUT', 'Draft accepts either neutral or hingeEdge, not both');
+          }
+          if (pull?.isVector) {
+            fail('INVALID_PARAMETER', 'Draft with hingeEdge requires a cardinal pull axis (or omitted pull for rotated stock)');
+          }
+          hingeEdge = p.hingeEdge;
+        }
+        const faces = this.resolveFaces(target, 'Draft', p.faces, p.selector, p.select);
+        if (hingeEdge !== undefined && faces.length !== 1) {
+          fail('CARDINALITY', `Draft with hingeEdge requires exactly one face, received ${faces.length}`);
+        }
+        const id = this.allocateId('draft', p.id);
+        return this.emit({
+          id,
+          kind: 'draft',
+          target,
+          faces,
+          angle: p.angle,
+          ...(pull !== undefined ? { pull: pull.value } : {}),
+          ...(neutral !== undefined ? { neutral } : {}),
+          ...(hingeEdge !== undefined ? { hingeEdge } : {}),
+        });
+      }
+
+      case 'mirror': {
+        const p = el.props as unknown as MirrorProps;
+        const target = this.lowerSolid(this.singleChild(p.children, 'Mirror'));
+        const plane = p.plane as unknown;
+        if (plane !== 'xy' && plane !== 'xz' && plane !== 'yz') {
+          fail('INVALID_PARAMETER', `Mirror.plane must be 'xy', 'xz', or 'yz'`);
+        }
+        if (p.keep !== undefined && typeof p.keep !== 'boolean') {
+          fail('INVALID_PARAMETER', 'Mirror.keep must be a boolean');
+        }
+        const keep = p.keep ?? true;
+        const at = p.at ?? 0;
+        if (typeof at !== 'number' || !Number.isFinite(at)) {
+          fail('INVALID_PARAMETER', 'Mirror.at must be a finite number in mm');
+        }
+        if (at === 0) {
+          const id = this.allocateId('mirror', p.id);
+          return this.emit({ id, kind: 'mirror', target, plane: plane as CadMirrorPlane, keep });
+        }
+        const axisIndex = plane === 'yz' ? 0 : plane === 'xz' ? 1 : 2;
+        const shift = (value: number): readonly [number, number, number] => {
+          const offset: [number, number, number] = [0, 0, 0];
+          offset[axisIndex] = value;
+          return offset;
+        };
+        const toOriginId = this.allocateId('translate');
+        this.emit({ id: toOriginId, kind: 'translate', target, offset: shift(-at) });
+        const mirroredId = this.allocateId('mirror');
+        this.emit({ id: mirroredId, kind: 'mirror', target: toOriginId, plane: plane as CadMirrorPlane, keep });
+        const finalId = this.allocateId('translate', p.id);
+        return this.emit({ id: finalId, kind: 'translate', target: mirroredId, offset: shift(at) });
+      }
+
+      case 'split': {
+        const p = el.props as unknown as SplitProps & { readonly axis?: unknown; readonly normal?: unknown };
+        const hasAxis = p.axis !== undefined;
+        const hasNormal = p.normal !== undefined;
+        if (hasAxis && hasNormal) {
+          fail('EXCLUSIVE_INPUT', 'Split accepts either axis or normal, not both');
+        }
+        if (!hasAxis && !hasNormal) {
+          fail('INVALID_PARAMETER', 'Split requires either axis or normal');
+        }
+        const at = this.checkDim(p.at, 'Split.at');
+        const target = this.lowerSolid(this.singleChild(p.children, 'Split'));
+        const id = this.allocateId('split', p.id);
+        if (hasAxis) {
+          const axis = this.checkAxis(p.axis, 'Split.axis');
+          return this.emit({ id, kind: 'split', target, axis, at });
+        }
+        const normal = this.checkPoint3(p.normal, 'Split.normal');
+        const nx = this.numericValue(normal[0]);
+        const ny = this.numericValue(normal[1]);
+        const nz = this.numericValue(normal[2]);
+        if (!(Math.hypot(nx, ny, nz) > 1e-12)) {
+          fail('INVALID_PARAMETER', 'Split.normal must be a nonzero 3D vector');
+        }
+        return this.emit({ id, kind: 'split', target, normal, at });
+      }
+
+      case 'loft': {
+        const p = el.props as unknown as LoftProps;
+        const sectionEls = expandNodes(p.children);
+        if (sectionEls.length < 2 || sectionEls.length > 64) {
+          fail('CARDINALITY', `Loft requires between 2 and 64 <LoftSection> children, received ${sectionEls.length}`);
+        }
+        for (const secEl of sectionEls) {
+          if (secEl.kind !== 'loft-section') {
+            fail('TYPE', `Loft accepts <LoftSection> children only, received ${secEl.kind}`);
+          }
+        }
+        if (p.smooth !== undefined && typeof p.smooth !== 'boolean') {
+          fail('INVALID_PARAMETER', 'Loft.smooth must be a boolean');
+        }
+        const hasGuide = p.guide !== undefined;
+        const hasGuides = p.guides !== undefined;
+        if (hasGuide && hasGuides) {
+          fail('EXCLUSIVE_INPUT', 'Loft accepts either guide or guides, not both');
+        }
+        let guide: LoftInput['guide'] | undefined;
+        if (hasGuide) {
+          guide = this.checkLoftGuide(p.guide, 'Loft.guide');
+        }
+        let guides: LoftInput['guides'] | undefined;
+        if (hasGuides) {
+          if (p.smooth === true) {
+            fail('INVALID_PARAMETER', 'Loft with two guides requires ruled sections (smooth cannot be true)');
+          }
+          if (sectionEls.length !== 2 && sectionEls.length !== 3) {
+            fail('CARDINALITY', `Loft with two guides requires 2 or 3 <LoftSection> children, received ${sectionEls.length}`);
+          }
+          if (!Array.isArray(p.guides) || p.guides.length !== 2) {
+            fail('INVALID_PARAMETER', 'Loft.guides must be a 2-tuple of quadratic-bezier guides');
+          }
+          const g0 = this.checkLoftGuide(p.guides[0], 'Loft.guides[0]');
+          const g1 = this.checkLoftGuide(p.guides[1], 'Loft.guides[1]');
+          if (g0.kind !== 'quadratic-bezier' || g1.kind !== 'quadratic-bezier') {
+            fail('INVALID_PARAMETER', 'Loft.guides entries must have kind "quadratic-bezier"');
+          }
+          guides = [g0, g1];
+        }
+
+        const sections: CadPartLoftSection[] = [];
+        let mode: 'z' | 'frame' | null = null;
+        let prevZ: number | null = null;
+
+        for (let i = 0; i < sectionEls.length; i++) {
+          const sp = sectionEls[i].props as unknown as LoftSectionProps & { readonly z?: unknown; readonly frame?: unknown };
+          const hasZ = sp.z !== undefined;
+          const hasFrame = sp.frame !== undefined;
+          if (hasZ && hasFrame) {
+            fail('EXCLUSIVE_INPUT', `LoftSection[${i}] accepts either z or frame, not both`);
+          }
+          if (!hasZ && !hasFrame) {
+            fail('INVALID_PARAMETER', `LoftSection[${i}] requires either z or frame`);
+          }
+          const sectionMode = hasZ ? 'z' : 'frame';
+          if (mode !== null && mode !== sectionMode) {
+            fail('EXCLUSIVE_INPUT', 'Loft sections must all use z or all use frame, not a mix');
+          }
+          mode = sectionMode;
+
+          const profileEl = this.singleChild(sp.children, `LoftSection[${i}]`);
+          const profileSpec = this.readProfile(profileEl);
+          if (profileSpec.holes?.length) {
+            fail('INVALID_PARAMETER', `LoftSection[${i}] profile cannot contain voids/holes`);
+          }
+          const sketchId = this.emitSketch(profileSpec);
+
+          if (hasZ) {
+            const z = this.checkDim(sp.z, `LoftSection[${i}].z`);
+            const zNum = this.numericValue(z);
+            if (prevZ !== null && !(zNum > prevZ)) {
+              fail('INVALID_PARAMETER', `LoftSection[${i}].z (${zNum}) must be strictly greater than previous section z (${prevZ})`);
+            }
+            prevZ = zNum;
+            sections.push({ sketch: sketchId, z });
+          } else {
+            const frame = this.checkLoftSectionFrame(sp.frame, `LoftSection[${i}].frame`);
+            sections.push({ sketch: sketchId, frame });
+          }
+        }
+
+        const id = this.allocateId('loft', p.id);
+        return this.emit({
+          id,
+          kind: 'loft',
+          sections,
+          ...(p.smooth !== undefined ? { smooth: p.smooth } : {}),
+          ...(guide !== undefined ? { guide } : {}),
+          ...(guides !== undefined ? { guides } : {}),
+        });
+      }
+
+      case 'sweep': {
+        const p = el.props as unknown as SweepProps & {
+          readonly path?: unknown;
+          readonly curve?: unknown;
+          readonly mode?: unknown;
+          readonly guide?: unknown;
+          readonly sectionLaw?: unknown;
+          readonly frameLaw?: unknown;
+        };
+        const hasPath = p.path !== undefined;
+        const hasCurve = p.curve !== undefined;
+        if (hasPath && hasCurve) {
+          fail('EXCLUSIVE_INPUT', 'Sweep accepts either path or curve, not both');
+        }
+        if (!hasPath && !hasCurve) {
+          fail('INVALID_PARAMETER', 'Sweep requires either path or curve');
+        }
+
+        const profileEl = this.singleChild(p.children, 'Sweep');
+        const profileSpec = this.readProfile(profileEl);
+
+        if (hasPath) {
+          if (p.mode !== undefined || p.guide !== undefined || p.sectionLaw !== undefined || p.frameLaw !== undefined) {
+            fail('EXCLUSIVE_INPUT', 'Sweep mode, guide, sectionLaw, and frameLaw apply only with curve, not stepped path');
+          }
+          if (profileSpec.holes?.length) {
+            fail('INVALID_PARAMETER', 'Stepped Sweep requires a single outer loop without voids/holes; use curve for holed profiles');
+          }
+          if (!Array.isArray(p.path) || p.path.length < 1 || p.path.length > 64) {
+            fail('INVALID_PARAMETER', 'Sweep.path must list between 1 and 64 steps');
+          }
+          const steps: CadPartSweepStep[] = p.path.map((step, i) => {
+            if (!step || typeof step !== 'object' || Array.isArray(step)) {
+              fail('INVALID_PARAMETER', `Sweep.path[${i}] must be a straight or bend step object`);
+            }
+            const raw = step as Record<string, unknown>;
+            if (raw.kind === 'straight') {
+              return {
+                kind: 'straight',
+                length: this.checkDim(raw.length, `Sweep.path[${i}].length`, true),
+              };
+            }
+            if (raw.kind === 'bend') {
+              const radius = this.checkDim(raw.radius, `Sweep.path[${i}].radius`, true);
+              if (typeof raw.angle !== 'number' || !Number.isFinite(raw.angle) || !(raw.angle > 0 && raw.angle <= 180)) {
+                fail('INVALID_PARAMETER', `Sweep.path[${i}].angle must be a finite angle in (0, 180] degrees`);
+              }
+              if (raw.toward !== 'x' && raw.toward !== '-x' && raw.toward !== 'y' && raw.toward !== '-y') {
+                fail('INVALID_PARAMETER', `Sweep.path[${i}].toward must be 'x', '-x', 'y', or '-y'`);
+              }
+              return {
+                kind: 'bend',
+                radius,
+                angle: raw.angle,
+                toward: raw.toward,
+              };
+            }
+            fail('INVALID_PARAMETER', `Sweep.path[${i}].kind must be 'straight' or 'bend'`);
+          });
+          const sketchId = this.emitSketch(profileSpec);
+          const id = this.allocateId('sweep', p.id);
+          return this.emit({
+            id,
+            kind: 'sweep',
+            sketch: sketchId,
+            path: steps,
+          });
+        }
+
+        const curve = this.checkNurbsCurvePath(p.curve, 'Sweep.curve');
+        let mode: CadSweepCurveMode | undefined;
+        if (p.mode !== undefined) {
+          if (p.mode !== 'exact' && p.mode !== 'exact-straight') {
+            fail('INVALID_PARAMETER', 'Sweep.mode must be "exact" or "exact-straight"');
+          }
+          mode = p.mode;
+        }
+        let guide: CadSweepCurvePath | undefined;
+        if (p.guide !== undefined) {
+          if (mode !== 'exact') {
+            fail('INVALID_PARAMETER', 'Sweep.guide requires mode="exact"');
+          }
+          guide = this.checkNurbsCurvePath(p.guide, 'Sweep.guide');
+        }
+        let frameLaw: CadSweepFrameLaw | undefined;
+        if (p.frameLaw !== undefined) {
+          if (mode !== 'exact') {
+            fail('INVALID_PARAMETER', 'Sweep.frameLaw requires mode="exact"');
+          }
+          if (p.frameLaw === 'frenet' || p.frameLaw === 'binormal') {
+            frameLaw = p.frameLaw;
+          } else if (
+            p.frameLaw
+            && typeof p.frameLaw === 'object'
+            && !Array.isArray(p.frameLaw)
+            && (p.frameLaw as { kind?: unknown }).kind === 'fixed'
+          ) {
+            const direction = this.checkNonZeroTuple3((p.frameLaw as { direction?: unknown }).direction, 'Sweep.frameLaw.direction');
+            frameLaw = { kind: 'fixed', direction: [direction[0], direction[1], direction[2]] };
+          } else {
+            fail('INVALID_PARAMETER', 'Sweep.frameLaw must be "frenet", "binormal", or { kind: "fixed", direction: [dx, dy, dz] }');
+          }
+        }
+        let sectionLaw: CadSweepSectionLaw | undefined;
+        if (p.sectionLaw !== undefined) {
+          if (mode !== 'exact') {
+            fail('INVALID_PARAMETER', 'Sweep.sectionLaw requires mode="exact"');
+          }
+          if (!p.sectionLaw || typeof p.sectionLaw !== 'object' || Array.isArray(p.sectionLaw)) {
+            fail('INVALID_PARAMETER', 'Sweep.sectionLaw must be a section law object');
+          }
+          sectionLaw = p.sectionLaw as CadSweepSectionLaw;
+        }
+        const sketchId = this.emitSketch(profileSpec);
+        const id = this.allocateId('sweep', p.id);
+        return this.emit({
+          id,
+          kind: 'sweep-curve',
+          sketch: sketchId,
+          path: curve,
+          ...(guide !== undefined ? { guide } : {}),
+          ...(sectionLaw !== undefined ? { sectionLaw } : {}),
+          ...(frameLaw !== undefined ? { frameLaw } : {}),
+          ...(mode !== undefined ? { mode } : {}),
+        });
+      }
+
+      case 'rib': {
+        const p = el.props as unknown as RibProps;
+        const target = this.lowerSolid(this.singleChild(p.children, 'Rib'));
+        const min = this.checkPoint3(p.min, 'Rib.min');
+        const max = this.checkPoint3(p.max, 'Rib.max');
+        for (let axis = 0; axis < 3; axis++) {
+          if (!(this.numericValue(max[axis]) > this.numericValue(min[axis]))) {
+            fail('INVALID_PARAMETER', `Rib requires max > min on all three axes (failed on ${'xyz'[axis]})`);
+          }
+        }
+        const id = this.allocateId('rib', p.id);
+        return this.emit({
+          id,
+          kind: 'rib',
+          target,
+          min,
+          max,
         });
       }
 
