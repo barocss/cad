@@ -13,9 +13,9 @@ import { tableRoom } from './sheetPacking';
 import { basicBox, PENS, placementOf, projectionOf, unit, type Mark, type MarkGroup, type Sheet } from './sheetTypes';
 import { presetFor } from './standard';
 import {
-  nextSectionId, reservedSectionLetters, SECTION_VIEWS, sectionsOf, VIEW_IDS, withSections,
+  ALL_VIEW_IDS, nextSectionId, reservedSectionLetters, SECTION_VIEWS, sectionsOf, VIEW_IDS, withSections,
   type DimPoint, type DimView, type DrawingDimension, type DrawingSettings, type DrawingViews,
-  type ViewId, type XY,
+  type PictorialViewId, type ViewId, type XY,
 } from './types';
 import { SCALES, sectionDepth, toSheet } from './views';
 
@@ -23,7 +23,7 @@ export type IssueEvaluator = (ctx: IssueContext) => DrawingIssue[];
 
 const AUTO_LINEAR_MOVE_TRIES = 64;
 
-export function linearPayloadGeometryClash(ctx: IssueContext, id: string | undefined, view: DimView | undefined): boolean {
+export function linearPayloadGeometryClash(ctx: IssueContext, id: string | undefined, view: DimView | PictorialViewId | undefined): boolean {
   let r: Resolved | undefined; for (const d of ctx.sheet.dimensions) if (d.ok && d.kind === 'linear' && d.dim.id === id && d.dim.view === view) { r = d; break; }
   if (!r?.ok || r.kind !== 'linear') return false;
   let group: MarkGroup | undefined; for (const g of ctx.sheet.groups) if (g.role === 'dimension' && g.id === id && g.view === view) { group = g; break; }
@@ -98,7 +98,7 @@ function boxedRightRulerClear(ctx: IssueContext, id: string): boolean {
   });
 }
 
-export function verifiedAutoLinearMove(ctx: IssueContext, id: string | undefined, view: DimView | undefined, evaluateIssues: IssueEvaluator): { fix?: DrawingFix } {
+export function verifiedAutoLinearMove(ctx: IssueContext, id: string | undefined, view: DimView | PictorialViewId | undefined, evaluateIssues: IssueEvaluator): { fix?: DrawingFix } {
   if (!ctx.rebuild || !id || !view || ctx.settings.tables?.length || ctx.settings.standard !== undefined || ctx.settings.units !== undefined || ctx.settings.dual !== undefined || ctx.settings.precision !== undefined || ctx.settings.inchFraction !== undefined) return {};
   let r: Extract<Resolved, { ok: true; kind: 'linear' }> | undefined;
   for (const resolved of ctx.sheet.dimensions) if (resolved.ok && resolved.kind === 'linear' && resolved.dim.id === id && resolved.dim.view === view) { r = resolved; break; }
@@ -338,6 +338,11 @@ export function applyFix(ctx: IssueContext, fix: DrawingFix): DrawingSettings {
       const next = (s.ordinateGroups ?? []).map(og => og.id === fix.groupId ? { ...og, members: og.members.filter(m => m.id !== fix.memberId) } : og);
       return next.length ? { ...s, ordinateGroups: next } : s;
     }
+    case 'remove-baseline-group': { const kept = (s.baselineGroups ?? []).filter(bg => bg.id !== fix.id), rest = { ...s }; delete rest.baselineGroups; return kept.length ? { ...rest, baselineGroups: kept } : rest; }
+    case 'remove-baseline-member': {
+      const next = (s.baselineGroups ?? []).map(bg => bg.id === fix.groupId ? { ...bg, members: bg.members.filter(m => m.id !== fix.memberId) } : bg);
+      return next.length ? { ...s, baselineGroups: next } : s;
+    }
     case 'remove-hole-table': { const kept = (s.holeTables ?? []).filter(ht => ht.id !== fix.id), rest = { ...s }; delete rest.holeTables; return kept.length ? { ...rest, holeTables: kept } : rest; }
     case 'remove-hole-table-member': {
       const next = (s.holeTables ?? []).map(ht => ht.id === fix.tableId ? { ...ht, members: ht.members.filter(m => m.id !== fix.memberId) } : ht).filter(ht => ht.members.length > 0);
@@ -363,7 +368,7 @@ export function applyFix(ctx: IssueContext, fix: DrawingFix): DrawingSettings {
     case 'accept': return { ...s, dimensions: s.dimensions.map(d => d.id === fix.dim ? accepted(d) : d) };
     case 'scale': { const { scale: _drop, ...rest } = s; void _drop; return { ...rest, ...(fix.scale !== undefined && SCALES.includes(fix.scale) ? { scale: fix.scale } : {}), ...(fix.sheet ? { sheet: fix.sheet } : {}) }; }
     case 'auto-dimension': return { ...s, dimensions: autoDimensions(ctx.views, ctx.layout, s, ctx.callout, ctx.elements ?? [], ctx.sections, ctx.locationOwner).dimensions };
-    case 'show-view': { if (!s.views || s.views.includes(fix.view)) return s; const views = [...s.views, fix.view]; return { ...s, views: VIEW_IDS.filter(v => views.includes(v)) }; }
+    case 'show-view': { if (!s.views || s.views.includes(fix.view)) return s; const views = [...s.views, fix.view]; return { ...s, views: ALL_VIEW_IDS.filter(v => views.includes(v)) }; }
   }
 }
 

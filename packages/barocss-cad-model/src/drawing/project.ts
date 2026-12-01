@@ -1,7 +1,7 @@
-// In the engine worker: the part's standard views by the kernel's hidden-line projection.
+// In the engine worker: the part's standard and axonometric views by the kernel's hidden-line projection.
 import { projectBrepHiddenLines, type Brep } from '@barocss/cad';
-import { viewsFor, type Orientation } from './views';
-import { VIEW_IDS, type DrawingViews, type NativeTopEdge } from './types';
+import { allViewsFor, type Orientation } from './views';
+import { ALL_VIEW_IDS, VIEW_IDS, type DrawingViews, type NativeTopEdge, type SheetViewId } from './types';
 
 import type { SectionCut } from './section';
 
@@ -10,12 +10,13 @@ import type { SectionCut } from './section';
 export type DrawingResult = { ok: true; views: DrawingViews; ms: number; sections?: SectionCut[] } | { ok: false; error: string; empty?: true };
 
 /** `orientation` (R14.3b): the side the front view looks from (default −Y). */
-export function projectViews(breps: readonly Brep[], prefixes?: readonly string[], options: { tangentEdges?: boolean; orientation?: Orientation } = {}): DrawingResult {
+export function projectViews(breps: readonly Brep[], prefixes?: readonly string[], options: { tangentEdges?: boolean; orientation?: Orientation; views?: readonly SheetViewId[] } = {}): DrawingResult {
   const t0 = performance.now();
   if (!breps.length) return { ok: false, error: 'There is no body to draw.', empty: true };
   try {
-    const views = {} as DrawingViews, defs = viewsFor(options.orientation);
-    for (const id of VIEW_IDS) views[id] = projectBrepHiddenLines(breps, defs[id], { ...(prefixes ? { prefixes } : {}), ...(options.tangentEdges ? { tangentEdges: true } : {}) });
+    const views = {} as DrawingViews, defs = allViewsFor(options.orientation);
+    const targetIds = options.views ? [...new Set([...VIEW_IDS, ...options.views])] : ALL_VIEW_IDS;
+    for (const id of targetIds) views[id] = projectBrepHiddenLines(breps, defs[id], { ...(prefixes ? { prefixes } : {}), ...(options.tangentEdges ? { tangentEdges: true } : {}) });
     // DR-6b: exact face names and boundary vertices, before projection. No surface sampling or aliasing.
     views.faces = breps.flatMap((b, bi) => {
       const loops = new Map(b.loops.map(l => [l.id, l])), uses = new Map(b.coedges.map(c => [c.id, c])), edges = new Map(b.edges.map(e => [e.id, e])), vertices = new Map(b.vertices.map(v => [v.id, v]));

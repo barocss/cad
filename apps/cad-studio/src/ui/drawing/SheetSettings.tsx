@@ -6,7 +6,7 @@ import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { changeDrawingScope } from '@barocss/cad-model/drawing/scope';
 import { sectionMiddle } from '@barocss/cad-model/drawing/sheet';
 import { ORIENTATIONS, VIEWS, scaleLabel, type Orientation } from '@barocss/cad-model/drawing/views';
-import { SECTION_VIEWS, VIEW_IDS, nextRevision, nextSectionId, reservedSectionLetters, sameSection, withSections, type DrawingSettings, type SectionViewId } from '@barocss/cad-model/drawing/types';
+import { ALL_VIEW_IDS, SECTION_VIEWS, VIEW_IDS, nextRevision, nextSectionId, reservedSectionLetters, sameSection, withSections, type DrawingSettings, type SectionViewId, type SheetViewId } from '@barocss/cad-model/drawing/types';
 import { INCH_FRACTION_DENOMINATORS, type InchFractionDenominator } from '@barocss/cad-model/drawing/standard';
 import type { useDrawingSheet } from '../useDrawingSheet';
 import { Icon } from '../atoms';
@@ -116,9 +116,11 @@ export function SheetSettings({ sheet: { bodyScope, scopeRead, scope, views, lay
           // (A is the front's, by its checkbox above: added sections take B on.)
           if (at !== null) onChange(withSections(settings, [...sectionList, { id: nextSectionId([{ id: 'A', view: 'front', at: 0 }, ...sectionList], [...(wholeSettings.details ?? []).map(d => d.id), ...reserved]), view, at }]));
         }}>Add section</Button>
-        {(['right', 'iso'] as const).map(v => <label key={v} className={FIELD}><span>{v === 'right' ? 'Right view' : 'Isometric view'}</span><input type="checkbox" className={TICK} aria-label={v === 'right' ? 'Right view' : 'Isometric view'} checked={!settings.views || settings.views.includes(v)} onChange={e => {
-          const on = new Set(settings.views ?? VIEW_IDS); if (e.target.checked) on.add(v); else on.delete(v);
-          const next = { ...settings }; delete next.views; onChange(on.size === VIEW_IDS.length ? next : { ...next, views: VIEW_IDS.filter(x => on.has(x)) });
+        {([['right', 'Right view'], ['iso', 'Isometric view'], ['dimetric', 'Dimetric view'], ['trimetric', 'Trimetric view']] as const).map(([v, label]) => <label key={v} className={FIELD}><span>{label}</span><input type="checkbox" className={TICK} aria-label={label} checked={settings.views ? settings.views.includes(v) : v === 'right' || v === 'iso'} onChange={e => {
+          const on = new Set<SheetViewId>(settings.views ?? VIEW_IDS); if (e.target.checked) on.add(v); else on.delete(v);
+          const next = { ...settings }; delete next.views;
+          const isDefaultFour = on.size === VIEW_IDS.length && VIEW_IDS.every(x => on.has(x));
+          onChange(isDefaultFour ? next : { ...next, views: ALL_VIEW_IDS.filter(x => on.has(x)) });
         }} /></label>)}
         <label className={FIELD}><span>Tangent edges</span><input type="checkbox" className={TICK} aria-label="Tangent edges" checked={!!settings.tangent} onChange={e => { const rest = { ...settings }; delete rest.tangent; onChange(e.target.checked ? { ...rest, tangent: true } : rest); }} /></label>
         <label className={FIELD}><span>Centre lines</span><input type="checkbox" className={TICK} aria-label="Centre lines" checked={settings.centers !== false} onChange={e => { const rest = { ...settings }; delete rest.centers; onChange(e.target.checked ? rest : { ...rest, centers: false }); }} /></label>

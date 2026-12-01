@@ -5,11 +5,11 @@ import type { DrawingFrame } from '@barocss/cad-model/drawing/controls';
 import type { DrawingDatumTarget } from '@barocss/cad-model/drawing/datumTargets';
 import type { DetailParent, DrawingDetail } from '@barocss/cad-model/drawing/detail';
 import type { SnapPoint } from '@barocss/cad-model/drawing/dimensions';
-import { detailLetter, isDetailRef, isSectionRef, sectionLetter, type CentreRef, type CircleSeparationMode, type CylinderFaceRef, type DimPoint, type DimView, type DrawingDimension, type DrawingHoleTableMember, type DrawingSettings, type DrawingViews, type EdgeConditionDirection, type EdgeConditionSign, type EdgeRef, type SectionViewId, type Vec3, type ViewId, type XY } from '@barocss/cad-model/drawing/types';
-import { VIEWS } from '@barocss/cad-model/drawing/views';
+import { detailLetter, isDetailRef, isSectionRef, sectionLetter, type CentreRef, type CircleSeparationMode, type CylinderFaceRef, type DetailShape, type DimPoint, type DimView, type DrawingDimension, type DrawingHoleTableMember, type DrawingSettings, type DrawingViews, type EdgeConditionDirection, type EdgeConditionSign, type EdgeRef, type PictorialViewId, type SectionViewId, type Vec3, type ViewId, type XY } from '@barocss/cad-model/drawing/types';
+import { allViewsFor } from '@barocss/cad-model/drawing/views';
 import type { DrawingDimensionPair } from '../../app/drawingDimensionGroup';
 
-export type Tool = 'select' | 'linear' | 'diameter' | 'radius' | 'arc-length' | 'chamfer' | 'radial-thickness' | 'cylinder-diameter' | 'circle-separation' | 'arc-centerline' | 'center-mark-group' | 'bisector-centerline' | 'virtual-sharp' | 'center-of-mass' | 'ordinate' | 'hole-table' | 'revision-marker' | 'edge-condition' | 'angle' | 'reflex-angle' | 'note' | 'detail' | 'datum-target';
+export type Tool = 'select' | 'linear' | 'diameter' | 'radius' | 'arc-length' | 'chamfer' | 'radial-thickness' | 'cylinder-diameter' | 'circle-separation' | 'arc-centerline' | 'center-mark-group' | 'bisector-centerline' | 'virtual-sharp' | 'center-of-mass' | 'ordinate' | 'baseline' | 'hole-table' | 'revision-marker' | 'edge-condition' | 'angle' | 'reflex-angle' | 'note' | 'detail' | 'datum-target';
 export type DimensionGroup = { owner: object; pair: DrawingDimensionPair };
 export type DimensionGroupDrag = { dimensionGroup: DimensionGroup; pointer: number; start: XY; scale: number; paperDelta: number };
 
@@ -29,6 +29,7 @@ export const TOOLS: { tool: Tool; label: string; icon: string; key: string; hint
   { tool: 'virtual-sharp', label: 'Virtual sharp', icon: 'add', key: 'X', hint: 'Click two non-parallel straight edges to mark their theoretical intersection' },
   { tool: 'center-of-mass', label: 'Center of mass', icon: 'filter_center_focus', key: 'Q', hint: 'Click an unbroken front, top, or right view to place a live center-of-mass symbol' },
   { tool: 'ordinate', label: 'Ordinate', icon: 'square_foot', key: 'U', hint: 'Click an origin point, click where the baseline sits, then click points to add ordinate members · Esc finishes' },
+  { tool: 'baseline', label: 'Baseline', icon: 'format_line_spacing', key: 'Z', hint: 'Click a datum origin point, click where the first dimension line sits, then click points to add stacked baseline dimensions · Esc finishes' },
   { tool: 'hole-table', label: 'Hole table', icon: 'texture', key: 'J', hint: 'Click a datum origin point, then click 1–3 plain through-hole rims and click Create hole table · Esc cancels' },
   { tool: 'revision-marker', label: 'Revision marker', icon: 'history', key: 'I', hint: 'Click inside the sheet frame to place a revision change marker for a recorded revision' },
   { tool: 'edge-condition', label: 'Edge condition', icon: 'crop_square', key: 'P', hint: 'Click a visible edge in front, top, or right view, then click where the edge-condition symbol goes · Esc cancels' },
@@ -67,13 +68,15 @@ export type Pending =
   | { kind: 'virtual-sharp'; view: SectionViewId; first: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
   | { kind: 'ordinate-origin'; view: SectionViewId; origin: DimPoint; source: { projection: DrawingViews; settings: DrawingSettings } }
   | { kind: 'ordinate-members'; view: SectionViewId; groupId: string }
+  | { kind: 'baseline-origin'; view: SectionViewId; origin: DimPoint; source: { projection: DrawingViews; settings: DrawingSettings } }
+  | { kind: 'baseline-members'; view: SectionViewId; groupId: string }
   | { kind: 'hole-table'; view: SectionViewId; origin: DimPoint; members: DrawingHoleTableMember[]; source: { projection: DrawingViews; settings: DrawingSettings } }
   | { kind: 'edge-condition'; view: SectionViewId; edge: EdgeRef; source: { projection: DrawingViews; settings: DrawingSettings } }
   | { kind: 'angle'; view: DimView; a: EdgeRef; b?: EdgeRef; mode?: 'reflex'; owner?: object }
   | { kind: 'note'; leader: { view: ViewId; at: XY } }
-  /** DR-1: a detail's circle, its centre picked on its parent. */
+  /** DR-1: a detail's circle or rectangle, its centre picked on its parent. */
   | { kind: 'detail-center'; view: DetailParent; moving: DetailMove }
-  | { kind: 'detail'; view: DetailParent; center: XY; moving?: DetailMove };
+  | { kind: 'detail'; view: DetailParent; center: XY; shape?: DetailShape; moving?: DetailMove };
 
 /** `q`: the pointer on the sheet (mm); `at`: in the view under it (model mm). */
 /** `view` (O148 X2): a view, or a section the sheet placed (`section:B`). */
@@ -87,7 +90,8 @@ export interface EdgeConditionDraft {
   allAround: boolean;
 }
 
-export const viewLabel = (v: DimView) => isSectionRef(v) ? `section ${sectionLetter(v)}–${sectionLetter(v)}` : isDetailRef(v) ? `detail ${detailLetter(v)}` : `${VIEWS[v].label.toLowerCase()} view`;
+const ALL_VIEWS_LABELS = allViewsFor();
+export const viewLabel = (v: DimView | PictorialViewId) => isSectionRef(v) ? `section ${sectionLetter(v)}–${sectionLetter(v)}` : isDetailRef(v) ? `detail ${detailLetter(v)}` : `${ALL_VIEWS_LABELS[v].label.toLowerCase()} view`;
 export const detailFor = (settings: DrawingSettings, view: DimView) => isDetailRef(view) ? settings.details?.find(d => d.id === detailLetter(view)) : undefined;
 export const showDetailHidden = (settings: DrawingSettings, view: DimView) => {
   const detail = detailFor(settings, view);

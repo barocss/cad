@@ -1,6 +1,9 @@
 // 2D sheet layout packing for removed/revolved sections, detail views, and auto-placed/split tables.
 import type { BrepProjection } from '@barocss/cad';
-import { clipProjectionToDisk, clipRingsToDisk, detailScale, type DrawingDetail } from './detail';
+import {
+  clipProjectionToDetail, clipRingsToDetail, detailHalfExtents, detailScale, isRectDetail,
+  type DrawingDetail,
+} from './detail';
 import { resolveDimension, type Resolved } from './dimensions';
 import { revisionTableContent } from './metadata';
 import { revisionLocationSummaryMap } from './revisionMarkers';
@@ -13,7 +16,7 @@ import { formatLength, presetFor, type LengthFormat, type StandardPreset } from 
 import { tableLayout, tableSize, type TableContent, type TableLayout } from './table';
 import { textCorners } from './text';
 import {
-  detailLetter, isDetailRef, isSectionRef, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
+  ALL_VIEW_IDS, detailLetter, isDetailRef, isSectionRef, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
   type DetailRef, type DrawingSettings, type DrawingTable, type DrawingViews, type SectionRef,
   type SectionViewId, type TableCell, type ViewId, type XY,
 } from './types';
@@ -89,6 +92,18 @@ export function apartSections(layout: SheetLayout, views: DrawingViews, settings
   return { groups, placed, boxes, missing, resolved };
 }
 
+const rectOutlineMark = (center: XY, hx: number, hy: number): Mark => ({
+  kind: 'polyline',
+  points: [
+    [center[0] - hx, center[1] - hy],
+    [center[0] + hx, center[1] - hy],
+    [center[0] + hx, center[1] + hy],
+    [center[0] - hx, center[1] + hy],
+    [center[0] - hx, center[1] - hy],
+  ],
+  pen: 'thin',
+});
+
 export function detailGroups(layout: SheetLayout, views: DrawingViews, settings: DrawingSettings, before: readonly MarkGroup[], placedSections: NonNullable<Sheet['sections']>, sections: readonly SheetSection[], p: StandardPreset, callout?: (edge: string, diameter?: number, f?: LengthFormat) => string | null): { groups: MarkGroup[]; details: { detail: SheetDetail; box: Rect }[]; missing: NonNullable<Sheet['detailsMissing']>; resolved: Map<string, Resolved> } {
   const groups: MarkGroup[] = [], details: { detail: SheetDetail; box: Rect }[] = [], missing: NonNullable<Sheet['detailsMissing']> = [], resolved = new Map<string, Resolved>();
   const taken = takenOf(layout, before, placedSections.map(x => x.placement.box));
@@ -97,24 +112,31 @@ export function detailGroups(layout: SheetLayout, views: DrawingViews, settings:
     const viewOnly = !!ctx?.viewOnly.includes(d.id), circleOnly = !!ctx?.circleOnly.includes(d.id);
     const parent = viewOnly ? foreignParent(views, sections, d) : detailParent(layout, views, placedSections, sections, d);
     if (!parent) { missing.push({ id: d.id, why: 'parent' }); continue; }
+    const [hx, hy] = detailHalfExtents(d);
+    const isRect = isRectDetail(d);
     if (circleOnly) {
-      const pc = toSheet(parent.placement, d.center), pr = d.radius * parent.placement.scale, to = ctx!.where[`detail:${d.id}`];
-      const at: XY = [pc[0] + pr * Math.SQRT1_2 + 1, pc[1] - pr * Math.SQRT1_2 - 1];
-      groups.push({ role: 'detail', id: d.id, view: d.view, marks: [circleMark(pc, pr, 'thin'), { kind: 'text', at, text: d.id, size: p.text, anchor: 'start', bold: true }, { kind: 'text', at: [at[0], at[1] - 3.5], text: `SEE SHEET ${to}`, size: p.dimensionText === 'unidirectional' ? 3 : 2, anchor: 'start' }] });
+      const pc = toSheet(parent.placement, d.center), to = ctx!.where[`detail:${d.id}`];
+      const phx = hx * parent.placement.scale, phy = hy * parent.placement.scale;
+      const at: XY = isRect ? [pc[0] + phx + 1, pc[1] - phy - 1] : [pc[0] + phx * Math.SQRT1_2 + 1, pc[1] - phy * Math.SQRT1_2 - 1];
+      const boundary = isRect ? rectOutlineMark(pc, phx, phy) : circleMark(pc, phx, 'thin');
+      groups.push({ role: 'detail', id: d.id, view: d.view, marks: [boundary, { kind: 'text', at, text: d.id, size: p.text, anchor: 'start', bold: true }, { kind: 'text', at: [at[0], at[1] - 3.5], text: `SEE SHEET ${to}`, size: p.dimensionText === 'unidirectional' ? 3 : 2, anchor: 'start' }] });
       continue;
     }
-    const projection = clipProjectionToDisk(parent.projection, d.center, d.radius);
-    const cut = parent.rings.length ? clipRingsToDisk(parent.rings, d.center, d.radius) : { rings: [], kept: [] };
+    const projection = clipProjectionToDetail(parent.projection, d);
+    const cut = parent.rings.length ? clipRingsToDetail(parent.rings, d) : { rings: [], kept: [] };
     if (!projection.edges.length && !cut.rings.length) missing.push({ id: d.id, why: 'empty' });
-    const k = detailScale(d, layout.scale), half = k * d.radius;
+    const k = detailScale(d, layout.scale), khx = k * hx, khy = k * hy;
     if (!viewOnly) {
-      const pc = toSheet(parent.placement, d.center), pr = d.radius * parent.placement.scale;
-      groups.push({ role: 'detail', id: d.id, view: d.view, marks: [circleMark(pc, pr, 'thin'), { kind: 'text', at: [pc[0] + pr * Math.SQRT1_2 + 1, pc[1] - pr * Math.SQRT1_2 - 1], text: d.id, size: p.text, anchor: 'start', bold: true }] });
+      const pc = toSheet(parent.placement, d.center);
+      const phx = hx * parent.placement.scale, phy = hy * parent.placement.scale;
+      const boundary = isRect ? rectOutlineMark(pc, phx, phy) : circleMark(pc, phx, 'thin');
+      const labelAt: XY = isRect ? [pc[0] + phx + 1, pc[1] - phy - 1] : [pc[0] + phx * Math.SQRT1_2 + 1, pc[1] - phy * Math.SQRT1_2 - 1];
+      groups.push({ role: 'detail', id: d.id, view: d.view, marks: [boundary, { kind: 'text', at: labelAt, text: d.id, size: p.text, anchor: 'start', bold: true }] });
     }
     let at: XY | null = d.at ?? null;
-    if (!at) { const room = detailRoom(layout, taken, 2 * half, 2 * half + DETAIL_LABEL); if (room) at = [room[0] + half, room[1] + half]; }
+    if (!at) { const room = detailRoom(layout, taken, 2 * khx, 2 * khy + DETAIL_LABEL); if (room) at = [room[0] + khx, room[1] + khy]; }
     if (!at) { missing.push({ id: d.id, why: 'room' }); continue; }
-    const placement: ViewPlacement = { id: 'detail', scale: k, origin: [at[0] - k * d.center[0], at[1] + k * d.center[1]], box: [at[0] - half, at[1] - half, at[0] + half, at[1] + half] };
+    const placement: ViewPlacement = { id: 'detail', scale: k, origin: [at[0] - k * d.center[0], at[1] + k * d.center[1]], box: [at[0] - khx, at[1] - khy, at[0] + khx, at[1] + khy] };
     const marks: Mark[] = [];
     const showHidden = settings.hidden && !isSectionRef(d.view);
     for (const visible of [false, true]) for (const e of projection.edges) for (const piece of e.pieces) {
@@ -123,7 +145,7 @@ export function detailGroups(layout: SheetLayout, views: DrawingViews, settings:
     }
     const bodies = parent.ringBodies ? cut.kept.map(i => parent.ringBodies![i]) : undefined;
     for (const g of hatchGroups(cut.rings, bodies)) marks.push({ kind: 'hatch', rings: g.rings.map(r => r.map(q => toSheet(placement, q))), spacing: g.spacing, angle: g.angle, pen: 'thin' });
-    marks.push(circleMark(at, half, 'thin'));
+    marks.push(isRect ? rectOutlineMark(at, khx, khy) : circleMark(at, khx, 'thin'));
     const ref: DetailRef = `detail:${d.id}`;
     groups.push({ role: 'detail', id: d.id, view: ref, marks });
     for (const dim of settings.dimensions) if (dim.view === ref) {
@@ -173,7 +195,7 @@ const meets = (a: Rect, b: Rect, gap = 1) => a[0] < b[2] + gap && b[0] < a[2] + 
 
 export function takenOf(layout: SheetLayout, groups: readonly MarkGroup[], extra: readonly Rect[] = []): Rect[] {
   const out: Rect[] = [layout.title, ...extra];
-  for (const id of VIEW_IDS) if (!layout.views[id].hidden) out.push(layout.views[id].box);
+  for (const id of ALL_VIEW_IDS) { const v = layout.views[id]; if (v && !v.hidden) out.push(v.box); }
   for (const x of layout.sections ?? []) out.push(x.box);
   for (const g of groups) if (g.role === 'balloon') for (const m of g.marks) if (m.kind === 'arc') out.push([m.center[0] - m.u[0], m.center[1] - m.v[1], m.center[0] + m.u[0], m.center[1] + m.v[1]]);
   for (const g of groups) if (g.role !== 'frame' && g.role !== 'title' && g.role !== 'view') for (const m of g.marks) if (m.kind === 'text') { const q = textCorners(m.at, m.text, m.size, m.anchor, m.angle ?? 0, !!m.bold); out.push([Math.min(...q.map(p => p[0])), Math.min(...q.map(p => p[1])), Math.max(...q.map(p => p[0])), Math.max(...q.map(p => p[1]))]); }

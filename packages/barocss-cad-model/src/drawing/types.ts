@@ -7,6 +7,7 @@ import type { Sig, Vec3 } from '../doc/refTypes';
 export type { Vec3 };
 import type {
   ArcLengthDimensionData,
+  BaselineAxis,
   CentreRef,
   ChamferDimensionData,
   CircleSeparationDimensionData,
@@ -14,9 +15,12 @@ import type {
   CylinderDiameterDimensionData,
   CylinderFaceRef,
   DetailRef,
+  DetailShape,
   DimPoint,
   DimView,
   DrawingArcCenterline,
+  DrawingBaselineGroup,
+  DrawingBaselineMember,
   DrawingBisectorCenterline,
   DrawingBreak,
   DrawingCenterMarkGroup,
@@ -56,6 +60,7 @@ import type {
   LinearExtensionJog,
   NoteTarget,
   OrdinateAxis,
+  PictorialViewId,
   RadialThicknessDimensionData,
   RoomSide,
   SectionHalf,
@@ -64,6 +69,8 @@ import type {
   SectionStep,
   SectionViewId,
   SheetContext,
+  SheetViewId,
+  StandardViewId,
   TableCorner,
   Tolerance,
   UnitPrecision,
@@ -74,6 +81,7 @@ import type {
 } from '../doc/drawingTypes';
 export type {
   ArcLengthDimensionData,
+  BaselineAxis,
   CentreRef,
   ChamferDimensionData,
   CircleSeparationDimensionData,
@@ -81,9 +89,12 @@ export type {
   CylinderDiameterDimensionData,
   CylinderFaceRef,
   DetailRef,
+  DetailShape,
   DimPoint,
   DimView,
   DrawingArcCenterline,
+  DrawingBaselineGroup,
+  DrawingBaselineMember,
   DrawingBisectorCenterline,
   DrawingBreak,
   DrawingCenterMarkGroup,
@@ -122,6 +133,7 @@ export type {
   LinearExtensionJog,
   NoteTarget,
   OrdinateAxis,
+  PictorialViewId,
   RadialThicknessDimensionData,
   RoomSide,
   SectionHalf,
@@ -130,6 +142,8 @@ export type {
   SectionStep,
   SectionViewId,
   SheetContext,
+  SheetViewId,
+  StandardViewId,
   TableCorner,
   Tolerance,
   ViewId,
@@ -149,8 +163,8 @@ import { readFrames } from './controls';
 import { readTitleBlock, readRevisions } from './metadata';
 import { readSheets } from './sheets';
 
-import { VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
-export { VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections };
+import { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
+export { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections };
 
 export const DEFAULT_CROSSING_BREAK_GAP = 2;
 export const MIN_CROSSING_BREAK_GAP = 1;
@@ -309,7 +323,7 @@ export function readDrawing(raw: unknown): DrawingSettings {
     ...(typeof r.revision === 'string' && r.revision ? { revision: r.revision.slice(0, 6) } : {}),
     ...(typeof r.revisedModel === 'string' ? { revisedModel: r.revisedModel } : {}),
     dimensions: Array.isArray(r.dimensions) ? r.dimensions.filter(x => x && typeof x.id === 'string' && isDimView(x.view) && (x.kind !== 'pcd' || ringOk(x.ring)) && (x.kind !== 'arc-length' || (x.auto !== true && isOrthographicView(x.view) && isXY(x.place) && edgeRefOk((x as { arc?: unknown }).arc))) && (x.kind !== 'chamfer' || (x.auto !== true && isOrthographicView(x.view) && isXY(x.place) && edgeRefOk((x as { chamfer?: unknown }).chamfer) && edgeRefOk((x as { adjacent?: unknown }).adjacent))) && (x.kind !== 'radial-thickness' || (x.auto !== true && isOrthographicView(x.view) && isXY(x.place) && edgeRefOk((x as { first?: unknown }).first) && edgeRefOk((x as { second?: unknown }).second))) && (x.kind !== 'cylinder-diameter' || (x.auto !== true && isOrthographicView(x.view) && isXY(x.place) && cylinderFaceRefOk((x as { cylinder?: unknown }).cylinder))) && (x.kind !== 'circle-separation' || (x.auto !== true && isOrthographicView(x.view) && isXY(x.place) && ((x as { mode?: unknown }).mode === 'min' || (x as { mode?: unknown }).mode === 'max') && edgeRefOk((x as { first?: unknown }).first) && edgeRefOk((x as { second?: unknown }).second))) && (x.kind !== 'linear' || ((x.a?.at !== 'pcd' || ringOk(x.a.ring)) && (x.b?.at !== 'pcd' || ringOk(x.b.ring)) && (x.a?.at !== 'virtual-sharp' || (isOrthographicView(x.view) && edgeRefOk(x.a) && edgeRefOk(x.a.second))) && (x.b?.at !== 'virtual-sharp' || (isOrthographicView(x.view) && edgeRefOk(x.b) && edgeRefOk(x.b.second))) && (x.a?.at !== 'com' || (isOrthographicView(x.view) && comPointOk(x.a))) && (x.b?.at !== 'com' || (isOrthographicView(x.view) && comPointOk(x.b)))))).map(x => {
-      const { tol, count, auto, basic, foreshorten, arrowPlacement, crossingBreak, extensionJog, displayDecimals, ...rest } = x as DrawingDimension & { foreshorten?: unknown; arrowPlacement?: unknown; crossingBreak?: unknown; extensionJog?: unknown }; const t = x.kind === 'chamfer' ? null : readTolerance(tol);
+      const { tol, count, auto, basic, foreshorten, arrowPlacement, crossingBreak, extensionJog, displayDecimals, template, ...rest } = x as DrawingDimension & { foreshorten?: unknown; arrowPlacement?: unknown; crossingBreak?: unknown; extensionJog?: unknown }; const t = x.kind === 'chamfer' ? null : readTolerance(tol);
       const arrows = x.kind === 'linear' && auto !== true && isOrthographicView(x.view) ? readLinearArrowPlacement(arrowPlacement) : undefined;
       const cBreak = x.kind === 'linear' && auto !== true && isOrthographicView(x.view) ? readLinearCrossingBreak(crossingBreak) : undefined;
       const extJog = x.kind === 'linear' && auto !== true && isOrthographicView(x.view) ? readLinearExtensionJog(extensionJog) : undefined;
@@ -318,9 +332,10 @@ export function readDrawing(raw: unknown): DrawingSettings {
       const allowCount = x.kind !== 'chamfer' && Number.isInteger(count) && count! >= 2 && count! <= 999;
       const allowBasic = x.kind !== 'chamfer' && basic === true;
       const decimals = manualDecimalDimension(x) && precisionOk(displayDecimals) ? { displayDecimals } : {};
-      return { ...rest, ...(t ? { tol: t } : {}), ...(allowCount ? { count } : {}), ...(auto === true ? { auto: true } : {}), ...(allowBasic ? { basic: true } : {}), ...(fs ? { foreshorten: fs } : {}), ...(arrows ? { arrowPlacement: arrows } : {}), ...(cBreak ? { crossingBreak: cBreak } : {}), ...(extJog ? { extensionJog: extJog } : {}), ...decimals } as DrawingDimension;
+      const cleanTemplate = typeof template === 'string' && template.trim() && template.trim().length <= 80 && !/[\x00-\x1f\x7f]/.test(template.trim()) ? template.trim() : undefined;
+      return { ...rest, ...(t ? { tol: t } : {}), ...(allowCount ? { count } : {}), ...(auto === true ? { auto: true } : {}), ...(allowBasic ? { basic: true } : {}), ...(fs ? { foreshorten: fs } : {}), ...(arrows ? { arrowPlacement: arrows } : {}), ...(cBreak ? { crossingBreak: cBreak } : {}), ...(extJog ? { extensionJog: extJog } : {}), ...decimals, ...(cleanTemplate ? { template: cleanTemplate } : {}) } as DrawingDimension;
     }) : [],
-    ...(Array.isArray(r.views) && r.views.includes('front') && r.views.includes('top') ? { views: VIEW_IDS.filter(v => r.views!.includes(v)) } : {}),
+    ...(Array.isArray(r.views) && r.views.includes('front') && r.views.includes('top') ? { views: ALL_VIEW_IDS.filter(v => r.views!.includes(v)) } : {}),
     ...(readRoom(r.room) ? { room: readRoom(r.room)! } : {}),
     ...(readSheets(r.sheets).length ? { sheets: readSheets(r.sheets) } : {}),
     ...(r.orientation === 'x+' || r.orientation === 'y+' || r.orientation === 'x-' ? { orientation: r.orientation } : {}),
@@ -334,12 +349,13 @@ export function readDrawing(raw: unknown): DrawingSettings {
     ...(readVirtualSharps(r.virtualSharps).length ? { virtualSharps: readVirtualSharps(r.virtualSharps) } : {}),
     ...(readCenterOfMass(r.centerOfMass).length ? { centerOfMass: readCenterOfMass(r.centerOfMass) } : {}),
     ...(readOrdinateGroups(r.ordinateGroups).length ? { ordinateGroups: readOrdinateGroups(r.ordinateGroups) } : {}),
+    ...(readBaselineGroups(r.baselineGroups).length ? { baselineGroups: readBaselineGroups(r.baselineGroups) } : {}),
     ...(readHoleTables(r.holeTables).length ? { holeTables: readHoleTables(r.holeTables) } : {}),
     ...(readRevisionMarkers(r.revisionMarkers).length ? { revisionMarkers: readRevisionMarkers(r.revisionMarkers) } : {}),
     ...(readInspectionItems(r.inspectionItems).length ? { inspectionItems: readInspectionItems(r.inspectionItems) } : {}),
     ...(readInspectionBaselines(r.inspectionBaselines).length ? { inspectionBaselines: readInspectionBaselines(r.inspectionBaselines) } : {}),
     ...(readEdgeConditions(r.edgeConditions).length ? { edgeConditions: readEdgeConditions(r.edgeConditions) } : {}),
-    ...(Array.isArray(r.notes) && r.notes.some(isNote) ? { notes: r.notes.filter(isNote).map(n => ({ id: n.id, text: n.text, at: [n.at[0], n.at[1]] as XY, ...(n.leader && VIEW_IDS.includes(n.leader.view) && isXY(n.leader.at) ? { leader: { view: n.leader.view, at: [n.leader.at[0], n.leader.at[1]] as XY, ...(Object.hasOwn(n.leader, 'target') ? { target: readNoteTarget(n.leader.target) } : {}) } } : {}), ...(typeof n.sheet === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(n.sheet) ? { sheet: n.sheet } : {}) })) } : {}),
+    ...(Array.isArray(r.notes) && r.notes.some(isNote) ? { notes: r.notes.filter(isNote).map(n => ({ id: n.id, text: n.text, at: [n.at[0], n.at[1]] as XY, ...(n.leader && ALL_VIEW_IDS.includes(n.leader.view) && isXY(n.leader.at) ? { leader: { view: n.leader.view, at: [n.leader.at[0], n.leader.at[1]] as XY, ...(Object.hasOwn(n.leader, 'target') ? { target: readNoteTarget(n.leader.target) } : {}) } } : {}), ...(typeof n.sheet === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(n.sheet) ? { sheet: n.sheet } : {}) })) } : {}),
     ...(readTables(r.tables).length ? { tables: readTables(r.tables) } : {}),
   };
 }
@@ -348,7 +364,7 @@ export function readDrawing(raw: unknown): DrawingSettings {
 function readRoom(raw: unknown): ViewRoom | null {
   if (!raw || typeof raw !== 'object') return null;
   const out: ViewRoom = {};
-  for (const v of VIEW_IDS) {
+  for (const v of ALL_VIEW_IDS) {
     const sides = (raw as Record<string, unknown>)[v];
     if (!sides || typeof sides !== 'object') continue;
     for (const k of ROOM_SIDES) { const x = (sides as Record<string, unknown>)[k]; if (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 200) (out[v] ??= {})[k] = x; }
@@ -534,10 +550,42 @@ function readOrdinateGroups(raw: unknown): DrawingOrdinateGroup[] {
       mSeen.add(m.id);
       const jog = typeof m.jog === 'number' && Number.isFinite(m.jog) && Math.abs(m.jog) >= 0.5 && Math.abs(m.jog) <= 40
         ? Math.round(m.jog * 1000) / 1000 : undefined;
-      members.push({ id: m.id, point: copyDimPoint(m.point), ...(jog !== undefined ? { jog } : {}) });
+      const tmpl = typeof m.template === 'string' && m.template.trim() && m.template.trim().length <= 80 && !/[\x00-\x1f\x7f]/.test(m.template.trim())
+        ? m.template.trim() : undefined;
+      members.push({ id: m.id, point: copyDimPoint(m.point), ...(jog !== undefined ? { jog } : {}), ...(tmpl ? { template: tmpl } : {}) });
     }
     seen.add(x.id);
-    out.push({ id: x.id, view: x.view, axis: x.axis, origin: copyDimPoint(x.origin), lineCoord: x.lineCoord, members });
+    out.push({ id: x.id, view: x.view, axis: x.axis, origin: copyDimPoint(x.origin), lineCoord: x.lineCoord, ...(x.autoSpace === false ? { autoSpace: false } : {}), members });
+  }
+  return out;
+}
+function readBaselineGroups(raw: unknown): DrawingBaselineGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>(), out: DrawingBaselineGroup[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const x = item as Partial<DrawingBaselineGroup>;
+    if (typeof x.id !== 'string' || !x.id.trim() || seen.has(x.id)) continue;
+    if (!x.view || !SECTION_VIEWS.includes(x.view)) continue;
+    if (x.axis !== 'horizontal' && x.axis !== 'vertical') continue;
+    if (typeof x.lineCoord !== 'number' || !Number.isFinite(x.lineCoord)) continue;
+    if (!dimPointOk(x.origin)) continue;
+    if (!Array.isArray(x.members)) continue;
+    const spacing = typeof x.spacing === 'number' && Number.isFinite(x.spacing) && x.spacing >= 4 && x.spacing <= 40
+      ? Math.round(x.spacing * 1000) / 1000 : undefined;
+    const mSeen = new Set<string>(), members: DrawingBaselineMember[] = [];
+    for (const rawM of x.members) {
+      if (!rawM || typeof rawM !== 'object' || Array.isArray(rawM)) continue;
+      const m = rawM as Partial<DrawingBaselineMember>;
+      if (typeof m.id !== 'string' || !m.id.trim() || mSeen.has(m.id)) continue;
+      if (!dimPointOk(m.point)) continue;
+      mSeen.add(m.id);
+      const tmpl = typeof m.template === 'string' && m.template.trim() && m.template.trim().length <= 80 && !/[\x00-\x1f\x7f]/.test(m.template.trim())
+        ? m.template.trim() : undefined;
+      members.push({ id: m.id, point: copyDimPoint(m.point), ...(tmpl ? { template: tmpl } : {}) });
+    }
+    seen.add(x.id);
+    out.push({ id: x.id, view: x.view, axis: x.axis, origin: copyDimPoint(x.origin), lineCoord: x.lineCoord, ...(spacing !== undefined ? { spacing } : {}), members });
   }
   return out;
 }
@@ -714,4 +762,4 @@ export interface NativeTopEdge {
   readonly vertices: readonly [string, string];
   readonly ends: readonly [Vec3, Vec3];
 }
-export type DrawingViews = Record<ViewId, BrepProjection> & { faces?: DrawingFace[]; nativeTop?: { readonly edges: readonly NativeTopEdge[] } };
+export type DrawingViews = Record<StandardViewId, BrepProjection> & Partial<Record<'dimetric' | 'trimetric', BrepProjection>> & { faces?: DrawingFace[]; nativeTop?: { readonly edges: readonly NativeTopEdge[] } };

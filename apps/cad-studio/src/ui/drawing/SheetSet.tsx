@@ -3,14 +3,14 @@
 // drawn on ("Move … to sheet"). The sheets' data and rules are the model's (cad-model drawing/sheets.ts); these only edit them.
 import { useState } from 'react';
 import { nextSheetId, moveToSheet, removeSheet, sheetCount, sheetMap, sheetName, shownViews } from '@barocss/cad-model/drawing/sheets';
-import { sectionsOf, type DrawingSettings } from '@barocss/cad-model/drawing/types';
+import { sectionsOf, type DrawingSettings, type SheetViewId } from '@barocss/cad-model/drawing/types';
 import { Icon } from '../atoms';
 import { CONTROL, FIELD } from './sheetShared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 
-const VIEW_NAME = { front: 'Front view', top: 'Top view', right: 'Right view', iso: 'Isometric view' } as const;
+const VIEW_NAME: Record<SheetViewId, string> = { front: 'Front view', top: 'Top view', right: 'Right view', iso: 'Isometric view', dimetric: 'Dimetric view', trimetric: 'Trimetric view' };
 
 /** The tabs: one for each sheet, and + to add one (a new empty sheet, shown at once). */
 export function SheetTabs({ whole, current, onSelect, onAdd }: { whole: DrawingSettings; current: number; onSelect(k: number): void; onAdd(): void }) {

@@ -6,15 +6,36 @@
 // they stay in projection with each other.
 import { TITLE_EXTRA_HEIGHT } from './metadata';
 import type { HiddenLineView } from '@barocss/cad';
-import type { DrawingSection, DrawingSettings, DrawingViews, SectionViewId, ViewId, XY } from './types';
+import { ALL_VIEW_IDS, isPictorialView, isViewId, PICTORIAL_VIEW_IDS } from './viewIds';
+import type {
+  DrawingSection,
+  DrawingSettings,
+  DrawingViews,
+  SectionViewId,
+  SheetViewId,
+  StandardViewId,
+  ViewId,
+  XY,
+} from './types';
 import { BREAK_GAP, breakPoint, throughBreaks, unbreakPoint, viewBreaksOf, type ViewBreak } from './breaks';
 
 /**
  * Which side of the part the front view looks from (R14.3b, O7): `y-` (from −Y, the default and every drawing saved
  * before), `x+`, `y+` or `x-`. The top view always looks down Z with the front's horizontal axis kept; the right view
- * is the front turned a quarter to its right; the isometric from the front-right-top corner.
+ * is the front turned a quarter to its right; isometric, dimetric, and trimetric look from axonometric directions.
  */
-export { viewsFor, VIEWS, ORIENTATIONS, type Orientation } from '@barocss/cad-projection';
+export {
+  viewsFor,
+  VIEWS,
+  ORIENTATIONS,
+  allViewsFor,
+  dimetricView,
+  trimetricView,
+  AXONOMETRIC_VIEW_IDS,
+  EXTENDED_VIEW_IDS,
+  viewProjectionMatrix,
+  type Orientation,
+} from '@barocss/cad-projection';
 import { viewsFor, type Orientation } from '@barocss/cad-projection';
 const TOWARD: Record<Orientation, [number, number, number]> = { 'y-': [0, -1, 0], 'x+': [1, 0, 0], 'y+': [0, 1, 0], 'x-': [-1, 0, 0] };
 /** The front view's depth (away from the viewer): section A–A's plane is square to it (`section.y` along it). */
@@ -63,12 +84,12 @@ const GAP = 22, PAD = 14;
 
 /** `hidden`: a view the settings do not show (R14.3, O4): placed nowhere (an empty box at its cell), drawn nowhere. */
 /** `breaks` (DR-2): the view's breaks, through which a view point maps before the scale (`toSheet`). */
-export interface ViewPlacement { id: ViewId | 'section' | 'detail'; scale: number; origin: XY; box: [number, number, number, number]; hidden?: true; breaks?: ViewBreak[] }
+export interface ViewPlacement { id: SheetViewId | 'section' | 'detail'; scale: number; origin: XY; box: [number, number, number, number]; hidden?: true; breaks?: ViewBreak[] }
 export interface SheetLayout {
   size: [number, number]; scale: number; fits: boolean;
   frame: [number, number, number, number];
   title: [number, number, number, number];
-  views: Record<ViewId, ViewPlacement>;
+  views: Record<ViewId, ViewPlacement> & Partial<Record<'dimetric' | 'trimetric', ViewPlacement>>;
   /**
    * O148 X1: the sections, each placed in projection with its view: a front's or a right's in a row under the views, in
    * its view's column (one after another along the row where they would meet); a top's beside the top view, on the side
@@ -84,13 +105,13 @@ export interface SectionExtent { id: string; view: SectionViewId; min: readonly 
 export const toSheet = (v: ViewPlacement, p: readonly number[]): XY => { const q = v.breaks ? breakPoint(v.breaks, p) : p; return [v.origin[0] + v.scale * q[0], v.origin[1] - v.scale * q[1]]; };
 export const fromSheet = (v: ViewPlacement, q: readonly number[]): XY => { const p: XY = [(q[0] - v.origin[0]) / v.scale, (v.origin[1] - q[1]) / v.scale]; return v.breaks ? unbreakPoint(v.breaks, p) : p; };
 
-/** Cells [column, row] of each view. */
-const CELLS: Record<DrawingSettings['projection'], Record<ViewId, [number, number]>> = {
+/** Cells [column, row] of each standard view. */
+const CELLS: Record<DrawingSettings['projection'], Record<StandardViewId, [number, number]>> = {
   third: { top: [0, 0], iso: [1, 0], front: [0, 1], right: [1, 1] },
   first: { right: [0, 0], front: [1, 0], iso: [0, 1], top: [1, 1] },
 };
 /** The orthographic views that share a column's horizontal or a row's vertical mapping. */
-const SHARED_U: ViewId[] = ['front', 'top'], SHARED_V: ViewId[] = ['front', 'right'];
+const SHARED_U: StandardViewId[] = ['front', 'top'], SHARED_V: StandardViewId[] = ['front', 'right'];
 
 /** Sheet mm left between a view's dimensions and the next view's (R14.3). */
 const ROOM_CLEAR = 3;
@@ -112,34 +133,52 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
   const title: SheetLayout['title'] = [frame[2] - TITLE_BLOCK.width, frame[3] - TITLE_BLOCK.height - (settings.titleBlock?.template === 'extended' ? TITLE_EXTRA_HEIGHT : 0), frame[2], frame[3]];
   // The drawing area: the frame above the title block's band.
   const area = [frame[0] + PAD, frame[1] + PAD, frame[2] - PAD, title[1] - PAD];
-  const cells = CELLS[settings.projection], shown = (id: ViewId) => settings.sheetContext ? !!settings.views?.includes(id) : !settings.views || settings.views.includes(id) || id === 'front' || id === 'top';
-  const ids = (Object.keys(cells) as ViewId[]).filter(shown);
+  const cells = CELLS[settings.projection];
+  const shown = (id: SheetViewId) => (settings.sheetContext ? !!settings.views?.includes(id) : (!settings.views ? isViewId(id) : settings.views.includes(id) || id === 'front' || id === 'top')) && !!views[id];
+  const shownPictorial = PICTORIAL_VIEW_IDS.filter(shown);
+  const cellMap: Partial<Record<SheetViewId, [number, number]>> = {
+    front: cells.front,
+    top: cells.top,
+    right: cells.right,
+    iso: cells.iso,
+  };
+  if (shownPictorial.length > 0) {
+    cellMap[shownPictorial[0]] = cells.iso;
+    for (let i = 1; i < shownPictorial.length; i++) cellMap[shownPictorial[i]] = [2, i - 1];
+  }
+  const numCols = shownPictorial.length > 1 ? 3 : 2;
+  const ids = ALL_VIEW_IDS.filter(id => shown(id) && cellMap[id] !== undefined);
   // (DR-2: a view's breaks at a scale — the gap BREAK_GAP sheet mm, in model mm — and its extent through them.)
-  const breaksOf = (id: ViewId | SectionViewId, s?: number): ViewBreak[] => id === 'iso' || !settings.breaks?.length ? [] : viewBreaksOf(views[id], settings.breaks).map(b => ({ ...b, gap: s ? BREAK_GAP / s : 0 }));
-  const ext = (id: ViewId, s?: number) => spanThrough(views[id].min, views[id].max, breaksOf(id, s));
+  const breaksOf = (id: SheetViewId | SectionViewId, s?: number): ViewBreak[] => isPictorialView(id) || !views[id] || !settings.breaks?.length ? [] : viewBreaksOf(views[id]!, settings.breaks).map(b => ({ ...b, gap: s ? BREAK_GAP / s : 0 }));
+  const ext = (id: SheetViewId, s?: number) => {
+    const pr = views[id]!;
+    return spanThrough(pr.min, pr.max, breaksOf(id, s));
+  };
   // Column widths and row heights in model mm: a shared mapping spans the union of its views.
-  const shared = (id: ViewId, list: ViewId[], col: boolean) => list.includes(id) && list.some(o => o !== id && shown(o) && cells[o][col ? 0 : 1] === cells[id][col ? 0 : 1]);
+  const shared = (id: SheetViewId, list: readonly SheetViewId[], col: boolean) => list.includes(id) && list.some(o => o !== id && shown(o) && cellMap[o]?.[col ? 0 : 1] === cellMap[id]?.[col ? 0 : 1]);
   const spans = (s?: number) => {
-    const colU: [number, number][] = [[Infinity, -Infinity], [Infinity, -Infinity]], colW = [0, 0];
+    const colU: [number, number][] = Array.from({ length: numCols }, () => [Infinity, -Infinity]), colW = Array<number>(numCols).fill(0);
     const rowV: [number, number][] = [[Infinity, -Infinity], [Infinity, -Infinity]], rowH = [0, 0];
     for (const id of ids) {
-      const [c, r] = cells[id], e = ext(id, s);
+      const [c, r] = cellMap[id]!, e = ext(id, s);
       if (shared(id, SHARED_U, true)) { colU[c] = [Math.min(colU[c][0], e.u[0]), Math.max(colU[c][1], e.u[1])]; }
       colW[c] = Math.max(colW[c], e.u[1] - e.u[0]);
       if (shared(id, SHARED_V, false)) { rowV[r] = [Math.min(rowV[r][0], e.v[0]), Math.max(rowV[r][1], e.v[1])]; }
       rowH[r] = Math.max(rowH[r], e.v[1] - e.v[0]);
     }
-    for (const k of [0, 1]) { if (colU[k][0] < colU[k][1]) colW[k] = Math.max(colW[k], colU[k][1] - colU[k][0]); if (rowV[k][0] < rowV[k][1]) rowH[k] = Math.max(rowH[k], rowV[k][1] - rowV[k][0]); }
+    for (let k = 0; k < numCols; k++) { if (colU[k][0] < colU[k][1]) colW[k] = Math.max(colW[k], colU[k][1] - colU[k][0]); }
+    for (const k of [0, 1]) { if (rowV[k][0] < rowV[k][1]) rowH[k] = Math.max(rowH[k], rowV[k][1] - rowV[k][0]); }
     return { colU, colW, rowV, rowH };
   };
   // Room for dimensions: what the views of a column or row need beside them, against what the gap and margins give.
-  const need = (id: ViewId, side: 'above' | 'below' | 'left' | 'right') => settings.room?.[id]?.[side] ?? 0;
-  const most = (pick: (id: ViewId) => boolean, side: 'above' | 'below' | 'left' | 'right') => Math.max(0, ...ids.filter(pick).map(id => need(id, side) + (side === 'below' ? LABEL_ROOM : 0)));
-  const inCol = (c: number) => (id: ViewId) => cells[id][0] === c, inRow = (r: number) => (id: ViewId) => cells[id][1] === r;
+  const need = (id: SheetViewId, side: 'above' | 'below' | 'left' | 'right') => settings.room?.[id]?.[side] ?? 0;
+  const most = (pick: (id: SheetViewId) => boolean, side: 'above' | 'below' | 'left' | 'right') => Math.max(0, ...ids.filter(pick).map(id => need(id, side) + (side === 'below' ? LABEL_ROOM : 0)));
+  const inCol = (c: number) => (id: SheetViewId) => cellMap[id]?.[0] === c, inRow = (r: number) => (id: SheetViewId) => cellMap[id]?.[1] === r;
   const room = !!settings.room;
   const colGap = room ? Math.max(GAP, most(inCol(0), 'right') + most(inCol(1), 'left') + ROOM_CLEAR) : GAP;
+  const col2Gap = numCols > 2 ? (room ? Math.max(GAP, most(inCol(1), 'right') + most(inCol(2), 'left') + ROOM_CLEAR) : GAP) : 0;
   const rowGap = room ? Math.max(GAP, most(inRow(0), 'below') + most(inRow(1), 'above') + ROOM_CLEAR) : GAP;
-  const outer = { left: room ? Math.max(0, most(inCol(0), 'left') - PAD + ROOM_CLEAR) : 0, right: room ? Math.max(0, most(inCol(1), 'right') - PAD + ROOM_CLEAR) : 0,
+  const outer = { left: room ? Math.max(0, most(inCol(0), 'left') - PAD + ROOM_CLEAR) : 0, right: room ? Math.max(0, most(inCol(numCols - 1), 'right') - PAD + ROOM_CLEAR) : 0,
     top: room ? Math.max(0, most(inRow(0), 'above') - PAD + ROOM_CLEAR) : 0, bottom: room ? Math.max(0, most(inRow(1), 'below') - PAD + ROOM_CLEAR) : 0 };
   // The front's and the right's sections take a third row under the views (past the front view's dimensions); the
   // top's a column beside the top view, on the side away from its neighbour.
@@ -153,17 +192,20 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
   const sideW = (s: number) => beside.reduce((w, x) => w + s * widthOf(x, s) + GAP, 0);
   // (Two or more in the row: their widths count, one after another; one alone keeps to its view's column.)
   const rowW = (s: number) => below.length > 1 ? below.reduce((w, x) => w + s * widthOf(x, s), 0) + GAP * (below.length - 1) : 0;
-  const viewsW = (s: number) => { const { colW } = spans(s); return Math.max(s * (colW[0] + colW[1]) + colGap, rowW(s)); };
+  const viewsW = (s: number) => { const { colW } = spans(s); return Math.max(s * colW.reduce((a, b) => a + b, 0) + colGap + col2Gap, rowW(s)); };
   const fitsAt = (s: number) => { const { rowH } = spans(s); return viewsW(s) + sideW(s) + outer.left + outer.right <= area[2] - area[0] && s * (rowH[0] + rowH[1]) + rowGap + outer.top + outer.bottom + extraH(s) <= area[3] - area[1]; };
   const scale = settings.scale ?? SCALES.find(fitsAt) ?? SCALES[SCALES.length - 1];
   const { colU, colW, rowV, rowH } = spans(scale);
   const totalW = viewsW(scale) + sideW(scale) + outer.left + outer.right, totalH = scale * (rowH[0] + rowH[1]) + rowGap + outer.top + outer.bottom + extraH(scale);
   const x0 = area[0] + Math.max(0, (area[2] - area[0] - totalW) / 2) + outer.left + (side === 'left' ? sideW(scale) : 0), y0 = area[1] + Math.max(0, (area[3] - area[1] - totalH) / 2) + outer.top;
-  const colX = [x0, x0 + scale * colW[0] + colGap], rowY = [y0, y0 + scale * rowH[0] + rowGap];
-  const placed = {} as Record<ViewId, ViewPlacement>;
-  for (const id of Object.keys(cells) as ViewId[]) {
-    const [c, r] = cells[id], e = ext(id, scale), breaks = breaksOf(id, scale);
+  const colX = [x0, x0 + scale * colW[0] + colGap, ...(numCols > 2 ? [x0 + scale * (colW[0] + colW[1]) + colGap + col2Gap] : [])];
+  const rowY = [y0, y0 + scale * rowH[0] + rowGap];
+  const placed = {} as SheetLayout['views'];
+  for (const id of ALL_VIEW_IDS) {
+    if (!views[id] && (id === 'dimetric' || id === 'trimetric')) continue;
+    const [c, r] = cellMap[id] ?? cells.iso;
     if (!shown(id)) { placed[id] = { id, scale, origin: [colX[c], rowY[r]], box: [colX[c], rowY[r], colX[c], rowY[r]], hidden: true }; continue; }
+    const e = ext(id, scale), breaks = breaksOf(id, scale);
     const ox = shared(id, SHARED_U, true) ? colX[c] + scale * (colW[c] - (colU[c][1] - colU[c][0])) / 2 - scale * colU[c][0]
       : colX[c] + (scale * colW[c] - scale * (e.u[1] - e.u[0])) / 2 - scale * e.u[0];
     const oy = shared(id, SHARED_V, false) ? rowY[r] + scale * (rowH[r] - (rowV[r][1] - rowV[r][0])) / 2 + scale * rowV[r][1]

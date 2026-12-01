@@ -10,8 +10,8 @@
 // for what only a drawing set shows (SHEET n OF N, the sheet index, the cross-references). `mergeSheet` writes an edit made
 // on those settings back into the whole drawing's.
 import { problem, type Problem } from '../engine/refusal';
-import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, RevisionMarkerSheetEntry, SheetContext, ViewId } from '../doc/drawingTypes';
-import { VIEW_IDS, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
+import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, RevisionMarkerSheetEntry, SheetContext, SheetViewId, ViewId } from '../doc/drawingTypes';
+import { ALL_VIEW_IDS, VIEW_IDS, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
 import { FIRST_SHEET_ID } from './revisionMarkers';
 
 export type { DrawingSheet, SheetContext };
@@ -100,20 +100,20 @@ export const sheetCount = (s: Pick<DrawingSettings, 'sheets'>): number => 1 + (s
 export const sheetName = (s: Pick<DrawingSettings, 'sheets'>, k: number): string => (k > 0 ? s.sheets?.[k - 1]?.name : undefined) ?? `Sheet ${k + 1}`;
 export const sheetSize = (s: Pick<DrawingSettings, 'sheet' | 'sheets'>, k: number): 'A4' | 'A3' => (k > 0 ? s.sheets?.[k - 1]?.size : undefined) ?? s.sheet;
 /** The views a drawing shows, front and top always. */
-export const shownViews = (s: Pick<DrawingSettings, 'views'>): ViewId[] => VIEW_IDS.filter(v => v === 'front' || v === 'top' || (s.views ?? VIEW_IDS).includes(v));
+export const shownViews = (s: Pick<DrawingSettings, 'views'>): SheetViewId[] => ALL_VIEW_IDS.filter(v => v === 'front' || v === 'top' || (s.views ?? (VIEW_IDS as readonly SheetViewId[])).includes(v));
 
 /** The sheet (from 0) of each view, section and detail: where it is listed, else — a section or detail — where its parent is, else the first sheet. */
 export function sheetMap(s: DrawingSettings): Map<string, number> {
   const at = new Map<string, number>(), list = s.sheets ?? [];
   const listed = (ref: string) => list.findIndex(x => x.views.includes(ref)) + 1;
-  for (const v of VIEW_IDS) at.set(v, listed(v));
+  for (const v of ALL_VIEW_IDS) at.set(v, listed(v));
   for (const x of sectionsOf(s)) { const ref = `section:${x.id}`, own = x.removed ? listed(ref) : 0; at.set(ref, own || at.get(x.view) || 0); }
   for (const d of s.details ?? []) { const own = listed(`detail:${d.id}`); at.set(`detail:${d.id}`, own || at.get(d.view) || 0); }
   return at;
 }
 
-/** The sheet balloons are drawn on: that of the first shown view of iso, front, top, right (the views a balloon can sit on). */
-const balloonSheet = (s: DrawingSettings, at: ReadonlyMap<string, number>): number => at.get((['iso', 'front', 'top', 'right'] as const).find(v => shownViews(s).includes(v))!) ?? 0;
+/** The sheet balloons are drawn on: that of the first shown view of iso, dimetric, trimetric, front, top, right (the views a balloon can sit on). */
+const balloonSheet = (s: DrawingSettings, at: ReadonlyMap<string, number>): number => at.get((['iso', 'dimetric', 'trimetric', 'front', 'top', 'right'] as const).find(v => shownViews(s).includes(v))!) ?? 0;
 
 /**
  * The settings of sheet `k` (from 0): the drawing as if it were this sheet alone. The views on it, and each annotation on
@@ -138,7 +138,7 @@ export function forSheet(s: DrawingSettings, k: number): DrawingSettings {
   delete out.scale; if (k === 0 ? s.scale !== undefined : s.sheets[k - 1].scale !== undefined) out.scale = k === 0 ? s.scale! : s.sheets[k - 1].scale!;
   const keep = [...drawnDetails, ...circleOnly];
   if (keep.length) out.details = details.filter(d => keep.includes(d)); else delete out.details;
-  const list = <T,>(key: 'notes' | 'datums' | 'datumTargets' | 'frames' | 'arcCenterlines' | 'centerMarkGroups' | 'bisectorCenterlines' | 'virtualSharps' | 'centerOfMass' | 'ordinateGroups' | 'edgeConditions', pick: (x: T) => boolean) => { const v = ((s[key] ?? []) as T[]).filter(pick); if (v.length) (out as unknown as Record<string, unknown>)[key] = v; else delete out[key]; };
+  const list = <T,>(key: 'notes' | 'datums' | 'datumTargets' | 'frames' | 'arcCenterlines' | 'centerMarkGroups' | 'bisectorCenterlines' | 'virtualSharps' | 'centerOfMass' | 'ordinateGroups' | 'baselineGroups' | 'edgeConditions', pick: (x: T) => boolean) => { const v = ((s[key] ?? []) as T[]).filter(pick); if (v.length) (out as unknown as Record<string, unknown>)[key] = v; else delete out[key]; };
   const noteHere = (x: DrawingNote) => x.leader ? here(x.leader.view) : noteSheet(s, x) === k;
   list<DrawingNote>('notes', noteHere);
   list<{ view: string }>('datums', x => here(x.view));
@@ -150,6 +150,7 @@ export function forSheet(s: DrawingSettings, k: number): DrawingSettings {
   list<{ view: string }>('virtualSharps', x => here(x.view));
   list<{ view: string }>('centerOfMass', x => here(x.view));
   list<{ view: string }>('ordinateGroups', x => here(x.view));
+  list<{ view: string }>('baselineGroups', x => here(x.view));
   list<{ view: string }>('edgeConditions', x => here(x.view));
   if (s.room) { const room: NonNullable<DrawingSettings['room']> = {}; for (const v of viewsHere) if (s.room[v]) room[v] = s.room[v]; if (Object.keys(room).length) out.room = room; else delete out.room; }
   if (k > 0) delete out.titleBlock;
@@ -234,9 +235,10 @@ export function mergeSheet(whole: DrawingSettings, k: number, next: DrawingSetti
   if (k > 0) sheets[k - 1].views.push(...moved);
   set('sheets', sheets);
   // The views shown: this sheet's as `next` has them (a dropped right view is gone), the others' as they were. Front and top stay.
-  const views = VIEW_IDS.filter(v => v === 'front' || v === 'top' || (shown.includes(v) && !viewsHere.includes(v)) || (next.views ?? []).includes(v));
-  if (whole.views !== undefined || views.length < VIEW_IDS.length) set('views', views); else delete out.views;
-  if (whole.room || next.room) { const room: NonNullable<DrawingSettings['room']> = {}; for (const v of VIEW_IDS) { const r = viewsHere.includes(v) ? next.room?.[v] : whole.room?.[v]; if (r) room[v] = r; } set('room', Object.keys(room).length ? room : undefined); }
+  const views = ALL_VIEW_IDS.filter(v => v === 'front' || v === 'top' || (shown.includes(v) && !viewsHere.includes(v)) || (next.views ?? []).includes(v));
+  const isDefaultFour = views.length === VIEW_IDS.length && VIEW_IDS.every(v => views.includes(v));
+  if (whole.views !== undefined || !isDefaultFour) set('views', views); else delete out.views;
+  if (whole.room || next.room) { const room: NonNullable<DrawingSettings['room']> = {}; for (const v of ALL_VIEW_IDS) { const r = viewsHere.includes(v) ? next.room?.[v] : whole.room?.[v]; if (r) room[v] = r; } set('room', Object.keys(room).length ? room : undefined); }
   // Sections and details: those the sheet drew or held a line or circle of; the rest as they were.
   const inSheet = (x: DrawingSection) => here(`section:${x.id}`) || (!!x.removed && here(x.view));
   const detailHere = (d: DrawingDetail) => here(`detail:${d.id}`) || (at.get(d.view) ?? 0) === k;
@@ -275,6 +277,7 @@ export function mergeSheet(whole: DrawingSettings, k: number, next: DrawingSetti
   set('virtualSharps', splice(whole.virtualSharps ?? [], next.virtualSharps ?? [], x => here(x.view), x => x.id));
   set('centerOfMass', splice(whole.centerOfMass ?? [], next.centerOfMass ?? [], x => here(x.view), x => x.id));
   set('ordinateGroups', splice(whole.ordinateGroups ?? [], next.ordinateGroups ?? [], x => here(x.view), x => x.id));
+  set('baselineGroups', splice(whole.baselineGroups ?? [], next.baselineGroups ?? [], x => here(x.view), x => x.id));
   set('edgeConditions', splice(whole.edgeConditions ?? [], next.edgeConditions ?? [], x => here(x.view), x => x.id));
   const sections = splice<DrawingSection>(sectionsOf(whole), nextSections, inSheet, x => x.id);
   set('details', splice<DrawingDetail>(whole.details ?? [], nextDetails, detailHere, d => d.id));

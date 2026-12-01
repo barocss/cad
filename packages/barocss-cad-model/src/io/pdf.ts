@@ -26,16 +26,120 @@ function winAnsi(s: string): string {
 }
 
 
-function markOps(m: Mark): string {
+export type PdfTextMode = 'text' | 'outline';
+export interface PdfExportOptions {
+  /** `'text'` (default): real selectable PDF text using Type1 Helvetica fonts. `'outline'`: vector stroke glyph paths. */
+  textMode?: PdfTextMode;
+}
+
+/** Minimal single-stroke vector glyph polylines on a 0..6 x 0..8 baseline-up grid for optional `'outline'` PDF export. */
+const OUTLINE_GLYPHS: Record<string, readonly (readonly [number, number][])[]> = {
+  '0': [[[1, 0], [5, 0], [5, 8], [1, 8], [1, 0]], [[1, 1], [5, 7]]],
+  '1': [[[2, 6], [3, 8], [3, 0]], [[1, 0], [5, 0]]],
+  '2': [[[1, 6.5], [2, 8], [4, 8], [5, 6.5], [5, 5], [1, 0], [5, 0]]],
+  '3': [[[1, 7], [2, 8], [4, 8], [5, 6.5], [5, 5], [3.5, 4], [2, 4]], [[3.5, 4], [5, 3], [5, 1.5], [4, 0], [2, 0], [1, 1]]],
+  '4': [[[4, 0], [4, 8], [1, 2.5], [5.5, 2.5]]],
+  '5': [[[5, 8], [1.5, 8], [1.5, 4.5], [4, 4.5], [5, 3.5], [5, 1], [4, 0], [2, 0], [1, 1]]],
+  '6': [[[4.5, 7.5], [3.5, 8], [2, 8], [1, 6], [1, 1.5], [2, 0], [4, 0], [5, 1.5], [5, 3.5], [4, 4.5], [1, 4.5]]],
+  '7': [[[1, 8], [5, 8], [2.2, 0]]],
+  '8': [[[2, 4], [1, 5], [1, 7], [2, 8], [4, 8], [5, 7], [5, 5], [4, 4], [2, 4], [1, 3], [1, 1], [2, 0], [4, 0], [5, 1], [5, 3], [4, 4]]],
+  '9': [[[5, 3.5], [2, 3.5], [1, 4.5], [1, 6.5], [2, 8], [4, 8], [5, 6.5], [5, 2], [4, 0], [2.5, 0], [1.5, 0.5]]],
+  A: [[[1, 0], [3, 8], [5, 0]], [[1.8, 3], [4.2, 3]]],
+  B: [[[1, 0], [1, 8], [4, 8], [5, 7], [5, 5], [4, 4], [1, 4]], [[4, 4], [5, 3], [5, 1], [4, 0], [1, 0]]],
+  C: [[[5, 6.5], [4, 8], [2, 8], [1, 6.5], [1, 1.5], [2, 0], [4, 0], [5, 1.5]]],
+  D: [[[1, 0], [1, 8], [3.5, 8], [5, 6.5], [5, 1.5], [3.5, 0], [1, 0]]],
+  E: [[[5, 8], [1, 8], [1, 0], [5, 0]], [[1, 4], [4, 4]]],
+  F: [[[5, 8], [1, 8], [1, 0]], [[1, 4], [4, 4]]],
+  G: [[[5, 6.5], [4, 8], [2, 8], [1, 6.5], [1, 1.5], [2, 0], [4, 0], [5, 1.5], [5, 4], [3, 4]]],
+  H: [[[1, 0], [1, 8]], [[5, 0], [5, 8]], [[1, 4], [5, 4]]],
+  I: [[[1.5, 8], [4.5, 8]], [[3, 8], [3, 0]], [[1.5, 0], [4.5, 0]]],
+  J: [[[4.5, 8], [4.5, 1.5], [3.5, 0], [2, 0], [1, 1.5]]],
+  K: [[[1, 0], [1, 8]], [[5, 8], [1, 3.5]], [[2.2, 4.8], [5, 0]]],
+  L: [[[1, 8], [1, 0], [5, 0]]],
+  M: [[[1, 0], [1, 8], [3, 4], [5, 8], [5, 0]]],
+  N: [[[1, 0], [1, 8], [5, 0], [5, 8]]],
+  O: [[[2, 0], [4, 0], [5, 1.5], [5, 6.5], [4, 8], [2, 8], [1, 6.5], [1, 1.5], [2, 0]]],
+  P: [[[1, 0], [1, 8], [4, 8], [5, 7], [5, 5], [4, 4], [1, 4]]],
+  Q: [[[2, 0], [4, 0], [5, 1.5], [5, 6.5], [4, 8], [2, 8], [1, 6.5], [1, 1.5], [2, 0]], [[3.5, 2], [5.5, -0.5]]],
+  R: [[[1, 0], [1, 8], [4, 8], [5, 7], [5, 5], [4, 4], [1, 4]], [[3.2, 4], [5, 0]]],
+  S: [[[5, 6.8], [4, 8], [2, 8], [1, 6.8], [1, 5.2], [5, 3], [5, 1.2], [4, 0], [2, 0], [1, 1.2]]],
+  T: [[[0.5, 8], [5.5, 8]], [[3, 8], [3, 0]]],
+  U: [[[1, 8], [1, 1.5], [2, 0], [4, 0], [5, 1.5], [5, 8]]],
+  V: [[[1, 8], [3, 0], [5, 8]]],
+  W: [[[0.8, 8], [2, 0], [3, 4.5], [4, 0], [5.2, 8]]],
+  X: [[[1, 0], [5, 8]], [[1, 8], [5, 0]]],
+  Y: [[[1, 8], [3, 4], [5, 8]], [[3, 4], [3, 0]]],
+  Z: [[[1, 8], [5, 8], [1, 0], [5, 0]]],
+  '.': [[[2.8, 0], [3.2, 0], [3.2, 0.8], [2.8, 0.8], [2.8, 0]]],
+  ',': [[[3, 1], [3, 0], [2.2, -1]]],
+  ':': [[[2.8, 1], [3.2, 1], [3.2, 1.8], [2.8, 1.8], [2.8, 1]], [[2.8, 5], [3.2, 5], [3.2, 5.8], [2.8, 5.8], [2.8, 5]]],
+  '-': [[[1.5, 4], [4.5, 4]]],
+  '–': [[[1, 4], [5, 4]]],
+  '—': [[[0.5, 4], [5.5, 4]]],
+  '+': [[[1, 4], [5, 4]], [[3, 2], [3, 6]]],
+  '=': [[[1, 5], [5, 5]], [[1, 3], [5, 3]]],
+  '/': [[[1, 0], [5, 8]]],
+  '(': [[[4, 8], [2.5, 6.5], [2, 4], [2.5, 1.5], [4, 0]]],
+  ')': [[[2, 8], [3.5, 6.5], [4, 4], [3.5, 1.5], [2, 0]]],
+  '[': [[[4, 8], [2, 8], [2, 0], [4, 0]]],
+  ']': [[[2, 8], [4, 8], [4, 0], [2, 0]]],
+  '°': [[[2.5, 6.5], [3.5, 6.5], [3.8, 7.2], [3.5, 7.9], [2.5, 7.9], [2.2, 7.2], [2.5, 6.5]]],
+  '±': [[[1, 5], [5, 5]], [[3, 3], [3, 7]], [[1, 1.5], [5, 1.5]]],
+  '×': [[[1.2, 2.2], [4.8, 5.8]], [[1.2, 5.8], [4.8, 2.2]]],
+  'Ø': [[[2, 1], [4, 1], [5, 2.5], [5, 5.5], [4, 7], [2, 7], [1, 5.5], [1, 2.5], [2, 1]], [[1, 0], [5, 8]]],
+  '∅': [[[2, 1], [4, 1], [5, 2.5], [5, 5.5], [4, 7], [2, 7], [1, 5.5], [1, 2.5], [2, 1]], [[1, 0], [5, 8]]],
+  '_': [[[0.5, -0.5], [5.5, -0.5]]],
+  '%': [[[1.5, 6.5], [2.5, 6.5], [2.5, 7.5], [1.5, 7.5], [1.5, 6.5]], [[1, 0], [5, 8]], [[3.5, 0.5], [4.5, 0.5], [4.5, 1.5], [3.5, 1.5], [3.5, 0.5]]],
+};
+
+function outlineGlyphStrokes(ch: string): readonly (readonly [number, number][])[] {
+  if (ch === ' ') return [];
+  if (OUTLINE_GLYPHS[ch]) return OUTLINE_GLYPHS[ch];
+  const up = ch.toUpperCase();
+  if (OUTLINE_GLYPHS[up]) {
+    const isLower = ch >= 'a' && ch <= 'z';
+    return isLower ? OUTLINE_GLYPHS[up].map(poly => poly.map(([x, y]) => [x, y * 0.72])) : OUTLINE_GLYPHS[up];
+  }
+  return [[[1, 0], [5, 0], [5, 8], [1, 8], [1, 0]]];
+}
+
+function textOutlineOps(m: Extract<Mark, { kind: 'text' }>): string {
+  const a = (m.angle ?? 0) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+  const scale = m.size / 8;
+  const adv = m.size * 0.62;
+  const totalW = m.text.length * adv;
+  const shift = m.anchor === 'middle' ? totalW / 2 : m.anchor === 'end' ? totalW : 0;
+  const x0 = m.at[0] - shift * c, y0 = m.at[1] + shift * s;
+  const strokeW = m.size * (m.bold ? 0.1 : 0.065);
+  let ops = `${n(strokeW)} w [] 0 d `;
+  let cursor = 0;
+  for (const ch of m.text) {
+    for (const poly of outlineGlyphStrokes(ch)) {
+      if (poly.length < 2) continue;
+      ops += poly.map(([gx, gy], idx) => {
+        const lx = cursor + gx * scale;
+        const ly = -gy * scale;
+        const px = x0 + lx * c + ly * s;
+        const py = y0 - lx * s + ly * c;
+        return `${n(px)} ${n(py)} ${idx ? 'l' : 'm'}`;
+      }).join(' ') + ' S ';
+    }
+    cursor += adv;
+  }
+  return ops + '\n';
+}
+
+function markOps(m: Mark, textMode: PdfTextMode = 'text'): string {
   if (m.kind === 'fill') return `${m.points.map((p, k) => `${n(p[0])} ${n(p[1])} ${k ? 'l' : 'm'}`).join(' ')} h f\n`;
   if (m.kind === 'text') {
+    if (textMode === 'outline') return textOutlineOps(m);
     const a = (m.angle ?? 0) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), w = textWidth(m.text, m.size, !!m.bold);
     const shift = m.anchor === 'middle' ? w / 2 : m.anchor === 'end' ? w : 0;
     // The page is drawn y down, so the text matrix flips its own y back up.
     const x = m.at[0] - shift * c, y = m.at[1] + shift * s;
     return `BT /${m.bold ? 'F2' : 'F1'} 1 Tf ${n(m.size * c)} ${n(-m.size * s)} ${n(-m.size * s)} ${n(-m.size * c)} ${n(x)} ${n(y)} Tm (${winAnsi(m.text)}) Tj ET\n`;
   }
-  if (m.kind === 'hatch') return hatch(m.rings, m.spacing, m.angle).map(markOps).join('');
+  if (m.kind === 'hatch') return hatch(m.rings, m.spacing, m.angle).map(k => markOps(k, textMode)).join('');
   const pen = PENS[m.pen], style = `${pen.width} w ${pen.dash ? `[${pen.dash.join(' ')}] 0 d` : '[] 0 d'}`;
   if (m.kind === 'line') return `${style} ${n(m.a[0])} ${n(m.a[1])} m ${n(m.b[0])} ${n(m.b[1])} l S\n`;
   if (m.kind === 'polyline') return `${style} ${m.points.map((p, k) => `${n(p[0])} ${n(p[1])} ${k ? 'l' : 'm'}`).join(' ')} S\n`;
@@ -52,11 +156,12 @@ function markOps(m: Mark): string {
 }
 
 /** The sheet as a one-page PDF. */
-export const sheetPdf = (sheet: Sheet, title: string): Uint8Array => sheetsPdf([sheet], title);
+export const sheetPdf = (sheet: Sheet, title: string, options?: PdfExportOptions): Uint8Array => sheetsPdf([sheet], title, options);
 
 /** 11 ④: a drawing set as one PDF, a page for each sheet at its own size. One sheet gives the file `sheetPdf` always did. */
-export function sheetsPdf(sheets: readonly Sheet[], title: string): Uint8Array {
-  const page = (sheet: Sheet) => { const [W, H] = sheet.size; return { W, H, content: `1 J 1 j 0 G 0 g\n${n(PT)} 0 0 ${n(-PT)} 0 ${n(H * PT)} cm\n` + sheet.groups.flatMap(g => g.marks.map(markOps)).join('') }; };
+export function sheetsPdf(sheets: readonly Sheet[], title: string, options: PdfExportOptions = {}): Uint8Array {
+  const textMode: PdfTextMode = options.textMode === 'outline' ? 'outline' : 'text';
+  const page = (sheet: Sheet) => { const [W, H] = sheet.size; return { W, H, content: `1 J 1 j 0 G 0 g\n${n(PT)} 0 0 ${n(-PT)} 0 ${n(H * PT)} cm\n` + sheet.groups.flatMap(g => g.marks.map(m => markOps(m, textMode))).join('') }; };
   const pages = sheets.map(page);
   // (Objects: catalog, pages, the first page, its two fonts and content; each later page and its content; the info.)
   const pageObj = (k: number) => k === 0 ? 3 : 5 + 2 * k, contentObj = (k: number) => k === 0 ? 6 : 6 + 2 * k;

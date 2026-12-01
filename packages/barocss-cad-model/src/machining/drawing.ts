@@ -9,6 +9,7 @@ import type { BodyResult } from '../engine/evaluate';
 import { materialData, type WebSource } from '../doc/materials';
 import { drawingInputs } from '../drawing/inputs';
 import { drawingIssues, issueContext } from '../drawing/issues';
+import { isPictorialView } from '../drawing/types';
 import { GENERAL_NOTE_PREFIX } from '../drawing/tolerance';
 import type { RuleStatus } from '../doc/reportTypes';
 
@@ -45,9 +46,9 @@ export function drawingCheck(doc: StudioDoc, bodies: readonly BodyResult[]): Dra
   const i = drawingInputs(doc);
   if (typeof i === 'string') return { needed: !!tapped.length, present: true, items: [item('views', 'unknown', `the drawing could not be built: ${i}`)] };
   const ctx = issueContext(i), issues = drawingIssues(ctx), settings = i.settings;
-  // Views: the front and top always; a pictorial (iso) one asked for.
-  const shown = Object.entries(ctx.layout.views).filter(([, v]) => !v.hidden).map(([k]) => k);
-  items.push(shown.includes('iso') ? item('views', 'pass', `${shown.length} views (${shown.join(', ')}), a pictorial one among them`) : item('views', 'warn', `${shown.length} views (${shown.join(', ')}), no pictorial (iso) one`));
+  // Views: the front and top always; a pictorial one asked for.
+  const shown = Object.entries(ctx.layout.views).filter(([, v]) => v && !v.hidden).map(([k]) => k);
+  items.push(shown.some(isPictorialView) ? item('views', 'pass', `${shown.length} views (${shown.join(', ')}), a pictorial one among them`) : item('views', 'warn', `${shown.length} views (${shown.join(', ')}), no pictorial (iso) one`));
   // Dimensions: R14's errors (the sheet wrong) fail; its warnings that leave a size or position unsaid warn.
   const errors = issues.filter(x => x.severity === 'error'), missing = issues.filter(x => MISSING.has(x.code));
   items.push(errors.length ? item('dimensions', 'fail', `${errors.length} error${errors.length === 1 ? '' : 's'} on the sheet (${[...new Set(errors.map(x => x.code))].join(', ')}): ${errors[0].message}`)

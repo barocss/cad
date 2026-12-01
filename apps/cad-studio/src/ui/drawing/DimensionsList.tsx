@@ -2,7 +2,7 @@
 import { useId } from 'react';
 import { dimensionLine } from '@barocss/cad-model/drawing/sheet';
 import { MAX_PRECISION, presetFor } from '@barocss/cad-model/drawing/standard';
-import { dimensionDecimalsAvailable, isDetailRef, isViewId, type CircleSeparationMode, type LinearArrowSide, type LinearExtensionJog, type DrawingSettings } from '@barocss/cad-model/drawing/types';
+import { dimensionDecimalsAvailable, isDetailRef, isPictorialView, isViewId, type CircleSeparationMode, type LinearArrowSide, type LinearExtensionJog, type DrawingSettings } from '@barocss/cad-model/drawing/types';
 import type { CrossingBreakCandidate } from '@barocss/cad-model/drawing/crossingBreak';
 import type { useDrawingSheet } from '../useDrawingSheet';
 import { Icon } from '../atoms';
@@ -20,6 +20,8 @@ export interface DimensionsListProps {
   selected: string | null;
   decimalsReady?: boolean;
   onDecimals?(id: string, value: number | undefined): void;
+  templateReady?: boolean;
+  onTemplate?(id: string, value: string | undefined): void;
   extensionReady?: boolean;
   arrowReady?: boolean;
   onArrow?(id: string, side: 'a' | 'b', placement: LinearArrowSide | 'auto'): void;
@@ -48,7 +50,7 @@ export interface DimensionsListProps {
 
 export function DimensionsList({
   sheet, views, layout, scope, settings, occurrenceReasons, onReattach, onReselectChamfer, onReselectRadialThickness, onReselectCylinderDiameter, onReselectCircleSeparation, onCircleSeparationMode, selected, onSelect, remove, autoDimension,
-  decimalsReady = false, onDecimals, extensionReady = false, arrowReady = false, onArrow, crossingBreakReady = false, crossingBreakCandidates = [], onCrossingBreak,
+  decimalsReady = false, onDecimals, templateReady = true, onTemplate, extensionReady = false, arrowReady = false, onArrow, crossingBreakReady = false, crossingBreakCandidates = [], onCrossingBreak,
   extensionJogReady = false, onExtensionJog, onExtension, onExtensionPreview,
   foreshortenMovingId = null, onForeshorten, onForeshortenMove, onForeshortenRemove,
 }: DimensionsListProps) {
@@ -75,6 +77,27 @@ export function DimensionsList({
               }}>
               <b>{r.ok ? dimensionLine(r, presetFor(settings)) : 'lost'}</b><span>{r.dim.kind === 'linear' ? r.dim.orient : r.dim.kind} · {r.dim.view}</span>
             </button>
+            {selected === r.dim.id && !assembly && onTemplate && (
+              <label className="small" style={{ flexBasis: '100%', order: 2, display: 'flex', alignItems: 'center', gap: 6 }}>
+                Text template
+                <input
+                  type="text"
+                  aria-label={`Dimension ${r.dim.id} text template`}
+                  defaultValue={r.dim.template ?? ''}
+                  key={`${r.dim.id}:tmpl:${r.dim.template ?? ''}`}
+                  placeholder="{value} TYP."
+                  disabled={!templateReady}
+                  style={{ minWidth: 96, maxWidth: 160, fontSize: 11, padding: '2px 6px' }}
+                  onBlur={e => {
+                    const next = e.currentTarget.value.trim() || undefined;
+                    if (next !== (r.dim.template ?? undefined)) onTemplate(r.dim.id, next);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                  }}
+                />
+              </label>
+            )}
             {selected === r.dim.id && dimensionDecimalsAvailable(r.dim, settings) && !assembly && onDecimals &&
               <label className="small" style={{ flexBasis: '100%', order: 2 }}>
                 Decimal places
@@ -197,12 +220,12 @@ export function DimensionsList({
               </>}
               {!r.ok && r.dim.foreshorten && <span role="status" className="small">The reference is unresolved. The saved foreshorten setting is retained.</span>}
             </div>}
-            {!r.ok && r.dim.kind === 'diameter' && ((r.dim.view !== 'iso' && isViewId(r.dim.view) && occurrenceReasons.has(r.dim.id))
+            {!r.ok && r.dim.kind === 'diameter' && ((!isPictorialView(r.dim.view) && isViewId(r.dim.view) && occurrenceReasons.has(r.dim.id))
               || (scope.kind === 'part' && isDetailRef(r.dim.view) && sheet?.details?.some(d => `detail:${d.id}` === r.dim.view)))
               && <Button variant="ghost" size="xs" aria-label={`Reattach diameter ${r.dim.id}`} onClick={() => onReattach(r.dim.id)}>Reattach</Button>}
-            {!r.ok && r.dim.kind === 'chamfer' && scope.kind === 'part' && isViewId(r.dim.view) && r.dim.view !== 'iso' && onReselectChamfer
+            {!r.ok && r.dim.kind === 'chamfer' && scope.kind === 'part' && isViewId(r.dim.view) && !isPictorialView(r.dim.view) && onReselectChamfer
               && <Button variant="ghost" size="xs" aria-label={`Reselect chamfer ${r.dim.id}`} onClick={() => onReselectChamfer(r.dim.id)}>Reselect</Button>}
-            {!r.ok && r.dim.kind === 'radial-thickness' && scope.kind === 'part' && isViewId(r.dim.view) && r.dim.view !== 'iso' && onReselectRadialThickness
+            {!r.ok && r.dim.kind === 'radial-thickness' && scope.kind === 'part' && isViewId(r.dim.view) && !isPictorialView(r.dim.view) && onReselectRadialThickness
               && <Button variant="ghost" size="xs" aria-label={`Reselect wall thickness ${r.dim.id}`} onClick={() => onReselectRadialThickness(r.dim.id)}>Reselect</Button>}
             {selected === r.dim.id && r.dim.kind === 'circle-separation' && !r.dim.auto && ['front', 'top', 'right'].includes(r.dim.view) && scope.kind === 'part' && onCircleSeparationMode && <div role="group" aria-label={`Circle separation mode ${r.dim.id}`} style={{ flexBasis: '100%', order: 2, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
               <span className="small">Gap mode:</span>
@@ -212,9 +235,9 @@ export function DimensionsList({
                 disabled={!r.ok || !extensionReady}
                 onClick={() => onCircleSeparationMode(r.dim.id, mode)}>{mode === 'min' ? 'Min' : 'Max'}</Button>)}
             </div>}
-            {!r.ok && r.dim.kind === 'cylinder-diameter' && scope.kind === 'part' && isViewId(r.dim.view) && r.dim.view !== 'iso' && onReselectCylinderDiameter
+            {!r.ok && r.dim.kind === 'cylinder-diameter' && scope.kind === 'part' && isViewId(r.dim.view) && !isPictorialView(r.dim.view) && onReselectCylinderDiameter
               && <Button variant="ghost" size="xs" aria-label={`Reselect side diameter ${r.dim.id}`} onClick={() => onReselectCylinderDiameter(r.dim.id)}>Reselect</Button>}
-            {!r.ok && r.dim.kind === 'circle-separation' && scope.kind === 'part' && isViewId(r.dim.view) && r.dim.view !== 'iso' && onReselectCircleSeparation
+            {!r.ok && r.dim.kind === 'circle-separation' && scope.kind === 'part' && isViewId(r.dim.view) && !isPictorialView(r.dim.view) && onReselectCircleSeparation
               && <Button variant="ghost" size="xs" aria-label={`Reselect circle gap ${r.dim.id}`} onClick={() => onReselectCircleSeparation(r.dim.id)}>Reselect</Button>}
             <Button variant="ghost" size="xs" aria-label={`Remove dimension ${r.ok ? r.text : r.dim.id}`} onClick={e => { e.stopPropagation(); remove(r.dim.id); }}><Icon name="close" small /></Button>
           </div>)}

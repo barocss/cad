@@ -5,6 +5,9 @@ import type { TableCell, TableColumn } from './tableTypes';
 
 export type XY = [number, number];
 export type ViewId = 'front' | 'top' | 'right' | 'iso';
+export type StandardViewId = ViewId;
+export type PictorialViewId = 'iso' | 'dimetric' | 'trimetric';
+export type SheetViewId = ViewId | PictorialViewId;
 export type SectionViewId = 'front' | 'top' | 'right';
 export type SectionRef = `section:${string}`;
 export type DetailRef = `detail:${string}`;
@@ -24,7 +27,8 @@ export interface UnitSettings {
   inchFraction?: InchFractionDenominator;
 }
 
-export interface DrawingDetail { id: string; view: DetailParent; center: XY; radius: number; scale?: number; at?: XY }
+export type DetailShape = 'circle' | 'rect';
+export interface DrawingDetail { id: string; view: DetailParent; center: XY; radius: number; shape?: DetailShape; width?: number; height?: number; scale?: number; at?: XY }
 export interface DrawingBreak { axis: 'x' | 'y' | 'z'; from: number; to: number }
 export interface ForeshortenedRadius { origin: XY }
 
@@ -166,6 +170,7 @@ export type DrawingDimension = ({
   auto?: true;
   basic?: true;
   displayDecimals?: number;
+  template?: string;
 }) & (
   | { id: string; view: DimView; kind: 'linear'; a: DimPoint; b: DimPoint; orient: 'horizontal' | 'vertical' | 'aligned'; place: XY; hideExtension?: 'a' | 'b'; arrowPlacement?: LinearArrowPlacement; crossingBreak?: LinearCrossingBreak; extensionJog?: LinearExtensionJog }
   | { id: string; view: DimView; kind: 'diameter'; edge: string; near: Vec3; place: XY; sig?: Sig; was?: string }
@@ -190,8 +195,12 @@ export interface DrawingBisectorCenterline { id: string; view: SectionViewId; fi
 export interface DrawingVirtualSharp { id: string; view: SectionViewId; first: EdgeRef; second: EdgeRef }
 export interface DrawingCenterOfMass { id: string; view: SectionViewId; bodyKey: string; hidden?: true; diameter?: number }
 export type OrdinateAxis = 'horizontal' | 'vertical';
-export interface DrawingOrdinateMember { id: string; point: DimPoint; jog?: number }
-export interface DrawingOrdinateGroup { id: string; view: SectionViewId; axis: OrdinateAxis; origin: DimPoint; lineCoord: number; members: DrawingOrdinateMember[] }
+export interface DrawingOrdinateMember { id: string; point: DimPoint; jog?: number; template?: string }
+export interface DrawingOrdinateGroup { id: string; view: SectionViewId; axis: OrdinateAxis; origin: DimPoint; lineCoord: number; autoSpace?: boolean; members: DrawingOrdinateMember[] }
+
+export type BaselineAxis = 'horizontal' | 'vertical';
+export interface DrawingBaselineMember { id: string; point: DimPoint; template?: string }
+export interface DrawingBaselineGroup { id: string; view: SectionViewId; axis: BaselineAxis; origin: DimPoint; lineCoord: number; spacing?: number; members: DrawingBaselineMember[] }
 export interface DrawingHoleTableMember { id: string; tag: string; owner: string; rim: EdgeRef }
 export interface DrawingHoleTable { id: string; title?: string; view: SectionViewId; origin: DimPoint; members: DrawingHoleTableMember[]; at?: XY; corner?: TableCorner }
 export interface DrawingRevisionMarker { id: string; revision: string; sheet: string; at: XY; hidden?: true }
@@ -244,14 +253,14 @@ export interface DrawingSection {
 }
 
 export type RoomSide = 'above' | 'below' | 'left' | 'right';
-export type ViewRoom = Partial<Record<ViewId, Partial<Record<RoomSide, number>>>>;
+export type ViewRoom = Partial<Record<SheetViewId, Partial<Record<RoomSide, number>>>>;
 
 export interface SheetContext {
   n: number;
   of: number;
   sheets: { name: string; size: 'A4' | 'A3' }[];
   where: Record<string, number>;
-  allViews: ViewId[];
+  allViews: SheetViewId[];
   dimensionIdsOnOtherSheets?: readonly string[];
   heldDimensionIds?: readonly string[];
   circleOnly: string[];
@@ -300,7 +309,7 @@ export interface DrawingSettings {
   dimensions: DrawingDimension[];
   notes?: DrawingNote[];
   tables?: DrawingTable[];
-  views?: ViewId[];
+  views?: SheetViewId[];
   room?: ViewRoom;
   orientation?: 'x+' | 'y+' | 'x-';
   tolerancing?: 'plus-minus' | 'geometric';
@@ -313,6 +322,7 @@ export interface DrawingSettings {
   virtualSharps?: DrawingVirtualSharp[];
   centerOfMass?: DrawingCenterOfMass[];
   ordinateGroups?: DrawingOrdinateGroup[];
+  baselineGroups?: DrawingBaselineGroup[];
   holeTables?: DrawingHoleTable[];
   revisionMarkers?: DrawingRevisionMarker[];
   inspectionItems?: DrawingInspectionItem[];

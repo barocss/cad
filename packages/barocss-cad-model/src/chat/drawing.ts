@@ -15,7 +15,7 @@ import { forSheet, mergeSheet, sheetCount, sheetName, sheetSize } from '../drawi
 import { autoLayoutSheets, setIssuesOn, sheetsIssues } from '../drawing/sheetSet';
 import { applyFix, drawingIssues, fixRound, fixRoundsOutcome, fixRoundsStart, issueContext, type DrawingFix, type DrawingIssue, type DrawingIssueCode, type SheetInputs } from '../drawing/issues';
 import { acceptAll, applySuggestion, toleranceSuggestions } from '../drawing/tolerance';
-import { precisionOk, readDrawing, VIEW_IDS, type DrawingSettings, type ViewId } from '../drawing/types';
+import { ALL_VIEW_IDS, precisionOk, readDrawing, VIEW_IDS, type DrawingSettings, type SheetViewId } from '../drawing/types';
 import { INCH_FRACTION_DENOMINATORS, inchFractionOk } from '../drawing/standard';
 import { SCALES, scaleLabel } from '../drawing/views';
 import { DRAWING_DIMENSIONS, DRAWING_TOLERANCE_STACK, STACK_READ_TOOLS, isStackRead, readDrawingStack } from './drawingToleranceStack';
@@ -219,7 +219,11 @@ export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string
         if (!t.ok) return { error: `[${t.code}] ${t.message}${t.code === 'ORIENTATION_REMAP_FAILED' ? ` ${t.failed.map(f => `${f.dim}: ${f.was} → ${f.now}`).join('; ')}` : ''}` };
         s = t.settings;
       }
-      if (Array.isArray(args.views)) { const v = VIEW_IDS.filter(x => (args.views as unknown[]).includes(x) || x === 'front' || x === 'top'); if (v.length === VIEW_IDS.length) delete s.views; else s.views = v as ViewId[]; }
+      if (Array.isArray(args.views)) {
+        const v = ALL_VIEW_IDS.filter(x => (args.views as unknown[]).includes(x) || x === 'front' || x === 'top');
+        const isDefaultFour = v.length === VIEW_IDS.length && VIEW_IDS.every(x => v.includes(x));
+        if (isDefaultFour) delete s.views; else s.views = v as SheetViewId[];
+      }
       if (args.tolerancing === 'geometric' || args.tolerancing === 'plus-minus') s = withMode(s, args.tolerancing);
       if (typeof args.title === 'string' && args.title.trim()) s.title = args.title.trim().slice(0, 80);
       // Freeze the pre-change scope before BOM/balloons can affect legacy scope inference.
@@ -251,6 +255,6 @@ function setDrawingProblem(args: Record<string, unknown>, frames: DrawingSetting
   if ('precision' in args && !(isRecord(precision) && Object.entries(precision).every(([k, v]) => (k === 'mm' || k === 'inch') && precisionOk(v)))) return '[DRAWING_OPTIONS] precision is decimals from 0 to 6 for mm and inch, such as {inch: 4}.';
   if ('inchFraction' in args && args.inchFraction !== 'none' && !inchFractionOk(args.inchFraction)) return `[DRAWING_OPTIONS] inchFraction must be one of ${INCH_FRACTION_DENOMINATORS.join(', ')} or "none".`;
   for (const key of ['title', 'because']) if (key in args && typeof args[key] !== 'string') return `[DRAWING_OPTIONS] ${key} must be a string.`;
-  if ('views' in args && (!Array.isArray(args.views) || !args.views.every(v => VIEW_IDS.includes(v)) || new Set(args.views).size !== args.views.length)) return '[DRAWING_OPTIONS] views must be unique front/top/right/iso names.';
+  if ('views' in args && (!Array.isArray(args.views) || !args.views.every(v => (ALL_VIEW_IDS as readonly unknown[]).includes(v)) || new Set(args.views).size !== args.views.length)) return '[DRAWING_OPTIONS] views must be unique front/top/right/iso/dimetric/trimetric names.';
   return firstProblem(checkManufacturingDrawing(args, frames));
 }

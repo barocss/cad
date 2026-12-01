@@ -1,5 +1,5 @@
 // Dimension formatting, tolerance text, arrow policy, and dimension mark rendering.
-import { closestDetailRim, fmtMM, valueText, type Resolved } from './dimensions';
+import { applyDimensionTemplate, closestDetailRim, fmtMM, valueText, type Resolved } from './dimensions';
 import { extensionJogGeometry } from './extensionJog';
 import { foreshortenGeometry } from './foreshorten';
 import { add, arrow, basicBox, dot, dot2, GAP, ordinaryTextHeight, OVER, PENS, sub, unit, type Mark } from './sheetTypes';
@@ -20,8 +20,9 @@ export function dimensionText(r: Extract<Resolved, { ok: true }>, callout?: (edg
 export function withShownText(r: Extract<Resolved, { ok: true }>, callout: ((edge: string, diameter?: number, f?: LengthFormat) => string | null) | undefined, p: StandardPreset, settings?: DrawingSettings): Resolved {
   const decimals = r.dim.displayDecimals;
   if (precisionOk(decimals) && dimensionDecimalsAvailable(r.dim, settings ?? p)) {
-    const text = r.kind === 'angle' ? `${r.value.toFixed(decimals)}°`
+    const rawText = r.kind === 'angle' ? `${r.value.toFixed(decimals)}°`
       : formatLength(r.value, { ...p, precision: { ...p.precision, [p.units]: decimals } });
+    const text = applyDimensionTemplate(rawText, r.dim.template);
     return { ...r, text, alt: undefined, shownPrecision: undefined, fractionFallback: undefined };
   }
   const tol = r.kind !== 'angle' && r.dim.tol && r.dim.tol.kind !== 'fit' ? r.dim.tol : null;
@@ -51,7 +52,7 @@ export function withShownText(r: Extract<Resolved, { ok: true }>, callout: ((edg
     }
     throw new RangeError('Drawing callout precision did not settle.');
   };
-  const text = textIn(p.units), alt = p.dual && r.kind !== 'angle' ? textIn(otherUnit(p)) : undefined;
+  const rawText = textIn(p.units), text = applyDimensionTemplate(rawText, r.dim.template), alt = p.dual && r.kind !== 'angle' ? textIn(otherUnit(p)) : undefined;
   return { ...r, text, ...(alt === undefined ? {} : { alt }), ...(Object.keys(shownPrecision).length ? { shownPrecision } : r.shownPrecision ? { shownPrecision: undefined } : {}), ...(fractionFallback ? { fractionFallback } : r.fractionFallback ? { fractionFallback: undefined } : {}) };
 }
 

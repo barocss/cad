@@ -15,9 +15,10 @@
 import type { BrepProjection } from '@barocss/cad';
 import { nextFreeId } from '../util/ids';
 import type { DrawingBodyMassSource } from './centerOfMass';
-import { inView, resolvePoint } from './dimensions';
+import { applyDimensionTemplate, inView, resolvePoint } from './dimensions';
 import { PENS, type Mark } from './sheetTypes';
 import { lengthFormats, type StandardPreset } from './standard';
+import { textWidth } from './text';
 import {
   SECTION_VIEWS,
   type DimView,
@@ -121,7 +122,8 @@ export function resolveOrdinateGroup(
     const point = inView(pr, point3);
     const raw = point[coordIndex] - originCoord;
     const value = Math.abs(raw) <= ZERO_EPS ? 0 : raw;
-    const text = formatSignedValue(value, fmtPrimary);
+    const rawText = formatSignedValue(value, fmtPrimary);
+    const text = applyDimensionTemplate(rawText, member.template);
     const alt = fmtAlt ? formatSignedValue(value, fmtAlt) : undefined;
     const jog = member.jog !== undefined && ordinateJogOk(member.jog) ? member.jog : 0;
     return {
@@ -148,6 +150,116 @@ export function ordinateAxisFor(origin: XY, click: XY): 'horizontal' | 'vertical
   return dy >= dx ? 'horizontal' : 'vertical';
 }
 
+/** Monotone minimum-perturbation separation (PAVA) keeping consecutive sorted centers at least `gaps[i]` apart. */
+function pavaSeparate(u: readonly number[], gaps: readonly number[]): number[] {
+  const n = u.length;
+  if (!n) return [];
+  const prefix = new Array<number>(n).fill(0);
+  for (let i = 1; i < n; i++) prefix[i] = prefix[i - 1] + gaps[i - 1];
+  const blocks: { sum: number; count: number; start: number; end: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const z = u[i] - prefix[i];
+    blocks.push({ sum: z, count: 1, start: i, end: i });
+    while (blocks.length >= 2) {
+      const b = blocks[blocks.length - 1], a = blocks[blocks.length - 2];
+      if (a.sum / a.count <= b.sum / b.count) break;
+      blocks.pop();
+      a.sum += b.sum;
+      a.count += b.count;
+      a.end = b.end;
+    }
+  }
+  const out = new Array<number>(n);
+  for (const b of blocks) {
+    const avg = b.sum / b.count;
+    for (let i = b.start; i <= b.end; i++) out[i] = avg + prefix[i];
+  }
+  return out;
+}
+
+/**
+ * Compute automatic non-overlapping jog offsets (in sheet mm) along the ordinate baseline so adjacent or
+ * coincident ordinate labels do not collide, while preserving manual `member.jog` overrides.
+ */
+export function autoSpaceOrdinateOffsets(vp: ViewPlacement, resolved: ResolvedOrdinateGroupOk, preset: StandardPreset): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  const isHoriz = resolved.group.axis === 'horizontal';
+  const textH = preset.text;
+  const minPad = 1.6;
+  const originSheet = toSheet(vp, resolved.origin);
+  const originU = isHoriz ? originSheet[0] : -originSheet[1];
+  const originSpan = isHoriz ? Math.max(textH, textWidth(resolved.originText, textH, false)) : textH;
+
+  if (resolved.group.autoSpace === false) {
+    for (const m of resolved.members) if (m.ok) out.set(m.member.id, m.jog);
+    return out;
+  }
+
+  interface Item { id: string; u: number; span: number; manualJog?: number }
+  const left: Item[] = [];
+  const right: Item[] = [];
+  for (let idx = 0; idx < resolved.members.length; idx++) {
+    const m = resolved.members[idx];
+    if (!m.ok) continue;
+    if (m.member.jog !== undefined && ordinateJogOk(m.member.jog)) {
+      out.set(m.member.id, m.member.jog);
+      continue;
+    }
+    const P = toSheet(vp, m.point);
+    const u = isHoriz ? P[0] : -P[1];
+    const label = m.alt !== undefined ? `${m.text} [${m.alt}]` : m.text;
+    const span = isHoriz ? Math.max(textH, textWidth(label, textH, false)) : textH;
+    if (u < originU - 1e-6) left.push({ id: m.member.id, u, span });
+    else right.push({ id: m.member.id, u, span });
+  }
+
+  const gapBetween = (aSpan: number, bSpan: number) => (isHoriz ? 0.5 * (aSpan + bSpan) + minPad : textH + minPad);
+
+  if (left.length) {
+    left.sort((a, b) => a.u - b.u);
+    const gaps = left.slice(0, -1).map((it, i) => gapBetween(it.span, left[i + 1].span));
+    const sep = pavaSeparate(left.map(it => it.u), gaps);
+    const maxAllowed = originU - gapBetween(left[left.length - 1].span, originSpan);
+    if (sep[sep.length - 1] > maxAllowed) {
+      let cur = maxAllowed;
+      for (let i = sep.length - 1; i >= 0; i--) {
+        if (sep[i] > cur) sep[i] = cur;
+        if (i > 0) cur = sep[i] - gaps[i - 1];
+      }
+    }
+    for (let i = 0; i < left.length; i++) {
+      let jog = sep[i] - left[i].u;
+      if (Math.abs(jog) < 1e-6) jog = 0;
+      else if (Math.abs(jog) < ORDINATE_JOG_MIN_MM) jog = Math.sign(jog) * ORDINATE_JOG_MIN_MM;
+      jog = Math.max(-ORDINATE_JOG_MAX_MM, Math.min(ORDINATE_JOG_MAX_MM, jog));
+      out.set(left[i].id, jog);
+    }
+  }
+
+  if (right.length) {
+    right.sort((a, b) => a.u - b.u);
+    const gaps = right.slice(0, -1).map((it, i) => gapBetween(it.span, right[i + 1].span));
+    const sep = pavaSeparate(right.map(it => it.u), gaps);
+    const minAllowed = originU + gapBetween(originSpan, right[0].span);
+    if (sep[0] < minAllowed) {
+      let cur = minAllowed;
+      for (let i = 0; i < sep.length; i++) {
+        if (sep[i] < cur) sep[i] = cur;
+        if (i + 1 < sep.length) cur = sep[i] + gaps[i];
+      }
+    }
+    for (let i = 0; i < right.length; i++) {
+      let jog = sep[i] - right[i].u;
+      if (Math.abs(jog) < 1e-6) jog = 0;
+      else if (Math.abs(jog) < ORDINATE_JOG_MIN_MM) jog = Math.sign(jog) * ORDINATE_JOG_MIN_MM;
+      jog = Math.max(-ORDINATE_JOG_MAX_MM, Math.min(ORDINATE_JOG_MAX_MM, jog));
+      out.set(right[i].id, jog);
+    }
+  }
+
+  return out;
+}
+
 /**
  * Render an ordinate group in sheet mm (y-down):
  * - Origin: thin witness line + hollow datum circle at baseline + `0` label.
@@ -158,6 +270,7 @@ export function ordinateGroupMarks(vp: ViewPlacement, resolved: ResolvedOrdinate
   const textH = preset.text;
   const isHoriz = resolved.group.axis === 'horizontal';
   const lineCoord = resolved.group.lineCoord;
+  const autoJogs = autoSpaceOrdinateOffsets(vp, resolved, preset);
   // Convert the baseline coordinate to sheet mm by sampling a point on the baseline.
   const baseSample = toSheet(vp, isHoriz ? [resolved.origin[0], lineCoord] : [lineCoord, resolved.origin[1]]);
   const lineSheet = isHoriz ? baseSample[1] : baseSample[0];
@@ -240,7 +353,8 @@ export function ordinateGroupMarks(vp: ViewPlacement, resolved: ResolvedOrdinate
   for (const m of resolved.members) {
     if (!m.ok) continue;
     const label = m.alt !== undefined ? `${m.text} [${m.alt}]` : m.text;
-    drawWitness(m.point, label, m.jog, false);
+    const jog = autoJogs.get(m.member.id) ?? m.jog;
+    drawWitness(m.point, label, jog, false);
   }
   void PENS;
   return marks;

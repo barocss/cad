@@ -4,7 +4,7 @@ import { deviationsOf, dimensionValueMarks, linearArrowPolicy, textUp } from './
 import { add, dot2, GAP, PENS, placementOf, sub, unit, type Mark, type MarkGroup, type Sheet } from './sheetTypes';
 import type { StandardPreset } from './standard';
 import { textCorners } from './text';
-import { VIEW_IDS, type DrawingSettings, type XY } from './types';
+import { ALL_VIEW_IDS, type DrawingSettings, type XY } from './types';
 import { toSheet, type SheetLayout } from './views';
 
 const LINEAR_LABEL_CLEAR = 1.2, LABEL_NUMERIC_EPS = 1e-8;
@@ -127,7 +127,7 @@ function labelObstacles(groups: readonly MarkGroup[], layout: SheetLayout, place
     if (g.role === 'table') { out.push({ group: g, box: joinedLabelRect(g.marks) }); continue; }
     for (const m of g.marks) out.push({ group: g, box: labelMarkRect(m), mark: m });
   }
-  for (const id of VIEW_IDS) if (!layout.views[id].hidden) out.push({ box: [...layout.views[id].box], region: true });
+  for (const id of ALL_VIEW_IDS) { const v = layout.views[id]; if (v && !v.hidden) out.push({ box: [...v.box], region: true }); }
   for (const s of placed.sections ?? []) out.push({ box: [...s.placement.box], region: true });
   for (const d of placed.details ?? []) out.push({ box: [...d.placement.box], region: true });
   return out;

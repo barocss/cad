@@ -57,3 +57,12 @@ test('whole-drawing annotations on another sheet protect crop changes, including
     assert.ok('settings' in unchanged); assert.equal(unchanged.settings, s);
   }
 });
+
+test('rectangular detail crop edits update width, height and bounding radius', () => {
+  const s = fixture();
+  const toRect = editDetailCrop(s, detail, { x: '32', y: '16', radius: '6', shape: 'rect', width: '16', height: '10' }, owner, owner, true);
+  assert.ok('settings' in toRect);
+  assert.deepEqual(toRect.settings.details, [{ ...detail, shape: 'rect', width: 16, height: 10, radius: 8 }]);
+  const badWidth = editDetailCrop(s, detail, { x: '32', y: '16', radius: '6', shape: 'rect', width: '0', height: '10' }, owner, owner, true);
+  assert.ok('error' in badWidth);
+});

@@ -60,8 +60,8 @@ function reference(v: unknown, point = false): boolean {
 }
 function validDimension(v: unknown): v is Obj {
   if (!object(v) || !text(v.id) || !isDimView(v.view) || !vector(v.place,2)) return false;
-  const common = ['id','kind','view','place','tol','count','auto','basic'];
-  if (['basic','auto'].some(k=>own(v,k) && typeof v[k] !== 'boolean') || own(v,'count') && (!Number.isSafeInteger(v.count) || Number(v.count)<1)) return false;
+  const common = ['id','kind','view','place','tol','count','auto','basic','template'];
+  if (['basic','auto'].some(k=>own(v,k) && typeof v[k] !== 'boolean') || own(v,'count') && (!Number.isSafeInteger(v.count) || Number(v.count)<1) || own(v,'template') && typeof v.template !== 'string') return false;
   if (own(v,'tol')) {
     const t=v.tol;
     if (!object(t) || !(t.kind==='symmetric' && keys(t,['kind','value']) && finite(t.value) && t.value>=0
@@ -84,7 +84,7 @@ function read(doc: StudioDoc, side: string, incomplete: string[]) {
     if (own(raw,'sections') && !Array.isArray(raw.sections) || own(raw,'details') && !Array.isArray(raw.details)
       || own(raw,'section') && (!object(raw.section) || !keys(raw.section,['y']) || !finite(raw.section.y))) throw Error();
     const settings=raw as unknown as DrawingSettings, sections=sectionsOf(settings), details=settings.details??[];
-    if (sections.some(x=>!sectionOk(x)) || details.some(x=>!detailOk(x)||!keys(x as unknown as Obj,['id','view','center','radius','scale','at']))) throw Error();
+    if (sections.some(x=>!sectionOk(x)) || details.some(x=>!detailOk(x)||!keys(x as unknown as Obj,['id','view','center','radius','shape','width','height','scale','at']))) throw Error();
     const refs=[...sections.map(x=>`section:${x.id}`),...details.map(x=>`detail:${x.id}`)];
     if (new Set(refs).size!==refs.length || sheetsProblem(settings)) throw Error();
     map=sheetMap(settings);
@@ -117,7 +117,7 @@ function groups(snapshot:DimensionSnapshot):Obj {
   for(const k of ['a','b','edge','near','ring','orient','sig','was'])if(own(d,k)){
     if(k==='sig'||k==='was')diagnostics[k]=d[k];else refs[k]=split(d[k],k);
   }
-  return {kind:d.kind,tolerance:own(d,'tol')?{value:d.tol}:{},basic:own(d,'basic')?{value:d.basic}:{},count:own(d,'count')?{value:d.count}:{},auto:own(d,'auto')?{value:d.auto}:{},reference:refs,signature:diagnostics,place:d.place,view:d.view,sheet:snapshot.sheet};
+  return {kind:d.kind,tolerance:own(d,'tol')?{value:d.tol}:{},basic:own(d,'basic')?{value:d.basic}:{},count:own(d,'count')?{value:d.count}:{},auto:own(d,'auto')?{value:d.auto}:{},template:own(d,'template')?{value:d.template}:{},reference:refs,signature:diagnostics,place:d.place,view:d.view,sheet:snapshot.sheet};
 }
 /** Authored dimension definitions only. Empty changes never certifies the whole drawing or measured values unchanged. */
 export function drawingDimensionChanges(from: StudioDoc, to: StudioDoc): DrawingDimensionChanges {

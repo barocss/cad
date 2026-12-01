@@ -31,6 +31,7 @@ export const DRAWING_TOOL_GROUPS: readonly DrawingToolGroup[] = [
       'cylinder-diameter',
       'circle-separation',
       'ordinate',
+      'baseline',
     ],
   },
   {

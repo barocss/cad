@@ -49,8 +49,8 @@ function findElements(node: ReactNode, predicate: (el: AnyEl) => boolean, out: A
   return out;
 }
 
-test('all 23 drawing tools from TOOLS are mapped into 6 groups with zero duplicates and zero omissions', () => {
-  assert.equal(TOOLS.length, 23);
+test('all 24 drawing tools from TOOLS are mapped into 6 groups with zero duplicates and zero omissions', () => {
+  assert.equal(TOOLS.length, 24);
   assert.equal(DRAWING_TOOL_GROUPS.length, 6);
   assert.deepEqual(
     DRAWING_TOOL_GROUPS.map(g => g.id),
@@ -75,8 +75,8 @@ test('all 23 drawing tools from TOOLS are mapped into 6 groups with zero duplica
     assert.ok(seen.has(def.tool), `omitted tool: ${def.tool}`);
   }
 
-  // Verify all 23 single-key shortcuts remain unique and preserved.
-  const expectedKeys = 'VDORLCWYKMHBXQUJIPAGNET'.split('').sort();
+  // Verify all 24 single-key shortcuts remain unique and preserved.
+  const expectedKeys = 'VDORLCWYKMHBXQUJIPAGNETZ'.split('').sort();
   const actualKeys = TOOLS.map(t => t.key.toUpperCase()).sort();
   assert.deepEqual(actualKeys, expectedKeys);
   assert.equal(isFlyoutGroup(DRAWING_TOOL_GROUPS[0]), false); // select
@@ -173,7 +173,7 @@ test('DrawingToolRail flyout opening, tool selection, and Escape dismissal handl
     focusTrigger: g => { focusedGroup = g; },
   });
   const menuItems = findElements(openTree, el => el.type === 'button' && el.props.role === 'menuitemradio');
-  assert.equal(menuItems.length, 11);
+  assert.equal(menuItems.length, 12);
   const chamferItem = menuItems.find(el => el.props['data-tool'] === 'chamfer');
   assert.ok(chamferItem);
   (chamferItem.props.onClick as () => void)();

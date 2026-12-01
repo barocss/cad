@@ -13,7 +13,7 @@ import { qualifyHoleTableRim } from '@barocss/cad-model/drawing/holeTable';
 import { pickRadialThicknessCircle } from '@barocss/cad-model/drawing/radialThickness';
 import { curveMark, dimensionMarks, placementOf, projectionOf, withShownText } from '@barocss/cad-model/drawing/sheet';
 import { presetFor } from '@barocss/cad-model/drawing/standard';
-import { isDetailRef, isViewId, type CircleSeparationMode, type DimView, type DrawingDimension, type DrawingEdgeCondition, type DrawingSettings, type XY } from '@barocss/cad-model/drawing/types';
+import { isDetailRef, isPictorialView, isViewId, type CircleSeparationMode, type DimView, type DrawingDimension, type DrawingEdgeCondition, type DrawingSettings, type XY } from '@barocss/cad-model/drawing/types';
 import { fromSheet, toSheet } from '@barocss/cad-model/drawing/views';
 import { VIRTUAL_SHARP_OVERSHOOT_MM, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
 import { marksSvg, type SheetAnnotationSelection } from '@barocss/cad-model/io/svg';
@@ -99,9 +99,17 @@ export function useDrawingOverlay({
     if (pending?.kind === 'detail-center') return '';
     if (pending?.kind === 'detail') {
       const placement = P(pending.view); if (!placement || placement.hidden) return '';
-      const c = toSheet(placement, pending.center), r = hover ? Math.hypot(hover.q[0] - c[0], hover.q[1] - c[1]) : 0;
+      const c = toSheet(placement, pending.center);
       parts.push(`<circle class="dw-pick" cx="${c[0]}" cy="${c[1]}" r="0.9"/>`);
-      if (r > 0) parts.push(`<g class="dw-preview"><circle cx="${c[0]}" cy="${c[1]}" r="${r}" fill="none" stroke-width="0.25"/></g>`);
+      if (hover) {
+        if (pending.shape === 'rect') {
+          const hw = Math.abs(hover.q[0] - c[0]), hh = Math.abs(hover.q[1] - c[1]);
+          if (hw > 0 && hh > 0) parts.push(`<g class="dw-preview"><rect x="${c[0] - hw}" y="${c[1] - hh}" width="${2 * hw}" height="${2 * hh}" fill="none" stroke-width="0.25"/></g>`);
+        } else {
+          const r = Math.hypot(hover.q[0] - c[0], hover.q[1] - c[1]);
+          if (r > 0) parts.push(`<g class="dw-preview"><circle cx="${c[0]}" cy="${c[1]}" r="${r}" fill="none" stroke-width="0.25"/></g>`);
+        }
+      }
       return parts.join('');
     }
     if (pending?.kind === 'datum-line') {
@@ -242,7 +250,7 @@ export function useDrawingOverlay({
         }
       }
     }
-    const placing = pending && hover && pending.kind !== 'note' && pending.kind !== 'arc-centerline' && pending.kind !== 'center-mark-group' && pending.kind !== 'bisector-centerline' && pending.kind !== 'virtual-sharp' && pending.kind !== 'ordinate-origin' && pending.kind !== 'ordinate-members' && pending.kind !== 'hole-table' && pending.kind !== 'edge-condition' && ((pending.kind !== 'linear' && pending.kind !== 'angle' && pending.kind !== 'chamfer' && pending.kind !== 'radial-thickness' && pending.kind !== 'cylinder-diameter' && pending.kind !== 'circle-separation') || (pending.kind === 'chamfer' ? !!pending.adjacent : pending.kind === 'radial-thickness' || pending.kind === 'circle-separation' ? !!pending.second : pending.kind === 'cylinder-diameter' ? !!pending.cylinder : !!pending.b));
+    const placing = pending && hover && pending.kind !== 'note' && pending.kind !== 'arc-centerline' && pending.kind !== 'center-mark-group' && pending.kind !== 'bisector-centerline' && pending.kind !== 'virtual-sharp' && pending.kind !== 'ordinate-origin' && pending.kind !== 'ordinate-members' && pending.kind !== 'baseline-origin' && pending.kind !== 'baseline-members' && pending.kind !== 'hole-table' && pending.kind !== 'edge-condition' && ((pending.kind !== 'linear' && pending.kind !== 'angle' && pending.kind !== 'chamfer' && pending.kind !== 'radial-thickness' && pending.kind !== 'cylinder-diameter' && pending.kind !== 'circle-separation') || (pending.kind === 'chamfer' ? !!pending.adjacent : pending.kind === 'radial-thickness' || pending.kind === 'circle-separation' ? !!pending.second : pending.kind === 'cylinder-diameter' ? !!pending.cylinder : !!pending.b));
     if (pending?.kind === 'angle' && pending.mode && pending.owner !== projectionActionOwner) return '';
     if (pending?.kind === 'angle') for (const ref of [pending.a, ...(pending.b ? [pending.b] : [])]) {
       const l = resolveLine(R(pending.view), ref);
@@ -255,7 +263,7 @@ export function useDrawingOverlay({
     if (pending?.kind === 'linear') for (const ref of [pending.a, ...(pending.b ? [pending.b] : [])]) {
       const q = toSheet(P(pending.view), pointIn(R(pending.view), ref, bodyMassSources)); parts.push(`<circle class="dw-pick" cx="${q[0]}" cy="${q[1]}" r="0.9"/>`);
     }
-    if (pending?.kind === 'ordinate-origin') {
+    if (pending?.kind === 'ordinate-origin' || pending?.kind === 'baseline-origin') {
       const q = toSheet(P(pending.view), pointIn(R(pending.view), pending.origin, bodyMassSources));
       parts.push(`<circle class="dw-pick" cx="${q[0]}" cy="${q[1]}" r="1.1"/>`);
     }
@@ -308,7 +316,7 @@ export function useDrawingOverlay({
         parts.push(`<circle class="dw-snap" cx="${q[0]}" cy="${q[1]}" r="1.4"/>`);
       }
     } else if (hover && v && tool !== 'select') {
-      if (hover.snap && (tool === 'linear' || tool === 'ordinate' || (tool === 'hole-table' && pending?.kind !== 'hole-table'))) {
+      if (hover.snap && (tool === 'linear' || tool === 'ordinate' || tool === 'baseline' || (tool === 'hole-table' && pending?.kind !== 'hole-table'))) {
         const q = toSheet(v, hover.snap.at);
         if (hover.snap.ref.at === 'com') {
           parts.push(`<g data-com-snap="1"><circle class="dw-snap" cx="${q[0]}" cy="${q[1]}" r="2.2"/><line class="dw-snap" x1="${q[0] - 3.2}" y1="${q[1]}" x2="${q[0] + 3.2}" y2="${q[1]}"/><line class="dw-snap" x1="${q[0]}" y1="${q[1] - 3.2}" x2="${q[0]}" y2="${q[1] + 3.2}"/></g>`);
@@ -349,7 +357,7 @@ export function useDrawingOverlay({
               : true;
           })()
           : tool === 'hole-table' ? pending?.kind === 'hole-table' && pending.view === hover.view && !v.breaks?.length && qualifyHoleTableRim(doc, R(hover.view), hover.view, hover.edge).ok
-          : tool === 'edge-condition' ? !pending && !v.breaks?.length && isViewId(hover.view) && hover.view !== 'iso' && pickEdgeConditionEdge(R(hover.view), hover.edge, hover.view).ok
+          : tool === 'edge-condition' ? !pending && !v.breaks?.length && isViewId(hover.view) && !isPictorialView(hover.view) && pickEdgeConditionEdge(R(hover.view), hover.edge, hover.view).ok
           : tool === 'linear' || tool === 'angle' ? hover.edge.kind !== 'circle' && hover.edge.kind !== 'curve'
           : !!hover.edge.circle && roundIn(R(hover.view), hover.edge);
         const pieces = tool === 'reflex-angle' || tool === 'arc-length' || tool === 'chamfer' || tool === 'radial-thickness' || tool === 'cylinder-diameter' || tool === 'circle-separation' || tool === 'arc-centerline' || tool === 'center-mark-group' || tool === 'bisector-centerline' || tool === 'virtual-sharp' || hover.visibleRimOnly || (tool === 'diameter' && isDetailRef(hover.view) && !showDetailHidden(settings, hover.view))

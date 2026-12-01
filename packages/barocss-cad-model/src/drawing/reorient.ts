@@ -12,9 +12,10 @@ import { resolveCenterMarkGroup } from './centerMarkGroup';
 import { resolveBisectorCenterline } from './bisectorCenterline';
 import { resolveVirtualSharp } from './virtualSharp';
 import { resolveCenterOfMass, type DrawingBodyMassSource } from './centerOfMass';
+import { resolveBaselineGroup } from './baseline';
 import { resolveOrdinateGroup } from './ordinate';
 import { presetFor } from './standard';
-import { baseViewOf, detailLetter, isDetailRef, isSectionRef, isViewId, sectionLetter, sectionsOf, withSections, type DimView, type SectionRef, type DrawingSection, type DrawingSettings, type DrawingViews, type ViewId, type XY } from './types';
+import { ALL_VIEW_IDS, baseViewOf, detailLetter, isDetailRef, isSectionRef, isViewId, sectionLetter, sectionsOf, VIEW_IDS, withSections, type DimView, type SectionRef, type DrawingSection, type DrawingSettings, type DrawingViews, type SheetViewId, type ViewId, type XY } from './types';
 import { sectionDepth, type Orientation } from './views';
 
 export const REORIENT_VERSION = 'cad-studio-reorient-v1';
@@ -76,10 +77,11 @@ export function reorient(from: DrawingViews, to: DrawingViews, settings: Drawing
   for (const [f, m] of map) if (m.view !== f) moved.push({ from: f, to: m.view });
   // The views shown turn too: a view shown before keeps its annotations shown (the front and top always are).
   if (settings.views) {
-    const shown = new Set<ViewId>(['front', 'top']);
-    for (const v of settings.views) shown.add(map.get(v)?.view ?? v);
-    const all: ViewId[] = ['front', 'top', 'right', 'iso'];
-    if (all.every(v => shown.has(v))) delete turned.views; else turned.views = all.filter(v => shown.has(v));
+    const shown = new Set<SheetViewId>(['front', 'top']);
+    for (const v of settings.views) shown.add((isViewId(v) ? map.get(v)?.view : undefined) ?? v);
+    const all: SheetViewId[] = [...ALL_VIEW_IDS];
+    const defaultFour = VIEW_IDS.every(v => shown.has(v)) && [...shown].every(v => (VIEW_IDS as readonly string[]).includes(v));
+    if (defaultFour) delete turned.views; else turned.views = all.filter(v => shown.has(v));
   }
   // The same physical view and its annotations stay on their sheet when its view name changes.
   if (settings.sheets?.length) turned.sheets = settings.sheets.map(sheet => ({
@@ -91,8 +93,12 @@ export function reorient(from: DrawingViews, to: DrawingViews, settings: Drawing
   // through the model; on a section, as that section's view turns — and its dimensions with it.)
   const baseOf = (v: DimView) => baseViewOf(v, sectionsOf(settings), settings.details);
   if (settings.details) turned.details = settings.details.map(x => {
-    if (isViewId(x.view)) { const [view, center] = mapPlace(x.view, x.center); return { ...x, view: view as typeof x.view, center }; }
-    const m = map.get(baseOf(x.view)); return m ? { ...x, center: m.point(x.center) } : x;
+    const swaps = isViewId(x.view) ? !!map.get(x.view)?.swaps : !!map.get(baseOf(x.view))?.swaps;
+    const sizeFields = x.shape === 'rect' && swaps && x.width !== undefined && x.height !== undefined
+      ? { width: x.height, height: x.width }
+      : {};
+    if (isViewId(x.view)) { const [view, center] = mapPlace(x.view, x.center); return { ...x, ...sizeFields, view: view as typeof x.view, center }; }
+    const m = map.get(baseOf(x.view)); return m ? { ...x, ...sizeFields, center: m.point(x.center) } : x;
   });
   turned.dimensions = settings.dimensions.map(d => {
     if (isDetailRef(d.view)) {
@@ -147,6 +153,15 @@ export function reorient(from: DrawingViews, to: DrawingViews, settings: Drawing
     const axis = m.swaps ? (og.axis === 'horizontal' ? 'vertical' : 'horizontal') : og.axis;
     const lineCoord = axis === 'horizontal' ? mappedSample[1] : mappedSample[0];
     return { ...og, view: m.view as typeof og.view, axis, lineCoord };
+  });
+  if (settings.baselineGroups) turned.baselineGroups = settings.baselineGroups.map(bg => {
+    const m = map.get(bg.view);
+    if (!m) return bg;
+    const sample: XY = bg.axis === 'horizontal' ? [0, bg.lineCoord] : [bg.lineCoord, 0];
+    const mappedSample = m.point(sample);
+    const axis = m.swaps ? (bg.axis === 'horizontal' ? 'vertical' : 'horizontal') : bg.axis;
+    const lineCoord = axis === 'horizontal' ? mappedSample[1] : mappedSample[0];
+    return { ...bg, view: m.view as typeof bg.view, axis, lineCoord };
   });
   if (settings.holeTables) turned.holeTables = settings.holeTables.map(ht => {
     const mapped = map.get(ht.view)?.view ?? ht.view;
@@ -237,6 +252,23 @@ export function reorient(from: DrawingViews, to: DrawingViews, settings: Drawing
       if (!bm.ok) continue;
       if (!am?.ok || Math.abs(Math.abs(am.value) - Math.abs(bm.value)) > 1e-6 * Math.max(1, Math.abs(bm.value))) {
         failed.push({ dim: `${og.id}.${bm.member.id}`, was: String(bm.value), now: am?.ok ? String(am.value) : `lost: ${am?.reason ?? 'missing'}` });
+      }
+    }
+  });
+  (settings.baselineGroups ?? []).forEach((bg, k) => {
+    const before = resolveBaselineGroup(from[bg.view], bg, bg.view, ordPreset, comSources);
+    if (!before.ok) return;
+    const mapped = turned.baselineGroups![k];
+    const after = resolveBaselineGroup(to[mapped.view], mapped, mapped.view, ordPreset, comSources);
+    if (!after.ok) {
+      failed.push({ dim: bg.id, was: `${bg.members.length} members`, now: `lost: ${after.reason}` });
+      return;
+    }
+    for (let j = 0; j < before.members.length; j++) {
+      const bm = before.members[j], am = after.members[j];
+      if (!bm.ok) continue;
+      if (!am?.ok || Math.abs(am.value - bm.value) > 1e-6 * Math.max(1, bm.value)) {
+        failed.push({ dim: `${bg.id}.${bm.member.id}`, was: String(bm.value), now: am?.ok ? String(am.value) : `lost: ${am?.reason ?? 'missing'}` });
       }
     }
   });

@@ -17,6 +17,7 @@ import { applyLinearCrossingBreaks } from './crossingBreak';
 import { datumTargetConflicts } from './datumTargets';
 import { resolveDimension, type Resolved } from './dimensions';
 import { edgeConditionMarks, resolveEdgeCondition, type ResolvedEdgeCondition } from './edgeCondition';
+import { baselineGroupMarks, resolveBaselineGroup, type ResolvedBaselineGroup } from './baseline';
 import type { DrawingTableContext } from './fitList';
 import { hatchTextExclusion } from './hatchClearance';
 import { holeTableSheetLayout, holeTableViewMarks, resolveHoleTable, type ResolvedHoleTable } from './holeTable';
@@ -37,11 +38,11 @@ import { tableLayout, type TableContent } from './table';
 import { textWidth } from './text';
 import { threadMarks } from './threads';
 import {
-  isSectionRef, isViewId, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
+  ALL_VIEW_IDS, isPictorialView, isSectionRef, isViewId, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
   type DrawingSection, type DrawingSettings, type DrawingTable, type DrawingViews,
   type SectionRef, type ViewId, type XY,
 } from './types';
-import { toSheet, VIEWS, type SectionPlacement, type SheetLayout } from './views';
+import { allViewsFor, toSheet, VIEWS, type SectionPlacement, type SheetLayout } from './views';
 import { resolveVirtualSharp, VIRTUAL_SHARP_OVERSHOOT_MM, type ResolvedVirtualSharp } from './virtualSharp';
 import { weldSymbols } from './welds';
 
@@ -84,17 +85,18 @@ export function buildSheet(
   const [W, H] = layout.size, f = layout.frame;
   groups.push({ role: 'frame', marks: [rect([0, 0, W, H], 'thin'), rect(f, 'frame')].flat() });
   groups.push({ role: 'title', marks: titleBlock(layout, settings, meta, p) });
-  for (const id of VIEW_IDS) {
-    const v = layout.views[id], marks: Mark[] = [];
-    if (v.hidden) continue;
-    const pr = v.breaks ? clipProjectionOutside(views[id], v.breaks) : views[id];
-    const showHidden = settings.hidden && id !== 'iso';
-    for (const visible of [false, true]) for (const e of pr.edges) for (const piece of e.pieces) {
+  for (const id of ALL_VIEW_IDS) {
+    const v = layout.views[id], pr = views[id], marks: Mark[] = [];
+    if (!v || !pr || v.hidden) continue;
+    const projected = v.breaks ? clipProjectionOutside(pr, v.breaks) : pr;
+    const pictorial = isPictorialView(id);
+    const showHidden = settings.hidden && !pictorial;
+    for (const visible of [false, true]) for (const e of projected.edges) for (const piece of e.pieces) {
       if (piece.ink === false || piece.visible !== visible || (!visible && !showHidden)) continue;
       marks.push(curveMark(v, piece.curve, !visible ? 'hidden' : e.tangent ? 'thin' : 'visible'));
     }
-    if (id !== 'iso' && settings.centers !== false) marks.push(...centreMarks(v, pr));
-    if (id !== 'iso' && meta.threads) marks.push(...threadMarks(v, pr, meta.threads, showHidden));
+    if (!pictorial && settings.centers !== false) marks.push(...centreMarks(v, projected));
+    if (!pictorial && meta.threads) marks.push(...threadMarks(v, projected, meta.threads, showHidden));
     if (v.breaks) marks.push(...breakLines(v));
     groups.push({ role: 'view', view: id, marks });
   }
@@ -184,9 +186,21 @@ export function buildSheet(
     if (!r.ok) continue;
     groups.push({ role: 'dimension', ordinateGroup: true, id: r.group.id, view: r.group.view, marks: ordinateGroupMarks(layout.views[r.group.view], r, p) });
   }
+  const baselineGroups: ResolvedBaselineGroup[] = (settings.baselineGroups ?? []).map((group): ResolvedBaselineGroup => {
+    if (settings.scope?.kind === 'assembly') return { ok: false, group, reason: 'Baseline dimension sets are not supported in assembly drawings.' };
+    const v = layout.views[group.view];
+    if (!v || v.hidden) return { ok: false, group, reason: `Its view (${group.view}) is not shown.` };
+    if (v.breaks?.length) return { ok: false, group, reason: 'Baseline dimension sets are not supported on a broken view.' };
+    return resolveBaselineGroup(views[group.view], group, group.view, p, meta.bodyMassSources);
+  });
+  for (const r of baselineGroups) {
+    if (!r.ok) continue;
+    groups.push({ role: 'dimension', baselineGroup: true, id: r.group.id, view: r.group.view, marks: baselineGroupMarks(layout.views[r.group.view], r, p) });
+  }
   const inViews = settings.dimensions.filter(d => isViewId(d.view)).map((d): Resolved => {
     const view = d.view as ViewId;
-    if (layout.views[view].hidden) return { ok: false, dim: d, reason: `Its view (${view}) is not shown.` };
+    const vp = layout.views[view], pr = views[view];
+    if (!vp || !pr || vp.hidden) return { ok: false, dim: d, reason: `Its view (${view}) is not shown.` };
     if (d.kind === 'arc-length' && layout.views[view].breaks?.length) return { ok: false, dim: d, reason: 'Arc length dimensions are not supported on a broken view.' };
     if (d.kind === 'chamfer' && layout.views[view].breaks?.length) return { ok: false, dim: d, reason: '45° chamfer dimensions are not supported on a broken view.' };
     if (d.kind === 'radial-thickness' && layout.views[view].breaks?.length) return { ok: false, dim: d, reason: 'Radial thickness dimensions are not supported on a broken view.' };
@@ -237,12 +251,14 @@ export function buildSheet(
     if (g && to && first) g.marks.push({ kind: 'text', at: [first.at[0], first.at[1] + 3.5], text: `SEE SHEET ${to}`, size: p.dimensionText === 'unidirectional' ? 3 : 2, anchor: first.anchor });
     if (g) cutting.set(sec.id, g);
   }
-  for (const id of VIEW_IDS) {
-    if (layout.views[id].hidden) continue;
-    const [x0, , x1, y1] = layout.views[id].box;
+  const labelDefs = allViewsFor();
+  for (const id of ALL_VIEW_IDS) {
+    const v = layout.views[id];
+    if (!v || v.hidden) continue;
+    const [x0, , x1, y1] = v.box;
     let below = y1;
     for (const g of [...groups, ...cutting.values()]) if ((g.role === 'dimension' || g.role === 'datum' || g.role === 'control' || g.role === 'section') && g.view === id) for (const m of g.marks) for (const pt of markPoints(m)) if (pt[0] >= x0 - 2 && pt[0] <= x1 + 2 && pt[1] > below) below = pt[1];
-    groups.push({ role: 'label', view: id, marks: [{ kind: 'text', at: [(x0 + x1) / 2, below + 7], text: VIEWS[id].label, size: ordinaryTextHeight(p), anchor: 'middle' }] });
+    groups.push({ role: 'label', view: id, marks: [{ kind: 'text', at: [(x0 + x1) / 2, below + 7], text: labelDefs[id].label, size: ordinaryTextHeight(p), anchor: 'middle' }] });
   }
   const onSheet: SheetSectionPlaced[] = [], inSections = new Map<string, Resolved>();
   for (const lp of layout.sections ?? []) {
@@ -385,6 +401,7 @@ export function buildSheet(
     ...(virtualSharps.length ? { virtualSharps } : {}),
     ...(centerOfMass.length ? { centerOfMass } : {}),
     ...(ordinateGroups.length ? { ordinateGroups } : {}),
+    ...(baselineGroups.length ? { baselineGroups } : {}),
     ...(holeTables.length ? { holeTables } : {}),
     ...(revisionMarkers.length ? { revisionMarkers } : {}),
     ...(inspectionItems.length ? { inspectionItems } : {}),

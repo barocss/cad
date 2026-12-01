@@ -40,8 +40,12 @@ export interface AnnotationListsProps {
   onToggleCenterOfMassHidden(id: string): void;
   onStartOrdinateMembers(view: SectionViewId, groupId: string): void;
   onMoveOrdinateBaseline(groupId: string, delta: number): void;
+  onToggleOrdinateAutoSpace?(groupId: string): void;
   onToggleOrdinateMemberJog(groupId: string, memberId: string): void;
   onRemoveOrdinateMember(groupId: string, memberId: string): void;
+  onStartBaselineMembers?(view: SectionViewId, groupId: string): void;
+  onMoveBaselineLine?(groupId: string, delta: number): void;
+  onRemoveBaselineMember?(groupId: string, memberId: string): void;
   onNudgeHoleTable(tableId: string, dx: number, dy: number): void;
   onRenameHoleTableTag(tableId: string, memberId: string, rawTag: string): void;
   onMoveHoleTableRow(tableId: string, memberId: string, delta: -1 | 1): void;
@@ -61,7 +65,8 @@ export function AnnotationLists({
   allInspectionResolved, ecDraft, setEcDraft,
   onSelectAnnotation, onRemoveAnnotation,
   onToggleCenterMarkGroupLines, onToggleCenterOfMassHidden,
-  onStartOrdinateMembers, onMoveOrdinateBaseline, onToggleOrdinateMemberJog, onRemoveOrdinateMember,
+  onStartOrdinateMembers, onMoveOrdinateBaseline, onToggleOrdinateAutoSpace, onToggleOrdinateMemberJog, onRemoveOrdinateMember,
+  onStartBaselineMembers, onMoveBaselineLine, onRemoveBaselineMember,
   onNudgeHoleTable, onRenameHoleTableTag, onMoveHoleTableRow,
   onNudgeRevisionMarker, onToggleRevisionMarkerHidden,
   onCommitWhole, onAddInspectionItemForDim, onRecordInspectionBaseline, onRenumberInspectionItem,
@@ -150,6 +155,7 @@ export function AnnotationLists({
               <b>{r.ok ? `${r.group.id} (${r.group.axis === 'horizontal' ? 'X' : 'Y'})` : 'lost'}</b><span>{r.group.view} · {r.group.members.length}</span>
             </button>
             <Button variant="ghost" size="xs" aria-label={`Add members to ${r.group.id}`} onClick={e => { e.stopPropagation(); onStartOrdinateMembers(r.group.view, r.group.id); }}>+</Button>
+            {onToggleOrdinateAutoSpace && <Button variant="ghost" size="xs" aria-label={`Toggle auto-space for ${r.group.id}`} aria-pressed={r.group.autoSpace !== false} onClick={e => { e.stopPropagation(); onToggleOrdinateAutoSpace(r.group.id); }}>{r.group.autoSpace !== false ? 'Auto' : 'Manual'}</Button>}
             <Button variant="ghost" size="xs" aria-label={`Move baseline ${r.group.id}`} onClick={e => { e.stopPropagation(); onMoveOrdinateBaseline(r.group.id, 6); }}>Move</Button>
             <Button variant="ghost" size="xs" aria-label={`Remove ordinate group ${r.group.id}`} onClick={e => { e.stopPropagation(); onRemoveAnnotation({ kind: 'ordinate-group', id: r.group.id }); }}><Icon name="close" small /></Button>
           </div>
@@ -158,6 +164,28 @@ export function AnnotationLists({
             <span className="muted" />
             {m.ok && <Button variant="ghost" size="xs" aria-label={`Toggle jog for ${m.member.id}`} onClick={e => { e.stopPropagation(); onToggleOrdinateMemberJog(r.group.id, m.member.id); }}>{m.jog !== 0 ? 'Unjog' : 'Jog'}</Button>}
             <Button variant="ghost" size="xs" aria-label={`Remove ordinate member ${m.member.id}`} onClick={e => { e.stopPropagation(); onRemoveOrdinateMember(r.group.id, m.member.id); }}><Icon name="close" small /></Button>
+          </div>)}
+        </div>)}
+      </div>
+    </div>}
+
+    {(settings.baselineGroups?.length ?? 0) > 0 && <div role="group" aria-label="Baseline groups">
+      <div className="card-title" style={{ marginTop: 8 }}>BASELINE GROUPS <span className="muted">{settings.baselineGroups!.length}</span></div>
+      <div className="dw-dims">
+        {(sheet?.baselineGroups ?? []).map(r => <div key={r.group.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div className={'dw-dim' + (selected?.kind === 'baseline-group' && selected.id === r.group.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `${r.group.axis} · baseline ${r.group.lineCoord}` : r.reason}>
+            <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'baseline-group' && selected.id === r.group.id}
+              onClick={() => onSelectAnnotation({ kind: 'baseline-group', id: r.group.id })}>
+              <b>{r.ok ? `${r.group.id} (${r.group.axis === 'horizontal' ? 'X' : 'Y'})` : 'lost'}</b><span>{r.group.view} · {r.group.members.length}</span>
+            </button>
+            {onStartBaselineMembers && <Button variant="ghost" size="xs" aria-label={`Add baseline members to ${r.group.id}`} onClick={e => { e.stopPropagation(); onStartBaselineMembers(r.group.view, r.group.id); }}>+</Button>}
+            {onMoveBaselineLine && <Button variant="ghost" size="xs" aria-label={`Move baseline ${r.group.id}`} onClick={e => { e.stopPropagation(); onMoveBaselineLine(r.group.id, 6); }}>Move</Button>}
+            <Button variant="ghost" size="xs" aria-label={`Remove baseline group ${r.group.id}`} onClick={e => { e.stopPropagation(); onRemoveAnnotation({ kind: 'baseline-group', id: r.group.id }); }}><Icon name="close" small /></Button>
+          </div>
+          {r.ok && r.members.map(m => <div key={m.member.id} className={'dw-dim' + (m.ok ? '' : ' lost')} style={{ paddingLeft: 14 }} title={m.ok ? undefined : m.reason}>
+            <b>{m.ok ? m.text : 'lost'}</b><span>{m.member.id}{m.ok ? ` · tier ${m.tier + 1}` : ''}</span>
+            <span className="muted" />
+            {onRemoveBaselineMember && <Button variant="ghost" size="xs" aria-label={`Remove baseline member ${m.member.id}`} onClick={e => { e.stopPropagation(); onRemoveBaselineMember(r.group.id, m.member.id); }}><Icon name="close" small /></Button>}
           </div>)}
         </div>)}
       </div>

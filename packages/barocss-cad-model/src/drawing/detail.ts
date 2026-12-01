@@ -3,12 +3,20 @@
 // closed form, elliptic arcs by bracketed roots of the distance), so it is exact wherever the parent is; its cut faces
 // are the parent's rings clipped to the circle. Its dimensions resolve from the model as the parent's do (`detail:B`).
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
+import { clipCurveToRegion, clipRingToRect } from '@barocss/cad-projection';
 import { SCALES } from './views';
-import type { DetailParent, DrawingDetail, XY } from '../doc/drawingTypes';
+import type { DetailParent, DetailShape, DrawingDetail, XY } from '../doc/drawingTypes';
 
-export type { DetailParent, DrawingDetail };
+export type { DetailParent, DetailShape, DrawingDetail };
 export const DETAIL_PARENTS = ['front', 'top', 'right'] as const;
 export const isDetailParent = (v: unknown): v is DetailParent => typeof v === 'string' && ((DETAIL_PARENTS as readonly string[]).includes(v) || /^section:[A-Z]{1,2}$/.test(v));
+
+export const isRectDetail = (d: Pick<DrawingDetail, 'shape' | 'width' | 'height'>): boolean =>
+  d.shape === 'rect' && typeof d.width === 'number' && Number.isFinite(d.width) && d.width > 0 && typeof d.height === 'number' && Number.isFinite(d.height) && d.height > 0;
+
+export function detailHalfExtents(d: Pick<DrawingDetail, 'shape' | 'radius' | 'width' | 'height'>): [number, number] {
+  return isRectDetail(d) ? [d.width! / 2, d.height! / 2] : [d.radius, d.radius];
+}
 
 /** The detail's scale: its own, or the smallest standard scale at least twice the sheet's (none: twice the sheet's). */
 export function detailScale(d: Pick<DrawingDetail, 'scale'>, sheetScale: number): number {
@@ -17,11 +25,22 @@ export function detailScale(d: Pick<DrawingDetail, 'scale'>, sheetScale: number)
   return fit.length ? fit[fit.length - 1] : 2 * sheetScale;
 }
 
-/** A saved or offered detail list: letters (one or two capitals) unique, a parent, a finite centre, a positive radius, a positive scale; none valid, null. */
+/** A saved or offered detail list: letters (one or two capitals) unique, a parent, a finite centre, a positive radius or rect dims, a positive scale; none valid, null. */
 export function readDetails(raw: unknown): DrawingDetail[] | null {
   if (!Array.isArray(raw)) return null;
   const out: DrawingDetail[] = [];
-  for (const x of raw) if (detailOk(x) && !out.some(o => o.id === x.id)) out.push({ id: x.id, view: x.view, center: [x.center[0], x.center[1]], radius: x.radius, ...(x.scale !== undefined ? { scale: x.scale } : {}), ...(x.at ? { at: [x.at[0], x.at[1]] as XY } : {}) });
+  for (const x of raw) if (detailOk(x) && !out.some(o => o.id === x.id)) {
+    const rect = x.shape === 'rect';
+    out.push({
+      id: x.id,
+      view: x.view,
+      center: [x.center[0], x.center[1]],
+      radius: x.radius,
+      ...(rect ? { shape: 'rect' as const, width: x.width, height: x.height } : x.shape === 'circle' ? { shape: 'circle' as const } : {}),
+      ...(x.scale !== undefined ? { scale: x.scale } : {}),
+      ...(x.at ? { at: [x.at[0], x.at[1]] as XY } : {}),
+    });
+  }
   return out.length ? out : null;
 }
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -29,8 +48,14 @@ const xyOk = (p: unknown): p is XY => Array.isArray(p) && p.length === 2 && p.ev
 /** One detail as a file or a tool gives it (no other keys checked here: the tool's own check refuses them). */
 export function detailOk(x: unknown): x is DrawingDetail {
   const d = x as DrawingDetail;
-  return !!d && typeof d.id === 'string' && /^[A-Z]{1,2}$/.test(d.id) && isDetailParent(d.view) && xyOk(d.center) && finite(d.radius) && d.radius > 0 && d.radius <= 1e5
-    && (d.scale === undefined || (finite(d.scale) && d.scale > 0 && d.scale <= 1000)) && (d.at === undefined || xyOk(d.at));
+  if (!d || typeof d.id !== 'string' || !/^[A-Z]{1,2}$/.test(d.id) || !isDetailParent(d.view) || !xyOk(d.center)) return false;
+  if (!(d.scale === undefined || (finite(d.scale) && d.scale > 0 && d.scale <= 1000)) || !(d.at === undefined || xyOk(d.at))) return false;
+  if (d.shape === 'rect') {
+    return finite(d.width) && d.width > 0 && d.width <= 2e5 && finite(d.height) && d.height > 0 && d.height <= 2e5
+      && finite(d.radius) && d.radius > 0 && d.radius <= 2e5;
+  }
+  if (d.shape !== undefined && d.shape !== 'circle') return false;
+  return finite(d.radius) && d.radius > 0 && d.radius <= 1e5;
 }
 
 // ---- Clipping a projection to a disk ----
@@ -184,6 +209,51 @@ function clipHalf(poly: readonly XY[], o: XY, r: number, s: number): XY[] {
 }
 /** Left of A→B (the circle's inside, its sides running counter-clockwise): positive. */
 const side = (A: XY, B: XY, p: readonly number[]) => (B[0] - A[0]) * (p[1] - A[1]) - (B[1] - A[1]) * (p[0] - A[0]);
+
+export function clipCurveToRect(c: ProjectedCurve, o: readonly number[], width: number, height: number): ProjectedCurve[] {
+  return clipCurveToRegion(c, { shape: 'rect', center: [o[0], o[1]], width, height });
+}
+
+const inRect = (p: readonly number[], o: readonly number[], hw: number, hh: number) =>
+  p[0] >= o[0] - hw - 1e-9 && p[0] <= o[0] + hw + 1e-9 && p[1] >= o[1] - hh - 1e-9 && p[1] <= o[1] + hh + 1e-9;
+
+/** A projection clipped to an axis-aligned rectangle centered at `o` with size `width × height`. */
+export function clipProjectionToRect(pr: BrepProjection, o: XY, width: number, height: number): BrepProjection {
+  const hw = width / 2, hh = height / 2;
+  const edges: ProjectedEdge[] = [];
+  for (const e of pr.edges) {
+    if (!e.pieces.length) {
+      let near = !!e.circle && inRect(inViewOf(pr, e.circle.center), o, hw, hh);
+      for (const p of e.ends ?? []) near ||= inRect(inViewOf(pr, p), o, hw, hh);
+      if (near) edges.push(e);
+      continue;
+    }
+    const pieces: ProjectedPiece[] = [];
+    for (const p of e.pieces) for (const c of clipCurveToRect(p.curve, o, width, height)) pieces.push({ ...p, curve: c });
+    if (pieces.length) edges.push({ ...e, pieces });
+  }
+  return { right: pr.right, up: pr.up, toward: pr.toward, edges, min: [o[0] - hw, o[1] - hh], max: [o[0] + hw, o[1] + hh] };
+}
+
+/** Clip a projection to either a circular or rectangular detail crop definition. */
+export function clipProjectionToDetail(pr: BrepProjection, d: Pick<DrawingDetail, 'shape' | 'center' | 'radius' | 'width' | 'height'>): BrepProjection {
+  return isRectDetail(d) ? clipProjectionToRect(pr, d.center, d.width!, d.height!) : clipProjectionToDisk(pr, d.center, d.radius);
+}
+
+/** Rings clipped to a rectangle (`width × height` centered at `o`), keeping original ring indices. */
+export function clipRingsToRect(rings: readonly (readonly XY[])[], o: XY, width: number, height: number): { rings: XY[][]; kept: number[] } {
+  const out: XY[][] = [], kept: number[] = [];
+  for (let k = 0; k < rings.length; k++) {
+    const poly = clipRingToRect(rings[k], o, width, height);
+    if (poly.length >= 3) { out.push(poly); kept.push(k); }
+  }
+  return { rings: out, kept };
+}
+
+/** Clip hatched rings to either a circular or rectangular detail crop definition. */
+export function clipRingsToDetail(rings: readonly (readonly XY[])[], d: Pick<DrawingDetail, 'shape' | 'center' | 'radius' | 'width' | 'height'>): { rings: XY[][]; kept: number[] } {
+  return isRectDetail(d) ? clipRingsToRect(rings, d.center, d.width!, d.height!) : clipRingsToDisk(rings, d.center, d.radius);
+}
 
 /** The next free letter for a section or a detail: letters are one namespace on a drawing (A, B, … Z; then AA, AB, …). */
 export function nextLetter(used: Iterable<string>): string {

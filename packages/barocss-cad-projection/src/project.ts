@@ -3,7 +3,7 @@ import { preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fi
 import type { ProjectedRasterFillMesh } from './raster.js';
 import { resolveFillSelections, type FillSelectionReceipt, type ProjectionFillSelection, type ResolvedFillSelections } from './fill-selection.js';
 export type { FillSelectionReceipt, ProjectionFillSelection } from './fill-selection.js';
-import { VIEW_IDS, viewsFor, type Orientation, type ViewId } from './views.js';
+import { allViewsFor, isExtendedViewId, VIEW_IDS, viewsFor, type ExtendedViewId, type Orientation, type ViewId } from './views.js';
 export type FillMode = 'vector' | 'raster';
 export interface ProjectionCamera {
   /** Orthographic viewing direction is position - target. Distance does not set zoom. */
@@ -12,8 +12,8 @@ export interface ProjectionCamera {
   up: readonly [number, number, number];
 }
 export interface ProjectionOptions extends HiddenLineOptions {
-  /** Select one standard/custom view. Omit for a single isometric view. */
-  view?: ViewId | HiddenLineView;
+  /** Select one standard/axonometric/custom view. Omit for a single isometric view. */
+  view?: ExtendedViewId | HiddenLineView;
   /** A custom orthographic camera. Cannot be combined with view. */
   camera?: ProjectionCamera;
   orientation?: Orientation;
@@ -65,7 +65,10 @@ export function projectSceneInputs(breps: readonly Brep[], options: ProjectionOp
     return projectSelected(breps, [{ id: 'camera', view: { toward: direction, up } }], options, preparedFills);
   }
   const id = options.view ?? 'iso';
-  const selected = typeof id === 'string' ? { id, view: viewsFor(options.orientation)[id] } : { id: 'custom', view: id };
+  if (typeof id === 'string' && !isExtendedViewId(id)) {
+    throw new Error(`Unknown projection view "${id}". Expected front, top, right, iso, dimetric, trimetric, or a custom HiddenLineView.`);
+  }
+  const selected = typeof id === 'string' ? { id, view: allViewsFor(options.orientation)[id] } : { id: 'custom', view: id };
   return projectSelected(breps, [selected], options, preparedFills);
 }
 /** Explicit four-view inspection sheet: front, top, right, and isometric. */
