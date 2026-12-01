@@ -109,7 +109,7 @@ function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlan
 export function twoGuideLoftSections(nodes: readonly ModelNode[], picked: readonly number[], params: Params):
   { sections: ({ node: SketchNode; source: number } & ({ z: number } | { frame: LoftSectionFrame }))[] } | { error: string } {
   if ((picked.length !== 2 && picked.length !== 3) || new Set(picked).size !== picked.length)
-    return { error: 'Pick two or three different rectangular sketches for a two-guide loft.' };
+    return { error: 'Pick two or three different closed sketches for a two-guide loft.' };
   const sketches = picked.map(source => nodes[source]);
   if (!sketches.every(sketch => sketch?.kind === 'sketch' || sketch?.kind === 'driven-sketch')) return { error: 'Pick finished sketches.' };
   const planes = sketches.map(planeOf);

@@ -10,8 +10,9 @@ import { resolveSketchDims } from '../sketch/reopen';
 type Loft = Extract<ModelNode, { kind: 'loft' }>;
 type Nodes = readonly ModelNode[];
 
-function plainRectangle(node: SketchNode): node is Extract<SketchNode, { profile: 'rectangle' }> {
-  return node.profile === 'rectangle' && !node.on && !node.outline && !node.sideTags
+function plainSectionSketch(node: SketchNode): boolean {
+  return (node.profile === 'rectangle' || node.profile === 'circle' || node.profile === 'polygon' || node.profile === 'loop')
+    && !node.on && !node.outline && !node.sideTags
     && !node.regions?.length && !node.holes?.length && !node.construction?.length;
 }
 
@@ -27,12 +28,29 @@ function sectionOption(nodes: Nodes, loft: Loft, slot: number, source: number, p
     || sketch.profile === 'band' || sketch.association || sketch.pocketFloor) return;
   try {
     if (section.frame) {
-      if (!plainRectangle(previous) || !plainRectangle(sketch)
+      if (!plainSectionSketch(previous) || !plainSectionSketch(sketch)
+        || previous.profile !== sketch.profile
         || !matchesFrame(previous, section.frame) || !matchesFrame(sketch, section.frame)) return;
       const resolved = resolveSketchDims(sketch, parameters);
-      if (resolved.profile !== 'rectangle' || ![...resolved.min, ...resolved.max].every(Number.isFinite)
-        || resolved.min.some((value, axis) => Number(value) >= Number(resolved.max[axis]))) return;
-      return { ...previous, min: resolved.min, max: resolved.max };
+      if (previous.profile === 'rectangle' && resolved.profile === 'rectangle') {
+        if (![...resolved.min, ...resolved.max].every(Number.isFinite)
+          || resolved.min.some((value, axis) => Number(value) >= Number(resolved.max[axis]))) return;
+        return { ...previous, min: resolved.min, max: resolved.max };
+      }
+      if (previous.profile === 'circle' && resolved.profile === 'circle') {
+        if (!resolved.center.every(value => typeof value === 'number' && Number.isFinite(value))
+          || typeof resolved.radius !== 'number' || !Number.isFinite(resolved.radius) || !(resolved.radius > 0)) return;
+        return { ...previous, center: resolved.center, radius: resolved.radius };
+      }
+      if (previous.profile === 'polygon' && resolved.profile === 'polygon') {
+        if (resolved.points.length < 3 || resolved.points.some(p => p.some(v => typeof v !== 'number' || !Number.isFinite(v)))) return;
+        return { ...previous, points: resolved.points };
+      }
+      if (previous.profile === 'loop' && resolved.profile === 'loop') {
+        if (resolved.segments.length < 1) return;
+        return { ...previous, segments: resolved.segments };
+      }
+      return;
     }
     if (typeof section.z !== 'number' || !Number.isFinite(section.z) || previous.profile !== 'loop') return;
     const exact = !!loft.guides;
@@ -58,7 +76,7 @@ export function loftSectionSourceFields(nodes: Nodes, index: number, loft: Loft,
     if (guidedMiddle && slot !== 1) return [];
     const source = sources[slot], copy = nodes[section.sketch];
     const uniqueId = (candidate: number) => nodes.filter((_, i) => featureId(nodes, i) === featureId(nodes, candidate)).length === 1;
-    if (copy?.kind !== 'sketch' || (framed ? !plainRectangle(copy) : copy.profile !== 'loop') || copy.sideTags || copy.outline || copy.association || copy.pocketFloor
+    if (copy?.kind !== 'sketch' || (framed ? !plainSectionSketch(copy) : copy.profile !== 'loop') || copy.sideTags || copy.outline || copy.association || copy.pocketFloor
       || copy.regions?.length || copy.holes?.length || copy.construction?.length || copy.suppressed
       || source >= section.sketch || nodes[source]?.kind !== 'sketch' || section.sketch >= index
       || !uniqueId(source) || !uniqueId(section.sketch)
