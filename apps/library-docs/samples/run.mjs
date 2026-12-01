@@ -17,7 +17,7 @@ if (provider.status !== 0) throw new Error(provider.stderr?.toString() || 'Physi
 
 const exactExports = new Map();
 const alias = {};
-for (const dir of ['barocss-physics', 'barocss-cad', 'barocss-cad-model', 'barocss-gpu']) {
+for (const dir of ['barocss-physics', 'barocss-cad', 'barocss-cad-projection', 'barocss-cad-model', 'barocss-gpu']) {
   const pkgDir = join(repo, 'packages', dir);
   const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
   alias[pkg.name] = join(pkgDir, 'src');

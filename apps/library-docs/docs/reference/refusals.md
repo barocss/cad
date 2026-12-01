@@ -50,4 +50,6 @@ The kernel list also includes `CAD_ERROR_CODES`; a declared code without a liter
 For a message, `…` stands for a value filled in
 when it is raised. A code raised in several places has more messages than the one shown.
 
+<TableFilterBar placeholder="Filter 583 refusal codes (e.g. RADIUS, FASTENER, STEP, LOOP)…" item-label="refusal codes" />
+
 <!--@include: ./_refusals.md-->

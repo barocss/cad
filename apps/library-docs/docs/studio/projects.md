@@ -1,17 +1,15 @@
-# Projects and versions
+# Projects, collaboration, and release packs
 
-A project is a folder that holds your parts and their history. Inside it you can keep versions of a part, compare
-them, go back to one, and work on branches that merge back together. Everything stays in the folder: nothing is sent
-anywhere.
+A project stores your parts, immutable version snapshots, branches, and merge history. BaroCSS CAD supports local folders, browser OPFS storage with crash-safe write-ahead logging (WAL), and optional **Cloud** project sync (`ProjectStore`), plus one-click **Release Evidence Pack** export.
 
 ## Opening a project
 
-**Project & versions**, the clock button after **Save** in the top bar, opens the project card in the right dock.
+Open the **Versions** tab in the left panel (or **Project & versions** from the top bar):
 
 - **Open folder…** picks a folder on your disk, in browsers that have a folder picker (Chrome, Edge). The browser asks
   for access. After a reload, **Reopen** *name* brings the last folder back; the browser may ask again.
-- **Keep in this browser** makes a project, with a name, in the browser's own storage. It's for browsers without a
-  folder picker (Firefox, Safari), and the project stays in that browser only.
+- **Keep in this browser** creates a project in browser storage backed by the OPFS Command WAL (`commandWal.ts`), an append-only journal that protects edits across unexpected tab closes or reloads without touching external servers.
+- **Cloud ProjectStore (`kind: 'cloud'`):** Connects Studio to a REST `ProjectStore` endpoint (`cloudStore.ts`) with optimistic ETag concurrency (`If-Match` / `If-None-Match` refusing stale overwrites as `STORAGE_CHANGED`), shareable links with explicit `view` / `comment` / `edit` access scopes, 3-way branch sync, and shared `teamLibraries`.
 - **Close** closes the project. Its files stay where they are.
 
 ## Working in a project
@@ -75,6 +73,24 @@ The folder can be copied or synced: a version's files never change once they're 
   Choose one side for each, or for a deleted feature keep it or drop what uses it, then **Merge with these answers**.
 
 ![A merge with one conflict: the parameter T is 3 on main and 5 on the branch thick, each side offered](/shots/studio/projects/conflict.png)
+
+- **3D merge conflict viewer:** When two branches diverge on geometry or parameters, Studio renders both candidate states directly in the 3D viewport (`mergeConflictPreview.ts`) with color-coded delta highlights so you can visually verify `ours` vs. `theirs` before clicking **Merge with these answers**.
+
+## Release Evidence Pack (1-click manufacturing bundle)
+
+From the consolidated **Export** menu, generate a cryptographically verifiable **Release Evidence Pack** (`.zip`, `releaseEvidenceBundle.ts`) pinned to the active revision:
+
+| Archive path | Contents |
+| --- | --- |
+| `source/<name>.bcad` | Exact editable parametric CAD source container |
+| `cad/<name>.step` | Verified STEP AP214/AP242 solid geometry |
+| `drawing/<name>.svg` | 1:1 mm orthographic 2D engineering drawing (SVG) |
+| `drawing/<name>.pdf` | Vector 2D engineering drawing sheet (PDF) |
+| `bom/<name>-bom.csv` | Complete Bill of Materials (bought + made) |
+| `evidence/approval-evidence.json` | Hard specs, DFM report, and TaskRun approval evidence |
+| `release-certificate.json` | Deterministic SHA-256 signed manifest (`barocss-release-certificate` v1) |
+
+Share the resulting bundle with [BaroCSS Review](/studio/review) or manufacturing partners to verify artifact digests and requirements end-to-end.
 
 ## Placed parts linked to project files
 

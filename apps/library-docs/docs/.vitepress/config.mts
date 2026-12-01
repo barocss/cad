@@ -23,9 +23,10 @@ const topNav: DefaultTheme.NavItem[] = [
   { text: 'Product', link: '/', activeMatch: '^/$' },
   {
     text: 'Studio',
-    activeMatch: '^/(?:studio|guide)/',
+    activeMatch: '^/(?:studio|guide|showcase)/',
     items: [
       { text: '60-Second Quickstart', link: '/guide/getting-started' },
+      { text: 'Hardware Showcase', link: '/showcase/' },
       { text: 'Studio Overview (5-Workspace IA)', link: '/studio/' },
       { text: 'Tour & Workspaces', link: '/studio/tour' },
       { text: 'Quick-Fit & Casual Studio', link: '/studio/quick-fit' },
@@ -50,9 +51,11 @@ const topNav: DefaultTheme.NavItem[] = [
     activeMatch: '^/(?:packages|how)/',
     items: [
       { text: 'CAD Kernel (@barocss/cad)', link: '/packages/cad/' },
+      { text: 'CAD Projection (@barocss/cad-projection)', link: '/packages/cad-projection/' },
       { text: 'Object API Facade', link: '/packages/api' },
       { text: 'CAD Model (@barocss/cad-model)', link: '/packages/cad-model/' },
       { text: 'CAD React & SDK (@barocss/cad-react)', link: '/packages/cad-react/' },
+      { text: 'React CAD SDK (/sdk)', link: '/packages/cad-react/sdk' },
       { text: 'WebGPU Renderer (@barocss/gpu)', link: '/packages/gpu/' },
       { text: 'Viewer SDK (@barocss/viewer)', link: '/packages/viewer/' },
       { text: 'Physics (@barocss/physics)', link: '/packages/physics/' },
