@@ -140,7 +140,8 @@ import { supportsPlacedBoxSnapRotation } from './viewport/placedBoxSnap';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
 import { bearingFaceInput } from './app/bearingEdit';
 import { usePlacedBearingEditor } from './app/usePlacedBearingEditor';
-import { featureLabel, fmt, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, featureLabel, fmt, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { withParameters } from '@barocss/cad-model/engine/parameters';
 import { nextSerial } from '@barocss/cad-model/engine/ids';
 import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -247,6 +248,16 @@ import { useLayout } from './layout/useLayout';
 import { ChatColumn, columnShown } from './layout/ChatColumn';
 import { buildCameraContext, buildStudioTurnContext, studioChatModeGuidance, studioWorkspaceMode } from './chat/studioTurnContext';
 import { captureViewportSnapshot } from './chat/viewportSnapshot';
+import { useAiRuntime } from './chat/useAiRuntime';
+import {
+  diffCreatedParameters,
+  isInitialStarterWorkspace,
+  nema17BracketDoc,
+  sensorEnclosureDoc,
+  type QuickstartCardId,
+} from './app/quickstartTemplates';
+import { QuickstartOverlay } from './ui/QuickstartOverlay';
+import { QuickParameterSliders } from './ui/QuickParameterSliders';
 import { Dock } from './layout/Dock';
 import { PreviewSection, type PreviewMode } from './layout/PreviewSection';
 import { CHAT_DEFAULT, CHAT_STRIP } from './layout/useLayout';
@@ -1953,9 +1964,22 @@ export function App() {
     onRadiusMode={mode => { const a = activeStore.get(); if (a?.fillet) changeFillet(a.fillet.type, mode); }}
     onFramePreview={owner => { if (activeStore.get() === owner && owner.preview === 'ok') viewport.current?.fit(); }}
     onFile={uploadFont} onHoleOptions={applyHoleOptions} onApply={applyHud} onCancel={cancel} />;
-  const chatTurnActions = createStudioChatTurnActions({ doc, bodies, commit,
+  const aiRuntime = useAiRuntime();
+  const [quickstartDismissed, setQuickstartDismissed] = useState(false);
+  const [surfacedParams, setSurfacedParams] = useState<string[]>([]);
+  const chatTurnActionsRaw = createStudioChatTurnActions({ doc, bodies, commit,
     rememberSelection: selection => { chatSelection.current = selection; }, select: setSelection,
     undo: () => undoNow.current(), notice: setToast });
+  const chatTurnActions: typeof chatTurnActionsRaw = {
+    ...chatTurnActionsRaw,
+    onCommit(next, selected, merged) {
+      const added = diffCreatedParameters(doc.parameters, next.parameters);
+      chatTurnActionsRaw.onCommit(next, selected, merged);
+      if (added.length) {
+        setSurfacedParams(prev => [...new Set([...added, ...prev])].filter(name => name in next.parameters));
+      }
+    },
+  };
   const chatWorkspaceMode = studioWorkspaceMode({ sketch, drawing, rendering });
   const chatModeGuidance = useMemo(
     () => studioChatModeGuidance(chatWorkspaceMode, active?.cmd.label ?? null),
@@ -2069,6 +2093,57 @@ export function App() {
     setChat(true);
     setChatOutbox({ id: Date.now(), text: prompt });
   }, [setChat]);
+  const showQuickstart = !quickstartDismissed && isInitialStarterWorkspace(doc)
+    && !sketch && !drawing && !rendering && !active && !palette && !help && !chat && !project.opening();
+  const handleQuickstartPrompt = (prompt: string) => {
+    setQuickstartDismissed(true);
+    setChat(true);
+    setChatOutbox({ id: Date.now(), text: prompt });
+  };
+  const handleQuickstartCard = (cardId: QuickstartCardId) => {
+    setQuickstartDismissed(true);
+    if (cardId === 'nema17') {
+      const next = nema17BracketDoc();
+      documentEntry.chooseTemplate(next, null);
+      setFileName('NEMA-17 Bracket');
+      setSurfacedParams(Object.keys(next.parameters));
+      return;
+    }
+    if (cardId === 'enclosure') {
+      const next = sensorEnclosureDoc();
+      documentEntry.chooseTemplate(next, null);
+      setFileName('Sensor Enclosure');
+      setSurfacedParams(Object.keys(next.parameters));
+      return;
+    }
+    if (cardId === 'blank-sketch') {
+      if (replaceDoc(emptyDoc(), 'new-part')) {
+        setSurfacedParams([]);
+        const sketchCmd = commands.find(command => command.id === 'sketch');
+        if (sketchCmd) startRef.current(sketchCmd);
+      }
+    }
+  };
+  const handleQuickstartDrop = (files: FileList) => {
+    const file = files[0];
+    if (!file) return;
+    setQuickstartDismissed(true);
+    if (file.type.startsWith('image/')) {
+      setChat(true);
+      setToast({ title: 'Reference image ready', hint: 'Drop or attach the photo inside Chat to trace and model it.', detail: '' });
+      return;
+    }
+    void open(file);
+  };
+  const activeSurfacedParams = surfacedParams.filter(name => name in doc.parameters);
+  const handleQuickParameterChange = (name: string, value: number) => {
+    if (doc.parameters[name] === value) return;
+    parameterActions.submit({
+      parameters: withParameters(doc, { [name]: value }).parameters,
+      nodes: doc.nodes,
+      configurations: doc.configurations,
+    });
+  };
 
   return (
     <div className={'studio' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')} style={{ '--history-left': historyLeft + 'px', '--strip-w': chatColumnShown ? '0px' : CHAT_STRIP + 'px', '--dock-strip-w': dockEdge + 'px', '--chat-col-w': (chatColumnShown ? layout.chatShown : CHAT_STRIP) + 'px', '--rail-w': sketch || rendering || drawing ? '44px' : '116px' } as CSSProperties}>
@@ -2157,6 +2232,35 @@ export function App() {
         <button className="ghost small" aria-label="Cancel the computation" title="Stop it: nothing changes" onClick={stopStage}>Cancel</button></div>
       : busy && slow && <div className="card work-bar" role="status" aria-label="Working"><span className="mono">Working…</span>
         <button className="ghost small" aria-label="Cancel the computation" title="Stop this computation and take the change back" onClick={cancelWork}>Cancel</button></div>}
+      {chatRunning && previewBodies && (
+        <div className="ai-preview-pill" role="status" aria-live="polite">
+          <span className="ai-runtime-dot tone-accent" aria-hidden="true" />
+          <span>Streaming live 3D preview…</span>
+        </div>
+      )}
+      {showQuickstart && (
+        <QuickstartOverlay
+          runtimeSettings={aiRuntime.settings}
+          resolvedRuntime={aiRuntime.resolved}
+          probingLocal={aiRuntime.probingLocal}
+          onUpdateRuntime={aiRuntime.updateSettings}
+          onRefreshLocal={() => { void aiRuntime.refreshLocalStatus(); }}
+          onSubmitPrompt={handleQuickstartPrompt}
+          onSelectCard={handleQuickstartCard}
+          onDropFiles={handleQuickstartDrop}
+          onDismiss={() => setQuickstartDismissed(true)}
+        />
+      )}
+      {!showQuickstart && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
+        <QuickParameterSliders
+          parameters={doc.parameters}
+          surfacedNames={activeSurfacedParams}
+          busy={busy}
+          onChangeParameter={handleQuickParameterChange}
+          onOpenAllParameters={() => setParamsOpen(true)}
+          onDismiss={() => setSurfacedParams([])}
+        />
+      )}
       <div className="corner-left">
         <span className="mono muted">{busy ? (slow ? 'Working…' : 'Computing…') : modelUnavailable ? (bodies.length ? 'Previous result · model evaluation failed' : 'Model evaluation failed') : `${ortho ? 'Orthographic' : 'Perspective'} · ${bodyTopologyCounts(shownBodies)} · ${Math.round(lastMs)} ms`}{!modelUnavailable && <CursorReadout sink={cursorSink} />}</span>
       </div>
@@ -2230,7 +2334,7 @@ export function App() {
         faceDiagnosis={faceDiagnosis.selected} onClearFaceDiagnosis={faceDiagnosis.clear}
         taskRun={inPlace ? undefined : { reopened: reopenedTaskRun, decided: decidedTaskRun, sourceKey: project.taskSourceKey, export: exportTaskRun, start: startTaskRun, stop: stopTaskRun, refresh: refreshTaskRun, rebuild: rebuildTaskRun, observe: observeTaskRunStatus, openCheckpoint: openTaskRunCheckpoint, openBaseline: openTaskRunBaseline, readApproval: readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, workingVersion: saveAcceptanceScope, review: reviewTaskRun, modelViewBlocked: !reviewView }} onRunning={setChatRunning} onRowFiles={files => { if (files === chatRowFiles.current || (files && !isPersonRowFiles(files))) return; revokePersonRowFiles(chatRowFiles.current); chatRowFiles.current = files; }} base={() => prefixDoc(doc, marker ?? doc.nodes.length)} evaluate={d => engine.part(d, revision.current++, 'agent').then(r => r.ok ? r.bodies : null)} check={partEval}
         blocked={null} modeGuidance={chatModeGuidance} studioContext={readStudioTurnContext} captureViewport={captureLiveViewport}
-        onPreview={sketch || active ? () => {} : setPreviewBodies} {...chatTurnActions} onClose={() => setChat(false)} context={chatContext} outbox={chatOutbox} onOutboxSent={id => setChatOutbox(o => (o?.id === id ? null : o))}
+        onPreview={sketch || active ? () => {} : setPreviewBodies} {...chatTurnActions} runtime={aiRuntime} onClose={() => setChat(false)} context={chatContext} outbox={chatOutbox} onOutboxSent={id => setChatOutbox(o => (o?.id === id ? null : o))}
         proposals={doc.proposals} proposalStale={isStale} proposalBusy={proposalBusy} onAcceptProposal={p => void acceptIt(p)} onRejectProposal={rejectIt} /></Suspense>} />
     </div>
   );

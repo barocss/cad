@@ -12,7 +12,14 @@ import type { TaskRunFindingSelection, TaskRunOffer } from './taskRunOffer';
 import type { StudioTurnContext } from './studioTurnContext';
 import type { ViewportSnapshot } from './viewportSnapshot';
 
-export interface ChatStatus { enabled: boolean; model?: string; via?: string; reason?: string }
+export interface ChatStatus {
+  enabled: boolean;
+  model?: string;
+  via?: string;
+  reason?: string;
+  runtime?: 'cli' | 'direct';
+  provider?: string;
+}
 export type TurnEvent =
   | { type: 'text'; delta: string }
   /** O17c: the model's thinking, when the CLI streams it. */
