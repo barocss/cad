@@ -35,7 +35,7 @@ export function editFieldsMechanical(
       number('h', 'Height', 'mm', (n, ctx) => ctx.num(k(n).height), (n, v) => ({ ...k(n), height: v }));
       number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(k(n).thicknessReduction ?? 0), (n, v) => ({ ...k(n), thicknessReduction: v }));
       out.push({
-        kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'spur-rack@1', label: 'Filleted (the basic rack)' }, { value: 'spur-rack@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+        kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'spur-rack@1', label: 'Filleted' }, { value: 'spur-rack@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
         set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'spur-rack@0' | 'spur-rack@1' }; if (v !== 'spur-rack@1') delete next.rootFillet; return replace(n, i, next); },
       });
       const rootDefault = (n: Nodes) => {
@@ -214,8 +214,8 @@ export function editFieldsMechanical(
       const throated = (n: Nodes) => n[self<typeof node>(n).mesh.gear]?.kind === 'worm-wheel';
       out.push({
         kind: 'choice', key: 'form', label: 'Worm form', options: throated(nodes)
-          ? [{ value: 'ZA', label: 'ZA (required for a throated wheel)' }]
-          : [{ value: 'ZI', label: 'ZI (involute helicoid)' }, { value: 'ZA', label: 'ZA (straight axial sides)' }],
+          ? [{ value: 'ZA', label: 'ZA · throated wheel' }]
+          : [{ value: 'ZI', label: 'ZI · involute' }, { value: 'ZA', label: 'ZA · straight sides' }],
         get: n => self<typeof node>(n).form,
         set: (n, v) => throated(n) && v === 'ZI' ? [...n] : replace(n, i, { ...self<typeof node>(n), form: v as 'ZI' | 'ZA' }),
       });
@@ -313,16 +313,16 @@ export function editFieldsMechanical(
       }
       number('roll', 'Roll', '°', n => (n as F).roll ?? 0, (n, v) => { const f = { ...(n as F) }; if (v) f.roll = v; else delete f.roll; return f; });
       out.push({
-        kind: 'choice', key: 'corners', label: 'Corners', options: [{ value: 'mitre', label: 'Mitre' }, { value: 'butt', label: 'Butt' }, { value: 'none', label: 'None (overlap)' }],
+        kind: 'choice', key: 'corners', label: 'Corners', options: [{ value: 'mitre', label: 'Mitre' }, { value: 'butt', label: 'Butt' }, { value: 'none', label: 'None' }],
         get: n => { const c = self<F>(n).corners; return c ? c.default ?? 'mitre' : 'none'; },
         set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, default: v as 'mitre' | 'butt' | 'none' } }); },
       });
       out.push({
-        kind: 'choice', key: 'multi', label: 'Three or more members', options: [{ value: 'order', label: 'Ordered trim' }, { value: 'none', label: 'None (overlap)' }],
+        kind: 'choice', key: 'multi', label: 'Three or more members', options: [{ value: 'order', label: 'Ordered trim' }, { value: 'none', label: 'None' }],
         get: n => self<F>(n).corners?.multi ?? 'none', set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, multi: v as 'order' | 'none' } }); },
       });
       out.push({
-        kind: 'choice', key: 'tee', label: 'T-joints', options: [{ value: 'butt', label: 'Butt' }, { value: 'cope', label: 'Cope' }, { value: 'none', label: 'None (overlap)' }],
+        kind: 'choice', key: 'tee', label: 'T-joints', options: [{ value: 'butt', label: 'Butt' }, { value: 'cope', label: 'Cope' }, { value: 'none', label: 'None' }],
         get: n => self<F>(n).corners?.tee ?? 'none', set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, tee: v as 'butt' | 'cope' | 'none' } }); },
       });
       number('gap', 'Weld end gap', 'mm', (n, ctx) => ctx.num((n as F).corners?.gap ?? 0), (n, v) => {
@@ -333,7 +333,7 @@ export function editFieldsMechanical(
         const meet = gs.flatMap((g, k) => (Array.isArray(g) ? g[0] === p || g[1] === p : 'from' in g && (g.from === p || g.to === p)) ? [k] : []);
         if (!meet.length || meet.length > 2) return;
         const through = meet.length === 2 ? meet : gs.map((_, k) => k).filter(k => !meet.includes(k));
-        const options = [{ value: 'default', label: 'As the frame' }, { value: 'mitre', label: 'Mitre' }, ...through.map(k => ({ value: `butt:${k}`, label: `Butt, member ${k + 1} through` })), ...through.map(k => ({ value: `cope:${k}`, label: `Cope, member ${k + 1} through` })), { value: 'none', label: 'None (overlap)' }];
+        const options = [{ value: 'default', label: 'As the frame' }, { value: 'mitre', label: 'Mitre' }, ...through.map(k => ({ value: `butt:${k}`, label: `Butt, member ${k + 1} through` })), ...through.map(k => ({ value: `cope:${k}`, label: `Cope, member ${k + 1} through` })), { value: 'none', label: 'None' }];
         out.push({
           kind: 'choice', key: `corner${p}`, label: `Corner at point ${p + 1}`, options,
           get: n => { const e = self<F>(n).corners?.at?.find(x => x.point === p); return !e ? 'default' : e.kind === 'butt' || e.kind === 'cope' ? `${e.kind}:${e.through ?? through[0]}` : e.kind; },
