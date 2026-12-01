@@ -4,14 +4,24 @@ import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.
 import { validateCurve, validateSurface } from '../core/math.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { splitSurfaceAtParameter } from '../nurbs/surfaces/surface-parameter-split.js';
-import type { CadPartErrorCode, Part } from '../part/part-model.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { composeCylindricalWrapCurve, isCylindricalWrapCurveError } from './cylindrical-wrap-curve.js';
 import type { CylindricalWrapReport } from './cylindrical-wrap-feature.js';
 import type { FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
 
-type Fail = (code: CadPartErrorCode, detail: string) => never;
+type GeneralWrapErrorCode = 'INPUT' | 'CAPABILITY' | 'GEOMETRY';
+type Fail = (code: GeneralWrapErrorCode, detail: string) => never;
+interface GeneralWrapSourcePart {
+  readonly solid: { readonly kind: 'upright'; readonly solid: PrismaticSolid } | { readonly kind: 'brep'; readonly brep: Brep };
+  readonly brep?: Brep;
+}
+export interface GeneralWrapResultPart {
+  readonly solid: { readonly kind: 'brep'; readonly brep: Brep };
+  readonly brep: Brep;
+  readonly mass: (density: number) => MassProperties;
+  readonly cylindricalWrap: CylindricalWrapReport;
+}
 type UV = readonly [number, number];
 type MutableCoedge = { -readonly [K in keyof BrepCoedge]: BrepCoedge[K] };
 interface Use { readonly edge: string; readonly sense: 'forward' | 'reversed'; readonly pcurve: Curve }
@@ -50,7 +60,7 @@ function finite(value: unknown, fail: Fail): number {
 }
 
 /** Check whether a Part is an origin-centered cylinder with height === radius (uses the exact factor-2 proof path). */
-export function isOriginFactorTwoCandidate(source: Part, height: number): boolean {
+export function isOriginFactorTwoCandidate(source: GeneralWrapSourcePart, height: number): boolean {
   if (source.solid.kind !== 'upright') return false;
   const solid = source.solid.solid;
   if (solid.kind !== 'prismatic-solid' || solid.slabs.length !== 1) return false;
@@ -62,7 +72,7 @@ export function isOriginFactorTwoCandidate(source: Part, height: number): boolea
     && a.r === b.r && a.r === height;
 }
 
-function extractGeneralSource(source: Part, id: string, fail: Fail): GeneralCylinderSource {
+function extractGeneralSource(source: GeneralWrapSourcePart, id: string, fail: Fail): GeneralCylinderSource {
   if (source.solid.kind !== 'upright') fail('CAPABILITY', 'cylindrical wrap: only an unchanged native upright source is supported');
   const solid = structuredClone(source.solid.solid);
   if (solid.kind !== 'prismatic-solid' || solid.slabs.length !== 1) fail('CAPABILITY', 'cylindrical wrap: one upright cylindrical slab is required');
@@ -198,8 +208,8 @@ function analyticWrapMass(
 
 /** General off-axis and arbitrary-height cylindrical wrap builder with strict B-rep validation and exact closed-form mass. */
 export function buildGeneralCylindricalWrap(
-  source: Part, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail,
-): Part {
+  source: GeneralWrapSourcePart, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail,
+): GeneralWrapResultPart {
   if (typeof id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,23}$/.test(id)) {
     fail('INPUT', 'cylindrical wrap: an assembly identifier of at most 24 characters is required');
   }
