@@ -8,7 +8,7 @@ import { indexOpenBodyGenus, openBodyGenus } from './brep-open-genus-internal.js
 //
 // Records live in flat id-keyed arrays so a B-rep is plain JSON. Tolerances are per entity
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
-import { curveDomain, surfaceDomain, validateCurve, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
+import { curveDomain, surfaceDomain, validateCurve, validateSurface, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { cross, dist as distance, dot } from '../core/vec3.js';
@@ -105,26 +105,65 @@ function surfaceNormalAtCentreWith(surface: Surface, evInto: (u: number, v: numb
   const vx = _bcP2[0] - _bcP3[0], vy = _bcP2[1] - _bcP3[1], vz = _bcP2[2] - _bcP3[2];
   return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
 }
+function bilinearPlaneNormal(s: Surface): Point | null {
+  if (s.degreeU !== 1 || s.degreeV !== 1) return null;
+  const cp = s.controlPoints;
+  if (cp.length !== 2 || cp[0].length !== 2) return null;
+  const w = s.weights;
+  if (w[0][0] !== 1 || w[0][1] !== 1 || w[1][0] !== 1 || w[1][1] !== 1) return null;
+  const p00 = cp[0][0], p01 = cp[0][1], p10 = cp[1][0], p11 = cp[1][1];
+  const ux = (p10[0] - p00[0]) + (p11[0] - p01[0]);
+  const uy = (p10[1] - p00[1]) + (p11[1] - p01[1]);
+  const uz = (p10[2] - p00[2]) + (p11[2] - p01[2]);
+  const vx = (p01[0] - p00[0]) + (p11[0] - p10[0]);
+  const vy = (p01[1] - p00[1]) + (p11[1] - p10[1]);
+  const vz = (p01[2] - p00[2]) + (p11[2] - p10[2]);
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  if (!(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz))) return null;
+  return [nx, ny, nz];
+}
 /** Vector area (½∮ p × dp) of a loop of directed curve uses: straight and polyline uses by their corners, others sampled 16 times. */
 export function loopVectorArea(uses: readonly { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[]): Point {
   return loopVectorAreaWith(uses);
 }
 function loopVectorAreaWith(uses: readonly { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[], evCache?: Map<Curve, (t: number) => Point>): Point {
-  const ring: Point[] = [];
-  for (const u of uses) {
+  let first: Point | null = null, prev: Point | null = null;
+  let ax = 0, ay = 0, az = 0;
+  for (let ui = 0; ui < uses.length; ui++) {
+    const u = uses[ui];
     // (A straight or polyline edge: its own corners, exactly; a curve sampled 16 times.)
-    if (u.curve.degree === 1) { const p = u.curve.controlPoints, n = p.length; for (let k = 0; k + 1 < n; k++) ring.push(p[u.sense === 'forward' ? k : n - 1 - k] as Point); continue; }
+    if (u.curve.degree === 1) {
+      const p = u.curve.controlPoints, n = p.length, fwd = u.sense === 'forward';
+      for (let k = 0; k + 1 < n; k++) {
+        const q = p[fwd ? k : n - 1 - k] as Point;
+        if (prev === null) { first = q; prev = q; }
+        else {
+          ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
+          ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
+          az += (prev[0] * q[1] - prev[1] * q[0]) / 2;
+          prev = q;
+        }
+      }
+      continue;
+    }
     let ev = evCache?.get(u.curve);
     if (!ev) { ev = curveEvaluator(u.curve); evCache?.set(u.curve, ev); }
-    const t0 = u.curve.knots[u.curve.degree], t1 = u.curve.knots[u.curve.controlPoints.length];
-    for (let k = 0; k < 16; k++) { const f = k / 16; ring.push(ev(u.sense === 'forward' ? t0 + (t1 - t0) * f : t1 - (t1 - t0) * f)); }
+    const t0 = u.curve.knots[u.curve.degree], t1 = u.curve.knots[u.curve.controlPoints.length], fwd = u.sense === 'forward';
+    for (let k = 0; k < 16; k++) {
+      const f = k / 16, q = ev(fwd ? t0 + (t1 - t0) * f : t1 - (t1 - t0) * f);
+      if (prev === null) { first = q; prev = q; }
+      else {
+        ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
+        ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
+        az += (prev[0] * q[1] - prev[1] * q[0]) / 2;
+        prev = q;
+      }
+    }
   }
-  let ax = 0, ay = 0, az = 0;
-  for (let i = 0; i < ring.length; i++) {
-    const p = ring[i], q = ring[i + 1 === ring.length ? 0 : i + 1];
-    ax += (p[1] * q[2] - p[2] * q[1]) / 2;
-    ay += (p[2] * q[0] - p[0] * q[2]) / 2;
-    az += (p[0] * q[1] - p[1] * q[0]) / 2;
+  if (prev !== null && first !== null) {
+    ax += (prev[1] * first[2] - prev[2] * first[1]) / 2;
+    ay += (prev[2] * first[0] - prev[0] * first[2]) / 2;
+    az += (prev[0] * first[1] - prev[1] * first[0]) / 2;
   }
   return [ax, ay, az];
 }
@@ -261,48 +300,76 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     if (!ev) { ev = curveEvaluator(C); curveEvCache.set(C, ev); }
     return ev;
   };
-  for (const f of brep.faces) {
+  const validSurfaces = new Set<Surface>();
+  const outerLoopByFace = new Map<string, BrepLoop>();
+  for (let fi = 0; fi < brep.faces.length; fi++) {
+    const f = brep.faces[fi];
     need(shells, f.shell, `face ${f.id}`);
     if (f.surface.kind === 'facets') { const why = facetPatchProblem(f.surface); if (why) add('geometry', `face ${f.id} facets: ${why}`); }
-    else try { getSurfEv(f.surface); } catch (e) { add('geometry', `face ${f.id} surface: ${(e as Error).message}`); }
+    else if (!validSurfaces.has(f.surface)) {
+      try { validateSurface(f.surface); validSurfaces.add(f.surface); } catch (e) { add('geometry', `face ${f.id} surface: ${(e as Error).message}`); }
+    }
     if (f.analytic !== undefined) { const why = validateAnalyticDescriptor(f.analytic); if (why) add('geometry', `face ${f.id} analytic: ${why}`); }
-    if (f.loops.filter(l => loops.get(l)?.kind === 'outer').length !== 1) add('topology', `face ${f.id} needs exactly one outer loop`);
-    for (const l of f.loops) { const loop = need(loops, l, `face ${f.id}`); if (loop && loop.face !== f.id) add('reference', `loop ${l} does not point back to face ${f.id}`); }
+    let outerCount = 0;
+    let firstOuter: BrepLoop | undefined;
+    for (let li = 0; li < f.loops.length; li++) {
+      const l = f.loops[li];
+      const loop = need(loops, l, `face ${f.id}`);
+      if (loop) {
+        if (loop.kind === 'outer') { outerCount++; if (!firstOuter) firstOuter = loop; }
+        if (loop.face !== f.id) add('reference', `loop ${l} does not point back to face ${f.id}`);
+      }
+    }
+    if (outerCount !== 1) add('topology', `face ${f.id} needs exactly one outer loop`);
+    if (firstOuter) outerLoopByFace.set(f.id, firstOuter);
   }
-  for (const e of brep.edges) {
+  for (let ei = 0; ei < brep.edges.length; ei++) {
+    const e = brep.edges[ei];
     try { validateCurve(e.curve); } catch (err) { add('geometry', `edge ${e.id} curve: ${(err as Error).message}`); continue; }
     const v0 = need(vertices, e.vertices[0], `edge ${e.id}`), v1 = need(vertices, e.vertices[1], `edge ${e.id}`);
     const cp = e.curve.controlPoints, w = e.curve.weights, last = cp.length - 1;
     const t0 = e.curve.knots[e.curve.degree], t1 = e.curve.knots[cp.length];
     if (v0) {
       const p0 = w[0] === 1 ? cp[0] : getCurveEv(e.curve)(t0);
-      const gap = distance(p0, v0.point); maximumVertexGap = Math.max(maximumVertexGap, gap);
+      const gap = distance(p0, v0.point); if (gap > maximumVertexGap) maximumVertexGap = gap;
       if (gap > Math.max(v0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v0.id}`);
     }
     if (v1) {
       const p1 = w[last] === 1 ? cp[last] : getCurveEv(e.curve)(t1);
-      const gap = distance(p1, v1.point); maximumVertexGap = Math.max(maximumVertexGap, gap);
+      const gap = distance(p1, v1.point); if (gap > maximumVertexGap) maximumVertexGap = gap;
       if (gap > Math.max(v1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v1.id}`);
     }
   }
 
   // Loops: coedges form one next/prev cycle in listed order, and consecutive coedges share a vertex.
-  for (const l of brep.loops) {
+  for (let li = 0; li < brep.loops.length; li++) {
+    const l = brep.loops[li];
     need(faces, l.face, `loop ${l.id}`);
-    if (l.coedges.length === 0) { add('topology', `loop ${l.id} is empty`); continue; }
-    l.coedges.forEach((c, i) => {
-      const ce = need(coedges, c, `loop ${l.id}`), following = l.coedges[(i + 1) % l.coedges.length];
-      if (!ce || !edges.has(ce.edge)) return;
+    const lc = l.coedges, n = lc.length;
+    if (n === 0) { add('topology', `loop ${l.id} is empty`); continue; }
+    for (let i = 0; i < n; i++) {
+      const c = lc[i], ce = need(coedges, c, `loop ${l.id}`), following = lc[i + 1 < n ? i + 1 : 0];
+      if (!ce) continue;
+      const e = edges.get(ce.edge);
+      if (!e) continue;
       if (ce.loop !== l.id) add('reference', `coedge ${c} does not point back to loop ${l.id}`);
-      if (ce.next !== following || coedges.get(following)?.prev !== c) add('topology', `loop ${l.id}: next/prev of ${c} disagree with the loop order`);
       const nextCoedge = coedges.get(following);
-      if (nextCoedge && edges.has(nextCoedge.edge) && coedgeVertices(brep, ce, edges)[1] !== coedgeVertices(brep, nextCoedge, edges)[0]) add('topology', `loop ${l.id}: ${c} does not end where ${following} starts`);
-    });
+      if (ce.next !== following || nextCoedge?.prev !== c) add('topology', `loop ${l.id}: next/prev of ${c} disagree with the loop order`);
+      if (nextCoedge) {
+        const nextEdge = edges.get(nextCoedge.edge);
+        if (nextEdge) {
+          const ceEnd = ce.sense === 'forward' ? e.vertices[1] : e.vertices[0];
+          const nextStart = nextCoedge.sense === 'forward' ? nextEdge.vertices[0] : nextEdge.vertices[1];
+          if (ceEnd !== nextStart) add('topology', `loop ${l.id}: ${c} does not end where ${following} starts`);
+        }
+      }
+    }
   }
 
   // Twins and manifold edges: in a closed shell every edge has exactly two coedges, mutual twins, opposite senses.
   const usesOfEdge = new Map<string, BrepCoedge[]>();
-  for (const c of brep.coedges) {
+  for (let ci = 0; ci < brep.coedges.length; ci++) {
+    const c = brep.coedges[ci];
     if (!need(edges, c.edge, `coedge ${c.id}`)) continue;
     need(loops, c.loop, `coedge ${c.id}`);
     let list = usesOfEdge.get(c.edge);
@@ -314,27 +381,37 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     }
   }
   const shellOfCoedge = (c: BrepCoedge) => faces.get(loops.get(c.loop)?.face ?? '')?.shell;
-  for (const e of brep.edges) {
-    const uses = usesOfEdge.get(e.id) ?? [], closed = uses.length > 0 && shells.get(shellOfCoedge(uses[0]) ?? '')?.closed;
-    if (closed && uses.length !== 2) add('topology', `edge ${e.id} has ${uses.length} uses in a closed shell (needs 2)`);
-    if (uses.length === 0) add('topology', `edge ${e.id} is unused`);
+  for (let ei = 0; ei < brep.edges.length; ei++) {
+    const e = brep.edges[ei];
+    const uses = usesOfEdge.get(e.id), len = uses ? uses.length : 0;
+    const closed = len > 0 && shells.get(shellOfCoedge(uses![0]) ?? '')?.closed;
+    if (closed && len !== 2) add('topology', `edge ${e.id} has ${len} uses in a closed shell (needs 2)`);
+    if (len === 0) add('topology', `edge ${e.id} is unused`);
   }
 
   // Vertex links: around every vertex of a closed shell, twin(prev(c)) walks one single cycle.
   const endingAt = new Map<string, BrepCoedge[]>();
-  for (const c of brep.coedges) if (edges.has(c.edge)) {
-    const end = coedgeVertices(brep, c, edges)[1];
+  for (let ci = 0; ci < brep.coedges.length; ci++) {
+    const c = brep.coedges[ci], e = edges.get(c.edge);
+    if (!e) continue;
+    const end = c.sense === 'forward' ? e.vertices[1] : e.vertices[0];
     let list = endingAt.get(end);
     if (!list) endingAt.set(end, list = []);
     list.push(c);
   }
+  const seenLink = new Set<string>();
   for (const [v, list] of endingAt) {
     if (!shells.get(shellOfCoedge(list[0]) ?? '')?.closed) continue;
-    const seen = new Set<string>(); let c: BrepCoedge | undefined = list[0];
-    while (c && !seen.has(c.id) && seen.size <= list.length) { seen.add(c.id); const out = coedges.get(c.next); c = out?.twin ? coedges.get(out.twin) : undefined; }
+    seenLink.clear();
+    let c: BrepCoedge | undefined = list[0];
+    while (c && !seenLink.has(c.id) && seenLink.size <= list.length) { seenLink.add(c.id); const out = coedges.get(c.next); c = out?.twin ? coedges.get(out.twin) : undefined; }
     // (The walk may run on past this vertex's coedges on a broken B-rep, one step beyond the count to show it: the
     // message counts only this vertex's own.)
-    if (seen.size !== list.length) add('topology', `vertex ${v} is not manifold (${list.filter(x => seen.has(x.id)).length} of ${list.length} incoming coedges in one cycle)`);
+    if (seenLink.size !== list.length) {
+      let count = 0;
+      for (let i = 0; i < list.length; i++) if (seenLink.has(list[i].id)) count++;
+      add('topology', `vertex ${v} is not manifold (${count} of ${list.length} incoming coedges in one cycle)`);
+    }
   }
 
   // Pcurves: S(pcurve(t)) lies on the edge curve at the same parameter.
@@ -421,34 +498,84 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       if (Math.hypot(B[0] - s * A[0], B[1] - s * A[1], B[2] - s * A[2]) > 1e-9 * size * size * Math.max(1, f.surface.indices.length / 3) ** 0.5) add('orientation', `face ${f.id}: its boundary does not run round its facets`);
       continue;
     }
-    const outer = loops.get(f.loops.find(l => loops.get(l)?.kind === 'outer') ?? '');
+    const outer = outerLoopByFace.get(f.id);
     if (!outer) continue;
-    const uses = outer.coedges.map(c => coedges.get(c)).filter((c): c is BrepCoedge => !!c && edges.has(c.edge)).map(c => ({ curve: edges.get(c.edge)!.curve, sense: c.sense }));
-    if (uses.length !== outer.coedges.length) continue;
-    const surf = f.surface as Surface, surfEv = surfEvCache.get(surf);
-    if (!surfEv) continue;
-    const area = loopVectorAreaWith(uses, curveEvCache), size = Math.hypot(...area), normal = surfaceNormalAtCentreWith(surf, surfEv);
-    let extent = 0; for (const u of uses) for (const p of u.curve.controlPoints) extent = Math.max(extent, ...p.map(Math.abs));
-    if (size <= 1e-6 * Math.max(1, extent) ** 2 || Math.hypot(...normal) === 0) continue;
+    const surf = f.surface as Surface;
+    if (!validSurfaces.has(surf)) continue;
+    const oc = outer.coedges;
+    const uses: { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[] = [];
+    let validUses = true, extent = 0;
+    for (let ci = 0; ci < oc.length; ci++) {
+      const ce = coedges.get(oc[ci]);
+      const e = ce ? edges.get(ce.edge) : undefined;
+      if (!ce || !e) { validUses = false; break; }
+      uses.push({ curve: e.curve, sense: ce.sense });
+      const pts = e.curve.controlPoints;
+      for (let pi = 0; pi < pts.length; pi++) {
+        const p = pts[pi];
+        const ax = Math.abs(p[0]), ay = Math.abs(p[1]), az = Math.abs(p[2]);
+        if (ax > extent) extent = ax;
+        if (ay > extent) extent = ay;
+        if (az > extent) extent = az;
+      }
+    }
+    if (!validUses) continue;
+    const area = loopVectorAreaWith(uses, curveEvCache), size = Math.hypot(area[0], area[1], area[2]);
+    const normal = bilinearPlaneNormal(surf) ?? surfaceNormalAtCentreWith(surf, getSurfEv(surf));
+    if (size <= 1e-6 * Math.max(1, extent) ** 2 || Math.hypot(normal[0], normal[1], normal[2]) === 0) continue;
     const disagree = dot(area, normal) * (f.sense === 'forward' ? 1 : -1) < 0;
+    const isPlanar = planarSurface(surf);
     let reach = 0;
-    if (disagree || !planarSurface(surf)) { for (const c of outer.coedges) reach = Math.max(reach, edges.get(coedges.get(c)!.edge)!.tolerance); reach = Math.max(100 * reach, 1e-6 * Math.max(1, extent)); }
-    const winds = disagree || (!planarSurface(surf) && wrapsWithoutPolesWith(surf, reach, surfEv)) ? loopWindsInDomain(surf, uses, reach) : undefined;
+    if (disagree || !isPlanar) {
+      for (let ci = 0; ci < oc.length; ci++) {
+        const tol = edges.get(coedges.get(oc[ci])!.edge)!.tolerance;
+        if (tol > reach) reach = tol;
+      }
+      reach = Math.max(100 * reach, 1e-6 * Math.max(1, extent));
+    }
+    const winds = disagree || (!isPlanar && wrapsWithoutPolesWith(surf, reach, getSurfEv(surf))) ? loopWindsInDomain(surf, uses, reach) : undefined;
     if (winds === undefined ? disagree : winds !== (f.sense === 'forward')) add('orientation', `face ${f.id} sense disagrees with its outer loop`);
   }
 
   // Euler–Poincaré per body.
   let openGenusIndex: ReturnType<typeof indexOpenBodyGenus> | undefined;
-  const topology: BrepBodyTopology[] = brep.bodies.map(b => {
-    const bodyShells = b.shells.map(s => shells.get(s)).filter((s): s is BrepShell => !!s), bodyFaces = bodyShells.flatMap(s => s.faces.map(f => faces.get(f)).filter((f): f is BrepFace => !!f));
-    const bodyLoops = bodyFaces.flatMap(f => f.loops), bodyCoedges = bodyLoops.flatMap(l => loops.get(l)?.coedges ?? []).map(c => coedges.get(c)).filter((c): c is BrepCoedge => !!c);
-    const bodyEdges = new Set(bodyCoedges.map(c => c.edge)), bodyVertices = new Set([...bodyEdges].flatMap(e => edges.get(e)?.vertices ?? []));
-    const V = bodyVertices.size, E = bodyEdges.size, F = bodyFaces.length, L = bodyLoops.length, S = bodyShells.length;
-    const closedGenus = S - (V - E + F - (L - F)) / 2, closed = bodyShells.every(s => s.closed);
+  const topology: BrepBodyTopology[] = new Array(brep.bodies.length);
+  for (let bi = 0; bi < brep.bodies.length; bi++) {
+    const b = brep.bodies[bi];
+    let F = 0, L = 0, S = 0, closed = true;
+    const bodyEdges = new Set<string>(), bodyVertices = new Set<string>();
+    for (let si = 0; si < b.shells.length; si++) {
+      const sh = shells.get(b.shells[si]);
+      if (!sh) continue;
+      S++;
+      if (!sh.closed) closed = false;
+      for (let fi = 0; fi < sh.faces.length; fi++) {
+        const f = faces.get(sh.faces[fi]);
+        if (!f) continue;
+        F++;
+        L += f.loops.length;
+        for (let li = 0; li < f.loops.length; li++) {
+          const lp = loops.get(f.loops[li]);
+          if (!lp) continue;
+          const lc = lp.coedges;
+          for (let ci = 0; ci < lc.length; ci++) {
+            const ce = coedges.get(lc[ci]);
+            if (!ce) continue;
+            if (!bodyEdges.has(ce.edge)) {
+              bodyEdges.add(ce.edge);
+              const e = edges.get(ce.edge);
+              if (e) { bodyVertices.add(e.vertices[0]); bodyVertices.add(e.vertices[1]); }
+            }
+          }
+        }
+      }
+    }
+    const V = bodyVertices.size, E = bodyEdges.size;
+    const closedGenus = S - (V - E + F - (L - F)) / 2;
     if (b.kind === 'solid' && closed && !(Number.isInteger(closedGenus) && closedGenus >= 0)) add('topology', `body ${b.id} fails Euler–Poincaré (V ${V}, E ${E}, F ${F}, L ${L}, S ${S})`);
     const genus = closed ? closedGenus : openBodyGenus(b, openGenusIndex ??= indexOpenBodyGenus(brep, { shells, faces, loops, coedges, edges, vertices, usesOfEdge, endingAt }));
-    return { body: b.id, vertices: V, edges: E, faces: F, loops: L, shells: S, genus };
-  });
+    topology[bi] = { body: b.id, vertices: V, edges: E, faces: F, loops: L, shells: S, genus };
+  }
 
   let maximumEdgeSurfaceGapMM = 0;
   if (options.strict) {
