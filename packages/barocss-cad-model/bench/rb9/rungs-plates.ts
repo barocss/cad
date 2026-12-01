@@ -5,14 +5,14 @@
 // material and wall are not judged).
 // 7, a lap joint: two plates mated, their clearance holes on one pattern and coaxial (exact axes), every hole ≥ 1.5 Ø from
 // its plate's edges (the brief's rule), no interference; the bolt itself waits for R12c's fasteners.
-import { treeOfDoc } from '../chat/robot';
-import type { BodyResult } from '../engine/evaluate';
-import { assemblyBodies, checkAssembly } from '../team/assembly';
+import { treeOfDoc } from '../../src/chat/robot';
+import type { BodyResult } from '../../src/engine/evaluate';
+import { assemblyBodies, checkAssembly } from '../../src/team/assembly';
 import type { Call, Outcome, Params, Rung } from './core';
 import { axisDistance, boxIs, cylindersOf, holds, near, parallel, volumeOf } from './measure';
-import { boundsOf } from '../engine/bounds';
-import { machinability } from '../machining/report';
-import { processProfile } from '../library/materials';
+import { boundsOf } from '../../src/engine/bounds';
+import { machinability } from '../../src/machining/report';
+import { processProfile } from '../../src/library/materials';
 
 const num = (p: Params, k: string) => p[k] as number;
 const cmd = (command: string, values: Record<string, unknown>, sel: Record<string, unknown> = {}): Call => ({ tool: 'run_command', args: { command, values, ...sel } });

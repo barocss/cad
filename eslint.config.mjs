@@ -1,6 +1,7 @@
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
 import globals from 'globals'
+import { createEslintPlugin as createCadModelImportsGuard } from './packages/barocss-cad-model/scripts/cad-model-imports-guard.mjs'
 
 export default tseslint.config(
   js.configs.recommended,
@@ -39,6 +40,17 @@ export default tseslint.config(
       'no-restricted-imports': ['error', { patterns: [
         { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: 'The kernel (@barocss/cad) imports nothing of the model above it.' },
       ] }],
+    },
+  },
+  // barocss/cad#906: enforce curated `@barocss/cad-model` domain entrypoints for all new imports in `apps/*`
+  // while grandfathering legacy deep imports tracked in `packages/barocss-cad-model/scripts/deep-imports-ratchet.json`.
+  {
+    files: ['apps/**/*.{ts,tsx,js,mjs,cjs}'],
+    plugins: {
+      'cad-model': createCadModelImportsGuard(),
+    },
+    rules: {
+      'cad-model/no-new-deep-imports': 'error',
     },
   },
   // P4 (2026-10-27, apps/cad-studio/handover/notes/research-js-perf-review-2026-10-27.md): in the kernel's hot folders a

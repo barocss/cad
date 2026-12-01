@@ -2,11 +2,11 @@
 // a straight slide, the part on a prismatic dummy joint and the other fixed, both children of one still link (so RM6 checks
 // the pair: parent and child it skips). RM6's conservative advancement sweeps the slide, certified between its samples,
 // until contact or until the part has passed the other's box. A clear sweep means the part escapes that way.
-import type { BodyResult } from '../engine/evaluate';
-import type { Joint, JointTree } from '../robot/joints';
+import type { BodyResult } from '../../src/engine/evaluate';
+import type { Joint, JointTree } from '../../src/robot/joints';
 import { convexHull } from '@barocss/cad';
-import { sweepPath, type SweepLink } from '../robot/sweep';
-import { boundsOf } from '../engine/bounds';
+import { sweepPath, type SweepLink } from '../../src/robot/sweep';
+import { boundsOf } from '../../src/engine/bounds';
 
 export const DIRECTIONS: readonly [string, [number, number, number]][] = [['+x', [1, 0, 0]], ['-x', [-1, 0, 0]], ['+y', [0, 1, 0]], ['-y', [0, -1, 0]], ['+z', [0, 0, 1]], ['-z', [0, 0, -1]]];
 export interface Escape { direction: string; /** False when `exhausted`: the sweep is not certified either way (#2229). */ captive: boolean; /** The sweep ran out of its sample budget at this fraction of the travel: neither captive nor escaping. */ exhausted?: { s: number };  /** How far it slid before contact (mm); the full travel when it escapes. */ travel: number; samples: number }

@@ -3,10 +3,10 @@
 // Green's theorem on those loops (the kernel's polygonSectionProperties, K5) — no handbook section table. Straight edges only: a curved boundary is refused (the
 // beam rung's sections are polygons; a curved one would need its arcs' exact moments).
 import { polygonSectionProperties } from '@barocss/cad';
-import { withNode, type StudioDoc } from '../engine/doc';
-import type { BodyResult } from '../engine/evaluate';
-import { bodyKeyFor } from '../engine/ids';
-import { refOf } from '../app/bodyRef';
+import { withNode, type StudioDoc } from '../../src/engine/doc';
+import type { BodyResult } from '../../src/engine/evaluate';
+import { bodyKeyFor } from '../../src/engine/ids';
+import { refOf } from '../../src/app/bodyRef';
 import type { Evaluate } from './core';
 
 /** A section across x in the (y, z) plane: second moments about its own centroid; c the farthest fibre in z. */

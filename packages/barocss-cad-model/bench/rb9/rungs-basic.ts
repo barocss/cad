@@ -1,8 +1,8 @@
 // RB9 rungs 1, 2, 3 and 13 (O70): a block with a hole, a washer, a printed phone stand, a product from a brief (a knob on
 // a D-shaft, a wall hook). Each: its sampled space, the brief in words, the ideal agent's calls, the hidden checker by
 // closed forms and exact faces, and mutants that each must fail a named predicate.
-import { readBrief, briefGaps } from '../chat/brief';
-import { processProfile } from '../library/materials';
+import { readBrief, briefGaps } from '../../src/chat/brief';
+import { processProfile } from '../../src/library/materials';
 import type { Call, Mutant, Outcome, Params, Rung } from './core';
 import { axisDistance, boxIs, cylindersOf, distinctCylinders, holds, near, parallel, studioChecks, volumeOf } from './measure';
 

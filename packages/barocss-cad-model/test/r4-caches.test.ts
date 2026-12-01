@@ -6,7 +6,7 @@ import { brepsFor, evaluateDoc, forgetPlacedOutputs, exportStudioStep } from '..
 import { readStudioFile } from '../src/engine/container';
 import type { PartInstance, StudioDoc } from '../src/engine/doc';
 import { emptyDoc } from '../src/engine/doc';
-import { build } from '../src/rb9/core';
+import { build } from '../bench/rb9/core';
 
 // R4 C4's rule (#2188 M1): a cache is checked against a full re-evaluation on the same fixtures. exportStudioStep and brepsFor
 // now build each placed copy through its last snapshot (the kernel's withDocument); here every export with the kept

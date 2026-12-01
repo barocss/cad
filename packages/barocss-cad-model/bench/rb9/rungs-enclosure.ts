@@ -3,13 +3,13 @@
 // board's hole pattern, the board's component space as a keep-out checked by the studio's own keep-out check, the vents
 // by the kernel's section through their wall, the wall by the FDM profile's minimum.
 import { meshClearance } from '@barocss/cad';
-import { dispatchTool, type ChatState } from '../chat/tools';
-import { processProfile } from '../library/materials';
+import { dispatchTool, type ChatState } from '../../src/chat/tools';
+import { processProfile } from '../../src/library/materials';
 import type { Call, Evaluate, Outcome, Params, Rung } from './core';
 import { axisDistance, boxIs, cylindersOf, distinctCylinders, holds, parallel, planeFace, studioChecks } from './measure';
-import type { StudioDoc } from '../engine/doc';
-import type { BodyResult } from '../engine/evaluate';
-import type { ModelNode } from '../engine/doc';
+import type { StudioDoc } from '../../src/engine/doc';
+import type { BodyResult } from '../../src/engine/evaluate';
+import type { ModelNode } from '../../src/engine/doc';
 type LibraryNode = Extract<ModelNode, { kind: 'library' }>;
 
 const num = (p: Params, k: string) => p[k] as number;

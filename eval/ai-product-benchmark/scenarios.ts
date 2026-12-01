@@ -6,7 +6,7 @@ import { forwardKinematics } from '../../packages/barocss-cad-model/src/robot/fk
 import { jointSettingsOut } from '../../packages/barocss-cad-model/src/robot/units';
 import { printability } from '../../packages/barocss-cad-model/src/print/rules';
 import { massProperties, wallThickness } from '../../packages/barocss-cad-model/src/analysis/analysis';
-import { cylindersOf, distinctCylinders, parallel, axisDistance } from '../../packages/barocss-cad-model/src/rb9/measure';
+import { cylindersOf, distinctCylinders, parallel, axisDistance } from '../../packages/barocss-cad-model/bench/rb9/measure';
 import type { BodyResult } from '../../packages/barocss-cad-model/src/engine/evaluate';
 import {
   validate3mfExport,

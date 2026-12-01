@@ -14,7 +14,7 @@ import { checkMaxSamples, sweepLinks, sweepPath } from '../src/robot/sweep';
 import { sweepTimed } from '../src/robot/ccd';
 import { checkMotion, robotViewOf, sweepOf, treeOf } from '../src/robot/verbs';
 import { checkDesign } from '../src/robot/native/harness';
-import { captivity } from '../src/rb9/captive';
+import { captivity } from '../bench/rb9/captive';
 
 // #2229: a sweep that runs out of its sample budget is neither a contact nor clear. A 2R arm (rm/chain-2r) swings link b about
 // joint base~a past a grounded post whose face lies a known gap g beyond b's farthest point from the axis R (every point of b

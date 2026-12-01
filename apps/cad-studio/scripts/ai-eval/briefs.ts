@@ -1,5 +1,5 @@
 // The AI evaluation's brief ladder (2026-10-24): what a person would type, graded from one part to a product, each with
-// an oracle the agent never sees. Ten rungs are RB9's (packages/barocss-cad-model/src/rb9: their prompts and their
+// an oracle the agent never sees. Ten rungs are RB9's (packages/barocss-cad-model/bench/rb9: their prompts and their
 // hidden checkers, which RB9's mutants have shown to catch what they target), at one fixed parameter sample; the rest
 // are this ladder's own, for what RB9 does not reach: standard sizes from the person's files (the shipped sample rows,
 // rule (b)), gears, a SCARA, a saved motion, drawings, CAM, casting, STEP/3MF and the A9 product. Closed forms are
@@ -12,8 +12,8 @@ import { join, resolve } from 'node:path';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluatePart, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
-import { RUNGS } from '@barocss/cad-model/rb9/rungs';
-import { sample, type Rung } from '@barocss/cad-model/rb9/core';
+import { RUNGS } from '../../../../packages/barocss-cad-model/bench/rb9/rungs';
+import { sample, type Rung } from '../../../../packages/barocss-cad-model/bench/rb9/core';
 import { clearanceMap, applyFill, fillOverlap } from '@barocss/cad-model/team/clearanceMap';
 import type { CallRecord } from './codex';
 import { LONG_BRIEFS } from './long';

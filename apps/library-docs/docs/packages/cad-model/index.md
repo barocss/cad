@@ -14,7 +14,21 @@ It has no UI: no React, no DOM and no browser storage. An app, such as the studi
 
 ## Importing by path
 
-The package is public module by module. Import each module by its path; the package's own entry exports nothing.
+Prefer the curated domain entrypoints for new code:
+
+- `@barocss/cad-model/api`
+- `@barocss/cad-model/doc`
+- `@barocss/cad-model/engine`
+- `@barocss/cad-model/sketch`
+- `@barocss/cad-model/assembly`
+- `@barocss/cad-model/drawing`
+- `@barocss/cad-model/chat`
+- `@barocss/cad-model/versions`
+- `@barocss/cad-model/app`
+- `@barocss/cad-model/mfg`
+- `@barocss/cad-model/robot`
+
+Legacy per-file subpaths remain temporarily available during migration; the package's own root entry exports nothing.
 
 <<< @/../samples/cad-model.test.mjs#import
 
@@ -60,7 +74,6 @@ Shaping, kerning, bidi, normalization, general/curved face relief and text wrap 
 | `bom/` | The bill of materials |
 | `io/` | Output formats: the drawing's SVG, PDF and DXF, and a zip writer with no dependencies |
 | `util/` | Small shared helpers: unit factors, guards, ids, rounding, SHA-256 digests, the document revision |
-| `rb9/` | The AI scenario ladder: its rungs, a scripted agent, its measures and report |
 
 ## Drawing text layout
 
