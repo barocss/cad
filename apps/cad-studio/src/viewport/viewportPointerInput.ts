@@ -49,6 +49,7 @@ import { placedBoxSnapPoints, type PlacedBoxSnapPoint } from './placedBoxSnap';
 import type { PlacedSketchSnapInput, PlacedSketchSnapSource } from './placedSketchSnaps';
 import type { SectionCornerMesh } from './sectionEdgePick';
 import { pickVertex } from './vertexPick';
+import { raycastPlaceOnFaceViewport, type PlaceOnFaceViewportInput } from './placeOnFaceSurface';
 import type { CageOverlay, Spot, ToolView, ViewportTool } from './Viewport';
 
 export interface ViewportPointerProps {
@@ -81,6 +82,8 @@ export interface ViewportPointerProps {
   placing?: boolean;
   placeSkip?: ReadonlySet<string>;
   onSpot?(spot: Spot | null, done: boolean): void;
+  /** Place on Face / Drag-on-Surface real-time surface raycast controller (#1185). */
+  placeOnFace?: PlaceOnFaceViewportInput | null;
   /** A double-click on a body's face: pick the whole body; on an edge: its chain (`onPickChain`). */
   onPickBody?(body: number): void;
   onPickChain?(body: number, edge: number): void;
@@ -1135,6 +1138,23 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
       request(); return;
     }
+    if (propsRef.current.placeOnFace?.active && !d.mode) {
+      if (propsRef.current.placeOnFace.tracking) {
+        const { origin, dir } = camera.current.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+        const hit = raycastPlaceOnFaceViewport({
+          rayOrigin: origin,
+          rayDir: dir,
+          sourceBodies: propsRef.current.placeOnFace.sourceBodies,
+          hiddenBodyKeys: propsRef.current.placeOnFace.hiddenBodyKeys,
+          skipBodyKeys: propsRef.current.placeOnFace.skipBodyKeys,
+          skipInstanceIds: propsRef.current.placeOnFace.skipInstanceIds,
+          instances: rendererInstances.current?.instances,
+        });
+        propsRef.current.placeOnFace.onHover(hit);
+        propsRef.current.onCursor(hit?.point ?? null);
+      }
+      return;
+    }
     if (propsRef.current.placing && !d.mode) { propsRef.current.onSpot?.(spotAt(x, y, w, h), false); return; }
     const hit = pickAt(r, x, y), { face, edge } = hit;
     const prev = hover.current;
@@ -1238,6 +1258,20 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       finishFocusPick(point ? renderFocusDistance(camera.current, point) : null);
       if (canvas.current) canvas.current.style.cursor = '';
       request(); return;
+    }
+    if (propsRef.current.placeOnFace?.active) {
+      const { origin, dir } = camera.current.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+      const hit = raycastPlaceOnFaceViewport({
+        rayOrigin: origin,
+        rayDir: dir,
+        sourceBodies: propsRef.current.placeOnFace.sourceBodies,
+        hiddenBodyKeys: propsRef.current.placeOnFace.hiddenBodyKeys,
+        skipBodyKeys: propsRef.current.placeOnFace.skipBodyKeys,
+        skipInstanceIds: propsRef.current.placeOnFace.skipInstanceIds,
+        instances: rendererInstances.current?.instances,
+      });
+      propsRef.current.placeOnFace.onClick(hit);
+      return;
     }
     if (propsRef.current.placing) { propsRef.current.onSpot?.(spotAt(x, y, w, h), true); return; }
     // A cage being edited takes the click (a miss clears its selection; the body under it is not picked).
@@ -1449,6 +1483,11 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   };
 
   const onWheel = (e: WheelEvent<HTMLCanvasElement>) => {
+    if (propsRef.current.placeOnFace?.active && (e.altKey || e.shiftKey)) {
+      e.preventDefault();
+      propsRef.current.placeOnFace.onSpinWheel(e.deltaY > 0 ? -15 : 15);
+      return;
+    }
     propsRef.current.onHoverScalar?.(null);
     cancelDragTrim();
     pointCancelRef.current();

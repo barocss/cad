@@ -64,7 +64,7 @@ import { reviewedShellWallsProblem } from './reviewedShellWalls';
 // add_features, and moves with move or rotate, instead.)
 // (Loft, Thicken, Sew and Band Surface need picked-source contexts absent from these tool arguments.
 // Surface snapshots can be supplied as checked nodes through features.add or through the public Part API.)
-export const CHAT_COMMANDS = commands.filter(c => c.build && c.id !== 'loft' && c.id !== 'thicken' && c.id !== 'sew' && c.id !== 'band-surface').map(c => c.id);
+export const CHAT_COMMANDS = commands.filter(c => c.build && c.id !== 'loft' && c.id !== 'place-on-face' && c.id !== 'thicken' && c.id !== 'sew' && c.id !== 'band-surface').map(c => c.id);
 
 /** What each command needs selected and what its values mean. */
 export const COMMAND_DOCS: Record<string, { selection: string; values: Record<string, string> }> = {

@@ -61,6 +61,7 @@ import { useStoreValue } from '../state/valueStore';
 import type { OverlaidLine } from '../sketch/overlaidLines';
 import type { SketchOpenEnd } from '../sketch/openEnds';
 import { banding, cutting, picking, useViewportPointerInput, type ViewportHover, type ViewportPointerProps } from './viewportPointerInput';
+import type { PlaceOnFaceIndicator } from './placeOnFaceSurface';
 
 import type { SketchState } from '@barocss/cad-model/sketch/types';
 export type { SketchTool, SketchShape, SketchAnchor, SketchState, Make } from '@barocss/cad-model/sketch/types';
@@ -155,6 +156,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   hoverBody?: number | null;
   /** Read-only accepted base-part COM; SVG display only, not a pick/snap target. */
   centreOfMass?: Vec3 | null;
+  /** Place on Face surface contact point + outward normal indicator (#1185). */
+  placeOnFaceIndicator?: PlaceOnFaceIndicator | null;
   /** A measured distance: a dimension line between the closest points. */
   measureLine?: { a: Vec3; b: Vec3; label: string } | null;
   /** The robot's tool and sensor frames at the pose shown (G13): a triad each — X red, Y green, Z blue — and its name.
@@ -1013,6 +1016,27 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         <path d={`M${p[0]-10},${p[1]}h20M${p[0]},${p[1]-10}v20`} stroke="#ffc247" strokeWidth={2}/>
         <text x={p[0]+12} y={p[1]-10} fill="white" stroke="#191919" strokeWidth={3} paintOrder="stroke" fontSize={12}>COM · accepted</text>
       </g>);
+    }
+    if (props.placeOnFaceIndicator) {
+      const ind = props.placeOnFaceIndicator;
+      const tipLen = Math.max(8, Math.min(28, cam.distance * 0.08));
+      const tip: Vec3 = [ind.point[0] + ind.normal[0] * tipLen, ind.point[1] + ind.normal[1] * tipLen, ind.point[2] + ind.normal[2] * tipLen];
+      const tanTip: Vec3 = [ind.point[0] + ind.tangent[0] * (tipLen * 0.55), ind.point[1] + ind.tangent[1] * (tipLen * 0.55), ind.point[2] + ind.tangent[2] * (tipLen * 0.55)];
+      const seg = projectOverlaySegment(cam, ind.point, tip, w, h);
+      const tSeg = projectOverlaySegment(cam, ind.point, tanTip, w, h);
+      if (seg) {
+        const [p0, p1] = seg;
+        const accent = ind.tracking ? '#38bdf8' : '#34d399';
+        items.push(
+          <g key="place-on-face-indicator" aria-label="Place on face target normal" data-place-on-face-target="true" pointerEvents="none">
+            {tSeg && <line x1={tSeg[0][0]} y1={tSeg[0][1]} x2={tSeg[1][0]} y2={tSeg[1][1]} stroke="#f59e0b" strokeWidth={2} strokeDasharray="3 2" />}
+            <line x1={p0[0]} y1={p0[1]} x2={p1[0]} y2={p1[1]} stroke="#0f172a" strokeWidth={5} strokeLinecap="round" />
+            <line x1={p0[0]} y1={p0[1]} x2={p1[0]} y2={p1[1]} stroke={accent} strokeWidth={2.5} strokeLinecap="round" />
+            <circle cx={p0[0]} cy={p0[1]} r={5} fill={accent} stroke="#0f172a" strokeWidth={2} />
+            <circle cx={p1[0]} cy={p1[1]} r={3} fill={accent} stroke="#0f172a" strokeWidth={1.5} />
+          </g>,
+        );
+      }
     }
 
     if (props.curvatureComb && !props.modelUnavailable)

@@ -1,5 +1,6 @@
 import { useCallback, useRef, type RefObject } from 'react';
 import { ATTACHED_RIB, ribAttachment } from '@barocss/cad-model/app/attachedRibCommand';
+import { PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import type { Values } from '@barocss/cad-model/app/commands';
 import { extrudeProfile, isIndependentExtrudeJoinProfile } from '@barocss/cad-model/app/profileCommands';
@@ -92,6 +93,6 @@ export function prepareStudioFeatureCommand({ launch, evaluated, viewport, initi
     cmd, values, preview: 'busy',
     ctx: ownsModel ? { ...startCtx, extrudeJoinLooks: { bodies: doc.bodies, nameOf: body => bodyName(doc, body) } } : { ...startCtx },
     ...(ownsModel ? { independentExtrude: { ownsModel, joinScope: () => ownsModel() ? join.readScope() : null } } : {}),
-    ...(cmd.place ? { placing: true } : {}),
+    ...(cmd.place || cmd.id === PLACE_ON_FACE ? { placing: true } : {}),
   };
 }

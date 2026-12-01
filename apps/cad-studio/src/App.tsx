@@ -67,7 +67,7 @@ function StudioShell() {
     viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
     clearanceDisplay, displayScopeReason, stepsDisp, openSteps, isolatedInstances, sectionClip,
     sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
-    mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot,
+    mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
     bodyColors, faceColors, hiddenBodies, snapStep, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
     ctx, variants, startTool, toolDragStart, toolDragEnd, browserOpen, commit,
@@ -112,7 +112,7 @@ function StudioShell() {
       ref={viewport}
       onProjectionChange={setOrtho}
       onRecoveryNotice={next => setToast(current => viewportRecoveryToast(current, next))}
-      poses={{ poseStore: robotMotion.poseStore, explodeStore: robotMotion.explodeStore, jointTree: robotMotion.jointTree, bodies: drawnBodies, instancesPlaced: viewportPlacements, cpuInstanceSection: c.cpuInstanceSection }}
+      poses={{ poseStore: robotMotion.poseStore, explodeStore: robotMotion.explodeStore, jointTree: robotMotion.jointTree, bodies: drawnBodies, instancesPlaced: viewportPlacements, cpuInstanceSection: c.cpuInstanceSection, extraInstanceTransforms: placeOnFace.instanceTransforms }}
       liveSection={sectionLiveView}
       display={viewDisplay.viewport}
       onBackend={setViewBackend}
@@ -167,9 +167,11 @@ function StudioShell() {
       mould={mouldShown}
       isoclines={isoclines}
       proposal={ghost ? proposalOverlay : compareOverlay}
-      placing={!!active?.placing}
+      placing={!!active?.placing && active.cmd.id !== 'place-on-face'}
       placeSkip={placeSkip}
       onSpot={onSpot}
+      placeOnFace={placeOnFace.viewport}
+      placeOnFaceIndicator={placeOnFace.indicator}
       bodyColors={bodyColors}
       faceColors={faceColors}
       hiddenBodies={hiddenBodies}
@@ -294,6 +296,7 @@ function StudioShell() {
       onFramePreview={owner => { if (activeStore.get() === owner && owner.preview === 'ok') viewport.current?.fit(); }}
       onFile={uploadFont}
       onHoleOptions={applyHoleOptions}
+      placeOnFaceActions={placeOnFace.hudActions}
       onApply={applyHud}
       onCancel={cancel}
       errorDiagnostic={featureDiagnostic.inlineDiagnostic}

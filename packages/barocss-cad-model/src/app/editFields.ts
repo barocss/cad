@@ -91,7 +91,7 @@ export function editFields(
   const effectiveParams = params ?? scope?.doc?.parameters ?? {};
   const raw = editFieldsMechanical(nodes, i, bearingAssembly, scope, effectiveParams)
     ?? editFieldsCore(nodes, i, scope, effectiveParams);
-  if (!params || nodes[i]?.kind === 'linear-span-pattern' || nodes[i]?.kind === 'align') {
+  if (!params || nodes[i]?.kind === 'linear-span-pattern' || nodes[i]?.kind === 'align' || nodes[i]?.kind === 'place-on-face') {
     return raw.map(toPlainEditField);
   }
   return raw.map(f => {

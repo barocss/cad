@@ -46,6 +46,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'curve-feature-pattern': 'cad-pattern-curve',
   'rectangular-feature-pattern': 'cad-pattern-rect',
   'delete-face': 'cad-delete-face',
+  'place-on-face': 'cad-place-on-face',
 };
 
 export function commandIconName(commandId: string, fallback: string): string {

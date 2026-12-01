@@ -36,6 +36,8 @@ export interface ScenePoseInputs {
   instancesPlaced: Parameters<typeof instancePoses>[1];
   /** The CPU's section copies are already moved: the meshes take no matrices then. */
   cpuInstanceSection: boolean;
+  /** Optional live command pose overrides (e.g., Place on Face drag preview for instances). */
+  extraInstanceTransforms?: ReadonlyMap<string, Float64Array> | null;
 }
 
 /** A section plane being dragged (R1c (3c)): its store, and its clip and handles as the App makes them. */
@@ -55,7 +57,14 @@ export const SceneViewport = forwardRef<ViewportHandle, SceneViewportProps>(func
   countRender('SceneViewport');
   const values = useStoreValue(poses.poseStore), explode = useStoreValue(poses.explodeStore);
   const fk = useMemo(() => poseKinematics(poses.jointTree, values), [poses.jointTree, values]);
-  const poseMap = useMemo(() => instancePoses(poses.bodies, poses.instancesPlaced, fk, explode), [poses.bodies, poses.instancesPlaced, fk, explode]);
+  const basePoseMap = useMemo(() => instancePoses(poses.bodies, poses.instancesPlaced, fk, explode), [poses.bodies, poses.instancesPlaced, fk, explode]);
+  const poseMap = useMemo(() => {
+    const extra = poses.extraInstanceTransforms;
+    if (!extra?.size) return basePoseMap;
+    const merged = new Map(basePoseMap);
+    for (const [id, matrix] of extra) merged.set(id, matrix);
+    return merged;
+  }, [basePoseMap, poses.extraInstanceTransforms]);
   const { instancesPlaced } = poses;
   // (G13: the tool and sensor frames where the pose puts them — FK's link motions, or the solved pose's own — made here, so
   // a joint played renders this, not the App; their axes' length a fifth of the parts' own extent.)
