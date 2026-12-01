@@ -1,6 +1,7 @@
 import { useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { Button } from '@/components/ui/button';
 import { ToolIconButton } from '@/components/ui/tool-button';
+import { STUDIO_WORKSPACES, type LegacyWorkspaceMode, type StudioWorkspace } from '../app/workspaceIa';
 import { Icon, Kbd } from './atoms';
 import { DesignHealthPill, type DesignHealthPillProps } from './DesignHealthPill';
 import { ExportMenu, type ExportMenuExchange } from './ExportMenu';
@@ -23,13 +24,16 @@ export interface StudioTopBarProps {
     insertPart(file: File): Promise<void>;
   };
   workspace: {
+    /** Active 5-workspace mode (#934). Falls back to rendering/drawing flags for legacy callers. */
+    active?: StudioWorkspace;
     sketchPlane?: string;
     rendering: boolean;
     drawing: boolean;
     sketchButton: Ref<HTMLButtonElement>;
-    requestMode(mode: 'Model' | 'Render' | 'Drawing', event: MouseEvent<HTMLButtonElement>): void;
+    requestMode(mode: LegacyWorkspaceMode, event: MouseEvent<HTMLButtonElement>): void;
     requestSketch: ButtonClick;
     finishSketch(): void;
+    cancelSketch?(): void;
     finishBlocked: boolean;
     focus: {
       remember(event: PointerEvent<HTMLButtonElement>): void;
@@ -47,6 +51,7 @@ export interface StudioTopBarProps {
     library: PanelToggle;
     parameters: PanelToggle;
     versions: PanelToggle;
+    quickFit?: { active: boolean; enter(): void };
     route?: { open: boolean; disabled: boolean; show(): void };
   };
   template: TemplateActions;
@@ -62,11 +67,11 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
-  const { sketchPlane, rendering, drawing, sketchButton, focus } = workspace;
+  const { sketchPlane, rendering, drawing, focus } = workspace;
+  const activeWorkspace: StudioWorkspace = workspace.active ?? (rendering ? 'Render' : drawing ? 'Draw' : 'Design');
   const sketching = sketchPlane !== undefined;
-  const modeling = !sketching && !rendering && !drawing;
-  const hideModelTools = rendering || drawing;
-  const { chat, library, parameters, versions, route } = panels;
+  const hideModelTools = activeWorkspace === 'Render' || activeWorkspace === 'Draw';
+  const { chat, library, parameters, versions, quickFit, route } = panels;
 
   return <header className="topbar">
     <span className="brand"><Icon name="deployed_code" className="accent" />barocss</span>
@@ -76,22 +81,50 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
     </label>
     {health && <DesignHealthPill {...health} />}
     <div className="grow" />
-    <div className="mode" role="group" aria-label="Mode" data-workspace-mode>
-      <Button size="sm" variant={modeling ? 'default' : 'ghost'} className={modeling ? 'on' : ''}
-        onPointerDown={focus.remember} onClick={event => workspace.requestMode('Model', event)}>Model</Button>
-      <Button ref={sketchButton} size="sm" variant={sketching ? 'default' : 'ghost'} className={sketching ? 'on sketching' : ''}
-        onPointerDown={focus.remember} onClick={workspace.requestSketch}>{sketching ? `Sketch · ${sketchPlane}` : 'Sketch'}</Button>
-      <Button size="sm" variant={rendering ? 'default' : 'ghost'} className={rendering ? 'on' : ''}
-        onPointerDown={focus.remember} onClick={event => workspace.requestMode('Render', event)}>Render</Button>
-      <Button size="sm" variant={drawing ? 'default' : 'ghost'} className={drawing ? 'on' : ''}
-        onPointerDown={focus.remember} onClick={event => workspace.requestMode('Drawing', event)}>Drawing</Button>
+    <div className="mode" role="group" aria-label="Workspace" data-workspace-mode={activeWorkspace}>
+      {STUDIO_WORKSPACES.map(ws => {
+        const isCurrent = activeWorkspace === ws.id;
+        return (
+          <Button
+            key={ws.id}
+            size="sm"
+            variant={isCurrent ? 'default' : 'ghost'}
+            className={isCurrent ? (sketching && ws.id === 'Design' ? 'on sketching' : 'on') : ''}
+            aria-pressed={isCurrent}
+            data-workspace-btn={ws.id}
+            title={ws.tip}
+            onPointerDown={focus.remember}
+            onClick={event => workspace.requestMode(ws.id, event)}
+          >
+            {ws.label}
+          </Button>
+        );
+      })}
     </div>
+    {sketching && (
+      <div className="sketch-focus-pill" role="status" aria-label={`Sketching on ${sketchPlane}`} data-sketch-focus>
+        <Icon name="draw" small />
+        <span>Sketch · {sketchPlane}</span>
+        <Button
+          variant="default"
+          size="sm"
+          className="finish"
+          disabled={workspace.finishBlocked}
+          onClick={workspace.finishSketch}
+        >
+          <Icon name="check" small />Finish <Kbd>⏎</Kbd>
+        </Button>
+        {workspace.cancelSketch && (
+          <Button variant="ghost" size="sm" className="sketch-exit-btn" onClick={workspace.cancelSketch} aria-label="Exit sketch">
+            <Icon name="close" small />
+          </Button>
+        )}
+      </div>
+    )}
     {focus.dialog}
     <div className="grow" />
-    {sketching && <Button variant="default" size="default" className="finish" disabled={workspace.finishBlocked}
-      onClick={workspace.finishSketch}><Icon name="check" />Finish sketch <Kbd>⏎</Kbd></Button>}
     <ToolsTray items={[
-      <ToolIconButton key="tool0" state={chat.open ? 'on' : 'idle'} aria-label="Chat" data-tip="Chat" data-tip-desc="Model by chat"
+      <ToolIconButton key="tool0" state={chat.open ? 'on' : 'idle'} aria-label="AI Copilot" data-tip="AI Copilot" data-tip-key="⌘L" data-tip-desc="Toggle AI Copilot pane"
         onClick={chat.toggle}><Icon name="chat" /></ToolIconButton>,
       <ToolIconButton key="tool1" aria-label="Undo" data-tip={history.undo.text} data-tip-key="⌘Z" disabled={history.undo.disabled}
         onPointerDown={focus.remember} onClick={event => history.replay(false, event)}><Icon name="undo" /></ToolIconButton>,
@@ -100,27 +133,29 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <ToolIconButton key="tool3" aria-label="New part" data-tip="New part" onPointerDown={focus.remember}
         onClick={file.newPart}><Icon name="add_box" /></ToolIconButton>,
       <TemplatePicker key="tool4" {...template} state={{ templatesOpen, setTemplatesOpen, templateName, setTemplateName }} open={file.open} />,
+      quickFit && <ToolIconButton key="tool-quickfit" state={quickFit.active ? 'on' : 'idle'} aria-label="Quick-Fit Configure" data-tip="Quick-Fit"
+        data-tip-desc="Fit-to-dimensions parameter configurator" onClick={quickFit.enter} hidden={hideModelTools}><Icon name="tune" /></ToolIconButton>,
       <ToolIconButton key="tool5" state={library.open ? 'on' : 'idle'} aria-label="Library" data-tip="Library"
-        data-tip-desc="Catalogue parts from libraries (built-in, team, yours): insert them, snap them by their interfaces"
+        data-tip-desc="Catalogue parts from libraries"
         onClick={library.toggle} hidden={hideModelTools}><Icon name="menu_book" /></ToolIconButton>,
       <ToolIconButton key="tool6" state={parameters.open ? 'on' : 'idle'} aria-label="Parameters" data-tip="Parameters"
-        data-tip-desc="Named sizes the part depends on, and saved sets of them (configurations)"
+        data-tip-desc="Named parameters and configurations"
         onClick={parameters.toggle} hidden={hideModelTools}><Icon name="function" /></ToolIconButton>,
-      <ToolIconButton key="tool7" aria-label="Open" data-tip="Open" data-tip-desc="A model, worker file or supported exchange file"
+      <ToolIconButton key="tool7" aria-label="Open" data-tip="Open" data-tip-desc="Open .bcad, STEP, STL, OBJ, IGES, DXF, DWG"
         onPointerDown={focus.remember} onClick={event => { fileOpenFocus.current = focus.take(event); fileInput.current?.click(); }}>
         <Icon name="folder_open" />
       </ToolIconButton>,
       <ToolIconButton key="tool8" aria-label="Save" data-tip="Save" data-tip-key="⌘S" data-tip-desc={file.saveHint}
         onClick={file.save}><Icon name="save" /></ToolIconButton>,
-      <ToolIconButton key="tool8b" state={versions.open ? 'on' : 'idle'} aria-label="Project and versions" data-tip="Project & versions"
-        data-tip-desc="Open a folder (or keep a project in this browser) to save into it, keep versions, branch and compare"
+      <ToolIconButton key="tool8b" state={versions.open ? 'on' : 'idle'} aria-label="Project and versions" data-tip="Versions"
+        data-tip-desc="Project folder, branches, and history"
         onClick={versions.toggle} hidden={hideModelTools}><Icon name="history" /></ToolIconButton>,
       <ExportMenu key="tool9" exchange={exchange} state={{ open: exportOpen, setOpen: setExportOpen }} />,
       route && <ToolIconButton key="route-bundle" state={route.open ? 'on' : 'idle'} aria-label="Route bundle" data-tip="Route bundle"
-        data-tip-desc="Link two curve control points and their copied sweeps" disabled={route.disabled} onClick={route.show}>
+        data-tip-desc="Link two curve control points and copied sweeps" disabled={route.disabled} onClick={route.show}>
         <Icon name="conversion_path" />
       </ToolIconButton>,
-      <ToolIconButton key="tool13" aria-label="Insert part" data-tip="Insert part" data-tip-desc="Another part (.bcad) as an instance"
+      <ToolIconButton key="tool13" aria-label="Insert part" data-tip="Insert part" data-tip-desc="Place another part (.bcad) as an instance"
         onClick={() => partInput.current?.click()}><Icon name="add_to_photos" /></ToolIconButton>,
     ]} />
     <input ref={partInput} type="file" accept=".bcad,.json" hidden aria-label="Part file" onChange={event => {

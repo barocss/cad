@@ -14,6 +14,7 @@ import { RequirementsBrowser } from './RequirementsBrowser';
 import { SpecifyPanel } from './SpecifyPanel';
 
 interface StudioBrowserPanelsProps {
+  section?: 'all' | 'specs' | 'history';
   doc: StudioDoc;
   bodies: BodyResult[];
   specification: Omit<ComponentProps<typeof SpecifyPanel>, 'doc'> & {
@@ -30,8 +31,8 @@ interface StudioBrowserPanelsProps {
   decisions: Omit<ComponentProps<typeof ReferenceDecisions>, 'doc'> | null;
 }
 
-/** Render the model Browser's document panels in their existing order. */
-export function StudioBrowserPanels({ doc, bodies, specification, drafts, references, requirements, history, decisions }: StudioBrowserPanelsProps) {
+/** Render the model Browser's document panels, partitioned into Specs or Versions tabs (#934). */
+export function StudioBrowserPanels({ section = 'all', doc, bodies, specification, drafts, references, requirements, history, decisions }: StudioBrowserPanelsProps) {
   const { confirmBrief, ...answers } = specification;
   const brief = readBrief(doc.brief);
 
@@ -47,6 +48,10 @@ export function StudioBrowserPanels({ doc, bodies, specification, drafts, refere
     }
   };
 
+  if (section === 'history') {
+    return <DesignHistory doc={doc} {...history} />;
+  }
+
   return <>
     <SpecifyPanel doc={doc} {...answers} />
     <DraftsPanel drafts={liveDrafts(doc)} underlays={doc.underlays ?? []}
@@ -54,7 +59,7 @@ export function StudioBrowserPanels({ doc, bodies, specification, drafts, refere
     <ReferencesPanel set={readReferences(doc.references)} resetKey={doc} {...references} />
     {brief && <BriefPanel brief={brief} onConfirm={confirmBrief} />}
     <RequirementsBrowser doc={doc} bodies={bodies} {...requirements} />
-    <DesignHistory doc={doc} {...history} />
+    {section === 'all' && <DesignHistory doc={doc} {...history} />}
     {decisions && <ReferenceDecisions doc={doc} {...decisions} />}
   </>;
 }

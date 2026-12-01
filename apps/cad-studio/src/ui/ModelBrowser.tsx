@@ -14,6 +14,7 @@ import { Icon } from './atoms';
 
 interface ModelBrowserProps {
   ref: Ref<HTMLElement>;
+  embedded?: boolean;
   model: ComponentProps<typeof BodyBrowserRows>['model'] & { generation: number };
   state: { open: boolean; toggle(): void; blocked: string | null; onCollapse(): void };
   actions: Pick<ReturnType<typeof useBrowserActions>, 'reveal' | 'queryOwner' | 'selectQueryMatches' | 'isolationAction'>;
@@ -25,14 +26,44 @@ interface ModelBrowserProps {
     direct: Omit<ComponentProps<typeof DirectBrowserRows>, 'doc'>;
     locked: boolean;
   };
-  children: ReactNode;
+  children?: ReactNode;
 }
 
-export function ModelBrowser({ ref, model, state, actions, geometry, children }: ModelBrowserProps) {
+export function ModelBrowser({ ref, embedded = false, model, state, actions, geometry, children }: ModelBrowserProps) {
   const { doc, bodies, generation, fresh, busy } = model;
   const { open, toggle, blocked, onCollapse } = state;
   const { reveal, queryOwner, selectQueryMatches, isolationAction } = actions;
   const count = bodies.length;
+  const bodyRows = (
+    <>
+      <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
+      <BodyBrowserRows model={model} registerBodyRow={reveal.register} {...geometry.bodies} />
+      <SketchBrowserRows {...geometry.sketches} />
+      {!!doc.instances?.length && <div className="ol-head">Instances <span className="muted">{doc.instances.length}</span></div>}
+      <OutlinerInstances instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} iconFor={iconFor}
+        open={reveal.openPaths} onToggle={reveal.togglePath} registerRow={reveal.registerInstance} isolationAction={isolationAction} {...geometry.instances} />
+      {!!doc.assemblyCuts?.length && <div className="ol-head">Cuts <span className="muted">{doc.assemblyCuts.length}</span></div>}
+      <OutlinerCuts cuts={doc.assemblyCuts ?? NO_CUTS} instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} {...geometry.cuts} />
+      <DirectBrowserRows doc={doc} {...geometry.direct} />
+      {children}
+    </>
+  );
+  if (embedded) {
+    return (
+      <Profiler id="outliner" onRender={onBlockRender}>
+        <section ref={ref} className="left-tree-panel" aria-label="Model tree">
+          <div className="card-title">
+            <span>BODIES</span>
+            <span className="muted" aria-busy={!fresh}>{fresh ? `${count}` : busy ? '…' : 'stale'}</span>
+            <ToolIconButton size="tiny" aria-label="Show selection in Tree" title={blocked ?? BODY_REVEAL_SCOPE}
+              onPointerDown={reveal.pointerDown} onClick={reveal.reveal}><Icon name="search" small /></ToolIconButton>
+          </div>
+          {reveal.feedback && <div role="status" className="small muted" aria-label="Find selection in Tree">{reveal.feedback}</div>}
+          {bodyRows}
+        </section>
+      </Profiler>
+    );
+  }
   return <Profiler id="outliner" onRender={onBlockRender}>
     <aside ref={ref} className={'card outliner' + (open ? '' : ' closed')} aria-label="Browser">
       <div className="card-title">BROWSER <span className="muted" aria-busy={!fresh}>Base part · {fresh ? `${count} bod${count === 1 ? 'y' : 'ies'}` : busy ? 'evaluating…' : 'not up to date'}</span>
@@ -44,18 +75,7 @@ export function ModelBrowser({ ref, model, state, actions, geometry, children }:
         }}><Icon name={open ? 'left_panel_close' : 'left_panel_open'} small /></ToolIconButton>
       </div>
       {reveal.feedback && <div role="status" className="small muted" aria-label="Find selection in Browser">{reveal.feedback}</div>}
-      {open && <>
-        <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
-        <BodyBrowserRows model={model} registerBodyRow={reveal.register} {...geometry.bodies} />
-        <SketchBrowserRows {...geometry.sketches} />
-        {!!doc.instances?.length && <div className="ol-head">Parts placed <span className="muted">{doc.instances.length}</span></div>}
-        <OutlinerInstances instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} iconFor={iconFor}
-          open={reveal.openPaths} onToggle={reveal.togglePath} registerRow={reveal.registerInstance} isolationAction={isolationAction} {...geometry.instances} />
-        {!!doc.assemblyCuts?.length && <div className="ol-head">Cuts <span className="muted">{doc.assemblyCuts.length}</span></div>}
-        <OutlinerCuts cuts={doc.assemblyCuts ?? NO_CUTS} instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} {...geometry.cuts} />
-        <DirectBrowserRows doc={doc} {...geometry.direct} />
-        {children}
-      </>}
+      {open && bodyRows}
     </aside>
   </Profiler>;
 }

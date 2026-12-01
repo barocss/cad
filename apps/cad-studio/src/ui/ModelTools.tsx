@@ -1,15 +1,22 @@
-import { extrudeRailHelp } from '../app/extrudeRailHelp';
-import { useId, useState, type Dispatch, type SetStateAction, type DragEvent, type MouseEvent, type PointerEvent } from 'react';
-import type { Command, Ctx } from '@barocss/cad-model/app/commands';
-import type { SketchState } from '../viewport/Viewport';
-import { TOOLS, switchTool } from '../app/sketchControls';
-import { TOOL_GROUPS, GROUP_COMMANDS, PLACE_COMMANDS } from '../app/studioConstants';
-import { contextualModelCommand, primaryModelCommands } from '../app/modelRail';
-import { CommandButtons, ToolButton, commandStates } from './ToolButton';
+import { useId, useState, type Dispatch, type DragEvent, type MouseEvent, type PointerEvent, type SetStateAction } from 'react';
+import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { ToolIconButton } from '@/components/ui/tool-button';
-import { Icon } from './atoms';
+import { extrudeRailHelp } from '../app/extrudeRailHelp';
+import { BOOLEAN_COMMANDS, DESIGN_QUICK_COMMANDS } from '../app/modelRail';
+import { switchTool, TOOLS } from '../app/sketchControls';
+import { GROUP_COMMANDS, PLACE_COMMANDS, TOOL_GROUPS } from '../app/studioConstants';
+import {
+  DOMAIN_PACKS,
+  domainPackForCommand,
+  type DomainPackId,
+  type StudioWorkspace,
+} from '../app/workspaceIa';
+import type { SketchState } from '../viewport/Viewport';
+import { Icon, Kbd } from './atoms';
+import { CommandButtons, ToolButton, commandStates } from './ToolButton';
 
 interface ModelToolsProps {
+  workspace?: StudioWorkspace;
   sketch: SketchState | null;
   setSketch: Dispatch<SetStateAction<SketchState | null>>;
   clearSketchProfile(): void;
@@ -26,6 +33,16 @@ interface ModelToolsProps {
     rebuildOpen: boolean; setRebuildOpen: Dispatch<SetStateAction<boolean>>;
     variantsOpen: boolean; setVariantsOpen: Dispatch<SetStateAction<boolean>>;
   };
+  domainPacks?: {
+    active: ReadonlySet<DomainPackId>;
+    toggle(id: DomainPackId): void;
+  };
+  openPalette?(): void;
+  assembleActions?: {
+    openSteps(): void;
+    toggleClearance(): void;
+    clearanceActive: boolean;
+  };
 }
 
 const LABELS = { shapes: 'Shapes', create: 'Create', modify: 'Modify', pattern: 'Pattern', combine: 'Combine', inspect: 'Inspect' } as const;
@@ -34,30 +51,155 @@ const GROUPS = [
   ...TOOL_GROUPS.map((name, index) => ({ name, list: GROUP_COMMANDS[index] })),
 ];
 
-function InspectButtons({ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen }: ModelToolsProps['panels']) {
+const findCmd = (id: string) => commands.find(c => c.id === id);
+
+function filterByDomainPacks(list: readonly Command[], activePacks?: ReadonlySet<DomainPackId>): Command[] {
+  if (!activePacks) return [...list];
+  return list.filter(cmd => {
+    const owner = domainPackForCommand(cmd.id);
+    return !owner || activePacks.has(owner);
+  });
+}
+
+function InspectButtons({ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen, showDev }: ModelToolsProps['panels'] & { showDev: boolean }) {
   return <>
-    <ToolIconButton state={bomOpen ? 'on' : 'idle'} aria-label="BOM" data-tip="Bill of materials" data-tip-desc="The parts and bought elements, bought or made, and the purchase list"
+    <ToolIconButton state={bomOpen ? 'on' : 'idle'} aria-label="BOM" data-tip="Bill of materials" data-tip-desc="Parts and purchase list"
       onClick={() => setBomOpen(v => !v)}><Icon name="cad-bom" /></ToolIconButton>
-    <ToolIconButton state={rebuildOpen ? 'on' : 'idle'} aria-label="Rebuild" data-tip="Rebuild" data-tip-desc="What the last rebuild cost: each feature built or reused, its time and kernel calls"
-      onClick={() => { setBomOpen(false); setRebuildOpen(v => !v); }}><Icon name="cad-rebuild" /></ToolIconButton>
-    <ToolIconButton state={variantsOpen ? 'on' : 'idle'} aria-label="Variants" data-tip="Variants" data-tip-desc="The assembly's variants: its inputs and named sets of their values, one shown regenerated from the master"
+    {showDev && <ToolIconButton state={rebuildOpen ? 'on' : 'idle'} aria-label="Rebuild" data-tip="Rebuild" data-tip-desc="Rebuild timings and kernel calls"
+      onClick={() => { setBomOpen(false); setRebuildOpen(v => !v); }}><Icon name="cad-rebuild" /></ToolIconButton>}
+    <ToolIconButton state={variantsOpen ? 'on' : 'idle'} aria-label="Variants" data-tip="Variants" data-tip-desc="Assembly variants"
       onClick={() => setVariantsOpen(v => !v)}><Icon name="tune" /></ToolIconButton>
   </>;
 }
 
-function ModelCommandRail({ command, panels, sketchWorkspace }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace'>) {
+function AssembleCommandRail({ command, panels, assembleActions, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'assembleActions' | 'openPalette'>) {
+  const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
+  const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
+  const railCommands = ['assembly-cut', 'interference', 'measure', 'align'].map(findCmd).filter((c): c is Command => !!c);
+  return (
+    <div className="model-command-rail" data-rail-workspace="Assemble">
+      <div className="model-commands" role="group" aria-label="Assemble commands">
+        {railCommands.map(c => {
+          const available = c.available(ctx);
+          return <ToolButton key={c.id} c={c} ok={available.ok} reason={available.ok ? '' : available.reason}
+            on={activeId === c.id} showLabel {...handlers} />;
+        })}
+        {assembleActions && (
+          <>
+            <ToolIconButton className="model-command justify-start px-2" onClick={assembleActions.openSteps}>
+              <Icon name="list" small /><span>Steps</span>
+            </ToolIconButton>
+            <ToolIconButton
+              state={assembleActions.clearanceActive ? 'on' : 'idle'}
+              className="model-command justify-start px-2"
+              onClick={assembleActions.toggleClearance}
+            >
+              <Icon name="straighten" small /><span>Clearance</span>
+            </ToolIconButton>
+          </>
+        )}
+        <ToolIconButton
+          state={panels.bomOpen ? 'on' : 'idle'}
+          className="model-command justify-start px-2"
+          onClick={() => panels.setBomOpen(v => !v)}
+        >
+          <Icon name="cad-bom" small /><span>BOM</span>
+        </ToolIconButton>
+      </div>
+      {openPalette && (
+        <div className="model-command-groups">
+          <ToolIconButton className="model-group-trigger justify-between px-1.5" onClick={openPalette} aria-label="Command palette">
+            <span>All tools</span><Kbd>⇧⌘K</Kbd>
+          </ToolIconButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ManufactureCommandRail({ command, openPalette }: Pick<ModelToolsProps, 'command' | 'openPalette'>) {
+  const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
+  const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
+  const railCommands = ['hollow', 'lattice', 'split-bed', 'sheet-plate', 'draft', 'measure'].map(findCmd).filter((c): c is Command => !!c);
+  return (
+    <div className="model-command-rail" data-rail-workspace="Manufacture">
+      <div className="model-commands" role="group" aria-label="Manufacture commands">
+        {railCommands.map(c => {
+          const available = c.available(ctx);
+          return <ToolButton key={c.id} c={c} ok={available.ok} reason={available.ok ? '' : available.reason}
+            on={activeId === c.id} showLabel {...handlers} />;
+        })}
+      </div>
+      {openPalette && (
+        <div className="model-command-groups">
+          <ToolIconButton className="model-group-trigger justify-between px-1.5" onClick={openPalette} aria-label="Command palette">
+            <span>All tools</span><Kbd>⇧⌘K</Kbd>
+          </ToolIconButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'domainPacks' | 'openPalette'>) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [booleanOpen, setBooleanOpen] = useState(false);
+  const [packsOpen, setPacksOpen] = useState(false);
   const [expanded, setExpanded] = useState<keyof typeof LABELS | null>(null);
   const groupId = useId();
   const { ctx, current, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
-  const contextual = contextualModelCommand(ctx, current);
-  const named = contextual ? [...primaryModelCommands, contextual] : primaryModelCommands;
-  return <div className="model-command-rail" onKeyDown={event => {
+  const booleanAvail = BOOLEAN_COMMANDS[0].available(ctx);
+  const activePackCount = domainPacks?.active.size ?? 0;
+
+  return <div className="model-command-rail" data-rail-workspace="Design" onKeyDown={event => {
     // Enter activates the focused rail button. The workspace handler applies a draft from the canvas.
     if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button')) event.stopPropagation();
   }}>
-    <div className="model-commands" role="group" aria-label="Model commands">
-      {named.map(c => {
+    {/* Tier 1: 6 essential Design commands (Sketch, Extrude, Revolve, Hole, Fillet/Chamfer, Boolean) */}
+    <div className="model-commands" role="group" aria-label="Design commands">
+      {DESIGN_QUICK_COMMANDS.map(c => {
+        if (c.id === 'union') {
+          const isBoolActive = activeId === 'union' || activeId === 'difference' || activeId === 'intersect';
+          return (
+            <div key="boolean" className="rail-flyout-anchor">
+              <ToolIconButton
+                state={isBoolActive || booleanOpen ? 'on' : 'idle'}
+                className="model-command justify-between px-2"
+                aria-expanded={booleanOpen}
+                aria-label="Boolean"
+                data-tip="Boolean"
+                data-tip-desc={booleanAvail.ok ? 'Union, Subtract, or Intersect two bodies' : booleanAvail.reason}
+                onClick={() => setBooleanOpen(v => !v)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Icon name="cad-union" small /><span>Boolean</span>
+                </span>
+                <Icon name={booleanOpen ? 'expand_more' : 'chevron_right'} small />
+              </ToolIconButton>
+              {booleanOpen && (
+                <div className="rail-sublist" role="group" aria-label="Boolean operations">
+                  {BOOLEAN_COMMANDS.map(bc => {
+                    const av = bc.available(ctx);
+                    return (
+                      <ToolButton
+                        key={bc.id}
+                        c={bc}
+                        ok={av.ok}
+                        reason={av.ok ? '' : av.reason}
+                        on={activeId === bc.id}
+                        showLabel
+                        onStart={cmd => { setBooleanOpen(false); startTool(cmd); }}
+                        onDragStart={toolDragStart}
+                        onDragEnd={toolDragEnd}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        }
         const help = c.id === 'extrude' ? extrudeRailHelp(ctx, current) : undefined;
         const available = help ?? c.available(ctx);
         return <ToolButton key={c.id} c={c} ok={available.ok} reason={available.ok ? '' : available.reason}
@@ -66,28 +208,100 @@ function ModelCommandRail({ command, panels, sketchWorkspace }: Pick<ModelToolsP
           onPointerDown={c.id === 'sketch' ? sketchWorkspace.rememberFocus : undefined} />;
       })}
     </div>
+
+    {/* Tier 2: Progressive Disclosure ("More ▾") + Domain Packs + Cmd+K */}
     <div className="model-command-groups">
-      {GROUPS.map(({ name, list }) => {
-        const open = expanded === name, label = LABELS[name], id = groupId + '-' + name;
-        return <div key={name}>
-          <ToolIconButton className="model-group-trigger justify-between px-1.5" aria-expanded={open} aria-controls={id}
-            onClick={() => setExpanded(open ? null : name)}>
-            <span>{label}</span><Icon name={open ? 'expand_more' : 'chevron_right'} small />
+      <ToolIconButton
+        className="model-group-trigger justify-between px-1.5"
+        aria-expanded={moreOpen}
+        aria-label="More tools"
+        onClick={() => setMoreOpen(v => !v)}
+      >
+        <span>More</span>
+        <Icon name={moreOpen ? 'expand_more' : 'chevron_right'} small />
+      </ToolIconButton>
+
+      {moreOpen && (
+        <div className="rail-more-groups" data-rail-more>
+          {GROUPS.map(({ name, list }) => {
+            const visible = filterByDomainPacks(list, domainPacks?.active);
+            if (!visible.length && name !== 'inspect') return null;
+            const open = expanded === name, label = LABELS[name], id = groupId + '-' + name;
+            return <div key={name}>
+              <ToolIconButton className="model-group-trigger justify-between px-1.5" aria-expanded={open} aria-controls={id}
+                onClick={() => setExpanded(open ? null : name)}>
+                <span>{label}</span><Icon name={open ? 'expand_more' : 'chevron_right'} small />
+              </ToolIconButton>
+              <div id={id} className="tool-group" role="group" aria-label={label} hidden={!open}>
+                {open && <>
+                  <CommandButtons list={visible} {...commandStates(visible, ctx)} activeId={activeId} {...handlers} />
+                  {name === 'inspect' && <InspectButtons {...panels} showDev={!domainPacks || domainPacks.active.has('developer')} />}
+                </>}
+              </div>
+            </div>;
+          })}
+        </div>
+      )}
+
+      {domainPacks && (
+        <div>
+          <ToolIconButton
+            className="model-group-trigger justify-between px-1.5"
+            aria-expanded={packsOpen}
+            aria-label="Domain Packs"
+            onClick={() => setPacksOpen(v => !v)}
+          >
+            <span>Packs{activePackCount > 0 ? ` (${activePackCount})` : ''}</span>
+            <Icon name={packsOpen ? 'expand_more' : 'chevron_right'} small />
           </ToolIconButton>
-          <div id={id} className="tool-group" role="group" aria-label={label} hidden={!open}>
-            {open && <>
-              <CommandButtons list={list} {...commandStates(list, ctx)} activeId={activeId} {...handlers} />
-              {name === 'inspect' && <InspectButtons {...panels} />}
-            </>}
-          </div>
-        </div>;
-      })}
+          {packsOpen && (
+            <div className="domain-packs-list" role="group" aria-label="Domain Packs">
+              {DOMAIN_PACKS.map(pack => {
+                const enabled = domainPacks.active.has(pack.id);
+                return (
+                  <label key={pack.id} className="domain-pack-row">
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      aria-label={pack.label}
+                      onChange={() => domainPacks.toggle(pack.id)}
+                    />
+                    <Icon name={pack.icon} small />
+                    <span>{pack.shortLabel}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {openPalette && (
+        <ToolIconButton
+          className="model-group-trigger justify-between px-1.5"
+          onClick={openPalette}
+          aria-label="Command palette"
+          data-tip="All commands"
+          data-tip-key="⇧⌘K"
+        >
+          <span>Search</span>
+          <Kbd>⇧⌘K</Kbd>
+        </ToolIconButton>
+      )}
     </div>
   </div>;
 }
 
-export function ModelTools({ sketch, setSketch, clearSketchProfile, command, panels, sketchWorkspace }: ModelToolsProps) {
-  if (!sketch) return <ModelCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} />;
+export function ModelTools({ workspace = 'Design', sketch, setSketch, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions }: ModelToolsProps) {
+  if (!sketch) {
+    if (workspace === 'Assemble') {
+      return <AssembleCommandRail command={command} panels={panels} assembleActions={assembleActions} openPalette={openPalette} />;
+    }
+    if (workspace === 'Manufacture') {
+      return <ManufactureCommandRail command={command} openPalette={openPalette} />;
+    }
+    return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} domainPacks={domainPacks} openPalette={openPalette} />;
+  }
   return <>
     {TOOLS.map(t => (
       <ToolIconButton key={t.tool} state={sketch.tool === t.tool ? 'on' : 'idle'} data-tip={t.label} data-tip-key={t.key} data-tip-desc={t.hint} data-tip-focus aria-label={t.label} aria-pressed={sketch.tool === t.tool}

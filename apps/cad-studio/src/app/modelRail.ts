@@ -1,11 +1,40 @@
-import { commands, type Ctx } from '@barocss/cad-model/app/commands';
+import { commands, selectedBodies, type Command, type Ctx } from '@barocss/cad-model/app/commands';
+import { FILLET_LAUNCHER } from './filletFamily';
 
-const sketch = commands.find(command => command.id === 'sketch')!;
-const extrude = commands.find(command => command.id === 'extrude')!;
-const hole = commands.find(command => command.id === 'hole')!;
-const fillet = commands.find(command => command.id === 'fillet')!;
+const findCmd = (id: string) => commands.find(command => command.id === id)!;
 
+const sketch = findCmd('sketch');
+const extrude = findCmd('extrude');
+const revolve = findCmd('revolve');
+const hole = findCmd('hole');
+const fillet = findCmd('fillet');
+const chamfer = findCmd('chamfer');
+const offsetFace = findCmd('offset-face');
+const shell = findCmd('shell');
+const mirror = findCmd('mirror');
+const union = findCmd('union');
+const difference = findCmd('difference');
+const intersect = findCmd('intersect');
+const interference = findCmd('interference');
+
+/** Backward-compatible primary model commands (always Sketch + Extrude). */
 export const primaryModelCommands = [sketch, extrude] as const;
+
+/** The 3 boolean commands exposed via the Design rail's Boolean slot and 2-body chips. */
+export const BOOLEAN_COMMANDS: readonly Command[] = [union, difference, intersect];
+
+/**
+ * Tier-1 Design Quick Rail: 6 essential commands (#934):
+ * Sketch, Extrude, Revolve, Hole, Fillet/Chamfer, Boolean.
+ */
+export const DESIGN_QUICK_COMMANDS: readonly Command[] = [
+  sketch,
+  extrude,
+  revolve,
+  hole,
+  FILLET_LAUNCHER,
+  union,
+];
 
 /** Reuse command availability after checking that the current selection owns the picked entities. */
 export function contextualModelCommand(ctx: Ctx, current: boolean) {
@@ -22,4 +51,68 @@ export function contextualModelCommand(ctx: Ctx, current: boolean) {
       && edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])
       && fillet.available(ctx).ok) return fillet;
   }
+}
+
+export interface ContextualActionChip {
+  readonly command: Command;
+  readonly label: string;
+}
+
+/**
+ * Floating Contextual Action Chips for the center viewport (#934):
+ * Expands `contextualModelCommand` for face, edge, 2-body, and 1-body selections.
+ */
+export function contextualActionChips(ctx: Ctx, current: boolean): ContextualActionChip[] {
+  if (!current || ctx.direct?.length) return [];
+  const { faces, edges, bodies, vertices, sketches } = ctx.selection;
+  if (vertices?.length || sketches?.length) return [];
+
+  const chips: ContextualActionChip[] = [];
+  const pushIfAvailable = (cmd: Command | undefined, label = cmd?.label ?? '') => {
+    if (!cmd) return;
+    if (cmd.available(ctx).ok) chips.push({ command: cmd, label });
+  };
+
+  // Single face selected -> Sketch, Hole, Offset face, Shell
+  if (!edges.length && !bodies.length && faces.length === 1) {
+    const face = faces[0];
+    const body = ctx.bodies[face.body];
+    if (!body || !body.mesh.faces[face.face]) return [];
+    pushIfAvailable(sketch, 'Sketch');
+    if (!body.cylindricalWrap) pushIfAvailable(hole, 'Hole');
+    pushIfAvailable(offsetFace, 'Offset');
+    pushIfAvailable(shell, 'Shell');
+    return chips;
+  }
+
+  // Edge(s) selected -> Fillet, Chamfer
+  if (!faces.length && !bodies.length && edges.length > 0) {
+    const body = ctx.bodies[edges[0].body];
+    if (!body || body.family === 'faceted' || body.band || body.cylindricalWrap || body.role === 'infill') return [];
+    if (!edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])) return [];
+    pushIfAvailable(fillet, 'Fillet');
+    pushIfAvailable(chamfer, 'Chamfer');
+    return chips;
+  }
+
+  // Two bodies selected -> Union, Subtract, Intersect, Interference
+  const pickedBodies = selectedBodies(ctx.selection);
+  if (!faces.length && !edges.length && pickedBodies.length === 2) {
+    if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return [];
+    pushIfAvailable(union, 'Union');
+    pushIfAvailable(difference, 'Subtract');
+    pushIfAvailable(intersect, 'Intersect');
+    pushIfAvailable(interference, 'Clash');
+    return chips;
+  }
+
+  // Single body selected -> Shell, Mirror
+  if (!faces.length && !edges.length && pickedBodies.length === 1) {
+    if (!ctx.bodies[pickedBodies[0]]) return [];
+    pushIfAvailable(shell, 'Shell');
+    pushIfAvailable(mirror, 'Mirror');
+    return chips;
+  }
+
+  return chips;
 }

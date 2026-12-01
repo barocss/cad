@@ -51,6 +51,7 @@ interface KeyboardBindings {
     openPrompt: () => void;
     closePrompt: () => void;
   };
+  toggleAiCopilot?: () => void;
   model: KeyboardModel;
   drawing: boolean;
   save: () => void;
@@ -119,6 +120,11 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   if (bindings.skeletonKey?.(event)) return;
   if (undoKey) { event.preventDefault(); bindings.replayHistory(event.shiftKey); return; }
   if (modifier && lower === 's') { event.preventDefault(); bindings.save(); return; }
+  if (modifier && !event.altKey && !event.shiftKey && lower === 'l' && bindings.toggleAiCopilot) {
+    event.preventDefault();
+    bindings.toggleAiCopilot();
+    return;
+  }
   if (modifier && lower === 'd' && !active && !draft) { event.preventDefault(); command.start(commands.find(cmd => cmd.id === 'duplicate')!); return; }
   if (modifier && lower === 'c' && !active && !draft && !typing) {
     const picked = selectedBodies(selection);

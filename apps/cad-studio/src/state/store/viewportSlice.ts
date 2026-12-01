@@ -1,5 +1,7 @@
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { RenderCamera } from '@barocss/cad-model/engine/render';
+import type { QuickFitPresetId } from '../../app/quickFitMode';
+import type { DomainPackId, LeftPanelTab, ManufactureTab, StudioWorkspace } from '../../app/workspaceIa';
 import type { EngineClient } from '../../engine/client';
 import type { PreviewMode } from '../../layout/PreviewSection';
 import type { CamOptions } from '../../viewport/camDisplay';
@@ -8,6 +10,13 @@ import type { ViewportMenu } from '../../viewport/useViewportPicking';
 import { createSliceStore, type SliceStore } from './createSlice';
 
 export interface ViewportSliceState {
+  workspace: StudioWorkspace;
+  leftPanelTab: LeftPanelTab;
+  manufactureTab: ManufactureTab;
+  domainPackOverrides: Partial<Record<DomainPackId, boolean>>;
+  invokedDomainPacks: readonly DomainPackId[];
+  quickFitMode: boolean;
+  quickFitPreset: QuickFitPresetId | null;
   rendering: boolean;
   drawing: boolean;
   time: number;
@@ -55,6 +64,13 @@ export interface ViewportSlice {
 
 export function createViewportSlice(): ViewportSlice {
   const store = createSliceStore<ViewportSliceState>({
+    workspace: 'Design',
+    leftPanelTab: 'tree',
+    manufactureTab: 'print',
+    domainPackOverrides: {},
+    invokedDomainPacks: [],
+    quickFitMode: false,
+    quickFitPreset: null,
     rendering: false,
     drawing: false,
     time: 0,

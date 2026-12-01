@@ -30,7 +30,7 @@ import { useModelExports } from '../../files/useModelExports';
 import { useStudioDocumentFiles } from '../../files/useStudioDocumentFiles';
 import { columnShown } from '../../layout/ChatColumn';
 import { type PreviewMode } from '../../layout/PreviewSection';
-import { CHAT_DEFAULT, CHAT_STRIP, useLayout } from '../../layout/useLayout';
+import { CHAT_DEFAULT, CHAT_STRIP, LEFT_PANEL_WIDTH, LEFT_STRIP, useLayout } from '../../layout/useLayout';
 import { useSkeletonEditor } from '../../skeleton/useSkeletonEditor';
 import { clearConstraintInspection, createConstraintInspection } from '../../sketch/constraintInspection';
 import { createInsetSourceReview } from '../../sketch/insetSourceReview';
@@ -75,7 +75,7 @@ import { bomHasLinkedHousing } from '../../ui/BomPanel';
 import { browserStore } from '../../ui/browserStore';
 import { downloadBytes } from '../../ui/files';
 import { rebuildStoreOf } from '../../ui/RebuildPanel';
-import { HISTORY_LEFT, HISTORY_LEFT_RAIL } from '../../ui/useBottomRow';
+import { HISTORY_LEFT_RAIL } from '../../ui/useBottomRow';
 import { useFeatureHistoryLayout } from '../../ui/useFeatureHistoryLayout';
 import { createWorkspaceNavigation, useWorkspaceModeExit } from '../../ui/useWorkspaceModeExit';
 import type { Analysis } from '../../viewport/analysis';
@@ -160,6 +160,21 @@ import {
   sensorEnclosureDoc,
   type QuickstartCardId,
 } from '../quickstartTemplates';
+import {
+  applyQuickFitOverrides,
+  buildQuickFitShareUrl,
+  parseQuickFitUrl,
+  quickFitPresetById,
+  type QuickFitPresetId,
+} from '../quickFitMode';
+import {
+  domainPackForCommand,
+  resolveActiveDomainPacks,
+  type DomainPackId,
+  type LeftPanelTab,
+  type ManufactureTab,
+  type StudioWorkspace,
+} from '../workspaceIa';
 import { useFeatureDiagnostic } from '../useFeatureDiagnostic';
 import { useSpatialPinPrompt } from '../useSpatialPinPrompt';
 import { useStudioChatAndHealth } from './useStudioChatAndHealth';
@@ -184,6 +199,7 @@ export function useStudioSessionController() {
   } = docState;
   const { selection, pick, instanceSel, directSel, rowHover, renaming, expanded } = selState;
   const {
+    workspace, leftPanelTab, manufactureTab, domainPackOverrides, invokedDomainPacks, quickFitMode, quickFitPreset,
     rendering, drawing, time, playing, ortho, fov, ao, viewBackend, previewMode,
     clearanceNear, camOptions, pmiEnabled, isolatedInstances, analysis, mapKind,
     mouldResult, mouldSpread, inertiaAt, showBox, menu, benchCloud,
@@ -200,6 +216,8 @@ export function useStudioSessionController() {
     setCheckpointReview, setInstanceBodies, bumpWorkCompletionVersion,
     refs: { docNow, fileNameNow, dirtyNow, markerNow, bodiesRef, inPlaceNow, workerSessionNow, parameterEditNow },
     setSelection, setPick, setInstanceSel, setDirectSel, setRowHover, setRenaming, setExpanded,
+    setWorkspace, setLeftPanelTab, setManufactureTab, setDomainPackOverrides, setInvokedDomainPacks,
+    setQuickFitMode, setQuickFitPreset,
     setRendering, setDrawing, setTime, setPlaying, setOrtho, setFov, setAo, setViewBackend,
     setPreviewMode, setClearanceNear, setCamOptions, setPmiEnabled, setIsolatedInstances,
     setAnalysis, setMapKind, setMouldResult, setMouldSpread, setInertiaAt, setShowBox,
@@ -635,7 +653,29 @@ export function useStudioSessionController() {
     draft: { fontUpload, hudValues, setRestart },
   });
 
-  const start = useCallback((cmd: Command, initial?: Values) => launchStudioCommand(cmd, initial, {
+  const activateDomainPack = useCallback((id: DomainPackId) => {
+    setInvokedDomainPacks(prev => (prev.includes(id) ? prev : [...prev, id]));
+    setDomainPackOverrides(prev => (prev[id] === false ? { ...prev, [id]: true } : prev));
+  }, [setDomainPackOverrides, setInvokedDomainPacks]);
+
+  const toggleDomainPack = useCallback((id: DomainPackId) => {
+    const currentlyActive = resolveActiveDomainPacks(docNow.current, {
+      hasJointTree: !!jointTree,
+      manualOverrides: domainPackOverrides,
+      invokedPacks: invokedDomainPacks,
+    }).has(id);
+    setDomainPackOverrides(prev => ({ ...prev, [id]: !currentlyActive }));
+  }, [docNow, domainPackOverrides, invokedDomainPacks, jointTree, setDomainPackOverrides]);
+
+  const activeDomainPacks = useMemo(
+    () => resolveActiveDomainPacks(doc, { hasJointTree: !!jointTree, manualOverrides: domainPackOverrides, invokedPacks: invokedDomainPacks }),
+    [doc, jointTree, domainPackOverrides, invokedDomainPacks],
+  );
+
+  const start = useCallback((cmd: Command, initial?: Values) => {
+    const ownerPack = domainPackForCommand(cmd.id);
+    if (ownerPack) activateDomainPack(ownerPack);
+    return launchStudioCommand(cmd, initial, {
     model: { doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady, hasPlacedSelection: instanceSel.length > 0, variant: variants.showing },
     owner: {
       begin: () => { const request = ++projectionRequest.current; cancelNativeReview(); return request; },
@@ -712,7 +752,8 @@ export function useStudioSessionController() {
       }),
       select: setSelection, activate: setActive,
     },
-  }), [ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
+  });
+  }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
 
   const sheetRuleSource = {
     doc, evaluated, bodies, open: openIntent.current, worker: workerSession,
@@ -920,8 +961,8 @@ export function useStudioSessionController() {
       replaceDoc, setDocState, setFileName, setDirty,
       onTaskRunReopened: run => { setReopenedTaskRun(run); setChat(true); },
       onTaskRunDecided: setDecidedTaskRun,
-      onCheckpointOpened: review => { setCheckpointReview(review); setVersionsOpen(true); if (review.localRun) layout.setDockSheet(true); },
-      onCandidateOpened: review => { setCandidateReview({ review, shown: !!review.localRun }); setVersionsOpen(true); if (review.localRun) layout.setDockSheet(true); },
+      onCheckpointOpened: review => { setCheckpointReview(review); setVersionsOpen(true); setLeftPanelTab('versions'); setBrowserOpen(true); if (review.localRun) layout.setDockSheet(true); },
+      onCandidateOpened: review => { setCandidateReview({ review, shown: !!review.localRun }); setVersionsOpen(true); setLeftPanelTab('versions'); setBrowserOpen(true); if (review.localRun) layout.setDockSheet(true); },
       onLocalCandidateReviewIntent: () => setCandidateReview(value => (value?.review.localRun ? null : value)),
       onTaskRunStatus: status => setCandidateReview(value => {
         const local = value?.review.localRun;
@@ -997,12 +1038,38 @@ export function useStudioSessionController() {
   const startRef = useRef(start); startRef.current = start;
   const startTool = useCallback((c: Command) => startRef.current(c), []);
   activeRef.current = active;
+  const selectManufactureTab = useCallback((nextTab: ManufactureTab) => {
+    setManufactureTab(nextTab);
+    if (nextTab === 'print') setPreviewMode('print');
+    else if (nextTab === 'cam') setPreviewMode('cnc');
+    else if (nextTab === 'mould') {
+      if (docNow.current.mould?.pull) {
+        setMapKind('draft');
+        setPreviewMode('analysis');
+      } else {
+        setPreviewMode('none');
+      }
+    } else {
+      setPreviewMode('none');
+    }
+  }, [docNow, setManufactureTab, setMapKind, setPreviewMode]);
+
+  const handleWorkspaceChanged = useCallback((nextWorkspace: StudioWorkspace) => {
+    if (nextWorkspace === 'Manufacture') {
+      if (manufactureTab === 'print') setPreviewMode('print');
+      else if (manufactureTab === 'cam') setPreviewMode('cnc');
+      else setPreviewMode('none');
+    } else if (nextWorkspace === 'Design' || nextWorkspace === 'Render' || nextWorkspace === 'Draw') {
+      setPreviewMode(current => (current === 'print' || current === 'cnc' ? 'none' : current));
+    }
+  }, [manufactureTab, setPreviewMode]);
+
   const { showWorkspace, requestWorkspace, requestSketchWorkspace } = createWorkspaceNavigation({
     switchWhenReady: workspaceModeExit.switchWhenReady, readCommandDraft: commandDraft,
     hasEditorDraft: () => !!nodeEditorDraft.current, hasSketch: !!sketch, sketchButton: sketchModeButton,
     showSketch: () => startRef.current(commands.find(command => command.id === 'sketch')!),
     changes: { clearSketch: () => setSketch(null), discardFeatureDraft, clearMeasurement: () => setMeasure(null),
-      closeFeatureEditor: () => setEditNode(null), stopPlayback: () => setPlaying(false), setRendering, setDrawing },
+      closeFeatureEditor: () => setEditNode(null), stopPlayback: () => setPlaying(false), setWorkspace, setRendering, setDrawing, onWorkspaceChanged: handleWorkspaceChanged },
   });
 
   const historyPreviewEnabled = fresh && !busy && marker === null
@@ -1123,6 +1190,7 @@ export function useStudioSessionController() {
       openPrompt: spatialPinPrompt.openFromKeyboard,
       closePrompt: spatialPinPrompt.close,
     } : undefined,
+    toggleAiCopilot: () => setChat(v => !v),
     model: {
       doc, evaluated, bodiesFor, bodies, marker, clipboard, chatSelection, selection, directSelection: directSel,
       canChange: canChangeDocument, commit, commitDirect, deleteSelection,
@@ -1321,10 +1389,12 @@ export function useStudioSessionController() {
   const jointPosePreview = useSyncExternalStore(poseStore.subscribe, () => distanceMatePreview && Object.values(poseStore.get()).some(value => value !== 0));
   const placedPreviewEnabled = !section && !rendering && !drawing && !cutDraft && !instDrag && !assembly.draft && !stepsDisp && !cageEd.session && !sketch && !active
     && (!distanceMatePreview || (!exploded && !jointPosePreview && !joints.jointPlaying && !motion));
-  const versionsVisible = versionsOpen && !inPlace && !variantsOpen && !bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active;
+  const versionsVisible = !inPlace && !rendering && !drawing && !sketch && !active;
   const openProposals = doc.proposals?.filter(p => p.status === 'open').length ?? 0, decidedProposals = (doc.proposals?.length ?? 0) - openProposals;
   const chatColumnShown = columnShown(chat, openProposals, decidedProposals, decidedShown);
-  const dockDocked = layout.dockDocked(chatColumnShown ? layout.chatShown : 0);
+  const leftPanelHidden = drawing;
+  const leftPanelWidth = leftPanelHidden ? 0 : (browserOpen ? LEFT_PANEL_WIDTH : LEFT_STRIP);
+  const dockDocked = layout.dockDocked(chatColumnShown ? layout.chatShown : 0, leftPanelWidth);
   useEffect(() => {
     if (!measurementFocus) return;
     const panel = document.querySelector<HTMLElement>('aside[aria-label="Measurement"], aside[aria-label="Pinned measurement"]');
@@ -1425,10 +1495,10 @@ export function useStudioSessionController() {
 
   const browserPlacement = BROWSER_PLACEMENT;
   const dockEdge = dockDocked ? 0 : CHAT_STRIP + (layout.dockSheet ? layout.dockWidth : 0);
-  const historyLeft = browserPlacement === 'dock' ? HISTORY_LEFT_RAIL : HISTORY_LEFT;
+  const historyLeft = HISTORY_LEFT_RAIL;
   const historyLayout = useFeatureHistoryLayout({
     nodes: doc.nodes, marker, sketching: !!sketch, commandActive: !!active, rendering,
-    left: historyLeft, strip: (chatColumnShown ? 0 : CHAT_STRIP) + dockEdge,
+    left: historyLeft, strip: dockEdge + (chatColumnShown ? 0 : CHAT_STRIP),
   });
   const midpointReview = midpointSketch.currentReview();
   const insetReview = insetRelink.currentReview();
@@ -1521,7 +1591,89 @@ export function useStudioSessionController() {
     versions: { open: versionsOpen, toggle: () => setVersionsOpen(v => !v), cancelCandidateReview: cancelLocalCandidateReview },
   });
 
-  const showQuickstart = !quickstartDismissed && isInitialStarterWorkspace(doc)
+  const openLeftTab = useCallback((nextTab: LeftPanelTab) => {
+    if (browserOpen && leftPanelTab === nextTab) {
+      toggleBrowser();
+      return;
+    }
+    setLeftPanelTab(nextTab);
+    if (!browserOpen) setBrowserOpen(true);
+  }, [browserOpen, leftPanelTab, setBrowserOpen, setLeftPanelTab, toggleBrowser]);
+
+  const showLeftTab = useCallback((nextTab: LeftPanelTab) => {
+    setLeftPanelTab(nextTab);
+    if (!browserOpen) setBrowserOpen(true);
+  }, [browserOpen, setBrowserOpen, setLeftPanelTab]);
+
+  const selectQuickFitPreset = useCallback((presetId: Exclude<QuickFitPresetId, 'current'>, overrides?: Readonly<Record<string, number>>) => {
+    const preset = quickFitPresetById(presetId);
+    const built = overrides ? applyQuickFitOverrides(preset.build(), overrides) : preset.build();
+    setQuickstartDismissed(true);
+    setQuickFitPreset(presetId);
+    documentEntry.chooseTemplate(built, null);
+    setFileName(preset.fileName);
+    setSurfacedParams(Object.keys(built.parameters));
+  }, [documentEntry, setFileName, setQuickFitPreset]);
+
+  const enterQuickFit = useCallback((presetId?: Exclude<QuickFitPresetId, 'current'>) => {
+    setQuickstartDismissed(true);
+    setWorkspace('Design');
+    setQuickFitMode(true);
+    if (presetId) {
+      selectQuickFitPreset(presetId);
+      return;
+    }
+    if (isInitialStarterWorkspace(docNow.current) || !Object.keys(docNow.current.parameters).length) {
+      selectQuickFitPreset('enclosure');
+    } else {
+      setQuickFitPreset('current');
+    }
+  }, [docNow, selectQuickFitPreset, setQuickFitMode, setQuickFitPreset, setWorkspace]);
+
+  const exitQuickFit = useCallback(() => {
+    setQuickFitMode(false);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('mode')) {
+        url.searchParams.delete('mode');
+        url.searchParams.delete('preset');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch { /* ignore history restrictions */ }
+  }, [setQuickFitMode]);
+
+  const resetQuickFit = useCallback(() => {
+    if (quickFitPreset && quickFitPreset !== 'current') {
+      selectQuickFitPreset(quickFitPreset);
+    }
+  }, [quickFitPreset, selectQuickFitPreset]);
+
+  const copyQuickFitShareLink = useCallback(() => {
+    const shareUrl = buildQuickFitShareUrl(window.location.href, quickFitPreset, docNow.current.parameters);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(shareUrl).then(() => {
+        setToast({ title: 'Share link copied', hint: 'Quick-Fit URL copied to clipboard.', detail: '' });
+      }).catch(() => {
+        setToast({ title: 'Quick-Fit URL', hint: shareUrl, detail: '' });
+      });
+    } else {
+      setToast({ title: 'Quick-Fit URL', hint: shareUrl, detail: '' });
+    }
+  }, [docNow, quickFitPreset, setToast]);
+
+  const quickFitBooted = useRef(false);
+  useEffect(() => {
+    if (quickFitBooted.current) return;
+    quickFitBooted.current = true;
+    const parsed = parseQuickFitUrl(window.location.search);
+    if (!parsed.active) return;
+    setQuickstartDismissed(true);
+    setQuickFitMode(true);
+    const chosen = parsed.preset ?? 'enclosure';
+    selectQuickFitPreset(chosen, parsed.paramOverrides);
+  }, [selectQuickFitPreset, setQuickFitMode]);
+
+  const showQuickstart = !quickFitMode && !quickstartDismissed && workspace === 'Design' && isInitialStarterWorkspace(doc)
     && !sketch && !drawing && !rendering && !active && !palette && !help && !chat && !project.opening();
   const handleQuickstartPrompt = (prompt: string) => {
     setQuickstartDismissed(true);
@@ -1608,7 +1760,11 @@ export function useStudioSessionController() {
     // Selection & UI state
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel, rowHover, setRowHover,
     renaming, setRenaming, expanded, setExpanded, selBodies,
-    rendering, drawing, time, setTime, playing, setPlaying, turnFrom, ortho, setOrtho, fov, setFov, ao, setAo,
+    rendering, drawing, workspace, setWorkspace, leftPanelTab, setLeftPanelTab, openLeftTab, showLeftTab,
+    leftPanelWidth, leftPanelHidden, manufactureTab, selectManufactureTab,
+    activeDomainPacks, toggleDomainPack, activateDomainPack,
+    quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink,
+    time, setTime, playing, setPlaying, turnFrom, ortho, setOrtho, fov, setFov, ao, setAo,
     viewBackend, setViewBackend, previewMode, choosePreview, clearanceNear, setClearanceNear,
     camOptions, pmiEnabled, setPmiEnabled, isolatedInstances, setIsolatedInstances,
     analysis, setAnalysis, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
@@ -1649,7 +1805,7 @@ export function useStudioSessionController() {
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions,
     assembly, instanceBodies, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
-    insertPart, pickInstanceRow, editInstanceRow, stepsShown, stepsPanel, stepsDisp,
+    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, play, videoBusy, recordVideo, exportImage,
