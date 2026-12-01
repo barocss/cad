@@ -26,6 +26,7 @@ import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type Studi
 import { withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
+import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentBearingHousing } from './bearingContext';
 import { firstProblem, refusal } from './refusal';
 import { patternsProblem, savedPatternOrientationProblem } from '../assembly/patternCheck';
@@ -59,6 +60,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (connectorError) return { error: connectorError };
   const previewProblem = firstProblem(checkDocumentPrintPreview(o));
   if (previewProblem) return { error: previewProblem };
+  const inspectionProblem = firstProblem(checkDocumentInspectionViews(o));
+  if (inspectionProblem) return { error: inspectionProblem };
   const housingProblem = firstProblem(checkDocumentBearingHousing(o));
   if (housingProblem) return { error: housingProblem };
   const ownershipError = documentBeadOwnershipError(o);

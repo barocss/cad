@@ -13,8 +13,16 @@ export interface NamedInspection {
   readonly camera: RenderCamera;
   readonly visibleKeys: readonly string[];
 }
+export interface InspectionViewResolution {
+  readonly stale: boolean;
+  readonly visibleKeys: readonly string[];
+  readonly missingKeys: readonly string[];
+  readonly hiddenKeys: readonly string[];
+  readonly reason?: string;
+}
 const object = (value: unknown): value is object => value !== null && typeof value === 'object';
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const cleanZero = (value: number): number => (value === 0 ? 0 : value);
 
 /** Validate without coercion or defaults; never retain the caller's target array. */
 export function copyInspectionCamera(value: unknown): RenderCamera | null {
@@ -24,8 +32,14 @@ export function copyInspectionCamera(value: unknown): RenderCamera | null {
     || !finite(c.target[0]) || !finite(c.target[1]) || !finite(c.target[2])
     || !finite(c.distance) || c.distance <= 0 || !finite(c.yaw) || !finite(c.pitch)
     || !finite(c.fovY) || c.fovY <= 0 || c.fovY >= Math.PI || typeof c.ortho !== 'boolean') return null;
-  return { target: [c.target[0], c.target[1], c.target[2]], distance: c.distance,
-    yaw: c.yaw, pitch: c.pitch, fovY: c.fovY, ortho: c.ortho };
+  return {
+    target: [cleanZero(c.target[0]), cleanZero(c.target[1]), cleanZero(c.target[2])],
+    distance: cleanZero(c.distance),
+    yaw: cleanZero(c.yaw),
+    pitch: cleanZero(c.pitch),
+    fovY: cleanZero(c.fovY),
+    ortho: c.ortho,
+  };
 }
 
 /** No tolerance: a different finite camera is a different inspection. */
@@ -34,6 +48,10 @@ export function sameInspectionCamera(a: unknown, b: unknown): boolean {
   return !!x && !!y && x.target.every((v, i) => Object.is(v, y.target[i]))
     && Object.is(x.distance, y.distance) && Object.is(x.yaw, y.yaw)
     && Object.is(x.pitch, y.pitch) && Object.is(x.fovY, y.fovY) && x.ortho === y.ortho;
+}
+
+export function sameVisibleKeys(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
 }
 
 function copyBodies(bodies: readonly InspectionBody[]): InspectionBody[] | null {
@@ -78,4 +96,62 @@ export function captureNamedInspection(
     seen.add(key);
   }
   return { id: input.id, name, camera, visibleKeys: [...input.visibleKeys] };
+}
+
+/** Resolve a saved view strictly by stable body key; never reconnect by name/index or reveal design-hidden bodies. */
+export function resolveInspectionView(
+  view: Pick<NamedInspection, 'visibleKeys'>,
+  bodies: readonly InspectionBody[],
+): InspectionViewResolution {
+  const validBodies = copyBodies(bodies);
+  if (!validBodies || !Array.isArray(view.visibleKeys) || view.visibleKeys.length === 0) {
+    return { stale: true, visibleKeys: [], missingKeys: [], hiddenKeys: [], reason: 'Saved view has no valid body keys.' };
+  }
+  const byKey = new Map(validBodies.map(body => [body.key, body]));
+  const visibleKeys: string[] = [], missingKeys: string[] = [], hiddenKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const key of view.visibleKeys) {
+    if (typeof key !== 'string' || !key.trim() || seen.has(key)) {
+      return { stale: true, visibleKeys: [], missingKeys: [], hiddenKeys: [], reason: 'Saved view has invalid body keys.' };
+    }
+    seen.add(key);
+    const body = byKey.get(key);
+    if (!body) missingKeys.push(key);
+    else if (body.hidden) hiddenKeys.push(key);
+    else visibleKeys.push(key);
+  }
+  const parts: string[] = [];
+  if (missingKeys.length) parts.push(`Missing ${missingKeys.length === 1 ? 'body' : 'bodies'}: ${missingKeys.join(', ')}`);
+  if (hiddenKeys.length) parts.push(`Hidden in model: ${hiddenKeys.join(', ')}`);
+  const stale = missingKeys.length > 0 || hiddenKeys.length > 0 || visibleKeys.length === 0;
+  return {
+    stale,
+    visibleKeys,
+    missingKeys,
+    hiddenKeys,
+    ...(stale ? { reason: `${parts.join('; ') || 'No visible bodies remain'}. Update or delete this view.` } : {}),
+  };
+}
+
+/** Highest numeric suffix used by existing `inspection-<n>` view IDs. */
+export function maxInspectionSerial(views: readonly Pick<NamedInspection, 'id'>[]): number {
+  let max = 0;
+  for (const view of views) {
+    const match = /^inspection-(\d+)$/.exec(view.id);
+    if (!match) continue;
+    const value = Number(match[1]);
+    if (Number.isSafeInteger(value) && value > max) max = value;
+  }
+  return max;
+}
+
+/** Allocate the next stable `inspection-<n>` ID without colliding with existing or retired session IDs. */
+export function allocateInspectionId(
+  views: readonly Pick<NamedInspection, 'id'>[],
+  lastSerial: number,
+): { id: string; nextSerial: number } {
+  const existing = new Set(views.map(view => view.id));
+  let next = Math.max(lastSerial, maxInspectionSerial(views)) + 1;
+  while (existing.has(`inspection-${next}`)) next++;
+  return { id: `inspection-${next}`, nextSerial: next };
 }

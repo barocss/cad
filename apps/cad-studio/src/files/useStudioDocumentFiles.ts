@@ -308,6 +308,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     // Apply only to this accepted dispatch, before any later edit or replacement.
     if (cur.print === undefined) delete next.print; else next.print = cur.print;
     if (cur.printPreview === undefined) delete next.printPreview; else next.printPreview = cur.printPreview;
+    if (cur.inspectionViews === undefined) delete next.inspectionViews; else next.inspectionViews = cur.inspectionViews;
     rememberRefProblems(next, v.problems);
     setDocState(next); setDirty(true);
   };
