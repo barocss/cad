@@ -18,7 +18,8 @@ import { bodyName } from '@barocss/cad-model/app/bodies';
 import { isReferencePlaneEdit } from '@barocss/cad-model/app/offsetPlanePick';
 import { isExtrudeToFace } from '@barocss/cad-model/app/extrudeEndFacePick';
 import { REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app/revolveAxisEdit';
-import { useEffect, useRef, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { evaluateNumericExpression, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
 import { useStoreValue, type ValueStore } from '../state/valueStore';
 import type { Field, Values } from '@barocss/cad-model/app/commands';
 import { activeKey, awaitingMirrorPlane, currentIndependentExtrudePreview, extrudeJoinContext, selectedExtrudeJoin, type Active } from '../app/commandState';
@@ -65,7 +66,8 @@ interface Props {
 export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity }: Props) {
   const active = useStoreValue(store);
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
-  useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
+  const [exprDraft, setExprDraft] = useState<{ owner: Active['cmd']; key: string; text: string } | null>(null);
+  useEffect(() => { setExprDraft(null); first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
   // (Ended before the App unmounts it.)
   if (!active) return null;
   const faceSelectionFeedback = filletFaceSelectionFeedback(active);
@@ -120,7 +122,7 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     const numberRule = commandNumberRule(active.cmd.id, field.key, active.values.op);
     const bounds = featureNumberBounds(numberRule);
     const radiusField = active.cmd.id === 'fillet' && field.key === 'radius';
-    const range = showCountRange ? `Whole number from ${field.min} to ${field.max}` : numberRule && (!radiusField || featureNumberInvalid(value, numberRule)) ? featureNumberRange(numberRule) : null;
+    const range = showCountRange ? `Whole number from ${field.min} to ${field.max}` : numberRule && featureNumberInvalid(value, numberRule) ? featureNumberRange(numberRule) : null;
     const rangeId = range ? `hud-number-range-${field.key}` : undefined;
     const collapseError = field.key === 'd' ? collapseFeedback : field.key === 'neutral' ? neutralFeedback : field.key === 'draft' ? extrudeFeedback : undefined;
     const collapseId = field.key === 'neutral' ? 'hud-draft-neutral' : 'hud-offset-collapse';
@@ -150,8 +152,49 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     </NativeSelect>;
     else if (field.kind === 'text') control = <Input className={FIELD} ref={ref} type="text" aria-label={field.label} data-key={field.key} data-kind="text" maxLength={field.maxLength} value={String(value ?? '')} onChange={changeValue} />;
     else if (field.kind === 'file') control = <span className="min-w-0"><Input className={FIELD} ref={ref} type="file" aria-label={field.label} data-key={field.key} accept={field.accept} disabled={!onFile} onChange={chooseFile} /><span className="muted small">{field.filename(value ?? '') ?? 'No file prepared'}</span></span>;
-    else control = <span className="num"><Input className={FIELD + ' pr-7!'} ref={element => { if (ref) ref(element); element?.setCustomValidity(interiorProblem ?? ((radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? featureNumberRange(numberRule) + '.' : '')); }} type="number" aria-label={field.label} aria-invalid={invalidCount || invalidNumber || !!collapseError || !!interiorProblem || undefined} aria-describedby={[rangeId, interiorProblem ? interiorId : undefined, collapseError ? collapseId : undefined].filter(Boolean).join(' ') || undefined} data-key={field.key} data-kind={field.kind} step={field.kind === 'count' ? 1 : 'any'} min={numberRule === 'nonzero' ? undefined : bounds.min ?? field.min} max={bounds.max ?? field.max} value={String(value ?? '')} onChange={changeValue} />
-      {field.kind === 'mm' && <em>mm</em>}{field.kind === 'deg' && <em>°</em>}{field.kind === 'ratio' && numberRule !== 'open-unit' && <em>×</em>}</span>;
+    else {
+      const docParams = active.ctx.doc.parameters;
+      const paramNames = Object.keys(docParams);
+      const editingExpr = exprDraft?.owner === active.cmd && exprDraft.key === field.key;
+      const commitExpression = (raw: string) => {
+        setExprDraft(null);
+        const evaluated = evaluateNumericExpression(raw, docParams);
+        if (evaluated !== null) onChange(field.key, field.kind === 'count' ? Math.round(evaluated) : evaluated, active);
+      };
+      const onNumberKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (isExpressionTriggerKey(event.key)) {
+          event.preventDefault();
+          const base = event.key === '=' ? '' : String(value ?? '');
+          setExprDraft({ owner: active.cmd, key: field.key, text: base + event.key });
+        }
+      };
+      control = <span className="num"><span className="num-box">{editingExpr
+        ? <Input className={FIELD + ' pr-7!'} autoFocus type="text" inputMode="text" aria-label={field.label} data-key={field.key} data-kind={field.kind} data-expression-input="true" value={exprDraft.text}
+            onChange={e => setExprDraft({ owner: active.cmd, key: field.key, text: e.target.value })}
+            onBlur={() => commitExpression(exprDraft.text)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitExpression(exprDraft.text); }
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setExprDraft(null); }
+            }} />
+        : <Input className={FIELD + ' pr-7!'} ref={element => { if (ref) ref(element); element?.setCustomValidity(interiorProblem ?? ((radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? featureNumberRange(numberRule) + '.' : '')); }} type="number" aria-label={field.label} aria-invalid={invalidCount || invalidNumber || !!collapseError || !!interiorProblem || undefined} aria-describedby={[rangeId, interiorProblem ? interiorId : undefined, collapseError ? collapseId : undefined].filter(Boolean).join(' ') || undefined} data-key={field.key} data-kind={field.kind} step={field.kind === 'count' ? 1 : 'any'} min={numberRule === 'nonzero' ? undefined : bounds.min ?? field.min} max={bounds.max ?? field.max} value={String(value ?? '')} onChange={changeValue} onKeyDown={onNumberKeyDown}
+            onPaste={e => {
+              const pasted = e.clipboardData.getData('text');
+              if (!isExpressionText(pasted)) return;
+              const evaluated = evaluateNumericExpression(pasted, docParams);
+              if (evaluated !== null) { e.preventDefault(); onChange(field.key, field.kind === 'count' ? Math.round(evaluated) : evaluated, active); }
+            }} />}
+        {field.kind === 'mm' && <em>mm</em>}{field.kind === 'deg' && <em>°</em>}{field.kind === 'ratio' && numberRule !== 'open-unit' && <em>×</em>}</span>
+        {paramNames.length > 0 && <select className="param-bind" aria-label={`${field.label} parameter`} data-tip="Use parameter" data-tip-desc="Fill value from a named parameter" value=""
+          onChange={e => {
+            const name = e.target.value;
+            if (!name || !Object.hasOwn(docParams, name)) return;
+            const pv = docParams[name];
+            if (Number.isFinite(pv)) onChange(field.key, field.kind === 'count' ? Math.round(pv) : pv, active);
+          }}>
+          <option value="">ƒ</option>{paramNames.map(n => <option key={n} value={n}>{n} ({docParams[n]})</option>)}
+        </select>}</span>;
+    }
     return <label key={field.key} className="field"><span>{field.label}</span>
       {range ? <span className="min-w-0">{control}<span id={rangeId} role={(radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? 'status' : undefined} className={(radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? 'hud-error small block' : 'muted small block'}>{range}</span></span> : control}
       {interiorProblem && <span className="hud-error col-span-2" id={interiorId} role="status">{interiorProblem}</span>}
