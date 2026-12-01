@@ -8,6 +8,7 @@ export interface SelectionSliceState {
   pick: Vec3 | null;
   instanceSel: string[];
   directSel: string[];
+  skeletonSel: number[];
   rowHover: number | null;
   renaming: string | null;
   expanded: string[];
@@ -24,6 +25,7 @@ export function createSelectionSlice(): SelectionSlice {
     pick: null,
     instanceSel: [],
     directSel: [],
+    skeletonSel: [],
     rowHover: null,
     renaming: null,
     expanded: [],
@@ -32,7 +34,7 @@ export function createSelectionSlice(): SelectionSlice {
   return {
     store,
     clearAll() {
-      store.patch({ selection: emptySel, instanceSel: [], directSel: [] });
+      store.patch({ selection: emptySel, instanceSel: [], directSel: [], skeletonSel: [] });
     },
   };
 }

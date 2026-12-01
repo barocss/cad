@@ -13,6 +13,7 @@ import type { Active } from './commandState';
 import { TOOLS, switchTool } from './sketchControls';
 import type { StudioNotice } from './studioNotice';
 import type { ViewportHandle } from '../viewport/Viewport';
+import { skeletonBoundsOf } from '../skeleton/skeletonBounds';
 
 interface KeyboardModel {
   doc: StudioDoc;
@@ -24,6 +25,7 @@ interface KeyboardModel {
   chatSelection: RefObject<NameSelection | null>;
   selection: Selection;
   directSelection: string[];
+  skeletonSelection?: readonly number[];
   canChange: () => boolean;
   commit: (next: StudioDoc) => boolean;
   commitDirect: (next: DirectGeometry, selection: string[]) => void;
@@ -231,10 +233,13 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   if (bindings.placeOnFaceKey?.(event)) return;
   if (lower === 'f' && !event.shiftKey) {
     const picked = selectedBodies(selection).map(i => bodies[i]).filter(body => body && !lookOf(doc, body).hidden);
-    model.fit(picked.length ? {
+    const box = picked.length ? {
       min: [0, 1, 2].map(k => Math.min(...picked.map(body => body.mesh.bounds.min[k]))) as Vec3,
       max: [0, 1, 2].map(k => Math.max(...picked.map(body => body.mesh.bounds.max[k]))) as Vec3,
-    } : undefined);
+    } : model.skeletonSelection?.length
+      ? skeletonBoundsOf(evaluated, { indices: model.skeletonSelection, includeHidden: true }) ?? undefined
+      : undefined;
+    model.fit(box);
     return;
   }
   if (!modifier && !event.altKey) {

@@ -26,6 +26,7 @@ import type { ModelAnnotation } from '@barocss/cad-model/drawing/annotations3d';
 import { pmiDrawings, pmiFacingKey, pmiLabels } from './pmiGeometry';
 import { pmiSvgAnchorVisible, pmiSvgCameraKey, pmiSvgTextBounds, type PmiSvgCommit } from './pmiSvgBounds';
 import { printSceneBounds } from './printProjection';
+import { mergeBounds } from '../skeleton/skeletonBounds';
 import { usePrintViewport } from './usePrintViewport';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { composeArcSweepExterior } from '@barocss/cad-model/engine/arcSweepExteriorDetail';
@@ -224,6 +225,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   instancePreview?: { id: string; matrix: Float64Array } | null;
   /** Live Contact Stop visual feedback while gizmo drag contacts a wall or body (#1186). */
   contactStopFeedback?: ContactStopFeedback | null;
+  /** Resolved axis-aligned bounds of currently visible skeletons so standalone/extending skeletons frame on Fit-to-View. */
+  skeletonBounds?: { min: Vec3; max: Vec3 } | null;
 }
 export type ViewportProps = Props;
 
@@ -689,12 +692,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   useEffect(() => {
     const r = renderer.current; if (!r) return;
     syncDisplayedBodies(r);
-    if (!sourceProps.printActive && !fitted.current && props.bodies.length) {
-      const b = r.bounds();
+    if (!sourceProps.printActive && !fitted.current && (props.bodies.length || props.skeletonBounds)) {
+      const b = boundsForFit();
       if (b) { fitBounds(b); fitted.current = true; }
     }
     r.setState(viewState()); request();
-  }, [props.bodies, backend]);
+  }, [props.bodies, props.skeletonBounds, backend]);
 
   useEffect(() => {
     const c = camera.current;
@@ -734,7 +737,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // (Handles and gizmos are new objects on every render of the app: drawn again only when they move.)
   const shapeOf = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === 'function' ? undefined : x);
   const overlayKey = shapeOf([props.gizmo, props.handles]);
-  useEffect(() => { request(); }, [props.sketch, overlayKey]);
+  useEffect(() => { request(); }, [props.sketch, overlayKey, props.tool, props.skeletonBounds]);
   useEffect(() => { renderer.current?.setRender?.(props.render ?? null); request(); }, [props.render, backend]);
   useEffect(() => { renderer.current?.setAnalysis?.(props.analysis ?? null); request(); }, [analysisKeyOf(props.analysis ?? null), backend]);
   useEffect(() => { renderer.current?.setThreads?.(props.threads ?? new Float32Array()); request(); }, [props.threads, backend]);
@@ -961,9 +964,15 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     canvas, camera, sketching, props.sketch?.plane, () => propsRef.current.sketch?.plane, requestRef,
   );
 
-  const boundsForFit = () => sourceProps.printActive
-    ? sourceProps.printDisplay && printSceneBounds(sourceProps.bodies, sourceProps.printDisplay.summary.modelToBed, sourceProps.hiddenBodies)
-    : renderer.current?.bounds(!props.sketch && !props.render && !sourceProps.camActive);
+  const boundsForFit = () => {
+    const p = propsRef.current;
+    if (sourceProps.printActive) {
+      return sourceProps.printDisplay && printSceneBounds(sourceProps.bodies, sourceProps.printDisplay.summary.modelToBed, sourceProps.hiddenBodies);
+    }
+    const bodyBounds = renderer.current?.bounds(!props.sketch && !props.render && !sourceProps.camActive) ?? null;
+    const skelBounds = !props.sketch ? (p.skeletonBounds ?? null) : null;
+    return mergeBounds(bodyBounds, skelBounds);
+  };
 
   useImperativeHandle(ref, () => ({
     camera: camera.current,

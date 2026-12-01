@@ -20,7 +20,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     active, sketch, rendering, drawing,
     leftPanelTab, setLeftPanelTab, leftPanelHidden,
     referenceBrowser, browserActions, browserOpen, toggleBrowser, clearReferencePreview,
-    commit, editRepair, freeSketches, pickProfile, sketchSession, workspaceModeExit,
+    commit, editRepair, freeSketches, pickProfile, skeletonItems, skeletonSel, pickSkeleton, toggleSkeletonHidden, openSkeletonEditor, sketchSession, workspaceModeExit,
     instanceEdit, pickInstanceRow, editInstanceRow, commitInstances, cutDraft, cutEditor, deleteCut,
     retargetActiveSweep, commitDirect,
     answerQuestions, acceptAll, confirmBrief, addDrawingFile, setToast,
@@ -111,6 +111,13 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
               },
             },
             sketches: { indices: freeSketches, selected: selection.sketches, onPick: pickProfile },
+            skeletons: {
+              items: skeletonItems,
+              selected: skeletonSel,
+              onPick: pickSkeleton,
+              onToggleHidden: toggleSkeletonHidden,
+              onEdit: openSkeletonEditor,
+            },
             instances: {
               selection: instanceSel,
               edit: instanceEdit,
