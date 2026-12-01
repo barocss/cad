@@ -8,7 +8,7 @@ import { isSketchNode } from './types';
 export function rootOf(nodes: readonly ModelNode[], index: number): number {
   for (let i = index, guard = 0; guard < 4096; guard++) {
     const n = nodes[i]; if (!n) return index;
-    if (n.kind === 'band-surface') return i;
+    if (n.kind === 'band-surface' || n.kind === 'surface-patch' || n.kind === 'ruled-surface' || n.kind === 'boundary-fill') return i;
     const solids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]));
     if (!solids.length) return i;
     i = solids[0];

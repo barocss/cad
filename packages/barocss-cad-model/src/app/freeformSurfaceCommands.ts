@@ -1,0 +1,283 @@
+// Interactive commands for #1194 Freeform Surface completion tools:
+// surface-patch, ruled-surface, trim-surface, extend-surface, boundary-fill.
+import { withNode } from '../doc/graph';
+import {
+  surfacePatchNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  extendSurfaceNodeProblem, boundaryFillNodeProblem,
+} from '../doc/validate';
+import type { BoundaryFillToolNode, ModelNode, SurfacePatchSide } from '../doc/types';
+import { captureSignatures } from '../engine/references';
+import { refusal } from '../engine/refusal';
+import type { BodyResult } from '../engine/evaluate';
+import { refOf } from './bodyRef';
+import type { Command, Ctx, Values } from './commands';
+
+function collectSidesFromSelection(ctx: Ctx): SurfacePatchSide[] {
+  const byBody = new Map<number, Set<string>>();
+  for (const e of ctx.selection.edges) {
+    const body = ctx.bodies[e.body];
+    const edge = body?.mesh.edges[e.edge];
+    if (!body || !edge?.names.length) continue;
+    let set = byBody.get(e.body);
+    if (!set) byBody.set(e.body, set = new Set());
+    for (const n of edge.names) set.add(n);
+  }
+  if (!byBody.size && ctx.selection.faces.length) {
+    for (const f of ctx.selection.faces) {
+      const body = ctx.bodies[f.body];
+      const faceIdx = body?.mesh.faces[f.face]?.index ?? f.face;
+      if (!body) continue;
+      let set = byBody.get(f.body);
+      if (!set) byBody.set(f.body, set = new Set());
+      for (const e of body.mesh.edges) {
+        if (e.faces[0] === faceIdx || e.faces[1] === faceIdx) {
+          for (const n of e.names) set.add(n);
+        }
+      }
+    }
+  }
+  const sides: SurfacePatchSide[] = [];
+  for (const [bi, names] of byBody) {
+    const body = ctx.bodies[bi];
+    if (!body || !names.size) continue;
+    sides.push({ parent: refOf(body), edges: [...names] });
+  }
+  return sides;
+}
+
+function isSheetBody(b: BodyResult | undefined): b is BodyResult {
+  return !!b && b.topology?.kind === 'sheet';
+}
+
+function selectedBodyList(ctx: Ctx): BodyResult[] {
+  const seen = new Set<number>();
+  const out: BodyResult[] = [];
+  for (const bi of ctx.selection.bodies) {
+    if (!seen.has(bi) && ctx.bodies[bi]) { seen.add(bi); out.push(ctx.bodies[bi]); }
+  }
+  for (const f of ctx.selection.faces) {
+    if (!seen.has(f.body) && ctx.bodies[f.body]) { seen.add(f.body); out.push(ctx.bodies[f.body]); }
+  }
+  for (const e of ctx.selection.edges) {
+    if (!seen.has(e.body) && ctx.bodies[e.body]) { seen.add(e.body); out.push(ctx.bodies[e.body]); }
+  }
+  return out;
+}
+
+export const surfacePatchCommand: Command = {
+  id: 'surface-patch',
+  label: 'Surface patch',
+  icon: 'cad-surface-patch',
+  group: 'create',
+  hint: 'Fill a closed 3D edge loop with a C0 or G1 smooth surface patch.',
+  keywords: 'patch n-sided fill c0 g1 surface sheet',
+  available: ctx => {
+    const sides = collectSidesFromSelection(ctx);
+    return sides.reduce((s, x) => s + x.edges.length, 0) >= 2
+      ? { ok: true }
+      : { ok: false, reason: 'Select a closed loop of 2 or more edges (or a face loop) to patch.' };
+  },
+  fields: () => [
+    { key: 'continuity', label: 'Continuity', kind: 'choice', options: [{ value: 'C0', label: 'C0 position' }, { value: 'G1', label: 'G1 tangent' }] },
+    { key: 'bulge', label: 'Bulge', kind: 'number', min: -2, max: 2, step: 0.05 },
+  ],
+  defaults: () => ({ continuity: 'G1', bulge: 0 }),
+  build(ctx, values: Values) {
+    const sides = collectSidesFromSelection(ctx);
+    const continuity = values.continuity === 'C0' ? 'C0' : 'G1';
+    const bulge = Number(values.bulge ?? 0);
+    const node: Extract<ModelNode, { kind: 'surface-patch' }> = {
+      kind: 'surface-patch',
+      version: 1,
+      sides,
+      continuity,
+      ...(bulge !== 0 ? { bulge } : {}),
+    };
+    const problem = surfacePatchNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
+  },
+};
+
+export const ruledSurfaceCommand: Command = {
+  id: 'ruled-surface',
+  label: 'Ruled surface',
+  icon: 'cad-ruled-surface',
+  group: 'create',
+  hint: 'Sweep straight rulings from an edge chain by length and draft angle.',
+  keywords: 'ruled flange skirt draft tangent normal surface sheet',
+  available: ctx => {
+    const sides = collectSidesFromSelection(ctx);
+    return sides.length === 1 && sides[0].edges.length >= 1
+      ? { ok: true }
+      : { ok: false, reason: 'Select 1 or more edges on a single body for the ruled surface.' };
+  },
+  fields: () => [
+    { key: 'directionMode', label: 'Direction', kind: 'choice', options: [{ value: 'normal', label: 'Normal' }, { value: 'tangent', label: 'Tangent' }] },
+    { key: 'length', label: 'Length', kind: 'mm', min: 0.1 },
+    { key: 'draftAngle', label: 'Draft', kind: 'deg', min: -85, max: 85, step: 1 },
+    { key: 'cornerMode', label: 'Corners', kind: 'choice', options: [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }] },
+    { key: 'flip', label: 'Flip direction', kind: 'choice', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
+  ],
+  defaults: () => ({ directionMode: 'normal', length: 12, draftAngle: 0, cornerMode: 'miter', flip: 'no' }),
+  build(ctx, values: Values) {
+    const sides = collectSidesFromSelection(ctx);
+    if (sides.length !== 1) throw refusal('VALUE', 'Ruled surface: select edges from one body.');
+    const faceSel = ctx.selection.faces.length === 1 && ctx.selection.faces[0].body === ctx.selection.edges[0]?.body
+      ? ctx.bodies[ctx.selection.faces[0].body]?.mesh.faces[ctx.selection.faces[0].face]?.name
+      : undefined;
+    const node: Extract<ModelNode, { kind: 'ruled-surface' }> = {
+      kind: 'ruled-surface',
+      version: 1,
+      parent: sides[0].parent,
+      edges: sides[0].edges,
+      ...(faceSel ? { referenceFace: faceSel } : {}),
+      directionMode: values.directionMode === 'tangent' ? 'tangent' : 'normal',
+      length: Number(values.length),
+      draftAngle: Number(values.draftAngle ?? 0),
+      cornerMode: values.cornerMode === 'split' ? 'split' : 'miter',
+      ...(values.flip === 'yes' ? { flip: true } : {}),
+    };
+    const problem = ruledSurfaceNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
+  },
+};
+
+export const trimSurfaceCommand: Command = {
+  id: 'trim-surface',
+  label: 'Trim surface',
+  icon: 'cad-trim-surface',
+  group: 'modify',
+  hint: 'Trim an open sheet body against an intersecting body or cut plane.',
+  keywords: 'trim cut split surface sheet plane',
+  available: ctx => {
+    const bodies = selectedBodyList(ctx);
+    return bodies.some(isSheetBody)
+      ? { ok: true }
+      : { ok: false, reason: 'Select a sheet body to trim (optionally plus a cutting body).' };
+  },
+  fields: () => [
+    { key: 'keep', label: 'Keep side', kind: 'choice', options: [
+      { value: 'positive', label: 'Positive (+normal)' },
+      { value: 'negative', label: 'Negative (-normal)' },
+      { value: 'outside', label: 'Outside tool' },
+      { value: 'inside', label: 'Inside tool' },
+      { value: 'both', label: 'Keep both split regions' },
+    ] },
+    { key: 'axis', label: 'Plane normal (when 1 body)', kind: 'choice', options: [
+      { value: 'z', label: 'Z plane' },
+      { value: 'x', label: 'X plane' },
+      { value: 'y', label: 'Y plane' },
+    ] },
+    { key: 'offset', label: 'Plane offset', kind: 'mm' },
+  ],
+  defaults: () => ({ keep: 'positive', axis: 'z', offset: 0 }),
+  build(ctx, values: Values) {
+    const bodies = selectedBodyList(ctx);
+    const sheet = bodies.find(isSheetBody);
+    if (!sheet) throw refusal('VALUE', 'Trim surface: select a sheet body.');
+    const toolBody = bodies.find(b => b.key !== sheet.key);
+    const off = Number(values.offset ?? 0);
+    const ax = values.axis;
+    const planeTool = ax === 'x'
+      ? { kind: 'plane' as const, origin: [off, 0, 0] as [number, number, number], normal: [1, 0, 0] as [number, number, number] }
+      : ax === 'y'
+        ? { kind: 'plane' as const, origin: [0, off, 0] as [number, number, number], normal: [0, 1, 0] as [number, number, number] }
+        : { kind: 'plane' as const, origin: [0, 0, off] as [number, number, number], normal: [0, 0, 1] as [number, number, number] };
+    const keep = values.keep as 'positive' | 'negative' | 'inside' | 'outside' | 'both';
+    const node: Extract<ModelNode, { kind: 'trim-surface' }> = {
+      kind: 'trim-surface',
+      version: 1,
+      parent: refOf(sheet),
+      tool: toolBody ? { kind: 'body', target: refOf(toolBody) } : planeTool,
+      keep: toolBody && (keep === 'positive' || keep === 'negative') ? (keep === 'positive' ? 'outside' : 'inside') : keep,
+    };
+    const problem = trimSurfaceNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const extendSurfaceCommand: Command = {
+  id: 'extend-surface',
+  label: 'Extend surface',
+  icon: 'cad-extend-surface',
+  group: 'modify',
+  hint: 'Extend open sheet boundaries linearly (G1) or naturally along surface curvature (G2).',
+  keywords: 'extend extrapolate natural linear g1 g2 sheet surface',
+  available: ctx => {
+    const bodies = selectedBodyList(ctx);
+    return bodies.some(isSheetBody)
+      ? { ok: true }
+      : { ok: false, reason: 'Select an open sheet body or its boundary edges.' };
+  },
+  fields: () => [
+    { key: 'mode', label: 'Mode', kind: 'choice', options: [{ value: 'natural', label: 'Natural (G2 curved)' }, { value: 'linear', label: 'Linear (G1 tangent)' }] },
+    { key: 'distance', label: 'Distance', kind: 'mm', min: 0.1 },
+    { key: 'side', label: 'Boundary side (if no edges)', kind: 'choice', options: [
+      { value: 'u-max', label: 'U max' }, { value: 'u-min', label: 'U min' },
+      { value: 'v-max', label: 'V max' }, { value: 'v-min', label: 'V min' },
+    ] },
+  ],
+  defaults: () => ({ mode: 'natural', distance: 10, side: 'u-max' }),
+  build(ctx, values: Values) {
+    const bodies = selectedBodyList(ctx);
+    const sheet = bodies.find(isSheetBody);
+    if (!sheet) throw refusal('VALUE', 'Extend surface: select a sheet body.');
+    const edgeNames = [...new Set(ctx.selection.edges
+      .filter(e => ctx.bodies[e.body]?.key === sheet.key)
+      .flatMap(e => ctx.bodies[e.body].mesh.edges[e.edge]?.names ?? []))];
+    const side = (values.side ?? 'u-max') as 'u-min' | 'u-max' | 'v-min' | 'v-max';
+    const node: Extract<ModelNode, { kind: 'extend-surface' }> = {
+      kind: 'extend-surface',
+      version: 1,
+      parent: refOf(sheet),
+      ...(edgeNames.length ? { edges: edgeNames } : { side }),
+      distance: Number(values.distance),
+      mode: values.mode === 'linear' ? 'linear' : 'natural',
+    };
+    const problem = extendSurfaceNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
+  },
+};
+
+export const boundaryFillCommand: Command = {
+  id: 'boundary-fill',
+  label: 'Boundary fill',
+  icon: 'cad-boundary-fill',
+  group: 'combine',
+  hint: 'Form a watertight solid from 2 or more intersecting surfaces, solids, or planes.',
+  keywords: 'boundary fill enclose watertight solid sheet volume',
+  available: ctx => {
+    const bodies = selectedBodyList(ctx);
+    return bodies.length >= 2
+      ? { ok: true }
+      : { ok: false, reason: 'Select 2 or more intersecting sheets or solids to enclose a solid.' };
+  },
+  fields: () => [
+    { key: 'select', label: 'Cells', kind: 'choice', options: [
+      { value: 'largest', label: 'Largest enclosed cell' },
+      { value: 'outer-added', label: 'Added outer cells' },
+      { value: 'all', label: 'All enclosed cells' },
+    ] },
+    { key: 'consume', label: 'Consume source tools', kind: 'choice', options: [{ value: 'no', label: 'Keep tools' }, { value: 'yes', label: 'Consume tools' }] },
+  ],
+  defaults: () => ({ select: 'largest', consume: 'no' }),
+  build(ctx, values: Values) {
+    const bodies = selectedBodyList(ctx);
+    const tools: BoundaryFillToolNode[] = bodies.map(b => ({ kind: 'body', target: refOf(b) }));
+    const sel = values.select === 'all' ? 'all' : values.select === 'outer-added' ? 'outer-added' : 'largest';
+    const node: Extract<ModelNode, { kind: 'boundary-fill' }> = {
+      kind: 'boundary-fill',
+      version: 1,
+      tools,
+      select: sel,
+      ...(values.consume === 'yes' ? { consume: true } : {}),
+    };
+    const problem = boundaryFillNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
+  },
+};

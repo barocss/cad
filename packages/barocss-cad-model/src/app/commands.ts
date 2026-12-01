@@ -34,6 +34,13 @@ import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
 import { surfaceEmbossCommand } from './surfaceEmbossCommand';
+import {
+  surfacePatchCommand,
+  ruledSurfaceCommand,
+  trimSurfaceCommand,
+  extendSurfaceCommand,
+  boundaryFillCommand,
+} from './freeformSurfaceCommands';
 import { textReliefCommand } from './textReliefCommand';
 import { alignCommand, bindSnapCopyDuplicator, centerBetweenFacesCommand, distributeCommand, snapMoveCommand } from './alignCommand';
 import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, invertSelectionCommand } from './selectionTools';
@@ -606,6 +613,11 @@ const allCommands: Command[] = [
   bandSurfaceCommand,
   projectCurveCommand,
   surfaceEmbossCommand,
+  surfacePatchCommand,
+  ruledSurfaceCommand,
+  trimSurfaceCommand,
+  extendSurfaceCommand,
+  boundaryFillCommand,
   {
     id: 'box', label: 'Box', icon: 'cad-box', hint: 'A block by width, depth and height', shortcut: 'B', group: 'create', keywords: 'cube block plate',
     available: () => ok,

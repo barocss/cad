@@ -15,6 +15,16 @@ export { sweepSolid, type SweepSolidRequest } from './sweep-solid.js';
 export type { OpenSweepFitReport } from './open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './thicken-solid.js';
 export { sewSolid, sewError, isSewError, type SewSolidRequest } from './sew-solid.js';
+export {
+  boundaryFillSolid,
+  inspectBoundaryFillCells,
+  BoundaryFillError,
+  type BoundaryFillInput,
+  type BoundaryFillSelect,
+  type BoundaryFillCellInfo,
+  type BoundaryFillOptions,
+  type BoundaryFillResult,
+} from './boundary-fill.js';
 export { finishBrepEdges, type EdgeFinishKind } from '../blend/edge-finish.js';
 export type { FilletReport } from '../blend/rolling-ball.js';
 export { generalShell } from '../blend/general-shell.js';

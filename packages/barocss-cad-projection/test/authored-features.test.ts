@@ -176,3 +176,64 @@ test('authored shell-walls projects cleanly to SVG and PNG', async () => {
     },
   ]));
 });
+
+test('authored freeform surface tools (#1194) project cleanly to SVG and PNG', async () => {
+  const line = (id: string, a: [number, number, number], b: [number, number, number]) => ({
+    kind: 'curve' as const,
+    id,
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [a, b] as [number, number, number][],
+    weights: [1, 1],
+  });
+  const arcEdge = (a: [number, number, number], b: [number, number, number], lift: number, id: string) => ({
+    kind: 'curve' as const,
+    id,
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [a, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5 + lift], b] as [number, number, number][],
+    weights: [1, 1, 1],
+  });
+  const baseCurves = [
+    line('r0', [0, 0, 0], [30, 0, 0]),
+    line('r1', [30, 0, 0], [30, 20, 0]),
+    line('r2', [30, 20, 0], [0, 20, 0]),
+    line('r3', [0, 20, 0], [0, 0, 0]),
+  ];
+  const patchCurves = [
+    arcEdge([-8, -8, 12], [38, -8, 12], 4, 'p0'),
+    arcEdge([38, -8, 12], [38, 28, 12], 4, 'p1'),
+    arcEdge([38, 28, 12], [-8, 28, 12], 4, 'p2'),
+    arcEdge([-8, 28, 12], [-8, -8, 12], 4, 'p3'),
+  ];
+
+  await assertProjected('ruled-surface', doc([
+    { id: 'rs', kind: 'ruled-surface', curves: baseCurves, referenceNormal: [0, 0, 1], directionMode: 'normal', length: 18, draftAngle: 8 },
+  ]));
+  await assertProjected('surface-patch', doc([
+    { id: 'sp', kind: 'surface-patch', curves: patchCurves, continuity: 'C0', bulge: 0.25 },
+  ]));
+  await assertProjected('extend-surface', doc([
+    { id: 'sp', kind: 'surface-patch', curves: patchCurves, continuity: 'C0', bulge: 0.2 },
+    { id: 'ex', kind: 'extend-surface', target: 'sp', side: 'u-max', distance: 5, mode: 'linear' },
+  ]));
+  await assertProjected('trim-surface', doc([
+    { id: 'sp', kind: 'surface-patch', curves: baseCurves, continuity: 'C0' },
+    { id: 'tr', kind: 'trim-surface', target: 'sp', tool: { kind: 'plane', origin: [15, 0, 0], normal: [1, 0, 0] }, keep: 'positive' },
+  ]));
+  await assertProjected('boundary-fill', doc([
+    { id: 'rs', kind: 'ruled-surface', curves: baseCurves, referenceNormal: [0, 0, 1], directionMode: 'normal', length: 18, draftAngle: 8 },
+    { id: 'sp', kind: 'surface-patch', curves: patchCurves, continuity: 'C0', bulge: 0.3 },
+    {
+      id: 'bf',
+      kind: 'boundary-fill',
+      tools: [
+        { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1] },
+        { kind: 'target', target: 'rs' },
+        { kind: 'target', target: 'sp' },
+      ],
+      select: 'largest',
+      consume: true,
+    },
+  ]));
+});

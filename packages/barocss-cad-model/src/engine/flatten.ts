@@ -139,6 +139,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'frame-member': return node.section.kind === 'sketch' ? { ...node, section: { kind: 'sketch', sketch: node.section.sketch + k } } : node;
     case 'skeleton': return node;
     case 'band-surface': throw refusal('BAD_REFERENCE', 'Band surface: a part with a band cannot be placed in an assembly yet.');
+    case 'surface-patch': return { ...node, ...(node.sides ? { sides: node.sides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name), ...(s.face ? { face: name(s.face) } : {}) })) } : {}) };
+    case 'ruled-surface': return { ...node, ...(node.parent ? { parent: ref(node.parent) } : {}), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.referenceFace ? { referenceFace: name(node.referenceFace) } : {}) };
+    case 'trim-surface': return { ...node, parent: ref(node.parent), tool: node.tool.kind === 'body' ? { ...node.tool, target: ref(node.tool.target) } : node.tool };
+    case 'extend-surface': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}) };
+    case 'boundary-fill': return { ...node, tools: node.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t) };
     // (R12c.6b, D161: the wheels a belt runs on.)
     case 'belt': return { ...node, wheels: [node.wheels[0] + k, node.wheels[1] + k] };
     case 'connector-body': return { ...node, opening: node.opening + k };

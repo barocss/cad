@@ -1,0 +1,339 @@
+// Part-model feature adapters for Freeform Surface completion tools (#1194):
+// - surface-patch (C0/G1 patch over closed 3D edge/curve loops)
+// - ruled-surface (normal/tangent/direction straight ruling sweep with draft angle)
+// - trim-surface (sheet B-rep trimmed by intersecting plane, B-rep, or 3D curves)
+// - extend-surface (linear/G1 or natural/G2 boundary extension of sheet B-reps)
+// - boundary-fill (watertight strict solid materialized from enclosing surfaces/planes/solids)
+import {
+  boundaryFillSolid, BoundaryFillError, type BoundaryFillInput, type BoundaryFillResult, type BoundaryFillSelect,
+} from '../brep/boundary-fill.js';
+import {
+  surfacePatch, SurfacePatchError, type PatchContinuity, type SurfacePatchReport, type SurfacePatchSideInput,
+} from '../features/surface-patch.js';
+import {
+  ruledSurface, RuledSurfaceError, type RuledDirectionMode, type RuledSurfaceReport,
+} from '../features/ruled-surface.js';
+import {
+  trimSurfaceSheet, extendSurfaceSheet, TrimExtendError, type ExtendBoundarySide,
+  type ExtendSurfaceMode, type ExtendSurfaceReport, type TrimKeepSide, type TrimSurfaceReport,
+} from '../features/trim-extend-surface.js';
+import type { Brep } from '../brep/brep-core.js';
+import type { Curve, Point } from '../types.js';
+import { checkExpected, expectOf } from './part-expect.js';
+import type { CadPartDim } from './part-dim.js';
+import type { CadPartFeature, Result, Tools } from './part-model.js';
+import { brepOf, isRecord } from './part-runtime.js';
+
+const isPoint3 = (v: unknown): v is Point =>
+  Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
+
+export type {
+  BoundaryFillResult,
+  BoundaryFillSelect,
+  ExtendBoundarySide,
+  ExtendSurfaceMode,
+  ExtendSurfaceReport,
+  PatchContinuity,
+  RuledDirectionMode,
+  RuledSurfaceReport,
+  SurfacePatchReport,
+  TrimKeepSide,
+  TrimSurfaceReport,
+};
+
+function singleBrepFromRef(
+  tools: Tools,
+  target: string,
+  role: string,
+  consume = false,
+): Brep {
+  if (consume) {
+    const picked = tools.solids(target, role);
+    if (picked.length !== 1) {
+      return tools.fail('REFERENCE', `${role}: expected a single body (name as id/k)`);
+    }
+    return brepOf(picked[0], tools.at);
+  }
+  const rec = tools.ref(target, role);
+  if (rec.result.kind !== 'solid') {
+    return tools.fail('REFERENCE', `${role}: ${rec.id} is a sketch, not a body`);
+  }
+  const parts = rec.result.parts;
+  const picked = rec.part === null ? parts : [parts[rec.part]];
+  if (picked.length !== 1) {
+    return tools.fail('REFERENCE', `${role}: expected a single body (name as id/k)`);
+  }
+  return brepOf(picked[0], tools.at);
+}
+
+const PATCH_KEYS = new Set(['id', 'kind', 'sides', 'curves', 'continuity', 'bulge', 'expect', 'suppressed']);
+
+export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!PATCH_KEYS.has(key)) fail('INPUT', `surface-patch has no field ${key}`);
+  }
+  const expect = expectOf(f, fail);
+  const continuity = (f.continuity ?? 'C0') as PatchContinuity;
+  if (continuity !== 'C0' && continuity !== 'G1') {
+    fail('PARAMETER', `surface-patch continuity must be "C0" or "G1"`);
+  }
+  if (f.bulge !== undefined && (typeof f.bulge !== 'number' || !Number.isFinite(f.bulge))) {
+    fail('PARAMETER', `surface-patch bulge must be a finite number`);
+  }
+
+  let resolvedSides: { side: SurfacePatchSideInput; names: string[] }[] | undefined;
+  if (f.sides !== undefined) {
+    if (!Array.isArray(f.sides) || !f.sides.length) {
+      fail('INPUT', 'surface-patch sides must be a non-empty array');
+    }
+    const sidesArr = f.sides as unknown[];
+    resolvedSides = sidesArr.map((raw, i) => {
+      if (!isRecord(raw) || typeof raw.target !== 'string' || !Array.isArray(raw.edges) || !raw.edges.length) {
+        return fail('INPUT', `surface-patch sides[${i}] must be { target, edges }`);
+      }
+      const names = raw.edges as unknown[];
+      if (!names.every(n => typeof n === 'string' && n.length > 0)) {
+        return fail('INPUT', `surface-patch sides[${i}].edges must be non-empty strings`);
+      }
+      const brep = singleBrepFromRef(t, raw.target, `surface-patch side ${i}`);
+      return {
+        side: {
+          body: raw.target,
+          brep,
+          edges: names as string[],
+          ...(typeof raw.face === 'string' ? { face: raw.face } : {}),
+        },
+        names: names as string[],
+      };
+    });
+  } else if (!Array.isArray(f.curves) || (f.curves as unknown[]).length < 2) {
+    fail('INPUT', 'surface-patch requires either `sides` edge references or `curves` (at least 2)');
+  }
+
+  return () => {
+    if (expect && resolvedSides) {
+      for (const s of resolvedSides) {
+        const subMap = new Map([...expect].filter(([n]) => s.names.includes(n)));
+        if (subMap.size) checkExpected(s.side.brep, subMap, true, 'surface-patch', fail);
+      }
+    }
+    try {
+      const out = surfacePatch({
+        id: at,
+        ...(resolvedSides ? { sides: resolvedSides.map(s => s.side) } : {}),
+        ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
+        continuity,
+        ...(f.bulge !== undefined ? { bulge: f.bulge as number } : {}),
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfacePatch: out.report }] };
+    } catch (cause) {
+      if (cause instanceof SurfacePatchError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const RULED_KEYS = new Set([
+  'id', 'kind', 'target', 'edges', 'curves', 'referenceFace', 'referenceNormal',
+  'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', 'expect', 'suppressed',
+]);
+
+export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, dim } = t;
+  for (const key of Object.keys(f)) {
+    if (!RULED_KEYS.has(key)) fail('INPUT', `ruled-surface has no field ${key}`);
+  }
+  const expect = expectOf(f, fail);
+  const length = dim(f.length as CadPartDim, 'length', true);
+  const directionMode = (f.directionMode ?? 'normal') as RuledDirectionMode;
+  if (directionMode !== 'normal' && directionMode !== 'tangent' && directionMode !== 'direction') {
+    fail('PARAMETER', `ruled-surface directionMode must be normal, tangent, or direction`);
+  }
+  const draftAngle = f.draftAngle === undefined ? 0 : (f.draftAngle as number);
+  if (typeof draftAngle !== 'number' || !Number.isFinite(draftAngle)) {
+    fail('PARAMETER', 'ruled-surface draftAngle must be a finite number');
+  }
+  if (directionMode === 'direction' && !isPoint3(f.direction)) {
+    fail('INPUT', 'ruled-surface directionMode="direction" requires direction: [x, y, z]');
+  }
+
+  let chainBrep: Brep | undefined;
+  let edgeNames: string[] = [];
+  if (typeof f.target === 'string') {
+    if (!Array.isArray(f.edges) || !f.edges.length || !(f.edges as unknown[]).every(e => typeof e === 'string' && e.length > 0)) {
+      fail('INPUT', 'ruled-surface with target requires non-empty edges list');
+    }
+    chainBrep = singleBrepFromRef(t, f.target, 'ruled-surface target');
+    edgeNames = f.edges as string[];
+  } else if (!Array.isArray(f.curves) || !(f.curves as unknown[]).length) {
+    fail('INPUT', 'ruled-surface requires { target, edges } or curves');
+  }
+
+  return () => {
+    if (expect && chainBrep) {
+      checkExpected(chainBrep, expect, true, 'ruled-surface', fail);
+    }
+    try {
+      const out = ruledSurface({
+        id: at,
+        ...(chainBrep ? {
+          chain: {
+            body: f.target as string,
+            brep: chainBrep,
+            edges: edgeNames,
+            ...(typeof f.referenceFace === 'string' ? { referenceFace: f.referenceFace } : {}),
+          },
+        } : {}),
+        ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
+        ...(isPoint3(f.referenceNormal) ? { referenceNormal: f.referenceNormal as Point } : {}),
+        directionMode,
+        length,
+        draftAngle,
+        ...(isPoint3(f.direction) ? { direction: f.direction as Point } : {}),
+        ...(f.flip !== undefined ? { flip: Boolean(f.flip) } : {}),
+        ...(f.cornerMode === 'split' || f.cornerMode === 'miter' ? { cornerMode: f.cornerMode } : {}),
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, ruledSurface: out.report }] };
+    } catch (cause) {
+      if (cause instanceof RuledSurfaceError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const TRIM_KEYS = new Set(['id', 'kind', 'target', 'tool', 'keep', 'suppressed']);
+
+export function trimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!TRIM_KEYS.has(key)) fail('INPUT', `trim-surface has no field ${key}`);
+  }
+  if (typeof f.target !== 'string') return fail('INPUT', 'trim-surface requires target sheet id');
+  const targetBrep = singleBrepFromRef(t, f.target, 'trim-surface target', true);
+
+  const rawTool = f.tool as unknown;
+  if (!isRecord(rawTool) || typeof rawTool.kind !== 'string') {
+    return fail('INPUT', 'trim-surface tool must be { kind: plane | target | curves, ... }');
+  }
+  let resolvedTool: Parameters<typeof trimSurfaceSheet>[0]['tool'];
+  if (rawTool.kind === 'plane') {
+    if (!isPoint3(rawTool.origin) || !isPoint3(rawTool.normal)) {
+      return fail('INPUT', 'trim-surface plane tool requires origin and normal [x, y, z]');
+    }
+    resolvedTool = { kind: 'plane', origin: rawTool.origin, normal: rawTool.normal };
+  } else if (rawTool.kind === 'target') {
+    if (typeof rawTool.target !== 'string') return fail('INPUT', 'trim-surface target tool requires target id');
+    resolvedTool = { kind: 'brep', brep: singleBrepFromRef(t, rawTool.target, 'trim-surface tool', false) };
+  } else if (rawTool.kind === 'curves') {
+    if (!Array.isArray(rawTool.curves) || !rawTool.curves.length) return fail('INPUT', 'trim-surface curves tool requires curves');
+    resolvedTool = { kind: 'curves', curves: rawTool.curves as readonly Curve[] };
+  } else {
+    return fail('INPUT', `trim-surface unsupported tool kind ${rawTool.kind}`);
+  }
+
+  return () => {
+    try {
+      const out = trimSurfaceSheet({
+        id: at,
+        target: targetBrep,
+        tool: resolvedTool,
+        ...(f.keep !== undefined ? { keep: f.keep as TrimKeepSide } : {}),
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, trimSurface: out.report }] };
+    } catch (cause) {
+      if (cause instanceof TrimExtendError) {
+        return fail(cause.refusal === 'SELECTION' ? 'SELECTION' : cause.refusal, cause.message);
+      }
+      throw cause;
+    }
+  };
+}
+
+const EXTEND_KEYS = new Set(['id', 'kind', 'target', 'edges', 'side', 'distance', 'mode', 'suppressed']);
+
+export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, dim } = t;
+  for (const key of Object.keys(f)) {
+    if (!EXTEND_KEYS.has(key)) fail('INPUT', `extend-surface has no field ${key}`);
+  }
+  if (typeof f.target !== 'string') return fail('INPUT', 'extend-surface requires target sheet id');
+  const distance = dim(f.distance as CadPartDim, 'distance', true);
+  const mode = (f.mode ?? 'natural') as ExtendSurfaceMode;
+  if (mode !== 'linear' && mode !== 'natural') {
+    fail('PARAMETER', 'extend-surface mode must be "linear" or "natural"');
+  }
+  const targetBrep = singleBrepFromRef(t, f.target, 'extend-surface target', true);
+
+  return () => {
+    try {
+      const out = extendSurfaceSheet({
+        id: at,
+        brep: targetBrep,
+        ...(Array.isArray(f.edges) ? { edges: f.edges as readonly string[] } : {}),
+        ...(typeof f.side === 'string' ? { side: f.side as ExtendBoundarySide } : {}),
+        distance,
+        mode,
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, extendSurface: out.report }] };
+    } catch (cause) {
+      if (cause instanceof TrimExtendError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const BOUNDARY_FILL_KEYS = new Set(['id', 'kind', 'tools', 'select', 'consume', 'suppressed']);
+
+export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!BOUNDARY_FILL_KEYS.has(key)) fail('INPUT', `boundary-fill has no field ${key}`);
+  }
+  if (!Array.isArray(f.tools) || f.tools.length < 2) {
+    fail('INPUT', 'boundary-fill requires at least 2 tools (surfaces, planes, or solids)');
+  }
+  const consume = f.consume === true;
+  const resolved: BoundaryFillInput[] = (f.tools as unknown[]).map((raw, i) => {
+    if (!isRecord(raw) || typeof raw.kind !== 'string') {
+      return fail('INPUT', `boundary-fill tools[${i}] must be { kind: target | plane, ... }`);
+    }
+    if (raw.kind === 'target') {
+      if (typeof raw.target !== 'string') return fail('INPUT', `boundary-fill tools[${i}] target must be string`);
+      const brep = singleBrepFromRef(t, raw.target, `boundary-fill tool ${i}`, consume);
+      return { kind: 'brep', id: raw.target, brep };
+    }
+    if (raw.kind === 'plane') {
+      if (!isPoint3(raw.origin) || !isPoint3(raw.normal)) {
+        return fail('INPUT', `boundary-fill tools[${i}] plane requires origin and normal [x, y, z]`);
+      }
+      return { kind: 'plane', id: typeof raw.id === 'string' ? raw.id : `${at}_plane${i}`, origin: raw.origin as Point, normal: raw.normal as Point };
+    }
+    return fail('INPUT', `boundary-fill unsupported tool kind ${raw.kind}`);
+  });
+
+  const select: BoundaryFillSelect = (f.select as BoundaryFillSelect | undefined) ?? 'largest';
+
+  return () => {
+    try {
+      const out = boundaryFillSolid(resolved, select, { id: at });
+      return {
+        kind: 'solid',
+        parts: [{
+          solid: { kind: 'brep', brep: out.brep },
+          boundaryFill: {
+            selectedCellIndices: out.selectedCellIndices,
+            cells: out.cells,
+            volume: out.volume,
+            surfaceArea: out.surfaceArea,
+            genus: out.genus,
+            strictValid: out.strictValid,
+          },
+        }],
+      };
+    } catch (cause) {
+      if (cause instanceof BoundaryFillError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}

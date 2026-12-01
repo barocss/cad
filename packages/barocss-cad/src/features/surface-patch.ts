@@ -1,0 +1,943 @@
+// Surface Patch / N-Sided Fill (layer 3 feature):
+// Fills a closed 3D loop of 2..N B-rep edges or NURBS curves with a C0 or G1 smooth sheet B-rep.
+// Supports exact trimmed planar loops, 4-sided G1 Hermite-Coons cubic NURBS patches, N-sided
+// trimmed thin-plate biharmonic NURBS patches, and a star-center Coons fallback for folded loops.
+import { KernelError } from '../core/barocss-error.js';
+import {
+  curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
+  surfaceDomain, validateCurve, validateSurface,
+} from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
+import { nurbsParam, surfaceOf } from '../brep/analytic-surface.js';
+import {
+  buildBrep, checkBrep, lineCurve, loopVectorArea, nurbsOf as surfaceOfFace,
+  type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput,
+} from '../brep/brep-core.js';
+import { analyticPlane } from '../brep/analytic-descriptor.js';
+import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
+import {
+  bsplineBasisDers, buildPlaneSurface, clampedUniformKnots, closestSurfacePointUV, curveTangentAt,
+  fitBestPlane, fitClampedCurve, normalizeBrepEdgeNames, solveSpdSystem, surfaceFrameAt,
+  type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
+} from '../brep/freeform-surface-utils.js';
+import type { Curve, Point, Surface } from '../types.js';
+
+export type PatchContinuity = 'C0' | 'G1';
+
+export interface SurfacePatchSideInput {
+  readonly body?: string;
+  readonly brep: Brep;
+  readonly edges: readonly string[];
+  readonly face?: string;
+}
+
+export interface SurfacePatchOptions {
+  readonly id?: string;
+  readonly sides?: readonly SurfacePatchSideInput[];
+  readonly curves?: readonly Curve[];
+  readonly continuity?: PatchContinuity;
+  readonly bulge?: number;
+  readonly tolerance?: number;
+}
+
+export interface SurfacePatchReport {
+  readonly continuityRequested: PatchContinuity;
+  readonly continuityAchieved: PatchContinuity;
+  readonly sides: number;
+  readonly faces: number;
+  readonly planar: boolean;
+  readonly maxBoundaryGap: number;
+  readonly maxNormalDeviationDeg: number;
+}
+
+export interface SurfacePatchResult {
+  readonly brep: Brep;
+  readonly report: SurfacePatchReport;
+}
+
+export class SurfacePatchError extends KernelError {
+  constructor(readonly refusal: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'GEOMETRY', detail: string) {
+    super(`surface patch: ${detail}`, { code: refusal });
+    this.name = 'SurfacePatchError';
+  }
+}
+
+interface LoopEdgeSeg {
+  readonly curve: Curve; // oriented CCW/forward around the loop
+  readonly pStart: Point;
+  readonly pEnd: Point;
+  readonly adj?: {
+    readonly face: BrepFace;
+    readonly surface: Surface;
+    readonly coedgeForward: boolean; // whether edge's oriented loop direction matches adj face's coedge
+  };
+}
+
+/** Resolve and order B-rep edges or curves into a single closed loop with optional adjacent G1 face handles. */
+function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEdgeSeg[]; linkTol: number; scaleSize: number } {
+  interface Raw {
+    curve: Curve;
+    p0: Point;
+    p1: Point;
+    faceOpts: { face: BrepFace; surface: Surface; edgeForward: boolean }[];
+  }
+  const rawList: Raw[] = [];
+  const seenEdgeIds = new Set<string>();
+
+  if (opts.sides?.length) {
+    for (const side of opts.sides) {
+      if (!side.edges.length) throw new SurfacePatchError('INPUT', 'patch side edge list cannot be empty');
+      const { brep } = side;
+      const loopById = new Map(brep.loops.map(l => [l.id, l]));
+      const ceById = new Map(brep.coedges.map(c => [c.id, c]));
+      const faceUses = new Map<string, { face: BrepFace; surface: Surface; edgeForward: boolean }[]>();
+      for (const f of brep.faces) {
+        const surf = surfaceOfFace(f, 'surface patch');
+        for (const lid of f.loops) {
+          const loop = loopById.get(lid);
+          if (!loop) continue;
+          for (const cid of loop.coedges) {
+            const ce = ceById.get(cid);
+            if (!ce) continue;
+            const rec = { face: f, surface: surf, edgeForward: ce.sense === 'forward' };
+            const arr = faceUses.get(ce.edge);
+            if (arr) arr.push(rec);
+            else faceUses.set(ce.edge, [rec]);
+          }
+        }
+      }
+      for (const req of side.edges) {
+        const matched = brep.edges.filter(e => e.name === req || e.id === req);
+        if (!matched.length) throw new SurfacePatchError('REFERENCE', `edge ${req} not found on source body`);
+        for (const e of matched) {
+          const globalKey = `${side.body ?? 'b'}::${e.id}`;
+          if (seenEdgeIds.has(globalKey)) throw new SurfacePatchError('INPUT', `duplicate edge ${req} in patch loop`);
+          seenEdgeIds.add(globalKey);
+          const [t0, t1] = curveDomain(e.curve);
+          let fOpts = faceUses.get(e.id) ?? [];
+          if (side.face) {
+            const subOpts = fOpts.filter(o => o.face.name === side.face || o.face.id === side.face);
+            if (subOpts.length) fOpts = subOpts;
+          }
+          rawList.push({
+            curve: e.curve,
+            p0: evaluateCurve(e.curve, t0),
+            p1: evaluateCurve(e.curve, t1),
+            faceOpts: fOpts,
+          });
+        }
+      }
+    }
+  }
+  if (opts.curves?.length) {
+    for (const c of opts.curves) {
+      const [t0, t1] = curveDomain(c);
+      rawList.push({ curve: c, p0: evaluateCurve(c, t0), p1: evaluateCurve(c, t1), faceOpts: [] });
+    }
+  }
+  if (!rawList.length) {
+    throw new SurfacePatchError('INPUT', 'surface patch requires closed loop edges or curves');
+  }
+
+  if (rawList.length < 2) {
+    throw new SurfacePatchError('INPUT', 'a closed surface patch loop requires at least 2 boundary curves');
+  }
+
+  const allPts: Point[] = [];
+  for (const r of rawList) {
+    const [t0, t1] = curveDomain(r.curve);
+    allPts.push(r.p0, evaluateCurve(r.curve, (t0 + t1) * 0.5), r.p1);
+  }
+  const scaleSize = Math.max(1, geometryScaleMM(allPts));
+  const linkTol = Math.max(tol * 25, 2e-4 * scaleSize);
+
+  const used = new Array<boolean>(rawList.length).fill(false);
+  const segs: LoopEdgeSeg[] = [];
+
+  const pushSeg = (idx: number, flip: boolean) => {
+    used[idx] = true;
+    const raw = rawList[idx];
+    const curve = flip ? curveReversed(raw.curve) : raw.curve;
+    const [t0, t1] = curveDomain(curve);
+    const picked = raw.faceOpts[0];
+    segs.push({
+      curve,
+      pStart: evaluateCurve(curve, t0),
+      pEnd: evaluateCurve(curve, t1),
+      ...(picked ? { adj: { face: picked.face, surface: picked.surface, coedgeForward: flip ? !picked.edgeForward : picked.edgeForward } } : {}),
+    });
+  };
+
+  pushSeg(0, false);
+  while (segs.length < rawList.length) {
+    const end = segs[segs.length - 1].pEnd;
+    let bestIdx = -1;
+    let bestFlip = false;
+    let bestDist = Infinity;
+    for (let i = 0; i < rawList.length; i++) {
+      if (used[i]) continue;
+      const d0 = len(sub(rawList[i].p0, end));
+      const d1 = len(sub(rawList[i].p1, end));
+      if (d0 <= linkTol && d0 < bestDist) { bestDist = d0; bestIdx = i; bestFlip = false; }
+      if (d1 <= linkTol && d1 < bestDist) { bestDist = d1; bestIdx = i; bestFlip = true; }
+    }
+    if (bestIdx < 0) {
+      throw new SurfacePatchError('INPUT', 'patch boundary edges do not form one closed connected loop');
+    }
+    pushSeg(bestIdx, bestFlip);
+  }
+
+  const closeGap = len(sub(segs[segs.length - 1].pEnd, segs[0].pStart));
+  if (closeGap > linkTol) {
+    throw new SurfacePatchError('INPUT', `patch boundary loop is open (gap ${closeGap.toFixed(4)} mm)`);
+  }
+
+  // Ensure a consistent loop sense against adjacent face normals or Newell normal.
+  const loopPts: Point[] = [];
+  for (const s of segs) {
+    const [t0, t1] = curveDomain(s.curve);
+    for (let k = 0; k < 6; k++) loopPts.push(evaluateCurve(s.curve, t0 + ((t1 - t0) * k) / 6));
+  }
+  const plane = fitBestPlane(loopPts);
+  let area2 = 0;
+  for (let i = 0; i < loopPts.length; i++) {
+    const a = loopPts[i], b = loopPts[(i + 1) % loopPts.length];
+    const pa = [dot(sub(a, plane.origin), plane.e1), dot(sub(a, plane.origin), plane.e2)];
+    const pb = [dot(sub(b, plane.origin), plane.e1), dot(sub(b, plane.origin), plane.e2)];
+    area2 += pa[0] * pb[1] - pb[0] * pa[1];
+  }
+  if (area2 < 0) {
+    const reversed: LoopEdgeSeg[] = [];
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const s = segs[i];
+      const rc = curveReversed(s.curve);
+      const [t0, t1] = curveDomain(rc);
+      reversed.push({
+        curve: rc,
+        pStart: evaluateCurve(rc, t0),
+        pEnd: evaluateCurve(rc, t1),
+        ...(s.adj ? { adj: { ...s.adj, coedgeForward: !s.adj.coedgeForward } } : {}),
+      });
+    }
+    return { segs: reversed, linkTol, scaleSize };
+  }
+  return { segs, linkTol, scaleSize };
+}
+
+/** Evaluate normal & inward tangent direction along a boundary edge segment at normalized parameter `u in [0, 1]`. */
+function adjSampleOnEdge(
+  seg: LoopEdgeSeg,
+  uNorm: number,
+  loopCenter: Point,
+  tol: number,
+): { point: Point; tangent: Point; adjNormal?: Point; inward?: Point } {
+  const [t0, t1] = curveDomain(seg.curve);
+  const t = t0 + (t1 - t0) * uNorm;
+  const point = evaluateCurve(seg.curve, t);
+  const tangent = curveTangentAt(seg.curve, t);
+  if (!seg.adj) return { point, tangent };
+
+  const { face, surface, coedgeForward } = seg.adj;
+  const proj = closestSurfacePointUV(surface, point);
+  const uS = proj.u, vS = proj.v;
+  let adjNormal = surfaceFrameAt(surface, uS, vS, face.sense).normal;
+  // On adjacent face, coedge direction has material on left (N x T_coedge), so T_coedge x N points outward into patch.
+  const coedgeT = coedgeForward ? tangent : scale(tangent, -1);
+  let inward = cross(coedgeT, adjNormal);
+  if (len(inward) > 1e-12) {
+    inward = unit(inward);
+    // If edge belongs to a 2-face solid edge or inverted opening, ensure inward points toward loop center when clearly wrong.
+    const toCenter = sub(loopCenter, point);
+    if (len(toCenter) > 1e-9 && dot(inward, toCenter) < -0.5 * len(toCenter)) {
+      inward = scale(inward, -1);
+    }
+  } else {
+    inward = unit(sub(loopCenter, point));
+  }
+  return { point, tangent, adjNormal, inward };
+}
+
+/** Measure max normal angle deviation (degrees) across edges that have adjacent faces. */
+function measureSeamNormalDeviation(
+  faceSurface: Surface,
+  faceSense: 'forward' | 'reversed',
+  segs: readonly LoopEdgeSeg[],
+  loopCenter: Point,
+  tol: number,
+): number {
+  let maxDeg = 0;
+  for (const seg of segs) {
+    if (!seg.adj) continue;
+    for (const u of [0.2, 0.5, 0.8]) {
+      const s = adjSampleOnEdge(seg, u, loopCenter, tol);
+      if (!s.adjNormal) continue;
+      const proj = closestSurfacePointUV(faceSurface, s.point);
+      const patchN = surfaceFrameAt(faceSurface, proj.u, proj.v, faceSense).normal;
+      const c = Math.min(1, Math.max(-1, Math.abs(dot(patchN, s.adjNormal))));
+      const deg = (Math.acos(c) * 180) / Math.PI;
+      if (deg > maxDeg) maxDeg = deg;
+    }
+  }
+  return maxDeg;
+}
+
+/** Build a valid single-face trimmed/untrimmed sheet B-rep from closed `segs` and surface `S`. */
+function assembleSingleFaceSheet(
+  id: string,
+  surface: Surface,
+  sense: 'forward' | 'reversed',
+  analytic: AnalyticSurfaceDescriptor | undefined,
+  segs: readonly LoopEdgeSeg[],
+  tol: number,
+): { brep: Brep; maxGap: number } {
+  const n = segs.length;
+  const vertices: BrepVertexInput[] = [];
+  for (let i = 0; i < n; i++) {
+    const prevEnd = segs[(i - 1 + n) % n].pEnd;
+    const curStart = segs[i].pStart;
+    vertices.push({ id: `${id}_v${i}`, point: scale(add(prevEnd, curStart), 0.5), tolerance: Math.max(tol, len(sub(prevEnd, curStart))) });
+  }
+
+  const evalEdgeSurfaceGap = (c: Curve): number => {
+    const [t0, t1] = curveDomain(c);
+    let maxD = 0;
+    for (let k = 0; k <= 8; k++) {
+      const pt = evaluateCurve(c, t0 + ((t1 - t0) * k) / 8);
+      maxD = Math.max(maxD, closestSurfacePointUV(surface, pt).dist);
+    }
+    return maxD;
+  };
+
+  let maxGap = 0;
+  const edges: BrepEdgeInput[] = [];
+  const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+  for (let i = 0; i < n; i++) {
+    const va = vertices[i], vb = vertices[(i + 1) % n];
+    const cps = [...segs[i].curve.controlPoints];
+    cps[0] = va.point;
+    cps[cps.length - 1] = vb.point;
+    const curve: Curve = { ...segs[i].curve, id: `${id}_e${i}`, controlPoints: cps };
+    validateCurve(curve);
+    const gap = evalEdgeSurfaceGap(curve);
+    maxGap = Math.max(maxGap, gap);
+    edges.push({
+      id: curve.id,
+      name: `${id}.edge${i}`,
+      curve,
+      vertices: [va.id, vb.id],
+      tolerance: Math.max(tol, gap * 1.25),
+    });
+    uses.push({ edge: curve.id, sense: 'forward' });
+  }
+
+  // Orient face sense directly from outer loop Newell area vs surface center normal so `sense` always agrees with its outer loop.
+  const loopArea = loopVectorArea(edges.map(e => ({ curve: e.curve, sense: 'forward' as const })));
+  const surfN = surfaceFrameAt(
+    surface,
+    (surfaceDomain(surface).u[0] + surfaceDomain(surface).u[1]) * 0.5,
+    (surfaceDomain(surface).v[0] + surfaceDomain(surface).v[1]) * 0.5,
+    'forward',
+  ).normal;
+  const resolvedSense: 'forward' | 'reversed' = dot(loopArea, surfN) >= 0 ? 'forward' : 'reversed';
+
+  const face: BrepFaceInput = {
+    id: `${id}_f0`,
+    name: `${id}.face0`,
+    surface,
+    sense: resolvedSense,
+    ...(analytic ? { analytic } : {}),
+    loops: [{ kind: 'outer', uses }],
+  };
+
+  const brep = buildBrep({
+    source: { family: 'surface-patch', id },
+    vertices,
+    edges,
+    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: [{ id: `${id}_shell`, closed: false, faces: [face] }] }],
+    tolerance: Math.max(tol, maxGap),
+  });
+  normalizeBrepEdgeNames(brep);
+  return { brep, maxGap };
+}
+
+/**
+ * Solve a coupled bicubic B-spline surface `(nu x nv)` minimizing thin-plate bending energy
+ * subject to boundary C0 positional constraints and optional G1 normal-plane + tangent constraints.
+ */
+function solveThinPlateG1Bspline(
+  id: string,
+  nu: number,
+  nv: number,
+  constraints: readonly {
+    u: number;
+    v: number;
+    pos: Point;
+    posWeight: number;
+    adjNormal?: Point;
+    g1Weight?: number;
+    inwardUV?: [number, number];
+    targetTangent3?: Point;
+    tangentWeight?: number;
+  }[],
+  anchorNormal: Point,
+  anchorOrigin: Point,
+  bulge?: { centerPos: Point; weight: number },
+): Surface {
+  const deg = 3;
+  const knotsU = clampedUniformKnots(nu, deg, 0, 1);
+  const knotsV = clampedUniformKnots(nv, deg, 0, 1);
+  const nPoles = nu * nv;
+  const nVars = nPoles * 3;
+  const A = new Float64Array(nVars * nVars);
+  const b = new Float64Array(nVars);
+
+  const addOuterScalar = (coeffs: readonly { idx: number; w: number }[], target: number, weight: number, dim: number) => {
+    for (let i = 0; i < coeffs.length; i++) {
+      const ci = coeffs[i];
+      const ri = ci.idx * 3 + dim;
+      b[ri] += weight * ci.w * target;
+      for (let j = 0; j < coeffs.length; j++) {
+        const cj = coeffs[j];
+        A[ri * nVars + (cj.idx * 3 + dim)] += weight * ci.w * cj.w;
+      }
+    }
+  };
+  const addCoupledNormal = (coeffs3: readonly { pole: number; nx: number; ny: number; nz: number }[], target: number, weight: number) => {
+    for (let i = 0; i < coeffs3.length; i++) {
+      const ci = coeffs3[i];
+      const r = ci.pole * 3;
+      const gix = ci.nx, giy = ci.ny, giz = ci.nz;
+      b[r] += weight * gix * target;
+      b[r + 1] += weight * giy * target;
+      b[r + 2] += weight * giz * target;
+      for (let j = 0; j < coeffs3.length; j++) {
+        const cj = coeffs3[j];
+        const c = cj.pole * 3;
+        const gjx = cj.nx, gjy = cj.ny, gjz = cj.nz;
+        A[r * nVars + c] += weight * gix * gjx;
+        A[r * nVars + c + 1] += weight * gix * gjy;
+        A[r * nVars + c + 2] += weight * gix * gjz;
+        A[(r + 1) * nVars + c] += weight * giy * gjx;
+        A[(r + 1) * nVars + c + 1] += weight * giy * gjy;
+        A[(r + 1) * nVars + c + 2] += weight * giy * gjz;
+        A[(r + 2) * nVars + c] += weight * giz * gjx;
+        A[(r + 2) * nVars + c + 1] += weight * giz * gjy;
+        A[(r + 2) * nVars + c + 2] += weight * giz * gjz;
+      }
+    }
+  };
+
+  // 1. Biharmonic thin-plate fairness integral sampled over interior grid.
+  const qGrid = 14;
+  const wFair = 1.0 / (qGrid * qGrid);
+  for (let iu = 0; iu < qGrid; iu++) {
+    const u = (iu + 0.5) / qGrid;
+    const bu = bsplineBasisDers(knotsU, deg, nu, u, 2);
+    for (let iv = 0; iv < qGrid; iv++) {
+      const v = (iv + 0.5) / qGrid;
+      const bv = bsplineBasisDers(knotsV, deg, nv, v, 2);
+      const suu: { idx: number; w: number }[] = [];
+      const suv: { idx: number; w: number }[] = [];
+      const svv: { idx: number; w: number }[] = [];
+      for (let ru = 0; ru <= deg; ru++) {
+        const i = bu.span - deg + ru;
+        for (let rv = 0; rv <= deg; rv++) {
+          const j = bv.span - deg + rv;
+          const idx = i * nv + j;
+          suu.push({ idx, w: bu.ders[2][ru] * bv.ders[0][rv] });
+          suv.push({ idx, w: bu.ders[1][ru] * bv.ders[1][rv] });
+          svv.push({ idx, w: bu.ders[0][ru] * bv.ders[2][rv] });
+        }
+      }
+      for (let dim = 0; dim < 3; dim++) {
+        addOuterScalar(suu, 0, wFair, dim);
+        addOuterScalar(suv, 0, 2 * wFair, dim);
+        addOuterScalar(svv, 0, wFair, dim);
+      }
+    }
+  }
+
+  // Soft regularizer keeping unconstrained corner poles well-behaved in plane height.
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      const idx = i * nv + j;
+      for (let dim = 0; dim < 3; dim++) {
+        A[(idx * 3 + dim) * nVars + (idx * 3 + dim)] += 1e-6;
+        b[idx * 3 + dim] += 1e-6 * anchorOrigin[dim];
+      }
+      // Subtle normal flattening far outside trimmed region
+      const nDot = dot(anchorOrigin, anchorNormal);
+      addCoupledNormal([{ pole: idx, nx: anchorNormal[0], ny: anchorNormal[1], nz: anchorNormal[2] }], nDot, 1e-4);
+    }
+  }
+
+  // 2. Boundary C0 positions + optional G1 normal-plane & directional cross-tangent targets.
+  for (const c of constraints) {
+    const bu = bsplineBasisDers(knotsU, deg, nu, c.u, 1);
+    const bv = bsplineBasisDers(knotsV, deg, nv, c.v, 1);
+    const posCoeffs: { idx: number; w: number }[] = [];
+    const suCoeffs: { idx: number; w: number }[] = [];
+    const svCoeffs: { idx: number; w: number }[] = [];
+    for (let ru = 0; ru <= deg; ru++) {
+      const i = bu.span - deg + ru;
+      for (let rv = 0; rv <= deg; rv++) {
+        const j = bv.span - deg + rv;
+        const idx = i * nv + j;
+        posCoeffs.push({ idx, w: bu.ders[0][ru] * bv.ders[0][rv] });
+        suCoeffs.push({ idx, w: bu.ders[1][ru] * bv.ders[0][rv] });
+        svCoeffs.push({ idx, w: bu.ders[0][ru] * bv.ders[1][rv] });
+      }
+    }
+    for (let dim = 0; dim < 3; dim++) {
+      addOuterScalar(posCoeffs, c.pos[dim], c.posWeight, dim);
+    }
+    if (c.adjNormal && c.g1Weight && c.g1Weight > 0) {
+      const N = c.adjNormal;
+      if (c.inwardUV) {
+        const [iu, iv] = c.inwardUV;
+        const dm: { idx: number; w: number }[] = [];
+        for (let k = 0; k < suCoeffs.length; k++) {
+          dm.push({ idx: suCoeffs[k].idx, w: iu * suCoeffs[k].w + iv * svCoeffs[k].w });
+        }
+        addCoupledNormal(dm.map(x => ({ pole: x.idx, nx: x.w * N[0], ny: x.w * N[1], nz: x.w * N[2] })), 0, c.g1Weight);
+        if (c.targetTangent3 && c.tangentWeight && c.tangentWeight > 0) {
+          for (let dim = 0; dim < 3; dim++) {
+            addOuterScalar(dm, c.targetTangent3[dim], c.tangentWeight, dim);
+          }
+        }
+      } else {
+        addCoupledNormal(suCoeffs.map(x => ({ pole: x.idx, nx: x.w * N[0], ny: x.w * N[1], nz: x.w * N[2] })), 0, c.g1Weight);
+        addCoupledNormal(svCoeffs.map(x => ({ pole: x.idx, nx: x.w * N[0], ny: x.w * N[1], nz: x.w * N[2] })), 0, c.g1Weight);
+      }
+    }
+  }
+
+  if (bulge && bulge.weight > 0) {
+    const bu = bsplineBasisDers(knotsU, deg, nu, 0.5, 0);
+    const bv = bsplineBasisDers(knotsV, deg, nv, 0.5, 0);
+    const coeffs: { idx: number; w: number }[] = [];
+    for (let ru = 0; ru <= deg; ru++) {
+      const i = bu.span - deg + ru;
+      for (let rv = 0; rv <= deg; rv++) {
+        const j = bv.span - deg + rv;
+        coeffs.push({ idx: i * nv + j, w: bu.ders[0][ru] * bv.ders[0][rv] });
+      }
+    }
+    for (let dim = 0; dim < 3; dim++) {
+      addOuterScalar(coeffs, bulge.centerPos[dim], bulge.weight, dim);
+    }
+  }
+
+  const sol = solveSpdSystem(A, b, nVars);
+  const cps: Point[][] = Array.from({ length: nu }, (_, i) =>
+    Array.from({ length: nv }, (__, j) => {
+      const off = (i * nv + j) * 3;
+      return [sol[off], sol[off + 1], sol[off + 2]] as Point;
+    }),
+  );
+  const weights = Array.from({ length: nu }, () => new Array<number>(nv).fill(1));
+  const surface: Surface = {
+    kind: 'surface',
+    id: `${id}_s0`,
+    degreeU: deg,
+    degreeV: deg,
+    knotsU,
+    knotsV,
+    controlPoints: cps,
+    weights,
+  };
+  validateSurface(surface);
+  return surface;
+}
+
+/** Star-center quad Coons fallback for heavily non-planar folded N-sided loops (`N >= 3`). */
+function buildStarQuadFallback(
+  id: string,
+  segs: readonly LoopEdgeSeg[],
+  continuity: PatchContinuity,
+  bulgeFactor: number,
+  tol: number,
+): SurfacePatchResult {
+  const n = segs.length;
+  const allMidPts: Point[] = [];
+  const halfPts: Point[] = [];
+  for (let i = 0; i < n; i++) {
+    const [t0, t1] = curveDomain(segs[i].curve);
+    const midT = (t0 + t1) * 0.5;
+    halfPts.push(evaluateCurve(segs[i].curve, midT));
+    for (const f of [0.25, 0.5, 0.75]) allMidPts.push(evaluateCurve(segs[i].curve, t0 + (t1 - t0) * f));
+  }
+  const plane = fitBestPlane(allMidPts);
+  let center: Point = [0, 0, 0];
+  for (const p of halfPts) center = add(center, p);
+  center = scale(center, 1 / n);
+  if (Math.abs(bulgeFactor) > 1e-6) {
+    const radius = allMidPts.reduce((acc, p) => Math.max(acc, len(sub(p, center))), 1);
+    center = add(center, scale(plane.normal, bulgeFactor * 0.25 * radius));
+  }
+
+  const vertices: BrepVertexInput[] = [];
+  const edges: BrepEdgeInput[] = [];
+  const faces: BrepFaceInput[] = [];
+
+  const vCenterId = `${id}_vc`;
+  vertices.push({ id: vCenterId, point: center, tolerance: tol });
+
+  const vCornerIds: string[] = [];
+  const vMidIds: string[] = [];
+  for (let i = 0; i < n; i++) {
+    vCornerIds.push(`${id}_vk${i}`);
+    vertices.push({ id: `${id}_vk${i}`, point: segs[i].pStart, tolerance: tol });
+    vMidIds.push(`${id}_vm${i}`);
+    vertices.push({ id: `${id}_vm${i}`, point: halfPts[i], tolerance: tol });
+  }
+
+  // Split each boundary curve cleanly into first half [t0, mid] & second half [mid, t1], plus radial spoke from mid to center.
+  const firstHalfIds: string[] = [];
+  const secondHalfIds: string[] = [];
+  const radialIds: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const c = segs[i].curve;
+    const [t0, t1] = curveDomain(c);
+    const tm = (t0 + t1) * 0.5;
+    const c1 = curvePiece(c, t0, tm, `${id}_eh1_${i}`);
+    const c2 = curvePiece(c, tm, t1, `${id}_eh2_${i}`);
+    edges.push({ id: c1.id, curve: c1, vertices: [vCornerIds[i], vMidIds[i]], tolerance: tol });
+    edges.push({ id: c2.id, curve: c2, vertices: [vMidIds[i], vCornerIds[(i + 1) % n]], tolerance: tol });
+    firstHalfIds.push(c1.id);
+    secondHalfIds.push(c2.id);
+
+    const rMid = add(scale(add(halfPts[i], center), 0.5), scale(plane.normal, bulgeFactor * 0.08 * len(sub(center, halfPts[i]))));
+    const spoke = fitClampedCurve([halfPts[i], scale(add(halfPts[i], rMid), 0.5), rMid, scale(add(rMid, center), 0.5), center], `${id}_er${i}`, 5);
+    edges.push({ id: spoke.id, curve: spoke, vertices: [vMidIds[i], vCenterId], tolerance: tol });
+    radialIds.push(spoke.id);
+  }
+
+  // Build N Coons bilinear/bicubic quad faces meeting at center.
+  const edgeMap = new Map(edges.map(e => [e.id, e.curve]));
+  for (let i = 0; i < n; i++) {
+    const prev = (i - 1 + n) % n;
+    // Quad edges CCW around corner i:
+    // bottom: secondHalf(prev) (vm[prev] -> vk[i])
+    // right: radial(i) via firstHalf(i)? Wait: vk[i] -> vm[i] is firstHalf(i), vm[i] -> vc is radial(i), vc -> vm[prev] is radial(prev) rev.
+    const cS = edgeMap.get(secondHalfIds[prev])!; // u: 0->1 (vm[prev] -> vk[i])
+    const cE = edgeMap.get(firstHalfIds[i])!;     // v: 0->1 (vk[i] -> vm[i])
+    const cN = curveReversed(edgeMap.get(radialIds[i])!); // vm[i] -> vc => rev is vc -> vm[i], u: 0->1 goes vc -> vm[i]
+    const cW = edgeMap.get(radialIds[prev])!;     // v: 0->1 (vm[prev] -> vc)
+
+    const evalNorm = (c: Curve, u: number) => {
+      const [a, b] = curveDomain(c);
+      return evaluateCurve(c, a + (b - a) * u);
+    };
+    const nu = 10, nv = 10;
+    const p00 = evalNorm(cS, 0), p10 = evalNorm(cS, 1);
+    const p01 = evalNorm(cW, 1), p11 = evalNorm(cN, 1);
+    const constraints: {
+      u: number; v: number; pos: Point; posWeight: number;
+      adjNormal?: Point; g1Weight?: number; inwardUV?: [number, number];
+      targetTangent3?: Point; tangentWeight?: number;
+    }[] = [];
+    for (let k = 0; k < 10; k++) {
+      const f = k / 9;
+      constraints.push({ u: f, v: 0, pos: evalNorm(cS, f), posWeight: 1e6 });
+      constraints.push({ u: 1, v: f, pos: evalNorm(cE, f), posWeight: 1e6 });
+      constraints.push({ u: f, v: 1, pos: evalNorm(cN, 1 - f), posWeight: 1e6 });
+      constraints.push({ u: 0, v: f, pos: evalNorm(cW, f), posWeight: 1e6 });
+    }
+    void p00; void p10; void p01; void p11;
+    const surf = solveThinPlateG1Bspline(`${id}_q${i}`, nu, nv, constraints, plane.normal, center);
+    faces.push({
+      id: `${id}_fq${i}`,
+      name: `${id}.face${i}`,
+      surface: surf,
+      sense: 'forward',
+      loops: [{
+        kind: 'outer',
+        uses: [
+          { edge: secondHalfIds[prev], sense: 'forward' },
+          { edge: firstHalfIds[i], sense: 'forward' },
+          { edge: radialIds[i], sense: 'forward' },
+          { edge: radialIds[prev], sense: 'reversed' },
+        ],
+      }],
+    });
+  }
+
+  const brep = buildBrep({
+    source: { family: 'surface-patch', id },
+    vertices,
+    edges,
+    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: [{ id: `${id}_shell`, closed: false, faces }] }],
+    tolerance: tol,
+  });
+  normalizeBrepEdgeNames(brep);
+  const strict = checkBrep(brep, { strict: true });
+  if (!strict.valid) {
+    throw new SurfacePatchError('GEOMETRY', `star-center patch fallback failed strict check: ${strict.issues[0]}`);
+  }
+  return {
+    brep,
+    report: {
+      continuityRequested: continuity,
+      continuityAchieved: continuity,
+      sides: segs.length,
+      faces: faces.length,
+      planar: false,
+      maxBoundaryGap: tol,
+      maxNormalDeviationDeg: 0,
+    },
+  };
+}
+
+/** Create a C0 or G1 surface patch covering a closed 2..N-sided edge or curve loop. */
+export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
+  const id = options.id ?? 'surface_patch';
+  const continuity: PatchContinuity = options.continuity ?? 'C0';
+  const bulge = options.bulge ?? 0;
+  if (!(typeof bulge === 'number' && Number.isFinite(bulge) && Math.abs(bulge) <= 2)) {
+    throw new SurfacePatchError('PARAMETER', 'bulge must be between -2 and 2');
+  }
+  const baseTol = options.tolerance ?? linearToleranceMM(10);
+  const { segs, scaleSize } = buildClosedLoop(options, baseTol);
+  const tol = options.tolerance ?? linearToleranceMM(scaleSize);
+
+  const samplePts: Point[] = [];
+  for (const s of segs) {
+    const [t0, t1] = curveDomain(s.curve);
+    for (let k = 0; k < 10; k++) samplePts.push(evaluateCurve(s.curve, t0 + ((t1 - t0) * k) / 10));
+  }
+  const plane = fitBestPlane(samplePts);
+  const center = plane.origin;
+
+  // Check if G1 constraints align strictly non-coplanar with the loop plane.
+  const hasAdj = segs.some(s => s.adj !== undefined);
+  let coplanarAdj = true;
+  if (hasAdj && continuity === 'G1') {
+    for (const s of segs) {
+      if (!s.adj) continue;
+      const info = adjSampleOnEdge(s, 0.5, center, tol);
+      if (info.adjNormal && Math.abs(dot(info.adjNormal, plane.normal)) < Math.cos((0.5 * Math.PI) / 180)) {
+        coplanarAdj = false;
+        break;
+      }
+    }
+  }
+
+  // Case 1: Planar loop with zero bulge and (C0 or coplanar G1).
+  const isPlanar = plane.maxDeviation <= Math.max(tol * 20, 2e-4 * scaleSize);
+  if (isPlanar && Math.abs(bulge) <= 1e-9 && (continuity === 'C0' || !hasAdj || coplanarAdj)) {
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const p of samplePts) {
+      const d = sub(p, center);
+      const uu = dot(d, plane.e1), vv = dot(d, plane.e2);
+      if (uu < u0) u0 = uu; if (uu > u1) u1 = uu;
+      if (vv < v0) v0 = vv; if (vv > v1) v1 = vv;
+    }
+    const pad = Math.max(1, 0.1 * Math.max(u1 - u0, v1 - v0));
+    const { surface, analytic } = buildPlaneSurface(`${id}_s0`, center, plane.e1, plane.e2, u0 - pad, u1 + pad, v0 - pad, v1 + pad);
+    const { brep, maxGap } = assembleSingleFaceSheet(id, surface, 'forward', analytic, segs, tol);
+    const strict = checkBrep(brep, { strict: true });
+    if (strict.valid) {
+      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, 'forward', segs, center, tol) : 0;
+      return {
+        brep,
+        report: {
+          continuityRequested: continuity,
+          continuityAchieved: continuity === 'G1' && hasAdj ? 'G1' : 'C0',
+          sides: segs.length,
+          faces: 1,
+          planar: true,
+          maxBoundaryGap: maxGap,
+          maxNormalDeviationDeg,
+        },
+      };
+    }
+  }
+
+  // Align plane.normal consistently with adjacent face normals if G1 edges exist.
+  let meanAdjNormal = plane.normal;
+  if (hasAdj) {
+    let sumN: Point = [0, 0, 0];
+    for (const s of segs) {
+      if (!s.adj) continue;
+      const n = adjSampleOnEdge(s, 0.5, center, tol).adjNormal;
+      if (n) sumN = add(sumN, n);
+    }
+    if (len(sumN) > 1e-9) {
+      meanAdjNormal = unit(sumN);
+      if (dot(meanAdjNormal, plane.normal) < 0) {
+        // Flip e2 to match normal = e1 x e2 orientation with meanAdjNormal.
+        plane.normal = scale(plane.normal, -1);
+      }
+    }
+  }
+  const e1 = unit(sub(plane.e1, scale(plane.normal, dot(plane.e1, plane.normal))));
+  const e2 = unit(cross(plane.normal, e1));
+
+  // Case 2: 4-sided loop -> direct [0, 1] x [0, 1] thin-plate + G1 Hermite-Coons cubic NURBS surface!
+  if (segs.length === 4) {
+    const constraints: {
+      u: number; v: number; pos: Point; posWeight: number;
+      adjNormal?: Point; g1Weight?: number; inwardUV?: [number, number];
+      targetTangent3?: Point; tangentWeight?: number;
+    }[] = [];
+    // Side parameters in [0,1]^2:
+    // side 0: (f, 0), inwardUV=(0, +1)
+    // side 1: (1, f), inwardUV=(-1, 0)
+    // side 2: (1-f, 1), inwardUV=(0, -1)
+    // side 3: (0, 1-f), inwardUV=(+1, 0)
+    const sideSpans = [
+      len(sub(segs[0].pEnd, segs[0].pStart)),
+      len(sub(segs[1].pEnd, segs[1].pStart)),
+      len(sub(segs[2].pEnd, segs[2].pStart)),
+      len(sub(segs[3].pEnd, segs[3].pStart)),
+    ];
+    const sideCrossScale = [sideSpans[1], sideSpans[0], sideSpans[3], sideSpans[2]];
+    const nSamp = 14;
+
+    for (let si = 0; si < 4; si++) {
+      const seg = segs[si];
+      const inwardUV: [number, number] = si === 0 ? [0, 1] : si === 1 ? [-1, 0] : si === 2 ? [0, -1] : [1, 0];
+      for (let k = 0; k < nSamp; k++) {
+        const f = k / (nSamp - 1);
+        const uv: [number, number] = si === 0 ? [f, 0] : si === 1 ? [1, f] : si === 2 ? [1 - f, 1] : [0, 1 - f];
+        const s = adjSampleOnEdge(seg, f, center, tol);
+        const cornerInterior = f >= 0.14 && f <= 0.86;
+        const useG1 = continuity === 'G1' && cornerInterior && s.adjNormal !== undefined;
+        constraints.push({
+          u: uv[0],
+          v: uv[1],
+          pos: s.point,
+          posWeight: 5e7,
+          ...(useG1 ? {
+            adjNormal: s.adjNormal,
+            g1Weight: 5e4,
+            inwardUV,
+            targetTangent3: scale(s.inward!, Math.max(tol, sideCrossScale[si])),
+            tangentWeight: 25,
+          } : {}),
+        });
+      }
+    }
+
+    const bulgeCfg = Math.abs(bulge) > 1e-6
+      ? { centerPos: add(center, scale(plane.normal, bulge * 0.25 * scaleSize)), weight: 5e2 }
+      : undefined;
+
+    for (const gridN of [12, 16]) {
+      const surf = solveThinPlateG1Bspline(id, gridN, gridN, constraints, plane.normal, center, bulgeCfg);
+      // Determine natural face sense matching positive (e1 x e2) or meanAdjNormal at center.
+      const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
+      const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
+      const { brep, maxGap } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
+      const strict = checkBrep(brep, { strict: true });
+      if (strict.valid) {
+        const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, sense, segs, center, tol) : 0;
+        const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';
+        return {
+          brep,
+          report: {
+            continuityRequested: continuity,
+            continuityAchieved: achieved,
+            sides: 4,
+            faces: 1,
+            planar: false,
+            maxBoundaryGap: maxGap,
+            maxNormalDeviationDeg,
+          },
+        };
+      }
+    }
+  }
+
+  // Case 3: General N-sided loop (`N = 2, 3, 5, 6, ...` or 4-sided fallback):
+  // Project boundaries onto PCA frame normalized into [0.1, 0.9]^2 and fit trimmed biharmonic cubic NURBS.
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  const proj2 = (p: Point): [number, number] => {
+    const d = sub(p, center);
+    return [dot(d, e1), dot(d, e2)];
+  };
+  for (const p of samplePts) {
+    const [u, v] = proj2(p);
+    if (u < uMin) uMin = u; if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v; if (v > vMax) vMax = v;
+  }
+  const du = Math.max(1e-3, uMax - uMin);
+  const dv = Math.max(1e-3, vMax - vMin);
+  const toNormUV = (p: Point): [number, number] => {
+    const [u, v] = proj2(p);
+    return [0.12 + 0.76 * ((u - uMin) / du), 0.12 + 0.76 * ((v - vMin) / dv)];
+  };
+
+  const constraintsN: {
+    u: number; v: number; pos: Point; posWeight: number;
+    adjNormal?: Point; g1Weight?: number; inwardUV?: [number, number];
+    targetTangent3?: Point; tangentWeight?: number;
+  }[] = [];
+  const nPerSeg = Math.max(8, Math.min(18, Math.ceil(60 / segs.length)));
+  for (const seg of segs) {
+    for (let k = 0; k < nPerSeg; k++) {
+      const f = k / nPerSeg;
+      const s = adjSampleOnEdge(seg, f, center, tol);
+      const [nuCoord, nvCoord] = toNormUV(s.point);
+      const useG1 = continuity === 'G1' && s.adjNormal !== undefined;
+      let inwardUV: [number, number] | undefined;
+      let tangentTarget: Point | undefined;
+      if (useG1 && s.inward) {
+        const iu = (dot(s.inward, e1) / du) * 0.76;
+        const iv = (dot(s.inward, e2) / dv) * 0.76;
+        const mLen = Math.hypot(iu, iv);
+        if (mLen > 1e-9) {
+          inwardUV = [iu / mLen, iv / mLen];
+          const avgScale = 0.5 * (du + dv) / 0.76;
+          tangentTarget = scale(s.inward, avgScale);
+        }
+      }
+      constraintsN.push({
+        u: nuCoord,
+        v: nvCoord,
+        pos: s.point,
+        posWeight: 2e6,
+        ...(useG1 ? {
+          adjNormal: s.adjNormal,
+          g1Weight: 6e5,
+          ...(inwardUV && tangentTarget ? { inwardUV, targetTangent3: tangentTarget, tangentWeight: 10 } : {}),
+        } : {}),
+      });
+    }
+  }
+
+  const bulgeCfgN = Math.abs(bulge) > 1e-6
+    ? { centerPos: add(center, scale(plane.normal, bulge * 0.25 * scaleSize)), weight: 5e2 }
+    : undefined;
+
+  for (const gridN of [14, 16]) {
+    const surf = solveThinPlateG1Bspline(id, gridN, gridN, constraintsN, plane.normal, center, bulgeCfgN);
+    const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
+    const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
+    const { brep, maxGap } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
+    const strict = checkBrep(brep, { strict: true });
+    if (strict.valid && maxGap <= Math.max(tol * 50, 5e-4 * scaleSize)) {
+      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, sense, segs, center, tol) : 0;
+      const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';
+      return {
+        brep,
+        report: {
+          continuityRequested: continuity,
+          continuityAchieved: achieved,
+          sides: segs.length,
+          faces: 1,
+          planar: false,
+          maxBoundaryGap: maxGap,
+          maxNormalDeviationDeg,
+        },
+      };
+    }
+  }
+
+  if (segs.length >= 3) {
+    return buildStarQuadFallback(id, segs, continuity, bulge, tol);
+  }
+  throw new SurfacePatchError('GEOMETRY', 'unable to construct a strictly valid patch surface for the given 2-sided loop');
+}

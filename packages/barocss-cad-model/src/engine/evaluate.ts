@@ -1262,7 +1262,8 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
     let outputs = 0, nativeBodies = 0;
     for (const o of snapshotOf(d).outputs) {
       const at = keyed(o.id, d.nodes), r = at.ref;
-      if (r && d.nodes[r.node]?.kind === 'band-surface') sheets.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
+      const knd = r ? d.nodes[r.node]?.kind : undefined;
+      if (knd === 'band-surface' || knd === 'surface-patch' || knd === 'ruled-surface' || knd === 'trim-surface' || knd === 'extend-surface') sheets.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
       else if (r && roleOf(d.nodes[r.node])) left.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
       else {
         const look = r && /^b\d+(_.+)?$/.test(at.key) ? bodyKey(bodyLookRef(d.nodes, r), d.nodes) : at.key;
