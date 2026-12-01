@@ -4,13 +4,12 @@
 // named them, O-G6); IM2 draft and CNC access when their exports reach this branch.
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { wallSamples } from '@barocss/cad-model/analysis/analysis';
-import { wallsOf } from '@barocss/cad-model/mould/walls';
 import { materialIdOf } from '@barocss/cad-model/app/bodies';
 import { materialData, processProfile } from '@barocss/cad-model/library/materials';
 import { draftSamples } from '@barocss/cad-model/mould/draft';
 import { accessSamples } from '@barocss/cad-model/machining/access';
 import { castingDraftLimits } from '@barocss/cad-model/casting/report';
+import { refinedWallThickness, type AnalysisTriangleMesh } from './thicknessAnalysis';
 
 export interface ScalarMap {
   /** The body (BodyResult.key) it colours. */
@@ -18,6 +17,8 @@ export interface ScalarMap {
   per: 'vertex' | 'triangle';
   /** One a display vertex or triangle; NaN where there is none. */
   values: Float32Array;
+  /** Optional spatially refined triangle mesh that `values` indexes instead of the coarse body mesh. */
+  mesh?: AnalysisTriangleMesh;
   unit: string;
   range: [number, number];
   thresholds: { value: number; label: string }[];
@@ -36,16 +37,16 @@ export function thicknessLimits(doc: StudioDoc, body: BodyResult): ThicknessLimi
 }
 
 /**
- * IM4's wall thickness, per display triangle (mm): the local thickness of its wall samples (the inscribed sphere on the
- * inward ray; none where the ray finds no wall), over [0, max(2 × nominal, thick95)] from the wall report. Red under the
- * thinnest wall the process makes and under the material's moulding range's low end; green at the nominal; orange to the
+ * IM4's wall thickness, per refined analysis triangle (mm): spatially dense cross-sectional wall thickness
+ * (none where the inward ray finds no wall), over [0, max(2 × nominal, thick95)]. Red under the thinnest wall
+ * the process makes and under the material's moulding range's low end; green at the nominal; orange to the
  * thick-section limit (nominal over the process's adjacent-wall ratio); purple past it.
  */
 export function thicknessMap(doc: StudioDoc, body: BodyResult, limits: ThicknessLimits = thicknessLimits(doc, body)): ScalarMap {
-  const w = wallSamples(body), values = new Float32Array(w.local.length);
-  for (let t = 0; t < values.length; t++) values[t] = Number.isFinite(w.local[t]) ? w.local[t] : NaN;
-  const report = wallsOf(doc, [body], limits.ratio)[0], nominal = report?.nominal ?? 1, limit = nominal / limits.ratio;
-  const hi = Math.max(2 * nominal, report?.thick95 ?? 0, 1e-6), thin = Math.max(limits.minWall ?? 0, limits.materialMin ?? 0);
+  const w = refinedWallThickness(body);
+  const values = w.values;
+  const nominal = w.nominal ?? 1, limit = nominal / limits.ratio;
+  const hi = Math.max(2 * nominal, w.thick95 ?? 0, 1e-6), thin = Math.max(limits.minWall ?? 0, limits.materialMin ?? 0);
   // (Hard edges at the thresholds: two stops a hair apart.)
   const eps = 1e-6 * hi, stops: [number, string][] = [];
   if (thin > 0 && thin < nominal) stops.push([0, '#d7301f'], [thin, '#d7301f'], [thin + eps, '#c2e699']);
@@ -58,7 +59,7 @@ export function thicknessMap(doc: StudioDoc, body: BodyResult, limits: Thickness
   if (limits.materialMin !== null) thresholds.push({ value: limits.materialMin, label: 'the material\'s range' });
   thresholds.push({ value: nominal, label: 'nominal' }, { value: limit, label: `thick (nominal / ${limits.ratio})` });
   return {
-    body: body.key, per: 'triangle', values, unit: 'mm', range: [0, hi],
+    body: body.key, per: 'triangle', values, ...(w.mesh ? { mesh: w.mesh } : {}), unit: 'mm', range: [0, hi],
     thresholds: thresholds.filter(t => t.value >= 0 && t.value <= hi),
     legend: { title: 'Wall thickness', stops }, above: '#7b3294', missing: '#808080',
   };

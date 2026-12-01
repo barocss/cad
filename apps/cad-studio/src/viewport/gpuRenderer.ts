@@ -141,6 +141,7 @@ interface Shape { key: string; ref: DisplayMesh; inverse: Float64Array; surface:
 interface Body {
   result: BodyResult; surface: Mesh; edges: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
   sig: MeshSignature; state: BodyStateSnapshot | '' | null; tile?: number; runs: FaceRuns; painted: Painted | null;
+  analysisSurface?: Mesh | null; surfaceVisible?: boolean; surfacePickable?: boolean;
   hoverHighlight?: Mesh | null; pickedHighlight?: Mesh | null;
   hoverEdges?: ReadonlySet<number> | null; pickedEdges?: ReadonlySet<number> | null;
   highlightTheme?: GpuViewportTheme | null;
@@ -370,7 +371,11 @@ export class GpuRenderer implements ViewRenderer {
       if (old) { if (was[bi] !== old) old.state = ''; old.result = result; return old; }
       return this.makeBody(result, signature(result));
     });
-    for (const list of pool.values()) for (const b of list) { b.surface.remove(); b.edges?.remove(); this.dropHighlights(b); b.geometries.forEach(g => g.dispose()); }
+    for (const list of pool.values()) for (const b of list) {
+      b.surface.remove();
+      if (b.analysisSurface) { this.mapShown.delete(b.analysisSurface); b.analysisSurface.remove(); b.analysisSurface.geometry.dispose(); b.analysisSurface = null; }
+      b.edges?.remove(); this.dropHighlights(b); b.geometries.forEach(g => g.dispose());
+    }
     this.placeGround();
     this.applyClip();
     this.applyMaps();
@@ -456,12 +461,68 @@ export class GpuRenderer implements ViewRenderer {
   /** Each body's surface showing its map (its field set once per map), or its own look again. */
   private applyMaps(): void {
     for (const b of this.bodies) {
-      const map = this.scalarMaps?.find(m => m.body === b.result.key && m.values.length === (m.per === 'vertex' ? b.result.mesh.positions.length / 3 : b.result.mesh.indices.length / 3)) ?? null;
+      const map = this.analysisActive
+        ? null
+        : this.scalarMaps?.find(m => m.body === b.result.key && (m.mesh
+          ? m.values.length === m.mesh.indices.length / 3
+          : m.values.length === (m.per === 'vertex' ? b.result.mesh.positions.length / 3 : b.result.mesh.indices.length / 3))) ?? null;
+      const prev = this.mapShown.get(b.surface) ?? null;
       // (Never shown and none now: nothing to clear.)
-      if ((this.mapShown.get(b.surface) ?? null) === map) continue;
+      if (prev === map) continue;
       this.mapShown.set(b.surface, map);
-      b.surface.geometry.setScalars(map ? map.values : null, map?.per ?? 'vertex');
-      b.surface.colorMap = map ? { stops: map.legend.stops, above: map.above ?? null, below: map.below ?? null, missing: map.missing } : null;
+      const surfaceHadScalars = prev !== null && !prev.mesh;
+      if (b.analysisSurface) {
+        this.mapShown.delete(b.analysisSurface);
+        b.analysisSurface.remove();
+        b.analysisSurface.geometry.dispose();
+        b.analysisSurface = null;
+      }
+      const colorMap = map ? { stops: map.legend.stops, above: map.above ?? null, below: map.below ?? null, missing: map.missing } : null;
+      if (map?.mesh) {
+        if (surfaceHadScalars) {
+          b.surface.geometry.setScalars(null, 'vertex');
+          b.surface.colorMap = null;
+        }
+        const g = this.viewer.createGeometry({ positions: map.mesh.positions, normals: map.mesh.normals, indices: map.mesh.indices, faces: map.mesh.faces });
+        g.setScalars(map.values, map.per);
+        const visible = b.surfaceVisible ?? b.surface.visible;
+        const pickable = b.surfacePickable ?? b.surface.pickable;
+        b.surfaceVisible = visible;
+        b.surfacePickable = pickable;
+        const surface = this.viewer.add(g, {
+          name: `analysis:${b.result.key}`,
+          visible,
+          pickable,
+          clipped: b.surface.clipped,
+          cap: b.surface.cap,
+          capColor: b.surface.capColor,
+          capHatch: b.surface.capHatch,
+          material: {
+            color: b.surface.material.color,
+            metallic: b.surface.material.metallic,
+            roughness: b.surface.material.roughness,
+            opacity: b.surface.material.opacity,
+            colorWrite: b.surface.material.colorWrite,
+            unlit: b.surface.material.unlit,
+            doubleSided: b.surface.material.doubleSided,
+          },
+        });
+        surface.pickTransparent = b.surface.pickTransparent;
+        surface.outline = b.surface.outline;
+        surface.transform = b.surface.transform;
+        surface.colorMap = colorMap;
+        b.analysisSurface = surface;
+        this.mapShown.set(surface, map);
+        b.surface.visible = false;
+        b.surface.pickable = false;
+      } else {
+        if (b.surfaceVisible !== undefined) b.surface.visible = b.surfaceVisible;
+        if (b.surfacePickable !== undefined) b.surface.pickable = b.surfacePickable;
+        if (map || surfaceHadScalars) {
+          b.surface.geometry.setScalars(map ? map.values : null, map?.per ?? 'vertex');
+          b.surface.colorMap = colorMap;
+        }
+      }
     }
   }
   /**
@@ -532,7 +593,7 @@ export class GpuRenderer implements ViewRenderer {
       const m = this.viewer.add({ positions: h.segments, topology: 'lines' }, { name: 'section hatch', pickable: false, castShadow: false, receiveShadow: false, clipped: false, bounded: false,
         material: { color: '#000000', opacity: 0.55, unlit: true, lineWidth: 1 } });
       // (The segments in the part's frame, as the body's mesh: drawn through the body's own transform, G1.)
-      m.transform = b.surface.transform; m.visible = b.surface.visible && !lineDisplayMode(this.displayMode.effective);
+      m.transform = b.surface.transform; m.visible = (b.analysisSurface ?? b.surface).visible && !lineDisplayMode(this.displayMode.effective);
       this.hatchLines.set(h.body, m);
     }
     this.viewer.requestRender();
@@ -654,12 +715,18 @@ export class GpuRenderer implements ViewRenderer {
     const bodies = this.clip.bodies, cut = new Set<Mesh>(), spacing = this.clip.hatch ?? 0;
     for (const b of this.bodies) {
       b.surface.clipped = bodies; cut.add(b.surface);
+      if (b.analysisSurface) { b.analysisSurface.clipped = bodies; cut.add(b.analysisSurface); }
       if (b.edges) { b.edges.clipped = bodies; cut.add(b.edges); }
       for (let i = 0; i < b.highlights.length; i++) { const h = b.highlights[i]; h.clipped = bodies; cut.add(h); }
     }
     // (G19.3: each surface's cap hatched at its angle by its turn — the bodies', then the placed parts'.)
     let turn = 0;
-    for (const b of this.bodies) { b.surface.cap = true; b.surface.capHatch = spacing > 0 && bodies ? { angle: hatchAngle(turn), spacing } : null; turn++; }
+    for (const b of this.bodies) {
+      const capHatch = spacing > 0 && bodies ? { angle: hatchAngle(turn), spacing } : null;
+      b.surface.cap = true; b.surface.capHatch = capHatch;
+      if (b.analysisSurface) { b.analysisSurface.cap = true; b.analysisSurface.capHatch = capHatch; }
+      turn++;
+    }
     for (const it of this.instances) {
       const clipped = !this.sectionExcludes(it.id);
       for (let i = 0; i < it.surfaces.length; i++) {
@@ -802,12 +869,33 @@ export class GpuRenderer implements ViewRenderer {
       // (While the mould's halves show, picks reach only them, G6.)
       const halvesOn = !!this.mould?.halves.length;
       const pickable = isBodyPickable(view, bi, halvesOn);
-      b.surface.pickable = pickable; b.surface.visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
+      const visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
+      b.surfaceVisible = visible;
+      b.surfacePickable = pickable;
+      b.surface.pickable = b.analysisSurface ? false : pickable;
+      b.surface.visible = b.analysisSurface ? false : visible;
       // Body picks use the same native edge centerlines as the normal display.
       // Keep the surface outline for contact warnings and active hidden/ghost peek.
       b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
       const moved = t ?? translation(offset ?? [0, 0, 0]);
       b.surface.transform = moved;
+      if (b.analysisSurface) {
+        b.analysisSurface.capColor = b.surface.capColor;
+        b.analysisSurface.pickTransparent = b.surface.pickTransparent;
+        b.analysisSurface.material = {
+          color: b.surface.material.color,
+          metallic: b.surface.material.metallic,
+          roughness: b.surface.material.roughness,
+          opacity: b.surface.material.opacity,
+          colorWrite: b.surface.material.colorWrite,
+          unlit: b.surface.material.unlit,
+          doubleSided: b.surface.material.doubleSided,
+        };
+        b.analysisSurface.pickable = pickable;
+        b.analysisSurface.visible = visible;
+        b.analysisSurface.outline = b.surface.outline;
+        b.analysisSurface.transform = moved;
+      }
       if (b.edges) b.edges.transform = moved;
       for (let i = 0; i < b.highlights.length; i++) b.highlights[i].transform = moved;
       // (Its hatch on the exact section's cut, G19.3/4: moved with it, faint when it is.)
@@ -1003,7 +1091,11 @@ export class GpuRenderer implements ViewRenderer {
     const T = this.tally, costs = this.viewer.meshCosts(), meshes = this.viewer.meshList;
     T.begin(this.displayMode.effective);
     for (let i = 0; i < meshes.length; i++) T.addMesh(null, costs.get(meshes[i]));
-    for (const b of this.bodies) this.countMeshes(T.recordOf(b) ?? T.recordNew(b, b.result.key), b.surface, b.edges, b.highlights);
+    for (const b of this.bodies) {
+      const r = T.recordOf(b) ?? T.recordNew(b, b.result.key);
+      this.countMeshes(r, b.surface, b.edges, b.highlights);
+      if (b.analysisSurface) T.addMesh(r, costs.get(b.analysisSurface));
+    }
     for (const it of this.instances) {
       for (let bi = 0; bi < it.surfaces.length; bi++) this.countMeshes(T.recordOf(it.surfaces[bi]) ?? T.recordNew(it.surfaces[bi], it.id + '/' + it.bodies[bi].key), it.surfaces[bi], null);
       for (let e = 0; e < it.edges.length; e++) { const r = T.recordOf(it.surfaces[it.edgeBody[e]]); if (r) T.addMesh(r, costs.get(it.edges[e])); }
@@ -1026,7 +1118,7 @@ export class GpuRenderer implements ViewRenderer {
       const hideContext = isolated && isolationMode === 'hide';
       const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
       const visible = peeking || (!this.view?.hiddenBodies?.has(bi) && !hideContext);
-      this.updateSilhouette(cache, seen, b.surface, b.result.mesh, peeking ? EDGE_OPACITY : b.edges?.material.opacity ?? (b.surface.pickable ? EDGE_OPACITY : FADED), visible);
+      this.updateSilhouette(cache, seen, b.surface, b.result.mesh, peeking ? EDGE_OPACITY : b.edges?.material.opacity ?? ((b.analysisSurface ?? b.surface).pickable ? EDGE_OPACITY : FADED), visible);
     }
     for (const it of this.instances) {
       const faded = this.fadedInstance(it.id);
@@ -1101,7 +1193,7 @@ export class GpuRenderer implements ViewRenderer {
     this.sync(camera);
     const hit = this.viewer.raycast(x, y);
     if (!hit || hit.face === null) return null;
-    const body = this.bodies.findIndex(b => b.surface === hit.mesh);
+    const body = this.bodies.findIndex(b => b.surface === hit.mesh || b.analysisSurface === hit.mesh);
     return body < 0 ? null : { body, face: hit.face };
   }
 
@@ -1137,7 +1229,7 @@ export class GpuRenderer implements ViewRenderer {
     const c = this.clip && { ...this.clip.planes[0], planes: this.clip.planes, bodies: this.clip.bodies, cutout: !!this.clip.cutout };
     for (const [index, body] of this.bodies.entries()) {
       if (visibleOnly && this.view?.hiddenBodies?.has(index)) continue;
-      const box = visibleOnly ? body.surface.bounds : body.result.mesh.bounds;
+      const box = visibleOnly ? (body.analysisSurface ?? body.surface).bounds : body.result.mesh.bounds;
       const kept = c?.bodies ? clipBox(box, c) : box;
       if (kept) growBounds(min, max, kept);
     }
@@ -1205,6 +1297,7 @@ export class GpuRenderer implements ViewRenderer {
     this.analysis = nextShader;
     this.analysisActive = !!(nextGpu || nextShader);
     this.viewer.surfaceAnalysis = this.settings ? { mode: 'none' } : (nextGpu ?? { mode: 'none' });
+    if (prevActive !== this.analysisActive) this.applyMaps();
     if (prevShader !== nextShader || prevActive !== this.analysisActive) {
       for (const b of this.bodies) b.state = '';
       if (this.view) this.setState(this.view);
