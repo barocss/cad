@@ -700,7 +700,7 @@ const allCommands: Command[] = [
       // counterbore is a second, wider hole to its depth on the same centre.
       const at = { center: [Number(v.x), Number(v.y)] as [number, number], ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: picked.name.split('+')[0] };
       if (v.type === 'blind-drill') {
-        if (axis !== 'z' || side !== 'max') throw refusal('VALUE', 'Select the top face of the original rectangular extrusion.');
+        if (axis !== 'z' || side !== 'max') throw refusal('VALUE', 'Select a flat +Z top face.');
         if (v.pat !== undefined && v.pat !== 'one') throw refusal('VALUE', 'A blind drill point supports one hole.');
         return withNode(ctx.doc, { kind: 'blind-drill-hole', parent: refOf(body), center: at.center, radius: Number(v.d) / 2, depth: Number(v.drillDepth), face: at.face });
       }

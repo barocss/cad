@@ -886,7 +886,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'delete-face': return deleteFaceOperation(f, t, { namedFaceTargetBrep, one });
 
     case 'face-fillet': return faceFilletOperation(f, t);
-    case 'blind-drill-hole': return blindDrillHoleOperation(f, t, { brepOf, boolean });
+    case 'blind-drill-hole': return blindDrillHoleOperation(f, t, { brepOf, boolean, bounds, clearanceAbove });
     case 'hole': {
       const target = solids(f.target, 'target'), c = xy(f.center as CadPartPoint2, 'center'), r = dim(f.radius as CadPartDim, 'radius', true);
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true), axis = f.axis === undefined ? 'z' : axisOf(f.axis);
