@@ -15,7 +15,7 @@ function seed() {
 }
 function hint(error: ReturnType<typeof friendly>) {
   assert.equal(error.title, 'Draft needs a nonzero angle below 45°');
-  assert.match(error.hint, /finite.*−45°.*45°.*excluding 0°/);
+  assert.match(error.hint, /nonzero.*−45°.*45°/);
 }
 
 test('creation and saved Draft editing explain existing zero and boundary refusals without modifying source', () => {

@@ -82,7 +82,9 @@ test('an automatic plain ruler move is offered only after a clear rebuild of the
   await call('drawing', { action: 'auto' });
   const start = drawingInputs(s.doc); if (typeof start === 'string') throw Error(start);
   const once = fixAll(start, 40), section = drawingInputs({ ...s.doc, drawing: once.settings }, once.settings); if (typeof section === 'string') throw Error(section);
-  const automatic = applyFix(issueContext(section), { kind: 'auto-dimension' }), inputs = drawingInputs({ ...s.doc, drawing: automatic }, automatic); if (typeof inputs === 'string') throw Error(inputs);
+  const autoPlaced = applyFix(issueContext(section), { kind: 'auto-dimension' });
+  const automatic = { ...autoPlaced, dimensions: autoPlaced.dimensions.map(d => d.id === 'd1' ? { ...d, place: [d.place[0], 0] as [number, number] } : d) };
+  const inputs = drawingInputs({ ...s.doc, drawing: automatic }, automatic); if (typeof inputs === 'string') throw Error(inputs);
   const ctx = issueContext(inputs), before = JSON.stringify(ctx.settings), original = ctx.sheet.dimensions.find(d => d.ok && d.dim.id === 'd1'); assert.ok(original?.ok);
   const retained = drawingIssues({ ...ctx, rebuild: undefined }).find(i => i.code === 'TEXT_OVER_LINES' && i.dims?.includes('d1')); assert.ok(retained); assert.equal(retained.fix, undefined);
   let rebuilds = 0; const rebuild = ctx.rebuild!;

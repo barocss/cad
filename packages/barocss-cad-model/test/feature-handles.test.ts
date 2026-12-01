@@ -186,8 +186,8 @@ test('Draft: one side face turned about its bottom; two adjacent box sides meet;
   assert.ok(Math.abs(bodiesOf(all)[0].volume! - (4000 - 40 * t * 100 + 4 / 3 * t * t * 1000)) < 1e-3);
   const adjacent = draft.build!(ctx(['n1.side0', 'n1.side1']), { deg: 10 });
   assert.ok(Math.abs(bodiesOf(adjacent)[0].volume! - (4000 - 20 * t * 100 + t * t * 1000 / 3)) < 1e-7);
-  const r = evaluateDoc(draft.build!(ctx(['n1.side0', 'n1.side1', 'n1.side2']), { deg: 10 }), 1);
-  assert.ok(!r.ok && /meet along an edge/.test(r.error.detail + r.error.hint), r.ok ? '' : r.error.detail);
+  const three = draft.build!(ctx(['n1.side0', 'n1.side1', 'n1.side2']), { deg: 10 });
+  assert.ok(Math.abs(bodiesOf(three)[0].volume! - (4000 - 30 * t * 100 + 2 * t * t * 1000 / 3)) < 1e-7);
 });
 
 test('Offset face: the top moved out joins material (the sides run on), moved in takes it off', () => {

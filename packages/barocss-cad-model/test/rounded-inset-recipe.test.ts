@@ -275,7 +275,7 @@ test('the current preview explains further features on a linked inset without re
   assert.ok(!refused.ok);
   assert.equal(refused.error.code, 'BAD_REFERENCE');
   assert.equal(refused.error.title, 'The linked inset only supports its Extrude');
-  assert.match(refused.error.hint, /Detach inset.*removes the link/);
+  assert.match(refused.error.hint, /Extrude in History → Detach inset/);
   assert.match(refused.error.detail, /only one direct Extrude/);
 
   const closedCorner = fixture(2.5);

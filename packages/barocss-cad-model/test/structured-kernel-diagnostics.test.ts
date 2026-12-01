@@ -77,7 +77,7 @@ test('friendly() dispatches on structured KernelDiagnostic first even when Engli
     {
       diagnostic: { diagnosticCode: 'DRAFT_ANGLE_RANGE', measured: 0, limit: 45, unit: 'deg' },
       title: 'Draft needs a nonzero angle below 45°',
-      hintMatch: /excluding 0°/,
+      hintMatch: /nonzero.*−45°.*45°/,
     },
     {
       diagnostic: { diagnosticCode: 'DRAFT_ANNULAR_ANGLE_RANGE', measured: 50, limit: 45, unit: 'deg' },
@@ -119,12 +119,12 @@ test('friendly() dispatches on structured KernelDiagnostic first even when Engli
         context: { unmatchedEdgeCount: 4, surfaceIndices: [1, 3] },
       },
       title: 'Sew leaves unmatched edges',
-      hintMatch: /4 edges could not be matched on surfaces 1, 3/,
+      hintMatch: /4 edges unmatched on surfaces 1, 3/,
     },
     {
       diagnostic: { diagnosticCode: 'PROFILE_RELIEF_OUTSIDE_CAP', entityIds: ['n1.top'] },
       title: 'Text relief extends outside the selected face',
-      hintMatch: /Adjust Baseline X and Baseline Y/,
+      hintMatch: /Adjust Baseline X\/Y or Em size/,
     },
     {
       diagnostic: { diagnosticCode: 'FINISH_EDGES_LIMIT', measured: 65, limit: 64, unit: 'count' },
@@ -149,7 +149,7 @@ test('friendly() dispatches on structured KernelDiagnostic first even when Engli
     {
       diagnostic: { diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED', entityIds: ['e1', 'e2', 'e3', 'e4'], measured: 4, limit: 3, unit: 'count' },
       title: 'These fillets meet at a corner',
-      hintMatch: /Up to three rounded edges/,
+      hintMatch: /At most 3 filleted edges/,
     },
   ];
 

@@ -17,7 +17,7 @@ import {
   type DimPoint, type DimView, type DrawingDimension, type DrawingSettings, type DrawingViews,
   type ViewId, type XY,
 } from './types';
-import { SCALES, sectionDepth } from './views';
+import { SCALES, sectionDepth, toSheet } from './views';
 
 export type IssueEvaluator = (ctx: IssueContext) => DrawingIssue[];
 
@@ -111,9 +111,13 @@ export function verifiedAutoLinearMove(ctx: IssueContext, id: string | undefined
   if (boxedRight && (ctx.settings.breaks?.length || r.dim.place[1] <= projection.min[1] || r.dim.place[1] >= projection.max[1] || !boxedRightRulerClash(ctx.sheet, id))) return {};
   const before = evaluateIssues({ ...ctx, rebuild: undefined }), score = fixScore(before);
   const [x0, y0, x1, y1] = ctx.layout.frame, places = candidates(r, placement.scale, projection, Math.hypot(x1 - x0, y1 - y0));
-  for (let k = 0; k < Math.min(AUTO_LINEAR_MOVE_TRIES, places.length); k++) {
+  let tries = 0;
+  for (let k = 0; k < places.length && tries < AUTO_LINEAR_MOVE_TRIES; k++) {
     const place = places[k], dimensions: DrawingDimension[] = [];
     if (boxedRight && place[1] <= projection.max[1]) continue;
+    const [sx, sy] = toSheet(placement, place);
+    if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
+    tries++;
     for (const dim of ctx.settings.dimensions) dimensions.push(dim.id === id ? { ...dim, place } : dim);
     const rebuilt = ctx.rebuild({ ...ctx.settings, dimensions }), verification = { ...rebuilt, rebuild: undefined };
     let moved: Resolved | undefined;

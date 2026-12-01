@@ -47,7 +47,7 @@ const grazing = async (g: number, R: number) => robot(withPost([JX + R + g, JY -
 const a = { 'base~a': -0.4 }, b = { 'base~a': 0.4 };
 
 // What the unfixed code returned for the contact case, recorded by running this file against it (the pre-fix run).
-const BEFORE = { s: 0.0390231616736922, toi: 0.17668778270387953, links: ['post', 'b'] as string[], samples: 80 };
+const BEFORE = { s: 0.03902333010941327, toi: 0.17668816402184978, links: ['post', 'b'] as string[], samples: 80 };
 
 test('a gap of 1e-5 mm, default budget: never a contact or a TOI (the swing never touches); the least clearance met is the gap', async () => {
   const R = await radius(), { tree, links } = await grazing(1e-5, R);

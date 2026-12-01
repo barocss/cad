@@ -234,7 +234,7 @@ test('Auto layout runs on each sheet on its own and writes each result back', ()
 
 test('absent sheets: the one-page PDF is byte for byte the one made before drawing sets (plain, ISO, ASME; hashes made from the sources before; SVG and DXF are held by the units golden test)', () => {
   const f = snapPoints(views.front), at = (u: number, w: number) => f.find(p => near(p.at[0], u) && near(p.at[1], w))!.ref;
-  const want = { plain: 'd280596ee08f569553b20d08e72673421cb58fed919f1e0917128369a1dcd081', iso: 'c610c6478edc1372f4f9f191271aaa7840d887db1ddc41ab91a802dc4a3f8040', asme: '7643251eca96357dd48c9868cc0722c5c46e37bf9aad9f6d58c9b4bd368f4d3a' };
+  const want = { plain: '533e64765f48aeac1d244bc20b3aad7551feb08349b8d06ab1a69b619d5e4b66', iso: '8df0915af66cb0e57ce85885a66483ce926127fce0577546727740a8b0d6df3d', asme: '614c0978e5750aa7a48c56736a08c92ebeb7d0540bafa0e489aef79237640944' };
   for (const [name, standard] of [['plain', undefined], ['iso', 'iso'], ['asme', 'asme']] as const) {
     const settings: DrawingSettings = { ...defaultDrawing(), ...(standard ? { standard } : {}), dimensions: [{ id: 'w', view: 'front', kind: 'linear', a: at(0, 0), b: at(64, 0), orient: 'horizontal', place: [32, -12] }] };
     const sheet = buildSheet(views, layoutSheet(views, settings), settings, { title: 'Plate', date: '2026-10-31' });

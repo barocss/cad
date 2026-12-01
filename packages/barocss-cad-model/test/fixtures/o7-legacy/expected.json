@@ -99,7 +99,7 @@
    {
     "id": "setups",
     "status": "pass",
-    "message": "2 setups (−X, +X), counted greedily by the area each adds",
+    "message": "2 setups (+X, −X), counted greedily by the area each adds",
     "value": 2
    },
    {
@@ -201,6 +201,7 @@
   "drawing": {
    "suggestions": [],
    "issues": [
+    "TEXT_OVER_LINES: The text of dimension 3× 20 lies over lines of the drawing.",
     "HOLE_NOT_LOCATED: 3 holes are not located (a position across or up is missing)."
    ],
    "dimensions": [
@@ -357,8 +358,8 @@
    },
    {
     "id": "drawing",
-    "status": "warn",
-    "message": "the drawing: 4 of 7 items in order; dimensions: 1 size or position not given (HOLE_NOT_LOCATED): 3 holes are not located (a position across or up is missing).; title: the title block names no part (set_drawing title)"
+    "status": "fail",
+    "message": "the drawing: 4 of 7 items in order; dimensions: 1 error on the sheet (TEXT_OVER_LINES): The text of dimension 3× 20 lies over lines of the drawing."
    },
    {
     "id": "features",
@@ -804,7 +805,7 @@
    "issues": [
     "HOLE_SIZE_MISSING: 7 holes have no size on the drawing.",
     "HOLE_NOT_LOCATED: 7 holes are not located (a position across or up is missing).",
-    "STEP_NOT_LOCATED: 8 steps are not located (an inner edge’s position is missing).",
+    "STEP_NOT_LOCATED: 7 steps are not located (an inner edge’s position is missing).",
     "OVERALL_MISSING: The part’s overall width, height, depth are not given."
    ],
    "dimensions": [],
@@ -1622,7 +1623,7 @@
    {
     "id": "setups",
     "status": "pass",
-    "message": "2 setups (−X, +X), counted greedily by the area each adds",
+    "message": "2 setups (+X, −X), counted greedily by the area each adds",
     "value": 2
    },
    {

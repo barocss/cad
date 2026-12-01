@@ -258,7 +258,7 @@
     },
     "robot.usda": {
       "beforeSha256": "9b2d2426f712868823aab73907f11291fe6411ed2e8090d29ad0e67fd0147d18",
-      "nonInertialSha256": "4abdf9ee9c4d4cd19547471d21bef9996d42c6d7e4228c36aea412c1bfe4d4ae",
+      "nonInertialSha256": "444486879df88f57a36e6bc45477599c2dbc5a010a0b437aa5cae69c16031d88",
       "numericTokens": 24641,
       "changes": [
         {
