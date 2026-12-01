@@ -138,6 +138,7 @@ export const prismaticVolume = (s: PrismaticSolid) => s.slabs.reduce((v, x) => v
 
 interface RingInCache {
   minX: number; minY: number; maxX: number; maxY: number;
+  circle?: { cx: number; cy: number; rIn2: number; rOut2: number };
   poly?: XY[];
 }
 const ringInCache = new WeakMap<readonly CurveSegment2[], RingInCache>();
@@ -146,7 +147,26 @@ function ringCacheOf(ring: readonly CurveSegment2[]): RingInCache {
   if (cached) return cached;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let poly: XY[] | undefined;
+  let circle: { cx: number; cy: number; rIn2: number; rOut2: number } | undefined;
   let hasCurve = false;
+  if (ring.length === 1 || ring.length === 2) {
+    const s0 = ring[0];
+    if (s0.kind === 'arc') {
+      let ok = true, sweepSum = s0.sweep;
+      const cx = s0.c[0], cy = s0.c[1], r = s0.r;
+      for (let i = 1; i < ring.length; i++) {
+        const si = ring[i];
+        if (si.kind !== 'arc' || si.c[0] !== cx || si.c[1] !== cy || si.r !== r) { ok = false; break; }
+        sweepSum += si.sweep;
+      }
+      if (ok && r > 0 && Math.abs(Math.abs(sweepSum) - 2 * Math.PI) < 1e-9) {
+        // Inscribed 1,440-gon apothem is r * cos(pi / 1440) = 0.99999762 * r;
+        // points strictly inside r * 0.99999 or strictly outside r * 1.00001 are exact without sampling.
+        const rIn = r * 0.99999, rOut = r * 1.00001;
+        circle = { cx, cy, rIn2: rIn * rIn, rOut2: rOut * rOut };
+      }
+    }
+  }
   for (let i = 0; i < ring.length; i++) {
     const s = ring[i];
     if (s.kind === 'line') {
@@ -173,13 +193,20 @@ function ringCacheOf(ring: readonly CurveSegment2[]): RingInCache {
       if (y < minY) minY = y; if (y > maxY) maxY = y;
     }
   }
-  cached = { minX, minY, maxX, maxY, poly };
+  cached = { minX, minY, maxX, maxY, circle, poly };
   ringInCache.set(ring, cached);
   return cached;
 }
 function pointInCachedRing(p: XY, ring: readonly CurveSegment2[]): boolean {
   const c = ringCacheOf(ring);
-  if (p[0] < c.minX || p[0] > c.maxX || p[1] < c.minY || p[1] > c.maxY) return false;
+  const px = p[0], py = p[1];
+  if (px < c.minX || px > c.maxX || py < c.minY || py > c.maxY) return false;
+  const circ = c.circle;
+  if (circ) {
+    const dx = px - circ.cx, dy = py - circ.cy, d2 = dx * dx + dy * dy;
+    if (d2 < circ.rIn2) return true;
+    if (d2 > circ.rOut2) return false;
+  }
   return pointInPolygon(p, c.poly ??= sampleRing(ring, Math.PI / 720));
 }
 
@@ -190,21 +217,86 @@ export function prismaticContains(s: PrismaticSolid, p: Point): boolean {
   return !!slab && slab.regions.some(r => inRegion([p[0], p[1]], r));
 }
 
+const PS_GRID_BIAS = 33554432;
+const PS_GRID_STRIDE = 67108864;
 class PointSet {
-  readonly points: XY[] = []; private readonly grid = new Map<string, number[]>(); private readonly cell: number;
+  readonly points: XY[] = [];
+  private readonly grid = new Map<number, number[]>();
+  private readonly fallbackGrid = new Map<string, number[]>();
+  private readonly cell: number;
   constructor(readonly eps: number) { this.cell = eps * 64; }
   find(p: XY): number {
-    const gx = Math.floor(p[0] / this.cell), gy = Math.floor(p[1] / this.cell);
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const v of this.grid.get((gx + i) + ',' + (gy + j)) ?? []) if (Math.hypot(this.points[v][0] - p[0], this.points[v][1] - p[1]) <= this.eps) return v;
+    const px = p[0], py = p[1], cell = this.cell, eps = this.eps, r = 2 * eps;
+    const gx = Math.floor(px / cell), gy = Math.floor(py / cell);
+    const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0;
+    const y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
+    const pts = this.points;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
+      const g = this.grid.get((gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS));
+      if (g) for (let k = 0; k < g.length; k++) {
+        const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
+        if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+      }
+      return -1;
+    }
+    if (gx + x0 >= -PS_GRID_BIAS && gx + x1 < PS_GRID_BIAS && gy + y0 >= -PS_GRID_BIAS && gy + y1 < PS_GRID_BIAS) {
+      for (let i = x0; i <= x1; i++) {
+        const base = (gx + i + PS_GRID_BIAS) * PS_GRID_STRIDE + gy + PS_GRID_BIAS;
+        for (let j = y0; j <= y1; j++) {
+          const g = this.grid.get(base + j);
+          if (g) for (let k = 0; k < g.length; k++) {
+            const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
+            if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+          }
+        }
+      }
+      return -1;
+    }
+    for (let i = x0; i <= x1; i++) {
+      const cx = gx + i;
+      for (let j = y0; j <= y1; j++) {
+        const cy = gy + j;
+        const g = (cx >= -PS_GRID_BIAS && cx < PS_GRID_BIAS && cy >= -PS_GRID_BIAS && cy < PS_GRID_BIAS)
+          ? this.grid.get((cx + PS_GRID_BIAS) * PS_GRID_STRIDE + (cy + PS_GRID_BIAS))
+          : this.fallbackGrid.get(cx + ',' + cy);
+        if (g) for (let k = 0; k < g.length; k++) {
+          const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
+          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+        }
+      }
+    }
     return -1;
   }
   add(p: XY): number {
+    const px = p[0], py = p[1], cell = this.cell, eps = this.eps, r = 2 * eps;
+    const gx = Math.floor(px / cell), gy = Math.floor(py / cell);
+    const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0;
+    const y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
+    const pts = this.points;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
+      const key = (gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS);
+      const g = this.grid.get(key);
+      if (g) {
+        for (let k = 0; k < g.length; k++) {
+          const v = g[k], q = pts[v], dx = q[0] - px, dy = q[1] - py;
+          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.hypot(dx, dy) <= eps) return v;
+        }
+        const v = pts.length; pts.push([px, py]); g.push(v); return v;
+      }
+      const v = pts.length; pts.push([px, py]); this.grid.set(key, [v]); return v;
+    }
     const f = this.find(p); if (f >= 0) return f;
-    const v = this.points.length, k = Math.floor(p[0] / this.cell) + ',' + Math.floor(p[1] / this.cell);
-    this.points.push([p[0], p[1]]);
-    let list = this.grid.get(k);
-    if (!list) this.grid.set(k, list = []);
-    list.push(v);
+    const v = pts.length;
+    pts.push([px, py]);
+    if (gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
+      const key = (gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS);
+      const list = this.grid.get(key);
+      if (list) list.push(v); else this.grid.set(key, [v]);
+    } else {
+      const k = gx + ',' + gy;
+      const list = this.fallbackGrid.get(k);
+      if (list) list.push(v); else this.fallbackGrid.set(k, [v]);
+    }
     return v;
   }
 }
@@ -239,11 +331,15 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
   const P = set.points;
 
   // 2. Pieces: rings split at every global point on them; one canonical (lo → hi) curve per piece.
-  const pieces: { seg: CurveSegment2; lo: number; hi: number }[] = [], between = new Map<string, number[]>();
+  const pieces: { seg: CurveSegment2; lo: number; hi: number }[] = [], between = new Map<number, number[]>();
   const piece = (seg: CurveSegment2, a: number, b: number) => {
-    const lo = Math.min(a, b), hi = Math.max(a, b), key = lo + ':' + hi, list = between.get(key) ?? [], mid = segAt(seg, 0.5);
-    let k = list.find(i => segDistance(pieces[i].seg, mid) <= 4 * tol);
-    if (k === undefined) { k = pieces.length; pieces.push({ seg: a === lo ? seg : segReverse(seg), lo, hi }); list.push(k); between.set(key, list); }
+    const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * PS_GRID_STRIDE + hi, list = between.get(key), mid = segAt(seg, 0.5);
+    let k = list ? list.find(i => segDistance(pieces[i].seg, mid) <= 4 * tol) : undefined;
+    if (k === undefined) {
+      k = pieces.length;
+      pieces.push({ seg: a === lo ? seg : segReverse(seg), lo, hi });
+      if (list) list.push(k); else between.set(key, [k]);
+    }
     return { piece: k, forward: a === lo };
   };
   const split = (ring: readonly CurveSegment2[]) => ring.flatMap(s => {
