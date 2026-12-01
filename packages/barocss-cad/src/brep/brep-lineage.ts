@@ -29,7 +29,15 @@ const VALID_RELATIONS = new Set<string>(['retained', 'modified', 'split', 'gener
 const entityIdOf = (entity: { readonly id: string; readonly name?: string }): string => entity.name ?? entity.id;
 
 /** Strips a `#k` split-piece suffix from a persistent name. */
-export const stripPieceSuffix = (name: string): string => name.replace(/#\d+$/, '');
+export const stripPieceSuffix = (name: string): string => {
+  const hash = name.lastIndexOf('#');
+  if (hash < 0 || hash === name.length - 1) return name;
+  for (let i = hash + 1; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c < 48 || c > 57) return name;
+  }
+  return name.slice(0, hash);
+};
 
 /** Strips a pattern instance suffix (`@1`, `@1,2`, `@m`) from a persistent name segment. */
 function stripPatternSuffixFromAtom(atom: string): { readonly base: string; readonly patterned: boolean } {
@@ -256,9 +264,12 @@ interface FaceFingerprint {
   readonly base: string;
   readonly loopCount: number;
   readonly edgeCount: number;
-  readonly vertexHash: string;
   readonly centroid: Point;
   readonly tolerance: number;
+  readonly q: number;
+  readonly brep: Brep;
+  readonly faceIndex: number;
+  vertexHash?: string;
 }
 
 interface EdgeFingerprint {
@@ -277,7 +288,13 @@ function quantizeCoord(v: number, q: number): number {
 }
 
 function samePoint(a: Point, b: Point, tol: number): boolean {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= tol;
+  const dx = a[0] - b[0];
+  if (Math.abs(dx) > tol) return false;
+  const dy = a[1] - b[1];
+  if (Math.abs(dy) > tol) return false;
+  const dz = a[2] - b[2];
+  if (Math.abs(dz) > tol) return false;
+  return Math.hypot(dx, dy, dz) <= tol;
 }
 
 function sameEndpoints(a0: Point, a1: Point, b0: Point, b1: Point, tol: number): boolean {
@@ -301,12 +318,13 @@ function fingerprintBrep(brep: Brep): {
   }
   const loops = new Map<string, Brep['loops'][number]>();
   for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edgeMap = new Map<string, BrepEdge>();
-  for (let i = 0; i < brep.edges.length; i++) {
+  const edgeCountTotal = brep.edges.length;
+  const edgeIndex = new Map<string, number>();
+  const edgeV0: (Point | undefined)[] = new Array(edgeCountTotal);
+  for (let i = 0; i < edgeCountTotal; i++) {
     const e = brep.edges[i];
-    edgeMap.set(e.id, e);
+    edgeIndex.set(e.id, i);
+    edgeV0[i] = vertices.get(e.vertices[0]);
     if (e.tolerance > maxTol) maxTol = e.tolerance;
   }
   const faceKeyById = new Map<string, string>();
@@ -314,76 +332,142 @@ function fingerprintBrep(brep: Brep): {
     const f = brep.faces[i];
     faceKeyById.set(f.id, entityIdOf(f));
   }
-  const edgeFaceKeys = new Map<string, Set<string>>();
+  const edgeFace0: (string | undefined)[] = new Array(edgeCountTotal);
+  const edgeFace1: (string | undefined)[] = new Array(edgeCountTotal);
+  let edgeFaceExtra: Map<number, string[]> | null = null;
+  const coedgeV0 = new Map<string, Point>();
   for (let i = 0; i < brep.coedges.length; i++) {
     const c = brep.coedges[i];
-    const loop = loops.get(c.loop);
-    if (!loop) continue;
-    const fk = faceKeyById.get(loop.face);
-    if (!fk) continue;
-    let set = edgeFaceKeys.get(c.edge);
-    if (!set) { set = new Set<string>(); edgeFaceKeys.set(c.edge, set); }
-    set.add(fk);
+    const ei = edgeIndex.get(c.edge);
+    if (ei !== undefined) {
+      const p0 = edgeV0[ei];
+      if (p0 !== undefined) coedgeV0.set(c.id, p0);
+      const loop = loops.get(c.loop);
+      if (loop) {
+        const fk = faceKeyById.get(loop.face);
+        if (fk) {
+          const f0 = edgeFace0[ei];
+          if (f0 === undefined) {
+            edgeFace0[ei] = fk;
+          } else if (f0 !== fk) {
+            const f1 = edgeFace1[ei];
+            if (f1 === undefined) {
+              edgeFace1[ei] = fk;
+            } else if (f1 !== fk) {
+              if (!edgeFaceExtra) edgeFaceExtra = new Map<number, string[]>();
+              let extra = edgeFaceExtra.get(ei);
+              if (!extra) { extra = []; edgeFaceExtra.set(ei, extra); }
+              if (!extra.includes(fk)) extra.push(fk);
+            }
+          }
+        }
+      }
+    }
   }
   const q = Math.max(1e-5, maxTol * 20);
-  const faces: FaceFingerprint[] = [];
+  const faces: FaceFingerprint[] = new Array(brep.faces.length);
   for (let i = 0; i < brep.faces.length; i++) {
     const f: BrepFace = brep.faces[i];
-    const key = entityIdOf(f);
-    const pts: Point[] = [];
-    let edgeCount = 0;
+    const key = faceKeyById.get(f.id)!;
+    let edgeCount = 0, ptCount = 0;
+    let cx = 0, cy = 0, cz = 0;
     for (let li = 0; li < f.loops.length; li++) {
       const loop = loops.get(f.loops[li]);
       if (!loop) continue;
-      edgeCount += loop.coedges.length;
-      for (let ci = 0; ci < loop.coedges.length; ci++) {
-        const ce = coedges.get(loop.coedges[ci]);
-        const edge = ce ? edgeMap.get(ce.edge) : undefined;
-        if (!edge) continue;
-        const v0 = vertices.get(edge.vertices[0]);
-        if (v0) pts.push(v0);
+      const coIds = loop.coedges;
+      edgeCount += coIds.length;
+      for (let ci = 0; ci < coIds.length; ci++) {
+        const v0 = coedgeV0.get(coIds[ci]);
+        if (v0 !== undefined) {
+          cx += v0[0]; cy += v0[1]; cz += v0[2];
+          ptCount++;
+        }
       }
     }
-    let cx = 0, cy = 0, cz = 0;
-    const hashes: string[] = [];
-    for (let pi = 0; pi < pts.length; pi++) {
-      const p = pts[pi];
-      cx += p[0]; cy += p[1]; cz += p[2];
-      hashes.push(`${quantizeCoord(p[0], q)},${quantizeCoord(p[1], q)},${quantizeCoord(p[2], q)}`);
-    }
-    hashes.sort();
-    const n = pts.length || 1;
-    faces.push({
+    const n = ptCount || 1;
+    faces[i] = {
       key,
       id: f.id,
       base: stripPieceSuffix(key),
       loopCount: f.loops.length,
       edgeCount,
-      vertexHash: hashes.join(';'),
       centroid: [cx / n, cy / n, cz / n],
       tolerance: maxTol,
-    });
+      q,
+      brep,
+      faceIndex: i,
+    };
   }
-  const edges: EdgeFingerprint[] = [];
-  for (let i = 0; i < brep.edges.length; i++) {
+  const edges: EdgeFingerprint[] = new Array(edgeCountTotal);
+  for (let i = 0; i < edgeCountTotal; i++) {
     const e = brep.edges[i];
     const key = entityIdOf(e);
-    const p0 = vertices.get(e.vertices[0]) ?? (e.curve.controlPoints[0] as Point);
+    const p0 = edgeV0[i] ?? (e.curve.controlPoints[0] as Point);
     const p1 = vertices.get(e.vertices[1]) ?? (e.curve.controlPoints[e.curve.controlPoints.length - 1] as Point);
-    const adj = edgeFaceKeys.get(e.id);
-    const adjList = adj ? Array.from(adj).sort() : [];
-    edges.push({ key, id: e.id, base: stripPieceSuffix(key), faces: adjList, p0, p1, tolerance: Math.max(maxTol, e.tolerance) });
+    const f0 = edgeFace0[i];
+    let adjList: string[];
+    if (f0 === undefined) {
+      adjList = [];
+    } else {
+      const f1 = edgeFace1[i];
+      if (f1 === undefined) {
+        adjList = [f0];
+      } else {
+        const extra = edgeFaceExtra?.get(i);
+        if (!extra) {
+          adjList = f0 <= f1 ? [f0, f1] : [f1, f0];
+        } else {
+          adjList = [f0, f1, ...extra].sort();
+        }
+      }
+    }
+    edges[i] = { key, id: e.id, base: stripPieceSuffix(key), faces: adjList, p0, p1, tolerance: Math.max(maxTol, e.tolerance) };
   }
   const fp = { faces, edges };
   brepFingerprintCache.set(brep, fp);
   return fp;
 }
 
+function faceVertexHash(fp: FaceFingerprint): string {
+  if (fp.vertexHash !== undefined) return fp.vertexHash;
+  const brep = fp.brep;
+  const f = brep.faces[fp.faceIndex];
+  const q = fp.q;
+  const vertices = new Map<string, Point>();
+  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i].point);
+  const loops = new Map<string, Brep['loops'][number]>();
+  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
+  const coedges = new Map<string, Brep['coedges'][number]>();
+  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
+  const edgeMap = new Map<string, BrepEdge>();
+  for (let i = 0; i < brep.edges.length; i++) edgeMap.set(brep.edges[i].id, brep.edges[i]);
+  const hashes: string[] = [];
+  for (let li = 0; li < f.loops.length; li++) {
+    const loop = loops.get(f.loops[li]);
+    if (!loop) continue;
+    for (let ci = 0; ci < loop.coedges.length; ci++) {
+      const ce = coedges.get(loop.coedges[ci]);
+      const edge = ce ? edgeMap.get(ce.edge) : undefined;
+      if (!edge) continue;
+      const v0 = vertices.get(edge.vertices[0]);
+      if (v0) hashes.push(`${quantizeCoord(v0[0], q)},${quantizeCoord(v0[1], q)},${quantizeCoord(v0[2], q)}`);
+    }
+  }
+  hashes.sort();
+  const hash = hashes.join(';');
+  fp.vertexHash = hash;
+  return hash;
+}
+
 function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   if (a.loopCount !== b.loopCount || a.edgeCount !== b.edgeCount) return false;
-  if (a.vertexHash === b.vertexHash) return true;
   const tol = Math.max(1e-5, a.tolerance * 20, b.tolerance * 20);
-  return samePoint(a.centroid, b.centroid, tol) && a.edgeCount === b.edgeCount;
+  if (samePoint(a.centroid, b.centroid, tol)) return true;
+  if (a.q === b.q) {
+    const dx = a.centroid[0] - b.centroid[0], dy = a.centroid[1] - b.centroid[1], dz = a.centroid[2] - b.centroid[2];
+    if (dx * dx + dy * dy + dz * dz > 4 * tol * tol) return false;
+  }
+  return faceVertexHash(a) === faceVertexHash(b);
 }
 
 export interface DeriveOperationLineageOptions {
@@ -419,22 +503,30 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     const fp = fingerprintBrep(inputs[bi]);
     for (let i = 0; i < fp.faces.length; i++) {
       const f = fp.faces[i];
-      if (!inFaceByKey.has(f.key)) inFaceByKey.set(f.key, f);
+      if (inFaceByKey.has(f.key)) continue;
+      inFaceByKey.set(f.key, f);
       let list = inFacesByBase.get(f.base);
       if (!list) { list = []; inFacesByBase.set(f.base, list); }
-      if (!list.some(x => x.key === f.key)) list.push(f);
+      list.push(f);
     }
     for (let i = 0; i < fp.edges.length; i++) {
       const e = fp.edges[i];
-      if (!inEdgeByKey.has(e.key)) inEdgeByKey.set(e.key, e);
-      let blist = inEdgesByBase.get(e.base);
-      if (!blist) { blist = []; inEdgesByBase.set(e.base, blist); }
-      if (!blist.some(x => x.key === e.key)) blist.push(e);
+      const isNew = !inEdgeByKey.has(e.key);
+      if (isNew) {
+        inEdgeByKey.set(e.key, e);
+        let blist = inEdgesByBase.get(e.base);
+        if (!blist) { blist = []; inEdgesByBase.set(e.base, blist); }
+        blist.push(e);
+      }
       if (e.faces.length === 2) {
         const pairKey = `${e.faces[0]}\0${e.faces[1]}`;
         let plist = inEdgesByFacePair.get(pairKey);
         if (!plist) { plist = []; inEdgesByFacePair.set(pairKey, plist); }
-        if (!plist.some(x => x.key === e.key)) plist.push(e);
+        let dup = false;
+        if (!isNew) {
+          for (let j = 0; j < plist.length; j++) if (plist[j].key === e.key) { dup = true; break; }
+        }
+        if (!dup) plist.push(e);
       }
     }
   }
@@ -570,22 +662,29 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
       const s0 = outFaceSources.get(outE.faces[0]);
       const s1 = outFaceSources.get(outE.faces[1]);
       if (s0 && s1) {
-        const candidates: EdgeFingerprint[] = [];
-        for (let a = 0; a < s0.length; a++) {
-          for (let b = 0; b < s1.length; b++) {
-            const fA = s0[a], fB = s1[b];
-            const pairKey = fA <= fB ? `${fA}\0${fB}` : `${fB}\0${fA}`;
-            const found = inEdgesByFacePair.get(pairKey);
-            if (found) {
-              for (let k = 0; k < found.length; k++) {
-                if (!candidates.includes(found[k])) candidates.push(found[k]);
+        let candidates: readonly EdgeFingerprint[] | undefined;
+        if (s0.length === 1 && s1.length === 1) {
+          const fA = s0[0], fB = s1[0];
+          candidates = inEdgesByFacePair.get(fA <= fB ? `${fA}\0${fB}` : `${fB}\0${fA}`);
+        } else {
+          const collected: EdgeFingerprint[] = [];
+          for (let a = 0; a < s0.length; a++) {
+            for (let b = 0; b < s1.length; b++) {
+              const fA = s0[a], fB = s1[b];
+              const pairKey = fA <= fB ? `${fA}\0${fB}` : `${fB}\0${fA}`;
+              const found = inEdgesByFacePair.get(pairKey);
+              if (found) {
+                for (let k = 0; k < found.length; k++) {
+                  if (!collected.includes(found[k])) collected.push(found[k]);
+                }
               }
             }
           }
+          candidates = collected;
         }
-        if (candidates.length === 1) {
+        if (candidates && candidates.length === 1) {
           matchedSrc = candidates[0];
-        } else if (candidates.length > 1) {
+        } else if (candidates && candidates.length > 1) {
           // Disambiguate multiple edges between the same two faces by midpoint proximity.
           const omx = (outE.p0[0] + outE.p1[0]) / 2, omy = (outE.p0[1] + outE.p1[1]) / 2, omz = (outE.p0[2] + outE.p1[2]) / 2;
           let best = candidates[0], bestDist = Infinity;
