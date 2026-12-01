@@ -70,7 +70,11 @@ export function nodesOfName(nodes: readonly ModelNode[], name: string): number[]
 }
 /** A persistent name with its feature ids replaced (`rename` returns the new id, or the same). */
 export function renameFeatureIds(name: string, rename: (id: string) => string): string {
-  return name.split(/([|+])/).map(part => { const dot = part.indexOf('.'); return dot > 0 ? rename(part.slice(0, dot)) + part.slice(dot) : part; }).join('');
+  return name.split(/([|+])/).map(part => {
+    const dot = part.indexOf('.');
+    const head = dot > 0 ? rename(part.slice(0, dot)) + part.slice(dot) : part;
+    return head.replace(/@([A-Za-z][A-Za-z0-9]*)_/g, (_, scope: string) => `@${rename(scope)}_`);
+  }).join('');
 }
 /** Existing names retain their meaning; generated text ownership additionally needs the actual node context. */
 export function fromFeature(name: string, id: string, nodes?: readonly ModelNode[]): boolean {

@@ -29,6 +29,56 @@ const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
 const many = (parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) });
 const identity: BrepAffine['matrix'] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
+/** Collect all persistent face, cap, wall, and edge names already present on a solid. */
+function solidNames(s: Solid): Set<string> {
+  const names = new Set<string>();
+  if (s.kind === 'upright') {
+    for (const slab of s.solid.slabs) {
+      for (const region of slab.regions) {
+        for (const seg of region.outer) if (seg.tag !== undefined) names.add(seg.tag);
+        for (const hole of region.holes) for (const seg of hole) if (seg.tag !== undefined) names.add(seg.tag);
+      }
+    }
+    for (const cap of s.solid.caps ?? []) names.add(cap.tag);
+  } else {
+    for (const face of s.brep.faces) if (face.name !== undefined) names.add(face.name);
+    for (const edge of s.brep.edges) if (edge.name !== undefined) names.add(edge.name);
+  }
+  return names;
+}
+
+/**
+ * Resolve deterministic, collision-free copy suffixes for pattern/mirror operations.
+ * Keeps the classic `@k` / `@m` / `@i,j` suffix whenever no renamed copy collides with existing
+ * names on `seed` or another copy; otherwise scopes suffixes by the stable feature id (`@${at}_...`)
+ * so multi-axis or chained patterns/mirrors never collapse into `#1`/`#2` spatial tie-breakers.
+ */
+function copySuffixes(seed: Solid, source: Solid, at: string, rawSuffixes: readonly string[]): readonly string[] {
+  if (!rawSuffixes.length) return rawSuffixes;
+  const existing = solidNames(seed);
+  const sourceNames = source === seed ? existing : solidNames(source);
+  const collides = (candidate: readonly string[]): boolean => {
+    const used = new Set(existing);
+    for (const suffix of candidate) {
+      for (const name of sourceNames) {
+        const next = name + suffix;
+        if (used.has(next)) return true;
+        used.add(next);
+      }
+    }
+    return false;
+  };
+  const classic = rawSuffixes.map(raw => `@${raw}`);
+  if (!collides(classic)) return classic;
+  let prefix = `@${at}_`;
+  let scoped = rawSuffixes.map(raw => `${prefix}${raw}`);
+  while (collides(scoped)) {
+    prefix += '_';
+    scoped = rawSuffixes.map(raw => `${prefix}${raw}`);
+  }
+  return scoped;
+}
+
 /** Resolve each sheet face uniquely using the same piece suffix convention as the unfolder. */
 function hasSheetFaces(brep: Brep, sheet: SheetReport): boolean {
   if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') return false;
@@ -100,7 +150,10 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       const m: BrepAffine['matrix'] = plane === 'xy' ? [1, 0, 0, 0, 1, 0, 0, 0, -1] : plane === 'xz' ? [1, 0, 0, 0, -1, 0, 0, 0, 1] : [-1, 0, 0, 0, 1, 0, 0, 0, 1];
       if (f.keep === false) return () => carryRigidSheet(moveAll(target, m, [0, 0, 0]), brepOf, at);
       if (!f.keep) return () => moveAll(target, m, [0, 0, 0]);
-      return () => many(target.map(p => boolean(p.solid, affine(p.solid, m, [0, 0, 0], n => n + '@m'), 'union', at)));
+      return () => many(target.map(p => {
+        const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
+        return boolean(p.solid, affine(p.solid, m, [0, 0, 0], n => n + suffix), 'union', at);
+      }));
     }
     case 'scale': {
       const target = solids(f.target, 'target'), k = f.factor as number, pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
@@ -133,7 +186,8 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       const target = solids(f.target, 'target', true), axis = axisOf(f.axis), spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);
       if (spacing === 0) fail('PARAMETER', 'spacing must not be zero');
       return () => many(target.map(p => {
-        const copies = Array.from({ length: count }, (_, k) => { if (!k) return p.solid; const o: Point = [0, 0, 0]; o['xyz'.indexOf(axis)] = spacing * k; return affine(p.solid, [1, 0, 0, 0, 1, 0, 0, 0, 1], o, n => `${n}@${k}`); });
+        const suffixes = copySuffixes(p.solid, p.solid, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
+        const copies = Array.from({ length: count }, (_, k) => { if (!k) return p.solid; const o: Point = [0, 0, 0]; o['xyz'.indexOf(axis)] = spacing * k; return affine(p.solid, [1, 0, 0, 0, 1, 0, 0, 0, 1], o, n => `${n}${suffixes[k - 1]}`); });
         return unionAll(copies, at);
       }));
     }
@@ -146,11 +200,12 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       return () => {
         if (count === 1 || !tool.length) return { kind: 'solid', parts: [seed] };
         const joined = tool.slice(1).reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), tool[0].solid);
+        const suffixes = copySuffixes(seed.solid, joined, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
         // The seed already contains the original cut. Translate only its tool for the remaining cuts.
         let cut = seed.solid;
         for (let k = 1; k < count; k++) {
           const offset: Point = [0, 0, 0]; offset['xyz'.indexOf(axis)] = spacing * k;
-          cut = boolean(cut, affine(joined, [1, 0, 0, 0, 1, 0, 0, 0, 1], offset, n => `${n}@${k}`), 'difference', at);
+          cut = boolean(cut, affine(joined, [1, 0, 0, 0, 1, 0, 0, 0, 1], offset, n => `${n}${suffixes[k - 1]}`), 'difference', at);
         }
         return one(cut);
       };
@@ -170,11 +225,14 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       return () => {
         if (cells === 1 || !tool.length) return { kind: 'solid', parts: [seed] };
         const joined = unionAll(tool.map(p => p.solid), at);
+        const grid: { i: number; j: number }[] = [];
+        for (let j = 0; j < count2; j++) for (let i = 0; i < count; i++) if (i !== 0 || j !== 0) grid.push({ i, j });
+        const suffixes = copySuffixes(seed.solid, joined, at, grid.map(({ i, j }) => `${i},${j}`));
         let cut = seed.solid;
-        for (let j = 0; j < count2; j++) for (let i = 0; i < count; i++) {
-          if (i === 0 && j === 0) continue;
+        for (let idx = 0; idx < grid.length; idx++) {
+          const { i, j } = grid[idx];
           const offset: Point = [0, 0, 0]; offset[first] = spacing * i; offset[second] = spacing2 * j;
-          cut = boolean(cut, affine(joined, matrix, offset, `@${i},${j}`), 'difference', at);
+          cut = boolean(cut, affine(joined, matrix, offset, suffixes[idx]), 'difference', at);
         }
         return one(cut);
       };
@@ -193,8 +251,9 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       return () => {
         if (!placements.length || !tool.length) return { kind: 'solid', parts: [seed] };
         const joined = unionAll(tool.map(p => p.solid), at);
+        const suffixes = copySuffixes(seed.solid, joined, at, placements.map(placement => placement.suffix.replace(/^@/, '')));
         let cut = seed.solid;
-        for (const placement of placements) cut = boolean(cut, affine(joined, matrix, placement.offset, placement.suffix), 'difference', at);
+        for (let idx = 0; idx < placements.length; idx++) cut = boolean(cut, affine(joined, matrix, placements[idx].offset, suffixes[idx]), 'difference', at);
         return one(cut);
       };
     }
@@ -213,8 +272,9 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       return () => {
         if (count === 1 || !tool.length) return { kind: 'solid', parts: [seed] };
         const joined = unionAll(tool.map(p => p.solid), at);
+        const suffixes = copySuffixes(seed.solid, joined, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
         let cut = seed.solid;
-        for (let k = 1; k < count; k++) cut = boolean(cut, affine(joined, matrix, offsets[k], `@${k}`), 'difference', at);
+        for (let k = 1; k < count; k++) cut = boolean(cut, affine(joined, matrix, offsets[k], suffixes[k - 1]), 'difference', at);
         return one(cut);
       };
     }
@@ -224,7 +284,8 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       if (typeof deg !== 'number' || !Number.isFinite(deg) || deg === 0 || Math.abs(deg) > 360) fail('INPUT', 'angle must be a nonzero step of at most 360°');
       if (axis !== 'z' && Math.round(deg / 90) * 90 !== deg) fail('CAPABILITY', 'patterns about X or Y must step by multiples of 90°');
       return () => many(target.map(p => {
-        return unionAll(Array.from({ length: count }, (_, k) => k ? rotate(p.solid, axis, deg * k, pivot, n => `${n}@${k}`) : p.solid), at);
+        const suffixes = copySuffixes(p.solid, p.solid, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
+        return unionAll(Array.from({ length: count }, (_, k) => k ? rotate(p.solid, axis, deg * k, pivot, n => `${n}${suffixes[k - 1]}`) : p.solid), at);
       }));
     }
     default: return fail('INPUT', `unknown transform or pattern kind ${f.kind}`);
