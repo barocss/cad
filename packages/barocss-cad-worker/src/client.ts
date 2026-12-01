@@ -1,6 +1,7 @@
 import type { DrawingBodySelector } from '@barocss/cad-model/drawing/scope';
 import type { NativeEdgeCurveReply } from '@barocss/cad-model/engine/nativeEdgeCurve';
 import type { EditableStepCopy } from '@barocss/cad-model/engine/editableStepCopy';
+import type { StudioStepAssemblyImport } from '@barocss/cad-model/engine/stepAssembly';
 import type { ContinuityReply, ContinuityRequest } from '@barocss/cad-model/engine/edgeContinuity';
 import { rememberFaceTable } from '@barocss/cad-model/assembly/faces';
 import type { BodyResult, EvalResult, PartSlot, VolumeEvaluation, StudioStep, StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
@@ -439,6 +440,14 @@ export class EngineClient {
     return new Promise(resolve => {
       this.pending.set(id, data => { const d = data as { meshes?: { name: string; positions: Float64Array; indices: Uint32Array }[] | null; error?: string }; resolve(d.error ? { error: d.error } : d.meshes ?? null); });
       this.post(id, () => ({ type: 'stepMeshes', id, step }));
+    });
+  }
+  /** A STEP assembly decoded into a multi-level StudioDoc with shared definitions and placements, or null for a plain part (#805). */
+  stepAssembly(step: string, name: string): Promise<StudioStepAssemblyImport | null | { error: string }> {
+    const id = this.next++;
+    return new Promise(resolve => {
+      this.pending.set(id, data => { const d = data as { assembly?: StudioStepAssemblyImport | null; error?: string }; resolve(d.error ? { error: d.error } : d.assembly ?? null); });
+      this.post(id, () => ({ type: 'stepAssembly', id, step, name }));
     });
   }
   /** What is wrong with a mesh (M3), worked out in the worker. */

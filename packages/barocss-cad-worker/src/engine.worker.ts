@@ -2,6 +2,7 @@
 import type { DrawingBodySelector } from '@barocss/cad-model/drawing/scope';
 import { readNativeEdgeCurve } from '@barocss/cad-model/engine/nativeEdgeCurve';
 import { editableStepCopy } from '@barocss/cad-model/engine/editableStepCopy';
+import { importStudioStepAssembly } from '@barocss/cad-model/engine/stepAssembly';
 import { brepsFor, deferMasses, evaluateDoc, evaluatePart, evaluatePlaced, evaluatePreview, evaluateVolumes, massOfRef, shareMeshes, exportStudioStep, stepDirectGeometryLoss, stlFor, type BodyResult, type EvalResult, type PartSlot, type StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
 import { nativeMassEnvelope, type NativeMassEnvelope, type NativeMassSource } from '@barocss/cad-model/engine/nativeMassWire';
 import { MeshSender } from '@barocss/cad-model/engine/meshWire';
@@ -109,6 +110,8 @@ export type WorkerRequest =
   | { type: 'editableStepCopy'; id: number; doc: WireDoc }
   /** A STEP file's meshes when it holds nothing else (R3.5), for the repair gate. */
   | { type: 'stepMeshes'; id: number; step: string }
+  /** A STEP assembly file decoded into a multi-level StudioDoc with shared definitions and placements (#805). */
+  | { type: 'stepAssembly'; id: number; step: string; name: string }
   | { type: 'drawing'; id: number; doc: WireDoc; options?: { tangentEdges?: boolean; sections?: DrawingSection[]; orientation?: 'x+' | 'y+' | 'x-'; made?: boolean; body?: DrawingBodySelector } }
   /** Drawing multi-round auto-fix (64-try placement loop), off the main thread (#915). */
   | { type: 'drawingAutoFix'; id: number; doc: WireDoc; options: DrawingAutoFixOptions }
@@ -182,6 +185,13 @@ if (typeof self !== 'undefined') {
       if (tooLarge) { post({ id, error: tooLarge }); return; }
       if (!stepTessellatedChars(step)) { post({ id, meshes: null }); return; }
       try { const m = stepMeshes(step); post({ id, meshes: m }, m ? m.flatMap(x => [x.positions.buffer, x.indices.buffer]) : []); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
+      return;
+    }
+    if (event.data.type === 'stepAssembly') {
+      const { id, step, name } = event.data;
+      const tooLarge = stepSizeProblem(step);
+      if (tooLarge) { post({ id, error: tooLarge }); return; }
+      try { post({ id, assembly: importStudioStepAssembly(step, name) }); } catch (e) { post({ id, error: e instanceof Error ? e.message : String(e) }); }
       return;
     }
     if (event.data.type === 'repair') {

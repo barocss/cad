@@ -17,6 +17,7 @@ import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.j
 // A face once round with holes is cut where no hole is. Other entities (general offsets, vertex loops,
 // holes across a seam) are refused by name.
 import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { transformBrep } from '../brep/brep-transform.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
 import { withCavities } from '../brep/brep-glue.js';
@@ -29,12 +30,15 @@ import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch, type OffsetSupport } from './step-offset-internal.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
+import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement } from './step-assembly-graph-internal.js';
 
 // ---- Part 21 -----------------------------------------------------------------------------------------
 const DERIVED = Object.freeze({ derived: true } as const);
 type Value = number | string | { ref: number } | { enum: string } | null | typeof DERIVED | Value[] | { type: string; args: Value[] };
 interface Entity { type: string; args: Value[]; parts?: { type: string; args: Value[] }[]; zeroOffsetDistance?: true }
 const refuse = (detail: string): never => { throw new BrepError('INPUT', 'STEP: ' + detail); };
+export type { Value as StepValue, Entity as StepEntity };
+export { refuse as stepRefuse };
 
 // (Tokens matched where the reader stands — sticky, without a copy of the rest of the text — and white space told by
 // its code, the regular expression only past ASCII: the same tokens as before, about a quarter faster; PERF3 C16.)
@@ -120,6 +124,7 @@ function zeroMantissa(token: string): boolean {
   return true;
 }
 /** The DATA section's instances: simple ones and complex ones (as their partial entities). */
+export function parseStepData(source: string, strictRecords = false): Map<number, Entity> { return parseData(source, strictRecords); }
 function parseData(source: string, strictRecords = false): Map<number, Entity> {
   const s = dataSection(source, strictRecords), out = new Map<number, Entity>();
   const zeroOffsetArgs = new WeakSet<Value[]>();
@@ -634,9 +639,89 @@ interface IUse { edge: string; fwd: boolean }
 interface ILoop { outer: boolean; uses: IUse[] }
 interface IFace { id: string; sd: SurfDef; same: boolean; loops: ILoop[]; name?: string }
 
+/** Read an AXIS2_PLACEMENT_3D reference into a right-handed orthonormal frame. */
+export function stepFrameOf(data: ReadonlyMap<number, Entity>, v: unknown): Frame {
+  const get = (val: unknown): Entity => {
+    if (!val || typeof val !== 'object' || !('ref' in val)) refuse('expected a reference');
+    const e = data.get((val as { ref: number }).ref);
+    if (!e) refuse(`#${(val as { ref: number }).ref} is missing`);
+    return e!;
+  };
+  const pointOf = (val: unknown): Point => {
+    const e = get(val);
+    if (e.type !== 'CARTESIAN_POINT') refuse(`expected a point, found ${e.type}`);
+    return (e.args[1] as number[]) as Point;
+  };
+  const dirOf = (val: unknown): Point => unit((get(val).args[1] as number[]) as Point);
+  const e = get(v);
+  if (e.type !== 'AXIS2_PLACEMENT_3D') refuse(`expected AXIS2_PLACEMENT_3D, found ${e.type}`);
+  const a = e.args;
+  const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]);
+  let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]);
+  x = unit(sub(x, scale(z, dot(x, z))));
+  return { o: pointOf(a[1]), x, y: cross(z, x), z };
+}
+
+/** Prefix every internal topology id of a B-rep so repeated occurrences of a shared definition stay disjoint in mergeBreps. */
+function prefixBrepIds(brep: Brep, prefix: string): Brep {
+  const p = (s: string) => `${prefix}${s}`;
+  return {
+    ...brep,
+    bodies: brep.bodies.map(b => ({ ...b, id: p(b.id), shells: b.shells.map(p) })),
+    shells: brep.shells.map(s => ({ ...s, id: p(s.id), body: p(s.body), faces: s.faces.map(p) })),
+    faces: brep.faces.map(f => ({
+      ...f,
+      id: p(f.id),
+      shell: p(f.shell),
+      loops: f.loops.map(p),
+      surface: f.surface.kind === 'surface' ? { ...f.surface, id: p(f.surface.id) } : f.surface,
+    })),
+    loops: brep.loops.map(l => ({ ...l, id: p(l.id), face: p(l.face), coedges: l.coedges.map(p) })),
+    coedges: brep.coedges.map(c => ({ ...c, id: p(c.id), loop: p(c.loop), edge: p(c.edge), next: p(c.next), prev: p(c.prev) })),
+    edges: brep.edges.map(e => ({ ...e, id: p(e.id), vertices: [p(e.vertices[0]), p(e.vertices[1])] as [string, string], curve: { ...e.curve, id: p(e.curve.id) } })),
+    vertices: brep.vertices.map(v => ({ ...v, id: p(v.id) })),
+  };
+}
+
 /** Reads the solids of a STEP file as one B-rep. */
 export function importStep(source: string, options: { readonly id?: string } = {}): Brep {
   const data = parseData(source), id = options.id ?? 'step';
+  if (hasStepAssemblyStructure(data)) {
+    const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);
+    const cache = new Map<number, Brep | null>();
+    const defBrep = (key: number): Brep | null => {
+      if (cache.has(key)) return cache.get(key)!;
+      const node = graph.nodes.get(key)!;
+      if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
+      const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) });
+      cache.set(key, b);
+      return b;
+    };
+    const placed: Brep[] = [];
+    let occIndex = 0;
+    const visit = (key: number, world: StepPlacement) => {
+      const node = graph.nodes.get(key)!;
+      const own = defBrep(key);
+      if (own) {
+        const suffix = occIndex++;
+        const moved = transformBrep(own, { matrix: world.matrix, offset: world.offset });
+        placed.push(suffix === 0 ? moved : prefixBrepIds(moved, `i${suffix}_`));
+      }
+      for (const occ of node.occurrences) visit(occ.childKey, composeStepPlacement(world, occ.placement));
+    };
+    visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
+    if (!placed.length) refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
+    return placed.length === 1 ? placed[0] : mergeBreps(placed, { family: 'step', id });
+  }
+  return importStepSolidsFromData(data, id);
+}
+
+/** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */
+export function importStepSolidsFromData(
+  data: Map<number, Entity>,
+  id: string,
+  filter?: { readonly solids?: ReadonlySet<number>; readonly meshes?: ReadonlySet<number> },
+): Brep {
   const requireRadianCone = checkConeAngleUnits(data);
   let trackOffsets = false; for (const entity of data.values()) if (entity.type === 'OFFSET_SURFACE') { trackOffsets = true; break; }
   const get = (v: Value | undefined): Entity => { if (!v || typeof v !== 'object' || !('ref' in v)) refuse('expected a reference'); const e = data.get((v as { ref: number }).ref); if (!e) refuse(`#${(v as { ref: number }).ref} is missing`); return e!; };
@@ -911,6 +996,7 @@ export function importStep(source: string, options: { readonly id?: string } = {
   let k = 0;
   for (const [n, e] of data) {
     if (e.type !== 'MANIFOLD_SOLID_BREP' && e.type !== 'BREP_WITH_VOIDS') continue;
+    if (filter?.solids && !filter.solids.has(n)) continue;
     const hasVoids = e.type === 'BREP_WITH_VOIDS';
     const voids = e.args[2];
     if (hasVoids && (!Array.isArray(voids) || voids.length === 0)) refuse(`BREP_WITH_VOIDS #${n} requires at least one void shell`);
@@ -946,7 +1032,7 @@ export function importStep(source: string, options: { readonly id?: string } = {
     bodies.push({ id: `${id}_b${n}`, shells });
   }
   // AP242 tessellated bodies (R3.5): facet faces, beside the B-rep solids (a convergent file holds both).
-  const meshes = tessellatedBreps(data, id);
+  const meshes = tessellatedBreps(data, id, filter?.meshes);
   if (!bodies.length) { if (meshes.length) return meshes.length === 1 ? meshes[0] : mergeBreps(meshes, { family: 'step', id }); refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file'); }
 
   // Map each edge id to the live loops referencing it so splitEdge updates only affected loops in O(1) amortized time.
@@ -1255,11 +1341,12 @@ export function importStep(source: string, options: { readonly id?: string } = {
 
 /** A STEP file's tessellated solids and shells as triangle meshes: each one's corners, triangles, faces (per triangle) and face names. */
 interface StepMesh { readonly id: string; readonly name: string; readonly positions: Float64Array; readonly indices: Uint32Array; readonly faces: Int32Array; readonly faceNames: readonly string[]; readonly shell: boolean }
-function tessellatedMeshes(data: Map<number, Entity>, id: string): StepMesh[] {
+function tessellatedMeshes(data: Map<number, Entity>, id: string, only?: ReadonlySet<number>): StepMesh[] {
   const get = (v: Value): Entity => { const e = v && typeof v === 'object' && 'ref' in v ? data.get((v as { ref: number }).ref) : undefined; if (!e) refuse('expected a reference to an instance in the file'); return e!; };
   const out: StepMesh[] = [];
   for (const [n, e] of data) {
     if (e.type !== 'TESSELLATED_SOLID' && e.type !== 'TESSELLATED_SHELL') continue;
+    if (only && !only.has(n)) continue;
     const positions: number[] = [], indices: number[] = [], faces: number[] = [], names: string[] = [], base = new Map<number, number>();
     (e.args[1] as Value[]).forEach((fv, k) => {
       const f = get(fv);
@@ -1286,8 +1373,8 @@ function tessellatedMeshes(data: Map<number, Entity>, id: string): StepMesh[] {
  * the file. A tessellated solid that does not close, or a tessellated shell, comes in as an open sheet (said so,
  * never closed by guessing: the studio offers its repair).
  */
-function tessellatedBreps(data: Map<number, Entity>, id: string): Brep[] {
-  return tessellatedMeshes(data, id).map(m => {
+function tessellatedBreps(data: Map<number, Entity>, id: string, only?: ReadonlySet<number>): Brep[] {
+  return tessellatedMeshes(data, id, only).map(m => {
     const o = { id: m.id, groups: m.faces, groupName: (g: number) => m.faceNames[g], maximumTriangles: Infinity };
     if (!m.shell) {
       try { return facetBrepFromTriangles(m.positions, m.indices, o); }

@@ -8,6 +8,13 @@ import { rotationSteps } from './placement';
 import { refusal } from './refusal';
 import { flattenShopView, resolveShopTree } from './shopRows';
 
+/** An instance's resolved document without flattening its nested sub-assemblies. */
+export function effectiveInstanceDoc(inst: PartInstance, parent?: StudioDoc): StudioDoc {
+  if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
+  const resolved = resolveShopTree(bodyDocOf(inst), parent, parent ? inst.id : undefined);
+  return flattenShopView(resolved);
+}
+
 /** An instance's part as placed at the origin (a sub-assembly's own instances folded in as features). */
 export function placedBase(inst: PartInstance, parent?: StudioDoc): StudioDoc {
   if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');

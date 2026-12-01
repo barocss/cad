@@ -270,6 +270,21 @@ function bsplineSurface(S: Surface, add_: (e: string) => string, point: (p: read
 }
 
 export { importStep, stepMeshes, stepTessellatedChars, stepValidationProperties, compareValidationProperties, type StepValidationProperties, type ValidationCheck } from './step-import.js';
+export {
+  exportStepAssembly,
+  importStepAssembly,
+  isStepAssembly,
+  composeStepPlacement,
+  STEP_IDENTITY_PLACEMENT,
+  type StepPlacement,
+  type StepSchema,
+  type StepAssemblyOccurrence,
+  type StepAssemblyDefinition,
+  type StepAssembly,
+  type StepAssemblyInput,
+  type StepAssemblyExportOptions,
+  type StepAssemblyImportOptions,
+} from './step-assembly.js';
 
 /** A body whose faces are all facets, as the planar B-rep of its triangles (others as they are; mixed refused). */
 function planarFacets(brep: Brep): Brep {

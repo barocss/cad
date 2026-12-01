@@ -10,8 +10,10 @@ test('actual native parameters, nested visible sharing, names and appearance are
   const plain = box(), decorated = { ...plain, parameters: { width: 10 }, bodies: { b1: { name: 'Red prism', color: '#ff0000', material: 'steel' } } };
   const nested = { ...emptyDoc(), instances: [occurrence('a', decorated), occurrence('b', decorated)] }, doc = { ...emptyDoc(), instances: [occurrence('sub', nested)] };
   const before = JSON.stringify(doc), result = exportStudioStep(doc, options), loss = result.omitted!.join(' ');
-  assert.match(loss, /feature history/); assert.match(loss, /parameters/); assert.match(loss, /flattened at their placements/); assert.match(loss, /hierarchy and shared definitions/); assert.match(loss, /User body and occurrence labels/); assert.match(loss, /colours and materials/);
-  assert.equal(JSON.stringify(doc), before); assert.equal((result.text.match(/=MANIFOLD_SOLID_BREP\(/g) ?? []).length, 2);
+  assert.match(loss, /feature history/); assert.match(loss, /parameters/); assert.doesNotMatch(loss, /flattened at their placements/); assert.doesNotMatch(loss, /hierarchy and shared definitions/); assert.match(loss, /User body and occurrence labels/); assert.match(loss, /colours and materials/);
+  assert.equal(JSON.stringify(doc), before);
+  assert.equal((result.text.match(/=MANIFOLD_SOLID_BREP\(/g) ?? []).length, 1);
+  assert.equal((result.text.match(/=NEXT_ASSEMBLY_USAGE_OCCURRENCE\(/g) ?? []).length, 3);
   const native = exportStudioStep(plain, options), named = exportStudioStep({ ...plain, bodies: decorated.bodies }, options);
   assert.equal(native.text.split('DATA;')[1], named.text.split('DATA;')[1], 'appearance metadata does not change exported geometry; source revision in the header still identifies each input');
 });
