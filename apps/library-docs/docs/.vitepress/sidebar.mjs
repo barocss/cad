@@ -170,6 +170,8 @@ export const sidebar = [
     collapsed: true,
     items: [
       { text: 'Tour of the studio', link: '/studio/tour', lane: 'GPU' },
+      { text: 'Quick-Fit and Casual Studio', link: '/studio/quick-fit', lane: 'outer' },
+      { text: 'BaroCSS Review', link: '/studio/review', lane: 'GPU' },
       {
         text: 'Modeling',
         link: '/studio/modeling',
@@ -241,9 +243,11 @@ export const sidebar = [
     collapsed: true,
     items: [
       { text: 'Designing with the agent', link: '/agent/', lane: 'outer' },
+      { text: 'Variant Explorer & Self-Verification', link: '/agent/variants', lane: 'outer' },
       { text: 'Tools (v2 actions)', link: '/agent/tools', lane: 'outer' },
       { text: 'cad-mcp and cad-cli', link: '/agent/cli', lane: 'outer' },
       { text: 'Proposals and autonomy', link: '/agent/proposals', lane: 'outer' },
+      { text: 'AI-Ready Docs (/llms.txt)', link: '/agent/ai-ready', lane: 'outer' },
     ],
   },
   {

@@ -1,113 +1,52 @@
-# Designing with the agent
+# Designing with the AI Copilot
 
-The agent works on the part open in the studio, with the same commands you use. You describe what you need in the
-chat panel. It builds, checks and changes the part, or proposes a change for you to accept.
+BaroCSS CAD's AI Copilot works directly on the live `.bcad` document using the exact same parametric modeling, drawing, DFM, and inspection commands you use in Studio. Every geometry edit is validated by the B-Rep kernel — never approximated meshes.
 
-## Running it
+## Three AI runtime modes (Provider-Agnostic)
 
-The chat panel needs the chat server. From `apps/cad-studio`:
+Switch runtimes directly from the Chat header without restarting Studio:
 
-```bash
-pnpm chat
-```
+1. **Browser AI Runner (BYOK).** Connect directly from the browser using your own Anthropic, OpenAI, or Gemini API key. Runs the full tool loop client-side with multimodal visual self-verification (`query.render`) — ideal for static web deployments.
+2. **Local CLI bridge (`pnpm chat`).** Run `cd apps/cad-studio && pnpm chat` (`127.0.0.1:52021`) to proxy turns through your signed-in local CLI without exposing credentials to the browser.
+3. **External Agent via MCP / WebMCP.** Connect Claude Code, Cursor, Windsurf, or browser-native **WebMCP** to all 132 CAD actions.
 
-- **The `claude` CLI.** Each turn runs the `claude` command-line tool, signed in as you. Nothing secret reaches the
-  browser.
-- **The model.** The default is `claude-opus-5-5`; set `CAD_STUDIO_CHAT_MODEL` to use another. The chat panel's header
-  shows the model.
-- **Studio tools only.** The CLI's own tools are turned off: the agent can't run commands, read your files or browse.
-- **Up to 24 steps** a message.
-- **The server's address** is `127.0.0.1:52021`, or `CAD_STUDIO_CHAT_PORT`. The studio forwards `/api/chat` there.
+<McpSetupTabs />
 
-Click **Chat** to open the chat, a full-height column at the studio's left (see [the layout](/studio/tour#the-layout)).
-Its header holds:
+## ⌘K 3D Spatial Pin & Floating Proposal Bar
 
-- **Autonomy**, L1 to L4 (see [Proposals and autonomy](/agent/proposals));
-- **New conversation**;
-- **Close chat**.
+You do not need to type coordinates or feature IDs in a sidebar chat:
 
-## What the chat shows
+1. Select any face, edge, or body in the 3D viewport and press <kbd>⌘K</kbd> (`Ctrl+K`).
+2. The **3D Spatial Pin** inline prompt anchors directly to the picked geometry, automatically injecting its persistent face/edge name and surrounding `StudioTurnContext` plus a live viewport capture.
+3. Describe the edit (for example, `"add 2 mm fillets around this pocket"` or `"mount four M5 holes 8 mm from the corners"`).
+4. Review structural edits right on the canvas in the **Floating Proposal Review Bar** with **Preview**, **Accept**, and **Reject**.
 
-A turn appears in the chat as it happens:
+Need multiple design directions at once? Open the [Generative Variant Explorer](/agent/variants) to evaluate parallel worker candidates with live parameter sliders.
 
-- **Its text.**
-- **Each tool call:** one line, with the action's name and a summary of its result. Open the line to see the call's
-  input. A failed call is marked as such.
-- **Thinking…**, one collapsed line, when the model's thinking is streamed. Open it to read the thinking; with none,
-  nothing is drawn.
-- **Its proposals:** each linked under its `proposals.propose` call:
-  - its id, its title, its risk as a chip and its status;
-  - **Reject** and **Accept** while it is open. Deciding here is deciding in the Proposals list.
-  - If the part changed since, the link says so, and you rebase the proposal from the Proposals list.
+## What the agent can do
 
-## What it can do
+- **Model & edit parametrically:** Run any Studio command, author full parametric scripts, place assembly parts and mates, edit 2D drawings, and manipulate SubD cages. See [Tools (132 actions)](/agent/tools).
+- **Inspect exact geometry & visuals:** Query feature trees, persistent face/edge names, exact distances, mass properties, interference, wall thickness, draft angles, DFM reports, and multi-angle `query.render` screenshots.
+- **Maintain the design brief:** Track user-stated vs. agent-assumed parameters and run hard/soft requirement checks automatically. User-stated values are never silently overwritten.
+- **Work from images & drawings:** Attach up to four PNG, JPEG, WebP, or GIF files per turn to trace profiles into solids or create confirmable draft features.
+- **Load verified Shop Rows:** Attach a JSON rows file and ask the agent to load it (see [Shop rows](/studio/rows)).
 
-- **Build and change the part:**
-  - run any studio command;
-  - add and edit features;
-  - write a whole part as a script;
-  - place parts, add mates;
-  - work on the drawing;
-  - edit SubD cages.
+## Guardrails & autonomy (L1–L4)
 
-  [Tools](/agent/tools) lists every action.
-- **Look at the part.** It reads:
-  - a summary: the features, parameters and bodies, with faces and edges by name;
-  - the detail of a face or an edge;
-  - measurements, mass properties, interference, wall thickness and draft;
-  - a section;
-  - the manufacturability report for the part's process.
+- **People own shop standards:** The agent cannot fabricate or load its own fastener/casting tables (`[ROWS_NOT_FROM_PERSON]`).
+- **Explicit approval for high-impact edits:** At default autonomy (`L2`), single-feature parameter tweaks and initial empty-part builds apply directly (with instant **Undo**). Structural edits, assemblies, mates, drawings, robot settings, and locked parts always wait in a reviewable proposal. See [Proposals and autonomy](/agent/proposals).
+- **Concurrent editing:** Keep modeling while a turn runs — non-colliding changes merge automatically, while colliding edits surface cleanly as proposals.
 
-  It can render pictures of the part, and select faces, edges or bodies so you see them in the studio.
-- **Keep the brief.** The brief records:
-  - what the part is for, how it is made, and its material;
-  - for each value, whether you stated it or the agent assumed it.
+## Example turn flow
 
-  Hard and soft requirements are checks the kernel runs against the part. A value you stated is never overwritten by
-  an assumption.
-- **Ask, sparingly.** The agent asks only what blocks the design, at most five questions at a time and two rounds in
-  all, and assumes the rest, saying so. You answer in the studio's **Specify** panel, or skip.
-- **Work from pictures and drawings.** Attach an image: PNG, JPEG, WebP or GIF, up to four a message.
-  - **Traced images.** The agent can trace a picture, such as a logo or an icon, into solids.
-  - **Drafts.** Features made from an image, or from a DXF drawing's text, are a **draft**. Their dimensions stay unconfirmed until you
-    confirm them; confirming one at another value re-drives the features.
+These captures show the deterministic proposal lifecycle exercised against the real tool layer:
 
-  An export of a draft says so.
-- **Load your rows.** Attach a JSON rows file and ask the agent to load it. See [Shop rows](/studio/rows).
-
-## What it can't do
-
-- **Load rows it wrote itself.** They are refused with `[ROWS_NOT_FROM_PERSON]`. Rows come only from files a person
-  supplies.
-- **Change some things without you.** The assembly, mates, the drawing, the robot's settings and locked parts always
-  wait for you as proposals.
-- **Go past its autonomy.** At the default level, L2, anything beyond a value edit or the first build waits for you
-  as a proposal.
-- **Work outside the open part.** It sees only the document in the studio and the files you attach.
-
-## An example turn
-
-These shots come from scripted turns streamed in the browser. No model ran and no chat server: the studio was handed
-the chat server's own events for each turn (its text, thinking, tool calls and the part's state), and the chat
-showed and applied them as it does a real turn.
-
-- The part each turn leaves is a real document.
-- The proposal was made by the real tool layer, at the default autonomy, through `cad-mcp`.
-- The chat's header names the model as "scripted".
-
-1. "A 60 × 40 plate, 8 thick." The part is empty, so at L2 the first build applies directly. A toast says **Applied by
-   the agent**, with **Undo**.
+1. *"A 60 × 40 plate, 8 thick."* On an empty part at `L2`, the initial build applies directly with an **Applied by the agent** toast and one-click **Undo**.
 
    ![The first build applied directly, with the Applied by the agent toast](/shots/agent/turn-applied.jpg)
 
-2. "Make it 10 thick, with an 8 mm hole in the middle." That changes one feature and adds another, so at L2 the
-   direct change is refused. The agent proposes it instead, as **P1**, and the part stays as it was until you accept.
+2. *"Make it 10 thick, with an 8 mm hole in the middle."* Because this combines a dimension change with a new structural feature, `L2` refuses direct mutation and returns **P1** for visual preview and approval.
 
-   ![The chat column: the proposal at its top; each turn with its Thinking… line and tool calls; the refused batch, and P1 linked under its propose call](/shots/agent/proposals/refused-then-proposed.png)
+   ![The chat column showing thinking, tool calls, the refused direct batch, and proposal P1](/shots/agent/proposals/refused-then-proposed.png)
 
-The proposal's card, its preview and its choices are on [Proposals and autonomy](/agent/proposals).
-
-## Edits while it works
-
-You can keep editing while a turn runs. Your edits stay, and the agent's changes are merged onto them one by one. A
-change that collides with one of yours waits as a proposal, with the reason.
+Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).

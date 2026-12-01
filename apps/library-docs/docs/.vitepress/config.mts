@@ -1,5 +1,5 @@
 import { defineConfig, type DefaultTheme } from 'vitepress';
-import { navigationSections, sidebarByRoute } from './sidebar.mjs';
+import { sidebarByRoute } from './sidebar.mjs';
 
 type SidebarSourceItem = {
   text: string;
@@ -18,21 +18,76 @@ function navigationItem(item: SidebarSourceItem): DefaultTheme.SidebarItem {
   };
 }
 
-// The BaroCSS CAD documentation (W0, 2026-10-23): rewritten from scratch for the CAD stack as it is now — the studio,
-// the AI agent, @barocss/cad, @barocss/cad-model and @barocss/gpu. Its structure is sidebar.mjs.
+// Five role-driven top navigation entries (v2 IA) preserving 100% of existing route URLs.
+const topNav: DefaultTheme.NavItem[] = [
+  { text: 'Product', link: '/', activeMatch: '^/$' },
+  {
+    text: 'Studio',
+    activeMatch: '^/(?:studio|guide)/',
+    items: [
+      { text: '60-Second Quickstart', link: '/guide/getting-started' },
+      { text: 'Studio Overview (5-Workspace IA)', link: '/studio/' },
+      { text: 'Tour & Workspaces', link: '/studio/tour' },
+      { text: 'Quick-Fit & Casual Studio', link: '/studio/quick-fit' },
+      { text: 'BaroCSS Review', link: '/studio/review' },
+      { text: 'Core Concepts', link: '/guide/concepts' },
+    ],
+  },
+  {
+    text: 'AI & Robotics',
+    activeMatch: '^/agent/',
+    items: [
+      { text: 'AI Copilot & ⌘K Spatial Pin', link: '/agent/' },
+      { text: 'Generative Variant Explorer', link: '/agent/variants' },
+      { text: 'MCP & CLI Automation (132 Tools)', link: '/agent/cli' },
+      { text: 'Proposals & Autonomy (L1–L4)', link: '/agent/proposals' },
+      { text: 'AI-Ready Docs (/llms.txt)', link: '/agent/ai-ready' },
+      { text: 'Robotics & URDF/MJCF Export', link: '/studio/robots' },
+    ],
+  },
+  {
+    text: 'Developers',
+    activeMatch: '^/(?:packages|how)/',
+    items: [
+      { text: 'CAD Kernel (@barocss/cad)', link: '/packages/cad/' },
+      { text: 'Object API Facade', link: '/packages/api' },
+      { text: 'CAD Model (@barocss/cad-model)', link: '/packages/cad-model/' },
+      { text: 'CAD React & SDK (@barocss/cad-react)', link: '/packages/cad-react/' },
+      { text: 'WebGPU Renderer (@barocss/gpu)', link: '/packages/gpu/' },
+      { text: 'Viewer SDK (@barocss/viewer)', link: '/packages/viewer/' },
+      { text: 'Physics (@barocss/physics)', link: '/packages/physics/' },
+      { text: 'Kernel Engineering Deep Dive (77 Demos)', link: '/how/' },
+    ],
+  },
+  {
+    text: 'Contracts',
+    activeMatch: '^/reference/',
+    items: [
+      { text: '583 Refusal Codes', link: '/reference/refusals' },
+      { text: 'Verification & Evidence', link: '/reference/verification' },
+      { text: 'The .bcad Document Schema', link: '/reference/document' },
+      { text: 'Capability Boundaries & Limits', link: '/reference/limits' },
+      { text: 'Physics Verification', link: '/reference/physics-verification' },
+    ],
+  },
+];
+
 export default defineConfig({
   title: 'BaroCSS CAD',
-  description: 'Design manufacturable products with an AI agent: a B-rep CAD kernel, a document model and a GPU studio, in TypeScript.',
+  description: 'Cursor for Hardware: a pure-TypeScript B-rep CAD Studio, AI Copilot with 3D Spatial Pin, BaroCSS Review, and WebGPU kernel — zero WASM.',
+  appearance: 'dark',
   cleanUrls: true,
-  // (`_*.md` are parts a page includes, such as the generated tool tables: not pages of their own.)
   srcExclude: ['**/_*.md'],
   lastUpdated: true,
   markdown: { languageAlias: { mjs: 'js' } },
   themeConfig: {
-    nav: navigationSections.map(({ text, link, activeMatch }) => ({ text, link, activeMatch })),
+    nav: topNav,
     sidebar: Object.fromEntries(Object.entries(sidebarByRoute).map(([prefix, items]) => [
       prefix, items.map(navigationItem),
     ])),
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/barocss/cad' },
+    ],
     outline: [2, 3],
     search: { provider: 'local' },
   },
