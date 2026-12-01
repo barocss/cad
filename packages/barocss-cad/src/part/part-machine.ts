@@ -132,7 +132,15 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
         let made: ReturnType<typeof keywayCut> | undefined;
         try { made = keywayCut(brepOf(target[0], at), { face: f.face as string, width: b, depth: t2, ...(f.angle !== undefined ? { angle: f.angle as number } : {}) }, at); }
         catch (cause) { if (isShaftPartError(cause)) fail(SHAFT_PART_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^shaft part: /, '')}`); throw cause; }
-        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: made!.brep }, keyway: made!.report }] };
+        const src = target[0];
+        return { kind: 'solid', parts: [{
+          solid: { kind: 'brep', brep: made!.brep },
+          keyway: made!.report,
+          ...(src.gear ? { gear: src.gear } : {}),
+          ...(src.gearPlace ? { gearPlace: src.gearPlace } : {}),
+          ...(src.internalGear ? { internalGear: src.internalGear } : {}),
+          ...(src.internalPlace ? { internalPlace: src.internalPlace } : {}),
+        }] };
       };
     }
     case 'shaft': {

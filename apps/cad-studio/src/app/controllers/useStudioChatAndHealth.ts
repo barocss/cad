@@ -22,6 +22,7 @@ export interface UseStudioChatAndHealthParams {
   doc: StudioDoc;
   evaluated: StudioDoc;
   bodies: BodyResult[];
+  instanceBodies?: ReadonlyMap<string, { bodies: BodyResult[] }>;
   fresh: boolean;
   busy: boolean;
   modelUnavailable: boolean;
@@ -71,7 +72,7 @@ export interface UseStudioChatAndHealthParams {
  */
 export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
   const {
-    doc, evaluated, bodies, fresh, busy, modelUnavailable,
+    doc, evaluated, bodies, instanceBodies, fresh, busy, modelUnavailable,
     sketch, drawing, rendering, active, readActive, editNode, sketchIssue, inPlace, marker,
     viewport, viewBackend, effectiveDisplayMode, section, sectionLive, sectionExactShown, excludedSectionInstances,
     selection, instanceSel, directSel, workerFailure, rebuildStore, assemblyProblems, refProblems,
@@ -160,7 +161,22 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
   const liveStability = useMemo(() => {
     if (!fresh || busy || !bodies.length || modelUnavailable) return null;
     try {
-      const res = evaluateDocStability(doc, bodies, { includeInstances: false });
+      const visibleInstances = (doc.instances ?? []).filter(inst => !inst.hidden);
+      let res: ReturnType<typeof evaluateDocStability>;
+      if (visibleInstances.length > 0) {
+        // Multi-part assembly: include already-evaluated placed instances instead of testing the base part in isolation (#1082).
+        if (!instanceBodies) return null;
+        const placedMap = new Map<string, readonly BodyResult[]>();
+        for (const inst of visibleInstances) {
+          const entry = instanceBodies.get(inst.id);
+          if (!entry?.bodies.length) return null;
+          if (entry.bodies.some(b => b.massRef !== undefined)) return null;
+          placedMap.set(inst.id, entry.bodies);
+        }
+        res = evaluateDocStability(doc, bodies, { includeInstances: true, placedInstanceBodies: placedMap });
+      } else {
+        res = evaluateDocStability(doc, bodies, { includeInstances: false });
+      }
       if (!res) return null;
       return {
         status: res.status,
@@ -171,7 +187,7 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     } catch {
       return null;
     }
-  }, [doc, bodies, fresh, busy, modelUnavailable]);
+  }, [doc, bodies, instanceBodies, fresh, busy, modelUnavailable]);
 
   const designHealth = useMemo(() => computeDesignHealth({
     doc,

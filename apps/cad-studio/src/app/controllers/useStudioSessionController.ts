@@ -1585,7 +1585,7 @@ export function useStudioSessionController() {
   const [surfacedParams, setSurfacedParams] = useState<string[]>([]);
 
   const chatAndHealth = useStudioChatAndHealth({
-    doc, evaluated, bodies, fresh, busy, modelUnavailable,
+    doc, evaluated, bodies, instanceBodies, fresh, busy, modelUnavailable,
     sketch, drawing, rendering, active, readActive: activeStore.get, editNode,
     sketchIssue: sketchSession.sketchIssue, inPlace: !!inPlace, marker,
     viewport, viewBackend, effectiveDisplayMode, section, sectionLive, sectionExactShown,
