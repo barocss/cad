@@ -42,7 +42,7 @@ import { SIDE_TAG, type SideTags } from '../document/side-names.js';
 
 import { revolveProfile } from '../features/revolve.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
-import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import { prismaticMassProperties, brepMassProperties, brepSurfaceArea, isSolidMassError, type MassProperties } from '../brep/solid-mass.js';
@@ -227,8 +227,13 @@ function bounds(s: Solid): { min: Point; max: Point } {
   if (s.kind === 'upright') for (const slab of s.solid.slabs) for (const r of slab.regions) for (const p of sampleRing(r.outer, Math.PI / 64)) { take([p[0], p[1], slab.z0]); take([p[0], p[1], slab.z1]); }
   else {
     for (const v of s.brep.vertices) take(v.point); for (const e of s.brep.edges) for (const p of e.curve.controlPoints) take(p);
-    // (A facet face can reach past its boundary's points: its patch's box.)
-    for (const f of s.brep.faces) if (f.surface.kind === 'facets') { const b = f.surface.bounds; take([b[0], b[1], b[2]]); take([b[3], b[4], b[5]]); }
+    // (A facet face can reach past its boundary's points: its patch's box; a curved NURBS surface can bulge
+    // past its boundary curves' control points, so include its interior control hull — skip planar bilinear
+    // support planes whose padded corners can extend past their trim loops.)
+    for (const f of s.brep.faces) {
+      if (f.surface.kind === 'facets') { const b = f.surface.bounds; take([b[0], b[1], b[2]]); take([b[3], b[4], b[5]]); }
+      else if (!planar(f.surface)) for (const row of f.surface.controlPoints) for (const p of row) take(p);
+    }
   }
   return { min, max };
 }
