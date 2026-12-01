@@ -19,5 +19,22 @@ export const thickenCommand: Command = {
   ],
   defaults: () => ({ t: 2, side: 'normal', mode: 'sampled' }),
   steps: ctx => [{ label: 'Copied source', text: thickenSnapshot(ctx).name, done: true }],
+  handles: (ctx, values) => {
+    try {
+      const { surface } = thickenSnapshot(ctx);
+      const rows = surface.controlPoints;
+      if (!rows.length || !rows[0]?.length) return [];
+      const uMid = Math.floor(rows.length / 2), vMid = Math.floor(rows[0].length / 2);
+      const c = rows[uMid][vMid];
+      const du = rows.length > 1 ? rows[Math.min(rows.length - 1, uMid + 1)][vMid].map((v, k) => v - rows[Math.max(0, uMid - 1)][vMid][k]) : [1, 0, 0];
+      const dv = rows[0].length > 1 ? rows[uMid][Math.min(rows[0].length - 1, vMid + 1)].map((v, k) => v - rows[uMid][Math.max(0, vMid - 1)][k]) : [0, 1, 0];
+      const nx = du[1] * dv[2] - du[2] * dv[1], ny = du[2] * dv[0] - du[0] * dv[2], nz = du[0] * dv[1] - du[1] * dv[0];
+      const nl = Math.hypot(nx, ny, nz);
+      const sign = values.side === 'reverse' ? -1 : 1;
+      const dir: [number, number, number] = nl > 1e-9 ? [nx / nl * sign, ny / nl * sign, nz / nl * sign] : [0, 0, sign];
+      const t = Number(values.t) || 0;
+      return [{ key: 't', at: [c[0] + dir[0] * t, c[1] + dir[1] * t, c[2] + dir[2] * t], dir, min: 0.1 }];
+    } catch { return []; }
+  },
   build: (ctx, values) => withNode(ctx.doc, thickenNode(thickenSnapshot(ctx), Number(values.t), String(values.side ?? 'normal'), String(values.mode ?? 'sampled'))),
 };

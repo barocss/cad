@@ -1207,10 +1207,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     }
     // The last handle let go, while its command runs and no drag is on: its value in a box beside its tip (roadmap 20 ④ ⑥).
     // (Only the command whose handle was let go: another command started over it, with a handle of the same id, gets none.)
-    const vb = valueBox.current, mine = (hd: FeatureHandle) => !!vb && hd.id === vb.id && hd.owner === vb.owner && !!hd.editing;
+    const vb = valueBox.current;
+    const sameOwner = (hd: FeatureHandle) => !!vb && hd.id === vb.id && hd.owner === vb.owner;
+    const mine = (hd: FeatureHandle) => sameOwner(hd) && !!hd.editing;
     const boxed = !drag.current.mode && vb ? props.handles?.find(hd => mine(hd) && hd.onType && !hd.plane) : undefined;
-    if (vb && !boxed && !props.handles?.some(mine)) valueBox.current = null;
-    const valueEditor = boxed ? <HandleValueBox key={boxed.id} label={boxed.label} value={boxed.value} unit={boxed.unit ?? ''} at={handleLayout(boxed, projector()).to} width={w} height={h} onType={boxed.onType!} /> : null;
+    if (vb && !boxed && !props.handles?.some(sameOwner)) valueBox.current = null;
+    const valueEditor = boxed ? <HandleValueBox key={boxed.id} label={boxed.label} value={boxed.value} unit={boxed.unit ?? ''} at={handleLayout(boxed, projector()).to} width={w} height={h} autoFocus={!!vb?.focus} onType={boxed.onType!} /> : null;
     // Axis triad, bottom-left, clear of the history bar and bottom-left status readout.
     const basis = cam.basis();
     const { right, up } = basis; const tx = 36, ty = h - 104;

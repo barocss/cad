@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
 
-// Roadmap 20 ④ ⑥: after a dimension handle is dragged, its value in a small labelled box beside the handle (as the reference
+// Roadmap 20 ④ ⑥: after a dimension handle is clicked or dragged, its value in a small labelled box beside the handle (as the reference
 // CAD does): type a value, Enter sets it and applies the command (the App's Enter waits for its preview), Esc cancels the command.
 // The box edits the same value as the HUD (one source of truth: `onType` patches the active command's values).
 
@@ -9,13 +9,21 @@ interface Props {
   label: string; value: number; unit: string;
   /** The handle's tip and the viewport's size, px: the box sits beside the tip, inside the viewport. */
   at: [number, number]; width: number; height: number;
+  /** Auto-focus and select the box when opened via single-click on a handle. */
+  autoFocus?: boolean;
   onType(value: number): void;
 }
 
 const BOX_W = 196, BOX_H = 52;
 
-export function HandleValueBox({ label, value, unit, at, width, height, onType }: Props) {
+export function HandleValueBox({ label, value, unit, at, width, height, autoFocus = false, onType }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!autoFocus) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [autoFocus]);
   const shown = draft ?? String(Math.round(value * 1e6) / 1e6);
   // (Right of the tip and below it; left of it or above it where the viewport ends.)
   const right = at[0] + 18 + BOX_W <= width - 4, below = at[1] + 14 + BOX_H <= height - 4;
@@ -26,7 +34,7 @@ export function HandleValueBox({ label, value, unit, at, width, height, onType }
       style={{ left, top }} role="group" aria-label={`${label} value`}>
       <label className="flex items-center gap-2 text-xs">
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        <Input className="h-6 w-20 px-1.5 text-right font-mono text-xs" type="number" step="any" aria-label={label} value={shown}
+        <Input ref={inputRef} className="h-6 w-20 px-1.5 text-right font-mono text-xs" type="number" step="any" aria-label={label} value={shown}
           onFocus={e => e.currentTarget.select()} onChange={e => setDraft(e.target.value)} onBlur={commit}
           // (Enter: the value first, then the App's Enter applies it once its preview is ready; Esc reaches the App, which cancels.)
           onKeyDown={e => { if (e.key === 'Enter') commit(); }} />

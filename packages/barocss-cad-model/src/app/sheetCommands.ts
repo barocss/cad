@@ -122,6 +122,24 @@ export const sheetFlangeCommand: Command = {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
     return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? FLANGE_PICK, done: !problem }];
   },
+  handles: (ctx, v) => {
+    const p = sheetEdge(ctx);
+    if (!p || flangeEdgeProblem(p)) return [];
+    const a = p.edge.a, b = p.edge.b;
+    if (!a || !b) return [];
+    const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+    const ex = b[0] - a[0], ey = b[1] - a[1], ez = b[2] - a[2], el = Math.hypot(ex, ey, ez) || 1;
+    const axis: [number, number, number] = [ex / el, ey / el, ez / el];
+    const len = Number(v.length) || 20;
+    const rad = Math.max(8, Math.min(24, len * 0.6));
+    // Perpendicular radial in the plate plane for the bend-angle arc handle.
+    const rx = -axis[1], ry = axis[0], rl = Math.hypot(rx, ry);
+    const radial: [number, number, number] = rl > 1e-6 ? [rx / rl, ry / rl, 0] : [1, 0, 0];
+    return [
+      { key: 'length', at: [mid[0], mid[1], mid[2] + len], dir: [0, 0, 1], min: 0.1 },
+      { key: 'angle', at: mid, dir: [0, 0, 1], min: 1, max: 179, step: 5, arc: { centre: mid, axis, from: [mid[0] + radial[0] * rad, mid[1] + radial[1] * rad, mid[2] + radial[2] * rad] } },
+    ];
+  },
   build: (ctx, v) => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
     if (!p || problem) throw refusal('SHEET_PICK', problem ?? FLANGE_PICK);

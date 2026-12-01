@@ -61,7 +61,17 @@ export const textReliefCommand: Command = {
   id: 'text-relief', label: 'Text relief', icon: 'text_fields', group: 'modify',
   hint: 'Emboss or engrave text inside a flat top face', keywords: 'text letters font emboss engrave ttf',
   available: ctx => { const top = pickedTop(ctx); return typeof top === 'string' ? { ok: false, reason: top } : OK; },
-  fields, defaults: () => ({ text: '', font: '', size: 10, depth: 2, tolerance: 0.01, tracking: 0, x: 5, y: 5, mode: 'emboss' }), build,
+  fields, defaults: () => ({ text: '', font: '', size: 10, depth: 2, tolerance: 0.01, tracking: 0, x: 5, y: 5, mode: 'emboss' }),
+  handles: (ctx, values) => {
+    const top = pickedTop(ctx);
+    if (typeof top === 'string') return [];
+    const face = top.body.mesh.faces[ctx.selection.faces[0].face];
+    const z = face ? face.centroid[2] : top.body.mesh.bounds.max[2];
+    const x = Number(values.x) || 0, y = Number(values.y) || 0, depth = Number(values.depth) || 0;
+    const sign = values.mode === 'engrave' ? -1 : 1;
+    return [{ key: 'depth', at: [x, y, z + sign * depth], dir: [0, 0, sign], min: 0.1 }];
+  },
+  build,
 };
 function valueOf(node: Relief, key: DimensionKey) { return key === 'x' ? node.at[0] : key === 'y' ? node.at[1] : node[key]; }
 function bound(node: Relief, key: string): boolean {

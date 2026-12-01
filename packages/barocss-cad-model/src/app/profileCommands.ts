@@ -522,6 +522,19 @@ export const pipeCommand: Command = {
     { key: 'toward', label: 'Bends toward', kind: 'choice', options: [{ value: 'x', label: '+X' }, { value: '-x', label: '−X' }, { value: 'y', label: '+Y' }, { value: '-y', label: '−Y' }] },
     ...opFields(!!(p && baseOf(ctx, p.node)))]; },
   defaults: ctx => { const p = oneProfile(ctx); return { h: 8, bend: 20, bendAngle: 90, toward: 'x', ...(p && baseOf(ctx, p.node) ? { op: 'join' } : {}) }; },
+  handles: (ctx, v) => {
+    const p = oneProfile(ctx); if (!p) return [];
+    let c: Vec3;
+    try { c = toWorld(planeOf(p.node), profileMiddle(p.node, ctx.doc.parameters)); } catch { return []; }
+    const plane = planeOf(p.node), n = plane.normal, h = Number(v.h) || 0, bend = Number(v.bend) || 0;
+    const xAx = plane.xAxis, yAx: Vec3 = [n[1] * xAx[2] - n[2] * xAx[1], n[2] * xAx[0] - n[0] * xAx[2], n[0] * xAx[1] - n[1] * xAx[0]];
+    const towardDir: Vec3 = v.toward === '-x' ? [-xAx[0], -xAx[1], -xAx[2]] : v.toward === 'y' ? yAx : v.toward === '-y' ? [-yAx[0], -yAx[1], -yAx[2]] : xAx;
+    const runTip: [number, number, number] = [c[0] + n[0] * h, c[1] + n[1] * h, c[2] + n[2] * h];
+    return [
+      { key: 'h', at: runTip, dir: [n[0], n[1], n[2]], min: 0.1 },
+      { key: 'bend', at: [runTip[0] + towardDir[0] * bend, runTip[1] + towardDir[1] * bend, runTip[2] + towardDir[2] * bend], dir: [towardDir[0], towardDir[1], towardDir[2]], min: 0.1 },
+    ];
+  },
   build: (ctx, v) => {
     const p = oneProfile(ctx)!, run = Number(v.h);
     return combine(withNode(ctx.doc, { kind: 'sweep', sketch: p.index, path: [{ kind: 'straight', length: run }, { kind: 'bend', radius: Number(v.bend), angle: Number(v.bendAngle), toward: v.toward as 'x' }, { kind: 'straight', length: run }] }), baseOf(ctx, p.node)?.ref ?? null, v.op);

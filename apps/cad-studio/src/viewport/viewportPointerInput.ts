@@ -272,7 +272,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   /** The gizmo handle under the pointer, drawn brighter. */
   const gizmoHot = useRef<GizmoHit | null>(null);
   /** The feature handle last let go and its command: its value box shows while that command runs (roadmap 20 ⑥). */
-  const valueBox = useRef<{ id: string; owner: unknown } | null>(null);
+  const valueBox = useRef<{ id: string; owner: unknown; focus?: boolean } | null>(null);
   const drafting = useRef(false);
   const slotStage = useRef(0);
   /** The Spline tool's points so far (the curve through them is drawn as tangent arcs). */
@@ -785,7 +785,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         }
         d.value = value;
         hd.onDrag(value, done, undefined, d.scalarDraft);
-        if (done) valueBox.current = { id: hd.id, owner: hd.owner };
+        if (done) valueBox.current = { id: hd.id, owner: hd.owner, focus: !d.moved };
         return;
       }
       if (d.scalarHandleDrag !== undefined) {
@@ -796,7 +796,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
           return;
         }
         d.value = value; hd.onDrag(value, done, undefined, d.scalarDraft);
-        if (done) valueBox.current = { id: hd.id, owner: hd.owner };
+        if (done) valueBox.current = { id: hd.id, owner: hd.owner, focus: !d.moved };
         return;
       }
       if (!hd) return;
@@ -808,8 +808,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       if (hd.arc) { d.turned = (d.turned ?? 0) + dragAbout(d.last!, [x, y], hd.arc.centre, hd.arc.axis, P); d.last = [x, y]; d.value = hd.toValue(d.start!, d.turned); }
       else d.value = (d.handleToValue ?? hd.toValue)(d.start!, dragAlong(d.from!, [x, y], at0, hd.dir, P));
       hd.onDrag(d.value, done);
-      // (Roadmap 20 ⑥: the handle let go offers its value in a box beside it while the command runs.)
-      if (done) valueBox.current = { id: hd.id, owner: hd.owner };
+      // (Roadmap 20 ⑥: the handle let go or clicked offers its value in a box beside it while the command runs.)
+      if (done) valueBox.current = { id: hd.id, owner: hd.owner, focus: !d.moved };
       return;
     }
     if (!g) return;
