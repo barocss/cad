@@ -974,18 +974,31 @@ class DslCompilerSession {
         }
         let stepAngle: number;
         if (p.angle !== undefined) {
-          if (typeof p.angle !== 'number' || !Number.isFinite(p.angle) || p.angle === 0) {
-            fail('INVALID_PARAMETER', 'CircularPattern.angle must be a finite nonzero number of degrees');
+          if (typeof p.angle !== 'number' || !Number.isFinite(p.angle) || p.angle === 0 || Math.abs(p.angle) > 360) {
+            fail('INVALID_PARAMETER', 'CircularPattern.angle must be a finite nonzero number of degrees in [-360, 360]');
           }
           stepAngle = p.angle;
+          if (axis !== 'z' && Math.round(stepAngle / 90) * 90 !== stepAngle) {
+            fail(
+              'INVALID_PARAMETER',
+              `CircularPattern about "${axis}" requires a step angle that is a multiple of 90° (got ${stepAngle}°)`,
+            );
+          }
         } else {
           const span = p.span ?? 360;
           if (typeof span !== 'number' || !Number.isFinite(span) || !(span > 0 && span <= 360)) {
             fail('INVALID_PARAMETER', 'CircularPattern.span must be in (0, 360] degrees');
           }
-          stepAngle = axis === 'z'
-            ? Math.round((span >= 360 ? 360 / count : span / (count - 1)) * 1e6) / 1e6
-            : 90;
+          stepAngle = Math.round((span >= 360 ? 360 / count : span / (count - 1)) * 1e6) / 1e6;
+          if (stepAngle === 0) {
+            fail('INVALID_PARAMETER', `CircularPattern computed step angle must be nonzero (count=${count}, span=${span})`);
+          }
+          if (axis !== 'z' && Math.round(stepAngle / 90) * 90 !== stepAngle) {
+            fail(
+              'INVALID_PARAMETER',
+              `CircularPattern about "${axis}" requires a step angle that is a multiple of 90° (computed ${stepAngle}° for count=${count}, span=${span})`,
+            );
+          }
         }
         const pivot = p.pivot !== undefined ? this.checkPoint3(p.pivot, 'CircularPattern.pivot') : undefined;
         const id = this.allocateId('circular_pattern', p.id);
