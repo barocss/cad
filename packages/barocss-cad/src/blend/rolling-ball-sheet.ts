@@ -1,84 +1,192 @@
-import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
 
 type XY = [number, number];
 /** A face's surface, ready to evaluate: clamped to its domain, its outward side `sense`. */
 /** `pu`, `pv`: the surface closes on itself that way (a full turn): there the parameter wraps round its seam. */
-export interface Sheet { readonly S: Surface; readonly at: (u: number, v: number) => Point; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly sense: number; readonly hu: number; readonly hv: number; readonly pu: boolean; readonly pv: boolean; /** Original proven carrier normal, when supplied by the narrow quarter-Sweep path. */ readonly normalAt?: (point: Point) => Point | undefined }
+export interface Sheet { readonly S: Surface; readonly at: (u: number, v: number) => Point; readonly atInto?: (u: number, v: number, out: Float64Array | number[]) => void; readonly d1Into?: (u: number, v: number, out: Float64Array | number[]) => boolean; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly sense: number; readonly hu: number; readonly hv: number; readonly pu: boolean; readonly pv: boolean; /** Original proven carrier normal, when supplied by the narrow quarter-Sweep path. */ readonly normalAt?: (point: Point) => Point | undefined }
+const _rbD1 = new Float64Array(9), _rbP0 = new Float64Array(3), _rbP1 = new Float64Array(3), _rbP2 = new Float64Array(3);
+const _offA = new Float64Array(3), _offB = new Float64Array(3), _offP = new Float64Array(3), _offM = new Float64Array(3);
+const _stA = new Float64Array(20), _stStep = new Float64Array(4);
+
 export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S), P = S.controlPoints, W = S.weights;
   let size = 1; for (const row of P) for (const q of row) for (const x of q) size = Math.max(size, Math.abs(x));
   const same = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= 1e-9 * size;
   const pu = P[0].every((q, j) => same(q, P[P.length - 1][j]) && W[0][j] === W[P.length - 1][j]), pv = P.every((row, i) => same(row[0], row[row.length - 1]) && W[i][0] === W[i][row.length - 1]);
-  const at = surfaceEvaluator(S), wrap = (x: number, a: number, b: number) => a + ((((x - a) % (b - a)) + (b - a)) % (b - a));
-  return { S, at: pu || pv ? (u, v) => at(pu ? wrap(u, u0, u1) : u, pv ? wrap(v, v0, v1) : v) : at, u0, u1, v0, v1, sense: sense === 'forward' ? 1 : -1, hu: 1e-6 * (u1 - u0), hv: 1e-6 * (v1 - v0), pu, pv };
+  const evInto = surfaceEvaluatorInto(S), tmp = new Float64Array(3);
+  const wrap = (x: number, a: number, b: number) => a + ((((x - a) % (b - a)) + (b - a)) % (b - a));
+  const atInto = pu || pv
+    ? (u: number, v: number, out: Float64Array | number[]) => evInto(pu ? wrap(u, u0, u1) : u, pv ? wrap(v, v0, v1) : v, out)
+    : evInto;
+  const at = (u: number, v: number): Point => { atInto(u, v, tmp); return [tmp[0], tmp[1], tmp[2]]; };
+  let d1Fn: ((u: number, v: number, out: Float64Array | number[]) => boolean) | null = null;
+  const getD1 = (): ((u: number, v: number, out: Float64Array | number[]) => boolean) => {
+    if (!d1Fn) {
+      const raw = surfaceD1Into(S);
+      d1Fn = pu || pv
+        ? (u, v, out) => {
+          const wu = pu ? wrap(u, u0, u1) : u, wv = pv ? wrap(v, v0, v1) : v;
+          if ((pu && wu === u0) || (pv && wv === v0)) return false;
+          return raw(wu, wv, out);
+        }
+        : raw;
+    }
+    return d1Fn;
+  };
+  return { S, at, atInto, get d1Into() { return getD1(); }, u0, u1, v0, v1, sense: sense === 'forward' ? 1 : -1, hu: 1e-6 * (u1 - u0), hv: 1e-6 * (v1 - v0), pu, pv };
 }
 export const clampU = (s: Sheet, u: number) => s.pu ? u : Math.min(s.u1, Math.max(s.u0, u));
 export const clampV = (s: Sheet, v: number) => s.pv ? v : Math.min(s.v1, Math.max(s.v0, v));
+function sheetRawAtInto(s: Sheet, u: number, v: number, out: Float64Array): void {
+  if (s.atInto) s.atInto(u, v, out);
+  else { const q = s.at(u, v); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; }
+}
+/** Analytic point + first partials into `out[0..8]`, with exact finite-difference fallback at C0 knots / periodic seams. */
+function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
+  const uu = clampU(s, u), vv = clampV(s, v);
+  const d1 = s.d1Into;
+  if (d1 && d1(uu, vv, out)) return;
+  sheetRawAtInto(s, uu, vv, _rbP0);
+  out[0] = _rbP0[0]; out[1] = _rbP0[1]; out[2] = _rbP0[2];
+  const hu = s.hu, inv2hu = 1 / (2 * hu);
+  if (!s.pu && uu - hu < s.u0) {
+    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu + 2 * hu, vv, _rbP2);
+    out[3] = (-3 * _rbP0[0] + 4 * _rbP1[0] - _rbP2[0]) * inv2hu;
+    out[4] = (-3 * _rbP0[1] + 4 * _rbP1[1] - _rbP2[1]) * inv2hu;
+    out[5] = (-3 * _rbP0[2] + 4 * _rbP1[2] - _rbP2[2]) * inv2hu;
+  } else if (!s.pu && uu + hu > s.u1) {
+    sheetRawAtInto(s, uu - hu, vv, _rbP1); sheetRawAtInto(s, uu - 2 * hu, vv, _rbP2);
+    out[3] = (3 * _rbP0[0] - 4 * _rbP1[0] + _rbP2[0]) * inv2hu;
+    out[4] = (3 * _rbP0[1] - 4 * _rbP1[1] + _rbP2[1]) * inv2hu;
+    out[5] = (3 * _rbP0[2] - 4 * _rbP1[2] + _rbP2[2]) * inv2hu;
+  } else {
+    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu - hu, vv, _rbP2);
+    out[3] = (_rbP1[0] - _rbP2[0]) * inv2hu;
+    out[4] = (_rbP1[1] - _rbP2[1]) * inv2hu;
+    out[5] = (_rbP1[2] - _rbP2[2]) * inv2hu;
+  }
+  const hv = s.hv, inv2hv = 1 / (2 * hv);
+  if (!s.pv && vv - hv < s.v0) {
+    sheetRawAtInto(s, uu, vv + hv, _rbP1); sheetRawAtInto(s, uu, vv + 2 * hv, _rbP2);
+    out[6] = (-3 * _rbP0[0] + 4 * _rbP1[0] - _rbP2[0]) * inv2hv;
+    out[7] = (-3 * _rbP0[1] + 4 * _rbP1[1] - _rbP2[1]) * inv2hv;
+    out[8] = (-3 * _rbP0[2] + 4 * _rbP1[2] - _rbP2[2]) * inv2hv;
+  } else if (!s.pv && vv + hv > s.v1) {
+    sheetRawAtInto(s, uu, vv - hv, _rbP1); sheetRawAtInto(s, uu, vv - 2 * hv, _rbP2);
+    out[6] = (3 * _rbP0[0] - 4 * _rbP1[0] + _rbP2[0]) * inv2hv;
+    out[7] = (3 * _rbP0[1] - 4 * _rbP1[1] + _rbP2[1]) * inv2hv;
+    out[8] = (3 * _rbP0[2] - 4 * _rbP1[2] + _rbP2[2]) * inv2hv;
+  } else {
+    sheetRawAtInto(s, uu, vv + hv, _rbP1); sheetRawAtInto(s, uu, vv - hv, _rbP2);
+    out[6] = (_rbP1[0] - _rbP2[0]) * inv2hv;
+    out[7] = (_rbP1[1] - _rbP2[1]) * inv2hv;
+    out[8] = (_rbP1[2] - _rbP2[2]) * inv2hv;
+  }
+}
 export function pointOn(s: Sheet, u: number, v: number): Point { return s.at(clampU(s, u), clampV(s, v)); }
-/** ∂S/∂u at (u, v) (in the domain): central differences, second-order one-sided at its edges (none where it wraps). */
-function partialU(s: Sheet, u: number, v: number): Point {
-  const h = s.hu;
-  if (!s.pu && u - h < s.u0) return scale(add(add(scale(s.at(u, v), -3), scale(s.at(u + h, v), 4)), scale(s.at(u + 2 * h, v), -1)), 1 / (2 * h));
-  if (!s.pu && u + h > s.u1) return scale(add(add(scale(s.at(u, v), 3), scale(s.at(u - h, v), -4)), s.at(u - 2 * h, v)), 1 / (2 * h));
-  return scale(sub(s.at(u + h, v), s.at(u - h, v)), 1 / (2 * h));
-}
-function partialV(s: Sheet, u: number, v: number): Point {
-  const h = s.hv;
-  if (!s.pv && v - h < s.v0) return scale(add(add(scale(s.at(u, v), -3), scale(s.at(u, v + h), 4)), scale(s.at(u, v + 2 * h), -1)), 1 / (2 * h));
-  if (!s.pv && v + h > s.v1) return scale(add(add(scale(s.at(u, v), 3), scale(s.at(u, v - h), -4)), s.at(u, v - 2 * h)), 1 / (2 * h));
-  return scale(sub(s.at(u, v + h), s.at(u, v - h)), 1 / (2 * h));
-}
 /** The outward unit normal. */
 export function normalOn(s: Sheet, u: number, v: number): Point {
-  const uu = clampU(s, u), vv = clampV(s, v), own = s.normalAt?.(pointOn(s, uu, vv));
-  if (own) return own;
-  return scale(unit(cross(partialU(s, uu, vv), partialV(s, uu, vv))), s.sense);
+  const uu = clampU(s, u), vv = clampV(s, v);
+  if (s.normalAt) {
+    const own = s.normalAt(s.at(uu, vv));
+    if (own) return own;
+  }
+  sheetD1Into(s, uu, vv, _rbD1);
+  const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
+  const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
+  const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
+  const inv = s.sense / (Math.hypot(nx, ny, nz) || 1);
+  return [nx * inv, ny * inv, nz * inv];
 }
 /** (u, v) of the surface point nearest x: from `hint`, else the nearest of a 24 × 24 grid; Gauss–Newton. */
 export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
+  const x0 = x[0], x1 = x[1], x2 = x[2];
   let u = clampU(s, hint?.[0] ?? 0), v = clampV(s, hint?.[1] ?? 0);
   if (!hint) {
     let best = Infinity;
-    for (let i = 0; i <= 24; i++) for (let j = 0; j <= 24; j++) {
-      const uu = s.u0 + (s.u1 - s.u0) * i / 24, vv = s.v0 + (s.v1 - s.v0) * j / 24, d = len(sub(s.at(uu, vv), x));
-      if (d < best) { best = d; u = uu; v = vv; }
+    const u0 = s.u0, duSpan = s.u1 - u0, v0 = s.v0, dvSpan = s.v1 - v0;
+    for (let i = 0; i <= 24; i++) {
+      const uu = u0 + duSpan * i / 24;
+      for (let j = 0; j <= 24; j++) {
+        const vv = v0 + dvSpan * j / 24;
+        sheetRawAtInto(s, uu, vv, _rbP0);
+        const dx = _rbP0[0] - x0, dy = _rbP0[1] - x1, dz = _rbP0[2] - x2;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best) { best = d2; u = uu; v = vv; }
+      }
     }
   }
+  const tolU = 1e-15 * (s.u1 - s.u0 + 1), tolV = 1e-15 * (s.v1 - s.v0 + 1);
   for (let k = 0; k < 40; k++) {
-    const p = pointOn(s, u, v), su = partialU(s, u, v), sv = partialV(s, u, v), e = sub(x, p);
-    const g11 = dot(su, su), g12 = dot(su, sv), g22 = dot(sv, sv), r1 = dot(su, e), r2 = dot(sv, e), det = g11 * g22 - g12 * g12;
+    sheetD1Into(s, u, v, _rbD1);
+    const ex = x0 - _rbD1[0], ey = x1 - _rbD1[1], ez = x2 - _rbD1[2];
+    const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
+    const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
+    const g11 = sux * sux + suy * suy + suz * suz;
+    const g12 = sux * svx + suy * svy + suz * svz;
+    const g22 = svx * svx + svy * svy + svz * svz;
+    const r1 = sux * ex + suy * ey + suz * ez;
+    const r2 = svx * ex + svy * ey + svz * ez;
+    const det = g11 * g22 - g12 * g12;
     if (!(Math.abs(det) > 0)) break;
     const du = (g22 * r1 - g12 * r2) / det, dv = (g11 * r2 - g12 * r1) / det;
-    u = clampU(s, u + du); v = clampV(s, v + dv);
-    if (Math.abs(du) <= 1e-15 * (s.u1 - s.u0 + 1) && Math.abs(dv) <= 1e-15 * (s.v1 - s.v0 + 1)) break;
+    const nu = clampU(s, u + du), nv = clampV(s, v + dv);
+    const held = nu === u && nv === v;
+    u = nu; v = nv;
+    if (held || (Math.abs(du) <= tolU && Math.abs(dv) <= tolV)) break;
   }
   return [u, v];
 }
 
 /** One rolling-ball station: the chain's point X and tangent t, the ball's centre and its contacts on A and B. */
 export interface Station { readonly X: Point; readonly t: Point; readonly c: Point; readonly pA: Point; readonly pB: Point; readonly uvA: XY; readonly uvB: XY; readonly nA: Point; readonly nB: Point }
-/** The ball's offset point from a face's (u, v): S + σ r n. */
-export function offsetPoint(s: Sheet, sigma: number, r: number, u: number, v: number): Point { return add(pointOn(s, u, v), scale(normalOn(s, u, v), sigma * r)); }
-/** F(q) for q = (uA, vA, uB, vB): the centres' difference and the station plane. */
-function residual(A: Sheet, sA: number, B: Sheet, sB: number, r: number, X: Point, t: Point, q: readonly number[]): number[] {
-  const ca = offsetPoint(A, sA, r, q[0], q[1]), cb = offsetPoint(B, sB, r, q[2], q[3]);
-  return [ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2], dot(sub(ca, X), t)];
-}
-const clampQ = (A: Sheet, B: Sheet, q: readonly number[]) => [clampU(A, q[0]), clampV(A, q[1]), clampU(B, q[2]), clampV(B, q[3])];
-/** x with M x = b (4 × 4, partial pivoting), or null when singular. */
-function solve4(M: number[][], b: number[]): number[] | null {
-  const a = M.map((row, i) => row.concat(b[i]));
-  for (let k = 0; k < 4; k++) {
-    let p = k; for (let i = k + 1; i < 4; i++) if (Math.abs(a[i][k]) > Math.abs(a[p][k])) p = i;
-    if (!(Math.abs(a[p][k]) > 1e-300)) return null;
-    [a[k], a[p]] = [a[p], a[k]];
-    for (let i = k + 1; i < 4; i++) { const f = a[i][k] / a[k][k]; for (let j = k; j < 5; j++) a[i][j] -= f * a[k][j]; }
+/** The ball's offset point from a face's (u, v): S + σ r n, written into `out[0..2]`. */
+function offsetPointInto(s: Sheet, sigma: number, r: number, u: number, v: number, out: Float64Array): void {
+  const uu = clampU(s, u), vv = clampV(s, v), sr = sigma * r;
+  if (s.normalAt) {
+    const p = s.at(uu, vv), own = s.normalAt(p);
+    if (own) { out[0] = p[0] + own[0] * sr; out[1] = p[1] + own[1] * sr; out[2] = p[2] + own[2] * sr; return; }
   }
-  const x = [0, 0, 0, 0];
-  for (let i = 3; i >= 0; i--) { let s = a[i][4]; for (let j = i + 1; j < 4; j++) s -= a[i][j] * x[j]; x[i] = s / a[i][i]; }
-  return x;
+  sheetD1Into(s, uu, vv, _rbD1);
+  const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
+  const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
+  const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
+  const k = (s.sense * sr) / (Math.hypot(nx, ny, nz) || 1);
+  out[0] = _rbD1[0] + nx * k; out[1] = _rbD1[1] + ny * k; out[2] = _rbD1[2] + nz * k;
+}
+/** The ball's offset point from a face's (u, v): S + σ r n. */
+export function offsetPoint(s: Sheet, sigma: number, r: number, u: number, v: number): Point {
+  offsetPointInto(s, sigma, r, u, v, _offA);
+  return [_offA[0], _offA[1], _offA[2]];
+}
+/** Solve 4×4 augmented matrix in flat `a` (4×5 row-major) into `x[0..3]`; returns false when singular. */
+function solve4Into(a: Float64Array, x: Float64Array): boolean {
+  for (let k = 0; k < 4; k++) {
+    let p = k, maxV = Math.abs(a[k * 5 + k]);
+    for (let i = k + 1; i < 4; i++) {
+      const v = Math.abs(a[i * 5 + k]);
+      if (v > maxV) { maxV = v; p = i; }
+    }
+    if (!(maxV > 1e-300)) return false;
+    if (p !== k) {
+      const rk = k * 5, rp = p * 5;
+      for (let j = k; j < 5; j++) { const tmp = a[rk + j]; a[rk + j] = a[rp + j]; a[rp + j] = tmp; }
+    }
+    const rk = k * 5, piv = a[rk + k];
+    for (let i = k + 1; i < 4; i++) {
+      const ri = i * 5, f = a[ri + k] / piv;
+      for (let j = k; j < 5; j++) a[ri + j] -= f * a[rk + j];
+    }
+  }
+  for (let i = 3; i >= 0; i--) {
+    const ri = i * 5;
+    let s = a[ri + 4];
+    for (let j = i + 1; j < 4; j++) s -= a[ri + j] * x[j];
+    x[i] = s / a[ri + i];
+  }
+  return true;
 }
 export const norm = (f: readonly number[]) => Math.hypot(...f);
 /**
@@ -86,32 +194,57 @@ export const norm = (f: readonly number[]) => Math.hypot(...f);
  * centre lies in the plane through X square to t, from the contacts' seeds; null when Newton does not converge.
  */
 export function solveStation(A: Sheet, sA: number, B: Sheet, sB: number, r: number, X: Point, t: Point, seedA: XY, seedB: XY, size: number): Station | null {
-  let q = clampQ(A, B, [seedA[0], seedA[1], seedB[0], seedB[1]]), f = residual(A, sA, B, sB, r, X, t, q);
-  const hs = [10 * A.hu, 10 * A.hv, 10 * B.hu, 10 * B.hv], tol = 1e-12 * size;
-  for (let it = 0; it < 40 && norm(f) > tol; it++) {
-    const J = [new Array<number>(4).fill(0), new Array<number>(4).fill(0), new Array<number>(4).fill(0), new Array<number>(4).fill(0)];
-    for (let k = 0; k < 4; k++) {
-      // (Clamped to the domains: at an edge the difference is one-sided, over the step actually taken.)
-      const qp = clampQ(A, B, [k === 0 ? q[0] + hs[0] : q[0], k === 1 ? q[1] + hs[1] : q[1], k === 2 ? q[2] + hs[2] : q[2], k === 3 ? q[3] + hs[3] : q[3]]);
-      const qm = clampQ(A, B, [k === 0 ? q[0] - hs[0] : q[0], k === 1 ? q[1] - hs[1] : q[1], k === 2 ? q[2] - hs[2] : q[2], k === 3 ? q[3] - hs[3] : q[3]]);
-      const fp = residual(A, sA, B, sB, r, X, t, qp), fm = residual(A, sA, B, sB, r, X, t, qm);
-      for (let i = 0; i < 4; i++) J[i][k] = (fp[i] - fm[i]) / (qp[k] - qm[k]);
-    }
-    const step = solve4(J, [-f[0], -f[1], -f[2], -f[3]]);
-    if (!step) return null;
+  let q0 = clampU(A, seedA[0]), q1 = clampV(A, seedA[1]), q2 = clampU(B, seedB[0]), q3 = clampV(B, seedB[1]);
+  const x0 = X[0], x1 = X[1], x2 = X[2], t0 = t[0], t1 = t[1], t2 = t[2];
+  offsetPointInto(A, sA, r, q0, q1, _offA);
+  offsetPointInto(B, sB, r, q2, q3, _offB);
+  let f0 = _offA[0] - _offB[0], f1 = _offA[1] - _offB[1], f2 = _offA[2] - _offB[2];
+  let f3 = (_offA[0] - x0) * t0 + (_offA[1] - x1) * t1 + (_offA[2] - x2) * t2;
+  let fNorm = Math.hypot(f0, f1, f2, f3);
+  const h0 = 10 * A.hu, h1 = 10 * A.hv, h2 = 10 * B.hu, h3 = 10 * B.hv, tol = 1e-12 * size;
+  for (let it = 0; it < 40 && fNorm > tol; it++) {
+    // Column 0: perturb q0 on A only (B cancels out identically).
+    const p0 = clampU(A, q0 + h0), m0 = clampU(A, q0 - h0), inv0 = 1 / (p0 - m0);
+    offsetPointInto(A, sA, r, p0, q1, _offP); offsetPointInto(A, sA, r, m0, q1, _offM);
+    const d0x = _offP[0] - _offM[0], d0y = _offP[1] - _offM[1], d0z = _offP[2] - _offM[2];
+    _stA[0] = d0x * inv0; _stA[5] = d0y * inv0; _stA[10] = d0z * inv0; _stA[15] = (d0x * t0 + d0y * t1 + d0z * t2) * inv0;
+    // Column 1: perturb q1 on A only.
+    const p1 = clampV(A, q1 + h1), m1 = clampV(A, q1 - h1), inv1 = 1 / (p1 - m1);
+    offsetPointInto(A, sA, r, q0, p1, _offP); offsetPointInto(A, sA, r, q0, m1, _offM);
+    const d1x = _offP[0] - _offM[0], d1y = _offP[1] - _offM[1], d1z = _offP[2] - _offM[2];
+    _stA[1] = d1x * inv1; _stA[6] = d1y * inv1; _stA[11] = d1z * inv1; _stA[16] = (d1x * t0 + d1y * t1 + d1z * t2) * inv1;
+    // Column 2: perturb q2 on B only (A and plane row cancel out identically).
+    const p2 = clampU(B, q2 + h2), m2 = clampU(B, q2 - h2), inv2 = 1 / (p2 - m2);
+    offsetPointInto(B, sB, r, p2, q3, _offP); offsetPointInto(B, sB, r, m2, q3, _offM);
+    _stA[2] = (_offM[0] - _offP[0]) * inv2; _stA[7] = (_offM[1] - _offP[1]) * inv2; _stA[12] = (_offM[2] - _offP[2]) * inv2; _stA[17] = 0;
+    // Column 3: perturb q3 on B only.
+    const p3 = clampV(B, q3 + h3), m3 = clampV(B, q3 - h3), inv3 = 1 / (p3 - m3);
+    offsetPointInto(B, sB, r, q2, p3, _offP); offsetPointInto(B, sB, r, q2, m3, _offM);
+    _stA[3] = (_offM[0] - _offP[0]) * inv3; _stA[8] = (_offM[1] - _offP[1]) * inv3; _stA[13] = (_offM[2] - _offP[2]) * inv3; _stA[18] = 0;
+    // RHS: -f
+    _stA[4] = -f0; _stA[9] = -f1; _stA[14] = -f2; _stA[19] = -f3;
+    if (!solve4Into(_stA, _stStep)) return null;
+    const s0 = _stStep[0], s1 = _stStep[1], s2 = _stStep[2], s3 = _stStep[3];
     // Damped: halve the step until the residual falls.
-    let lambda = 1, next = q, fn = f;
+    let lambda = 1, nq0 = q0, nq1 = q1, nq2 = q2, nq3 = q3;
+    let nf0 = f0, nf1 = f1, nf2 = f2, nf3 = f3, nfNorm = fNorm;
     for (let k = 0; k < 20; k++) {
-      next = clampQ(A, B, [q[0] + lambda * step[0], q[1] + lambda * step[1], q[2] + lambda * step[2], q[3] + lambda * step[3]]);
-      fn = residual(A, sA, B, sB, r, X, t, next);
-      if (norm(fn) < norm(f)) break;
-      lambda /= 2;
+      nq0 = clampU(A, q0 + lambda * s0); nq1 = clampV(A, q1 + lambda * s1);
+      nq2 = clampU(B, q2 + lambda * s2); nq3 = clampV(B, q3 + lambda * s3);
+      offsetPointInto(A, sA, r, nq0, nq1, _offA);
+      offsetPointInto(B, sB, r, nq2, nq3, _offB);
+      nf0 = _offA[0] - _offB[0]; nf1 = _offA[1] - _offB[1]; nf2 = _offA[2] - _offB[2];
+      nf3 = (_offA[0] - x0) * t0 + (_offA[1] - x1) * t1 + (_offA[2] - x2) * t2;
+      nfNorm = Math.hypot(nf0, nf1, nf2, nf3);
+      if (nfNorm < fNorm) break;
+      lambda *= 0.5;
     }
-    if (!(norm(fn) < norm(f))) break;
-    q = next; f = fn;
+    if (!(nfNorm < fNorm)) break;
+    q0 = nq0; q1 = nq1; q2 = nq2; q3 = nq3;
+    f0 = nf0; f1 = nf1; f2 = nf2; f3 = nf3; fNorm = nfNorm;
   }
-  if (!(norm(f) <= 1e-9 * size)) return null;
-  const uvA: XY = [q[0], q[1]], uvB: XY = [q[2], q[3]], pA = pointOn(A, ...uvA), pB = pointOn(B, ...uvB), nA = normalOn(A, ...uvA), nB = normalOn(B, ...uvB);
+  if (!(fNorm <= 1e-9 * size)) return null;
+  const uvA: XY = [q0, q1], uvB: XY = [q2, q3], pA = pointOn(A, q0, q1), pB = pointOn(B, q2, q3), nA = normalOn(A, q0, q1), nB = normalOn(B, q2, q3);
   return { X, t, c: add(pA, scale(nA, sA * r)), pA, pB, uvA, uvB, nA, nB };
 }
 
