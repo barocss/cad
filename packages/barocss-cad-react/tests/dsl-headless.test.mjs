@@ -16,6 +16,13 @@ function assertApprox(actual, expected, tolerance, label) {
   );
 }
 
+function assertPointApprox(actual, expected, tolerance, label) {
+  assert.equal(actual.length, 3, `${label}: expected 3D point`);
+  for (let i = 0; i < 3; i++) {
+    assertApprox(actual[i], expected[i], tolerance, `${label}[${i}]`);
+  }
+}
+
 test('DSL runs in pure Node with no DOM or window globals', async t => {
   assert.equal(typeof globalThis.document, 'undefined');
   assert.equal(typeof globalThis.window, 'undefined');
@@ -216,6 +223,209 @@ test('LinearPattern and CircularPattern create valid multi-instance B-rep solids
   assert.equal(circularSnap.outputs.length, 1);
   assert.equal(cad.checkOutput(circularSnap.outputs[0]).valid, true);
   assertApprox(cad.massPropertiesOf(circularSnap.outputs[0]).volume, 4 * (10 * 6 * 5), 1e-1, 'circular pattern volume');
+});
+
+test('CircularPattern lowers partial span, full-turn default, and explicit angle accurately across X/Y/Z', async t => {
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const cad = await loadSource(t, '../barocss-cad/src/index.ts');
+
+  const offsetBox = () => h(dsl.Box, { origin: [15, 15, 15], width: 4, depth: 3, height: 2 });
+  const patternFeature = doc => {
+    const feature = doc.features.find(f => f.kind === 'circular-pattern');
+    assert.ok(feature, 'expected a circular-pattern feature');
+    return feature;
+  };
+
+  // 1. Emitted step intervals for admitted partial spans and full-turn defaults across X/Y/Z
+  for (const axis of ['x', 'y', 'z']) {
+    const partialCases = [
+      { count: 2, span: 90, expectedAngle: 90 },
+      { count: 2, span: 180, expectedAngle: 180 },
+      { count: 2, span: 270, expectedAngle: 270 },
+      { count: 3, span: 180, expectedAngle: 90 },
+      { count: 4, span: 270, expectedAngle: 90 },
+    ];
+    for (const { count, span, expectedAngle } of partialCases) {
+      const doc = dsl.compileCadElement(
+        h(dsl.CircularPattern, { axis, count, span }, offsetBox()),
+      );
+      const feat = patternFeature(doc);
+      assert.equal(feat.axis, axis);
+      assert.equal(feat.count, count);
+      assert.equal(feat.angle, expectedAngle, `${axis} count=${count} span=${span}`);
+    }
+
+    // Full-turn default (omitted span) and explicit span={360} divide 360 by count
+    for (const { count, expectedAngle } of [
+      { count: 2, expectedAngle: 180 },
+      { count: 4, expectedAngle: 90 },
+    ]) {
+      for (const props of [{ axis, count }, { axis, count, span: 360 }]) {
+        const doc = dsl.compileCadElement(h(dsl.CircularPattern, props, offsetBox()));
+        const feat = patternFeature(doc);
+        assert.equal(feat.angle, expectedAngle, `${axis} full-turn count=${count}`);
+      }
+    }
+  }
+
+  // Z axis also admits arbitrary partial and full-turn intervals (and defaults to axis='z')
+  assert.equal(
+    patternFeature(dsl.compileCadElement(h(dsl.CircularPattern, { count: 3 }, offsetBox()))).angle,
+    120,
+  );
+  assert.equal(
+    patternFeature(dsl.compileCadElement(h(dsl.CircularPattern, { axis: 'z', count: 3, span: 120 }, offsetBox()))).angle,
+    60,
+  );
+  assert.equal(
+    patternFeature(dsl.compileCadElement(h(dsl.CircularPattern, { axis: 'z', count: 5, span: 180 }, offsetBox()))).angle,
+    45,
+  );
+
+  // 2. Offset-box evaluateCadElement centroid equivalence between span={180} and angle={180} across X/Y/Z
+  const expected180 = {
+    x: [17, 0, 0],
+    y: [0, 16.5, 0],
+    z: [0, 0, 16],
+  };
+  for (const axis of ['x', 'y', 'z']) {
+    const bySpan = dsl.evaluateCadElement(
+      h(dsl.CircularPattern, { axis, count: 2, span: 180 }, offsetBox()),
+    );
+    const byAngle = dsl.evaluateCadElement(
+      h(dsl.CircularPattern, { axis, count: 2, angle: 180 }, offsetBox()),
+    );
+    assert.equal(bySpan.outputs.length, 1);
+    assert.equal(byAngle.outputs.length, 1);
+    assert.equal(cad.checkOutput(bySpan.outputs[0]).valid, true, `${axis} span=180 valid`);
+    assert.equal(cad.checkOutput(byAngle.outputs[0]).valid, true, `${axis} angle=180 valid`);
+
+    const spanMass = cad.massPropertiesOf(bySpan.outputs[0]);
+    const angleMass = cad.massPropertiesOf(byAngle.outputs[0]);
+    assertPointApprox(spanMass.centroid, expected180[axis], 1e-6, `${axis} span=180 centroid`);
+    assertPointApprox(angleMass.centroid, expected180[axis], 1e-6, `${axis} angle=180 centroid`);
+    assertPointApprox(spanMass.centroid, angleMass.centroid, 1e-6, `${axis} span vs angle centroid`);
+    assertApprox(spanMass.volume, 48, 1e-3, `${axis} span=180 volume`);
+    assertApprox(angleMass.volume, 48, 1e-3, `${axis} angle=180 volume`);
+  }
+
+  // Control: span={90} matches angle={90} on all three axes
+  const expected90 = {
+    x: [17, 0.25, 16.25],
+    y: [16.5, 16.5, -0.5],
+    z: [0.25, 16.75, 16],
+  };
+  for (const axis of ['x', 'y', 'z']) {
+    const bySpan = dsl.evaluateCadElement(
+      h(dsl.CircularPattern, { axis, count: 2, span: 90 }, offsetBox()),
+    );
+    const byAngle = dsl.evaluateCadElement(
+      h(dsl.CircularPattern, { axis, count: 2, angle: 90 }, offsetBox()),
+    );
+    const spanMass = cad.massPropertiesOf(bySpan.outputs[0]);
+    const angleMass = cad.massPropertiesOf(byAngle.outputs[0]);
+    assert.equal(cad.checkOutput(bySpan.outputs[0]).valid, true, `${axis} span=90 valid`);
+    assertPointApprox(spanMass.centroid, expected90[axis], 1e-6, `${axis} span=90 centroid`);
+    assertPointApprox(spanMass.centroid, angleMass.centroid, 1e-6, `${axis} span=90 vs angle=90 centroid`);
+    assertApprox(spanMass.volume, 48, 1e-3, `${axis} span=90 volume`);
+  }
+
+  // 3. Full-turn default and span={360} do not double the seed copy
+  for (const axis of ['x', 'y', 'z']) {
+    const full2 = dsl.evaluateCadElement(
+      h(dsl.CircularPattern, { axis, count: 2 }, offsetBox()),
+    );
+    assert.equal(cad.checkOutput(full2.outputs[0]).valid, true, `${axis} full-turn count=2 valid`);
+    const full2Mass = cad.massPropertiesOf(full2.outputs[0]);
+    assertApprox(full2Mass.volume, 2 * 24, 1e-3, `${axis} full-turn count=2 volume`);
+    assertPointApprox(full2Mass.centroid, expected180[axis], 1e-6, `${axis} full-turn count=2 centroid`);
+
+    const full4 = dsl.evaluateCadElement(
+      h(dsl.CircularPattern, { axis, count: 4, span: 360 }, offsetBox()),
+    );
+    assert.equal(cad.checkOutput(full4.outputs[0]).valid, true, `${axis} full-turn count=4 valid`);
+    const full4Mass = cad.massPropertiesOf(full4.outputs[0]);
+    assertApprox(full4Mass.volume, 4 * 24, 1e-3, `${axis} full-turn count=4 volume`);
+    assertPointApprox(full4Mass.centroid, expected180[axis], 1e-6, `${axis} full-turn count=4 centroid`);
+  }
+
+  const fullZ3 = dsl.evaluateCadElement(
+    h(dsl.CircularPattern, { axis: 'z', count: 3 }, offsetBox()),
+  );
+  assert.equal(cad.checkOutput(fullZ3.outputs[0]).valid, true, 'z full-turn count=3 valid');
+  const fullZ3Mass = cad.massPropertiesOf(fullZ3.outputs[0]);
+  assertApprox(fullZ3Mass.volume, 3 * 24, 1e-3, 'z full-turn count=3 volume (no doubled seed)');
+  assertPointApprox(fullZ3Mass.centroid, [0, 0, 16], 1e-6, 'z full-turn count=3 centroid');
+
+  // 4. Explicit-angle behavior preserved (including negative and arbitrary Z angles)
+  assert.equal(
+    patternFeature(dsl.compileCadElement(h(dsl.CircularPattern, { axis: 'x', count: 2, angle: -90 }, offsetBox()))).angle,
+    -90,
+  );
+  assert.equal(
+    patternFeature(dsl.compileCadElement(h(dsl.CircularPattern, { axis: 'z', count: 3, angle: 45 }, offsetBox()))).angle,
+    45,
+  );
+  const explicitNegX = dsl.evaluateCadElement(
+    h(dsl.CircularPattern, { axis: 'x', count: 2, angle: -90 }, offsetBox()),
+  );
+  assert.equal(cad.checkOutput(explicitNegX.outputs[0]).valid, true);
+  assertApprox(cad.massPropertiesOf(explicitNegX.outputs[0]).volume, 48, 1e-3, 'x angle=-90 volume');
+
+  const explicitZ45 = dsl.evaluateCadElement(
+    h(dsl.CircularPattern, { axis: 'z', count: 3, angle: 45 }, offsetBox()),
+  );
+  assert.equal(cad.checkOutput(explicitZ45.outputs[0]).valid, true);
+  assertApprox(cad.massPropertiesOf(explicitZ45.outputs[0]).volume, 72, 1e-3, 'z angle=45 volume');
+
+  // 5. Angle-vs-span exclusivity preserved
+  for (const axis of ['x', 'y', 'z']) {
+    assert.throws(
+      () => dsl.compileCadElement(h(dsl.CircularPattern, { axis, count: 2, angle: 180, span: 180 }, offsetBox())),
+      err => err instanceof dsl.CadDslError && err.code === 'EXCLUSIVE_INPUT',
+      `${axis} angle+span exclusivity`,
+    );
+  }
+
+  // 6. Unsupported X/Y step combinations refuse clearly instead of silently substituting 90°
+  for (const axis of ['x', 'y']) {
+    const unsupportedCases = [
+      { axis, count: 3 },                  // full-turn default => 120°
+      { axis, count: 3, span: 360 },       // full-turn => 120°
+      { axis, count: 5 },                  // full-turn default => 72°
+      { axis, count: 2, span: 60 },        // partial => 60°
+      { axis, count: 4, span: 180 },       // partial => 60°
+      { axis, count: 3, span: 270 },       // partial => 135°
+      { axis, count: 2, angle: 45 },       // explicit non-90° multiple
+    ];
+    for (const props of unsupportedCases) {
+      assert.throws(
+        () => dsl.compileCadElement(h(dsl.CircularPattern, props, offsetBox())),
+        err => err instanceof dsl.CadDslError && err.code === 'INVALID_PARAMETER' && /90°/.test(err.message),
+        `compile refusal for ${JSON.stringify(props)}`,
+      );
+      assert.throws(
+        () => dsl.evaluateCadElement(h(dsl.CircularPattern, props, offsetBox())),
+        err => err instanceof dsl.CadDslError && err.code === 'INVALID_PARAMETER' && /90°/.test(err.message),
+        `evaluate refusal for ${JSON.stringify(props)}`,
+      );
+    }
+  }
+
+  // Invalid angle/span bounds still refuse clearly
+  for (const props of [
+    { axis: 'z', count: 2, angle: 0 },
+    { axis: 'z', count: 2, angle: 400 },
+    { axis: 'z', count: 2, span: 0 },
+    { axis: 'z', count: 2, span: 361 },
+    { axis: 'z', count: 2, span: 1e-7 },
+  ]) {
+    assert.throws(
+      () => dsl.compileCadElement(h(dsl.CircularPattern, props, offsetBox())),
+      err => err instanceof dsl.CadDslError && err.code === 'INVALID_PARAMETER',
+      `bound refusal for ${JSON.stringify(props)}`,
+    );
+  }
 });
 
 test('combined engineering part (Box -> Fillet -> Shell -> Hole) evaluates cleanly in pure Node', async t => {
