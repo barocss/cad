@@ -78,17 +78,36 @@ function untrimmedSheet(surface: Surface): Brep {
 
 function checkedMesh(positions: ArrayLike<number>, indices: ArrayLike<number> | null) {
   if (!positions || !Number.isInteger(positions.length) || positions.length < 9 || positions.length % 3 || positions.length > 3000000) throw new Error('Mesh positions require finite XYZ triples within the projection vertex budget.');
-  const p = Float64Array.from(positions);
-  if (!p.every(x => Number.isFinite(x) && Math.abs(x) <= 1e6)) throw new Error('Mesh coordinates must be finite and within 1e6 mm.');
-  if (indices !== null && (!indices || !Number.isInteger(indices.length) || !indices.length || indices.length % 3)) throw new Error('Mesh indices require triangle triples.');
-  const raw = indices === null ? Array.from({ length: p.length / 3 }, (_, i) => i) : Array.from(indices);
-  if (raw.length % 3 || raw.length > 600000 || !raw.every(i => Number.isInteger(i) && i >= 0 && i < p.length / 3)) throw new Error('Mesh indices must reference existing vertices and stay within the triangle budget.');
-  for (let k = 0; k < raw.length; k += 3) {
-    const a = raw[k] * 3, b = raw[k + 1] * 3, c = raw[k + 2] * 3;
-    const x = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]], y = [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]];
-    if (!(Math.hypot(x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]) > 0)) throw new Error(`Mesh triangle ${k / 3} is degenerate.`);
+  const pLen = positions.length, vCount = pLen / 3;
+  const p = new Float64Array(pLen);
+  for (let i = 0; i < pLen; i++) {
+    const v = positions[i];
+    if (!Number.isFinite(v) || Math.abs(v) > 1e6) throw new Error('Mesh coordinates must be finite and within 1e6 mm.');
+    p[i] = v;
   }
-  return { positions: p, indices: Uint32Array.from(raw) };
+  let idx: Uint32Array;
+  if (indices === null) {
+    if (vCount % 3 || vCount > 600000) throw new Error('Mesh indices must reference existing vertices and stay within the triangle budget.');
+    idx = new Uint32Array(vCount);
+    for (let i = 0; i < vCount; i++) idx[i] = i;
+  } else {
+    if (!indices || !Number.isInteger(indices.length) || !indices.length || indices.length % 3) throw new Error('Mesh indices require triangle triples.');
+    const iLen = indices.length;
+    if (iLen > 600000) throw new Error('Mesh indices must reference existing vertices and stay within the triangle budget.');
+    idx = new Uint32Array(iLen);
+    for (let i = 0; i < iLen; i++) {
+      const v = indices[i];
+      if (!Number.isInteger(v) || v < 0 || v >= vCount) throw new Error('Mesh indices must reference existing vertices and stay within the triangle budget.');
+      idx[i] = v;
+    }
+  }
+  for (let k = 0; k < idx.length; k += 3) {
+    const a = idx[k] * 3, b = idx[k + 1] * 3, c = idx[k + 2] * 3;
+    const x0 = p[b] - p[a], x1 = p[b + 1] - p[a + 1], x2 = p[b + 2] - p[a + 2];
+    const y0 = p[c] - p[a], y1 = p[c + 1] - p[a + 1], y2 = p[c + 2] - p[a + 2];
+    if (!(Math.hypot(x1 * y2 - x2 * y1, x2 * y0 - x0 * y2, x0 * y1 - x1 * y0) > 0)) throw new Error(`Mesh triangle ${k / 3} is degenerate.`);
+  }
+  return { positions: p, indices: idx };
 }
 
 function meshBreps(positions: Float64Array, indices: Uint32Array, open: boolean, diagnostics: AdaptedProjectionItem['diagnostics']): Brep[] {
@@ -205,11 +224,23 @@ export function trimmedSurfaceMesh(surface: Surface, trims: readonly ProjectionT
       }
     }
   }
-  const positions = Float64Array.from(uvPoints.flatMap(p => evaluate(p[0] === 0 ? domain.u[0] : p[0] === 1 ? domain.u[1] : domain.u[0] + p[0] * su, p[1] === 0 ? domain.v[0] : p[1] === 1 ? domain.v[1] : domain.v[0] + p[1] * sv)));
+  const positions = new Float64Array(uvPoints.length * 3);
+  const u0 = domain.u[0], u1 = domain.u[1], v0 = domain.v[0], v1 = domain.v[1];
+  for (let i = 0; i < uvPoints.length; i++) {
+    const pt = uvPoints[i];
+    const p3 = evaluate(pt[0] === 0 ? u0 : pt[0] === 1 ? u1 : u0 + pt[0] * su, pt[1] === 0 ? v0 : pt[1] === 1 ? v1 : v0 + pt[1] * sv);
+    const o = i * 3;
+    positions[o] = p3[0];
+    positions[o + 1] = p3[1];
+    positions[o + 2] = p3[2];
+  }
   const retained: number[] = [];
   for (let i = 0; i < triangles.length; i += 3) {
-    const [a, b, c] = triangles.slice(i, i + 3).map(k => k * 3), u = [positions[b] - positions[a], positions[b + 1] - positions[a + 1], positions[b + 2] - positions[a + 2]], v = [positions[c] - positions[a], positions[c + 1] - positions[a + 1], positions[c + 2] - positions[a + 2]];
-    if (Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) > 0) retained.push(triangles[i], triangles[i + 1], triangles[i + 2]);
+    const i0 = triangles[i], i1 = triangles[i + 1], i2 = triangles[i + 2];
+    const a = i0 * 3, b = i1 * 3, c = i2 * 3;
+    const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+    const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
+    if (Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) > 0) retained.push(i0, i1, i2);
   }
   if (triangles.length && !retained.length) throw new Error('The surface has no nondegenerate sampled area.');
   return { positions, indices: Uint32Array.from(retained), collapsedTriangles: (triangles.length - retained.length) / 3 };
