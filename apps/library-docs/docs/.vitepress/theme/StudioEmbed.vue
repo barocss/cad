@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { withBase } from 'vitepress';
 
 export interface StudioEmbedProps {
   preset?: 'nema17' | 'enclosure' | 'adapter';
@@ -25,6 +26,7 @@ const frameEl = ref<HTMLIFrameElement | null>(null);
 const mounted = ref(false);
 const ready = ref(false);
 const timedOut = ref(false);
+const useWebgl2Fallback = ref(false);
 const renderer = ref<'webgpu' | 'webgl2' | null>(null);
 const metrics = ref<{ volumeMm3: number | null; massG: number | null; boundsMm: [number, number, number] | null; health: string } | null>(null);
 const currentPreset = ref<'nema17' | 'enclosure' | 'adapter'>(props.preset);
@@ -38,22 +40,32 @@ const resolvedOrigin = computed(() => {
 });
 
 const iframeSrc = computed(() => {
-  const needsWebgl2 = typeof navigator !== 'undefined' && !('gpu' in navigator);
   const params = new URLSearchParams({
     mode: 'quickfit',
     preset: currentPreset.value,
     embed: '1',
     chrome: props.chrome,
   });
-  if (needsWebgl2) params.set('renderer', 'webgl2');
+  if (useWebgl2Fallback.value) params.set('renderer', 'webgl2');
   return `${resolvedOrigin.value}/?${params.toString()}`;
 });
 
 let readyTimer: ReturnType<typeof setTimeout> | null = null;
 let observer: IntersectionObserver | null = null;
 
-function activate() {
+async function detectWebGpuAdapter(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) return false;
+  try {
+    const adapter = await (navigator as any).gpu?.requestAdapter?.();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
+
+async function activate() {
   if (mounted.value) return;
+  useWebgl2Fallback.value = !(await detectWebGpuAdapter());
   mounted.value = true;
   timedOut.value = false;
   readyTimer = setTimeout(() => {
@@ -142,7 +154,7 @@ onBeforeUnmount(() => {
         allow="webgpu; clipboard-write"
       />
       <div v-if="!mounted || !ready" class="bc-embed-poster">
-        <img :src="props.poster" alt="BaroCSS CAD Studio preview poster" />
+        <img :src="withBase(props.poster)" alt="BaroCSS CAD Studio preview poster" />
         <div class="bc-embed-overlay">
           <button v-if="!mounted || timedOut" type="button" class="bc-embed-launch" @click="activate">
             {{ timedOut ? 'Retry Live 3D Studio' : 'Load Interactive 3D Studio' }}

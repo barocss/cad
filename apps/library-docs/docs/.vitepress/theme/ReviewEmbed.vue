@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { withBase } from 'vitepress';
 
 export interface ReviewEmbedProps {
   reviewOrigin?: string;
@@ -37,7 +38,7 @@ const iframeSrc = computed(() => `${resolvedOrigin.value}/?embed=1`);
         allow="webgpu"
       />
       <div v-else class="bc-review-poster">
-        <img :src="props.poster" alt="BaroCSS Review preview" />
+        <img :src="withBase(props.poster)" alt="BaroCSS Review preview" />
         <div class="bc-review-overlay">
           <button type="button" class="bc-review-btn" @click="mounted = true">
             Launch Live BaroCSS Review

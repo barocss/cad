@@ -75,7 +75,14 @@ const topNav: DefaultTheme.NavItem[] = [
   },
 ];
 
+const siteBase = (() => {
+  const raw = (process.env.VITEPRESS_BASE || '/').trim();
+  if (!raw || raw === '/') return '/';
+  return `/${raw.replace(/^\/+|\/+$/g, '')}/`;
+})();
+
 export default defineConfig({
+  base: siteBase,
   title: 'BaroCSS CAD',
   description: 'Cursor for Hardware: a pure-TypeScript B-rep CAD Studio, AI Copilot with 3D Spatial Pin, BaroCSS Review, and WebGPU kernel — zero WASM.',
   appearance: 'dark',
