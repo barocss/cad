@@ -63,8 +63,8 @@ const ALIGN_EDGE_LABELS: Readonly<Record<Axis, { min: string; max: string }>> = 
 
 function cleanDeg(deg: number): number {
   const nearest = Math.round(deg);
-  const v = Math.abs(deg - nearest) < 1e-7 ? nearest : deg;
-  return Math.abs(v) < 1e-9 ? 0 : v;
+  const v = Math.abs(deg - nearest) < 1e-12 ? nearest : deg;
+  return Math.abs(v) < 1e-12 ? 0 : v;
 }
 
 /** v turned right-handed about coordinate axis k by deg (multiples of 90° come out exact). */
@@ -87,19 +87,20 @@ export function turnOnto(from: readonly number[], to: readonly number[]): Arbitr
   }
   const lf = len([from[0], from[1], from[2]]), lt = len([to[0], to[1], to[2]]);
   if (lf < 1e-12 || lt < 1e-12) return null;
-  const axial = (v: readonly number[]) => v.slice(0, 3).filter(x => Math.abs(x) > 1e-6).length === 1
-    && v.slice(0, 3).every(x => Math.abs(x) < 1e-6 || Math.abs(Math.abs(x) - 1) < 1e-6);
-  if (axial(from) && axial(to)) {
-    const c = dot(from, to);
+  const u = unit([from[0], from[1], from[2]]), v = unit([to[0], to[1], to[2]]);
+  const axial = (w: readonly number[]) => w.filter(x => Math.abs(x) > 1e-12).length === 1
+    && w.every(x => Math.abs(x) <= 1e-12 || Math.abs(Math.abs(x) - 1) <= 1e-12);
+  if (axial(u) && axial(v)) {
+    const c = dot(u, v);
     if (c > 0.5) return 'none';
-    if (c < -0.5) return { axis: [0, 1, 2].find(k => Math.abs(from[k]) < 0.5) as 0 | 1 | 2, deg: 180 };
-    const ax = cross(from, to), k = [0, 1, 2].find(i => Math.abs(ax[i]) > 0.5) as 0 | 1 | 2;
+    if (c < -0.5) return { axis: [0, 1, 2].find(k => Math.abs(u[k]) < 0.5) as 0 | 1 | 2, deg: 180 };
+    const ax = cross(u, v), k = [0, 1, 2].find(i => Math.abs(ax[i]) > 0.5) as 0 | 1 | 2;
     return { axis: k, deg: ax[k] > 0 ? 90 : -90 };
   }
-  const u = unit([from[0], from[1], from[2]]), v = unit([to[0], to[1], to[2]]);
+  const rawCr = cross(u, v), s = len(rawCr);
   const c = Math.max(-1, Math.min(1, dot(u, v)));
-  if (c >= 1 - 1e-9) return 'none';
-  if (c <= -1 + 1e-9) {
+  if (s <= 1e-12) {
+    if (c >= 0) return 'none';
     const ref: V3 = Math.abs(u[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
     const axis = unit(cross(u, ref));
     const matrix = axisAngle(axis, Math.PI);
@@ -111,8 +112,12 @@ export function turnOnto(from: readonly number[], to: readonly number[]): Arbitr
       steps: rotationMatrixToSteps(matrix),
     };
   }
-  const cr = cross(u, v), s = len(cr);
-  const axis: V3 = [cr[0] / s, cr[1] / s, cr[2] / s];
+  // Remove roundoff drift along `u` so near-180° Rodrigues matrices do not amplify `axis · u`.
+  const orthoCr = sub(rawCr, scale(u, dot(rawCr, u)));
+  const orthoLen = len(orthoCr);
+  const axis: V3 = orthoLen > 1e-15
+    ? [orthoCr[0] / orthoLen, orthoCr[1] / orthoLen, orthoCr[2] / orthoLen]
+    : [rawCr[0] / s, rawCr[1] / s, rawCr[2] / s];
   const rad = Math.atan2(s, c);
   const half = rad / 2, sh = Math.sin(half);
   const matrix = axisAngle(axis, rad);
@@ -728,11 +733,11 @@ export const alignCommand: Command = {
         ...(Math.abs(spinDeg) > 1e-9 ? { spinDeg } : {}),
       });
     }
-    const { min, max } = body.mesh.bounds, pivot = [0, 1, 2].map(k => r6((min[k] + max[k]) / 2)) as V3;
+    const { min, max } = body.mesh.bounds, pivot = [0, 1, 2].map(k => cleanCoord((min[k] + max[k]) / 2)) as V3;
     let parent = refOf(body), doc = ctx.doc, delta: V3;
     if (!s) {
       // Whole body down (or up) onto the floor (with signed gap).
-      delta = [0, 0, r6(gap - min[2])];
+      delta = [0, 0, cleanCoord(gap - min[2])];
     } else {
       if (!t) throw refusal('ALIGN_PICK', 'Click a planar, cylindrical, or conical face of another body to align onto (or choose the floor).');
       const want: V3 = orientation === 'coplanar' ? t.dir : [-t.dir[0], -t.dir[1], -t.dir[2]];
@@ -751,20 +756,20 @@ export const alignCommand: Command = {
       if (s.kind !== 'plane' && t.kind !== 'plane' && v.target === 'face') {
         // Coaxial / concentric alignment between cylindrical/conical faces.
         if (v.align === 'centre') {
-          delta = add(diff, scale(n, gap)).map(r6) as V3;
+          delta = add(diff, scale(n, gap)).map(cleanCoord) as V3;
         } else {
           const perp = sub(diff, scale(n, dot(diff, n)));
-          delta = add(perp, scale(n, gap)).map(r6) as V3;
+          delta = add(perp, scale(n, gap)).map(cleanCoord) as V3;
         }
       } else if (v.align === 'centre' && v.target === 'face') {
-        delta = add(diff, scale(n, gap)).map(r6) as V3;
+        delta = add(diff, scale(n, gap)).map(cleanCoord) as V3;
       } else {
         const along = dot(diff, n) + gap;
-        delta = scale(n, along).map(r6) as V3;
+        delta = scale(n, along).map(cleanCoord) as V3;
       }
     }
-    if (delta.every(x => Math.abs(x) <= 1e-6) && doc === ctx.doc) throw refusal('NO_CHANGE', 'It is already there.');
-    return delta.every(x => Math.abs(x) <= 1e-6) ? doc : withNode(doc, { kind: 'translate', parent, offset: delta });
+    if (doc === ctx.doc && delta.every(x => Math.abs(x) <= 1e-6)) throw refusal('NO_CHANGE', 'It is already there.');
+    return delta.every(x => Math.abs(x) <= 1e-9) ? doc : withNode(doc, { kind: 'translate', parent, offset: delta });
   },
 };
 
