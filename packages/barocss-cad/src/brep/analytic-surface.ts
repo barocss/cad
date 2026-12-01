@@ -56,8 +56,27 @@ export const arcAt = (k: Extract<Curve3, { kind: 'arc' }>, phi: number): P3 => a
 
 const _paramD1 = new Float64Array(9), _paramP0 = new Float64Array(3), _paramP1 = new Float64Array(3), _paramP2 = new Float64Array(3);
 const _normD1 = new Float64Array(9), _normP0 = new Float64Array(3), _normP1 = new Float64Array(3), _normP2 = new Float64Array(3);
-const _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
+const _extD1 = new Float64Array(9), _extP0 = new Float64Array(3), _extP1 = new Float64Array(3), _extP2 = new Float64Array(3);
 const _lenP0 = new Float64Array(3), _lenP1 = new Float64Array(3);
+const packedGridCache = new WeakMap<Nurbs, Float64Array>();
+function packedGridOf(s: Nurbs): Float64Array {
+  let buf = packedGridCache.get(s);
+  if (buf) return buf;
+  const grid = s.grid;
+  let count = 0;
+  for (let i = 0; i < grid.length; i++) if (!grid[i].pole) count++;
+  buf = new Float64Array(count * 5);
+  let o = 0;
+  for (let i = 0; i < grid.length; i++) {
+    const g = grid[i];
+    if (g.pole) continue;
+    buf[o] = g.p[0]; buf[o + 1] = g.p[1];
+    buf[o + 2] = g.x[0]; buf[o + 3] = g.x[1]; buf[o + 4] = g.x[2];
+    o += 5;
+  }
+  packedGridCache.set(s, buf);
+  return buf;
+}
 
 function evalNurbsFD(
   s: Nurbs, a: number, b: number, h: number,
@@ -136,11 +155,17 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
   const x0 = x[0], x1 = x[1], x2 = x[2];
   const u0 = s.U[0], u1 = s.U[1], v0 = s.V[0], v1 = s.V[1];
   const tolU = 1e-14 * (u1 - u0), tolV = 1e-14 * (v1 - v0);
+  const acceptDist = 1e-9 * s.size;
   const evInto = s.evInto;
-  const newton = (start: XY): XY => {
-    let a = start[0], b = start[1];
+  const d1Into = s.d1Into;
+  let lastDist = Infinity;
+  const newton = (startA: number, startB: number): XY => {
+    let a = startA, b = startB;
+    lastDist = Infinity;
     for (let it = 0; it < 30; it++) {
-      evalNurbsFD(s, a, b, 1e-7, _paramD1, _paramP0, _paramP1, _paramP2);
+      if (!d1Into || !d1Into(a, b, _paramD1)) {
+        evalNurbsFD(s, a, b, 1e-7, _paramD1, _paramP0, _paramP1, _paramP2);
+      }
       const rx = x0 - _paramD1[0], ry = x1 - _paramD1[1], rz = x2 - _paramD1[2];
       const sux = _paramD1[3], suy = _paramD1[4], suz = _paramD1[5];
       const svx = _paramD1[6], svy = _paramD1[7], svz = _paramD1[8];
@@ -150,10 +175,20 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
       const r1 = rx * sux + ry * suy + rz * suz;
       const r2 = rx * svx + ry * svy + rz * svz;
       const det = g11 * g22 - g12 * g12;
-      if (!(Math.abs(det) > 1e-300)) break;
+      if (!(Math.abs(det) > 1e-300)) { lastDist = Math.hypot(rx, ry, rz); break; }
       const da = (r1 * g22 - r2 * g12) / det, db = (g11 * r2 - g12 * r1) / det;
-      a = Math.min(u1, Math.max(u0, a + da)); b = Math.min(v1, Math.max(v0, b + db));
-      if (Math.abs(da) < tolU && Math.abs(db) < tolV) break;
+      const na = Math.min(u1, Math.max(u0, a + da)), nb = Math.min(v1, Math.max(v0, b + db));
+      const unchanged = na === a && nb === b;
+      a = na; b = nb;
+      if (Math.abs(da) < tolU && Math.abs(db) < tolV) {
+        if (unchanged) {
+          lastDist = Math.hypot(rx, ry, rz);
+        } else {
+          const d0 = Math.hypot(rx, ry, rz);
+          if (d0 <= 0.5 * acceptDist) lastDist = d0;
+        }
+        break;
+      }
     }
     return [a, b];
   };
@@ -163,25 +198,35 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
     return Math.hypot(q[0] - x0, q[1] - x1, q[2] - x2);
   };
   const from = hint ?? s.last;
-  let p = newton(from.p);
-  const dp = near(p);
-  if (dp > 1e-9 * s.size) {
+  let p = newton(from.p[0], from.p[1]);
+  const dp = lastDist <= acceptDist ? lastDist : near(p);
+  if (dp > acceptDist) {
     // (Grid points at a pole are skipped: their free parameter is arbitrary.)
-    const grid = s.grid;
-    let best = grid[0], d = Infinity;
-    for (let i = 0; i < grid.length; i++) {
-      const g = grid[i];
-      if (g.pole) continue;
-      const dx = g.x[0] - x0, dy = g.x[1] - x1, dz = g.x[2] - x2;
-      const e = dx * dx + dy * dy + dz * dz;
-      if (e < d) { d = e; best = g; }
+    const buf = packedGridOf(s);
+    if (buf.length > 0) {
+      let bestU = buf[0], bestV = buf[1], d = Infinity;
+      for (let i = 0; i < buf.length; i += 5) {
+        const dx = buf[i + 2] - x0, dy = buf[i + 3] - x1, dz = buf[i + 4] - x2;
+        const e = dx * dx + dy * dy + dz * dz;
+        if (e < d) { d = e; bestU = buf[i]; bestV = buf[i + 1]; }
+      }
+      const q = newton(bestU, bestV);
+      const dq = lastDist < dp ? lastDist : near(q);
+      if (dq < dp) p = q;
     }
-    const q = newton(best.p); if (near(q) < dp) p = q;
   }
   from.p = p; if (hint) s.last.p = p;
   return p;
 }
 export const nurbsNormal = (s: Nurbs, p: XY): P3 => {
+  const d1Into = s.d1Into;
+  if (d1Into && d1Into(p[0], p[1], _normD1)) {
+    const sux = _normD1[3], suy = _normD1[4], suz = _normD1[5];
+    const svx = _normD1[6], svy = _normD1[7], svz = _normD1[8];
+    const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
+    const l = Math.hypot(nx, ny, nz);
+    if (l > 1e-20) return [nx / l, ny / l, nz / l];
+  }
   evalNurbsFD(s, p[0], p[1], 1e-6, _normD1, _normP0, _normP1, _normP2);
   const sux = _normD1[3], suy = _normD1[4], suz = _normD1[5];
   const svx = _normD1[6], svy = _normD1[7], svz = _normD1[8];
@@ -228,7 +273,16 @@ export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   if (s.kind !== 'nurbs') return to3(f, p);
   const u = p[0] / s.ku, v = p[1] / s.kv, cu = Math.min(s.U[1], Math.max(s.U[0], u)), cv = Math.min(s.V[1], Math.max(s.V[0], v));
   if (cu === u && cv === v) return s.ev(cu, cv);
-  const h = 1e-7, du = u - cu, dv = v - cv;
+  const du = u - cu, dv = v - cv;
+  const d1Into = s.d1Into;
+  if (d1Into && d1Into(cu, cv, _extD1)) {
+    return [
+      _extD1[0] + _extD1[3] * du + _extD1[6] * dv,
+      _extD1[1] + _extD1[4] * du + _extD1[7] * dv,
+      _extD1[2] + _extD1[5] * du + _extD1[8] * dv,
+    ];
+  }
+  const h = 1e-7;
   const evInto = s.evInto;
   if (evInto) {
     // When du !== 0, evaluate (ia, cv) before (cu, cv) so (cu, cv) hits cached cv and any subsequent (cu, ib) hits cached cu.
