@@ -83,6 +83,7 @@ import { ProposalBrowser } from './ui/ProposalBrowser';
 import { FloatingProposalBar } from './ui/FloatingProposalBar';
 import { SpatialPinPrompt } from './ui/SpatialPinPrompt';
 import { useSpatialPinPrompt } from './app/useSpatialPinPrompt';
+import { useFeatureDiagnostic } from './app/useFeatureDiagnostic';
 import type { ChatOutboxMessage } from './ui/ChatPanel';
 import { DeleteDependentsDialog } from './ui/DeleteDependentsDialog';
 import { useFeatureHistory } from './state/useFeatureHistory';
@@ -1942,7 +1943,7 @@ export function App() {
             alignPreview: historyAlign, oppositeRadiusPreview, readAlignTargets: readAlignHistoryTargets,
             draftFaceReplacement: heldDraftFace.available ? heldDraftFace : undefined,
             shellFaceReplacement, edgeReplacement,
-            onDraft: reportNodeEditorDraft, pending: parameterEdit?.kind === 'direct',
+            onDraft: reportNodeEditorDraft, onAskAiRepair: resolved => featureDiagnostic.askAi(resolved), pending: parameterEdit?.kind === 'direct',
             onDelete: opener => deleteNode(editNode, opener), onClose: () => closeHistoryEditor(() => {
               heldDraftFace.cancel();
               shellFaceEditor.cancel();
@@ -1960,10 +1961,25 @@ export function App() {
     pending: commandApply,
     onNotice: setToast,
   });
+  const featureDiagnostic = useFeatureDiagnostic({
+    activeStore,
+    doc,
+    bodies,
+    disabled: drawing || rendering,
+    onChangeHudValue: changeHudValue,
+    onSelect: setSelection,
+    onOpenChat: () => setChat(true),
+    onSendOutbox: setChatOutbox,
+    onNotice: message => setToast({ title: message, hint: '', detail: '' }),
+  });
   const hud = active && <Hud filletEndpoints={filletEndpointLocations} store={activeStore} onChange={changeHudValue} onFilletType={changeFillet} onRemoveFilletEdge={removeFilletEdge} onLocateFilletEdge={locateFilletEdge}
     onRadiusMode={mode => { const a = activeStore.get(); if (a?.fillet) changeFillet(a.fillet.type, mode); }}
     onFramePreview={owner => { if (activeStore.get() === owner && owner.preview === 'ok') viewport.current?.fit(); }}
-    onFile={uploadFont} onHoleOptions={applyHoleOptions} onApply={applyHud} onCancel={cancel} />;
+    onFile={uploadFont} onHoleOptions={applyHoleOptions} onApply={applyHud} onCancel={cancel}
+    errorDiagnostic={featureDiagnostic.inlineDiagnostic}
+    onApplySafeRepair={featureDiagnostic.applySafeRepair}
+    onAskAiRepair={featureDiagnostic.askAi}
+    onFocusDiagnosticEntity={featureDiagnostic.focusEntity} />;
   const aiRuntime = useAiRuntime();
   const [quickstartDismissed, setQuickstartDismissed] = useState(false);
   const [surfacedParams, setSurfacedParams] = useState<string[]>([]);
@@ -2179,7 +2195,7 @@ export function App() {
         poses={{ poseStore, explodeStore, jointTree, bodies: drawnBodies, instancesPlaced: viewportPlacements, cpuInstanceSection }} liveSection={sectionLiveView}
         display={viewDisplay.viewport} onBackend={setViewBackend}
         modelUnavailable={modelUnavailable} bodies={cageInputActive ? cageEd.shown(shownBodies) : viewBodies} modelSelection={modelSelection}
-        ghost={sketchGhost} sketch={sketch} curvatureComb={directCurvature.overlay ?? edgeInspection.comb} continuityLocation={edgeInspection.location} filletEndpoints={displayedFilletEndpoints} filletPickedEdgeHighlight={filletPickedEdgeHighlight} constraintInspection={constraintInspection} regions={regions} threads={threads} profiles={active ? [] : profiles}
+        ghost={sketchGhost} sketch={sketch} curvatureComb={directCurvature.overlay ?? edgeInspection.comb} continuityLocation={edgeInspection.location} errorDiagnostic={featureDiagnostic.viewportDiagnostic} errorDiagnosticActions={featureDiagnostic.viewportActions} filletEndpoints={displayedFilletEndpoints} filletPickedEdgeHighlight={filletPickedEdgeHighlight} constraintInspection={constraintInspection} regions={regions} threads={threads} profiles={active ? [] : profiles}
         gizmo={cageInputActive ? cageEd.gizmo : routeGizmo ?? gizmo ?? (distanceMatePreview && ghost?.after && placedPreviewEnabled ? null : instGizmo) ?? poleEditor.gizmo} cage={cageInputActive ? cageEd.overlay : null} onPickCage={cageInputActive ? cageEd.onPick : undefined} tool={skel.tool}
         handles={sectionDrag.length ? sectionDrag : handles} instancePreview={instancePreview} contactLinks={contactShown && motionContact ? motionContact.links : undefined}
         render={rendering ? render : null} analysis={rendering ? null : viewAnalysis}

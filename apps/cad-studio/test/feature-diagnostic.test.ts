@@ -1,0 +1,274 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
+import { rectanglePart, withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import {
+  applyDiagnosticSafeRepairToNode,
+  buildDiagnosticAiHandoff,
+  isKernelDiagnostic,
+  resolveFeatureDiagnostic,
+  selectionFromDiagnostic,
+  type KernelDiagnostic,
+} from '../src/app/featureDiagnostic';
+import type { FeatureFailure } from '../src/app/failedFeature';
+import {
+  computeCalloutPosition,
+  ErrorDiagnosticCallout,
+  ErrorDiagnosticSvgOverlay,
+} from '../src/viewport/ErrorDiagnosticOverlay';
+import { FeatureFailureNotice } from '../src/ui/FeatureFailureNotice';
+
+test('consumes native #907 KernelDiagnostic for Shell wall collapse, locates 3D face, and repairs deterministically', () => {
+  const plate = rectanglePart(20, 12, 8);
+  const ev = evaluateDoc(plate, 1);
+  assert.ok(ev.ok);
+
+  const native: KernelDiagnostic = {
+    diagnosticCode: 'SHELL_WALL_COLLAPSE',
+    entityIds: ['n1.side0'],
+    measured: 6.5,
+    limit: 2.8,
+    unit: 'mm',
+    recoveryHint: 'Reduce wall thickness below 2.8 mm to keep a valid inner cavity.',
+  };
+  assert.equal(isKernelDiagnostic(native), true);
+
+  const error = {
+    title: 'Shell wall collapses the cavity',
+    hint: 'Enter a smaller wall thickness.',
+    detail: '[SHELL_WALL_COLLAPSE] Shell 6.5 mm collapses cavity at n1.side0',
+    code: 'SHELL_WALL_COLLAPSE',
+    failedFeature: 'Shell (n2)',
+    diagnostic: native,
+  } as FeatureFailure;
+
+  const resolved = resolveFeatureDiagnostic({
+    error,
+    bodies: ev.bodies,
+    doc: plate,
+    commandId: 'shell',
+    values: { t: 6.5 },
+  });
+
+  assert.equal(resolved.family, 'shell');
+  assert.equal(resolved.diagnostic.diagnosticCode, 'SHELL_WALL_COLLAPSE');
+  assert.equal(resolved.entities.length, 1);
+  assert.equal(resolved.entities[0].id, 'n1.side0');
+  assert.equal(resolved.entities[0].kind, 'face');
+  assert.ok(resolved.entities[0].faceRef, 'resolved exact faceRef on body');
+  assert.ok((resolved.entities[0].segments?.length ?? 0) > 0, 'resolved face boundary edge segments for 3D highlight');
+  assert.ok(resolved.anchorPoint, 'computed 3D anchor point from offending face centroid');
+  assert.match(resolved.summary, /Shell 6\.5 mm.*n1\.side0.*safe max: 2\.8 mm/);
+
+  assert.ok(resolved.safeRepair);
+  assert.equal(resolved.safeRepair.fieldKey, 't');
+  assert.equal(resolved.safeRepair.value, 2.8);
+  assert.equal(resolved.safeRepair.label, 'Apply safe value (2.8 mm)');
+  assert.equal(resolved.safeRepair.source, 'kernel-diagnostic');
+
+  // Verify applying the deterministic safe-limit repair to a failing Shell node yields a valid evaluated B-Rep solid.
+  const failingDoc: StudioDoc = withNode(plate, { kind: 'shell', parent: { node: 1, side: 'solid' }, open: ['n1.top'], thickness: 6.5 });
+  const failingEval = evaluateDoc(failingDoc, 2);
+  assert.equal(failingEval.ok, false, '6.5 mm shell on 12 mm wide plate collapses cavity');
+
+  const repairedNode = applyDiagnosticSafeRepairToNode(failingDoc.nodes[2], resolved.safeRepair);
+  assert.ok(repairedNode && repairedNode.kind === 'shell');
+  assert.equal(repairedNode.thickness, 2.8);
+  const repairedDoc: StudioDoc = { ...failingDoc, nodes: [...failingDoc.nodes.slice(0, 2), repairedNode] };
+  const repairedEval = evaluateDoc(repairedDoc, 3);
+  assert.equal(repairedEval.ok, true, 'repaired 2.8 mm shell evaluates to a valid solid');
+});
+
+test('covers top refusal families: Fillet radius overflow, Draft angle limit, Sew 3D gap location, and Frame butt-joint', () => {
+  const plate = rectanglePart(20, 12, 8);
+  const ev = evaluateDoc(plate, 1);
+  assert.ok(ev.ok);
+
+  // 1. Fillet radius overflow -> resolves edge segment & safe max radius
+  const filletRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'Fillet radius exceeds adjacent face',
+      hint: 'Use a smaller fillet radius.',
+      detail: '[RADIUS_EXCEEDS_FACE] edge n1.side0|n1.top: 6 mm exceeds max 3.5 mm',
+      code: 'RADIUS_EXCEEDS_FACE',
+    },
+    bodies: ev.bodies,
+    commandId: 'fillet',
+    values: { r: 6 },
+  });
+  assert.equal(filletRes.family, 'fillet');
+  assert.equal(filletRes.entities[0]?.kind, 'edge');
+  assert.ok(filletRes.entities[0]?.edgeRef);
+  assert.equal(filletRes.safeRepair?.fieldKey, 'r');
+  assert.equal(filletRes.safeRepair?.value, 3.5);
+
+  const failingFillet = withNode(plate, { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], radius: 6 });
+  const patchedFillet = applyDiagnosticSafeRepairToNode(failingFillet.nodes[2], filletRes.safeRepair!);
+  assert.ok(patchedFillet && patchedFillet.kind === 'fillet' && patchedFillet.radius === 3.5);
+  assert.equal(evaluateDoc({ ...failingFillet, nodes: [...failingFillet.nodes.slice(0, 2), patchedFillet] }, 4).ok, true);
+
+  // 2. Draft angle crossing -> safe degree repair
+  const draftRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'Draft needs a nonzero angle below 45°',
+      hint: 'Enter an angle below 45°.',
+      detail: '[DRAFT_ANGLE] angle 48 deg exceeds limit on n1.side1',
+      code: 'DRAFT_ANGLE',
+    },
+    bodies: ev.bodies,
+    commandId: 'draft',
+    values: { deg: 48 },
+  });
+  assert.equal(draftRes.family, 'draft');
+  assert.equal(draftRes.safeRepair?.fieldKey, 'deg');
+  assert.equal(draftRes.safeRepair?.unit, 'deg');
+  assert.ok(draftRes.safeRepair && draftRes.safeRepair.value < 45 && draftRes.safeRepair.value > 0);
+
+  // 3. Sew open gap -> parses exact 3D gap coordinate and anchors callout there (structural AI handoff)
+  const sewRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'Sew left an open gap',
+      hint: 'Close the gap or increase sew tolerance.',
+      detail: '[SEW_OPEN_GAP] Sew gap of 0.42 mm between faces at (10.5, 6.0, 8.0)',
+      code: 'SEW_OPEN_GAP',
+    },
+    bodies: ev.bodies,
+    commandId: 'sew',
+  });
+  assert.equal(sewRes.family, 'sew');
+  assert.deepEqual(sewRes.anchorPoint, [10.5, 6.0, 8.0]);
+  assert.equal(sewRes.diagnostic.measured, 0.42);
+  assert.match(sewRes.summary, /Sew 0\.42 mm gap at \(10\.5, 6, 8\) mm/);
+
+  // 4. Frame butt-joint / weld bead refusal -> structured diagnostic for AI handoff
+  const frameRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'The bead’s seam is not flat',
+      hint: 'A coped or envelope-trimmed end meets its member along a curve.',
+      detail: '[BEAD_SEAM_NOT_PLANAR] butt-joint seam on b1 is non-planar',
+      code: 'BEAD_SEAM_NOT_PLANAR',
+    },
+    bodies: ev.bodies,
+    commandId: 'frame',
+  });
+  assert.equal(frameRes.family, 'frame');
+  assert.equal(frameRes.diagnostic.diagnosticCode, 'BEAD_SEAM_NOT_PLANAR');
+  assert.equal(frameRes.entities[0]?.id, 'b1');
+});
+
+test('builds structured AI Chat handoff payload with KernelDiagnostic JSON, offending selection, and viewport snapshot', () => {
+  const plate = rectanglePart(20, 12, 8);
+  const ev = evaluateDoc(plate, 1);
+  assert.ok(ev.ok);
+
+  const resolved = resolveFeatureDiagnostic({
+    error: {
+      title: 'Shell wall collapses the cavity',
+      hint: 'Reduce thickness.',
+      detail: '[SHELL_WALL_COLLAPSE] Shell 5 mm collapses at n1.side0',
+      code: 'SHELL_WALL_COLLAPSE',
+      failedFeature: 'Shell (n2)',
+      diagnostic: {
+        diagnosticCode: 'SHELL_WALL_COLLAPSE',
+        entityIds: ['n1.side0'],
+        measured: 5,
+        limit: 2.8,
+        unit: 'mm',
+      },
+    } as FeatureFailure,
+    bodies: ev.bodies,
+    commandId: 'shell',
+    values: { t: 5 },
+  });
+
+  const sel = selectionFromDiagnostic(resolved);
+  assert.ok(sel && sel.faces.length === 1);
+
+  const outbox = buildDiagnosticAiHandoff(resolved);
+  assert.equal(outbox.includeViewport, true);
+  assert.deepEqual(outbox.chips, [{ kind: 'face', name: 'n1.side0' }]);
+  assert.match(outbox.text, /\[KernelDiagnostic\]/);
+  const jsonPart = outbox.text.split('[KernelDiagnostic]\n')[1];
+  const parsed = JSON.parse(jsonPart);
+  assert.equal(parsed.diagnosticCode, 'SHELL_WALL_COLLAPSE');
+  assert.deepEqual(parsed.entityIds, ['n1.side0']);
+  assert.equal(parsed.measured, 5);
+  assert.equal(parsed.limit, 2.8);
+});
+
+test('ErrorDiagnosticSvgOverlay, ErrorDiagnosticCallout, and FeatureFailureNotice render structured diagnostics and 1-click repair controls', () => {
+  const plate = rectanglePart(20, 12, 8);
+  const ev = evaluateDoc(plate, 1);
+  assert.ok(ev.ok);
+
+  const resolved = resolveFeatureDiagnostic({
+    error: {
+      title: 'Shell wall collapses the cavity',
+      hint: 'Reduce wall thickness.',
+      detail: '[SHELL_WALL_COLLAPSE] Shell 4.0 mm leaves 0 mm cavity at n1.side0',
+      code: 'SHELL_WALL_COLLAPSE',
+      failedFeature: 'Shell (n2)',
+      diagnostic: {
+        diagnosticCode: 'SHELL_WALL_COLLAPSE',
+        entityIds: ['n1.side0'],
+        measured: 4,
+        limit: 2.8,
+        unit: 'mm',
+      },
+    } as FeatureFailure,
+    bodies: ev.bodies,
+    commandId: 'shell',
+    values: { t: 4 },
+  });
+
+  const pos = computeCalloutPosition([120, 140], 1000, 700);
+  assert.ok(pos.left >= 16 && pos.left <= 1000 - 310 - 16);
+  assert.ok(pos.top >= 56 && pos.top <= 700 - 148 - 16);
+
+  const svgMarkup = renderToStaticMarkup(
+    createElement(
+      'svg',
+      null,
+      createElement(ErrorDiagnosticSvgOverlay, {
+        resolved,
+        projectSegment: (a, b) => [[a[0] * 10 + 100, a[1] * 10 + 100], [b[0] * 10 + 100, b[1] * 10 + 100]],
+        projectPoint: p => [p[0] * 10 + 100, p[1] * 10 + 100],
+        calloutAnchor: pos.leaderTarget,
+      }),
+    ),
+  );
+  assert.match(svgMarkup, /data-error-diagnostic-code="SHELL_WALL_COLLAPSE"/);
+  assert.match(svgMarkup, /data-error-entity="n1\.side0"/);
+  assert.match(svgMarkup, /error-diag-beacon-pulse/);
+  assert.match(svgMarkup, /error-diag-edge-stroke/);
+
+  const calloutMarkup = renderToStaticMarkup(
+    createElement(ErrorDiagnosticCallout, {
+      resolved,
+      position: { left: pos.left, top: pos.top },
+      onApplySafeRepair: () => {},
+      onAskAi: () => {},
+      onDismiss: () => {},
+    }),
+  );
+  assert.match(calloutMarkup, /SHELL_WALL_COLLAPSE/);
+  assert.match(calloutMarkup, /Apply safe value \(2\.8 mm\)/);
+  assert.match(calloutMarkup, /Ask AI to fix/);
+  assert.match(calloutMarkup, /n1\.side0/);
+  assert.match(calloutMarkup, /Kernel detail/);
+
+  const noticeMarkup = renderToStaticMarkup(
+    createElement(FeatureFailureNotice, {
+      error: resolved.failure,
+      diagnostic: resolved,
+      onApplySafeRepair: () => {},
+      onAskAi: () => {},
+    }),
+  );
+  assert.match(noticeMarkup, /data-diagnostic-code="SHELL_WALL_COLLAPSE"/);
+  assert.match(noticeMarkup, /Apply safe value \(2\.8 mm\)/);
+  assert.match(noticeMarkup, /Ask AI to fix/);
+  assert.match(noticeMarkup, /Kernel detail/);
+});

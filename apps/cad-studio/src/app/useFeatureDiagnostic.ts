@@ -1,0 +1,143 @@
+// React state bridge for 3D error entity highlight, anchored diagnostic callout,
+// 1-click zero-token safe-limit repair, and 1-click AI Chat repair handoff (#930).
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Selection, Values } from '@barocss/cad-model/app/commands';
+import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { Active } from './commandState';
+import type { FeatureFailure } from './failedFeature';
+import type { ValueStore } from '../state/valueStore';
+import type { ChatOutboxMessage } from '../ui/ChatPanel';
+import {
+  buildDiagnosticAiHandoff,
+  resolveFeatureDiagnostic,
+  selectionFromDiagnostic,
+  type ResolvedDiagnosticEntity,
+  type ResolvedFeatureDiagnostic,
+  type SafeLimitRepair,
+} from './featureDiagnostic';
+
+export interface UseFeatureDiagnosticOptions {
+  activeStore: ValueStore<Active | null>;
+  doc: StudioDoc;
+  bodies: readonly BodyResult[];
+  disabled: boolean;
+  onChangeHudValue(key: string, value: number | string, owner?: Active): void;
+  onSelect(selection: Selection): void;
+  onOpenChat(): void;
+  onSendOutbox(message: ChatOutboxMessage): void;
+  onNotice(message: string): void;
+}
+
+interface CapturedHudError {
+  readonly error: FeatureFailure;
+  readonly commandId: string;
+  readonly values: Values;
+  readonly selection: Selection;
+  readonly owner: Active;
+}
+
+export function useFeatureDiagnostic({
+  activeStore,
+  doc,
+  bodies,
+  disabled,
+  onChangeHudValue,
+  onSelect,
+  onOpenChat,
+  onSendOutbox,
+  onNotice,
+}: UseFeatureDiagnosticOptions) {
+  const [hudError, setHudError] = useState<CapturedHudError | null>(null);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      const a = activeStore.get();
+      const next: CapturedHudError | null = a?.preview === 'error' && a.error
+        ? { error: a.error, commandId: a.cmd.id, values: a.values, selection: a.ctx.selection, owner: a }
+        : null;
+      setHudError(prev => {
+        if (!prev && !next) return prev;
+        if (prev && next && prev.error === next.error && prev.commandId === next.commandId && prev.values === next.values) {
+          return prev;
+        }
+        return next;
+      });
+    };
+    sync();
+    return activeStore.subscribe(sync);
+  }, [activeStore]);
+
+  const errorKey = hudError
+    ? `${hudError.commandId}:${hudError.error.code ?? ''}:${hudError.error.detail}:${hudError.error.title}`
+    : null;
+
+  useEffect(() => {
+    if (!errorKey) setDismissedKey(null);
+  }, [errorKey]);
+
+  const inlineDiagnostic = useMemo<ResolvedFeatureDiagnostic | null>(() => {
+    if (!hudError) return null;
+    return resolveFeatureDiagnostic({
+      error: hudError.error,
+      bodies,
+      doc,
+      selection: hudError.selection,
+      commandId: hudError.commandId,
+      values: hudError.values,
+      origin: 'hud',
+    });
+  }, [hudError, bodies, doc]);
+
+  const viewportDiagnostic = useMemo<ResolvedFeatureDiagnostic | null>(() => {
+    if (disabled || !inlineDiagnostic) return null;
+    if (errorKey && dismissedKey === errorKey) return null;
+    return inlineDiagnostic;
+  }, [disabled, inlineDiagnostic, errorKey, dismissedKey]);
+
+  const dismiss = useCallback(() => {
+    if (errorKey) setDismissedKey(errorKey);
+  }, [errorKey]);
+
+  const applySafeRepair = useCallback((repair: SafeLimitRepair) => {
+    const owner = activeStore.get();
+    if (!owner) return;
+    onChangeHudValue(repair.fieldKey, repair.value, owner);
+    onNotice(`Applied safe value (${repair.value}${repair.unit === 'deg' ? '°' : ` ${repair.unit}`}) to ${owner.cmd.label}.`);
+  }, [activeStore, onChangeHudValue, onNotice]);
+
+  const focusEntity = useCallback((entity: ResolvedDiagnosticEntity) => {
+    if (entity.faceRef) {
+      onSelect({ faces: [entity.faceRef], edges: [], bodies: [] });
+    } else if (entity.edgeRef) {
+      onSelect({ faces: [], edges: [entity.edgeRef], bodies: [] });
+    } else if (entity.bodyIndex !== undefined) {
+      onSelect({ faces: [], edges: [], bodies: [entity.bodyIndex] });
+    }
+  }, [onSelect]);
+
+  const askAi = useCallback((resolved: ResolvedFeatureDiagnostic) => {
+    const sel = selectionFromDiagnostic(resolved);
+    if (sel) onSelect(sel);
+    onOpenChat();
+    onSendOutbox(buildDiagnosticAiHandoff(resolved));
+  }, [onSelect, onOpenChat, onSendOutbox]);
+
+  const viewportActions = useMemo(() => ({
+    onApplySafeRepair: applySafeRepair,
+    onAskAi: askAi,
+    onFocusEntity: focusEntity,
+    onDismiss: dismiss,
+  }), [applySafeRepair, askAi, focusEntity, dismiss]);
+
+  return {
+    inlineDiagnostic,
+    viewportDiagnostic,
+    viewportActions,
+    applySafeRepair,
+    askAi,
+    focusEntity,
+    dismiss,
+  };
+}
