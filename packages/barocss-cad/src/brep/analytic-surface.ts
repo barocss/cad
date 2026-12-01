@@ -86,15 +86,27 @@ export function nurbsOf(S: Surface, sense: 1 | -1): Nurbs {
   const tmp = new Float64Array(3);
   const at = (u: number, v: number): P3 => { evInto(u, v, tmp); return [tmp[0], tmp[1], tmp[2]]; };
   let Lu = 0, Lv = 0;
+  const uSpan = U[1] - U[0], vSpan = V[1] - V[0];
   for (let i = 0; i < 8; i++) {
-    const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
+    const b = V[0] + vSpan * (i + 0.5) / 8;
+    evInto(U[0], b, _lenP1);
+    let px = _lenP1[0], py = _lenP1[1], pz = _lenP1[2];
     for (let k = 0; k < 8; k++) {
-      evInto(k === 7 ? U[1] : U[0] + (U[1] - U[0]) * (k + 1) / 8, b, _lenP0);
-      evInto(U[0] + (U[1] - U[0]) * k / 8, b, _lenP1);
-      Lu += Math.hypot(_lenP0[0] - _lenP1[0], _lenP0[1] - _lenP1[1], _lenP0[2] - _lenP1[2]) / 8;
-      evInto(a, k === 7 ? V[1] : V[0] + (V[1] - V[0]) * (k + 1) / 8, _lenP0);
-      evInto(a, V[0] + (V[1] - V[0]) * k / 8, _lenP1);
-      Lv += Math.hypot(_lenP0[0] - _lenP1[0], _lenP0[1] - _lenP1[1], _lenP0[2] - _lenP1[2]) / 8;
+      evInto(k === 7 ? U[1] : U[0] + uSpan * (k + 1) / 8, b, _lenP0);
+      const qx = _lenP0[0], qy = _lenP0[1], qz = _lenP0[2];
+      Lu += Math.hypot(qx - px, qy - py, qz - pz) / 8;
+      px = qx; py = qy; pz = qz;
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    const a = U[0] + uSpan * (i + 0.5) / 8;
+    evInto(a, V[0], _lenP1);
+    let px = _lenP1[0], py = _lenP1[1], pz = _lenP1[2];
+    for (let k = 0; k < 8; k++) {
+      evInto(a, k === 7 ? V[1] : V[0] + vSpan * (k + 1) / 8, _lenP0);
+      const qx = _lenP0[0], qy = _lenP0[1], qz = _lenP0[2];
+      Lv += Math.hypot(qx - px, qy - py, qz - pz) / 8;
+      px = qx; py = qy; pz = qz;
     }
   }
   const ku = sense * (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
@@ -215,25 +227,43 @@ export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   if (s.kind !== 'nurbs') return to3(f, p);
   const u = p[0] / s.ku, v = p[1] / s.kv, cu = Math.min(s.U[1], Math.max(s.U[0], u)), cv = Math.min(s.V[1], Math.max(s.V[0], v));
   if (cu === u && cv === v) return s.ev(cu, cv);
-  const h = 1e-7, hu = h * (s.U[1] - s.U[0]), hv = h * (s.V[1] - s.V[0]);
-  const ia = cu + hu <= s.U[1] ? cu + hu : cu - hu, ib = cv + hv <= s.V[1] ? cv + hv : cv - hv;
-  const invDa = 1 / (ia - cu), invDb = 1 / (ib - cv), du = u - cu, dv = v - cv;
+  const h = 1e-7, du = u - cu, dv = v - cv;
   const evInto = s.evInto;
   if (evInto) {
-    evInto(cu, cv, _extP0); evInto(ia, cv, _extP1); evInto(cu, ib, _extP2);
+    evInto(cu, cv, _extP0);
     const x0 = _extP0[0], x1 = _extP0[1], x2 = _extP0[2];
-    return [
-      x0 + (_extP1[0] - x0) * invDa * du + (_extP2[0] - x0) * invDb * dv,
-      x1 + (_extP1[1] - x1) * invDa * du + (_extP2[1] - x1) * invDb * dv,
-      x2 + (_extP1[2] - x2) * invDa * du + (_extP2[2] - x2) * invDb * dv,
-    ];
+    let rx = x0, ry = x1, rz = x2;
+    if (du !== 0) {
+      const hu = h * (s.U[1] - s.U[0]);
+      const ia = cu + hu <= s.U[1] ? cu + hu : cu - hu;
+      const invDa = 1 / (ia - cu);
+      evInto(ia, cv, _extP1);
+      rx += (_extP1[0] - x0) * invDa * du; ry += (_extP1[1] - x1) * invDa * du; rz += (_extP1[2] - x2) * invDa * du;
+    }
+    if (dv !== 0) {
+      const hv = h * (s.V[1] - s.V[0]);
+      const ib = cv + hv <= s.V[1] ? cv + hv : cv - hv;
+      const invDb = 1 / (ib - cv);
+      evInto(cu, ib, _extP2);
+      rx += (_extP2[0] - x0) * invDb * dv; ry += (_extP2[1] - x1) * invDb * dv; rz += (_extP2[2] - x2) * invDb * dv;
+    }
+    return [rx, ry, rz];
   }
-  const x = s.ev(cu, cv), qu = s.ev(ia, cv), qv = s.ev(cu, ib);
-  return [
-    x[0] + (qu[0] - x[0]) * invDa * du + (qv[0] - x[0]) * invDb * dv,
-    x[1] + (qu[1] - x[1]) * invDa * du + (qv[1] - x[1]) * invDb * dv,
-    x[2] + (qu[2] - x[2]) * invDa * du + (qv[2] - x[2]) * invDb * dv,
-  ];
+  const x = s.ev(cu, cv);
+  let rx = x[0], ry = x[1], rz = x[2];
+  if (du !== 0) {
+    const hu = h * (s.U[1] - s.U[0]);
+    const ia = cu + hu <= s.U[1] ? cu + hu : cu - hu;
+    const invDa = 1 / (ia - cu), qu = s.ev(ia, cv);
+    rx += (qu[0] - x[0]) * invDa * du; ry += (qu[1] - x[1]) * invDa * du; rz += (qu[2] - x[2]) * invDa * du;
+  }
+  if (dv !== 0) {
+    const hv = h * (s.V[1] - s.V[0]);
+    const ib = cv + hv <= s.V[1] ? cv + hv : cv - hv;
+    const invDb = 1 / (ib - cv), qv = s.ev(cu, ib);
+    rx += (qv[0] - x[0]) * invDb * dv; ry += (qv[1] - x[1]) * invDb * dv; rz += (qv[2] - x[2]) * invDb * dv;
+  }
+  return [rx, ry, rz];
 }
 /** Outward normal of the face's material at x. */
 export function normalOut(f: GFace, x: P3): P3 {
@@ -319,10 +349,6 @@ export function surfaceOf(face: BrepFace, tol: number): Surf {
     }
     return nurbsOf(S, sign as 1 | -1);
   }
-  const [u0, u1] = surfaceDomain(S).u, [v0, v1] = surfaceDomain(S).v;
-  const centre = evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2), du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
-  const nParam = unit(cross(sub(evaluateSurface(S, (u0 + u1) / 2 + du, (v0 + v1) / 2), centre), sub(evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2 + dv), centre)));
-  const outward = scale(nParam, sign);
   if (S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2) {
     // (The normal from the corners, ∂u × ∂v at the centre: a difference quotient over a sliver's width loses
     // digits, and a tilted plane no longer closes the shell.)
@@ -343,6 +369,10 @@ export function surfaceOf(face: BrepFace, tol: number): Surf {
       const { a, e1, e2 } = canonicalFrame(axis), cplane = unit(cross(sub(base.controlPoints[0] as P3, circle.c), sub(base.controlPoints[2] as P3, circle.c)));
       // A circle swept along its axis is a cylinder; any other sweep (a cone, an oblique extrusion) is general.
       if (Math.abs(Math.abs(dot(cplane, a)) - 1) > 1e-9) return nurbsOf(S, sign as 1 | -1);
+      const [u0, u1] = surfaceDomain(S).u, [v0, v1] = surfaceDomain(S).v;
+      const centre = evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2), du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
+      const nParam = unit(cross(sub(evaluateSurface(S, (u0 + u1) / 2 + du, (v0 + v1) / 2), centre), sub(evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2 + dv), centre)));
+      const outward = scale(nParam, sign);
       const d = sub(centre, circle.c), radial = unit(sub(d, scale(a, dot(d, a))));
       return { kind: 'cylinder', c: circle.c, a, e1, e2, r: circle.r, s: dot(outward, radial) > 0 ? 1 : -1, ref: Math.atan2(dot(d, e2), dot(d, e1)) };
     }
