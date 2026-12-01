@@ -567,7 +567,83 @@ button.chip.snap:hover { background: #3a3c41; }
 .chat-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 0; }
 .chat-chip { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 6px; border-radius: 10px; background: rgba(255, 255, 255, 0.08); font: 11px var(--mono); }
 .chat-chip button { border: 0; background: transparent; color: inherit; padding: 0 2px; cursor: pointer; line-height: 1; }
-.chat-autonomy { font-size: 11px; padding: 1px 2px; }
+.chat-autonomy { font-size: 11px; padding: 2px 4px; max-width: 148px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-solid); color: var(--text); }
+:root[data-theme='light'] .chat-autonomy { background: #ffffff; border-color: #c2c9d1; color: var(--text); }
+
+/* Chat header Integrations popover (ui/ChatIntegrationsPopover.tsx). */
+.chat-integrations-anchor { position: relative; display: inline-flex; align-items: center; }
+.chat-integrations-trigger { position: relative; }
+.chat-integrations-trigger.open { background: #34363b; color: var(--text); }
+:root[data-theme='light'] .chat-integrations-trigger.open { background: #e3e8ee; color: var(--text); }
+.chat-integrations-dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 1.5px var(--panel-solid); }
+.chat-integrations-popover { position: absolute; top: calc(100% + 6px); right: 0; width: 272px; max-width: calc(100vw - 24px); padding: 10px; z-index: 30; display: flex; flex-direction: column; gap: 8px; font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--text); }
+.chat-integrations-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.chat-integrations-head .card-title { margin: 0; }
+.chat-integrations-body { display: flex; flex-direction: column; gap: 8px; }
+.chat-integrations-section { display: flex; flex-direction: column; gap: 6px; }
+.chat-integrations-section + .chat-integrations-section { padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.chat-integrations-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-integrations-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.chat-integrations-label { font-size: 11.5px; font-weight: 600; color: var(--text); }
+.chat-integrations-desc, .chat-integrations-empty { font-size: 11px; line-height: 1.4; }
+.chat-integrations-grants { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* Canvas-anchored Floating Proposal Review Bar (ui/FloatingProposalBar.tsx). */
+.floating-proposal-bar { position: absolute; left: 50%; bottom: calc(56px + var(--history-height, 0px)); transform: translateX(-50%); z-index: 6; max-width: min(860px, calc(100% - 32px - var(--strip-w, 0px) - var(--dock-strip-w, 0px))); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; border-color: var(--line); }
+.floating-proposal-bar.risk-low { border-color: rgba(76, 175, 125, 0.45); }
+.floating-proposal-bar.risk-medium { border-color: rgba(201, 162, 39, 0.5); }
+.floating-proposal-bar.risk-high { border-color: rgba(224, 90, 79, 0.55); }
+.floating-proposal-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.floating-proposal-id { font-weight: 700; color: var(--accent); }
+.floating-proposal-title { font-weight: 600; color: var(--text); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.floating-proposal-stale { padding: 0 5px; border-radius: 8px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: #f6c9a4; background: var(--warn-soft); }
+:root[data-theme='light'] .floating-proposal-stale { color: #8a4208; }
+.floating-proposal-metrics { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-2); }
+.floating-proposal-metric { white-space: nowrap; }
+.floating-proposal-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.floating-proposal-controls button { height: 26px; padding: 0 9px; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; }
+.floating-proposal-toggle .active { color: var(--text); font-weight: 600; }
+.floating-proposal-toggle.is-after { border-color: var(--accent); }
+.floating-proposal-accept { gap: 6px; }
+.floating-proposal-accept .kbd { background: rgba(0, 0, 0, 0.18); border-color: rgba(0, 0, 0, 0.25); color: var(--accent-ink); }
+.floating-proposal-sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+.floating-proposal-popover-anchor { position: relative; display: inline-flex; }
+.floating-proposal-popover { position: absolute; left: 0; bottom: calc(100% + 8px); width: 280px; max-width: calc(100vw - 32px); max-height: 260px; overflow-y: auto; padding: 8px 10px; z-index: 12; }
+.floating-proposal-callout-badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 255, 255, 0.06); color: var(--text-2); font-size: 10.5px; cursor: pointer; }
+.floating-proposal-callout-badge:hover, .floating-proposal-callout-badge.open { border-color: var(--accent); color: var(--text); }
+.floating-proposal-callout-badge.warn { border-color: rgba(240, 138, 60, 0.55); background: var(--warn-soft); color: #f6c9a4; }
+:root[data-theme='light'] .floating-proposal-callout-badge { background: #eef1f4; color: var(--text-2); }
+:root[data-theme='light'] .floating-proposal-callout-badge.warn { background: #fff1e6; color: #8a4208; }
+.floating-proposal-note, .floating-proposal-recovery { font-size: 11px; }
+
+/* 3D Spatial Pin markers, strip, and Cmd+K inline prompt (ui/SpatialPinPrompt.tsx). */
+.spatial-pin-markers { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+.spatial-pin-marker { position: absolute; transform: translate(-50%, -100%); pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 6px; border: 1.5px solid var(--accent-ink); border-radius: 999px; background: var(--accent); color: var(--accent-ink); font: 700 10.5px var(--mono); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.spatial-pin-marker.active { outline: 2px solid var(--selection); outline-offset: 1px; }
+.spatial-pin-strip { position: absolute; top: 46px; left: 50%; transform: translateX(-50%); z-index: 5; max-width: min(640px, calc(100% - 140px - var(--strip-w, 0px) - var(--dock-strip-w, 0px))); padding: 4px 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.spatial-pin-strip-head { display: inline-flex; align-items: center; color: var(--accent); padding: 0 2px; }
+.spatial-pin-chip { display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 2px 0 4px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); font-size: 11px; color: var(--text-2); }
+.spatial-pin-chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+:root[data-theme='light'] .spatial-pin-chip { background: #eef1f4; border-color: #cfd5dc; color: var(--text-2); }
+:root[data-theme='light'] .spatial-pin-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.spatial-pin-chip-select { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: inherit; padding: 0 3px; cursor: pointer; font: inherit; }
+.spatial-pin-badge { font: 700 10px var(--mono); color: var(--accent); }
+:root[data-theme='light'] .spatial-pin-badge { color: #8c6509; }
+.spatial-pin-chip-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
+.spatial-pin-chip-remove:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+:root[data-theme='light'] .spatial-pin-chip-remove:hover { background: #dce2e8; color: var(--text); }
+
+.spatial-pin-prompt { position: absolute; left: 50%; top: 88px; transform: translateX(-50%); z-index: 9; width: min(460px, calc(100% - 32px)); padding: 10px; display: flex; flex-direction: column; gap: 8px; border-color: var(--accent); }
+.spatial-pin-prompt.anchored { transform: translateX(-50%); }
+.spatial-pin-prompt-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.spatial-pin-prompt-head .card-title { margin: 0; display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
+.spatial-pin-target { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.spatial-pin-form { display: flex; align-items: center; gap: 6px; }
+.spatial-pin-input { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 9px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: 400 12px var(--sans); }
+.spatial-pin-input:focus { outline: none; border-color: var(--accent); }
+:root[data-theme='light'] .spatial-pin-input { background: #ffffff; border-color: #c2c9d1; color: var(--text); }
+.spatial-pin-snap { width: 28px; height: 28px; flex: none; }
+.spatial-pin-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; }
 .in-place-bar { position: absolute; top: 92px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; font-size: 12px; max-width: calc(100% - 24px); }
 .in-place-details { flex-basis: 100%; }
 .in-place-details summary { cursor: pointer; color: var(--text-2); }

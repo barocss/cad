@@ -46,6 +46,11 @@ interface KeyboardBindings {
     finishEdge?: () => void;
     stepExport?: () => void;
   };
+  spatialPin?: {
+    open: boolean;
+    openPrompt: () => void;
+    closePrompt: () => void;
+  };
   model: KeyboardModel;
   drawing: boolean;
   save: () => void;
@@ -139,7 +144,21 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     return;
   }
   if (drawing) return; // Drawing handles its own workspace shortcuts.
+  if (modifier && !event.altKey && lower === 'k' && !typing) {
+    event.preventDefault();
+    if (event.shiftKey) {
+      bindings.spatialPin?.closePrompt();
+      dialog.openPalette();
+    } else if (bindings.spatialPin) {
+      if (dialog.paletteOpen) dialog.closePalette();
+      bindings.spatialPin.openPrompt();
+    } else {
+      dialog.openPalette();
+    }
+    return;
+  }
   if (key === 'Escape') {
+    if (bindings.spatialPin?.open) { event.preventDefault(); bindings.spatialPin.closePrompt(); return; }
     if (sketch.cancelAction(event.repeat)) { event.preventDefault(); return; }
     if (escape.hasDirectCandidate()) { event.preventDefault(); escape.discardDirectCandidate(); return; }
     if (escape.discardRoute) { event.preventDefault(); escape.discardRoute(); return; }

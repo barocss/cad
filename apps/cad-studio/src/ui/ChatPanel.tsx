@@ -10,7 +10,8 @@ import type { PersonRowFiles } from '@barocss/cad-model/engine/rowFiles';
 import type { Merged } from '@barocss/cad-model/chat/merge';
 import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import { ACCEPT, imageUrl, prepareImage, type ChatImage } from '../chat/images';
-import { AUTONOMY_TIPS, useStudioChat } from '../chat/useStudioChat';
+import { useStudioChat } from '../chat/useStudioChat';
+import { AUTONOMY_MODES, autonomyModeOf } from '../app/autonomyModes';
 import { START_CHAT_COMMAND } from '../chat/client';
 import type { StudioChatModeGuidance, StudioTurnContext } from '../chat/studioTurnContext';
 import type { ViewportSnapshotCaptureResult } from '../chat/viewportSnapshot';
@@ -20,16 +21,23 @@ import { compactLocalPaths } from '../chat/localPathDisplay';
 import type { StudioMessage } from '../chat/transport';
 import { isLocalTaskRunHost, type SavedTaskRunPlan, type TaskRunChatOutput, type TaskRunCheckpointRequest, type TaskRunFindingSelection, type TaskRunLaunch, type TaskRunReplanSelection, type TaskRunReviewRequest, type TaskRunStatus } from '../chat/taskRunOffer';
 import { TaskRunApprovalHistory } from './TaskRunApprovalHistory';
+import { ChatIntegrationsPopover } from './ChatIntegrationsPopover';
 import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
 import type { WorkingApprovalChecks } from '../files/workingApprovalChecks';
 import type { CheckpointReview } from '../files/taskCheckpoint';
 import { Message } from '@/components/ai/message';
-import { Button } from '@/components/ui/button';
 import { Tool } from '@/components/ai/tool';
 import { ProposalLink } from '@/components/ai/proposal';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Icon } from './atoms';
 import './chat.css';
+
+export interface ChatOutboxMessage {
+  id: number;
+  text: string;
+  includeViewport?: boolean;
+  chips?: readonly { kind: 'face' | 'edge' | 'body'; name: string }[];
+}
 
 /** A call as the transcript names it: the tool and its action (`features.command`), O105. */
 const toolLabel = (name: string, input: unknown) => { const a = input && typeof input === 'object' ? (input as { action?: unknown }).action : undefined; return typeof a === 'string' ? `${name}.${a}` : name; };
@@ -65,8 +73,8 @@ export interface ChatPanelProps {
   onClose(): void;
   /** Current conversation authority, held by the host for explicit proposal replay. */
   onRowFiles?(files: PersonRowFiles | undefined): void;
-  /** A message the studio sends as the user's (the Specify panel's answers, A6.2): sent once, when the chat is free. */
-  outbox?: { id: number; text: string } | null;
+  /** A message the studio sends as the user's (the Specify panel's answers, A6.2, or Spatial Pin prompt): sent once, when the chat is free. */
+  outbox?: ChatOutboxMessage | null;
   /** CG6: the project's version log for a turn (storage/useProject: its index and the documents the turn needs), and the turn's brought back. */
   versions?: import('../storage/useProject').ProjectActions['chat'];
   onOutboxSent?(id: number): void;
@@ -150,10 +158,14 @@ export function ChatPanel(props: ChatPanelProps) {
   useEffect(() => { setDropped([]); }, [contextKey]);
   const chips = props.context.filter(c => !dropped.includes(c.name));
 
-  // (The studio's message as the user's — the Specify panel's answers — once the chat is free.)
+  // (The studio's message as the user's — the Specify panel's answers or Spatial Pin prompt — once the chat is free.)
   useEffect(() => {
     const o = props.outbox; if (!o || running || !status?.enabled || props.blocked) return;
-    props.onOutboxSent?.(o.id); void chat.send(o.text, [], [], chips);
+    props.onOutboxSent?.(o.id);
+    const mergedChips = o.chips?.length
+      ? [...chips, ...o.chips.filter(c => !chips.some(existing => existing.kind === c.kind && existing.name === c.name))]
+      : chips;
+    void chat.send(o.text, [], [], mergedChips, { includeViewport: o.includeViewport });
   }, [props.outbox?.id, running, status?.enabled, props.blocked]);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [messages]);
 
@@ -212,21 +224,13 @@ export function ChatPanel(props: ChatPanelProps) {
       onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled && !running) void attach(e.dataTransfer.files); }}>
       <div className="card-title">CHAT <span className="muted">{status?.model ?? ''}</span>
         <span className="grow" />
-        {browserSummary && <Button type="button" size="xs" variant={browserSummary.enabled ? 'default' : 'outline'}
-          aria-label="Share part summary and plane measurements with browser tools"
-          title="Share this part's read-only summary and plane measurements with browser tools" aria-pressed={browserSummary.enabled}
-          disabled={!browserSummary.ready && !browserSummary.enabled} onClick={browserSummary.toggle}>WebMCP</Button>}
-        {browserProposal?.options.map(option => <Button key={option.kind} type="button" size="xs" variant={option.enabled ? 'default' : 'outline'}
-          aria-label={`Allow one browser ${option.kind} proposal`}
-          title={option.pending ? 'Cancel this browser proposal evaluation' : option.title}
-          aria-pressed={option.enabled} aria-busy={option.pending || undefined} disabled={!browserProposal.ready && !option.enabled}
-          onClick={() => browserProposal.toggle(option.kind)}>{option.pending ? 'Evaluating…' : option.kind === 'Extrude' ? 'Propose' : option.kind}</Button>)}
-        <select className="chat-autonomy" aria-label="Autonomy" title={AUTONOMY_TIPS[autonomy - 1]} value={autonomy} disabled={running}
+        <ChatIntegrationsPopover browserSummary={browserSummary} browserProposal={browserProposal} />
+        <select className="chat-autonomy" aria-label="Autonomy" title={autonomyModeOf(autonomy).tooltip} value={autonomy} disabled={running}
           onChange={e => {
             browserProposal?.revoke();
             chat.setAutonomy(Number(e.currentTarget.value));
           }}>
-          {AUTONOMY_TIPS.map((t, i) => <option key={i} value={i + 1} title={t}>L{i + 1}</option>)}</select>
+          {AUTONOMY_MODES.map(mode => <option key={mode.level} value={mode.level} title={mode.tooltip}>{mode.label}</option>)}</select>
         <button className="tool small" aria-label="New conversation" title="New conversation" disabled={running || !messages.length} onClick={newConversation}><Icon name="restart_alt" small /></button>
         <button className="tool small" aria-label="Close chat" title="Close" onClick={props.onClose}><Icon name="close" small /></button>
       </div>

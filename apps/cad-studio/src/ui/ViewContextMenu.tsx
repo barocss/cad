@@ -15,9 +15,10 @@ interface ViewContextMenuProps {
   menu: ViewportMenu | null;
   setMenu(value: null): void;
   viewport: RefObject<ViewportHandle | null>;
+  onAskAi?(menu: ViewportMenu): void;
   changes: { commit(next: StudioDoc): boolean; start(command: Command, initial?: Values): void; deleteSelection(): void; setSelection: Dispatch<SetStateAction<Selection>>; setMeasure: Dispatch<SetStateAction<MeasureTarget[] | null>>; setEditNode(value: null): void };
 }
-export function ViewContextMenu({ model, menu, setMenu, viewport, changes }: ViewContextMenuProps) {
+export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, changes }: ViewContextMenuProps) {
   const { doc, bodies, ctx, placed } = model;
   const { commit, start, deleteSelection, setSelection, setMeasure, setEditNode } = changes;
   const source = menu?.measureSource;
@@ -37,6 +38,11 @@ export function ViewContextMenu({ model, menu, setMenu, viewport, changes }: Vie
   return <>      {menu && <ContextMenu at={menu.at} title={menu.title} commands={!menu.viewOnly} ctx={{ ...ctx, selection: menu.selection }} onClose={() => setMenu(null)}
         onRun={c => { setMenu(null); start(c); }}
         actions={[
+          ...(onAskAi ? [{ label: 'Ask AI here…', icon: 'chat', shortcut: '⌘K', run: () => {
+            const current = menu;
+            setMenu(null);
+            onAskAi(current);
+          } }] : []),
           ...(edgeRotation ? [{ label: 'Rotate about edge', icon: 'cad-rotate', run: () => {
             setMenu(null);
             if (model.canRotateAtEdge()) start(rotateCommand, edgeRotation);
