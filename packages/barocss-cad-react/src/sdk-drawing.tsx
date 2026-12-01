@@ -231,12 +231,7 @@ function collectProjectionItems(input: CadDrawingRenderInput): ProjectionItem[] 
   return items;
 }
 
-/**
- * Pure helper that projects B-rep / scene geometry via `@barocss/cad-projection`
- * (`projectGeometry` / `projectGeometryFourViews`) and renders crisp SVG via `renderSvg`.
- * Returns `null` when no geometry items are supplied.
- */
-export function renderCadDrawingSvg(input: CadDrawingRenderInput): CadDrawingRenderResult | null {
+function projectCadDrawingDocument(input: CadDrawingRenderInput): GeometryProjectionDocument | null {
   const items = collectProjectionItems(input);
   if (items.length === 0) return null;
 
@@ -249,15 +244,20 @@ export function renderCadDrawingSvg(input: CadDrawingRenderInput): CadDrawingRen
     ...(input.strict !== undefined ? { strict: input.strict } : {}),
   };
 
-  const document = input.fourViews
+  return input.fourViews
     ? projectGeometryFourViews(items, sharedProjectionOptions)
     : projectGeometry(items, {
       ...sharedProjectionOptions,
       ...(input.view !== undefined ? { view: input.view } : {}),
       ...(input.camera !== undefined ? { camera: input.camera } : {}),
     });
+}
 
-  const renderOptions: RenderOptions = {
+function buildRenderOptions(input: Pick<
+  CadDrawingRenderInput,
+  'width' | 'height' | 'padding' | 'hiddenLines' | 'faceGuideStyle' | 'compactFills' | 'semanticMetadata'
+>): RenderOptions {
+  return {
     ...(input.width !== undefined ? { width: input.width } : {}),
     ...(input.height !== undefined ? { height: input.height } : {}),
     ...(input.padding !== undefined ? { padding: input.padding } : {}),
@@ -266,8 +266,17 @@ export function renderCadDrawingSvg(input: CadDrawingRenderInput): CadDrawingRen
     ...(input.compactFills !== undefined ? { compactFills: input.compactFills } : {}),
     ...(input.semanticMetadata !== undefined ? { semanticMetadata: input.semanticMetadata } : {}),
   };
+}
 
-  const svg = renderSvg(document, renderOptions);
+/**
+ * Pure helper that projects B-rep / scene geometry via `@barocss/cad-projection`
+ * (`projectGeometry` / `projectGeometryFourViews`) and renders crisp SVG via `renderSvg`.
+ * Returns `null` when no geometry items are supplied.
+ */
+export function renderCadDrawingSvg(input: CadDrawingRenderInput): CadDrawingRenderResult | null {
+  const document = projectCadDrawingDocument(input);
+  if (document === null) return null;
+  const svg = renderSvg(document, buildRenderOptions(input));
   return { document, svg };
 }
 
@@ -326,13 +335,14 @@ export function CadDrawing({
   );
   const effectiveSemanticMetadata = semanticMetadata ?? (hasInteractive ? true : undefined);
 
-  const computed = React.useMemo<
+  // Stage 1: expensive 3D->2D HLR projection, memoized only on geometry and projection inputs.
+  const projected = React.useMemo<
     | { readonly status: 'empty' }
-    | { readonly status: 'ready'; readonly result: CadDrawingRenderResult }
+    | { readonly status: 'ready'; readonly document: GeometryProjectionDocument }
     | { readonly status: 'error'; readonly error: Error }
   >(() => {
     try {
-      const result = renderCadDrawingSvg({
+      const document = projectCadDrawingDocument({
         snapshot,
         brep,
         breps,
@@ -341,20 +351,13 @@ export function CadDrawing({
         fourViews,
         camera,
         orientation,
-        hiddenLines,
-        width,
-        height,
-        padding,
-        faceGuideStyle,
-        compactFills,
-        semanticMetadata: effectiveSemanticMetadata,
         fills,
         segmentsPerQuarter,
         chordTolerance,
         surfaceSegments,
         strict,
       });
-      return result === null ? { status: 'empty' } : { status: 'ready', result };
+      return document === null ? { status: 'empty' } : { status: 'ready', document };
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error(String(cause));
       return { status: 'error', error };
@@ -368,18 +371,47 @@ export function CadDrawing({
     fourViews,
     camera,
     orientation,
-    hiddenLines,
-    width,
-    height,
-    padding,
-    faceGuideStyle,
-    compactFills,
-    effectiveSemanticMetadata,
     fills,
     segmentsPerQuarter,
     chordTolerance,
     surfaceSegments,
     strict,
+  ]);
+
+  // Stage 2: lightweight 2D SVG formatting; render-only prop changes skip HLR re-projection.
+  const computed = React.useMemo<
+    | { readonly status: 'empty' }
+    | { readonly status: 'ready'; readonly result: CadDrawingRenderResult }
+    | { readonly status: 'error'; readonly error: Error }
+  >(() => {
+    if (projected.status !== 'ready') return projected;
+    try {
+      const svg = renderSvg(
+        projected.document,
+        buildRenderOptions({
+          width,
+          height,
+          padding,
+          hiddenLines,
+          faceGuideStyle,
+          compactFills,
+          semanticMetadata: effectiveSemanticMetadata,
+        }),
+      );
+      return { status: 'ready', result: { document: projected.document, svg } };
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      return { status: 'error', error };
+    }
+  }, [
+    projected,
+    width,
+    height,
+    padding,
+    hiddenLines,
+    faceGuideStyle,
+    compactFills,
+    effectiveSemanticMetadata,
   ]);
 
   const onProjectedRef = React.useRef(onProjected);
