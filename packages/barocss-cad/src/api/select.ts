@@ -132,6 +132,112 @@ const unit = (v: readonly number[]): [number, number, number] => {
 // (A tangent joint — two faces meeting smoothly, a cylinder's halves — is no corner to select, as the studio's display
 // leaves it out: their tessellation normals at the edge's middle point within 20°, cad-model's engine/mesh.ts rule.)
 const TANGENT_COS = Math.cos(Math.PI / 9);
+// (Facet/decimated display meshes filter interior region-boundary seams by 35° dihedral angle: hides smooth curved/decimated seams while preserving sharp creases.)
+const FACET_CREASE_COS = Math.cos(35 * Math.PI / 180);
+
+interface FacetCreaseFilter {
+  keptSegments(faceA: string, faceB: string, points: Float64Array): number[] | null;
+}
+
+function createFacetCreaseFilter(
+  mesh: BrepMesh,
+  meshFace: ReadonlyMap<string, BrepMeshFace>,
+  uses: ReadonlyMap<string, readonly string[]>,
+): FacetCreaseFilter | null {
+  let hasFacet = false;
+  for (const f of mesh.faces) if (f.kind === 'facet') { hasFacet = true; break; }
+  if (!hasFacet) return null;
+
+  const pointId = new Map<string, number>();
+  let hasFacetEdge = false;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const intern = (x: number, y: number, z: number): number => {
+    const k = `${x},${y},${z}`;
+    let id = pointId.get(k);
+    if (id === undefined) {
+      id = pointId.size;
+      pointId.set(k, id);
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return id;
+  };
+  for (const e of mesh.edges) {
+    const fs = uses.get(e.edgeId);
+    if (!fs || fs.length !== 2 || fs[0] === fs[1]) continue;
+    if (meshFace.get(fs[0])?.kind !== 'facet' || meshFace.get(fs[1])?.kind !== 'facet') continue;
+    hasFacetEdge = true;
+    const ep = e.points;
+    for (let k = 0; k + 2 < ep.length; k += 3) intern(ep[k], ep[k + 1], ep[k + 2]);
+  }
+  if (!hasFacetEdge) return null;
+
+  const B = pointId.size, P = mesh.positions, I = mesh.indices;
+  const normalsByFace = new Map<string, Map<number, [number, number, number]>>();
+  const faceNormals = (faceId: string): Map<number, [number, number, number]> => {
+    let map = normalsByFace.get(faceId);
+    if (map) return map;
+    map = new Map<number, [number, number, number]>();
+    normalsByFace.set(faceId, map);
+    const f = meshFace.get(faceId);
+    if (!f || f.kind !== 'facet') return map;
+    const vId = new Int32Array(f.vertexCount).fill(-1);
+    const vOff = f.vertexOffset;
+    for (let i = 0; i < f.vertexCount; i++) {
+      const o = (vOff + i) * 3;
+      const x = P[o], y = P[o + 1], z = P[o + 2];
+      if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) continue;
+      const id = pointId.get(`${x},${y},${z}`);
+      if (id !== undefined) vId[i] = id;
+    }
+    const put = (u: number, v: number, n: [number, number, number]) => {
+      if (u < 0 || v < 0 || u === v) return;
+      const lo = u < v ? u : v, hi = u < v ? v : u;
+      map!.set(lo * B + hi, n);
+    };
+    for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
+      const i0 = I[t], i1 = I[t + 1], i2 = I[t + 2];
+      const b0 = vId[i0 - vOff], b1 = vId[i1 - vOff], b2 = vId[i2 - vOff];
+      if ((b0 < 0 ? 1 : 0) + (b1 < 0 ? 1 : 0) + (b2 < 0 ? 1 : 0) >= 2) continue;
+      const o0 = i0 * 3, o1 = i1 * 3, o2 = i2 * 3;
+      const ux = P[o1] - P[o0], uy = P[o1 + 1] - P[o0 + 1], uz = P[o1 + 2] - P[o0 + 2];
+      const vx = P[o2] - P[o0], vy = P[o2 + 1] - P[o0 + 1], vz = P[o2 + 2] - P[o0 + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz);
+      if (!(l > 0)) continue;
+      const n: [number, number, number] = [nx / l, ny / l, nz / l];
+      put(b0, b1, n);
+      put(b1, b2, n);
+      put(b2, b0, n);
+    }
+    return map;
+  };
+
+  return {
+    keptSegments(faceA: string, faceB: string, points: Float64Array): number[] | null {
+      const segCount = Math.floor(points.length / 3) - 1;
+      if (segCount <= 0) return [];
+      const ma = faceNormals(faceA), mb = faceNormals(faceB);
+      const kept: number[] = [];
+      for (let k = 0; k < segCount; k++) {
+        const o0 = k * 3, o1 = o0 + 3;
+        const ua = pointId.get(`${points[o0]},${points[o0 + 1]},${points[o0 + 2]}`);
+        const ub = pointId.get(`${points[o1]},${points[o1 + 1]},${points[o1 + 2]}`);
+        if (ua === undefined || ub === undefined || ua === ub) { kept.push(k); continue; }
+        const sk = ua < ub ? ua * B + ub : ub * B + ua;
+        const na = ma.get(sk), nb = mb.get(sk);
+        if (na && nb && na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] > FACET_CREASE_COS) continue;
+        kept.push(k);
+      }
+      return kept.length === segCount ? null : kept;
+    },
+  };
+}
 
 function normalAt(mesh: BrepMesh, face: BrepMeshFace, x: number, y: number, z: number): [number, number, number] | null {
   const P = mesh.positions, N = mesh.normals;
@@ -170,9 +276,21 @@ function shown(uses: readonly string[] | undefined, mesh: BrepMesh, meshFace: Re
  */
 export function brepLines(brep: Brep, mesh: BrepMesh): Float32Array {
   const uses = usesOf(brep), meshFace = new Map(mesh.faces.map(f => [f.faceId, f])), out: number[] = [];
+  const facetCrease = createFacetCreaseFilter(mesh, meshFace, uses);
   for (const e of mesh.edges) {
-    if (!shown(uses.get(e.edgeId), mesh, meshFace, e.points)) continue;
+    const fs = uses.get(e.edgeId);
+    if (!fs || fs.length !== 2 || fs[0] === fs[1]) continue;
+    const fa = meshFace.get(fs[0]), fb = meshFace.get(fs[1]);
     const P = e.points;
+    if (facetCrease && fa?.kind === 'facet' && fb?.kind === 'facet') {
+      const kept = facetCrease.keptSegments(fs[0], fs[1], P);
+      if (kept) {
+        for (const k of kept) { const o = k * 3; out.push(P[o], P[o + 1], P[o + 2], P[o + 3], P[o + 4], P[o + 5]); }
+        continue;
+      }
+    } else if (!shown(fs, mesh, meshFace, P)) {
+      continue;
+    }
     for (let k = 0; k + 5 < P.length; k += 3) out.push(P[k], P[k + 1], P[k + 2], P[k + 3], P[k + 4], P[k + 5]);
   }
   return Float32Array.from(out);
@@ -184,9 +302,17 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
   const faceUses = usesOf(brep);
   const edges: EdgeInfo[] = [], edgesOfFace = new Map<string, number[]>();
   const meshFace = new Map(mesh.faces.map(f => [f.faceId, f])), meshEdge = new Map(mesh.edges.map(e => [e.edgeId, e.points]));
+  const facetCrease = createFacetCreaseFilter(mesh, meshFace, faceUses);
   for (const e of brep.edges) {
     const uses = faceUses.get(e.id) ?? [];
-    if (!shown(uses, mesh, meshFace, meshEdge.get(e.id))) continue;
+    if (uses.length !== 2 || uses[0] === uses[1]) continue;
+    const fa = meshFace.get(uses[0]), fb = meshFace.get(uses[1]), pts = meshEdge.get(e.id);
+    if (facetCrease && fa?.kind === 'facet' && fb?.kind === 'facet' && pts) {
+      const kept = facetCrease.keptSegments(uses[0], uses[1], pts);
+      if (kept && kept.length === 0) continue;
+    } else if (!shown(uses, mesh, meshFace, pts)) {
+      continue;
+    }
     const a = vertex.get(e.vertices[0])!, b = vertex.get(e.vertices[1])!;
     const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2, dir = unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
     const axis = straight ? (['x', 'y', 'z'] as const).find((_, k) => Math.abs(Math.abs(dir[k]) - 1) < AXIS_TOL) ?? null : null;
