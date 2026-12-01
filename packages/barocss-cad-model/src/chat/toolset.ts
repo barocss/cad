@@ -52,3 +52,4 @@ export function listed(t: ToolDefinition) {
 /** What a model reads: the contract's version, the tools, the system prompt. */
 export const TOOLSET = { version: TOOL_CONTRACT_V2, tools: TOOLS_V2, prompt: SYSTEM_PROMPT_V2 } as const;
 export type { JsonSchema };
+export { buildDynamicToolset, resolveDynamicToolCall, inferWorkspaceMode, isWorkspaceMode, DYNAMIC_TOOL_BUDGET_CHARS, MODE_CORE_ACTIONS, WORKSPACE_MODES, type DynamicToolset, type DynamicToolsetOptions, type ResolvedDynamicToolCall, type WorkspaceMode } from './dynamicToolset';

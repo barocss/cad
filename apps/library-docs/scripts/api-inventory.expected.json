@@ -3754,6 +3754,21 @@
       "isStackRead [value]": "|src/chat/drawingToleranceStack.ts:function|RUiurcKiVq-pHdfZQcCWV9FprZNCnTFKDrXbyFFTHWU",
       "readDrawingStack [value]": "|src/chat/drawingToleranceStack.ts:function|AatAasQ6WQmv8wDdzdFHpDmDlgVa8obgddVP-Px5aes"
     },
+    "@barocss/cad-model ./chat/dynamicToolset": {
+      "DIRECT_TOOL_SEPARATOR [value]": "|src/chat/dynamicToolset.ts:const|-mpE2j0SLGL1YhR2rQCyQHFeGXsphhQLJPnMMAjegJs",
+      "DYNAMIC_TOOL_BUDGET_CHARS [value]": "|src/chat/dynamicToolset.ts:const|f6M-st_dm-XN1Cefk4jOqvmayoZpgJwAizhP7QeePwg",
+      "DynamicToolset [type]": "|src/chat/dynamicToolset.ts:interface|1uNO02lWL-eQl0kvzlFyArx715DMbZGr_ldpsuyNP5g",
+      "DynamicToolsetOptions [type]": "|src/chat/dynamicToolset.ts:interface|oC7yE_FSpsAqitsbjVuppnXHbxE5fcWfiIDN8bOHzV8",
+      "MODE_CORE_ACTIONS [value]": "|src/chat/dynamicToolset.ts:const|be83jVRRbavBy965xjWNAuYb4ha0qfHonRhQ2kc6ZIM",
+      "ResolvedDynamicToolCall [type]": "|src/chat/dynamicToolset.ts:interface|TfSedA1lFG0AWBl1eV-TIfRp5cmiJa_Fq66FkD0BHz4",
+      "WORKSPACE_MODES [value]": "|src/chat/dynamicToolset.ts:const|hcLG3spN4ibYKvuj2f6ogd-yFdRhvpR8rf_5Ri64cAA",
+      "WorkspaceMode [type]": "|src/chat/dynamicToolset.ts:type|Lb3gebEMOFgg7zrp26QToKmY_DJctFH7X9TaNvuZY98",
+      "buildDynamicToolset [value]": "|src/chat/dynamicToolset.ts:function|nYqz-_eWPHZY8y26bHM-4sZNFJDsPEtc1HoWhUCPxtc",
+      "directToolName [value]": "|src/chat/dynamicToolset.ts:function|iE1gTX3NGc1afOGPDkHWl5m2UisMfAPaulGrdfty-j4",
+      "inferWorkspaceMode [value]": "|src/chat/dynamicToolset.ts:function|wskdMrL7Cka-tAWAvKzDxFWYuQLGhbxnZKCas2IAV_s",
+      "isWorkspaceMode [value]": "|src/chat/dynamicToolset.ts:function|EFT77AnwlUkHXr2h4ulZmnBQBBc47dQcDV8tYHSXWkw",
+      "resolveDynamicToolCall [value]": "|src/chat/dynamicToolset.ts:function|BkHspzZ6-ok847ygIWxQtQ1vAvk0Jhj3loQjnXYOpI4"
+    },
     "@barocss/cad-model ./chat/features": {
       "bodyNodes [value]": "|src/chat/features.ts:function|WP5zXUQZryJWgkP1e2HkbAZ6Lrs3MMmK3C1OexjhHL8",
       "checkNode [value]": "|src/chat/features.ts:function|gzgjK2gkSIwsk-G8WNIWu2Ur52lRHO95c1uFfqD1wLc",
@@ -4355,11 +4370,22 @@
       "*asset*": "|src/chat/tools-v2.json:asset|"
     },
     "@barocss/cad-model ./chat/toolset": {
+      "DYNAMIC_TOOL_BUDGET_CHARS [value]": "|src/chat/dynamicToolset.ts:const|f6M-st_dm-XN1Cefk4jOqvmayoZpgJwAizhP7QeePwg",
+      "DynamicToolset [type]": "|src/chat/dynamicToolset.ts:interface|1uNO02lWL-eQl0kvzlFyArx715DMbZGr_ldpsuyNP5g",
+      "DynamicToolsetOptions [type]": "|src/chat/dynamicToolset.ts:interface|oC7yE_FSpsAqitsbjVuppnXHbxE5fcWfiIDN8bOHzV8",
       "JsonSchema [type]": "|src/chat/contract.ts:type|p7eiBXGEoHT25zGdgq2lYaZORybnE2TrKYFDXU8Kd7M",
+      "MODE_CORE_ACTIONS [value]": "|src/chat/dynamicToolset.ts:const|be83jVRRbavBy965xjWNAuYb4ha0qfHonRhQ2kc6ZIM",
+      "ResolvedDynamicToolCall [type]": "|src/chat/dynamicToolset.ts:interface|TfSedA1lFG0AWBl1eV-TIfRp5cmiJa_Fq66FkD0BHz4",
       "SYSTEM_PROMPT_V2 [value]": "|src/chat/toolset.ts:const|Ha1KwO1zF1hDsqmUt3BAadl_6reejLO8LsXYJULXT8c",
       "TOOLSET [value]": "|src/chat/toolset.ts:const|RlXysd3vRShr0WVmxxK9slOxF74nQKjXAQ77o6VM0RE",
       "TOOLS_V2 [value]": "|src/chat/toolset.ts:const|EeLqsQD0IItqmahiPT1nAMXDdz16fAD_5Zyo3PuwGas",
-      "listed [value]": "|src/chat/toolset.ts:function|bh0s5_I8zmNMSePi63-HNpRKwws34rBcaiwJL2nN2tI"
+      "WORKSPACE_MODES [value]": "|src/chat/dynamicToolset.ts:const|hcLG3spN4ibYKvuj2f6ogd-yFdRhvpR8rf_5Ri64cAA",
+      "WorkspaceMode [type]": "|src/chat/dynamicToolset.ts:type|Lb3gebEMOFgg7zrp26QToKmY_DJctFH7X9TaNvuZY98",
+      "buildDynamicToolset [value]": "|src/chat/dynamicToolset.ts:function|nYqz-_eWPHZY8y26bHM-4sZNFJDsPEtc1HoWhUCPxtc",
+      "inferWorkspaceMode [value]": "|src/chat/dynamicToolset.ts:function|wskdMrL7Cka-tAWAvKzDxFWYuQLGhbxnZKCas2IAV_s",
+      "isWorkspaceMode [value]": "|src/chat/dynamicToolset.ts:function|EFT77AnwlUkHXr2h4ulZmnBQBBc47dQcDV8tYHSXWkw",
+      "listed [value]": "|src/chat/toolset.ts:function|bh0s5_I8zmNMSePi63-HNpRKwws34rBcaiwJL2nN2tI",
+      "resolveDynamicToolCall [value]": "|src/chat/dynamicToolset.ts:function|BkHspzZ6-ok847ygIWxQtQ1vAvk0Jhj3loQjnXYOpI4"
     },
     "@barocss/cad-model ./chat/trace": {
       "ImageTrace [type]": "|src/chat/trace.ts:interface|Ja1SPWGszp86A96htTxVy_Ch7lBPsv3Sa7y151OHQOk",

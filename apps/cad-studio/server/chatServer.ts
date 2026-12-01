@@ -1,36 +1,26 @@
 import { receivePersonRowFiles, type RowFileInput } from '@barocss/cad-model/engine/rowFiles';
-// The chat's small local server: each turn runs the `claude` CLI (print mode, streaming JSON) with
-// the studio's tools as its only tools (an MCP server, server/cadMcp.ts, working on a state file), and
-// streams what happens back to the browser as server-sent events:
-//   text {delta} · tool {name, input, summary, isError} · state {doc} · done {doc?, selection?, session, end, error?}
-// The CLI uses its own sign-in; nothing secret reaches the browser. Start it with `pnpm chat`.
-import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+// The chat's local server: delegates each turn to a provider-agnostic AgentTurnRunner — either the
+// local `claude` CLI + stdio MCP adapter (`cliRunner.ts`) or the in-process Direct AI SDK adapter
+// (`directAiRunner.ts`) — streaming unified server-sent events back to the browser:
+//   text {delta} · reasoning {delta} · tool {name, input, summary, isError} · state {doc} · done {doc?, selection?, session, end, error?}
+// Start it with `pnpm chat`.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { loadCadLibrary } from '@barocss/cad';
 import { checkLibraryForSharing, sharingRefusal } from '@barocss/cad-model/library/sharing';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { VersionLog } from '@barocss/cad-model/versions/log';
-import type { NameSelection } from '@barocss/cad-model/chat/tools';
-import { TOOLSET } from '@barocss/cad-model/chat/toolset';
-import { v1Call } from '@barocss/cad-model/chat/groups';
-import { PROMPT_CHARS } from '@barocss/cad-model/chat/proposals';
+import { isWorkspaceMode, type WorkspaceMode } from '@barocss/cad-model/chat/dynamicToolset';
 import type { StateFile } from './cadMcp';
-import type { TurnOp } from '@barocss/cad-model/chat/merge';
 import type { BlobType, WireBlobs } from '@barocss/cad-model/engine/blobs';
 import { createHash } from 'node:crypto';
 import { MAX_CONVERSATION_IMAGE_TRACES } from '../src/chat/imageLimits';
-import { isLocalTaskRunHost, isTaskRunFindingSelection, readTaskRunOffer, type TaskRunLaunch, type TaskRunOffer } from '../src/chat/taskRunOffer';
+import { isLocalTaskRunHost, isTaskRunFindingSelection, type TaskRunLaunch } from '../src/chat/taskRunOffer';
 import { MAX_TASK_RUN_HANDOFF_BYTES } from '../src/files/taskRunHandoff';
 import { createLocalTaskRuns, LocalRunRequestError, readLocalTaskApproval, readLocalTaskBaseline, readLocalTaskReview, readLocalTaskCandidateRender, readLocalTaskCheckpoint, readLocalTaskRunStatus } from './taskRun/localService';
-import { SELECTED_NATIVE_CHECK } from './taskRun/nativeEvidence';
-import { SELECTED_APPROVAL_EVIDENCE, SELECTED_FOLLOW_UP_REPAIR, readSelectedApprovalForTurn } from './selectedApprovalEvidence';
+import { readSelectedApprovalForTurn } from './selectedApprovalEvidence';
 import { faceDiagnosisMatchesDocument, isFaceDiagnosisSelection } from '../src/chat/faceDiagnosis';
-import { SELECTED_FACE_DIAGNOSIS } from './selectedFaceDiagnosis';
-import { ROBOT_CHECK, robotL3, robotL3Env } from './robotL3/tool';
 import { turnAutonomy } from './turnAutonomy';
 import {
   checkStudioTurnContext,
@@ -43,28 +33,26 @@ import {
   formatViewportSnapshotNote,
   type ViewportSnapshot,
 } from '../src/chat/viewportSnapshot';
+import { summarize, type AgentRuntimeMode, type AgentTurnRunner, type ChatServerEvent, type TurnImage, type TurnUsage } from './agentRunner';
+import { claudeArgs, createCliRunner, DEFAULT_MODEL, MAX_TURNS, userMessage, type CliSpawn } from './cliRunner';
+import { createDirectAiRunner, type DirectAiRunnerOptions } from './directAiRunner';
 
-export const DEFAULT_MODEL = 'claude-opus-5-5';
-export const MAX_TURNS = 24;
+export { DEFAULT_MODEL, MAX_TURNS, claudeArgs, userMessage, summarize };
+export type { AgentRuntimeMode, AgentTurnRunner, ChatServerEvent, TurnImage, TurnUsage };
+
 const MAX_BODY = 32 * 1024 * 1024;
-const CLI_UNAVAILABLE = 'Claude Code is unavailable. Check the installation, sign in with claude auth login, then restart the chat server.';
-const CLI_START_FAILED = 'Could not start Claude Code. Check the installation and restart the chat server.';
-const CLI_TURN_FAILED = 'Claude Code could not complete the turn. Try again or check the local chat server log.';
-const CLI_EXITED = 'Claude Code stopped before completing the turn. Try again or check the local chat server log.';
 /** Images a turn may carry (base64; the browser scales them down first). */
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 export const MAX_IMAGES = 4;
 const MAX_IMAGE_BASE64 = 6 * 1024 * 1024;
-export interface TurnImage { media_type: string; data: string }
 
-type Spawn = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; stdin?: boolean }) => ChildProcess;
 export interface ChatServerOptions {
   /** The `claude` executable (default: `claude` on PATH, or CAD_STUDIO_CLAUDE). */
   claude?: string;
   /** The bundled MCP server script run with Node. */
   mcpScript: string;
   model?: string;
-  spawn?: Spawn;
+  spawn?: CliSpawn;
   /** Where turns run (sessions resume from the same directory). */
   workDir?: string;
   /** Origins allowed to use the server (default: the studio's dev and preview servers, plus CAD_STUDIO_CHAT_ORIGINS). */
@@ -73,6 +61,14 @@ export interface ChatServerOptions {
   teamLibraries?: string;
   /** Private root for local task runs, set by the server operator. */
   taskRunDir?: string;
+  /** Explicit runtime selection ('cli' | 'direct'); defaults to CAD_STUDIO_AI_RUNTIME or 'cli'. */
+  runtime?: AgentRuntimeMode;
+  /** Options forwarded to the Direct AI SDK runner when `runtime === 'direct'`. */
+  direct?: DirectAiRunnerOptions;
+  /** Optional pre-built provider-agnostic runner instance (overrides `runtime`). */
+  runner?: AgentTurnRunner;
+  /** Optional default workspace mode for dynamic tool schemas. */
+  workspaceMode?: WorkspaceMode;
 }
 
 /** The studio's own origins: the Vite dev server (52020) and preview server (4173), on 127.0.0.1 and localhost. */
@@ -91,42 +87,6 @@ export function fromStudio(req: IncomingMessage, origins: readonly string[]): bo
   return !!host && origins.some(o => o.replace(/^https?:\/\//, '') === host);
 }
 
-export type ChatServerEvent =
-  | { type: 'text'; delta: string }
-  /** O17c: the model's thinking as the CLI streams it (additive: readers that take events by type ignore it). */
-  | { type: 'reasoning'; delta: string }
-  | { type: 'tool'; name: string; input: unknown; summary: string; isError: boolean; taskRunOffer?: TaskRunOffer; proposalRef?: { id: string; at: string } }
-  | { type: 'state'; doc: StudioDoc; /** The turn's calls that changed the part since the last state (O133). */ ops?: TurnOp[] }
-  | { type: 'done'; doc?: StudioDoc; selection?: NameSelection; session?: string; end: 'done' | 'aborted' | 'error'; error?: string; /** CG6: the turn's version log, when a call moved it. */ versions?: VersionLog; versionsWanted?: string[]; usage?: TurnUsage; ops?: TurnOp[] };
-/** What the CLI reports a turn used (its result message, A5.5): tokens, model turns, cost. */
-export interface TurnUsage { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; num_turns?: number; total_cost_usd?: number }
-
-/** The CLI arguments for one turn (the message itself goes in on stdin, see `userMessage`). */
-export function claudeArgs(o: { mcpConfig: string; model: string; session?: string; selectedNativeCheck?: boolean; selectedApproval?: boolean; selectedFollowUpRepair?: boolean; selectedFaceDiagnosis?: boolean }): string[] {
-  return [
-    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--model', o.model, '--max-turns', String(MAX_TURNS),
-    // Only the studio's tools: no built-in tools, no other MCP servers, settings or skills.
-    '--tools', '', '--mcp-config', o.mcpConfig, '--strict-mcp-config', '--allowedTools', [...TOOLSET.tools.map(t => `mcp__cad__${t.name}`), ...(robotL3() ? [`mcp__cad__${ROBOT_CHECK}`] : []),
-      ...(o.selectedNativeCheck ? [`mcp__cad__${SELECTED_NATIVE_CHECK}`] : []), ...(o.selectedApproval ? [`mcp__cad__${SELECTED_APPROVAL_EVIDENCE}`] : []),
-      ...(o.selectedFollowUpRepair ? [`mcp__cad__${SELECTED_FOLLOW_UP_REPAIR}`] : []),
-      ...(o.selectedFaceDiagnosis ? [`mcp__cad__${SELECTED_FACE_DIAGNOSIS}`] : [])].join(','),
-    // (O15: the L3 run's own spending cap, the CLI's.)
-    ...(process.env.CAD_MAX_BUDGET_USD ? ['--max-budget-usd', process.env.CAD_MAX_BUDGET_USD] : []),
-    '--permission-prompts', 'none', '--setting-sources', '', '--disable-slash-commands',
-    '--system-prompt', TOOLSET.prompt,
-    ...(o.session ? ['--resume', o.session] : []),
-  ];
-}
-
-/** The turn's user message for the CLI's stream-json input: images first, then the text. */
-export function userMessage(text: string, images: TurnImage[] = []) {
-  return { type: 'user', message: { role: 'user', content: [
-    ...images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.media_type, data: i.data } })),
-    { type: 'text', text },
-  ] } };
-}
-
 /** Why the images cannot be sent, or null. */
 export function checkImages(images: unknown): string | null {
   if (images === undefined) return null;
@@ -139,55 +99,6 @@ export function checkImages(images: unknown): string | null {
     if (d.length > MAX_IMAGE_BASE64) return 'An image is too large; send it scaled down.';
   }
   return null;
-}
-
-/** The v1 tool a call runs (a consolidated tool's action, A5.3): results are summarized by it. */
-const v1NameOf = (name: string, input: unknown) => { const v = v1Call(name, input); return v && !('error' in v) ? v.name : name; };
-const r0 = (v: number) => Math.round(v);
-/** One line for a tool result in the transcript. */
-export function summarize(name: string, text: string, isError: boolean): string {
-  let j: Record<string, any>;
-  try { j = JSON.parse(text); } catch { return text.slice(0, 160); }
-  if (isError || j.ok === false) return String(j.error ?? text);
-  if (name === SELECTED_NATIVE_CHECK) return String(j.finding?.code ?? 'Selected native check');
-  if (name === SELECTED_APPROVAL_EVIDENCE) return 'Selected approval evidence';
-  if (name === SELECTED_FACE_DIAGNOSIS) return `${j.part} · ${j.requirement?.id} · ${j.face} missing · repair unavailable`;
-  if (name === SELECTED_FOLLOW_UP_REPAIR && typeof j.proposal === 'string') return `${j.proposal} ready for review`;
-  if (name === 'inspect_local_task_plan' && Array.isArray(j.targets) && Array.isArray(j.issues)) {
-    const hasDimension = Array.isArray(j.tasks) && j.tasks.some(task => task?.field === 'width' || task?.field === 'depth' || task?.field === 'diameter' || task?.field === 'footprint');
-    const dimension = hasDimension || j.issues.some(issue => issue?.code === 'SHARED_HOLE_PATTERN') ? 'dimension' : 'height';
-    return j.status === 'ready' ? `${j.targets.length} local ${dimension} target${j.targets.length === 1 ? '' : 's'} ready` : `Local ${dimension} plan blocked · ${j.issues.length} issue${j.issues.length === 1 ? '' : 's'}`;
-  }
-  if (name === 'get_drawing_dimensions' && Array.isArray(j.dimensions)) return `${j.dimensions.length} linear dimensions · sheet ${j.sheet}`;
-  if (name === 'calculate_drawing_tolerance_stack' && j.unit === 'mm') return `Nominal ${j.nominal} mm · worst case ${j.minimum} to ${j.maximum} mm`;
-  if (name === 'list_native_joints' && Array.isArray(j.edges)) return `${j.edges.length} native joints · ${j.body}`;
-  if (name === 'measure_edge_continuity' && j.status === 'measured') {
-    if (j.curvature?.status === 'measured') return `${Number(j.curvature.maximumDifference.toPrecision(7))} mm⁻¹ curvature difference · ${j.sampleCount} samples · ${j.edgeName ?? j.edgeId}`;
-    const angles = `${Number(j.minimumAngleDegrees.toPrecision(7))}–${Number(j.maximumAngleDegrees.toPrecision(7))}°`;
-    if (j.curvature?.status === 'unavailable') return `${angles} · curvature unavailable · ${j.edgeName ?? j.edgeId}`;
-    return `${angles} · ${j.sampleCount} samples · ${j.edgeName ?? j.edgeId}`;
-  }
-  if (name === 'get_part_summary') return `${j.feature_count} features, ${j.bodies?.length ?? 0} bodies`;
-  // (O79: the manufacturability report as its process and each rule's status — the whole JSON is past 160 characters.)
-  if (name === 'check_printability' && Array.isArray(j.rules)) return `${j.process ?? 'no process'}: ${j.rules.map((r: { id: string; status: string }) => `${r.id} ${r.status}`).join(', ')}`;
-  if (name === 'select') return `selected ${[...(j.selected?.faces ?? []), ...(j.selected?.edges ?? []), ...(j.selected?.bodies ?? [])].length}`;
-  if (name === 'get_assembly') return `${(j.instances?.length ?? 0) + 1} parts, ${j.mates?.length ?? 0} mates${j.problems?.length ? `, ${j.problems.length} unmet` : ''}`;
-  if (typeof j.did === 'string' && !Array.isArray(j.bodies)) return `${j.did}${j.unmet_mates?.length ? ` (${j.unmet_mates.length} unmet mate${j.unmet_mates.length > 1 ? 's' : ''})` : ''}`;
-  if (Array.isArray(j.bodies)) {
-    const v = j.bodies.reduce((s: number, b: { volume: number | null }) => s + (b.volume ?? 0), 0);
-    return `${j.did} → ${j.bodies.length} bod${j.bodies.length === 1 ? 'y' : 'ies'}, ${r0(v)} mm³`;
-  }
-  return text.length > 160 ? text.slice(0, 157) + '…' : text;
-}
-
-function readyTaskRunOffer(text: string, input: unknown) {
-  try {
-    const result = JSON.parse(text), offer = readTaskRunOffer(result);
-    const requested = input && typeof input === 'object' ? (input as { occurrences?: unknown }).occurrences : undefined;
-    return result.status === 'ready' && Array.isArray(result.issues) && result.issues.length === 0
-      && offer && Array.isArray(requested) && requested.length === offer.occurrences.length
-      && offer.occurrences.every((occurrence, index) => requested[index] === occurrence) ? offer : null;
-  } catch { return null; }
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -218,19 +129,23 @@ function readTaskRunBody(req: IncomingMessage, limit: number): Promise<Buffer> {
 const sendJson = (res: ServerResponse, status: number, body: unknown) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
 
 export function createChatServer(options: ChatServerOptions) {
-  const claude = options.claude ?? process.env.CAD_STUDIO_CLAUDE ?? 'claude';
-  const model = options.model ?? process.env.CAD_STUDIO_CHAT_MODEL ?? DEFAULT_MODEL;
-  const spawn: Spawn = options.spawn ?? ((c, a, o) => nodeSpawn(c, a, { cwd: o.cwd, env: o.env, stdio: [o.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] }));
   const workDir = options.workDir ?? join(tmpdir(), 'cad-studio-chat');
   mkdirSync(workDir, { recursive: true });
-  let version: Promise<string | null> | null = null;
-  const claudeVersion = () => version ??= new Promise(resolve => {
-    try {
-      const p = spawn(claude, ['--version'], { cwd: workDir, env: process.env });
-      let out = ''; p.stdout?.on('data', d => { out += d; });
-      p.on('error', () => resolve(null)); p.on('close', code => resolve(code === 0 ? out.trim() : null));
-    } catch { resolve(null); }
-  });
+  const runtime: AgentRuntimeMode = options.runtime
+    ?? (process.env.CAD_STUDIO_AI_RUNTIME?.trim().toLowerCase() === 'direct' ? 'direct' : 'cli');
+  const runner: AgentTurnRunner = options.runner ?? (runtime === 'direct'
+    ? createDirectAiRunner({
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.workspaceMode ? { workspaceMode: options.workspaceMode } : {}),
+        ...options.direct,
+      })
+    : createCliRunner({
+        claude: options.claude,
+        mcpScript: options.mcpScript,
+        model: options.model,
+        spawn: options.spawn,
+        workDir,
+      }));
 
   // Conversations' mesh blobs on disk (D45): the last four conversations, an hour unused at most.
   const blobSessions = new Map<string, { dir: string; at: number; have: Map<string, { dtype: BlobType; path: string }> }>();
@@ -310,8 +225,7 @@ export function createChatServer(options: ChatServerOptions) {
       }
     }
     if (req.method === 'GET' && path === '/status') {
-      const v = await claudeVersion();
-      return sendJson(res, 200, v ? { enabled: true, model, via: v } : { enabled: false, model, reason: CLI_UNAVAILABLE });
+      return sendJson(res, 200, await runner.status());
     }
     // The team's libraries (LIB4, D64): each `<id>.json` with its sharing check `<id>.check.json` beside it. Shared only
     // when this server's own run of the check passes, the library is licensed, and an agent's has been confirmed.
@@ -340,7 +254,7 @@ export function createChatServer(options: ChatServerOptions) {
     if (req.method !== 'POST' || path !== '/turn') return sendJson(res, 404, { error: 'Not found.' });
     // JSON only: a cross-site page cannot send it without a CORS preflight, which this server never answers.
     if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) return sendJson(res, 415, { error: 'Send the turn as application/json.' });
-    let body: { rowFiles?: unknown; rowConversation?: unknown; text?: unknown; doc?: unknown; turns?: unknown; session?: unknown; images?: unknown; traces?: unknown; studioContext?: unknown; viewportSnapshot?: unknown; autonomy?: unknown; blobs?: unknown; blobSession?: unknown; blobRefs?: unknown; versions?: unknown; taskFinding?: unknown; selectedApproval?: unknown; selectedFaceDiagnosis?: unknown };
+    let body: { rowFiles?: unknown; rowConversation?: unknown; text?: unknown; doc?: unknown; turns?: unknown; session?: unknown; images?: unknown; traces?: unknown; studioContext?: unknown; viewportSnapshot?: unknown; autonomy?: unknown; mode?: unknown; blobs?: unknown; blobSession?: unknown; blobRefs?: unknown; versions?: unknown; taskFinding?: unknown; selectedApproval?: unknown; selectedFaceDiagnosis?: unknown };
     try { body = JSON.parse(await readBody(req)); } catch (e) { return sendJson(res, 400, { error: e instanceof Error ? e.message : 'Invalid JSON.' }); }
     if (typeof body.text !== 'string' || !body.text.trim() || typeof body.doc !== 'object' || !body.doc) return sendJson(res, 400, { error: 'Expected {text, doc, session?, images?}.' });
     const { taskFinding, selectedFaceDiagnosis } = body;
@@ -410,7 +324,6 @@ export function createChatServer(options: ChatServerOptions) {
     const { level: requestedLevel, approvalRequested } = turnAutonomy(body.autonomy, authoredText);
     const modeProposalOnly = studioContextRequiresProposalOnly(studioContext);
     const level = modeProposalOnly ? 1 : requestedLevel;
-    const mcpConfig = JSON.stringify({ mcpServers: { cad: { type: 'stdio', command: process.execPath, args: [options.mcpScript], env: { CAD_CHAT_STATE: statePath, ...(taskFinding ? { CAD_CHAT_TASK_RUN_ROOT: taskRunDir } : {}), CAD_MAX_TURNS: String(MAX_TURNS), CAD_MODEL: model, CAD_PROMPT: body.text.slice(0, PROMPT_CHARS), CAD_AUTONOMY: String(level), ...(robotL3() ? robotL3Env() : {}), ...(teamDir ? { CAD_TEAM_LIBRARIES: teamDir } : {}) } } } });
     const findingNote = taskFinding ? '\n\n[The person selected one local native check. Use read_selected_native_check to read it for this turn.]' : '';
     const approvalNote = !selectedApproval ? '' : 'kind' in selectedApproval
       ? '\n\n[The person attached a saved face repair review. Use read_selected_approval_evidence. The unresolved face and the approved replacement describe the pinned saved versions.]'
@@ -424,87 +337,46 @@ export function createChatServer(options: ChatServerOptions) {
       ? [{ media_type: viewportSnapshot.media_type, data: viewportSnapshot.data }, ...images]
       : images;
     const prompt = `${stateNote(body.doc as StudioDoc, level)}${approvalPolicyNote}${contextBlock}\n\n${body.text}${rowNote}${findingNote}${approvalNote}${repairNote}${faceNote}${snapshotNote}`;
-    const args = claudeArgs({ mcpConfig, model, selectedNativeCheck: !!taskFinding, selectedApproval: !!selectedApproval, selectedFollowUpRepair: !!selected?.repair, selectedFaceDiagnosis: !!selectedFaceDiagnosis, ...(typeof body.session === 'string' ? { session: body.session } : {}) });
+    const workspaceMode = isWorkspaceMode(body.mode)
+      ? body.mode
+      : isWorkspaceMode(studioContext?.mode)
+        ? studioContext.mode
+        : options.workspaceMode;
 
     res.statusCode = 200; res.setHeader('content-type', 'text/event-stream'); res.setHeader('cache-control', 'no-cache');
     const emit = (e: ChatServerEvent) => { if (!res.writableEnded) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`); };
-    const read = (): StateFile | null => { try { return JSON.parse(readFileSync(statePath, 'utf8')); } catch { return null; } };
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+    if ((res.destroyed || res.socket?.destroyed) && !res.writableFinished) controller.abort();
 
-    let child: ChildProcess;
     try {
-      child = spawn(claude, args, { cwd: workDir, env: { ...process.env }, stdin: true });
-      // One user message, then end of input: the CLI finishes the turn and exits.
-      child.stdin?.on('error', () => { /* the CLI exited first */ });
-      child.stdin?.end(JSON.stringify(userMessage(prompt, turnImages)) + '\n');
-    }
-    catch (error) {
-      console.error('[cad-studio chat] Could not start Claude Code:', error);
-      emit({ type: 'done', end: 'error', error: CLI_START_FAILED });
+      await runner.runTurn({
+        statePath,
+        workDir,
+        prompt,
+        rawText: body.text,
+        authoredText,
+        doc: body.doc as StudioDoc,
+        images: turnImages,
+        ...(typeof body.session === 'string' ? { session: body.session } : {}),
+        autonomyLevel: level,
+        approvalRequested: approvalRequested || modeProposalOnly,
+        ...(workspaceMode ? { workspaceMode } : {}),
+        selectedTools: {
+          nativeCheck: !!taskFinding,
+          approval: !!selectedApproval,
+          followUpRepair: !!selected?.repair,
+          faceDiagnosis: !!selectedFaceDiagnosis,
+        },
+        taskRunDir,
+        teamDir,
+        ...(options.model ? { model: options.model } : {}),
+        maxTurns: MAX_TURNS,
+      }, { emit, signal: controller.signal });
+    } finally {
       res.end();
       rmSync(dir, { recursive: true, force: true });
-      return;
     }
-    let aborted = false, session: string | undefined = typeof body.session === 'string' ? body.session : undefined, failure: string | undefined, stderr = '';
-    res.on('close', () => { if (!res.writableFinished) { aborted = true; child.kill('SIGTERM'); } });
-    // (O15: a client gone before the CLI started — its 'close' already past — stops it now; else it runs on, unbilled to
-    // no one's view and holding the turn.)
-    if ((res.destroyed || res.socket?.destroyed) && !res.writableFinished) { aborted = true; child.kill('SIGTERM'); }
-    child.stderr?.on('data', d => { stderr = (stderr + d).slice(-2000); });
-    const calls = new Map<string, { name: string; input: unknown }>();
-    let sent = 0, sentOps = 0, usage: TurnUsage | undefined;
-    /** The calls not yet sent (each once: a state carries those since the last). */
-    const newOps = (f: StateFile | null) => { const all = f?.ops ?? [], out = all.slice(sentOps); sentOps = all.length; return out.length ? { ops: out } : {}; };
-    const lines = createInterface({ input: child.stdout! });
-    lines.on('line', line => {
-      let m: Record<string, any>;
-      try { m = JSON.parse(line); } catch { return; }
-      if (m.session_id) session = m.session_id;
-      if (m.type === 'stream_event' && m.event?.type === 'content_block_delta' && m.event.delta?.type === 'text_delta' && !m.parent_tool_use_id) emit({ type: 'text', delta: m.event.delta.text });
-      else if (m.type === 'stream_event' && m.event?.type === 'content_block_delta' && m.event.delta?.type === 'thinking_delta' && !m.parent_tool_use_id && typeof m.event.delta.thinking === 'string') emit({ type: 'reasoning', delta: m.event.delta.thinking });
-      else if (m.type === 'assistant') {
-        for (const b of m.message?.content ?? []) if (b.type === 'tool_use') calls.set(b.id, { name: String(b.name).replace(/^mcp__cad__/, ''), input: b.input });
-      } else if (m.type === 'user') {
-        for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
-          if (b.type !== 'tool_result') continue;
-          const call = calls.get(b.tool_use_id) ?? { name: 'tool', input: {} };
-          const text = typeof b.content === 'string' ? b.content : (b.content ?? []).map((c: { text?: string }) => c.text ?? '').join('');
-          const handler = v1NameOf(call.name, call.input), isError = !!b.is_error || /"ok":false/.test(text);
-          const offer = !isError && handler === 'inspect_local_task_plan' ? readyTaskRunOffer(text, call.input) : null;
-          const s = read();
-          const op = handler === SELECTED_FOLLOW_UP_REPAIR && !isError ? s?.ops?.at(-1) : undefined;
-          const proposal = op?.tool === handler ? op.effect.proposals.find(p => p.follow_up_repair) : undefined;
-          emit({ type: 'tool', name: call.name, input: call.input, summary: summarize(handler, text, isError), isError,
-            ...(proposal ? { proposalRef: { id: proposal.id, at: proposal.at } } : {}),
-            ...(offer ? { taskRunOffer: offer } : {}) });
-          // (Only a part a tool changed since the last state sent: a read-only call re-sent nothing, PERF3 A3.)
-          if (s?.changed && (s.version === undefined || s.version > sent)) { sent = s.version ?? 0; emit({ type: 'state', doc: s.doc, ...newOps(s) }); }
-        }
-      } else if (m.type === 'result') {
-        if (m.usage || m.num_turns !== undefined) usage = { ...(m.usage ?? {}), ...(m.num_turns !== undefined ? { num_turns: m.num_turns } : {}), ...(m.total_cost_usd !== undefined ? { total_cost_usd: m.total_cost_usd } : {}) };
-        if (m.subtype === 'error_max_turns') failure = `Stopped after ${MAX_TURNS} steps.`;
-        else if (m.is_error || m.subtype !== 'success') {
-          console.error('[cad-studio chat] Claude Code turn failed:', m.result ?? m.errors ?? m.subtype);
-          failure = CLI_TURN_FAILED;
-        }
-      }
-    });
-    const code = await new Promise<number | null>(resolve => {
-      child.on('error', error => {
-        console.error('[cad-studio chat] Claude Code process error:', error);
-        failure = CLI_START_FAILED;
-        resolve(null);
-      });
-      child.on('close', resolve);
-    });
-    const s = read();
-    if (!aborted && code !== 0 && !failure) {
-      console.error('[cad-studio chat] Claude Code stopped before completing the turn:', code, stderr.trim());
-      failure = CLI_EXITED;
-    }
-    // (CG6: the turn's version log back when a call moved it — the studio folds it into the project's, versions/log.ts withTurnLog.)
-    emit({ type: 'done', ...(s?.changed ? { doc: s.doc } : {}), ...newOps(s), ...(s?.versionsChanged && s.versions ? { versions: s.versions } : {}), ...(s?.versionsWanted?.length ? { versionsWanted: s.versionsWanted } : {}), ...(s?.selection ? { selection: s.selection } : {}), ...(session ? { session } : {}), end: aborted ? 'aborted' : failure ? 'error' : 'done', ...(failure ? { error: failure } : {}), ...(usage ? { usage } : {}) });
-    res.end();
-    rmSync(dir, { recursive: true, force: true });
   };
 }
 
