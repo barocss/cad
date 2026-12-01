@@ -2,19 +2,20 @@
 // apply to it, and every constraint with a remove button. Refusals are shown with their reason.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { SolveReport } from '@barocss/cad-model/sketch';
 import {
   addLinearPattern, addReferenceDimension, applyConstraint, axisDiameterGeometry, axisDiameterKey, circleDimensionKeys,
   circlePairKeys, constraintOptions, convertReferenceToDriving, dimensionKey, edgeCircleGapKey, findDerivedPatternCircle,
-  isSettled, patternCopyDimensionKeys, pointDimensionKeys, removeLinearPattern, removeReferenceDimension,
-  resolveReferenceDimension, updateLinearPattern, type ConstraintKind, type Polygon, type ReferenceDimensionKind,
-  type SketchLinearPattern, type SketchPatternAxis, type SketchPick,
+  isSettled, patternCopyDimensionKeys, pointDimensionKeys, redundancy, removeLinearPattern, removeReferenceDimension,
+  resolveReferenceDimension, updateLinearPattern, type ConstraintKind, type EditRefusalClassification, type Polygon,
+  type ReferenceDimensionKind, type SketchLinearPattern, type SketchPatternAxis, type SketchPick,
 } from '@barocss/cad-model/sketch/rules';
 import { settleShape } from '@barocss/cad-model/sketch/settle';
 import type { SketchState } from '@barocss/cad-model/sketch/types';
 import { clearConstraintInspection, inspectConstraint, keepsDimensionDraft, type ConstraintComparison, type ConstraintInspection, type ConstraintInspectionStore } from '../sketch/constraintInspection';
-import { fixedEdgeAxisConflict, fixedEdgePairConflict } from '../sketch/constraintList';
+import { concentricVsDistanceConflict, equalRadiusApplyConflict, fixedEdgeAxisConflict, fixedEdgePairConflict, tangentPerpendicularJointConflict } from '../sketch/constraintList';
 import { useStoreValue } from '../state/valueStore';
-import { duplicatePointDistance } from './sketchPresentation';
+import { duplicatePointDistance, SketchRefusalDiagnostic } from './sketchPresentation';
 import { ConstraintList } from './ConstraintList';
 import { SketchCornerTools } from './SketchCornerTools';
 import { selectedSavedCorners, sketchCornerTargets } from '../sketch/cornerDraft';
@@ -49,13 +50,14 @@ interface PatternDraft {
   count: string;
 }
 
-export function ConstraintTools({ shape: s, owner, conflictIds, documentScope, inspection, picked, onShape, onPicked, onEditDim }: {
-  shape: Polygon; owner: SketchState; conflictIds?: readonly string[]; documentScope: StudioDoc; inspection: ConstraintInspectionStore; picked: readonly SketchPick[];
+export function ConstraintTools({ shape: s, owner, solved, conflictIds, documentScope, inspection, picked, onShape, onPicked, onEditDim }: {
+  shape: Polygon; owner: SketchState; solved?: SolveReport; conflictIds?: readonly string[]; documentScope: StudioDoc; inspection: ConstraintInspectionStore; picked: readonly SketchPick[];
   onShape(shape: Polygon): void; onPicked(picks: SketchPick[]): void; onEditDim(key: string | null): void;
 }) {
-  const [refusal, setRefused] = useState<string | { source: Polygon; picked: readonly SketchPick[]; reason: string; ids: readonly string[] } | null>(null);
-  const fixedConflict = typeof refusal === 'object' && refusal?.source === s && refusal.picked === picked ? refusal : null;
-  const refused = typeof refusal === 'string' ? refusal : fixedConflict?.reason;
+  const [refusal, setRefused] = useState<string | { source: Polygon; picked: readonly SketchPick[]; reason: string; ids?: readonly string[]; classification?: EditRefusalClassification; redundantRows?: number } | null>(null);
+  const scopedRefusal = typeof refusal === 'object' && refusal?.source === s && refusal.picked === picked ? refusal : null;
+  const refused = typeof refusal === 'string' ? refusal : scopedRefusal?.reason;
+  const refusalClassification = scopedRefusal?.classification;
   const [patternDraft, setPatternDraft] = useState<PatternDraft>({ axis: 'x', sign: 1, spacing: '10', count: '3' });
   const [patternEdits, setPatternEdits] = useState<Record<string, { count: string; spacing: string }>>({});
   const [pendingPatternConfirm, setPendingPatternConfirm] = useState<PendingPatternRemoval | null>(null);
@@ -173,8 +175,21 @@ export function ConstraintTools({ shape: s, owner, conflictIds, documentScope, i
       ? current.result : applyConstraint(s, picked, kind);
     clearConstraintInspection(inspection, owner);
     if (!r.ok) {
-      const fixed = fixedEdgeAxisConflict(s, picked, kind) ?? fixedEdgePairConflict(s, picked, kind);
-      setRefused(fixed ? { ...fixed, source: s, picked } : r.reason);
+      const attributed = fixedEdgeAxisConflict(s, picked, kind)
+        ?? fixedEdgePairConflict(s, picked, kind)
+        ?? tangentPerpendicularJointConflict(s, picked, kind)
+        ?? concentricVsDistanceConflict(s, picked, kind)
+        ?? equalRadiusApplyConflict(s, picked, kind);
+      if (attributed) {
+        setRefused({ ...attributed, source: s, picked, classification: 'inconsistent' });
+        return;
+      }
+      const editFailure = r as { classification?: EditRefusalClassification; solverReport?: SolveReport };
+      const classification = editFailure.classification;
+      const redundantRows = editFailure.solverReport ? redundancy(editFailure.solverReport) : undefined;
+      setRefused(classification
+        ? { reason: r.reason, source: s, picked, classification, redundantRows }
+        : r.reason);
       return;
     }
     onShape(r.shape); onPicked([]);
@@ -222,7 +237,13 @@ export function ConstraintTools({ shape: s, owner, conflictIds, documentScope, i
     {(!!corners.length || savedCorners) && <SketchCornerTools owner={owner} source={s} doc={documentScope}
       corners={corners} resize={savedCorners}
       inspection={inspection} onApply={shape => { onShape(shape); if (!savedCorners) onPicked([]); }} />}
-    {refused && <div className="sk-status open" role="alert"><i />{refused}</div>}
+    {refused && <div className="sk-status open" role="alert" data-refusal-kind={refusalClassification}><i />{refused}</div>}
+    {refused && refusalClassification && <SketchRefusalDiagnostic refusal={{
+      classification: refusalClassification,
+      reason: refused,
+      ...(scopedRefusal?.ids?.length ? { conflictIds: scopedRefusal.ids } : {}),
+      ...(scopedRefusal?.redundantRows ? { redundantRows: scopedRefusal.redundantRows } : {}),
+    }} />}
     {pendingPatternConfirm && (
       <div className="cons-tools" role="group" aria-label="Confirm pattern constraint removal">
         <button
@@ -312,7 +333,7 @@ export function ConstraintTools({ shape: s, owner, conflictIds, documentScope, i
         </div>
       )}
     </>}
-    <ConstraintList shape={s} owner={owner} conflictIds={fixedConflict?.ids ?? conflictIds} documentScope={documentScope} inspection={inspection}
+    <ConstraintList shape={s} owner={owner} solved={solved} conflictIds={scopedRefusal?.ids ?? conflictIds} documentScope={documentScope} inspection={inspection}
       inspectedId={inspectedId} picked={picked} onShape={onShape} onEditDim={onEditDim} onRefuse={setRefused} />
     {resolvedRefs.length > 0 && <>
       <div className="card-title" style={{ marginTop: 10 }}>REFERENCE DIMENSIONS · {resolvedRefs.length}</div>

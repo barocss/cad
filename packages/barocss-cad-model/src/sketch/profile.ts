@@ -110,10 +110,42 @@ export interface OutlineConstraints {
   /** 1D linear patterns derived from attached seed circles (for pcdx / pcdy copy-driven constraints). */
   patterns?: SketchLinearPattern[];
 }
+/** Per-constraint maximum absolute residual from the kernel's final residual check. */
+export interface ConstraintResidualSummary {
+  maxAbs: number;
+  unit: 'mm' | 'rad';
+  tolerance: number;
+}
+/** Explicit solver profile, rank/DOF, residual, and tolerance diagnostics from the kernel report. */
+export interface SolveDiagnostics {
+  profile: XYNumericalSketchDocumentV0['profile'];
+  unknowns: number;
+  redundantRows: number;
+  status: 'under-defined' | 'fully-defined' | 'redundant';
+  maxLinearResidualMM: number;
+  maxAngularResidualRad: number;
+  objective: number;
+  rankThreshold: number;
+  iterations: number;
+  evaluations: number;
+  tolerances: { linear: number; angular: number; rankRelative: number };
+  residualsByConstraint: Record<string, ConstraintResidualSummary>;
+}
+export type SolveFailureClassification = 'inconsistent' | 'unsolved' | 'invalid';
 /** `rows`: scalar equations; more rows than `rank` means some constraints are redundant (over-defined). */
-export interface SolveReport { ok: true; dof: number; rank: number; rows: number; points: P2[]; bulges: number[]; circles: P2[]; recoveredFixedTriangle?: true }
-/** `conflict`: the constraints are provably contradictory (rectilinear class, see conflict.ts), not merely unsolved. */
-export type SolveResult = SolveReport | { ok: false; reason: string; conflict?: true };
+export interface SolveReport {
+  ok: true;
+  dof: number;
+  rank: number;
+  rows: number;
+  points: P2[];
+  bulges: number[];
+  circles: P2[];
+  recoveredFixedTriangle?: true;
+  diagnostics?: SolveDiagnostics;
+}
+/** `conflict`: the constraints are provably contradictory, not merely unsolved. */
+export type SolveResult = SolveReport | { ok: false; reason: string; conflict?: true; classification?: SolveFailureClassification };
 
 /** Horizontal / vertical straight edges as drawn (exact coordinate equality on the 1 mm snap). */
 export function inferredHV(points: P2[], bulges?: number[]): { h: number[]; v: number[] } {
@@ -244,6 +276,103 @@ export function settledOutlineMovablePoints(points: P2[], c: OutlineConstraints,
   return settledOutlinePointMobility(points, c, bulges)?.map(item => item.point) ?? null;
 }
 
+function mixedProfileConflict(points: P2[], c: OutlineConstraints, bulges: number[]): string | null {
+  const n = points.length;
+  // 1. Equal-radius arc pair with incompatible explicit radii (3 linear equations: r_a, r_b, equal-length => margin 6e-7).
+  for (const [a, b] of c.equalRadii ?? []) {
+    if (!bulges[a] || !bulges[b]) continue;
+    const ra = c.radii?.[a], rb = c.radii?.[b];
+    if (ra !== undefined && rb !== undefined && Number.isFinite(ra) && Number.isFinite(rb)
+      && Math.abs(ra - rb) > 6e-7) {
+      return `Conflict: arc ${a + 1} (R${ra}) and arc ${b + 1} (R${rb}) are constrained to equal radius.`;
+    }
+  }
+  // 2. Concentric circles with a positive centre-to-centre distance (coincident + distance => margin 8e-7).
+  const rules = c.rules ?? [];
+  for (const r of rules) {
+    if (r.kind !== 'cconc') continue;
+    for (const other of rules) {
+      if ((other.kind !== 'ccdist' && other.kind !== 'ccdx' && other.kind !== 'ccdy') || !Number.isFinite(other.value)) continue;
+      if (!((other.a === r.a && other.b === r.b) || (other.a === r.b && other.b === r.a))) continue;
+      if (other.value > 8e-7) {
+        return `Conflict: circles ${r.a + 1} and ${r.b + 1} are concentric and cannot be ${other.value} mm apart.`;
+      }
+    }
+  }
+  // 3. Circular arc whose endpoints are fixed at a chord exceeding 2 * radius.
+  const fixedPoint = (idx: number): P2 | null => {
+    if (idx === 0) return points[0] ?? null;
+    const matches = rules.filter((r): r is Extract<SketchRule, { kind: 'fix' }> => r.kind === 'fix' && r.point === idx);
+    if (matches.length !== 1) return null;
+    const at = matches[0].at;
+    return at.length === 2 && at.every(v => Number.isFinite(v) && Math.abs(v) <= 10000) ? at : null;
+  };
+  for (const [key, rad] of Object.entries(c.radii ?? {})) {
+    const i = Number(key);
+    if (!Number.isInteger(i) || i < 0 || i >= n || !bulges[i] || !Number.isFinite(rad) || rad <= 0) continue;
+    const pA = fixedPoint(i), pB = fixedPoint((i + 1) % n);
+    if (!pA || !pB) continue;
+    const chord = Math.hypot(pB[0] - pA[0], pB[1] - pA[1]);
+    const margin = 8e-7 + 16 * Number.EPSILON * 10000;
+    if (chord - 2 * rad > margin) {
+      return `Conflict: arc ${i + 1} radius R${rad} is smaller than half the ${Number(chord.toPrecision(12))} mm fixed chord.`;
+    }
+  }
+  return null;
+}
+
+function buildSolveDiagnostics(
+  profile: XYNumericalSketchDocumentV0['profile'],
+  report: {
+    numericalRank: number;
+    rankThreshold: number;
+    localDegreesOfFreedom: number;
+    unknownCount: number;
+    scalarResidualCount: number;
+    residuals: readonly { constraintId: string; residual: number; unit: 'mm' | 'rad'; tolerance: number }[];
+    objective: number;
+    iterations: number;
+    evaluations: number;
+    tolerances: { linear: number; angular: number; rankRelative: number };
+  },
+): SolveDiagnostics {
+  let maxLinearResidualMM = 0;
+  let maxAngularResidualRad = 0;
+  const residualsByConstraint: Record<string, ConstraintResidualSummary> = {};
+  for (const item of report.residuals) {
+    const abs = Math.abs(item.residual);
+    if (item.unit === 'mm') {
+      if (abs > maxLinearResidualMM) maxLinearResidualMM = abs;
+    } else if (abs > maxAngularResidualRad) {
+      maxAngularResidualRad = abs;
+    }
+    const existing = residualsByConstraint[item.constraintId];
+    if (!existing || abs > existing.maxAbs) {
+      residualsByConstraint[item.constraintId] = { maxAbs: abs, unit: item.unit, tolerance: item.tolerance };
+    }
+  }
+  const redundantRows = Math.max(0, report.scalarResidualCount - report.numericalRank);
+  const status: SolveDiagnostics['status'] = redundantRows > 0
+    ? 'redundant'
+    : report.localDegreesOfFreedom === 0
+      ? 'fully-defined'
+      : 'under-defined';
+  return {
+    profile,
+    unknowns: report.unknownCount,
+    redundantRows,
+    status,
+    maxLinearResidualMM,
+    maxAngularResidualRad,
+    objective: report.objective,
+    rankThreshold: report.rankThreshold,
+    iterations: report.iterations,
+    evaluations: report.evaluations,
+    tolerances: { ...report.tolerances },
+    residualsByConstraint,
+  };
+}
+
 /**
  * Solves a closed outline with the kernel's numerical sketch solver: point 1 anchored, drawn H/V edges
  * kept, locked lengths and radii held, tangent joints kept tangent. Arcs keep their turning direction.
@@ -252,15 +381,15 @@ export function solveOutline(points: P2[], c: OutlineConstraints = {}, bulgesIn?
   recoverFixedTriangle?: () => FixedTriangleSeed | null): SolveResult {
   for (const rule of c.rules ?? []) {
     const problem = endpointRuleProblem(rule, points, bulgesIn ?? []);
-    if (problem) return { ok: false, reason: problem };
+    if (problem) return { ok: false, reason: problem, classification: 'invalid' };
     if (rule.kind === 'perpendicular' && rule.at === 'shared-endpoint' && c.tangents?.length) {
       const pair = endpointPerpendicular(points, bulgesIn ?? [], rule.a, rule.b);
       if (pair && c.tangents.includes(pair.joint))
-        return { ok: false, conflict: true, reason: 'Conflict: the same line and arc cannot be tangent and perpendicular at their shared endpoint.' };
+        return { ok: false, conflict: true, classification: 'inconsistent', reason: 'Conflict: the same line and arc cannot be tangent and perpendicular at their shared endpoint.' };
     }
   }
   const system = outlineSystem(points, c, bulgesIn);
-  if (!system) return { ok: false, reason: 'Too many points, arcs and point dimensions for the sketch solver (64 points / 64 segments)' };
+  if (!system) return { ok: false, classification: 'invalid', reason: 'Too many points, arcs and point dimensions for the sketch solver (64 points / 64 segments)' };
   const { bulges, hv, document } = system, n = points.length;
   const solveFrom = (seed: { id: string; position: P2 }[], ccw = false) => solveXYNumericalSketchPoints({
     ...document, points: seed, branchGuards: ccw
@@ -269,9 +398,14 @@ export function solveOutline(points: P2[], c: OutlineConstraints = {}, bulgesIn?
   });
   let result = solveFrom(document.points);
   let recovered = false;
+  if (!result.ok && (result.diagnostics[0]?.code === 'NONCONVERGENCE' || result.diagnostics[0]?.code === 'DEGENERATE_GEOMETRY')) {
+    const mixedConflict = mixedProfileConflict(points, c, bulges);
+    if (mixedConflict)
+      return { ok: false, reason: mixedConflict, conflict: true, classification: 'inconsistent' };
+  }
   if (!result.ok && result.diagnostics[0]?.code === 'NONCONVERGENCE') {
     if (rectilinearConflict(points, { ...c, hv }, bulges).proven)
-      return { ok: false, reason: 'Conflict: no shape meets all of these constraints (proven for horizontal and vertical edges, their lengths, axis distances and fixed points)', conflict: true };
+      return { ok: false, reason: 'Conflict: no shape meets all of these constraints (proven for horizontal and vertical edges, their lengths, axis distances and fixed points)', conflict: true, classification: 'inconsistent' };
     const seed = recoverFixedTriangle?.();
     if (seed) {
       const exact = solveFrom(seed.map((position, i) => ({ id: 'p' + i, position })), true);
@@ -294,8 +428,12 @@ export function solveOutline(points: P2[], c: OutlineConstraints = {}, bulgesIn?
   }
   if (!result.ok) {
     const code = result.diagnostics[0]?.code;
-    return { ok: false, reason: code === 'LIMIT' || code === 'BUDGET' ? 'The sketch is too large for the solver (at most 128 constraints)'
-      : code === 'DEGENERATE_GEOMETRY' ? 'These constraints would collapse an edge to a point' : result.diagnostics[0]?.message ?? 'The solver refused this sketch' };
+    return {
+      ok: false,
+      classification: code === 'NONCONVERGENCE' ? 'unsolved' : 'invalid',
+      reason: code === 'LIMIT' || code === 'BUDGET' ? 'The sketch is too large for the solver (at most 128 constraints)'
+        : code === 'DEGENERATE_GEOMETRY' ? 'These constraints would collapse an edge to a point' : result.diagnostics[0]?.message ?? 'The solver refused this sketch',
+    };
   }
   const byId = new Map(result.solution.points.map(p => [p.id, p.position]));
   // The coefficients accepted by the solver's final residual check (snapped only where it accepted them so).
@@ -309,6 +447,15 @@ export function solveOutline(points: P2[], c: OutlineConstraints = {}, bulgesIn?
     return Math.tan(sweep / 4);
   });
   const circles = (c.circles ?? []).map((p, j) => { const q = byId.get('k' + j); return q ? [q[0], q[1]] as P2 : p; });
-  return { ok: true, dof: result.report.localDegreesOfFreedom, rank: result.report.numericalRank, rows: result.report.scalarResidualCount,
-    points: solved, bulges: solvedBulges, circles, ...(recovered ? { recoveredFixedTriangle: true } : {}) };
+  return {
+    ok: true,
+    dof: result.report.localDegreesOfFreedom,
+    rank: result.report.numericalRank,
+    rows: result.report.scalarResidualCount,
+    points: solved,
+    bulges: solvedBulges,
+    circles,
+    diagnostics: buildSolveDiagnostics(document.profile, result.report),
+    ...(recovered ? { recoveredFixedTriangle: true } : {}),
+  };
 }

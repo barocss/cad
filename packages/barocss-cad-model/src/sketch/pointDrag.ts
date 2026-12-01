@@ -18,12 +18,31 @@ function loop(shape: Polygon) {
   }
 }
 
+function hasLockedRadius(source: Polygon, arc: number): boolean {
+  const direct = (i: number) => Number.isFinite(source.radii?.[i]) && source.radii![i] > 0;
+  if (direct(arc)) return true;
+  if (!source.equalRadii?.length) return false;
+  const visited = new Set<number>([arc]);
+  const queue = [arc];
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const [a, b] of source.equalRadii) {
+      const peer = a === current ? b : b === current ? a : -1;
+      if (peer < 0 || visited.has(peer) || !source.bulges?.[peer]) continue;
+      if (direct(peer)) return true;
+      visited.add(peer);
+      queue.push(peer);
+    }
+  }
+  return false;
+}
+
 function inspect(source: Polygon): DragFacts | null {
   if (source.circles?.length || source.circleIds?.length || source.points.some(p => !point(p))) return null;
   const n = source.points.length;
   if (source.bulges && (source.bulges.length !== n || Array.from(source.bulges).some(b => !Number.isFinite(b)))) return null;
   if (source.bulges?.some((bulge, i) => bulge && (!(Math.abs(bulge) < 1)
-    || !Number.isFinite(source.radii?.[i]) || !(source.radii![i] > 0)
+    || !hasLockedRadius(source, i)
     || !source.tangents?.includes(i) || !source.tangents.includes((i + 1) % n)))) return null;
   // The mobility diagnosis checks the current authored equations before it exposes a direction.
   const mobility = outlineMobility(source);

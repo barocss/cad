@@ -235,3 +235,102 @@ export function fixedPointDistanceConflict(shape: Polygon, key: string, value: n
   if (Math.abs(distance - value) <= 8 * CadNumericPolicy.linearTolerance) return;
   return { ids: [first.id, second.id], points: [a, b], distance };
 }
+
+/** Attribute a refused arc radius to an explicit Equal-radius link and the paired arc's locked radius. */
+export function equalArcRadiusConflict(shape: Polygon, key: string, value: number) {
+  const match = /^rad(\d+)$/.exec(key);
+  if (!match || !shape.closed || shape.pending || !isSolverLength(value)) return;
+  const arc = Number(match[1]);
+  if (!Number.isSafeInteger(arc) || !shape.bulges?.[arc]) return;
+  const margin = 6 * CadNumericPolicy.linearTolerance;
+  for (const [a, b] of shape.equalRadii ?? []) {
+    if (a !== arc && b !== arc) continue;
+    const other = a === arc ? b : a;
+    if (!shape.bulges?.[other]) continue;
+    const existing = shape.radii?.[other];
+    if (!isSolverLength(existing) || Math.abs(existing - value) <= margin) continue;
+    return {
+      ids: [`eqr:${a}_${b}`, `rad:${other}`],
+      otherArc: other,
+      radius: existing,
+    };
+  }
+}
+
+/** Attribute a refused positive centre distance between two circles to their explicit Concentric constraint. */
+export function concentricCircleDistanceConflict(shape: Polygon, key: string, value: number) {
+  const match = /^(ccdist|ccdx|ccdy)(\d+)_(\d+)$/.exec(key);
+  if (!match || !shape.closed || shape.pending || !isSolverLength(value)) return;
+  const a = Number(match[2]), b = Number(match[3]);
+  if (a >= b || !shape.circles?.[a] || !shape.circles[b]) return;
+  if (value <= 8 * CadNumericPolicy.linearTolerance) return;
+  for (const [index, rule] of (shape.rules ?? []).entries()) {
+    if (rule.kind === 'cconc' && ((rule.a === a && rule.b === b) || (rule.a === b && rule.b === a))) {
+      return { ids: [`rule:${index}`], a, b };
+    }
+  }
+}
+
+/** Attribute a shared-endpoint Tangent vs Perpendicular contradiction on a line+arc joint. */
+export function tangentPerpendicularJointConflict(shape: Polygon, picked: readonly SketchPick[], kind: ConstraintKind) {
+  if ((kind !== 'tangent' && kind !== 'perpendicular') || !shape.closed || shape.pending || picked.length !== 2) return;
+  if (!picked.every(p => p.kind === 'edge' && !p.done)) return;
+  const n = shape.points.length, [a, b] = [picked[0].i, picked[1].i];
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || a >= n || b < 0 || b >= n) return;
+  const isArcA = !!shape.bulges?.[a], isArcB = !!shape.bulges?.[b];
+  if (isArcA === isArcB) return;
+  const joint = (a + 1) % n === b ? b : (b + 1) % n === a ? a : -1;
+  if (joint < 0) return;
+  const line = isArcA ? b : a, arc = isArcA ? a : b;
+  if (kind === 'perpendicular' && shape.tangents?.includes(joint)) {
+    return {
+      ids: [`tan:${joint}`],
+      reason: `Conflict: edge ${line + 1} and arc ${arc + 1} cannot be perpendicular while tangent at point ${joint + 1}.`,
+    };
+  }
+  if (kind === 'tangent') {
+    const idx = (shape.rules ?? []).findIndex(r => r.kind === 'perpendicular' && r.at === 'shared-endpoint'
+      && ((r.a === line && r.b === arc) || (r.a === arc && r.b === line)));
+    if (idx >= 0) {
+      return {
+        ids: [`rule:${idx}`],
+        reason: `Conflict: edge ${line + 1} and arc ${arc + 1} cannot be tangent while perpendicular at point ${joint + 1}.`,
+      };
+    }
+  }
+}
+
+/** Attribute a refused Concentric constraint between two circles to their existing positive centre distance. */
+export function concentricVsDistanceConflict(shape: Polygon, picked: readonly SketchPick[], kind: ConstraintKind) {
+  if (kind !== 'coincident' || !shape.closed || shape.pending || picked.length !== 2) return;
+  if (!picked.every(p => p.kind === 'circle' && !p.done)) return;
+  const [a, b] = [picked[0].i, picked[1].i];
+  if (a === b || !shape.circles?.[a] || !shape.circles[b]) return;
+  const ids: string[] = [];
+  for (const [index, rule] of (shape.rules ?? []).entries()) {
+    if ((rule.kind === 'ccdist' || rule.kind === 'ccdx' || rule.kind === 'ccdy')
+      && ((rule.a === a && rule.b === b) || (rule.a === b && rule.b === a))
+      && isSolverLength(rule.value) && rule.value > 8 * CadNumericPolicy.linearTolerance) {
+      ids.push(`rule:${index}`);
+    }
+  }
+  if (!ids.length) return;
+  return {
+    ids,
+    reason: `Conflict: circles ${Math.min(a, b) + 1} and ${Math.max(a, b) + 1} cannot be concentric with an existing centre distance.`,
+  };
+}
+
+/** Attribute a refused Equal-radius constraint on two arcs to their incompatible locked radii. */
+export function equalRadiusApplyConflict(shape: Polygon, picked: readonly SketchPick[], kind: ConstraintKind) {
+  if (kind !== 'equal' || !shape.closed || shape.pending || picked.length !== 2) return;
+  if (!picked.every(p => p.kind === 'edge' && !p.done)) return;
+  const [a, b] = [picked[0].i, picked[1].i];
+  if (a === b || !shape.bulges?.[a] || !shape.bulges?.[b]) return;
+  const ra = shape.radii?.[a], rb = shape.radii?.[b];
+  if (!isSolverLength(ra) || !isSolverLength(rb) || Math.abs(ra - rb) <= 6 * CadNumericPolicy.linearTolerance) return;
+  return {
+    ids: [`rad:${a}`, `rad:${b}`],
+    reason: `Conflict: arc ${a + 1} (R${ra}) and arc ${b + 1} (R${rb}) have incompatible locked radii.`,
+  };
+}

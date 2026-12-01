@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { NativeSelect } from '@/components/ui/native-select';
-import { convertDrivingToReference, isConvertibleToReference, removeConstraint, type ConstraintEntry, type Polygon, type SketchPick } from '@barocss/cad-model/sketch/rules';
+import type { SolveReport } from '@barocss/cad-model/sketch';
+import { constraintDimensionKey, constraintSolverResidual, convertDrivingToReference, isConvertibleToReference, removeConstraint, type ConstraintEntry, type Polygon, type SketchPick } from '@barocss/cad-model/sketch/rules';
 import type { SketchState } from '@barocss/cad-model/sketch/types';
 import { clearConstraintInspection, inspectConstraint, keepsDimensionDraft, type ConstraintInspection, type ConstraintInspectionStore } from '../sketch/constraintInspection';
 import { activeCircleDistanceRow, constraintInvolves, constraintListRows, filterConstraintList } from '../sketch/constraintList';
@@ -22,14 +23,20 @@ function initialFilters(document: object, owner: SketchState): FilterState {
 function conflictActionLabel(row: ConstraintEntry): string {
   const [first, second] = row.involves;
   if (row.label === 'Length') return `Find conflicting length on edge ${first.i + 1}`;
+  if (row.label === 'Radius') return `Find conflicting radius on arc ${first.i + 1}`;
+  if (row.label === 'Equal radius' && second) return `Find conflicting equal radius on arcs ${first.i + 1} and ${second.i + 1}`;
   if (row.label === 'Fixed') return `Find fixed point ${first.i + 1}`;
+  if (row.label === 'Tangent') return `Find conflicting tangent (${row.detail})`;
+  if (row.label === 'Concentric') return `Find conflicting concentric (${row.detail})`;
+  if (row.label === 'Perpendicular') return `Find conflicting perpendicular (${row.detail})`;
   const pair = first.kind === 'edge' ? `edge ${first.i + 1} and circle ${second.i + 1}` : `circles ${first.i + 1} and ${second.i + 1}`;
   return `Find conflicting ${row.label.toLowerCase()} between ${pair}`;
 }
 
-export function ConstraintList({ shape, owner, conflictIds, documentScope, inspection, inspectedId, picked, onShape, onEditDim, onRefuse }: {
+export function ConstraintList({ shape, owner, solved, conflictIds, documentScope, inspection, inspectedId, picked, onShape, onEditDim, onRefuse }: {
   shape: Polygon;
   owner: SketchState;
+  solved?: SolveReport;
   conflictIds?: readonly string[];
   documentScope: object;
   inspection: ConstraintInspectionStore;
@@ -104,8 +111,11 @@ export function ConstraintList({ shape, owner, conflictIds, documentScope, inspe
         const hit = row.id === activeId || constraintInvolves(row, picked);
         if (row.id === 'ellipse') return <div key={row.id} className={'cons-row' + (hit ? ' hit' : '')}
           role="listitem" data-constraint-id={row.id}><div className="kv">{row.label}<b>{row.detail}</b></div></div>;
+        const dimKey = constraintDimensionKey(shape, row.id);
+        const residual = solved ? constraintSolverResidual(solved, row.id) : null;
         return <div className={'cons-row' + (hit ? ' hit' : '') + (inspectedId === row.id ? ' inspecting' : '')}
           role="listitem" tabIndex={0} key={`${row.id}:${row.label}:${row.detail}`} data-constraint-id={row.id}
+          data-constraint-residual={residual ? `${residual.maxAbs} ${residual.unit}` : undefined}
           onPointerEnter={() => enter(row, 'pointer')} onPointerLeave={() => leave(row, 'pointer')}
           onFocus={() => enter(row, 'focus')}
           onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) leave(row, 'focus'); }}
@@ -115,6 +125,12 @@ export function ConstraintList({ shape, owner, conflictIds, documentScope, inspe
             if (event.target === event.currentTarget) event.preventDefault();
           }}>
           <div className="kv">{row.label}<b>{row.detail}</b></div>
+          {dimKey && (
+            <button type="button" data-sketch-action className="ref-btn"
+              aria-label={`Edit ${row.label} ${row.detail}`}
+              title={`Edit ${row.id} (${dimKey})`}
+              onClick={() => onEditDim(dimKey)}>Edit</button>
+          )}
           {isConvertibleToReference(shape, row.id) && (
             <button type="button" data-sketch-action className="ref-btn"
               aria-label={`Convert ${row.label} ${row.detail} to reference`}

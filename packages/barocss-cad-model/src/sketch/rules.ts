@@ -3,7 +3,7 @@
 // or a constraint the others already imply (it would over-define the sketch) is refused with a reason,
 // so the shape on screen always satisfies exactly what the list shows.
 import type { SketchShape } from './types';
-import { arcOf, canBeTangent, inferredHV, samePair, solveOutline, type ArcPair, type OutlineConstraints, type P2, type SolveReport, type SolveResult } from './profile';
+import { arcOf, canBeTangent, inferredHV, samePair, solveOutline, type ArcPair, type ConstraintResidualSummary, type OutlineConstraints, type P2, type SolveReport, type SolveResult } from './profile';
 import { edgeAngle, type SketchRule } from './terms';
 import { circleRelation } from './loops';
 import { fixedTriangleLengthSeed } from './fixedTriangleLength';
@@ -70,7 +70,10 @@ export function solveShape(s: Polygon): SolveResult {
 /** Redundant scalar constraints: those the others already imply. */
 export const redundancy = (r: SolveResult) => r.ok ? Math.max(0, r.rows - r.rank) : 0;
 
-export type EditResult = { ok: true; shape: Polygon; report: SolveReport } | { ok: false; reason: string };
+export type EditRefusalClassification = 'redundant' | 'inconsistent' | 'unsolved' | 'invalid';
+export type EditResult =
+  | { ok: true; shape: Polygon; report: SolveReport }
+  | { ok: false; reason: string; classification?: EditRefusalClassification; solverReport?: SolveReport };
 /**
  * Solves a candidate outline. Refused: constraints that cannot hold together, and an edit that makes
  * more constraints redundant than `prev` had (`what` names the addition in the reason).
@@ -78,38 +81,50 @@ export type EditResult = { ok: true; shape: Polygon; report: SolveReport } | { o
 export function checkEdit(candidate: Polygon, prev: Polygon | null, what = 'That'): EditResult {
   const round = prev && planPinnedLineArcRadiusEdit(candidate, prev);
   if (!round) return checkedEdit(candidate, prev, what, solveShape(candidate));
-  if ('error' in round) return { ok: false, reason: `${what}: ${round.error}` };
+  if ('error' in round) return { ok: false, reason: `${what}: ${round.error}`, classification: 'invalid' };
   const seeded = { ...candidate, points: round.plan.points, bulges: round.plan.bulges };
   const edit = checkedEdit(seeded, prev, what, solveShape(seeded));
   if (edit.ok && !matchesPinnedRound(edit.shape, round.plan)) {
-    return { ok: false, reason: `${what}: The settled round would change the source circle or lose tangency.` };
+    return { ok: false, reason: `${what}: The settled round would change the source circle or lose tangency.`, classification: 'inconsistent' };
   }
   return edit;
 }
 
 function checkedEdit(candidate: Polygon, prev: Polygon | null, what: string, r: SolveResult): EditResult {
-  if (!r.ok) return { ok: false, reason: `${what}: ${r.reason}` };
-  if (prev && !r.recoveredFixedTriangle && redundancy(r) > redundancy(solveShape(prev)))
-    return { ok: false, reason: `${what} is already implied by the other constraints — adding it would over-define the sketch` };
+  if (!r.ok) {
+    return {
+      ok: false,
+      reason: `${what}: ${r.reason}`,
+      classification: r.conflict ? 'inconsistent' : (r.classification ?? 'unsolved'),
+    };
+  }
+  if (prev && !r.recoveredFixedTriangle && redundancy(r) > redundancy(solveShape(prev))) {
+    return {
+      ok: false,
+      reason: `${what} is already implied by the other constraints — adding it would over-define the sketch`,
+      classification: 'redundant',
+      solverReport: r,
+    };
+  }
   const shape: Polygon = { ...candidate, points: r.points, bulges: r.bulges, ...(candidate.circles ? { circles: candidate.circles.map((c, j) => ({ ...c, c: r.circles[j] ?? c.c })) } : {}) };
   // An attached circle is a hole (inside) or a boss (outside): an edit must not push it across the edge or off the outline.
   if (prev) for (const [j, c] of (shape.circles ?? []).entries()) {
     const before = prev.circles?.[j]; if (!before) continue;
     const was = circleRelation(prev, before), now = circleRelation(shape, c);
-    if (now === 'crossing' && was !== 'crossing') return { ok: false, reason: `${what} would put circle ${j + 1} across the edge of the outline` };
-    if (was === 'inside' && now === 'outside') return { ok: false, reason: `${what} would move circle ${j + 1} off the outline` };
+    if (now === 'crossing' && was !== 'crossing') return { ok: false, reason: `${what} would put circle ${j + 1} across the edge of the outline`, classification: 'inconsistent' };
+    if (was === 'inside' && now === 'outside') return { ok: false, reason: `${what} would move circle ${j + 1} off the outline`, classification: 'inconsistent' };
   }
   for (const rule of shape.rules ?? []) {
     if (rule.kind === 'cgap') {
       const problem = edgeCircleGapProblem(shape, rule);
-      if (problem) return { ok: false, reason: `${what}: ${problem}` };
+      if (problem) return { ok: false, reason: `${what}: ${problem}`, classification: 'invalid' };
     } else if (rule.kind === 'adia') {
       const problem = axisDiameterProblem(shape, rule);
-      if (problem) return { ok: false, reason: `${what}: ${problem}` };
+      if (problem) return { ok: false, reason: `${what}: ${problem}`, classification: 'invalid' };
     }
   }
   const patProblem = linearPatternsProblem(shape);
-  if (patProblem) return { ok: false, reason: `${what}: ${patProblem}` };
+  if (patProblem) return { ok: false, reason: `${what}: ${patProblem}`, classification: 'invalid' };
   solved.set(shape, r);
   return { ok: true, shape, report: r };
 }
@@ -249,7 +264,7 @@ export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: 
     case 'horizontal': case 'vertical': {
       const key = kind === 'horizontal' ? 'h' : 'v', other = kind === 'horizontal' ? 'v' : 'h';
       const clash = lines.filter(i => hv[other].includes(i));
-      if (clash.length) return { ok: false, reason: `${list(clash.map(i => edgeName(s, i)))} ${clash.length > 1 ? 'are' : 'is'} ${other === 'h' ? 'horizontal' : 'vertical'}: remove that constraint first` };
+      if (clash.length) return { ok: false, reason: `${list(clash.map(i => edgeName(s, i)))} ${clash.length > 1 ? 'are' : 'is'} ${other === 'h' ? 'horizontal' : 'vertical'}: remove that constraint first`, classification: 'inconsistent' };
       const add = lines.filter(i => !hv[key].includes(i));
       const next = { ...hv, [key]: [...hv[key], ...add].sort((x, y) => x - y) };
       return checkEdit({ ...s, hv: next }, s, `${kind === 'horizontal' ? 'Horizontal' : 'Vertical'} ${list(add.map(i => edgeName(s, i)))}`);
@@ -423,83 +438,95 @@ export function commitInlineDimension(s: Polygon, key: string, value: number): E
   return editDimension(s, key, value, true);
 }
 
+/** Replace a matching rule in place so existing `rule:<k>` constraint IDs never shift on edit. */
+function upsertRule(rules: readonly SketchRule[] | undefined, match: (r: SketchRule) => boolean, next: SketchRule): SketchRule[] {
+  const current = rules ?? [];
+  const idx = current.findIndex(match);
+  if (idx < 0) return [...current, next];
+  return current.map((r, i) => (i === idx ? next : r)).filter((r, i) => i === idx || !match(r));
+}
+
 function editDimension(s: Polygon, key: string, value: number, recoverTriangle: boolean): EditResult {
   const pk = parsePatternCopyKey(key);
   if (pk) {
-    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0' };
+    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
     const a = s.points[pk.a], dc = findDerivedPatternCircle(s, pk.pattern, pk.ordinal);
-    if (!a || !dc) return { ok: false, reason: 'Pattern copy no longer exists on this outline' };
+    if (!a || !dc) return { ok: false, reason: 'Pattern copy no longer exists on this outline', classification: 'invalid' };
     const axis: 0 | 1 = pk.kind === 'pcdx' ? 0 : 1;
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
-    const existing = (s.rules ?? []).find(r => r.kind === pk.kind && r.a === pk.a && r.pattern === pk.pattern && r.ordinal === pk.ordinal);
+    const match = (r: SketchRule) => r.kind === pk.kind && r.a === pk.a && r.pattern === pk.pattern && r.ordinal === pk.ordinal;
+    const existing = (s.rules ?? []).find(match);
     const side: -1 | 1 = existing && (existing.kind === 'pcdx' || existing.kind === 'pcdy')
       ? existing.side
       : dc.c[axis] >= a[axis] ? 1 : -1;
-    const rules = (s.rules ?? []).filter(r => !(r.kind === pk.kind && r.a === pk.a && r.pattern === pk.pattern && r.ordinal === pk.ordinal));
-    return checkEdit({ ...base, rules: [...rules, { kind: pk.kind, a: pk.a, pattern: pk.pattern, ordinal: pk.ordinal, side, value }] }, s, what);
+    const rules = upsertRule(s.rules, match, { kind: pk.kind, a: pk.a, pattern: pk.pattern, ordinal: pk.ordinal, side, value });
+    return checkEdit({ ...base, rules }, s, what);
   }
   const ad = parseAxisDiameterKey(key);
   if (ad) {
-    if (!Number.isFinite(value) || value < AXIS_DIAMETER_MIN_MM) return { ok: false, reason: 'An axis diameter must be at least 0.002 mm' };
+    if (!Number.isFinite(value) || value < AXIS_DIAMETER_MIN_MM) return { ok: false, reason: 'An axis diameter must be at least 0.002 mm', classification: 'invalid' };
     const geom = axisDiameterGeometry(s, ad.point, ad.axis);
-    if (!geom) return { ok: false, reason: `Point ${ad.point + 1} lies on the ${ad.axis.toUpperCase()} revolution axis — select a point off the axis` };
+    if (!geom) return { ok: false, reason: `Point ${ad.point + 1} lies on the ${ad.axis.toUpperCase()} revolution axis — select a point off the axis`, classification: 'invalid' };
     const what = `${dimensionLabel(s, key)} = Ø${round(value)}`, base = { ...s, hv: hvOf(s) };
-    const existing = (s.rules ?? []).find(r => r.kind === 'adia' && r.point === ad.point && r.axis === ad.axis);
+    const match = (r: SketchRule) => r.kind === 'adia' && r.point === ad.point && r.axis === ad.axis;
+    const existing = (s.rules ?? []).find(match);
     const side = existing && existing.kind === 'adia' ? existing.side : geom.side;
-    const rules = (s.rules ?? []).filter(r => !(r.kind === 'adia' && r.point === ad.point && r.axis === ad.axis));
-    return checkEdit({ ...base, rules: [...rules, { kind: 'adia', point: ad.point, axis: ad.axis, side, value }] }, s, what);
+    const rules = upsertRule(s.rules, match, { kind: 'adia', point: ad.point, axis: ad.axis, side, value });
+    return checkEdit({ ...base, rules }, s, what);
   }
   const l = parseLinkKey(key);
   if (l) {
     if (l.kind === 'cgap') {
-      if (!Number.isFinite(value) || value < EDGE_CIRCLE_GAP_MIN_MM) return { ok: false, reason: 'A circumference gap must be greater than 0' };
+      if (!Number.isFinite(value) || value < EDGE_CIRCLE_GAP_MIN_MM) return { ok: false, reason: 'A circumference gap must be greater than 0', classification: 'invalid' };
       const geom = edgeCircleGapGeometry(s, l.edge, l.j);
-      if (!geom) return { ok: false, reason: 'Measure a circumference gap from a horizontal or vertical edge whose perpendicular foot lies strictly inside the edge, to a circle clear of the edge' };
+      if (!geom) return { ok: false, reason: 'Measure a circumference gap from a horizontal or vertical edge whose perpendicular foot lies strictly inside the edge, to a circle clear of the edge', classification: 'invalid' };
       if ((s.rules ?? []).some(r => r.kind === 'cedge' && r.edge === l.edge && r.circle === l.j)) {
-        return { ok: false, reason: `Edge ${l.edge + 1} – circle ${l.j + 1} already has a centre distance constraint — remove it before adding a circumference gap` };
+        return { ok: false, reason: `Edge ${l.edge + 1} – circle ${l.j + 1} already has a centre distance constraint — remove it before adding a circumference gap`, classification: 'inconsistent' };
       }
       const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
-      const existing = (s.rules ?? []).find(r => r.kind === 'cgap' && r.edge === l.edge && r.circle === l.j);
+      const match = (r: SketchRule) => r.kind === 'cgap' && r.edge === l.edge && r.circle === l.j;
+      const existing = (s.rules ?? []).find(match);
       const side = existing && existing.kind === 'cgap' ? existing.side : geom.side;
-      const rules = (s.rules ?? []).filter(r => !(r.kind === 'cgap' && r.edge === l.edge && r.circle === l.j));
-      return checkEdit({ ...base, rules: [...rules, { kind: 'cgap', edge: l.edge, circle: l.j, axis: geom.axis, side, value }] }, s, what);
+      const rules = upsertRule(s.rules, match, { kind: 'cgap', edge: l.edge, circle: l.j, axis: geom.axis, side, value });
+      return checkEdit({ ...base, rules }, s, what);
     }
-    if (dimensionValue(s, key) === null) return { ok: false, reason: l.kind === 'cedge' ? 'Measure a circle from a horizontal or vertical edge (or from a point)' : 'Unknown dimension' };
-    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0' };
+    if (dimensionValue(s, key) === null) return { ok: false, reason: l.kind === 'cedge' ? 'Measure a circle from a horizontal or vertical edge (or from a point)' : 'Unknown dimension', classification: 'invalid' };
+    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
     if (l.kind === 'cedge') {
       if ((s.rules ?? []).some(r => r.kind === 'cgap' && r.edge === l.edge && r.circle === l.j)) {
-        return { ok: false, reason: `Edge ${l.edge + 1} – circle ${l.j + 1} already has a circumference gap constraint — remove it before adding a centre distance` };
+        return { ok: false, reason: `Edge ${l.edge + 1} – circle ${l.j + 1} already has a circumference gap constraint — remove it before adding a centre distance`, classification: 'inconsistent' };
       }
-      const rules = (s.rules ?? []).filter(r => !(r.kind === 'cedge' && r.edge === l.edge && r.circle === l.j));
-      return checkEdit({ ...base, rules: [...rules, { kind: 'cedge', edge: l.edge, circle: l.j, axis: edgeAxis(s, l.edge), value }] }, s, what);
+      const rules = upsertRule(s.rules, r => r.kind === 'cedge' && r.edge === l.edge && r.circle === l.j, { kind: 'cedge', edge: l.edge, circle: l.j, axis: edgeAxis(s, l.edge), value });
+      return checkEdit({ ...base, rules }, s, what);
     }
-    const rules = (s.rules ?? []).filter(r => !(r.kind === l.kind && r.a === l.a && r.b === l.b));
-    return checkEdit({ ...base, rules: [...rules, { kind: l.kind, a: l.a, b: l.b, value }] }, s, what);
+    const rules = upsertRule(s.rules, r => r.kind === l.kind && r.a === l.a && r.b === l.b, { kind: l.kind, a: l.a, b: l.b, value });
+    return checkEdit({ ...base, rules }, s, what);
   }
   const c = parseCircleKey(key);
   if (c) {
-    if (!s.circles?.[c.j] || (c.kind !== 'cdia' && !s.points[c.a])) return { ok: false, reason: 'Unknown dimension' };
-    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0' };
+    if (!s.circles?.[c.j] || (c.kind !== 'cdia' && !s.points[c.a])) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
+    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
     if (c.kind === 'cdia') return checkEdit({ ...base, circles: s.circles.map((x, j) => j === c.j ? { ...x, r: value / 2 } : x) }, s, what);
-    const rules = (s.rules ?? []).filter(r => !(r.kind === c.kind && r.a === c.a && r.circle === c.j));
-    return checkEdit({ ...base, rules: [...rules, { kind: c.kind, a: c.a, circle: c.j, value }] }, s, what);
+    const rules = upsertRule(s.rules, r => r.kind === c.kind && r.a === c.a && r.circle === c.j, { kind: c.kind, a: c.a, circle: c.j, value });
+    return checkEdit({ ...base, rules }, s, what);
   }
-  const d = parseKey(key); if (!d) return { ok: false, reason: 'Unknown dimension' };
+  const d = parseKey(key); if (!d) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
   if (d.kind === 'ang') {
-    if (!isLine(s, d.a) || !isLine(s, d.b) || d.a === d.b) return { ok: false, reason: 'Unknown dimension' };
-    if (!Number.isFinite(value) || value <= 0 || value >= 180) return { ok: false, reason: 'An angle must be between 0° and 180° (use Parallel for 0° or 180°)' };
-    const rules = (s.rules ?? []).filter(r => !(r.kind === 'angle' && r.a === d.a && r.b === d.b));
-    return checkEdit({ ...s, hv: hvOf(s), rules: [...rules, { kind: 'angle', a: d.a, b: d.b, value }] }, s, `${dimensionLabel(s, key)} = ${round(value)}°`);
+    if (!isLine(s, d.a) || !isLine(s, d.b) || d.a === d.b) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
+    if (!Number.isFinite(value) || value <= 0 || value >= 180) return { ok: false, reason: 'An angle must be between 0° and 180° (use Parallel for 0° or 180°)', classification: 'invalid' };
+    const rules = upsertRule(s.rules, r => r.kind === 'angle' && r.a === d.a && r.b === d.b, { kind: 'angle', a: d.a, b: d.b, value });
+    return checkEdit({ ...s, hv: hvOf(s), rules }, s, `${dimensionLabel(s, key)} = ${round(value)}°`);
   }
-  if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0' };
-  if ('a' in d && (!s.points[d.a] || !s.points[d.b] || d.a === d.b)) return { ok: false, reason: 'Unknown dimension' };
-  if ('i' in d && (d.i >= s.points.length || (d.kind === 'rad') !== isArc(s, d.i))) return { ok: false, reason: 'Unknown dimension' };
+  if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
+  if ('a' in d && (!s.points[d.a] || !s.points[d.b] || d.a === d.b)) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
+  if ('i' in d && (d.i >= s.points.length || (d.kind === 'rad') !== isArc(s, d.i))) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
   const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
   if ('a' in d) {
-    const kind = ruleKind[d.kind], rules = (s.rules ?? []).filter(r => !(r.kind === kind && 'b' in r && r.a === d.a && r.b === d.b));
-    return checkEdit({ ...base, rules: [...rules, { kind, a: d.a, b: d.b, value }] }, s, what);
+    const kind = ruleKind[d.kind];
+    const rules = upsertRule(s.rules, r => r.kind === kind && 'b' in r && r.a === d.a && r.b === d.b, { kind, a: d.a, b: d.b, value });
+    return checkEdit({ ...base, rules }, s, what);
   }
   const field = d.kind === 'rad' ? 'radii' : 'lengths';
   const candidate = { ...base, [field]: { ...(s[field] ?? {}), [d.i]: value } };
@@ -575,6 +602,73 @@ export function removeConstraint(s: Polygon, id: string): Polygon {
     case 'con': return { ...s, hv, concentric: (s.concentric ?? []).filter(p => !samePair(p, pair)) };
     case 'rule': return { ...s, hv, rules: (s.rules ?? []).filter((_, k) => k !== i) };
     default: return s;
+  }
+}
+
+/** Maps an exact constraint ID (from `constraintEntries`) to its editable driving dimension key, or null for geometric constraints. */
+export function constraintDimensionKey(s: Polygon, id: string): string | null {
+  const [kind, arg = ''] = id.split(':');
+  if (!/^(0|[1-9][0-9]*)$/.test(arg)) return null;
+  const i = Number(arg);
+  if (kind === 'len') return s.lengths && Object.hasOwn(s.lengths, i) && isLine(s, i) ? 'len' + i : null;
+  if (kind === 'rad') return s.radii && Object.hasOwn(s.radii, i) && isArc(s, i) ? 'rad' + i : null;
+  if (kind !== 'rule') return null;
+  const r = s.rules?.[i];
+  if (!r) return null;
+  switch (r.kind) {
+    case 'distance': return pointDimensionKeys(r.a, r.b).dist;
+    case 'dx': return pointDimensionKeys(r.a, r.b).dx;
+    case 'dy': return pointDimensionKeys(r.a, r.b).dy;
+    case 'angle': return angleKey(r.a, r.b);
+    case 'cdist': return circleDimensionKeys(r.a, r.circle).dist;
+    case 'cdx': return circleDimensionKeys(r.a, r.circle).dx;
+    case 'cdy': return circleDimensionKeys(r.a, r.circle).dy;
+    case 'cedge': return edgeCircleKey(s, r.edge, r.circle);
+    case 'cgap': return edgeCircleGapKey(s, r.edge, r.circle);
+    case 'ccdist': return circlePairKeys(r.a, r.b).dist;
+    case 'ccdx': return circlePairKeys(r.a, r.b).dx;
+    case 'ccdy': return circlePairKeys(r.a, r.b).dy;
+    case 'adia': return axisDiameterKey(r.point, r.axis);
+    case 'pcdx': return patternCopyDimensionKeys(r.a, r.pattern, r.ordinal).dx;
+    case 'pcdy': return patternCopyDimensionKeys(r.a, r.pattern, r.ordinal).dy;
+    default: return null;
+  }
+}
+
+/** Edits a single driving-dimension constraint by its exact constraint ID, preserving its ID in place. */
+export function editConstraintById(s: Polygon, id: string, value: number): EditResult {
+  const key = constraintDimensionKey(s, id);
+  if (!key) return { ok: false, reason: `Constraint "${id}" is not an editable driving dimension`, classification: 'invalid' };
+  return commitDimension(s, key, value);
+}
+
+/** Resolves the solver residual summary for an exact constraint entry ID from a solved report. */
+export function constraintSolverResidual(report: SolveReport, id: string): ConstraintResidualSummary | null {
+  const byConstraint = report.diagnostics?.residualsByConstraint;
+  if (!byConstraint) return null;
+  if (id === 'anchor') return byConstraint['anchor'] ?? null;
+  const [kind, arg = ''] = id.split(':');
+  const direct = (solverId: string) => byConstraint[solverId] ?? null;
+  switch (kind) {
+    case 'h': return direct('h' + arg);
+    case 'v': return direct('v' + arg);
+    case 'len': return direct('l' + arg);
+    case 'rad': return direct('r' + arg);
+    case 'tan': return direct('t' + arg);
+    case 'eqr': return direct('q' + arg);
+    case 'con': return direct('o' + arg);
+    case 'arc': return direct('e' + arg);
+    case 'rule': {
+      if (!/^(0|[1-9][0-9]*)$/.test(arg)) return null;
+      const prefix = 'u' + arg;
+      let worst: ConstraintResidualSummary | null = null;
+      for (const [key, summary] of Object.entries(byConstraint)) {
+        if (key !== prefix && !(key.startsWith(prefix) && !/[0-9]/.test(key[prefix.length] ?? ''))) continue;
+        if (!worst || summary.maxAbs > worst.maxAbs) worst = summary;
+      }
+      return worst;
+    }
+    default: return null;
   }
 }
 

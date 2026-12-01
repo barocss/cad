@@ -3,10 +3,10 @@ import { toggleBandPick } from '@barocss/cad-model/sketch/band';
 import type { SketchNode } from '@barocss/cad-model/engine/doc';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { isDefaultPlane } from '@barocss/cad-model/sketch/plane';
-import { commitDimension, commitInlineDimension, dimensionLabel, dimensionValue, drivingDimensionValue, isSettled, isVerifiedFixedTriangleEdit, type Polygon } from '@barocss/cad-model/sketch/rules';
+import { commitDimension, commitInlineDimension, dimensionLabel, dimensionValue, drivingDimensionValue, isSettled, isVerifiedFixedTriangleEdit, type EditRefusalClassification, type Polygon } from '@barocss/cad-model/sketch/rules';
 import { sketchClick } from '@barocss/cad-model/sketch/select';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
-import { circleAxisPairConflict, circleDistanceConflict, edgeCircleDistanceConflict, fixedArcRadiusConflict, fixedPointDistanceConflict, opposingLengthConflict } from '../sketch/constraintList';
+import { circleAxisPairConflict, circleDistanceConflict, concentricCircleDistanceConflict, edgeCircleDistanceConflict, equalArcRadiusConflict, fixedArcRadiusConflict, fixedPointDistanceConflict, opposingLengthConflict } from '../sketch/constraintList';
 import type { CoordinateIntent } from '../sketch/coordinateFeedback';
 import { matchesStoredTriangle } from '../sketch/fixedTriangleEditor';
 import type { SceneSketchActions } from './SceneViewport';
@@ -33,7 +33,7 @@ interface SketchViewportInputs {
   sketch: SketchState | null;
   currentSketchSource(): ReopenedSketchSource | undefined;
   setSketch: Dispatch<SetStateAction<SketchState | null>>;
-  setSketchError(reason: string): void;
+  setSketchError(reason: string, classification?: EditRefusalClassification): void;
   offerEllipseAxes?(draft: SketchState): void;
   clearOutlinePickIssue(): void;
   updateCircleDiameter(shape: Extract<SketchShape, { kind: 'circle' }>, diameter: number): void;
@@ -65,12 +65,25 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
     const minimum = Number((conflict.chord / 2).toPrecision(12));
     setConstraintConflict(`${dimensionLabel(source, key)} = ${value} mm conflicts with the ${chord} mm chord set by fixed points ${a + 1} and ${b + 1}. The radius must be at least ${minimum} mm.`, source, conflict.ids);
   };
+  const reportEqualArcConflict = (source: Polygon, key: string, value: number, conflict: NonNullable<ReturnType<typeof equalArcRadiusConflict>>) => {
+    setConstraintConflict(`${dimensionLabel(source, key)} = ${value} mm conflicts with equal-radius arc ${conflict.otherArc + 1} locked at R${conflict.radius} mm.`, source, conflict.ids);
+  };
   const applyDimension = (opened: ReopenedSketchSource | undefined, source: Polygon, key: string, value: number) => {
     const result = opened ? commitInlineDimension(source, key, value) : commitDimension(source, key, value);
     if (!result.ok) {
       const arc = fixedArcRadiusConflict(source, key, value);
       if (arc) {
         reportArcConflict(source, key, value, arc);
+        return;
+      }
+      const equalArc = equalArcRadiusConflict(source, key, value);
+      if (equalArc) {
+        reportEqualArcConflict(source, key, value, equalArc);
+        return;
+      }
+      const concentricDist = concentricCircleDistanceConflict(source, key, value);
+      if (concentricDist) {
+        setConstraintConflict(`${dimensionLabel(source, key)} = ${value} mm conflicts with concentric circles ${concentricDist.a + 1} and ${concentricDist.b + 1}.`, source, concentricDist.ids);
         return;
       }
       const edge = opposingLengthConflict(source, key, value);
@@ -89,7 +102,7 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
         const { horizontal, vertical, distance } = circleAxes;
         setConstraintConflict(`${dimensionLabel(source, key)} = ${value} mm conflicts with the stored horizontal ${horizontal.value} mm and vertical ${vertical.value} mm distances (together ≈ ${Number(distance.toPrecision(10))} mm).`, source, [horizontal.id, vertical.id]);
       } else if (edge !== undefined) setConstraintConflict(result.reason, source, [`len:${edge}`]);
-      else setSketchError(result.reason);
+      else setSketchError(result.reason, result.classification);
       return;
     }
     if (opened && isVerifiedFixedTriangleEdit(result.shape, source)) opened.recoveredLengths.add(result.shape);
@@ -100,7 +113,7 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       if (liveShape.current !== intent.source) return true;
       const next = resolveFilletPointCoordinate(sketch, intent);
       if (next === undefined) return false;
-      if (next === null) setSketchError(`Could not set point ${intent.point + 1} ${'XY'[intent.axis]} to ${intent.requested} mm with the current constraints.`);
+      if (next === null) setSketchError(`Could not set point ${intent.point + 1} ${'XY'[intent.axis]} to ${intent.requested} mm with the current constraints.`, 'inconsistent');
       else if (next !== intent.source) updateShape(next);
       return true;
     },
@@ -108,9 +121,16 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       if (liveShape.current !== source || sketch?.shape !== source) return true;
       if (field === 'radii') {
         const key = `rad${edge}`, arc = fixedArcRadiusConflict(source, key, value);
-        if (!arc || commitDimension(source, key, value).ok) return false;
-        reportArcConflict(source, key, value, arc);
-        return true;
+        if (arc && !commitDimension(source, key, value).ok) {
+          reportArcConflict(source, key, value, arc);
+          return true;
+        }
+        const equalArc = equalArcRadiusConflict(source, key, value);
+        if (equalArc && !commitDimension(source, key, value).ok) {
+          reportEqualArcConflict(source, key, value, equalArc);
+          return true;
+        }
+        return false;
       }
       const key = `len${edge}`;
       const opposite = opposingLengthConflict(source, key, value);
@@ -142,7 +162,7 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
         && !source.circles?.length && !source.spline && !source.ellipse && Number.isFinite(value) && value >= 0.001) {
         const result = commitDimension(source, key, value);
         if (!result.ok) {
-          setSketchError(result.reason);
+          setSketchError(result.reason, result.classification);
           return true;
         }
       }

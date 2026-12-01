@@ -7,14 +7,14 @@ import { slotWidth } from '../sketch/slotWidth';
 import { slotCentre } from '../sketch/slotCentre';
 import { VertexPlaneSummary } from './VertexPlaneSummary';
 import type { CoordinateIntent } from '../sketch/coordinateFeedback';
-import { SketchSolverDiagnostics } from './sketchPresentation';
+import { SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
 import { sketchStatus } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
 import { arcOf, arcPairs, canBeTangent, inferredHV, radiusToBulge, samePair, type ArcPair, type P2 } from '@barocss/cad-model/sketch/profile';
-import { isSettled, solveShape, type SketchPick } from '@barocss/cad-model/sketch/rules';
+import { isSettled, solveShape, type EditRefusalClassification, type SketchPick } from '@barocss/cad-model/sketch/rules';
 import { respline, splineAutoHandles, splineEditError, splineMatches, type SplineDef } from '@barocss/cad-model/sketch/spline';
 import { ellipseMatches, type EllipseDef } from '@barocss/cad-model/sketch/ellipse';
 import { applyEllipse, ellipseConstraintRows } from './ellipsePanel';
@@ -41,7 +41,7 @@ const NONE: SketchPick[] = [];
  * tangent joints stay tangent. The app settles every edit (see sketch/settle.ts) and reports `error`. O16: the contents
  * on shadcn (Input, NativeSelect, Button, FIELD); the shell (its title) and the chip toggles are the studio's.
  */
-export function SketchPanel({ sketch, constraintInspection, constraintDocument, toolLabel, error, coordinateFeedback, finishError, onEditEllipseAxes, conflictIds, onActivateOutline, referencePicker, toolControls, onShape, onDrivingDimension, onPlace, onUi, outlineTools, onBand, onTransformOutline }: { sketch: SketchState; constraintInspection: ConstraintInspectionStore; constraintDocument: StudioDoc; toolLabel: string; error: string | null; coordinateFeedback?: string | null; finishError?: string | null; conflictIds?: readonly string[]; onActivateOutline?(index: number): void; referencePicker?: ReactNode; toolControls?: ReactNode; onShape(shape: SketchShape | null, coordinate?: CoordinateIntent, origin?: { kind: 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'; source: SketchShape; doc: StudioDoc }): void; onPlace?(kind: SketchAnchor['kind'], offset: number, angle?: number): void;
+export function SketchPanel({ sketch, constraintInspection, constraintDocument, toolLabel, error, errorClassification, coordinateFeedback, finishError, onEditEllipseAxes, conflictIds, onActivateOutline, referencePicker, toolControls, onShape, onDrivingDimension, onPlace, onUi, outlineTools, onBand, onTransformOutline }: { sketch: SketchState; constraintInspection: ConstraintInspectionStore; constraintDocument: StudioDoc; toolLabel: string; error: string | null; errorClassification?: EditRefusalClassification; coordinateFeedback?: string | null; finishError?: string | null; conflictIds?: readonly string[]; onActivateOutline?(index: number): void; referencePicker?: ReactNode; toolControls?: ReactNode; onShape(shape: SketchShape | null, coordinate?: CoordinateIntent, origin?: { kind: 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'; source: SketchShape; doc: StudioDoc }): void; onPlace?(kind: SketchAnchor['kind'], offset: number, angle?: number): void;
   onTransformOutline?(owner: SketchState, doc: StudioDoc, candidate: SketchShape): boolean;
   onEditEllipseAxes?(): boolean;
   onDrivingDimension?(source: Polygon, field: 'lengths' | 'radii', edge: number, value: number): boolean;
@@ -166,7 +166,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
       {toolControls}
       {s && !finishError && <div className={'sk-status' + (status.warn ? ' open' : '')} role="status"><i />{status.text}</div>}
       {!finishError && !error && !splineError && coordinateFeedback && <div className="sk-status open" role="status" aria-label="Coordinate input result">{coordinateFeedback}</div>}
-      {(finishError ?? error ?? splineError) && <div className="sk-status open" role="alert"><i />{finishError ?? error ?? splineError}
+      {(finishError ?? error ?? splineError) && <div className="sk-status open" role="alert" data-refusal-kind={!finishError && !splineError ? errorClassification : undefined}><i />{finishError ?? error ?? splineError}
         {!finishError && error && ell && onEditEllipseAxes && <button type="button" className="ghost" data-sketch-action
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
           onClick={event => {
@@ -175,6 +175,11 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
             input?.focus(); input?.select();
           }}>Edit ellipse axes</button>}
       </div>}
+      {!finishError && !splineError && error && errorClassification && <SketchRefusalDiagnostic refusal={{
+        classification: errorClassification,
+        reason: error,
+        ...(conflictIds?.length ? { conflictIds } : {}),
+      }} />}
       {s && <SketchMobility owner={sketch} inspection={constraintInspection}
         onDimEdit={editDim => onUi?.({ editDim })} />}
       {s?.kind === 'rectangle' && (() => {
@@ -275,13 +280,13 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                 title="Same centre" onClick={() => togglePair(s, 'concentric', pair)}>◎</button></div>;
           })}
         </div></>}
-      {isSettled(s) && <ConstraintTools shape={s} owner={sketch} conflictIds={conflictIds} documentScope={constraintDocument} inspection={constraintInspection} picked={sketch.picked ?? NONE} onShape={onShape}
+      {isSettled(s) && <ConstraintTools shape={s} owner={sketch} solved={solved?.ok ? solved : undefined} conflictIds={conflictIds} documentScope={constraintDocument} inspection={constraintInspection} picked={sketch.picked ?? NONE} onShape={onShape}
         onPicked={picked => onUi?.({ picked })} onEditDim={editDim => onUi?.({ editDim })} />}
       {constraints.length > 0 && <>
         <div className="card-title" style={{ marginTop: 10 }}>CONSTRAINTS · {constraints.length}</div>
         {constraints.map((c, i) => <div className="kv" key={i}>{c.label}<b>{c.detail}</b></div>)}
       </>}
-      {solved?.ok && <SketchSolverDiagnostics rank={solved.rank} dof={solved.dof} />}
+      {solved?.ok && <SketchSolverDiagnostics rank={solved.rank} dof={solved.dof} rows={solved.rows} diagnostics={solved.diagnostics} />}
       {onBand && (sketch.tool === 'band' || sketch.band) && <BandSection sketch={sketch} {...onBand} />}
       {onTransformOutline && <SketchOutlineTranslation sketch={sketch} doc={constraintDocument} onApply={onTransformOutline} />}
       {onTransformOutline && <SketchOutlineRotation sketch={sketch} doc={constraintDocument} onApply={onTransformOutline} />}
