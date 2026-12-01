@@ -15,7 +15,8 @@ const PENDING: CamState = { stage: 'pending', display: null };
 export function useCamPreview(active: boolean, doc: StudioDoc, bodies: BodyResult[], options: CamOptions): CamState {
   const worker = useRef<Worker | null>(null), request = useRef(0), source = useRef({ doc, bodies, key: 1 }), sent = useRef(0);
   if (source.current.doc !== doc || source.current.bodies !== bodies) source.current = { doc, bodies, key: source.current.key + 1 };
-  const toolKey = JSON.stringify(options.tool ?? null);
+  const tool = options.tool;
+  const toolKey = tool ? `${tool.kind ?? ''}|${tool.diameter ?? ''}|${tool.cornerRadius ?? ''}|${tool.fluteLength ?? ''}|${tool.shankDiameter ?? ''}` : '';
   const scope = useMemo(() => ({}), [active, doc, bodies, toolKey]);
   const rangeScope = useMemo(() => ({}), [scope, options.setup]);
   const key = useMemo(() => ({}), [rangeScope, options.progress, options.cellPitch]);
@@ -51,6 +52,7 @@ export function useCamPreview(active: boolean, doc: StudioDoc, bodies: BodyResul
     // (The document and bodies go only when the worker does not have this source yet.)
     const fresh = sent.current !== source.current.key;
     const job: CamRequest = { ...options, request: id, sourceKey: source.current.key, ...(fresh ? { source: { doc, bodies } } : {}) };
+    // Copy, do not transfer: `doc` and `bodies` remain owned by the main-thread editor and viewport renderer.
     try { next.postMessage(job); sent.current = source.current.key; }
     catch (error) { setResult({ key, state: { stage: 'error', display: null, error: error instanceof Error ? error.message : String(error) } }); }
     return () => { if (request.current === id) request.current++; };

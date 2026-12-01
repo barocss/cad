@@ -50,7 +50,7 @@ export type DiameterReattachment = {
 export type DetailMove = { detail: DrawingDetail; owner: DrawingSettings; model: StudioDoc; parentSheet: number };
 
 export type Pending =
-  | { kind: 'standalone-frame'; view: DimView; frame: Extract<DrawingFrame, { view: DimView }>; moving: boolean; settingsKey: string; sourceDoc: StudioDoc; model: StudioDoc }
+  | { kind: 'standalone-frame'; view: DimView; frame: Extract<DrawingFrame, { view: DimView }>; moving: boolean; settings: DrawingSettings; sourceDoc: StudioDoc; model: StudioDoc }
   | { kind: 'datum-target'; view: ViewId; target: DrawingDatumTarget; moving: boolean }
   /** A target line's first end, picked in its view (view mm). */
   | { kind: 'datum-line'; view: ViewId; from: XY }
@@ -96,3 +96,51 @@ export const showDetailHidden = (settings: DrawingSettings, view: DimView) => {
 
 export interface DrawingReferencePreview { dimensionId: string; edge?: string; candidateNumber?: number }
 export interface DrawingReferenceLabel { dimensionId: string; view: DimView; text: string | null; reason?: string }
+
+const isJsonOmitted = (value: unknown): boolean =>
+  value === undefined || typeof value === 'function' || typeof value === 'symbol';
+
+/**
+ * Structural equality for JSON-serializable drawing settings and values without JSON.stringify.
+ * Short-circuits in O(1) on reference identity and on the first mismatched property/element.
+ */
+export function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const na = typeof a === 'number' && !Number.isFinite(a) ? null : a;
+  const nb = typeof b === 'number' && !Number.isFinite(b) ? null : b;
+  if (na === nb) return true;
+  if (na === null || nb === null || typeof na !== 'object' || typeof nb !== 'object') return false;
+  if (Array.isArray(na)) {
+    if (!Array.isArray(nb) || na.length !== nb.length) return false;
+    for (let i = 0; i < na.length; i++) {
+      const va = isJsonOmitted(na[i]) ? null : na[i];
+      const vb = isJsonOmitted(nb[i]) ? null : nb[i];
+      if (!sameJsonValue(va, vb)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(nb)) return false;
+  const objA = na as Record<string, unknown>, objB = nb as Record<string, unknown>;
+  let countA = 0;
+  for (const key in objA) {
+    if (!Object.prototype.hasOwnProperty.call(objA, key)) continue;
+    const va = objA[key];
+    if (isJsonOmitted(va)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(objB, key) || !sameJsonValue(va, objB[key])) return false;
+  }
+  let countB = 0;
+  for (const key in objB) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) continue;
+    if (isJsonOmitted(objB[key])) continue;
+    countB++;
+  }
+  return countA === countB;
+}
+
+/** Stable, injective React key for the sheet-scoped ToleranceStack without JSON.stringify. */
+export function toleranceStackKey(wholeSettings: DrawingSettings, current: number, scopeKey: string): string {
+  const sheetId = current > 0 ? wholeSettings.sheets?.[current - 1]?.id : undefined;
+  const sheetPart = current > 0 ? (sheetId !== undefined ? `id:${sheetId}` : `idx:${current}`) : 'main';
+  return `${sheetPart.length}:${sheetPart}:${scopeKey}`;
+}
