@@ -94,7 +94,9 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
         try {
           active.cmd.build!(active.ctx, active.values);
         } catch (e) {
+          previewFor.current = null;
           setPreviewBodies(null);
+          setPreviewInstances?.(null);
           setActive(a => a === active ? { ...a, preview: 'error', error: commandBuildFailure(active.cmd.id, e, active.ctx) } : a);
           return;
         }
@@ -163,6 +165,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
         try { candidate = cmd.build!(buildContext, values); } catch (e) {
           const current = activeStore.get();
           if (live && current?.cmd === cmd && current.values === values) {
+            previewFor.current = null;
             setPreviewBodies(null);
             setPreviewInstances?.(null);
             setPreviewProjectedCurves?.(null);

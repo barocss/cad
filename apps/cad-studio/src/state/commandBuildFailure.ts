@@ -44,6 +44,7 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
       detail: cause.message, code: cause.code };
   }
   if ((command === 'draft' || command === DRAFT_EDIT || command === PIVOT_FACE) && isRefusal(cause, 'DRAFT_ANGLE')) return friendlyCause(cause);
+  if (command === 'place-on-face' && isRefusal(cause)) return friendlyCause(cause);
   if (command === 'offset-face' && ctx && isRefusal(cause, 'VALUE')
     && cause.message === '[VALUE] Offset face: the other cap is not a congruent native right-prism cap.'
     && ctx.selection.faces.length === 1) {

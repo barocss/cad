@@ -309,28 +309,29 @@ export const placeOnFaceCommand: Command = {
 
     if (clampToFace) {
       const targetMesh = resolveTargetMesh(ctx, values);
-      if (targetMesh) {
-        const previewRot = placeOnFaceRotation(
-          source.sourceNormal,
-          targetNormal,
-          spinDeg,
-          flip,
-          source.sourceTangent,
-          rawTangent,
-        );
-        const clamped = clampPlaceOnFacePoint({
-          mesh: targetMesh.mesh,
-          faceIndex: targetMesh.faceIndex,
-          hitPoint: targetPoint,
-          hitNormal: targetNormal,
-          targetTangent: previewRot.targetTangent,
-          targetBitangent: previewRot.targetBitangent,
-          halfU: source.halfU,
-          halfV: source.halfV,
-        });
-        targetPoint = clamped.point;
-        targetNormal = clamped.normal;
+      if (!targetMesh) {
+        throw refusal('BAD_REFERENCE', 'Place on face: target face geometry is unavailable for Inside face clamping.');
       }
+      const previewRot = placeOnFaceRotation(
+        source.sourceNormal,
+        targetNormal,
+        spinDeg,
+        flip,
+        source.sourceTangent,
+        rawTangent,
+      );
+      const clamped = clampPlaceOnFacePoint({
+        mesh: targetMesh.mesh,
+        faceIndex: targetMesh.faceIndex,
+        hitPoint: targetPoint,
+        hitNormal: targetNormal,
+        targetTangent: previewRot.targetTangent,
+        targetBitangent: previewRot.targetBitangent,
+        halfU: source.halfU,
+        halfV: source.halfV,
+      });
+      targetPoint = clamped.point;
+      targetNormal = clamped.normal;
     }
 
     // Validate coordinate reach early before creating the node or instance placement.

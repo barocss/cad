@@ -252,37 +252,1036 @@ export function sourceFootprintExtents(
   };
 }
 
-/** 2D convex hull (Monotone Chain) in counter-clockwise order. */
-function convexHull2D(points: readonly [number, number][]): [number, number][] {
-  if (points.length <= 2) return points.map(p => [p[0], p[1]]);
-  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const dedup: [number, number][] = [];
-  for (const p of sorted) {
-    const prev = dedup[dedup.length - 1];
-    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-6) dedup.push(p);
+interface Tri2D {
+  readonly ax: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly cx: number;
+  readonly cy: number;
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+}
+
+interface Edge2D {
+  readonly ax: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+}
+
+interface HoleCircle2D {
+  readonly u: number;
+  readonly v: number;
+  readonly r: number;
+}
+
+interface HalfPlane2D {
+  readonly nx: number;
+  readonly ny: number;
+  readonly d: number;
+}
+
+interface MinkowskiPoly2D {
+  readonly hasInterior: boolean;
+  readonly planes: readonly HalfPlane2D[];
+  readonly segments: readonly [number, number, number, number][];
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+}
+
+interface Interval1D {
+  readonly t0: number;
+  readonly t1: number;
+}
+
+type ClampCandidate2D =
+  | {
+    readonly kind: 'segment';
+    readonly ax: number;
+    readonly ay: number;
+    readonly bx: number;
+    readonly by: number;
+    readonly minX: number;
+    readonly minY: number;
+    readonly maxX: number;
+    readonly maxY: number;
+    readonly ownerEdge: number;
+    readonly ownerCircle: number;
+    readonly minD2: number;
   }
-  if (dedup.length <= 2) return dedup;
-  const cross2 = (o: [number, number], a: [number, number], b: [number, number]) =>
-    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lower: [number, number][] = [];
-  for (const p of dedup) {
-    while (lower.length >= 2 && cross2(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-9) lower.pop();
-    lower.push(p);
+  | {
+    readonly kind: 'arc';
+    readonly cx: number;
+    readonly cy: number;
+    readonly r: number;
+    readonly a0: number;
+    readonly a1: number;
+    readonly minX: number;
+    readonly minY: number;
+    readonly maxX: number;
+    readonly maxY: number;
+    readonly ownerCircle: number;
+    readonly minD2: number;
+  };
+
+function signedArea2D(pts: readonly [number, number][]): number {
+  let area2 = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    area2 += a[0] * b[1] - b[0] * a[1];
   }
-  const upper: [number, number][] = [];
-  for (let i = dedup.length - 1; i >= 0; i--) {
-    const p = dedup[i];
-    while (upper.length >= 2 && cross2(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-9) upper.pop();
-    upper.push(p);
+  return area2 * 0.5;
+}
+
+function dist2ToSegment2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): { d2: number; x: number; y: number; t: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  const x = ax + t * dx;
+  const y = ay + t * dy;
+  const rx = px - x;
+  const ry = py - y;
+  return { d2: rx * rx + ry * ry, x, y, t };
+}
+
+function closestAngleInArc2D(px: number, py: number, cx: number, cy: number, a0: number, a1: number): number {
+  const mid = 0.5 * (a0 + a1);
+  let ang = Math.atan2(py - cy, px - cx);
+  ang += Math.round((mid - ang) / (2 * Math.PI)) * (2 * Math.PI);
+  return Math.max(a0, Math.min(a1, ang));
+}
+
+function dist2ToArc2D(px: number, py: number, cx: number, cy: number, r: number, a0: number, a1: number): number {
+  const th = closestAngleInArc2D(px, py, cx, cy, a0, a1);
+  const dx = px - (cx + r * Math.cos(th));
+  const dy = py - (cy + r * Math.sin(th));
+  return dx * dx + dy * dy;
+}
+
+function pointInTriangles2D(u: number, v: number, triangles: readonly Tri2D[], eps: number): boolean {
+  const eps2 = eps * eps;
+  for (let i = 0; i < triangles.length; i++) {
+    const tri = triangles[i];
+    if (u < tri.minX - eps || u > tri.maxX + eps || v < tri.minY - eps || v > tri.maxY + eps) continue;
+    const abx = tri.bx - tri.ax, aby = tri.by - tri.ay;
+    const c1 = abx * (v - tri.ay) - aby * (u - tri.ax);
+    if (c1 < 0 && c1 * c1 > eps2 * (abx * abx + aby * aby)) continue;
+    const bcx = tri.cx - tri.bx, bcy = tri.cy - tri.by;
+    const c2 = bcx * (v - tri.by) - bcy * (u - tri.bx);
+    if (c2 < 0 && c2 * c2 > eps2 * (bcx * bcx + bcy * bcy)) continue;
+    const cax = tri.ax - tri.cx, cay = tri.ay - tri.cy;
+    const c3 = cax * (v - tri.cy) - cay * (u - tri.cx);
+    if (c3 < 0 && c3 * c3 > eps2 * (cax * cax + cay * cay)) continue;
+    return true;
   }
-  lower.pop();
-  upper.pop();
-  return [...lower, ...upper];
+  return false;
+}
+
+function segmentIntersectsOpenRect2D(edge: Edge2D, minX: number, maxX: number, minY: number, maxY: number, eps: number): boolean {
+  const x0 = minX + eps, x1 = maxX - eps;
+  const y0 = minY + eps, y1 = maxY - eps;
+  if (x0 >= x1 || y0 >= y1) return false;
+  if (edge.maxX < x0 || edge.minX > x1 || edge.maxY < y0 || edge.minY > y1) return false;
+  const dx = edge.bx - edge.ax;
+  const dy = edge.by - edge.ay;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-15) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, edge.ax - x0)
+    && clip(dx, x1 - edge.ax)
+    && clip(-dy, edge.ay - y0)
+    && clip(dy, y1 - edge.ay)
+    && t0 <= t1;
+}
+
+function segmentInsideTriangles2D(
+  ax: number, ay: number, bx: number, by: number,
+  triangles: readonly Tri2D[],
+  edges: readonly Edge2D[],
+  eps: number,
+): boolean {
+  if (!pointInTriangles2D(ax, ay, triangles, eps) || !pointInTriangles2D(bx, by, triangles, eps)) return false;
+  const dx = bx - ax, dy = by - ay;
+  const segLen = Math.hypot(dx, dy);
+  if (segLen <= eps) return true;
+  const minX = Math.min(ax, bx), maxX = Math.max(ax, bx);
+  const minY = Math.min(ay, by), maxY = Math.max(ay, by);
+  const cuts = [0, 1];
+  for (const edge of edges) {
+    if (edge.maxX < minX - eps || edge.minX > maxX + eps || edge.maxY < minY - eps || edge.minY > maxY + eps) continue;
+    const ex = edge.bx - edge.ax, ey = edge.by - edge.ay;
+    const denom = dx * ey - dy * ex;
+    const qpx = edge.ax - ax, qpy = edge.ay - ay;
+    if (Math.abs(denom) <= 1e-12 * segLen * Math.hypot(ex, ey)) {
+      const edgeLen = Math.hypot(ex, ey);
+      if (edgeLen > 1e-12 && Math.abs(dx * qpy - dy * qpx) <= eps * segLen) {
+        const l2 = dx * dx + dy * dy;
+        for (const [px, py] of [[edge.ax, edge.ay], [edge.bx, edge.by]] as const) {
+          const t = ((px - ax) * dx + (py - ay) * dy) / l2;
+          if (t > 1e-12 && t < 1 - 1e-12) cuts.push(t);
+        }
+      }
+      continue;
+    }
+    const t = (qpx * ey - qpy * ex) / denom;
+    const u = (qpx * dy - qpy * dx) / denom;
+    if (t > 1e-12 && t < 1 - 1e-12 && u >= -1e-9 && u <= 1 + 1e-9) cuts.push(t);
+  }
+  cuts.sort((a, b) => a - b);
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    if (cuts[i + 1] - cuts[i] <= 1e-12) continue;
+    const mid = 0.5 * (cuts[i] + cuts[i + 1]);
+    if (!pointInTriangles2D(ax + mid * dx, ay + mid * dy, triangles, eps)) return false;
+  }
+  return true;
+}
+
+function extractPlanarFaceGeometry(
+  mesh: DisplayMesh,
+  faceIndex: number,
+  origin: Vec3,
+  tT: Vec3,
+  tB: Vec3,
+  planeN: Vec3,
+): {
+  triangles: Tri2D[];
+  edges: Edge2D[];
+  holeCircles: HoleCircle2D[];
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  faceSize: number;
+} {
+  const P = mesh.positions, I = mesh.indices, F = mesh.faceOfVertex;
+  const rawTris: {
+    ax: number; ay: number; bx: number; by: number; cx: number; cy: number;
+    cross2: number; minX: number; minY: number; maxX: number; maxY: number;
+  }[] = [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+  const project = (idx: number): [number, number] => {
+    const o = idx * 3;
+    const dx = P[o] - origin[0], dy = P[o + 1] - origin[1], dz = P[o + 2] - origin[2];
+    const u = dx * tT[0] + dy * tT[1] + dz * tT[2];
+    const v = dx * tB[0] + dy * tB[1] + dz * tB[2];
+    if (u < minX) minX = u;
+    if (u > maxX) maxX = u;
+    if (v < minY) minY = v;
+    if (v > maxY) maxY = v;
+    return [u, v];
+  };
+
+  for (let t = 0; t < I.length; t += 3) {
+    const ia = I[t], ib = I[t + 1], ic = I[t + 2];
+    if (F[ia] !== faceIndex) continue;
+    const [ax, ay] = project(ia);
+    let [bx, by] = project(ib);
+    let [cx, cy] = project(ic);
+    let cross2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (cross2 < 0) {
+      const tx = bx, ty = by;
+      bx = cx; by = cy;
+      cx = tx; cy = ty;
+      cross2 = -cross2;
+    }
+    rawTris.push({
+      ax, ay, bx, by, cx, cy, cross2,
+      minX: Math.min(ax, bx, cx),
+      minY: Math.min(ay, by, cy),
+      maxX: Math.max(ax, bx, cx),
+      maxY: Math.max(ay, by, cy),
+    });
+  }
+
+  if (!rawTris.length || !Number.isFinite(minX)) {
+    return { triangles: [], edges: [], holeCircles: [], minX: 0, minY: 0, maxX: 0, maxY: 0, faceSize: 1 };
+  }
+
+  const faceSize = Math.max(1, maxX - minX, maxY - minY);
+  const areaEps = 1e-14 * faceSize * faceSize;
+  const triangles: Tri2D[] = [];
+  for (const tri of rawTris) {
+    if (tri.cross2 > areaEps) {
+      triangles.push({
+        ax: tri.ax, ay: tri.ay, bx: tri.bx, by: tri.by, cx: tri.cx, cy: tri.cy,
+        minX: tri.minX, minY: tri.minY, maxX: tri.maxX, maxY: tri.maxY,
+      });
+    }
+  }
+  if (!triangles.length) {
+    return { triangles: [], edges: [], holeCircles: [], minX, minY, maxX, maxY, faceSize };
+  }
+
+  // Weld 2D vertices within tolerance so merged coplanar faces share canonical edge endpoints.
+  const weldTol = (P instanceof Float32Array ? 1e-5 : 1e-8) * faceSize;
+  const weldTol2 = weldTol * weldTol;
+  const cellSize = Math.max(weldTol * 4, 1e-6);
+  const grid = new Map<string, number[]>();
+  const verts: [number, number][] = [];
+
+  const intern = (x: number, y: number): number => {
+    const gx = Math.floor(x / cellSize);
+    const gy = Math.floor(y / cellSize);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.get(`${gx + dx},${gy + dy}`);
+        if (!bucket) continue;
+        for (const id of bucket) {
+          const p = verts[id];
+          const rx = p[0] - x, ry = p[1] - y;
+          if (rx * rx + ry * ry <= weldTol2) return id;
+        }
+      }
+    }
+    const id = verts.length;
+    verts.push([x, y]);
+    const key = `${gx},${gy}`;
+    const list = grid.get(key);
+    if (list) list.push(id);
+    else grid.set(key, [id]);
+    return id;
+  };
+
+  // Cancel shared internal directed edges (u->v cancels v->u).
+  const counts = new Map<string, { lo: number; hi: number; net: number }>();
+  const addDirected = (u: number, v: number) => {
+    if (u === v) return;
+    const lo = u < v ? u : v;
+    const hi = u < v ? v : u;
+    const delta = u < v ? 1 : -1;
+    const key = `${lo}:${hi}`;
+    const entry = counts.get(key);
+    if (entry) entry.net += delta;
+    else counts.set(key, { lo, hi, net: delta });
+  };
+
+  for (const tri of triangles) {
+    const va = intern(tri.ax, tri.ay);
+    const vb = intern(tri.bx, tri.by);
+    const vc = intern(tri.cx, tri.cy);
+    if (va === vb || vb === vc || vc === va) continue;
+    addDirected(va, vb);
+    addDirected(vb, vc);
+    addDirected(vc, va);
+  }
+
+  let edges: Edge2D[] = [];
+  for (const entry of counts.values()) {
+    if (entry.net === 0) continue;
+    const count = Math.abs(entry.net);
+    const a = verts[entry.net > 0 ? entry.lo : entry.hi];
+    const b = verts[entry.net > 0 ? entry.hi : entry.lo];
+    const edge: Edge2D = {
+      ax: a[0], ay: a[1], bx: b[0], by: b[1],
+      minX: Math.min(a[0], b[0]), minY: Math.min(a[1], b[1]),
+      maxX: Math.max(a[0], b[0]), maxY: Math.max(a[1], b[1]),
+    };
+    for (let k = 0; k < count; k++) edges.push(edge);
+  }
+
+  // Handle T-junction seams between merged coplanar B-rep faces by splitting opposing collinear overlaps.
+  if (edges.length > 1) {
+    let hasOppositeOverlap = false;
+    for (let i = 0; i < edges.length && !hasOppositeOverlap; i++) {
+      const a = edges[i];
+      const adx = a.bx - a.ax, ady = a.by - a.ay;
+      const al = Math.hypot(adx, ady);
+      if (al <= weldTol) continue;
+      for (let j = i + 1; j < edges.length; j++) {
+        const b = edges[j];
+        if (a.maxX < b.minX - weldTol || a.minX > b.maxX + weldTol || a.maxY < b.minY - weldTol || a.minY > b.maxY + weldTol) continue;
+        const bdx = b.bx - b.ax, bdy = b.by - b.ay;
+        const bl = Math.hypot(bdx, bdy);
+        if (bl <= weldTol) continue;
+        if ((adx * bdx + ady * bdy) / (al * bl) < -0.999) {
+          hasOppositeOverlap = true;
+          break;
+        }
+      }
+    }
+    if (hasOppositeOverlap) {
+      const splitVerts = new Map<string, [number, number]>();
+      for (const e of edges) {
+        const ka = `${intern(e.ax, e.ay)}`;
+        if (!splitVerts.has(ka)) splitVerts.set(ka, [e.ax, e.ay]);
+        const kb = `${intern(e.bx, e.by)}`;
+        if (!splitVerts.has(kb)) splitVerts.set(kb, [e.bx, e.by]);
+      }
+      const uniquePts = [...splitVerts.values()];
+      const splitCounts = new Map<string, { lo: number; hi: number; net: number }>();
+      const addSplit = (u: number, v: number) => {
+        if (u === v) return;
+        const lo = u < v ? u : v;
+        const hi = u < v ? v : u;
+        const delta = u < v ? 1 : -1;
+        const key = `${lo}:${hi}`;
+        const entry = splitCounts.get(key);
+        if (entry) entry.net += delta;
+        else splitCounts.set(key, { lo, hi, net: delta });
+      };
+      for (const e of edges) {
+        const dx = e.bx - e.ax, dy = e.by - e.ay;
+        const l2 = dx * dx + dy * dy;
+        const l = Math.sqrt(l2);
+        if (l <= weldTol) continue;
+        const tEps = weldTol / l;
+        const ts: { t: number; id: number }[] = [
+          { t: 0, id: intern(e.ax, e.ay) },
+          { t: 1, id: intern(e.bx, e.by) },
+        ];
+        for (const p of uniquePts) {
+          if (p[0] < e.minX - weldTol || p[0] > e.maxX + weldTol || p[1] < e.minY - weldTol || p[1] > e.maxY + weldTol) continue;
+          const t = ((p[0] - e.ax) * dx + (p[1] - e.ay) * dy) / l2;
+          if (t <= tEps || t >= 1 - tEps) continue;
+          const px = e.ax + t * dx, py = e.ay + t * dy;
+          if (Math.hypot(p[0] - px, p[1] - py) <= weldTol) {
+            ts.push({ t, id: intern(p[0], p[1]) });
+          }
+        }
+        ts.sort((a, b) => a.t - b.t);
+        for (let k = 0; k + 1 < ts.length; k++) {
+          if (ts[k].id !== ts[k + 1].id) addSplit(ts[k].id, ts[k + 1].id);
+        }
+      }
+      edges = [];
+      for (const entry of splitCounts.values()) {
+        if (entry.net === 0) continue;
+        const count = Math.abs(entry.net);
+        const a = verts[entry.net > 0 ? entry.lo : entry.hi];
+        const b = verts[entry.net > 0 ? entry.hi : entry.lo];
+        const edge: Edge2D = {
+          ax: a[0], ay: a[1], bx: b[0], by: b[1],
+          minX: Math.min(a[0], b[0]), minY: Math.min(a[1], b[1]),
+          maxX: Math.max(a[0], b[0]), maxY: Math.max(a[1], b[1]),
+        };
+        for (let k = 0; k < count; k++) edges.push(edge);
+      }
+    }
+  }
+
+  // Detect full closed circular holes from DisplayEdge nativeCircle metadata so curved holes keep exact radius clearance.
+  const holeCircles: HoleCircle2D[] = [];
+  const L = mesh.edgeLines;
+  const ES = mesh.edgeOfSegment;
+  for (const edge of mesh.edges) {
+    const nc = edge.nativeCircle;
+    if (!nc || !(nc.radius > 1e-6)) continue;
+    if (edge.faces[0] !== faceIndex && edge.faces[1] !== faceIndex) continue;
+    const ncNormal = safeUnit(nc.normal);
+    if (!ncNormal || Math.abs(dot(ncNormal, planeN)) < 1 - 1e-6) continue;
+    const relCentre = sub(nc.centre, origin);
+    if (Math.abs(dot(relCentre, planeN)) > 1e-4 * Math.max(1, nc.radius)) continue;
+    if (len(sub(edge.a, edge.b)) > 1e-5 * Math.max(1, nc.radius)) continue;
+
+    const hcU = dot(relCentre, tT);
+    const hcV = dot(relCentre, tB);
+    const r = nc.radius;
+    const rTol = 1e-4 * Math.max(1, r);
+
+    let absAngleSum = 0;
+    let coveredBins = 0;
+    let validCircle = true;
+    let segCount = 0;
+    for (let s = 0; s < ES.length; s += 2) {
+      if (ES[s] !== edge.index) continue;
+      const off = s * 3;
+      const au = (L[off] - origin[0]) * tT[0] + (L[off + 1] - origin[1]) * tT[1] + (L[off + 2] - origin[2]) * tT[2] - hcU;
+      const av = (L[off] - origin[0]) * tB[0] + (L[off + 1] - origin[1]) * tB[1] + (L[off + 2] - origin[2]) * tB[2] - hcV;
+      const bu = (L[off + 3] - origin[0]) * tT[0] + (L[off + 4] - origin[1]) * tT[1] + (L[off + 5] - origin[2]) * tT[2] - hcU;
+      const bv = (L[off + 3] - origin[0]) * tB[0] + (L[off + 4] - origin[1]) * tB[1] + (L[off + 5] - origin[2]) * tB[2] - hcV;
+      if (Math.abs(Math.hypot(au, av) - r) > rTol || Math.abs(Math.hypot(bu, bv) - r) > rTol) {
+        validCircle = false;
+        break;
+      }
+      const dAng = Math.abs(Math.atan2(au * bv - av * bu, au * bu + av * bv));
+      absAngleSum += dAng;
+      const midAng = (Math.atan2(av + bv, au + bu) + 2 * Math.PI) % (2 * Math.PI);
+      const bin = Math.min(15, Math.floor((midAng / (2 * Math.PI)) * 16));
+      coveredBins |= 1 << bin;
+      segCount++;
+    }
+    if (!validCircle || segCount < 4 || absAngleSum < 2 * Math.PI - 1e-2 || coveredBins !== 0xffff) continue;
+
+    const delta = Math.min(r * 0.02, 1e-3);
+    const probeEps = 1e-9 * faceSize;
+    let emptyInside = true;
+    let hasOutsideMaterial = false;
+    for (let k = 0; k < 8; k++) {
+      const ang = (k * Math.PI) / 4;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      if (pointInTriangles2D(hcU + (r - delta) * ca, hcV + (r - delta) * sa, triangles, probeEps)) {
+        emptyInside = false;
+        break;
+      }
+      if (pointInTriangles2D(hcU + (r + delta) * ca, hcV + (r + delta) * sa, triangles, probeEps)) {
+        hasOutsideMaterial = true;
+      }
+    }
+    if (!emptyInside || !hasOutsideMaterial) continue;
+
+    if (!holeCircles.some(h => Math.hypot(h.u - hcU, h.v - hcV) <= 1e-5 && Math.abs(h.r - r) <= 1e-5)) {
+      holeCircles.push({ u: hcU, v: hcV, r });
+    }
+  }
+
+  return { triangles, edges, holeCircles, minX, minY, maxX, maxY, faceSize };
+}
+
+function buildEdgeMinkowskiPolygon(edge: Edge2D, halfU: number, halfV: number): MinkowskiPoly2D {
+  const { ax, ay, bx, by } = edge;
+  const dx = bx - ax;
+  const dy = by - ay;
+  let verts: [number, number][];
+  if (Math.abs(dx) <= 1e-12 || Math.abs(dy) <= 1e-12) {
+    const minX = Math.min(ax, bx) - halfU;
+    const maxX = Math.max(ax, bx) + halfU;
+    const minY = Math.min(ay, by) - halfV;
+    const maxY = Math.max(ay, by) + halfV;
+    if (maxX - minX <= 1e-12 || maxY - minY <= 1e-12) {
+      return {
+        hasInterior: false,
+        planes: [],
+        segments: [[minX, minY, maxX, maxY]],
+        minX, minY, maxX, maxY,
+      };
+    }
+    verts = [
+      [minX, minY],
+      [maxX, minY],
+      [maxX, maxY],
+      [minX, maxY],
+    ];
+  } else {
+    const ux = dx >= 0 ? halfU : -halfU;
+    const uy = dy >= 0 ? halfV : -halfV;
+    const raw: [number, number][] = [
+      [ax - ux, ay + uy],
+      [bx - ux, by + uy],
+      [bx + ux, by + uy],
+      [bx + ux, by - uy],
+      [ax + ux, ay - uy],
+      [ax - ux, ay - uy],
+    ];
+    if (signedArea2D(raw) < 0) raw.reverse();
+    verts = [];
+    for (const p of raw) {
+      const prev = verts[verts.length - 1];
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-12) verts.push(p);
+    }
+    if (verts.length > 1 && Math.hypot(verts[0][0] - verts[verts.length - 1][0], verts[0][1] - verts[verts.length - 1][1]) <= 1e-12) {
+      verts.pop();
+    }
+  }
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const segments: [number, number, number, number][] = [];
+  const planes: HalfPlane2D[] = [];
+  for (let i = 0; i < verts.length; i++) {
+    const p0 = verts[i];
+    const p1 = verts[(i + 1) % verts.length];
+    if (p0[0] < minX) minX = p0[0];
+    if (p0[0] > maxX) maxX = p0[0];
+    if (p0[1] < minY) minY = p0[1];
+    if (p0[1] > maxY) maxY = p0[1];
+    const ex = p1[0] - p0[0], ey = p1[1] - p0[1];
+    const el = Math.hypot(ex, ey);
+    if (el <= 1e-12) continue;
+    segments.push([p0[0], p0[1], p1[0], p1[1]]);
+    const nx = -ey / el, ny = ex / el;
+    planes.push({ nx, ny, d: nx * p0[0] + ny * p0[1] });
+  }
+  const hasInterior = planes.length >= 3 && Math.abs(signedArea2D(verts)) > 1e-16;
+  return { hasInterior, planes, segments, minX, minY, maxX, maxY };
+}
+
+function boxPlanes2D(minX: number, minY: number, maxX: number, maxY: number): readonly HalfPlane2D[] {
+  return [
+    { nx: 1, ny: 0, d: minX },
+    { nx: -1, ny: 0, d: -maxX },
+    { nx: 0, ny: 1, d: minY },
+    { nx: 0, ny: -1, d: -maxY },
+  ];
+}
+
+function strictlyInsideHalfPlanes2D(planes: readonly HalfPlane2D[], x: number, y: number, eps: number): boolean {
+  for (let i = 0; i < planes.length; i++) {
+    const pl = planes[i];
+    if (pl.nx * x + pl.ny * y <= pl.d + eps) return false;
+  }
+  return true;
+}
+
+function subtractInterval1D(
+  intervals: readonly Interval1D[],
+  a: number,
+  b: number,
+  incA: boolean,
+  incB: boolean,
+): Interval1D[] {
+  if (!intervals.length || a > b) return [...intervals];
+  const out: Interval1D[] = [];
+  for (let i = 0; i < intervals.length; i++) {
+    const iv = intervals[i];
+    if (b < iv.t0 || (b === iv.t0 && !incB) || a > iv.t1 || (a === iv.t1 && !incA)) {
+      out.push(iv);
+      continue;
+    }
+    if (a > iv.t0 || (a === iv.t0 && !incA)) {
+      out.push({ t0: iv.t0, t1: a });
+    }
+    if (b < iv.t1 || (b === iv.t1 && !incB)) {
+      out.push({ t0: b, t1: iv.t1 });
+    }
+  }
+  return out;
+}
+
+function intersectIntervals1D(a: readonly Interval1D[], b: readonly Interval1D[]): Interval1D[] {
+  const out: Interval1D[] = [];
+  for (const ia of a) {
+    for (const ib of b) {
+      const t0 = Math.max(ia.t0, ib.t0);
+      const t1 = Math.min(ia.t1, ib.t1);
+      if (t0 <= t1) out.push({ t0, t1 });
+    }
+  }
+  return out;
+}
+
+function clipSegmentHalfPlanesRange(
+  p0x: number, p0y: number, p1x: number, p1y: number,
+  planes: readonly HalfPlane2D[],
+  inset: number,
+): Interval1D | null {
+  let t0 = 0;
+  let t1 = 1;
+  for (let i = 0; i < planes.length; i++) {
+    const pl = planes[i];
+    const f0 = pl.nx * p0x + pl.ny * p0y - (pl.d + inset);
+    const f1 = pl.nx * p1x + pl.ny * p1y - (pl.d + inset);
+    if (f0 <= 0 && f1 <= 0) return null;
+    if (f0 >= 0 && f1 >= 0) continue;
+    const df = f1 - f0;
+    const t = f0 / (f0 - f1);
+    if (df > 0) {
+      if (t > t0) t0 = t;
+    } else {
+      if (t < t1) t1 = t;
+    }
+    if (t0 > t1) return null;
+  }
+  return t1 > t0 ? { t0, t1 } : null;
+}
+
+function clipSegmentByHalfPlanes(
+  intervals: Interval1D[],
+  p0x: number, p0y: number, p1x: number, p1y: number,
+  planes: readonly HalfPlane2D[],
+  eps: number,
+): Interval1D[] {
+  if (!intervals.length) return intervals;
+  const deep = clipSegmentHalfPlanesRange(p0x, p0y, p1x, p1y, planes, eps);
+  if (!deep || deep.t1 - deep.t0 <= 1e-14) return intervals;
+  const exact = clipSegmentHalfPlanesRange(p0x, p0y, p1x, p1y, planes, 0);
+  if (!exact) return intervals;
+  const inc0 = exact.t0 === 0 && strictlyInsideHalfPlanes2D(planes, p0x, p0y, eps);
+  const inc1 = exact.t1 === 1 && strictlyInsideHalfPlanes2D(planes, p1x, p1y, eps);
+  return subtractInterval1D(intervals, exact.t0, exact.t1, inc0, inc1);
+}
+
+function clipSegmentByDisk(
+  intervals: Interval1D[],
+  p0x: number, p0y: number, p1x: number, p1y: number,
+  cx: number, cy: number, r: number,
+  eps: number,
+): Interval1D[] {
+  if (!intervals.length || r <= eps) return intervals;
+  const vx = p1x - p0x, vy = p1y - p0y;
+  const A = vx * vx + vy * vy;
+  if (A <= 1e-24) return intervals;
+  const dx = p0x - cx, dy = p0y - cy;
+  const B = 2 * (dx * vx + dy * vy);
+  const rIn = r - eps;
+  const discIn = B * B - 4 * A * (dx * dx + dy * dy - rIn * rIn);
+  if (discIn <= 0) return intervals;
+  const sqIn = Math.sqrt(discIn);
+  const in0 = Math.max(0, (-B - sqIn) / (2 * A));
+  const in1 = Math.min(1, (-B + sqIn) / (2 * A));
+  if (in1 - in0 <= 1e-14) return intervals;
+
+  const disc = Math.max(0, B * B - 4 * A * (dx * dx + dy * dy - r * r));
+  const sq = Math.sqrt(disc);
+  const t0 = Math.max(0, (-B - sq) / (2 * A));
+  const t1 = Math.min(1, (-B + sq) / (2 * A));
+  const inc0 = t0 === 0 && Math.hypot(dx, dy) < rIn;
+  const inc1 = t1 === 1 && Math.hypot(p1x - cx, p1y - cy) < rIn;
+  return subtractInterval1D(intervals, t0, t1, inc0, inc1);
+}
+
+function clipArcHalfPlanesRange(
+  cx: number, cy: number, r: number, a0: number, a1: number,
+  planes: readonly HalfPlane2D[],
+  inset: number,
+): Interval1D[] {
+  let hit: Interval1D[] = [{ t0: a0, t1: a1 }];
+  const mid = 0.5 * (a0 + a1);
+  for (let i = 0; i < planes.length; i++) {
+    const pl = planes[i];
+    const rhs = (pl.d + inset) - (pl.nx * cx + pl.ny * cy);
+    if (rhs >= r) return [];
+    if (rhs <= -r) continue;
+    const phi = Math.atan2(pl.ny, pl.nx);
+    const delta = Math.acos(Math.max(-1, Math.min(1, rhs / r)));
+    const kMid = Math.round((mid - phi) / (2 * Math.PI));
+    const wins: Interval1D[] = [];
+    for (let k = kMid - 1; k <= kMid + 1; k++) {
+      const shift = 2 * Math.PI * k;
+      const u = Math.max(a0, phi - delta + shift);
+      const v = Math.min(a1, phi + delta + shift);
+      if (u <= v) wins.push({ t0: u, t1: v });
+    }
+    hit = intersectIntervals1D(hit, wins);
+    if (!hit.length) return [];
+  }
+  return hit;
+}
+
+function clipArcByHalfPlanes(
+  intervals: Interval1D[],
+  cx: number, cy: number, r: number, a0: number, a1: number,
+  planes: readonly HalfPlane2D[],
+  eps: number,
+): Interval1D[] {
+  if (!intervals.length) return intervals;
+  const deep = clipArcHalfPlanesRange(cx, cy, r, a0, a1, planes, eps);
+  if (!deep.some(iv => iv.t1 - iv.t0 > 1e-13)) return intervals;
+  const exact = clipArcHalfPlanesRange(cx, cy, r, a0, a1, planes, 0);
+  if (!exact.length) return intervals;
+  const p0x = cx + r * Math.cos(a0), p0y = cy + r * Math.sin(a0);
+  const p1x = cx + r * Math.cos(a1), p1y = cy + r * Math.sin(a1);
+  const startInside = strictlyInsideHalfPlanes2D(planes, p0x, p0y, eps);
+  const endInside = strictlyInsideHalfPlanes2D(planes, p1x, p1y, eps);
+  let next = intervals;
+  for (const iv of exact) {
+    next = subtractInterval1D(next, iv.t0, iv.t1, iv.t0 === a0 && startInside, iv.t1 === a1 && endInside);
+    if (!next.length) break;
+  }
+  return next;
+}
+
+function clipArcByDisk(
+  intervals: Interval1D[],
+  cx: number, cy: number, r: number, a0: number, a1: number,
+  dcx: number, dcy: number, dr: number,
+  eps: number,
+): Interval1D[] {
+  if (!intervals.length || dr <= eps) return intervals;
+  const dx = dcx - cx, dy = dcy - cy;
+  const D = Math.hypot(dx, dy);
+  const drIn = dr - eps;
+  if (D <= 1e-12) {
+    if (r < drIn) return [];
+    return intervals;
+  }
+  const thrIn = (r * r + D * D - drIn * drIn) / (2 * r * D);
+  if (thrIn >= 1) return intervals;
+  const phi = Math.atan2(dy, dx);
+  const mid = 0.5 * (a0 + a1);
+  const kMid = Math.round((mid - phi) / (2 * Math.PI));
+  if (thrIn > -1) {
+    const deltaIn = Math.acos(Math.max(-1, Math.min(1, thrIn)));
+    let overlaps = false;
+    for (let k = kMid - 1; k <= kMid + 1; k++) {
+      const shift = 2 * Math.PI * k;
+      const u = Math.max(a0, phi - deltaIn + shift);
+      const v = Math.min(a1, phi + deltaIn + shift);
+      if (v - u > 1e-13) { overlaps = true; break; }
+    }
+    if (!overlaps) return intervals;
+  }
+  const thr = (r * r + D * D - dr * dr) / (2 * r * D);
+  const p0Inside = Math.hypot(cx + r * Math.cos(a0) - dcx, cy + r * Math.sin(a0) - dcy) < drIn;
+  const p1Inside = Math.hypot(cx + r * Math.cos(a1) - dcx, cy + r * Math.sin(a1) - dcy) < drIn;
+  if (thr <= -1) {
+    return subtractInterval1D(intervals, a0, a1, p0Inside, p1Inside);
+  }
+  if (thr >= 1) return intervals;
+  const delta = Math.acos(Math.max(-1, Math.min(1, thr)));
+  let next = intervals;
+  for (let k = kMid - 1; k <= kMid + 1; k++) {
+    const shift = 2 * Math.PI * k;
+    const u = Math.max(a0, phi - delta + shift);
+    const v = Math.min(a1, phi + delta + shift);
+    if (u <= v) {
+      next = subtractInterval1D(next, u, v, u === a0 && p0Inside, v === a1 && p1Inside);
+      if (!next.length) break;
+    }
+  }
+  return next;
+}
+
+function clampPointInTrimmedPlanarFace(
+  mesh: DisplayMesh,
+  faceIndex: number,
+  fallbackPoint: Vec3,
+  origin: Vec3,
+  planeN: Vec3,
+  tT: Vec3,
+  tB: Vec3,
+  halfU: number,
+  halfV: number,
+): { point: Vec3; normal: Vec3 } {
+  const geom = extractPlanarFaceGeometry(mesh, faceIndex, origin, tT, tB, planeN);
+  if (!geom.triangles.length || !geom.edges.length) {
+    throw refusal('VALUE', 'Place on face: target face geometry is unavailable for Inside face clamping.');
+  }
+
+  const { triangles, edges, holeCircles, minX: fMinX, minY: fMinY, maxX: fMaxX, maxY: fMaxY, faceSize } = geom;
+  const eps = 1e-9 * faceSize;
+  const relHit = sub(fallbackPoint, origin);
+  const qU = dot(relHit, tT);
+  const qV = dot(relHit, tB);
+
+  const uThin = halfU <= eps;
+  const vThin = halfV <= eps;
+
+  const isFeasible = (u: number, v: number): boolean => {
+    if (!pointInTriangles2D(u, v, triangles, eps)) return false;
+    for (let i = 0; i < holeCircles.length; i++) {
+      const hc = holeCircles[i];
+      const dx = Math.max(0, Math.abs(u - hc.u) - halfU);
+      const dy = Math.max(0, Math.abs(v - hc.v) - halfV);
+      const minR = hc.r - eps;
+      if (minR > 0 && dx * dx + dy * dy < minR * minR) return false;
+    }
+    if (uThin && vThin) return true;
+    if (uThin) return segmentInsideTriangles2D(u, v - halfV, u, v + halfV, triangles, edges, eps);
+    if (vThin) return segmentInsideTriangles2D(u - halfU, v, u + halfU, v, triangles, edges, eps);
+    const rMinX = u - halfU, rMaxX = u + halfU;
+    const rMinY = v - halfV, rMaxY = v + halfV;
+    if (rMinX < fMinX - eps || rMaxX > fMaxX + eps || rMinY < fMinY - eps || rMaxY > fMaxY + eps) return false;
+    for (let i = 0; i < edges.length; i++) {
+      if (segmentIntersectsOpenRect2D(edges[i], rMinX, rMaxX, rMinY, rMaxY, eps)) return false;
+    }
+    return true;
+  };
+
+  if (isFeasible(qU, qV)) {
+    const point = add(origin, add(scale(tT, qU), scale(tB, qV)));
+    return { point, normal: planeN };
+  }
+
+  let bestD2 = Infinity;
+  let bestPoint: [number, number] | null = null;
+
+  if (uThin && vThin) {
+    for (const edge of edges) {
+      const proj = dist2ToSegment2D(qU, qV, edge.ax, edge.ay, edge.bx, edge.by);
+      if (proj.d2 < bestD2 && isFeasible(proj.x, proj.y)) {
+        bestD2 = proj.d2;
+        bestPoint = [proj.x, proj.y];
+      }
+    }
+    for (const hc of holeCircles) {
+      const d = Math.hypot(qU - hc.u, qV - hc.v);
+      const ang = d > 1e-12 ? Math.atan2(qV - hc.v, qU - hc.u) : 0;
+      const px = hc.u + hc.r * Math.cos(ang);
+      const py = hc.v + hc.r * Math.sin(ang);
+      const rx = qU - px, ry = qV - py;
+      const d2 = rx * rx + ry * ry;
+      if (d2 < bestD2 && isFeasible(px, py)) {
+        bestD2 = d2;
+        bestPoint = [px, py];
+      }
+    }
+    if (!bestPoint) {
+      throw refusal('VALUE', 'Place on face: the selected footprint does not fit inside the target face.');
+    }
+    const point = add(origin, add(scale(tT, bestPoint[0]), scale(tB, bestPoint[1])));
+    return { point, normal: planeN };
+  }
+
+  const polys = edges.map(edge => buildEdgeMinkowskiPolygon(edge, halfU, halfV));
+  const holeShapes = holeCircles.map(hc => ({
+    u: hc.u,
+    v: hc.v,
+    r: hc.r,
+    wide: boxPlanes2D(hc.u - halfU - hc.r, hc.v - halfV, hc.u + halfU + hc.r, hc.v + halfV),
+    tall: boxPlanes2D(hc.u - halfU, hc.v - halfV - hc.r, hc.u + halfU, hc.v + halfV + hc.r),
+    corners: [
+      [hc.u + halfU, hc.v + halfV],
+      [hc.u - halfU, hc.v + halfV],
+      [hc.u - halfU, hc.v - halfV],
+      [hc.u + halfU, hc.v - halfV],
+    ] as const,
+    minX: hc.u - halfU - hc.r,
+    minY: hc.v - halfV - hc.r,
+    maxX: hc.u + halfU + hc.r,
+    maxY: hc.v + halfV + hc.r,
+  }));
+
+  const seenSegs = new Set<string>();
+  const candidates: ClampCandidate2D[] = [];
+  const pushSegment = (ax: number, ay: number, bx: number, by: number, ownerEdge: number, ownerCircle: number) => {
+    const sMinX = Math.min(ax, bx), sMaxX = Math.max(ax, bx);
+    const sMinY = Math.min(ay, by), sMaxY = Math.max(ay, by);
+    if (sMaxX < fMinX - eps || sMinX > fMaxX + eps || sMaxY < fMinY - eps || sMinY > fMaxY + eps) return;
+    const kx0 = Math.round(ax * 1e9), ky0 = Math.round(ay * 1e9);
+    const kx1 = Math.round(bx * 1e9), ky1 = Math.round(by * 1e9);
+    const forward = kx0 < kx1 || (kx0 === kx1 && ky0 <= ky1);
+    const segKey = forward ? `${kx0},${ky0}:${kx1},${ky1}` : `${kx1},${ky1}:${kx0},${ky0}`;
+    if (seenSegs.has(segKey)) return;
+    seenSegs.add(segKey);
+    const minD2 = dist2ToSegment2D(qU, qV, ax, ay, bx, by).d2;
+    candidates.push({
+      kind: 'segment',
+      ax, ay, bx, by,
+      minX: sMinX, minY: sMinY, maxX: sMaxX, maxY: sMaxY,
+      ownerEdge, ownerCircle, minD2,
+    });
+  };
+
+  for (let i = 0; i < polys.length; i++) {
+    for (const [ax, ay, bx, by] of polys[i].segments) {
+      pushSegment(ax, ay, bx, by, i, -1);
+    }
+  }
+  for (let ci = 0; ci < holeShapes.length; ci++) {
+    const hs = holeShapes[ci];
+    pushSegment(hs.u + halfU + hs.r, hs.v - halfV, hs.u + halfU + hs.r, hs.v + halfV, -1, ci);
+    pushSegment(hs.u - halfU - hs.r, hs.v - halfV, hs.u - halfU - hs.r, hs.v + halfV, -1, ci);
+    pushSegment(hs.u - halfU, hs.v + halfV + hs.r, hs.u + halfU, hs.v + halfV + hs.r, -1, ci);
+    pushSegment(hs.u - halfU, hs.v - halfV - hs.r, hs.u + halfU, hs.v - halfV - hs.r, -1, ci);
+    const quads: readonly [number, number, number, number][] = [
+      [hs.corners[0][0], hs.corners[0][1], 0, Math.PI / 2],
+      [hs.corners[1][0], hs.corners[1][1], Math.PI / 2, Math.PI],
+      [hs.corners[2][0], hs.corners[2][1], Math.PI, 1.5 * Math.PI],
+      [hs.corners[3][0], hs.corners[3][1], 1.5 * Math.PI, 2 * Math.PI],
+    ];
+    for (const [cx, cy, a0, a1] of quads) {
+      const minX = cx - hs.r, minY = cy - hs.r, maxX = cx + hs.r, maxY = cy + hs.r;
+      if (maxX < fMinX - eps || minX > fMaxX + eps || maxY < fMinY - eps || minY > fMaxY + eps) continue;
+      candidates.push({
+        kind: 'arc',
+        cx, cy, r: hs.r, a0, a1,
+        minX, minY, maxX, maxY,
+        ownerCircle: ci,
+        minD2: dist2ToArc2D(qU, qV, cx, cy, hs.r, a0, a1),
+      });
+    }
+  }
+
+  candidates.sort((a, b) => a.minD2 - b.minD2);
+
+  const tryPoint = (x: number, y: number) => {
+    const dx = qU - x, dy = qV - y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2 && isFeasible(x, y)) {
+      bestD2 = d2;
+      bestPoint = [x, y];
+    }
+  };
+
+  for (let c = 0; c < candidates.length; c++) {
+    const cand = candidates[c];
+    if (cand.minD2 >= bestD2 - 1e-12) break;
+
+    if (cand.kind === 'segment') {
+      let intervals: Interval1D[] = [{ t0: 0, t1: 1 }];
+      for (let m = 0; m < polys.length && intervals.length; m++) {
+        if (m === cand.ownerEdge) continue;
+        const poly = polys[m];
+        if (!poly.hasInterior) continue;
+        if (cand.maxX < poly.minX - eps || cand.minX > poly.maxX + eps || cand.maxY < poly.minY - eps || cand.minY > poly.maxY + eps) continue;
+        intervals = clipSegmentByHalfPlanes(intervals, cand.ax, cand.ay, cand.bx, cand.by, poly.planes, eps);
+      }
+      for (let ci = 0; ci < holeShapes.length && intervals.length; ci++) {
+        if (ci === cand.ownerCircle) continue;
+        const hs = holeShapes[ci];
+        if (cand.maxX < hs.minX - eps || cand.minX > hs.maxX + eps || cand.maxY < hs.minY - eps || cand.minY > hs.maxY + eps) continue;
+        intervals = clipSegmentByHalfPlanes(intervals, cand.ax, cand.ay, cand.bx, cand.by, hs.wide, eps);
+        intervals = clipSegmentByHalfPlanes(intervals, cand.ax, cand.ay, cand.bx, cand.by, hs.tall, eps);
+        for (const [cx, cy] of hs.corners) {
+          intervals = clipSegmentByDisk(intervals, cand.ax, cand.ay, cand.bx, cand.by, cx, cy, hs.r, eps);
+        }
+      }
+      const dx = cand.bx - cand.ax, dy = cand.by - cand.ay;
+      const l2 = dx * dx + dy * dy;
+      const tRaw = l2 > 1e-24 ? ((qU - cand.ax) * dx + (qV - cand.ay) * dy) / l2 : 0;
+      for (const iv of intervals) {
+        const t = Math.max(iv.t0, Math.min(iv.t1, tRaw));
+        const px = cand.ax + t * dx, py = cand.ay + t * dy;
+        const rx = qU - px, ry = qV - py;
+        if (rx * rx + ry * ry < bestD2) {
+          if (isFeasible(px, py)) {
+            bestD2 = rx * rx + ry * ry;
+            bestPoint = [px, py];
+          } else if (uThin || vThin) {
+            tryPoint(cand.ax + iv.t0 * dx, cand.ay + iv.t0 * dy);
+            tryPoint(cand.ax + iv.t1 * dx, cand.ay + iv.t1 * dy);
+          }
+        }
+      }
+    } else {
+      let intervals: Interval1D[] = [{ t0: cand.a0, t1: cand.a1 }];
+      for (let m = 0; m < polys.length && intervals.length; m++) {
+        const poly = polys[m];
+        if (!poly.hasInterior) continue;
+        if (cand.maxX < poly.minX - eps || cand.minX > poly.maxX + eps || cand.maxY < poly.minY - eps || cand.minY > poly.maxY + eps) continue;
+        intervals = clipArcByHalfPlanes(intervals, cand.cx, cand.cy, cand.r, cand.a0, cand.a1, poly.planes, eps);
+      }
+      for (let ci = 0; ci < holeShapes.length && intervals.length; ci++) {
+        if (ci === cand.ownerCircle) continue;
+        const hs = holeShapes[ci];
+        if (cand.maxX < hs.minX - eps || cand.minX > hs.maxX + eps || cand.maxY < hs.minY - eps || cand.minY > hs.maxY + eps) continue;
+        intervals = clipArcByHalfPlanes(intervals, cand.cx, cand.cy, cand.r, cand.a0, cand.a1, hs.wide, eps);
+        intervals = clipArcByHalfPlanes(intervals, cand.cx, cand.cy, cand.r, cand.a0, cand.a1, hs.tall, eps);
+        for (const [cx, cy] of hs.corners) {
+          intervals = clipArcByDisk(intervals, cand.cx, cand.cy, cand.r, cand.a0, cand.a1, cx, cy, hs.r, eps);
+        }
+      }
+      for (const iv of intervals) {
+        const th = closestAngleInArc2D(qU, qV, cand.cx, cand.cy, iv.t0, iv.t1);
+        tryPoint(cand.cx + cand.r * Math.cos(th), cand.cy + cand.r * Math.sin(th));
+      }
+    }
+  }
+
+  if (!bestPoint) {
+    throw refusal('VALUE', 'Place on face: the selected footprint does not fit inside the target face.');
+  }
+
+  const point = add(origin, add(scale(tT, bestPoint[0]), scale(tB, bestPoint[1])));
+  return { point, normal: planeN };
 }
 
 /**
  * Clamp a surface hit point inward from the target face's boundary so a placed body's
  * footprint (halfU along targetTangent, halfV along targetBitangent) stays inside the face.
+ * Throws a refusal when no valid placement inside the trimmed face exists.
  */
 export function clampPlaceOnFacePoint(input: {
   mesh: DisplayMesh;
@@ -298,7 +1297,9 @@ export function clampPlaceOnFacePoint(input: {
   const face = mesh.faces[faceIndex];
   const fallbackNormal = safeUnit(hitNormal) ?? [0, 0, 1];
   const fallbackPoint: Vec3 = [hitPoint[0], hitPoint[1], hitPoint[2]];
-  if (!face) return { point: fallbackPoint, normal: fallbackNormal };
+  if (!face) {
+    throw refusal('VALUE', 'Place on face: target face geometry is unavailable for Inside face clamping.');
+  }
 
   const P = mesh.positions;
   const F = mesh.faceOfVertex;
@@ -306,7 +1307,9 @@ export function clampPlaceOnFacePoint(input: {
   for (let v = 0; v < F.length; v++) {
     if (F[v] === faceIndex) faceVerts.push([P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]);
   }
-  if (!faceVerts.length) return { point: fallbackPoint, normal: fallbackNormal };
+  if (!faceVerts.length) {
+    throw refusal('VALUE', 'Place on face: target face geometry is unavailable for Inside face clamping.');
+  }
 
   // 1. Exact cylindrical face clamping (axial + optional partial-arc angular clamping).
   if (face.exact?.kind === 'cylinder') {
@@ -328,6 +1331,9 @@ export function clampPlaceOnFacePoint(input: {
     const relHit = sub(fallbackPoint, c);
     let sHit = dot(relHit, a);
     const axialMargin = Math.abs(dot(targetTangent, a)) * halfU + Math.abs(dot(targetBitangent, a)) * halfV;
+    if (sMax - sMin < 2 * axialMargin - 1e-6) {
+      throw refusal('VALUE', 'Place on face: the selected footprint does not fit inside the target face.');
+    }
     if (sMax - sMin <= 2 * axialMargin) sHit = (sMin + sMax) / 2;
     else sHit = Math.max(sMin + axialMargin, Math.min(sMax - axialMargin, sHit));
 
@@ -353,6 +1359,9 @@ export function clampPlaceOnFacePoint(input: {
         while (relAng < 0) relAng += 2 * Math.PI;
         while (relAng >= 2 * Math.PI) relAng -= 2 * Math.PI;
         if (relAng > arcSpan + maxGap / 2) relAng -= 2 * Math.PI;
+        if (arcSpan < 2 * angMargin - 1e-6) {
+          throw refusal('VALUE', 'Place on face: the selected footprint does not fit inside the target face.');
+        }
         if (arcSpan <= 2 * angMargin) relAng = arcSpan / 2;
         else relAng = Math.max(angMargin, Math.min(arcSpan - angMargin, relAng));
         theta = arcStart + relAng;
@@ -366,69 +1375,14 @@ export function clampPlaceOnFacePoint(input: {
     return { point, normal };
   }
 
-  // 2. Planar face clamping via 2D convex hull inward half-plane projection.
+  // 2. Planar face clamping against the actual trimmed polygon with holes and concave notches.
   const tT = safeUnit(targetTangent) ?? canonicalTangent(fallbackNormal);
   const tB = safeUnit(targetBitangent) ?? unit(cross(fallbackNormal, tT));
   const origin: Vec3 = face.exact?.kind === 'plane' ? face.exact.o : face.centroid;
   const planeN = face.exact?.kind === 'plane' ? (safeUnit(face.exact.n) ?? fallbackNormal) : fallbackNormal;
 
   if (face.kind === 'plane' || face.exact?.kind === 'plane') {
-    const pts2D: [number, number][] = faceVerts.map(v => {
-      const rel = sub(v, origin);
-      return [dot(rel, tT), dot(rel, tB)];
-    });
-    const hull = convexHull2D(pts2D);
-    if (hull.length < 3) return { point: fallbackPoint, normal: planeN };
-
-    const relHit = sub(fallbackPoint, origin);
-    let qU = dot(relHit, tT);
-    let qV = dot(relHit, tB);
-
-    // Build inward half-planes offset by footprint support radius along each edge normal.
-    const planes: { nx: number; ny: number; minD: number }[] = [];
-    for (let i = 0; i < hull.length; i++) {
-      const a = hull[i], b = hull[(i + 1) % hull.length];
-      const ex = b[0] - a[0], ey = b[1] - a[1], el = Math.hypot(ex, ey);
-      if (el < 1e-9) continue;
-      // CCW hull: inward normal is (-ey, ex) / el.
-      const nx = -ey / el, ny = ex / el;
-      const support = Math.abs(nx) * halfU + Math.abs(ny) * halfV;
-      const edgeD = nx * a[0] + ny * a[1];
-      planes.push({ nx, ny, minD: edgeD + support });
-    }
-
-    // Check feasibility at the hull's centroid; if the footprint is larger than the face, center it.
-    let cx = 0, cy = 0;
-    for (const p of hull) { cx += p[0]; cy += p[1]; }
-    cx /= hull.length;
-    cy /= hull.length;
-    const feasibleAtCenter = planes.every(pl => pl.nx * cx + pl.ny * cy >= pl.minD - 1e-6);
-    if (!feasibleAtCenter) {
-      qU = cx;
-      qV = cy;
-    } else {
-      for (let iter = 0; iter < 16; iter++) {
-        let moved = false;
-        for (const pl of planes) {
-          const d = pl.nx * qU + pl.ny * qV;
-          if (d < pl.minD) {
-            const push = pl.minD - d;
-            qU += pl.nx * push;
-            qV += pl.ny * push;
-            moved = true;
-          }
-        }
-        if (!moved) break;
-      }
-      // Guard against non-convexity / tight corners pushing outside: fall back to centroid if violated.
-      if (planes.some(pl => pl.nx * qU + pl.ny * qV < pl.minD - 1e-3)) {
-        qU = cx;
-        qV = cy;
-      }
-    }
-
-    const point = add(origin, add(scale(tT, qU), scale(tB, qV)));
-    return { point, normal: planeN };
+    return clampPointInTrimmedPlanarFace(mesh, faceIndex, fallbackPoint, origin, planeN, tT, tB, halfU, halfV);
   }
 
   // 3. General curved face (sphere / cone / NURBS / SubD): clamp in local tangent frame & snap to closest face triangle.
@@ -440,6 +1394,9 @@ export function clampPlaceOnFacePoint(input: {
     if (u > uMax) uMax = u;
     if (w < vMin) vMin = w;
     if (w > vMax) vMax = w;
+  }
+  if (uMax - uMin < 2 * halfU - 1e-6 || vMax - vMin < 2 * halfV - 1e-6) {
+    throw refusal('VALUE', 'Place on face: the selected footprint does not fit inside the target face.');
   }
   const du = uMax - uMin <= 2 * halfU ? (uMin + uMax) / 2 : Math.max(uMin + halfU, Math.min(uMax - halfU, 0));
   const dv = vMax - vMin <= 2 * halfV ? (vMin + vMax) / 2 : Math.max(vMin + halfV, Math.min(vMax - halfV, 0));
