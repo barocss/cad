@@ -231,3 +231,104 @@ test('Studio plane-along-path command, history editFields, and dependency deleti
   assert.ok('doc' in del);
   assert.equal(del.doc.nodes.length, 2);
 });
+
+test('issue #1243: translated/scaled knot origin K=0 vs K=1e9, distance/ratio/fromEnd, sketch -> extrude, and .bcad roundtrip', async () => {
+  const linePath = (K: number, S = 1): SweepCurvePath => ({
+    degree: 1,
+    knots: [K, K, K + S, K + S],
+    controlPoints: [[0, 0, 0], [6000, 0, 0]],
+    weights: [1, 1],
+  });
+
+  const meshXRange = (positions: ArrayLike<number>): [number, number] => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+    }
+    return [minX, maxX];
+  };
+
+  let doc = emptyDoc();
+  // 0: K=0 near-start control (distanceMm=0.5)
+  doc = withNode(doc, { kind: 'plane-along-path', name: 'K0-Start', source: { kind: 'curve', curve: linePath(0) }, distanceMm: 0.5 });
+  // 1: K=1e9 near-start (distanceMm=0.5)
+  doc = withNode(doc, { kind: 'plane-along-path', name: 'K1e9-StartDist', source: { kind: 'curve', curve: linePath(1e9) }, distanceMm: 0.5 });
+  // 2: K=1e9 middle (t=0.5)
+  doc = withNode(doc, { kind: 'plane-along-path', name: 'K1e9-MidRatio', source: { kind: 'curve', curve: linePath(1e9) }, t: 0.5 });
+  // 3: K=1e9 near-end (distanceMm=0.5, fromEnd=true -> 5999.5 mm)
+  doc = withNode(doc, { kind: 'plane-along-path', name: 'K1e9-EndFromEnd', source: { kind: 'curve', curve: linePath(1e9) }, distanceMm: 0.5, fromEnd: true });
+  // 4: K=1e9, S=100 near-start (ratio t=0.5/6000)
+  doc = withNode(doc, { kind: 'plane-along-path', name: 'K1e9S100-StartRatio', source: { kind: 'curve', curve: linePath(1e9, 100) }, t: 0.5 / 6000 });
+  // 5: K=1e9 near-start via fromEnd ratio (t=5999.5/6000, fromEnd=true -> 0.5 mm)
+  doc = withNode(doc, { kind: 'plane-along-path', name: 'K1e9-StartFromEndRatio', source: { kind: 'curve', curve: linePath(1e9) }, t: 5999.5 / 6000, fromEnd: true });
+
+  // 6..7: 4x4 mm sketch + 4 mm extrude on K=0 control plane (0)
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2], planeRef: 0 });
+  doc = withNode(doc, { kind: 'extrude', sketch: 6, height: 4 });
+  // 8..9: 4x4 mm sketch + 4 mm extrude on K=1e9 near-start plane (1)
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2], planeRef: 1 });
+  doc = withNode(doc, { kind: 'extrude', sketch: 8, height: 4 });
+  // 10..11: 4x4 mm sketch + 4 mm extrude on K=1e9 near-end plane (3)
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2], planeRef: 3 });
+  doc = withNode(doc, { kind: 'extrude', sketch: 10, height: 4 });
+
+  const assertDocPlanesAndSolids = (targetDoc: StudioDoc, label: string) => {
+    const pK0 = evaluatePlaneAlongPathNode(targetDoc, 0);
+    const pStart = evaluatePlaneAlongPathNode(targetDoc, 1);
+    const pMid = evaluatePlaneAlongPathNode(targetDoc, 2);
+    const pEnd = evaluatePlaneAlongPathNode(targetDoc, 3);
+    const pScaled = evaluatePlaneAlongPathNode(targetDoc, 4);
+    const pFromEndRatio = evaluatePlaneAlongPathNode(targetDoc, 5);
+
+    assert.ok(dist(pK0.plane.origin, [0.5, 0, 0]) <= 1e-9, `${label} K=0 origin: ${pK0.plane.origin}`);
+    assert.ok(dist(pStart.plane.origin, [0.5, 0, 0]) <= 1e-9, `${label} K=1e9 d=0.5 origin: ${pStart.plane.origin}`);
+    assert.ok(dist(pStart.plane.origin, pK0.plane.origin) <= 1e-9, `${label} K=1e9 vs K=0 start origin mismatch`);
+    assert.ok(dist(pMid.plane.origin, [3000, 0, 0]) <= 1e-9, `${label} K=1e9 mid origin: ${pMid.plane.origin}`);
+    assert.ok(dist(pEnd.plane.origin, [5999.5, 0, 0]) <= 1e-9, `${label} K=1e9 end origin: ${pEnd.plane.origin}`);
+    assert.ok(dist(pScaled.plane.origin, [0.5, 0, 0]) <= 1e-9, `${label} K=1e9 S=100 origin: ${pScaled.plane.origin}`);
+    assert.ok(dist(pFromEndRatio.plane.origin, [0.5, 0, 0]) <= 1e-9, `${label} K=1e9 fromEnd ratio origin: ${pFromEndRatio.plane.origin}`);
+
+    const ev = evaluateDoc(targetDoc, 1);
+    assert.ok(ev.ok, ev.ok ? '' : `${label} evaluateDoc failed: ${ev.error.title}: ${ev.error.hint}`);
+    assert.equal(ev.bodies.length, 3);
+
+    const [k0MinX, k0MaxX] = meshXRange(ev.bodies[0].mesh.positions);
+    const [k1e9MinX, k1e9MaxX] = meshXRange(ev.bodies[1].mesh.positions);
+    const [endMinX, endMaxX] = meshXRange(ev.bodies[2].mesh.positions);
+
+    assert.ok(Math.abs(k0MinX - 0.5) <= 1e-4 && Math.abs(k0MaxX - 4.5) <= 1e-4, `${label} K=0 solid X=[${k0MinX}, ${k0MaxX}]`);
+    assert.ok(Math.abs(k1e9MinX - 0.5) <= 1e-4 && Math.abs(k1e9MaxX - 4.5) <= 1e-4, `${label} K=1e9 solid X=[${k1e9MinX}, ${k1e9MaxX}]`);
+    assert.ok(Math.abs(endMinX - 5999.5) <= 1e-4 && Math.abs(endMaxX - 6003.5) <= 1e-4, `${label} K=1e9 end solid X=[${endMinX}, ${endMaxX}]`);
+
+    const breps = partBreps(targetDoc);
+    assert.equal(breps.length, 3);
+    const xsStart = breps[1].brep.vertices.map(v => v.point[0]);
+    assert.ok(Math.abs(Math.min(...xsStart) - 0.5) <= 1e-6 && Math.abs(Math.max(...xsStart) - 4.5) <= 1e-6);
+    const xsEnd = breps[2].brep.vertices.map(v => v.point[0]);
+    assert.ok(Math.abs(Math.min(...xsEnd) - 5999.5) <= 1e-6 && Math.abs(Math.max(...xsEnd) - 6003.5) <= 1e-6);
+  };
+
+  assertDocPlanesAndSolids(doc, 'initial');
+
+  // Native .bcad encode -> read -> rebuild preserves exact plane origin and extruded solid bounds.
+  const bytes = encodeStudioFile(doc);
+  const opened = await readStudioFile(bytes);
+  assert.ok('doc' in opened, 'error' in opened ? opened.error : '');
+  assertDocPlanesAndSolids(opened.doc, 'reopened');
+
+  // Exact endpoint behavior preserved & coarse parameterization refuses cleanly on evaluateDoc/evaluatePlaneAlongPathNode.
+  let endpointDoc = withNode(emptyDoc(), { kind: 'plane-along-path', source: { kind: 'curve', curve: linePath(1e15) }, t: 0 });
+  endpointDoc = withNode(endpointDoc, { kind: 'plane-along-path', source: { kind: 'curve', curve: linePath(1e15) }, distanceMm: 0, fromEnd: true });
+  assert.ok(dist(evaluatePlaneAlongPathNode(endpointDoc, 0).plane.origin, [0, 0, 0]) <= 1e-12);
+  assert.ok(dist(evaluatePlaneAlongPathNode(endpointDoc, 1).plane.origin, [6000, 0, 0]) <= 1e-12);
+
+  let badDoc = withNode(emptyDoc(), { kind: 'plane-along-path', source: { kind: 'curve', curve: linePath(1e15) }, distanceMm: 0.5 });
+  badDoc = withNode(badDoc, { kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2], planeRef: 0 });
+  badDoc = withNode(badDoc, { kind: 'extrude', sketch: 1, height: 4 });
+  assert.throws(() => evaluatePlaneAlongPathNode(badDoc, 0));
+  const badEval = evaluateDoc(badDoc, 1);
+  assert.equal(badEval.ok, false);
+});
