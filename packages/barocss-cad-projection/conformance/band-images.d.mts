@@ -1,7 +1,0 @@
-import type {BandSourceCapture} from './band-source.mjs';
-import type {BandProducerGroup} from './band-owner.mjs';
-import type * as projection from '../src/index.js';
-export const BAND_CI_TOP_TARGETS:{id:string;world:number[];material:boolean}[];
-export function assertBandGroupReferences(group:BandProducerGroup):void;
-export function assertBandCITopRaw(group:BandProducerGroup,document:projection.ProjectionDocument):{id:string;world:number[];material:boolean;point:number[];rgb:number[]}[];
-export function assertBandPublicImages(capture:BandSourceCapture,api:Pick<typeof projection,'projectBreps'|'projectFourViews'|'renderSvg'|'renderPng'>,options?:{asset?:(group:number,name:string,value:string|Uint8Array)=>unknown;document?:(group:number,id:string,value:projection.ProjectionDocument)=>unknown}):Promise<{cases:{group:number;callback:number;kind:string;result:unknown;breps:unknown[];documents:{id:string;document:projection.ProjectionDocument}[];renders:{layout:string;format:string;outcome:string;validated:boolean;value?:string|Uint8Array;reasonPresent?:boolean;reason?:unknown}[]}[];errors:{stage:string;reason:unknown;group?:number;id?:string;layout?:string;format?:string}[];groupsObserved:number;projectionAttempts:number;projectionCalls:number;projectionValidated:number;renderAttempts:number;renderCalls:number;renderValidated:number;assetAttempts:number;assetCalls:number;boundedCIPoints:number;strongHistoricalPhysicalOracle:'HELD_MISSING_ORIGINAL_DEFAULT_REPORTS';wholeImageQualified:false;generalPhysicalQualified:false}>;

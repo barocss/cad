@@ -2,7 +2,7 @@
   "name": "@barocss/cad-projection",
   "version": "0.0.0",
   "type": "module",
-  "description": "CPU hidden-line CAD geometry projection with SVG and PNG output",
+  "description": "Headless CPU hidden-line CAD projection, deterministic SVG/PNG renderer, and AI Visual Oracle",
   "license": "MIT",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -17,14 +17,9 @@
     }
   },
   "files": [
-    "src",
     "dist",
     "README.md",
-    "IMPLEMENTATION_PLAN.md",
-    "OPERATION_COVERAGE.md",
-    "operations-coverage.json",
-    "LICENSE",
-    "examples"
+    "LICENSE"
   ],
   "scripts": {
     "type-check": "tsc --noEmit -p .",
@@ -36,6 +31,7 @@
     "test:affected": "node scripts/test.mjs --affected",
     "test:consumer": "node scripts/consumer.mjs",
     "test:consumer:smoke": "node scripts/consumer.mjs --smoke",
+    "check:coverage": "node scripts/check-coverage.mjs",
     "example": "node scripts/example.mjs",
     "example:step-file": "node scripts/example.mjs step-file",
     "example:robot": "node scripts/example.mjs robot",
@@ -51,7 +47,6 @@
     "test:booleans": "node scripts/test.mjs booleans",
     "example:chains": "node scripts/example.mjs chains",
     "test:chains": "node scripts/test.mjs chains",
-    "check:coverage": "node scripts/check-coverage.mjs",
     "test:robot-mixed": "node scripts/test.mjs mixed-robot",
     "example:mixed-chain": "node scripts/example.mjs mixed-chain",
     "test:mixed-chain": "node scripts/test.mjs mixed-chain",

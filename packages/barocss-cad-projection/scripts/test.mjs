@@ -13,6 +13,7 @@ const allTests = readdirSync(join(root, 'test'))
 const GROUPS = {
   core: [
     'projection.test.ts',
+    'authored-features.test.ts',
     'operations.test.ts',
     'direct.test.ts',
     'direct-builders.test.ts',
@@ -31,18 +32,15 @@ const GROUPS = {
     'fill-visibility.test.ts',
   ],
   assemblies: [
+    'compact-fills.test.ts',
     'remaining-assemblies.test.ts',
     'worm-wheel-capacity.test.ts',
     'robot.test.ts',
     'mixed-robot.test.ts',
     'reducer-robot.test.ts',
-    'drive8-public.test.ts',
-    'band-public.test.ts',
-    'facet9-public.test.ts',
   ],
-  controls: allTests.filter(name => name.endsWith('-control.test.ts')),
 };
-GROUPS.fast = [...new Set([...GROUPS.core, ...GROUPS.fills, ...GROUPS.controls])];
+GROUPS.fast = [...new Set([...GROUPS.core, ...GROUPS.fills])];
 
 function parsePositiveInt(raw, label) {
   const n = Number(raw);
@@ -77,16 +75,15 @@ function selectAffected(baseRef) {
     if (file.startsWith('packages/barocss-cad-projection/src/')) {
       if (file.includes('fill') || file.includes('raster')) {
         for (const t of GROUPS.fills) picked.add(t);
-        for (const t of ['projection.test.ts', 'raster-coverage.test.ts', 'polygon-area.test.ts']) picked.add(t);
+        for (const t of ['projection.test.ts', 'raster-coverage.test.ts', 'polygon-area.test.ts', 'compact-fills.test.ts']) picked.add(t);
       } else {
-        for (const t of GROUPS.core) picked.add(t);
-        for (const t of GROUPS.fills) picked.add(t);
+        for (const t of GROUPS.fast) picked.add(t);
       }
       continue;
     }
     if (file.startsWith('packages/barocss-cad/src/brep/brep-hidden') || file.startsWith('packages/barocss-cad/src/brep/brep-face-guides')) {
       for (const t of GROUPS.core) picked.add(t);
-      for (const t of ['band-public.test.ts', 'facet9-public.test.ts', 'worm-wheel-capacity.test.ts', 'remaining-modeling.test.ts', 'remaining-assemblies.test.ts']) {
+      for (const t of ['worm-wheel-capacity.test.ts', 'remaining-modeling.test.ts', 'remaining-assemblies.test.ts']) {
         picked.add(t);
       }
       continue;
