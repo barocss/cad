@@ -270,6 +270,7 @@ interface FaceFingerprint {
   readonly brep: Brep;
   readonly faceIndex: number;
   vertexHash?: string;
+  vertexPoints?: readonly Point[];
 }
 
 interface EdgeFingerprint {
@@ -321,10 +322,12 @@ function fingerprintBrep(brep: Brep): {
   const edgeCountTotal = brep.edges.length;
   const edgeIndex = new Map<string, number>();
   const edgeV0: (Point | undefined)[] = new Array(edgeCountTotal);
+  const edgeV1: (Point | undefined)[] = new Array(edgeCountTotal);
   for (let i = 0; i < edgeCountTotal; i++) {
     const e = brep.edges[i];
     edgeIndex.set(e.id, i);
     edgeV0[i] = vertices.get(e.vertices[0]);
+    edgeV1[i] = vertices.get(e.vertices[1]);
     if (e.tolerance > maxTol) maxTol = e.tolerance;
   }
   const faceKeyById = new Map<string, string>();
@@ -340,7 +343,7 @@ function fingerprintBrep(brep: Brep): {
     const c = brep.coedges[i];
     const ei = edgeIndex.get(c.edge);
     if (ei !== undefined) {
-      const p0 = edgeV0[ei];
+      const p0 = c.sense === 'reversed' ? edgeV1[ei] : edgeV0[ei];
       if (p0 !== undefined) coedgeV0.set(c.id, p0);
       const loop = loops.get(c.loop);
       if (loop) {
@@ -417,7 +420,9 @@ function fingerprintBrep(brep: Brep): {
         if (!extra) {
           adjList = f0 <= f1 ? [f0, f1] : [f1, f0];
         } else {
-          adjList = [f0, f1, ...extra].sort();
+          adjList = [f0, f1];
+          for (let k = 0; k < extra.length; k++) adjList.push(extra[k]);
+          adjList.sort();
         }
       }
     }
@@ -428,11 +433,10 @@ function fingerprintBrep(brep: Brep): {
   return fp;
 }
 
-function faceVertexHash(fp: FaceFingerprint): string {
-  if (fp.vertexHash !== undefined) return fp.vertexHash;
+function faceVertexPoints(fp: FaceFingerprint): readonly Point[] {
+  if (fp.vertexPoints !== undefined) return fp.vertexPoints;
   const brep = fp.brep;
   const f = brep.faces[fp.faceIndex];
-  const q = fp.q;
   const vertices = new Map<string, Point>();
   for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i].point);
   const loops = new Map<string, Brep['loops'][number]>();
@@ -441,18 +445,27 @@ function faceVertexHash(fp: FaceFingerprint): string {
   for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
   const edgeMap = new Map<string, BrepEdge>();
   for (let i = 0; i < brep.edges.length; i++) edgeMap.set(brep.edges[i].id, brep.edges[i]);
-  const hashes: string[] = [];
+  const pts: Point[] = [];
   for (let li = 0; li < f.loops.length; li++) {
     const loop = loops.get(f.loops[li]);
     if (!loop) continue;
     for (let ci = 0; ci < loop.coedges.length; ci++) {
       const ce = coedges.get(loop.coedges[ci]);
       const edge = ce ? edgeMap.get(ce.edge) : undefined;
-      if (!edge) continue;
-      const v0 = vertices.get(edge.vertices[0]);
-      if (v0) hashes.push(`${quantizeCoord(v0[0], q)},${quantizeCoord(v0[1], q)},${quantizeCoord(v0[2], q)}`);
+      if (!ce || !edge) continue;
+      const v0 = vertices.get(ce.sense === 'reversed' ? edge.vertices[1] : edge.vertices[0]);
+      if (v0) pts.push(v0);
     }
   }
+  fp.vertexPoints = pts;
+  return pts;
+}
+
+function faceVertexHash(fp: FaceFingerprint): string {
+  if (fp.vertexHash !== undefined) return fp.vertexHash;
+  const pts = faceVertexPoints(fp);
+  const q = fp.q;
+  const hashes = pts.map(v0 => `${quantizeCoord(v0[0], q)},${quantizeCoord(v0[1], q)},${quantizeCoord(v0[2], q)}`);
   hashes.sort();
   const hash = hashes.join(';');
   fp.vertexHash = hash;
@@ -462,10 +475,19 @@ function faceVertexHash(fp: FaceFingerprint): string {
 function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   if (a.loopCount !== b.loopCount || a.edgeCount !== b.edgeCount) return false;
   const tol = Math.max(1e-5, a.tolerance * 20, b.tolerance * 20);
-  if (samePoint(a.centroid, b.centroid, tol)) return true;
-  if (a.q === b.q) {
-    const dx = a.centroid[0] - b.centroid[0], dy = a.centroid[1] - b.centroid[1], dz = a.centroid[2] - b.centroid[2];
-    if (dx * dx + dy * dy + dz * dz > 4 * tol * tol) return false;
+  if (!samePoint(a.centroid, b.centroid, tol)) return false;
+  const ptsA = faceVertexPoints(a), ptsB = faceVertexPoints(b);
+  if (ptsA.length !== ptsB.length) return false;
+  if (ptsA.length <= 32) {
+    const used = new Uint8Array(ptsB.length);
+    for (let i = 0; i < ptsA.length; i++) {
+      let matched = false;
+      for (let j = 0; j < ptsB.length; j++) {
+        if (!used[j] && samePoint(ptsA[i], ptsB[j], tol)) { used[j] = 1; matched = true; break; }
+      }
+      if (!matched) return false;
+    }
+    return true;
   }
   return faceVertexHash(a) === faceVertexHash(b);
 }

@@ -225,6 +225,57 @@ export function obliqueHalf(o: Point, n: Point, x: Point, y: Point, R: number, b
   return { kind: 'brep', brep: transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, name => name.split('|').map(q => q === base ? cap : q.replace(`${at}_cut.facet`, `${at}.cut.side`)).join('|')) };
 }
 
+/**
+ * Exact oblique half-space tetrahedron for `normal · p = level` without `unit(normal)` or `cos`/`sin` tilt.
+ * Uses power-of-two multiples of exact orthogonal tangents (`normal · t1 === 0`, `normal · t2 === 0`) so that
+ * planes passing through authored edges or vertices (e.g. diagonal cuts) never introduce 1e-15 plane tilt slivers.
+ */
+export function exactObliqueHalf(normal: Point, level: number, box: { readonly min: Point; readonly max: Point }, below: boolean, at: string, capName?: string): Solid {
+  const ax = Math.abs(normal[0]), ay = Math.abs(normal[1]), az = Math.abs(normal[2]);
+  const k = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+  const i = (k + 1) % 3, j = (k + 2) % 3;
+  const nk = normal[k], ni = normal[i], nj = normal[j];
+  const c: Point = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+  const snap = (v: number, span: number) => (span >= 1 ? Math.round(v) : v);
+  const oi = snap(c[i], box.max[i] - box.min[i]);
+  const oj = snap(c[j], box.max[j] - box.min[j]);
+  const ok = (level - ni * oi - nj * oj) / nk;
+  const o: Point = [0, 0, 0];
+  o[i] = oi; o[j] = oj; o[k] = ok;
+  const t1: Point = [0, 0, 0]; t1[i] = nk; t1[k] = -ni;
+  const t2: Point = [0, 0, 0]; t2[j] = nk; t2[k] = -nj;
+  let rBox = 0;
+  for (let mask = 0; mask < 8; mask++) {
+    const cx = mask & 1 ? box.max[0] : box.min[0];
+    const cy = mask & 2 ? box.max[1] : box.min[1];
+    const cz = mask & 4 ? box.max[2] : box.min[2];
+    const dist = Math.hypot(cx - o[0], cy - o[1], cz - o[2]);
+    if (dist > rBox) rBox = dist;
+  }
+  rBox += 2;
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+  const s = Math.pow(2, Math.ceil(Math.log2((4 * rBox) / (0.35 * Math.abs(nk)))));
+  const sn = Math.pow(2, Math.ceil(Math.log2((4 * rBox) / nLen)));
+  const p0 = add(o, add(scale(t1, -s), scale(t2, -s)));
+  const pA = add(o, add(scale(t1, 2 * s), scale(t2, -s)));
+  const pB = add(o, add(scale(t1, -s), scale(t2, 2 * s)));
+  // (pA - p0) × (pB - p0) = 9 s² · nk · normal; ensure (p0, p1, p2) is CCW about +normal.
+  const p1 = nk > 0 ? pA : pB, p2 = nk > 0 ? pB : pA;
+  const apex = add(o, scale(normal, below ? -sn : sn));
+  const positions = [...p0, ...p1, ...p2, ...apex];
+  if (!positions.every(Number.isFinite)) {
+    const n = unit(normal), d = level / nLen;
+    const oFallback = sub(c, scale(n, dot(n, c) - d));
+    const R = Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) + 2;
+    const x = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x);
+    return obliqueHalf(oFallback, n, x, y, R, below, at, capName);
+  }
+  const indices = below ? [0, 1, 2, 1, 0, 3, 2, 1, 3, 0, 2, 3] : [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
+  const tool = brepFromTriangles(positions, indices, { id: `${at}_cut`, maximumTriangles: 4 });
+  const base = `${at}_cut.facet0`, cap = capName ?? `${at}.cut.${below ? 'top' : 'bottom'}`;
+  return { kind: 'brep', brep: transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, name => name.split('|').map(q => q === base ? cap : q.replace(`${at}_cut.facet`, `${at}.cut.side`)).join('|')) };
+}
+
 /** F2: a body with mesh faces and an exact body, `op`; refusals typed. */
 export function facetWith(a: Solid, b: Solid, op: 'union' | 'difference' | 'intersection', at: string): Solid {
   const B = b.kind === 'upright' ? brepFromPrismatic(b.solid, { id: at + '_tool' }) : b.brep;

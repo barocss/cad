@@ -49,7 +49,7 @@ import { flatPattern as sheetFlatPattern, isFlatPatternError, type FlatPattern }
 import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import type { Curve, Point, Surface } from '../types.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { encodeBinaryStl } from '../io/stl.js';
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
@@ -75,7 +75,7 @@ import {
   CadPartError, CadPartLimits, stepSizeProblem, isRecord, isMeshArray, meshArrayOk, resolvedDefinition, resolvedDefinitionTracked,
   splitBodies, empty, lineOnly, planarBrep, FACET_EXPLODE_TRIANGLES,
   facetLimit, setFacetLimit, profiling, setProfiling, rawBrepOf, brepOf, exactVolume, faceVertices,
-  obliqueHalf, facetBody, facetTriangles, splitFacets, booleanImpl, setBooleanDispatcher,
+  exactObliqueHalf, facetBody, facetTriangles, splitFacets, booleanImpl, setBooleanDispatcher,
   unionAll, volumeOfSolid, affine, moveAll, rotation, rotate, sweepBrep,
 } from './part-runtime.js';
 
@@ -1023,6 +1023,19 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const normal = f.normal === undefined ? null : xyz(f.normal as CadPartPoint3, 'normal');
       if (normal && !(len(normal) > 1e-12)) fail('INPUT', 'the split normal must not be zero');
       const along = normal ? [0, 1, 2].filter(k => normal[k] !== 0) : [];
+      const validateSplitPieces = (pieces: Solid[]): Solid[] => {
+        if (pieces.some(empty)) fail('SELECTION', 'the split plane does not cross the target');
+        for (const piece of pieces) {
+          const pieceBrep = piece.kind === 'brep' ? piece.brep : brepOf({ solid: piece }, at);
+          const report = checkBrep(pieceBrep, { strict: true });
+          if (!report.valid) {
+            if (report.issues.some(issue => /sliver|loops cross or touch/i.test(issue)))
+              fail('SELECTION', 'the split plane grazes the target without producing two valid closed solids');
+            fail('GEOMETRY', `split produced an invalid solid: ${report.issues[0]}`);
+          }
+        }
+        return pieces;
+      };
       if (!normal || along.length === 1) {
         // Across a coordinate plane (a normal along one axis is that axis, below and above as its sign says).
         const a = normal ? along[0] : 'xyz'.indexOf(axisOf(f.axis)), axis = 'xyz'[a], cut = normal ? level / normal[a] : level, flip = !!normal && normal[a] < 0;
@@ -1031,20 +1044,17 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           if (!(cut > box.min[a] && cut < box.max[a])) fail('SELECTION', `the split plane ${axis} = ${cut} does not cross the target (${box.min[a]} to ${box.max[a]})`);
           if (facetBody(s)) { const e: Point = [0, 0, 0]; e[a] = 1; const pieces = splitFacets(s, e, cut, at); return many(flip ? pieces.reverse() : pieces); }
           const half = (lo: boolean) => { const min = box.min.map(v => v - 1) as Point, max = box.max.map(v => v + 1) as Point; if (lo) max[a] = cut; else min[a] = cut; return boxSolid(min, max, `${at}.cut`); };
-          const pieces = [boolean(s, half(true), 'intersection', at), boolean(s, half(false), 'intersection', at)];
+          const pieces = validateSplitPieces([boolean(s, half(true), 'intersection', at), boolean(s, half(false), 'intersection', at)]);
           return many(flip ? pieces.reverse() : pieces);
         };
       }
       return () => {
-        // An oblique plane: each side a box standing on the plane (its frame turned to the normal) round the target.
+        // An oblique plane: each side an exact tetrahedron standing on normal · p = level round the target.
         const s = target[0].solid, box = bounds(s), n = unit(normal), d = level / len(normal);
         if (facetBody(s)) return many(splitFacets(s, n, d, at));
         const corners = [0, 1, 2, 3, 4, 5, 6, 7].map(i => [i & 1 ? box.max[0] : box.min[0], i & 2 ? box.max[1] : box.min[1], i & 4 ? box.max[2] : box.min[2]] as Point).map(c => dot(n, c));
         if (!(d > Math.min(...corners) && d < Math.max(...corners))) fail('SELECTION', 'the split plane does not cross the target');
-        const c = scale(add(box.min, box.max), 0.5), o = sub(c, scale(n, dot(n, c) - d)), R = len(sub(box.max, box.min)) + 2;
-        const x = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x);
-        const pieces = [boolean(s, obliqueHalf(o, n, x, y, R, true, at), 'intersection', at), boolean(s, obliqueHalf(o, n, x, y, R, false, at), 'intersection', at)];
-        if (pieces.some(empty)) fail('SELECTION', 'the split plane does not cross the target');
+        const pieces = validateSplitPieces([boolean(s, exactObliqueHalf(normal, level, box, true, at), 'intersection', at), boolean(s, exactObliqueHalf(normal, level, box, false, at), 'intersection', at)]);
         return many(pieces);
       };
     }
