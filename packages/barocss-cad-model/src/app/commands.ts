@@ -37,6 +37,7 @@ import { alignCommand, bindSnapCopyDuplicator, centerBetweenFacesCommand, distri
 import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, invertSelectionCommand } from './selectionTools';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
 import { planeAlongPathCommand } from './planeAlongPathCommand';
+import { extendedConstructionPlaneCommands } from './constructionPlaneCommands';
 import { fastenerCommand } from './fasteners';
 import { mountCommand } from './mounts';
 import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows';
@@ -1257,6 +1258,7 @@ const allCommands: Command[] = [
   ATTACHED_RIB,
   ...enclosureCommands,
   planeAlongPathCommand,
+  ...extendedConstructionPlaneCommands,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

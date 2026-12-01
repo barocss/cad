@@ -258,6 +258,77 @@ export interface PlaneAlongPathNode {
   flip?: boolean;
 }
 
+export interface CurvedFaceSource {
+  parent: BodyRef;
+  faces: string[];
+}
+
+export type PlanarFaceOrPlaneSource =
+  | { kind: 'face'; parent: BodyRef; faces: string[] }
+  | { kind: 'plane'; plane: DocPlane }
+  | { kind: 'plane-ref'; planeRef: number };
+
+export type PlaneAxisSource =
+  | { kind: 'datum'; axis: Axis }
+  | { kind: 'edge'; parent: BodyRef; edge: string }
+  | { kind: 'sketch'; sketch: number; segment: number }
+  | { kind: 'skeleton'; skeleton: number; segment: number }
+  | { kind: 'line'; origin: [Dim, Dim, Dim]; direction: [Dim, Dim, Dim] };
+
+export type PlanePointSource =
+  | { kind: 'point'; point: [Dim, Dim, Dim] }
+  | { kind: 'vertex'; parent: BodyRef; vertex: string }
+  | { kind: 'edge-end'; parent: BodyRef; edge: string; end?: 'start' | 'end' | 'mid' }
+  | { kind: 'sketch-point'; sketch: number; point: number }
+  | { kind: 'skeleton-point'; skeleton: number; point: number };
+
+/** Construction plane tangent to a cylindrical, conical, or spherical B-rep face. */
+export interface TangentPlaneNode {
+  kind: 'tangent-plane';
+  name?: string;
+  source: CurvedFaceSource;
+  angleDeg?: Dim;
+  elevationDeg?: Dim;
+  referencePoint?: PlanePointSource;
+  parallelPlane?: PlanarFaceOrPlaneSource;
+  flip?: boolean;
+}
+
+/** Construction plane rotated by `angleDeg` around a linear edge, datum axis, or sketch/skeleton segment. */
+export interface PlaneAtAngleNode {
+  kind: 'plane-at-angle';
+  name?: string;
+  axis: PlaneAxisSource;
+  angleDeg: Dim;
+  referencePlane?: PlanarFaceOrPlaneSource;
+  flip?: boolean;
+}
+
+/** Construction plane passing through three non-collinear vertices, endpoints, or 3D points. */
+export interface ThreePointPlaneNode {
+  kind: 'three-point-plane';
+  name?: string;
+  points: [PlanePointSource, PlanePointSource, PlanePointSource];
+  flip?: boolean;
+}
+
+/** Bisecting construction plane halfway between two parallel or non-parallel planar faces or planes. */
+export interface MidplaneNode {
+  kind: 'midplane';
+  name?: string;
+  a: PlanarFaceOrPlaneSource;
+  b: PlanarFaceOrPlaneSource;
+  alternate?: boolean;
+  flip?: boolean;
+}
+
+export type ConstructionPlaneNode =
+  | PlaneAlongPathNode
+  | TangentPlaneNode
+  | PlaneAtAngleNode
+  | ThreePointPlaneNode
+  | MidplaneNode;
+
 export interface AlignNode {
   kind: 'align';
   version: 1;
@@ -343,7 +414,7 @@ export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<st
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = PlaneAlongPathNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | ProjectCurveNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | ProjectCurveNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
   | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }

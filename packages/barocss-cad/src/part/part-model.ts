@@ -37,9 +37,23 @@ import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendicularAnnularInletIfAdmitted, offsetExactPerpendicularAnnularOutletIfAdmitted, replaceExactPairedSweepEndIfAdmitted, replaceExactPairedSweepEndAfterOppositeIfAdmitted } from '../brep/exact-sweep.js';
 import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
-import { validateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
+import {
+  ConstructionPlaneError,
+  evaluateMidplane,
+  evaluatePlaneAtAngle,
+  evaluateTangentPlane,
+  evaluateThreePointPlane,
+  extractAxisLineFromEdge,
+  extractCurvedSurfaceCarrier,
+  extractPlanarSupport,
+  resolveBrepEdgeByName,
+  resolveBrepVertexById,
+  type AxisLine,
+  type PlanarSupport,
+} from '../features/construction-planes.js';
 
 import { SIDE_TAG, type SideTags } from '../document/side-names.js';
 
@@ -93,7 +107,7 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
 import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Part, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
@@ -608,6 +622,158 @@ function evaluateWith(input: CadPartDocument, previous: Cache | undefined, optio
           if (isMeshBrepError(cause)) fail('GEOMETRY', cause.message);
           throw cause;
         }
+      } else if (f.kind === 'tangent-plane' || f.kind === 'plane-at-angle' || f.kind === 'three-point-plane' || f.kind === 'midplane') {
+        const resolveSolidBrep = (targetId: string, role: string): Brep => {
+          const owner = ref(targetId, role);
+          if (owner.result.kind !== 'solid') fail('REFERENCE', `${role}: ${owner.id} is a ${owner.result.kind}, not a solid`);
+          const solidResult = owner.result as Extract<Result, { kind: 'solid' }>;
+          const parts = owner.part === null ? solidResult.parts : [solidResult.parts[owner.part]];
+          if (parts.length !== 1 || empty(parts[0].solid)) fail('SELECTION', `${role}: ${targetId} must resolve to one nonempty solid`);
+          return brepOf(parts[0], owner.id);
+        };
+        const frameToPlanar = (fr: Frame): PlanarSupport => ({
+          origin: fr.o,
+          normal: [fr.m[2], fr.m[5], fr.m[8]],
+          xAxis: [fr.m[0], fr.m[3], fr.m[6]],
+        });
+        const resolvePlanarTarget = (raw: unknown, role: string): PlanarSupport => {
+          if (!isRecord(raw)) fail('INPUT', `${role} must be a planar target`);
+          const obj = raw as Record<string, unknown>;
+          if ('planeRef' in obj) {
+            if (typeof obj.planeRef !== 'string' || !obj.planeRef) fail('INPUT', `${role}.planeRef must be a string`);
+            const owner = ref(obj.planeRef, role);
+            if (owner.part !== null || owner.result.kind !== 'plane') fail('REFERENCE', `${role}: ${obj.planeRef} is not a construction plane`);
+            return frameToPlanar((owner.result as Extract<Result, { kind: 'plane' }>).frame);
+          }
+          if ('plane' in obj) {
+            return frameToPlanar(frameOf(obj.plane as CadPartSketchPlane, xyz, fail));
+          }
+          if (typeof obj.target !== 'string' || !Array.isArray(obj.faces)) fail('INPUT', `${role} must be { target, faces }, { plane }, or { planeRef }`);
+          const brep = resolveSolidBrep(obj.target as string, role);
+          return extractPlanarSupport(brep, obj.faces as string[]);
+        };
+        const resolvePointSource = (raw: unknown, role: string): Point => {
+          if (Array.isArray(raw)) return xyz(raw as [CadPartDim, CadPartDim, CadPartDim], role);
+          if (!isRecord(raw)) fail('INPUT', `${role} must be [x, y, z], { target, vertex }, or { target, edge }`);
+          const obj = raw as Record<string, unknown>;
+          if (typeof obj.target !== 'string') fail('INPUT', `${role} must be [x, y, z], { target, vertex }, or { target, edge }`);
+          const brep = resolveSolidBrep(obj.target as string, role);
+          if ('vertex' in obj && obj.vertex !== undefined) {
+            return resolveBrepVertexById(brep, obj.vertex as string, role).point;
+          }
+          if ('edge' in obj && obj.edge !== undefined) {
+            const edge = resolveBrepEdgeByName(brep, obj.edge as string, role);
+            const [t0, t1] = curveDomain(edge.curve);
+            const end = obj.end === undefined ? 'start' : obj.end;
+            if (end !== 'start' && end !== 'end' && end !== 'mid') fail('INPUT', `${role}.end must be start, end, or mid`);
+            const t = end === 'start' ? t0 : end === 'end' ? t1 : 0.5 * (t0 + t1);
+            return evaluateCurve(edge.curve, t);
+          }
+          return fail('INPUT', `${role} must specify vertex or edge`);
+        };
+        const resolveAxisSource = (raw: unknown, role: string): AxisLine => {
+          if (raw === 'x' || raw === 'y' || raw === 'z') {
+            return { origin: [0, 0, 0], direction: raw === 'x' ? [1, 0, 0] : raw === 'y' ? [0, 1, 0] : [0, 0, 1] };
+          }
+          if (!isRecord(raw)) fail('INPUT', `${role} must be 'x' | 'y' | 'z', { target, edge }, or { origin, direction }`);
+          const obj = raw as Record<string, unknown>;
+          if ('edge' in obj || 'target' in obj) {
+            if (typeof obj.target !== 'string' || typeof obj.edge !== 'string') fail('INPUT', `${role} edge axis must be { target, edge }`);
+            const brep = resolveSolidBrep(obj.target as string, role);
+            return extractAxisLineFromEdge(resolveBrepEdgeByName(brep, obj.edge as string, role));
+          }
+          if ('origin' in obj && 'direction' in obj) {
+            return {
+              origin: xyz(obj.origin as [CadPartDim, CadPartDim, CadPartDim], `${role}.origin`),
+              direction: xyz(obj.direction as [CadPartDim, CadPartDim, CadPartDim], `${role}.direction`),
+            };
+          }
+          return fail('INPUT', `${role} must be a valid axis source`);
+        };
+
+        const flip = f.flip === undefined ? false : f.flip;
+        if (typeof flip !== 'boolean') fail('INPUT', 'flip must be a boolean');
+
+        let computePlane: () => {
+          plane: CadPartSketchPlane;
+          contactPoint?: Point;
+          angle?: number;
+          parallel?: boolean;
+        };
+
+        try {
+          if (f.kind === 'tangent-plane') {
+            const rawSrc = (f as { source?: unknown }).source;
+            if (!isRecord(rawSrc)) fail('INPUT', 'tangent-plane source must be { target, faces }');
+            const srcObj = rawSrc as Record<string, unknown>;
+            if (typeof srcObj.target !== 'string' || !Array.isArray(srcObj.faces)) {
+              fail('INPUT', 'tangent-plane source must be { target, faces }');
+            }
+            const brep = resolveSolidBrep(srcObj.target as string, 'tangent-plane source');
+            const carrier = extractCurvedSurfaceCarrier(brep, srcObj.faces as string[]);
+            const angle = f.angle !== undefined ? dim(f.angle as CadPartDim, 'angle', false) : undefined;
+            const elevation = (f as { elevation?: CadPartDim }).elevation !== undefined
+              ? dim((f as { elevation?: CadPartDim }).elevation, 'elevation', false)
+              : undefined;
+            const rawRefPt = (f as { referencePoint?: unknown }).referencePoint;
+            const rawParallel = (f as { parallelPlane?: unknown }).parallelPlane;
+            const referencePoint = rawRefPt !== undefined ? resolvePointSource(rawRefPt, 'referencePoint') : undefined;
+            const parallelPlane = rawParallel !== undefined ? resolvePlanarTarget(rawParallel, 'parallelPlane') : undefined;
+            computePlane = () => evaluateTangentPlane(carrier, { angle, elevation, referencePoint, parallelPlane, flip });
+          } else if (f.kind === 'plane-at-angle') {
+            const axis = resolveAxisSource((f as { axis?: unknown }).axis, 'plane-at-angle axis');
+            const angle = dim(f.angle as CadPartDim, 'angle', false);
+            const rawRef = (f as { referencePlane?: unknown }).referencePlane;
+            const referencePlane = rawRef !== undefined ? resolvePlanarTarget(rawRef, 'referencePlane') : undefined;
+            computePlane = () => evaluatePlaneAtAngle({ axis, angle, referencePlane, flip });
+          } else if (f.kind === 'three-point-plane') {
+            const rawPts = (f as { points?: unknown }).points;
+            if (!Array.isArray(rawPts) || rawPts.length !== 3) fail('INPUT', 'three-point-plane points must have length 3');
+            const ptArr = rawPts as unknown[];
+            const points: [Point, Point, Point] = [
+              resolvePointSource(ptArr[0], 'points[0]'),
+              resolvePointSource(ptArr[1], 'points[1]'),
+              resolvePointSource(ptArr[2], 'points[2]'),
+            ];
+            computePlane = () => evaluateThreePointPlane({ points, flip });
+          } else {
+            const a = resolvePlanarTarget((f as { a?: unknown }).a, 'midplane a');
+            const b = resolvePlanarTarget((f as { b?: unknown }).b, 'midplane b');
+            const alternate = (f as { alternate?: unknown }).alternate === undefined ? false : (f as { alternate?: boolean }).alternate;
+            if (typeof alternate !== 'boolean') fail('INPUT', 'alternate must be a boolean');
+            computePlane = () => evaluateMidplane({ a, b, alternate, flip });
+          }
+        } catch (cause) {
+          if (cause instanceof ConstructionPlaneError) fail('GEOMETRY', cause.message);
+          throw cause;
+        }
+
+        const key = featureMemoKey(at, f, doc, pendingMemos);
+        const inputs = deps.map(d => results.get(d)!);
+        const reused = lookup(key, inputs);
+        if (reused) {
+          result = reused;
+          reusedIds.push(at);
+        } else {
+          let evaluatedPlane: ReturnType<typeof computePlane>;
+          try {
+            evaluatedPlane = computePlane();
+          } catch (cause) {
+            if (cause instanceof ConstructionPlaneError) fail('GEOMETRY', cause.message);
+            throw cause;
+          }
+          const plane: CadPartSketchPlane = evaluatedPlane.plane;
+          result = {
+            kind: 'plane',
+            plane,
+            frame: frameOf(plane, xyz, fail),
+            ...(evaluatedPlane.contactPoint !== undefined ? { contactPoint: evaluatedPlane.contactPoint } : {}),
+            ...(evaluatedPlane.angle !== undefined ? { angle: evaluatedPlane.angle } : {}),
+            ...(evaluatedPlane.parallel !== undefined ? { parallel: evaluatedPlane.parallel } : {}),
+          };
+          evaluated.push(at);
+        }
+        remember(key, inputs, result);
       } else if (f.kind === 'sketch') {
         const cached = f.planeRef === undefined && admittedFrozen.has(f) ? lookupSketchMemo(f, doc.parameters) : undefined;
         if (cached) { result = lookup(cached.key, []) ?? cached.sketch; remember(cached.key, [], result); } else {

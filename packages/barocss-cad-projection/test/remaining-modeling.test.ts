@@ -273,6 +273,32 @@ const CASES: readonly ModelingCase[] = [
       ],
     }),
   },
+  {
+    id: 'extended-construction-planes-extrude',
+    authoredKinds: ['tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane'],
+    expectOutputs: 6,
+    document: () => ({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'cSk', kind: 'sketch', profile: 'circle', center: [15, 0], radius: 14 },
+        { id: 'cyl', kind: 'extrude', sketch: 'cSk', height: 32 },
+        { id: 'tp', kind: 'tangent-plane', source: { target: 'cyl', faces: ['cyl.side0'] }, angle: 0 },
+        { id: 'tpSk', kind: 'sketch', profile: 'rectangle', min: [-5, -5], max: [5, 5], planeRef: 'tp' },
+        { id: 'tpBoss', kind: 'extrude', sketch: 'tpSk', height: 8 },
+        { id: 'boxSk', kind: 'sketch', profile: 'rectangle', min: [45, -12], max: [75, 12] },
+        { id: 'box', kind: 'extrude', sketch: 'boxSk', height: 24 },
+        { id: 'mid', kind: 'midplane', a: { target: 'box', faces: ['box.side3'] }, b: { target: 'box', faces: ['box.side1'] } },
+        { id: 'midSk', kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6], planeRef: 'mid' },
+        { id: 'midPlate', kind: 'extrude', sketch: 'midSk', height: 4 },
+        { id: 'ang', kind: 'plane-at-angle', axis: 'y', angle: Math.PI / 6 },
+        { id: 'angSk', kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6], planeRef: 'ang' },
+        { id: 'angPlate', kind: 'extrude', sketch: 'angSk', height: 4 },
+        { id: 'tpp', kind: 'three-point-plane', points: [[45, -12, 24], [75, -12, 24], [45, 12, 4]] },
+        { id: 'tppSk', kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6], planeRef: 'tpp' },
+        { id: 'tppPlate', kind: 'extrude', sketch: 'tppSk', height: 4 },
+      ],
+    }),
+  },
 ];
 
 for (const entry of CASES) {

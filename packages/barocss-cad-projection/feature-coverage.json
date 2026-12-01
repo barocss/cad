@@ -4,6 +4,10 @@
   "features": {
     "sketch": "test/projection.test.ts",
     "plane-along-path": "test/remaining-modeling.test.ts",
+    "tangent-plane": "test/remaining-modeling.test.ts",
+    "plane-at-angle": "test/remaining-modeling.test.ts",
+    "three-point-plane": "test/remaining-modeling.test.ts",
+    "midplane": "test/remaining-modeling.test.ts",
     "extrude": "test/projection.test.ts",
     "revolve": "test/body-operations.test.ts",
     "union": "test/booleans.test.ts",

@@ -79,6 +79,49 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
       flip: 'reverse the plane normal and local X axis while keeping a right-handed frame',
     },
   },
+  'tangent-plane': {
+    selection: 'Select a cylindrical, conical, or spherical face to construct an associative tangent workplane.',
+    values: {
+      face: 'curved face selector (<bodyIdx>:<faceName>)',
+      mode: 'angle | point | parallel',
+      angleDeg: 'azimuth angle around surface axis in degrees (when mode is angle)',
+      elevationDeg: 'elevation/latitude angle in degrees for spherical faces',
+      pointSource: 'custom | edge-end/sketch/skeleton point selector',
+      pointText: 'X, Y, Z coordinates when mode is point and pointSource is custom',
+      parallel: 'planar face or datum plane selector when mode is parallel',
+      flip: 'forward | flipped to select the alternate solution or opposite normal',
+    },
+  },
+  'plane-at-angle': {
+    selection: 'Select a linear edge, sketch segment, skeleton segment, or datum axis to rotate a workplane by angleDeg.',
+    values: {
+      axis: 'linear edge, sketch/skeleton segment, or datum:x|datum:y|datum:z',
+      angleDeg: 'rotation angle about the axis in degrees',
+      referencePlane: 'auto or planar face / construction plane / datum plane defining 0° reference',
+      flip: 'forward | flipped to reverse the rotation direction',
+    },
+  },
+  'three-point-plane': {
+    selection: 'Select or specify three non-collinear vertices, edge endpoints, sketch/skeleton points, or 3D points.',
+    values: {
+      p1Source: 'custom or point candidate selector for point 1',
+      p1Text: 'X, Y, Z coordinates for point 1 when p1Source is custom',
+      p2Source: 'custom or point candidate selector for point 2',
+      p2Text: 'X, Y, Z coordinates for point 2 when p2Source is custom',
+      p3Source: 'custom or point candidate selector for point 3',
+      p3Text: 'X, Y, Z coordinates for point 3 when p3Source is custom',
+      flip: 'forward | flipped to reverse the plane normal',
+    },
+  },
+  midplane: {
+    selection: 'Select two parallel or non-parallel planar faces or datum/construction planes to construct an exact bisecting plane.',
+    values: {
+      faceA: 'first planar face or plane selector',
+      faceB: 'second planar face or plane selector',
+      bisector: 'primary | alternate bisecting solution for intersecting planes',
+      flip: 'forward | flipped to reverse the plane normal',
+    },
+  },
   rib: {
     selection: 'Pass one exact original top or bottom native face name in faces and expectedRevision from query.rebuild for the same base part. Use proposals.propose to stage the attached Rib for Studio review.',
     values: { length: 'positive X length in mm', width: 'positive Y width in mm', height: 'positive outward protrusion in mm', x: 'world X centre in mm', y: 'world Y centre in mm' },

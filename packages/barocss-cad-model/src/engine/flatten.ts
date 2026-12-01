@@ -78,6 +78,45 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       if (src.kind === 'edge') return { ...node, source: { ...src, parent: ref(src.parent), edge: name(src.edge) } };
       return node;
     }
+    case 'tangent-plane':
+    case 'plane-at-angle':
+    case 'three-point-plane':
+    case 'midplane': {
+      const shiftPlanar = (s: Extract<typeof node, { kind: 'midplane' }>['a']): typeof s =>
+        s.kind === 'face' ? { ...s, parent: ref(s.parent), faces: s.faces.map(name) }
+          : s.kind === 'plane-ref' ? { ...s, planeRef: s.planeRef + k }
+            : s;
+      const shiftPt = (p: Extract<typeof node, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
+        p.kind === 'vertex' ? { ...p, parent: ref(p.parent) }
+          : p.kind === 'edge-end' ? { ...p, parent: ref(p.parent), edge: name(p.edge) }
+            : p.kind === 'sketch-point' ? { ...p, sketch: p.sketch + k }
+              : p.kind === 'skeleton-point' ? { ...p, skeleton: p.skeleton + k }
+                : p;
+      if (node.kind === 'tangent-plane') {
+        return {
+          ...node,
+          source: { parent: ref(node.source.parent), faces: node.source.faces.map(name) },
+          ...(node.referencePoint ? { referencePoint: shiftPt(node.referencePoint) } : {}),
+          ...(node.parallelPlane ? { parallelPlane: shiftPlanar(node.parallelPlane) } : {}),
+        };
+      }
+      if (node.kind === 'plane-at-angle') {
+        const ax = node.axis;
+        const axis = ax.kind === 'edge' ? { ...ax, parent: ref(ax.parent), edge: name(ax.edge) }
+          : ax.kind === 'sketch' ? { ...ax, sketch: ax.sketch + k }
+            : ax.kind === 'skeleton' ? { ...ax, skeleton: ax.skeleton + k }
+              : ax;
+        return {
+          ...node,
+          axis,
+          ...(node.referencePlane ? { referencePlane: shiftPlanar(node.referencePlane) } : {}),
+        };
+      }
+      if (node.kind === 'three-point-plane') {
+        return { ...node, points: [shiftPt(node.points[0]), shiftPt(node.points[1]), shiftPt(node.points[2])] };
+      }
+      return { ...node, a: shiftPlanar(node.a), b: shiftPlanar(node.b) };
+    }
     case 'sketch': return {
       ...node, ...(node.on ? { on: ref(node.on) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),

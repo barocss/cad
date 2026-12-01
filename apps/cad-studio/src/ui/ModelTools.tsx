@@ -2,7 +2,7 @@ import { useId, useState, type Dispatch, type DragEvent, type MouseEvent, type P
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { extrudeRailHelp } from '../app/extrudeRailHelp';
-import { BOOLEAN_COMMANDS, DESIGN_QUICK_COMMANDS } from '../app/modelRail';
+import { BOOLEAN_COMMANDS, CONSTRUCTION_PLANE_COMMANDS, DESIGN_QUICK_COMMANDS } from '../app/modelRail';
 import { switchTool, TOOLS } from '../app/sketchControls';
 import { GROUP_COMMANDS, PLACE_COMMANDS, TOOL_GROUPS } from '../app/studioConstants';
 import {
@@ -150,12 +150,14 @@ function ManufactureCommandRail({ command, openPalette }: Pick<ModelToolsProps, 
 function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'domainPacks' | 'openPalette'>) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [booleanOpen, setBooleanOpen] = useState(false);
+  const [planesOpen, setPlanesOpen] = useState(false);
   const [packsOpen, setPacksOpen] = useState(false);
   const [expanded, setExpanded] = useState<keyof typeof LABELS | null>(null);
   const groupId = useId();
   const { ctx, current, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
   const booleanAvail = BOOLEAN_COMMANDS[0].available(ctx);
+  const isPlaneActive = CONSTRUCTION_PLANE_COMMANDS.some(pc => pc.id === activeId);
   const activePackCount = domainPacks?.active.size ?? 0;
 
   return <div className="model-command-rail" data-rail-workspace="Design" onKeyDown={event => {
@@ -215,8 +217,44 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
       })}
     </div>
 
-    {/* Tier 2: Progressive Disclosure ("More ▾") + Domain Packs + Cmd+K */}
+    {/* Tier 2: Progressive Disclosure ("Construction plane", "More ▾") + Domain Packs + Cmd+K */}
     <div className="model-command-groups">
+      <div className="rail-flyout-anchor">
+        <ToolIconButton
+          className="model-group-trigger justify-between px-1.5"
+          state={isPlaneActive || planesOpen ? 'on' : 'idle'}
+          aria-expanded={planesOpen}
+          aria-label="Construction plane"
+          data-tip="Construction plane"
+          data-tip-desc="Plane along path, Tangent plane, Plane at angle, 3-point plane, Midplane"
+          onClick={() => setPlanesOpen(v => !v)}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Icon name="cad-sketch" small /><span>Construction plane</span>
+          </span>
+          <Icon name={planesOpen ? 'expand_more' : 'chevron_right'} small />
+        </ToolIconButton>
+        {planesOpen && (
+          <div className="rail-sublist" role="group" aria-label="Construction planes">
+            {CONSTRUCTION_PLANE_COMMANDS.map(pc => {
+              const av = pc.available(ctx);
+              return (
+                <ToolButton
+                  key={pc.id}
+                  c={pc}
+                  ok={av.ok}
+                  reason={av.ok ? '' : av.reason}
+                  on={activeId === pc.id}
+                  showLabel
+                  onStart={cmd => { setPlanesOpen(false); startTool(cmd); }}
+                  onDragStart={toolDragStart}
+                  onDragEnd={toolDragEnd}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
       <ToolIconButton
         className="model-group-trigger justify-between px-1.5"
         aria-expanded={moreOpen}

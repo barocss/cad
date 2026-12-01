@@ -1,5 +1,5 @@
 import { alignRecipeProblem } from '../engine/alignRecipe';
-import { planeAlongPathNodeProblem } from '../engine/planeAlongPath';
+import { constructionPlaneNodeProblem } from '../engine/constructionPlanes';
 import { sewNodeProblem } from '../engine/sew';
 import { ELLIPSE_SIDE_EDGE_REFUSAL, ellipseSideEdge } from '../sketch/ellipse';
 import { solveShape } from '../sketch/rules';
@@ -40,6 +40,10 @@ type Spec = Record<string, string>;
 /** `?` marks an optional field. */
 const SPECS: Record<string, Spec> = {
   'plane-along-path': { 'name?': 'text', source: 'any', 't?': 'num', 'distanceMm?': 'dim', 'fromEnd?': 'bool', 'flip?': 'bool' },
+  'tangent-plane': { 'name?': 'text', source: 'any', 'angleDeg?': 'dim', 'elevationDeg?': 'dim', 'referencePoint?': 'any', 'parallelPlane?': 'any', 'flip?': 'bool' },
+  'plane-at-angle': { 'name?': 'text', axis: 'any', angleDeg: 'dim', 'referencePlane?': 'any', 'flip?': 'bool' },
+  'three-point-plane': { 'name?': 'text', points: 'any', 'flip?': 'bool' },
+  midplane: { 'name?': 'text', a: 'any', b: 'any', 'alternate?': 'bool', 'flip?': 'bool' },
   text: { text: 'text', font: 'any', size: 'dim', height: 'dim', tolerance: 'num', 'tracking?': 'dim', 'plane?': 'plane' },
   bearing: { row: 'text', shaft: 'shaft-node', step: 'positive-index', against: 'enum:start|end', 'housing?': 'body-node', 'housingRef?': 'housing-ref', 'shaftClass?': 'text', 'housingClass?': 'text' },
   extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num' },
@@ -268,7 +272,13 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     const why = boundRefusal(node.points as V3[], node.segments as [number, number][], b);
     if (why) return `[SKETCH3D_INPUT] skeleton.${why}`;
   }
-  if (kind === 'plane-along-path') return planeAlongPathNodeProblem(node, nodes.length, nodes, parameters);
+  if (
+    kind === 'plane-along-path'
+    || kind === 'tangent-plane'
+    || kind === 'plane-at-angle'
+    || kind === 'three-point-plane'
+    || kind === 'midplane'
+  ) return constructionPlaneNodeProblem(node, nodes.length, nodes, parameters);
   return null;
 }
 
@@ -488,6 +498,33 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     else if (src.kind === 'skeleton') n.source = { ...src, skeleton: map(src.skeleton) };
     else if (src.kind === 'edge') n.source = { ...src, parent: ref(src.parent) };
   }
+  if (n.kind === 'tangent-plane' || n.kind === 'plane-at-angle' || n.kind === 'three-point-plane' || n.kind === 'midplane') {
+    const mapPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): typeof s =>
+      s.kind === 'face' ? { ...s, parent: ref(s.parent) }
+        : s.kind === 'plane-ref' ? { ...s, planeRef: map(s.planeRef) }
+          : s;
+    const mapPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
+      p.kind === 'vertex' || p.kind === 'edge-end' ? { ...p, parent: ref(p.parent) }
+        : p.kind === 'sketch-point' ? { ...p, sketch: map(p.sketch) }
+          : p.kind === 'skeleton-point' ? { ...p, skeleton: map(p.skeleton) }
+            : p;
+    if (n.kind === 'tangent-plane') {
+      n.source = { ...n.source, parent: ref(n.source.parent) };
+      if (n.referencePoint) n.referencePoint = mapPt(n.referencePoint);
+      if (n.parallelPlane) n.parallelPlane = mapPlanar(n.parallelPlane);
+    } else if (n.kind === 'plane-at-angle') {
+      const ax = n.axis;
+      if (ax.kind === 'edge') n.axis = { ...ax, parent: ref(ax.parent) };
+      else if (ax.kind === 'sketch') n.axis = { ...ax, sketch: map(ax.sketch) };
+      else if (ax.kind === 'skeleton') n.axis = { ...ax, skeleton: map(ax.skeleton) };
+      if (n.referencePlane) n.referencePlane = mapPlanar(n.referencePlane);
+    } else if (n.kind === 'three-point-plane') {
+      n.points = [mapPt(n.points[0]), mapPt(n.points[1]), mapPt(n.points[2])];
+    } else {
+      n.a = mapPlanar(n.a);
+      n.b = mapPlanar(n.b);
+    }
+  }
   if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
   if (n.kind === 'hole' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
   if (n.kind === 'fit-mesh-section') {
@@ -529,6 +566,31 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
     ...node,
     source: { ...node.source, edge: r(node.source.edge) },
   });
+  if (node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane') {
+    const rPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): typeof s =>
+      s.kind === 'face' ? { ...s, faces: s.faces.map(r) } : s;
+    const rPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
+      p.kind === 'edge-end' ? { ...p, edge: r(p.edge) } : p;
+    if (node.kind === 'tangent-plane') {
+      return withExtras({
+        ...node,
+        source: { ...node.source, faces: node.source.faces.map(r) },
+        ...(node.referencePoint ? { referencePoint: rPt(node.referencePoint) } : {}),
+        ...(node.parallelPlane ? { parallelPlane: rPlanar(node.parallelPlane) } : {}),
+      });
+    }
+    if (node.kind === 'plane-at-angle') {
+      return withExtras({
+        ...node,
+        axis: node.axis.kind === 'edge' ? { ...node.axis, edge: r(node.axis.edge) } : node.axis,
+        ...(node.referencePlane ? { referencePlane: rPlanar(node.referencePlane) } : {}),
+      });
+    }
+    if (node.kind === 'three-point-plane') {
+      return withExtras({ ...node, points: [rPt(node.points[0]), rPt(node.points[1]), rPt(node.points[2])] });
+    }
+    return withExtras({ ...node, a: rPlanar(node.a), b: rPlanar(node.b) });
+  }
   if (node.kind === 'align') return withExtras({
     ...node,
     source: { ...node.source, feature: rename(node.source.feature), face: r(node.source.face) },
@@ -576,6 +638,10 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
 }
 /** The persistent names a node is built on. */
 const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path' && n.source.kind === 'edge' ? [n.source.edge]
+  : n.kind === 'tangent-plane' ? [...n.source.faces, ...(n.referencePoint?.kind === 'edge-end' ? [n.referencePoint.edge] : []), ...(n.parallelPlane?.kind === 'face' ? n.parallelPlane.faces : [])]
+  : n.kind === 'plane-at-angle' ? [...(n.axis.kind === 'edge' ? [n.axis.edge] : []), ...(n.referencePlane?.kind === 'face' ? n.referencePlane.faces : [])]
+  : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
+  : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
   : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
 
