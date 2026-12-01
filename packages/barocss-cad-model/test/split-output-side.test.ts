@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rectanglePart, withNode, prefixDoc, type StudioDoc, type ModelNode } from '../src/engine/doc';
+import { emptyDoc, rectanglePart, withNode, prefixDoc, type StudioDoc, type ModelNode } from '../src/engine/doc';
 import { evaluateDoc, exportStudioStep } from '../src/engine/evaluate';
 import { partSnapshot } from '../src/engine/part';
 import { readStudioDoc } from '../src/engine/migrate';
@@ -70,4 +70,21 @@ test('unrelated bodies survive output filtering and nested invalid side referenc
   const invalid = JSON.parse(JSON.stringify(doc)); invalid.nodes[2].outputSide = 'invalid';
   const outer = { ...rectanglePart(10, 10, 10), instances: [{ id: 'p', doc: invalid, position: [0, 0, 0], rotation: [0, 0, 0] }] };
   assert.ok('error' in readStudioDoc(JSON.stringify(outer)));
+});
+test('issue #1166: horizontal split of spur-gear@1 produces two equal valid halves and exports STEP', () => {
+  let d = withNode(emptyDoc(), {
+    kind: 'gear', module: 2, teeth: 16, faceWidth: 10, bore: 8,
+    center: [0, 0], generator: 'spur-gear@1',
+  });
+  d = withNode(d, { kind: 'split', parent: { node: 0, side: 'solid' }, axis: 'z', at: 5 });
+  const res = evaluateDoc(d, 1);
+  assert.ok(res.ok, res.ok ? '' : res.error.detail);
+  assert.deepEqual(res.bodies.map(b => b.key).sort(), ['b1_negative', 'b1_positive']);
+  for (const body of res.bodies) {
+    assert.ok(Math.abs(body.volume! - 3686.404) < 0.05, `unexpected half volume: ${body.volume}`);
+  }
+  assert.ok(Math.abs(res.bodies[0].volume! - res.bodies[1].volume!) < 1e-6);
+  const step = exportStudioStep(d, { name: 'spur-gear-split' });
+  assert.equal(step.scope.rootBodies, 2);
+  assert.equal(step.scope.nativeBodies, 2);
 });
