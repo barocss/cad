@@ -8,7 +8,7 @@ import { indexOpenBodyGenus, openBodyGenus } from './brep-open-genus-internal.js
 //
 // Records live in flat id-keyed arrays so a B-rep is plain JSON. Tolerances are per entity
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
-import { evaluateCurve, evaluateSurface, curveDomain, surfaceDomain, validateCurve, validateSurface, curveEvaluator, surfaceEvaluator } from '../core/math.js';
+import { evaluateCurve, curveDomain, surfaceDomain, validateCurve, validateSurface, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { cross, dist as distance, dot, sub } from '../core/vec3.js';
@@ -87,23 +87,46 @@ export function nurbsOf(face: { readonly id: string; readonly surface: Surface |
   return face.surface;
 }
 export const isFacetFace = (face: { readonly surface: Surface | FacetPatch }) => face.surface.kind === 'facets';
+const _bcP0 = new Float64Array(3);
+const _bcP1 = new Float64Array(3);
+const _bcP2 = new Float64Array(3);
+const _bcP3 = new Float64Array(3);
 /** ∂S/∂u × ∂S/∂v at the middle of the surface domain (central differences). */
 export function surfaceNormalAtCentre(surface: Surface): Point {
-  const { u, v } = surfaceDomain(surface), um = (u[0] + u[1]) / 2, vm = (v[0] + v[1]) / 2, hu = (u[1] - u[0]) * 1e-4, hv = (v[1] - v[0]) * 1e-4, ev = surfaceEvaluator(surface);
-  return cross(sub(ev(um + hu, vm), ev(um - hu, vm)), sub(ev(um, vm + hv), ev(um, vm - hv)));
+  return surfaceNormalAtCentreWith(surface, surfaceEvaluatorInto(surface));
+}
+function surfaceNormalAtCentreWith(surface: Surface, evInto: (u: number, v: number, out: Float64Array | number[]) => void): Point {
+  const u0 = surface.knotsU[surface.degreeU], u1 = surface.knotsU[surface.controlPoints.length];
+  const v0 = surface.knotsV[surface.degreeV], v1 = surface.knotsV[surface.controlPoints[0].length];
+  const um = (u0 + u1) / 2, vm = (v0 + v1) / 2, hu = (u1 - u0) * 1e-4, hv = (v1 - v0) * 1e-4;
+  evInto(um + hu, vm, _bcP0); evInto(um - hu, vm, _bcP1);
+  evInto(um, vm + hv, _bcP2); evInto(um, vm - hv, _bcP3);
+  const ux = _bcP0[0] - _bcP1[0], uy = _bcP0[1] - _bcP1[1], uz = _bcP0[2] - _bcP1[2];
+  const vx = _bcP2[0] - _bcP3[0], vy = _bcP2[1] - _bcP3[1], vz = _bcP2[2] - _bcP3[2];
+  return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
 }
 /** Vector area (½∮ p × dp) of a loop of directed curve uses: straight and polyline uses by their corners, others sampled 16 times. */
 export function loopVectorArea(uses: readonly { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[]): Point {
+  return loopVectorAreaWith(uses);
+}
+function loopVectorAreaWith(uses: readonly { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[], evCache?: Map<Curve, (t: number) => Point>): Point {
   const ring: Point[] = [];
   for (const u of uses) {
     // (A straight or polyline edge: its own corners, exactly; a curve sampled 16 times.)
     if (u.curve.degree === 1) { const p = u.curve.controlPoints, n = p.length; for (let k = 0; k + 1 < n; k++) ring.push(p[u.sense === 'forward' ? k : n - 1 - k] as Point); continue; }
-    const [t0, t1] = curveDomain(u.curve), ev = curveEvaluator(u.curve);
+    let ev = evCache?.get(u.curve);
+    if (!ev) { ev = curveEvaluator(u.curve); evCache?.set(u.curve, ev); }
+    const t0 = u.curve.knots[u.curve.degree], t1 = u.curve.knots[u.curve.controlPoints.length];
     for (let k = 0; k < 16; k++) { const f = k / 16; ring.push(ev(u.sense === 'forward' ? t0 + (t1 - t0) * f : t1 - (t1 - t0) * f)); }
   }
-  let area: Point = [0, 0, 0];
-  for (let i = 0; i < ring.length; i++) { const c = cross(ring[i], ring[(i + 1) % ring.length]); area = [area[0] + c[0] / 2, area[1] + c[1] / 2, area[2] + c[2] / 2]; }
-  return area;
+  let ax = 0, ay = 0, az = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[i + 1 === ring.length ? 0 : i + 1];
+    ax += (p[1] * q[2] - p[2] * q[1]) / 2;
+    ay += (p[2] * q[0] - p[0] * q[2]) / 2;
+    az += (p[0] * q[1] - p[1] * q[0]) / 2;
+  }
+  return [ax, ay, az];
 }
 /**
  * Whether a loop of directed curve uses on `surface` runs counter-clockwise in its (u, v) domain (`true`) or clockwise
@@ -149,20 +172,34 @@ export function loopWindsInDomain(surface: Surface, uses: readonly { readonly cu
  * and its winding in the domain does (D257, D263).
  */
 export function wrapsWithoutPoles(surface: Surface, reach: number): boolean {
-  const { u: U, v: V } = surfaceDomain(surface), um = (U[0] + U[1]) / 2, vm = (V[0] + V[1]) / 2, S = surfaceEvaluator(surface), c = normalAt(S, U, V, um, vm);
-  if (!(dot(c, normalAt(S, U, V, U[0], vm)) < 0 || dot(c, normalAt(S, U, V, U[1], vm)) < 0 || dot(c, normalAt(S, U, V, um, V[0])) < 0 || dot(c, normalAt(S, U, V, um, V[1])) < 0)) return false;
+  return wrapsWithoutPolesWith(surface, reach, surfaceEvaluatorInto(surface));
+}
+function wrapsWithoutPolesWith(surface: Surface, reach: number, evInto: (u: number, v: number, out: Float64Array | number[]) => void): boolean {
+  const U0 = surface.knotsU[surface.degreeU], U1 = surface.knotsU[surface.controlPoints.length];
+  const V0 = surface.knotsV[surface.degreeV], V1 = surface.knotsV[surface.controlPoints[0].length];
+  const um = (U0 + U1) / 2, vm = (V0 + V1) / 2;
+  const c = normalAtInto(evInto, U0, U1, V0, V1, um, vm);
+  const nU0 = normalAtInto(evInto, U0, U1, V0, V1, U0, vm);
+  const nU1 = normalAtInto(evInto, U0, U1, V0, V1, U1, vm);
+  const nV0 = normalAtInto(evInto, U0, U1, V0, V1, um, V0);
+  const nV1 = normalAtInto(evInto, U0, U1, V0, V1, um, V1);
+  if (!(dot(c, nU0) < 0 || dot(c, nU1) < 0 || dot(c, nV0) < 0 || dot(c, nV1) < 0)) return false;
   for (let side = 0; side < 4; side++) {
-    const along = side < 2 ? 0 : 1, at = side === 0 ? V[0] : side === 1 ? V[1] : side === 2 ? U[0] : U[1];
-    const a = along === 0 ? S(U[0], at) : S(at, V[0]), b = along === 0 ? S(um, at) : S(at, vm);
-    const e = along === 0 ? S(U[1], at) : S(at, V[1]);
-    if (distance(a, b) <= reach && distance(a, e) <= reach) return false;
+    const along = side < 2 ? 0 : 1, at = side === 0 ? V0 : side === 1 ? V1 : side === 2 ? U0 : U1;
+    if (along === 0) { evInto(U0, at, _bcP0); evInto(um, at, _bcP1); evInto(U1, at, _bcP2); }
+    else { evInto(at, V0, _bcP0); evInto(at, vm, _bcP1); evInto(at, V1, _bcP2); }
+    if (Math.hypot(_bcP0[0] - _bcP1[0], _bcP0[1] - _bcP1[1], _bcP0[2] - _bcP1[2]) <= reach
+      && Math.hypot(_bcP0[0] - _bcP2[0], _bcP0[1] - _bcP2[1], _bcP0[2] - _bcP2[2]) <= reach) return false;
   }
   return true;
 }
 /** ∂S/∂u × ∂S/∂v at (u, v) by differences taken inside the domain (unnormalized). */
-function normalAt(S: (u: number, v: number) => Point, U: readonly [number, number], V: readonly [number, number], u: number, v: number): Point {
-  const hu = (U[1] - U[0]) * 1e-4, hv = (V[1] - V[0]) * 1e-4, u0 = Math.max(U[0], u - hu), u1 = Math.min(U[1], u + hu), v0 = Math.max(V[0], v - hv), v1 = Math.min(V[1], v + hv);
-  return cross(sub(S(u1, v), S(u0, v)), sub(S(u, v1), S(u, v0)));
+function normalAtInto(evInto: (u: number, v: number, out: Float64Array | number[]) => void, U0: number, U1: number, V0: number, V1: number, u: number, v: number): Point {
+  const hu = (U1 - U0) * 1e-4, hv = (V1 - V0) * 1e-4, u0 = Math.max(U0, u - hu), u1 = Math.min(U1, u + hu), v0 = Math.max(V0, v - hv), v1 = Math.min(V1, v + hv);
+  evInto(u1, v, _bcP0); evInto(u0, v, _bcP1); evInto(u, v1, _bcP2); evInto(u, v0, _bcP3);
+  const ux = _bcP0[0] - _bcP1[0], uy = _bcP0[1] - _bcP1[1], uz = _bcP0[2] - _bcP1[2];
+  const vx = _bcP2[0] - _bcP3[0], vy = _bcP2[1] - _bcP3[1], vz = _bcP2[2] - _bcP3[2];
+  return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
 }
 /** Whether `surface` closes on itself along u (`along` 0) or v (1): its two opposite domain edges meet at three points. */
 function closesAlong(S: (u: number, v: number) => Point, U: readonly [number, number], V: readonly [number, number], along: 0 | 1, reach: number): boolean {
@@ -212,21 +249,40 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     need(bodies, s.body, `shell ${s.id}`);
     for (const f of s.faces) { const face = need(faces, f, `shell ${s.id}`); if (face && face.shell !== s.id) add('reference', `face ${f} does not point back to shell ${s.id}`); }
   }
+  const surfEvCache = new Map<Surface, (u: number, v: number, out: Float64Array | number[]) => void>();
+  const getSurfEv = (S: Surface) => {
+    let ev = surfEvCache.get(S);
+    if (!ev) { ev = surfaceEvaluatorInto(S); surfEvCache.set(S, ev); }
+    return ev;
+  };
+  const curveEvCache = new Map<Curve, (t: number) => Point>();
+  const getCurveEv = (C: Curve) => {
+    let ev = curveEvCache.get(C);
+    if (!ev) { ev = curveEvaluator(C); curveEvCache.set(C, ev); }
+    return ev;
+  };
   for (const f of brep.faces) {
     need(shells, f.shell, `face ${f.id}`);
     if (f.surface.kind === 'facets') { const why = facetPatchProblem(f.surface); if (why) add('geometry', `face ${f.id} facets: ${why}`); }
-    else try { validateSurface(f.surface); } catch (e) { add('geometry', `face ${f.id} surface: ${(e as Error).message}`); }
+    else try { getSurfEv(f.surface); } catch (e) { add('geometry', `face ${f.id} surface: ${(e as Error).message}`); }
     if (f.analytic !== undefined) { const why = validateAnalyticDescriptor(f.analytic); if (why) add('geometry', `face ${f.id} analytic: ${why}`); }
     if (f.loops.filter(l => loops.get(l)?.kind === 'outer').length !== 1) add('topology', `face ${f.id} needs exactly one outer loop`);
     for (const l of f.loops) { const loop = need(loops, l, `face ${f.id}`); if (loop && loop.face !== f.id) add('reference', `loop ${l} does not point back to face ${f.id}`); }
   }
   for (const e of brep.edges) {
     try { validateCurve(e.curve); } catch (err) { add('geometry', `edge ${e.id} curve: ${(err as Error).message}`); continue; }
-    const [v0, v1] = e.vertices.map(v => need(vertices, v, `edge ${e.id}`)), [t0, t1] = curveDomain(e.curve);
-    for (const [v, t] of [[v0, t0], [v1, t1]] as const) {
-      if (!v) continue;
-      const gap = distance(evaluateCurve(e.curve, t), v.point); maximumVertexGap = Math.max(maximumVertexGap, gap);
-      if (gap > Math.max(v.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v.id}`);
+    const v0 = need(vertices, e.vertices[0], `edge ${e.id}`), v1 = need(vertices, e.vertices[1], `edge ${e.id}`);
+    const cp = e.curve.controlPoints, w = e.curve.weights, last = cp.length - 1;
+    const t0 = e.curve.knots[e.curve.degree], t1 = e.curve.knots[cp.length];
+    if (v0) {
+      const p0 = w[0] === 1 ? cp[0] : getCurveEv(e.curve)(t0);
+      const gap = distance(p0, v0.point); maximumVertexGap = Math.max(maximumVertexGap, gap);
+      if (gap > Math.max(v0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v0.id}`);
+    }
+    if (v1) {
+      const p1 = w[last] === 1 ? cp[last] : getCurveEv(e.curve)(t1);
+      const gap = distance(p1, v1.point); maximumVertexGap = Math.max(maximumVertexGap, gap);
+      if (gap > Math.max(v1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v1.id}`);
     }
   }
 
@@ -249,7 +305,9 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   for (const c of brep.coedges) {
     if (!need(edges, c.edge, `coedge ${c.id}`)) continue;
     need(loops, c.loop, `coedge ${c.id}`);
-    usesOfEdge.set(c.edge, [...(usesOfEdge.get(c.edge) ?? []), c]);
+    let list = usesOfEdge.get(c.edge);
+    if (!list) usesOfEdge.set(c.edge, list = []);
+    list.push(c);
     if (c.twin !== null) {
       const t = need(coedges, c.twin, `coedge ${c.id} twin`);
       if (t && (t.twin !== c.id || t.edge !== c.edge || t.sense === c.sense)) add('topology', `coedge ${c.id} and its twin ${c.twin} are not opposite uses of one edge`);
@@ -264,7 +322,12 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
 
   // Vertex links: around every vertex of a closed shell, twin(prev(c)) walks one single cycle.
   const endingAt = new Map<string, BrepCoedge[]>();
-  for (const c of brep.coedges) if (edges.has(c.edge)) { const end = coedgeVertices(brep, c, edges)[1]; endingAt.set(end, [...(endingAt.get(end) ?? []), c]); }
+  for (const c of brep.coedges) if (edges.has(c.edge)) {
+    const end = coedgeVertices(brep, c, edges)[1];
+    let list = endingAt.get(end);
+    if (!list) endingAt.set(end, list = []);
+    list.push(c);
+  }
   for (const [v, list] of endingAt) {
     if (!shells.get(shellOfCoedge(list[0]) ?? '')?.closed) continue;
     const seen = new Set<string>(); let c: BrepCoedge | undefined = list[0];
@@ -280,13 +343,19 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     if (!c.pcurve) continue;
     const edge = edges.get(c.edge), face = faces.get(loops.get(c.loop)?.face ?? '');
     if (!edge || !face || face.surface.kind === 'facets') continue;
-    const [t0, t1] = curveDomain(edge.curve), [p0, p1] = curveDomain(c.pcurve);
+    const edgeEv = getCurveEv(edge.curve), pcurveEv = curveEvaluator(c.pcurve);
+    const t0 = edge.curve.knots[edge.curve.degree], t1 = edge.curve.knots[edge.curve.controlPoints.length];
+    const p0 = c.pcurve.knots[c.pcurve.degree], p1 = c.pcurve.knots[c.pcurve.controlPoints.length];
     if (p0 !== t0 || p1 !== t1) { add('geometry', `coedge ${c.id} pcurve domain differs from its edge`); continue; }
-    const S = face.surface, { u, v } = surfaceDomain(S);
+    const S = face.surface, surfEv = getSurfEv(S);
+    const u0 = S.knotsU[S.degreeU], u1 = S.knotsU[S.controlPoints.length];
+    const v0 = S.knotsV[S.degreeV], v1 = S.knotsV[S.controlPoints[0].length];
     for (let k = 0; k < samples; k++) {
-      const t = t0 + (t1 - t0) * k / (samples - 1), uv = evaluateCurve(c.pcurve, t);
-      if (uv[0] < u[0] - 1e-9 || uv[0] > u[1] + 1e-9 || uv[1] < v[0] - 1e-9 || uv[1] > v[1] + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); break; }
-      const gap = distance(evaluateSurface(S, Math.min(u[1], Math.max(u[0], uv[0])), Math.min(v[1], Math.max(v[0], uv[1]))), evaluateCurve(edge.curve, t));
+      const t = t0 + (t1 - t0) * k / (samples - 1), uv = pcurveEv(t);
+      if (uv[0] < u0 - 1e-9 || uv[0] > u1 + 1e-9 || uv[1] < v0 - 1e-9 || uv[1] > v1 + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); break; }
+      surfEv(Math.min(u1, Math.max(u0, uv[0])), Math.min(v1, Math.max(v0, uv[1])), _bcP0);
+      const ep = edgeEv(t);
+      const gap = Math.hypot(_bcP0[0] - ep[0], _bcP0[1] - ep[1], _bcP0[2] - ep[2]);
       maximumPcurveGap = Math.max(maximumPcurveGap, gap);
       if (gap > edge.tolerance) { add('geometry', `coedge ${c.id} pcurve is ${gap} mm off its edge`); break; }
     }
@@ -294,12 +363,46 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
 
   // Connectivity: the faces of a shell form one component through twin coedges.
   for (const sh of brep.shells) {
-    const parent = new Map(sh.faces.map(f => [f, f])), find = (f: string): string => { let r = f; while (parent.get(r) !== r) r = parent.get(r)!; return r; };
-    for (const f of sh.faces) for (const l of faces.get(f)?.loops ?? []) for (const c of loops.get(l)?.coedges ?? []) {
-      const twin = coedges.get(coedges.get(c)?.twin ?? ''), other = twin ? loops.get(twin.loop)?.face : undefined;
-      if (other && parent.has(other)) parent.set(find(other), find(f));
+    const n = sh.faces.length;
+    if (n <= 1) continue;
+    const faceIdx = new Map<string, number>();
+    let unique = 0;
+    for (let i = 0; i < n; i++) if (!faceIdx.has(sh.faces[i])) faceIdx.set(sh.faces[i], unique++);
+    if (unique <= 1) continue;
+    const parent = new Int32Array(unique);
+    const size = new Int32Array(unique);
+    for (let i = 0; i < unique; i++) { parent[i] = i; size[i] = 1; }
+    const find = (r: number): number => {
+      while (parent[r] !== r) { parent[r] = parent[parent[r]]; r = parent[r]; }
+      return r;
+    };
+    let components = unique;
+    for (let fi = 0; fi < n; fi++) {
+      const f = sh.faces[fi], aIdx = faceIdx.get(f)!;
+      const face = faces.get(f);
+      if (!face) continue;
+      for (const l of face.loops) {
+        const loop = loops.get(l);
+        if (!loop) continue;
+        for (const c of loop.coedges) {
+          const co = coedges.get(c);
+          if (!co || co.twin === null) continue;
+          const twin = coedges.get(co.twin);
+          if (!twin) continue;
+          const other = loops.get(twin.loop)?.face;
+          if (other === undefined) continue;
+          const bIdx = faceIdx.get(other);
+          if (bIdx === undefined) continue;
+          let ra = find(bIdx), rb = find(aIdx);
+          if (ra !== rb) {
+            if (size[ra] < size[rb]) { const tmp = ra; ra = rb; rb = tmp; }
+            parent[rb] = ra;
+            size[ra] += size[rb];
+            components--;
+          }
+        }
+      }
     }
-    const components = new Set(sh.faces.map(find)).size;
     if (components > 1) add('topology', `shell ${sh.id} is not connected (${components} components)`);
   }
 
@@ -322,18 +425,15 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     if (!outer) continue;
     const uses = outer.coedges.map(c => coedges.get(c)).filter((c): c is BrepCoedge => !!c && edges.has(c.edge)).map(c => ({ curve: edges.get(c.edge)!.curve, sense: c.sense }));
     if (uses.length !== outer.coedges.length) continue;
-    const area = loopVectorArea(uses), size = Math.hypot(...area), normal = surfaceNormalAtCentre(f.surface as Surface);
+    const surf = f.surface as Surface, surfEv = surfEvCache.get(surf);
+    if (!surfEv) continue;
+    const area = loopVectorAreaWith(uses, curveEvCache), size = Math.hypot(...area), normal = surfaceNormalAtCentreWith(surf, surfEv);
     let extent = 0; for (const u of uses) for (const p of u.curve.controlPoints) extent = Math.max(extent, ...p.map(Math.abs));
     if (size <= 1e-6 * Math.max(1, extent) ** 2 || Math.hypot(...normal) === 0) continue;
-    // (The normal at the domain's middle judges a face whose normals all lie within 90° of it. A face wrapping most of a
-    // closed surface — a cylinder's 354°, its gap beside the domain's middle — has its vector area against that normal
-    // even when right (K15, D257), and with it when turned over (D263). Where they disagree, and on any surface turning
-    // more than a half turn without a pole, the loop's winding in the face's own domain decides, when it can be told; else
-    // the vector area does.)
     const disagree = dot(area, normal) * (f.sense === 'forward' ? 1 : -1) < 0;
     let reach = 0;
-    if (disagree || !planarSurface(f.surface as Surface)) { for (const c of outer.coedges) reach = Math.max(reach, edges.get(coedges.get(c)!.edge)!.tolerance); reach = Math.max(100 * reach, 1e-6 * Math.max(1, extent)); }
-    const winds = disagree || (!planarSurface(f.surface as Surface) && wrapsWithoutPoles(f.surface as Surface, reach)) ? loopWindsInDomain(f.surface as Surface, uses, reach) : undefined;
+    if (disagree || !planarSurface(surf)) { for (const c of outer.coedges) reach = Math.max(reach, edges.get(coedges.get(c)!.edge)!.tolerance); reach = Math.max(100 * reach, 1e-6 * Math.max(1, extent)); }
+    const winds = disagree || (!planarSurface(surf) && wrapsWithoutPolesWith(surf, reach, surfEv)) ? loopWindsInDomain(surf, uses, reach) : undefined;
     if (winds === undefined ? disagree : winds !== (f.sense === 'forward')) add('orientation', `face ${f.id} sense disagrees with its outer loop`);
   }
 
