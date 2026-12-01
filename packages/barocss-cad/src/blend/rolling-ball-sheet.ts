@@ -43,11 +43,9 @@ function sheetRawAtInto(s: Sheet, u: number, v: number, out: Float64Array): void
   if (s.atInto) s.atInto(u, v, out);
   else { const q = s.at(u, v); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; }
 }
-/** Analytic point + first partials into `out[0..8]`, with exact finite-difference fallback at C0 knots / periodic seams. */
+/** Zero-alloc finite-difference point + first partials into `out[0..8]` matching the established central/one-sided stencil. */
 function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
   const uu = clampU(s, u), vv = clampV(s, v);
-  const d1 = s.d1Into;
-  if (d1 && d1(uu, vv, out)) return;
   sheetRawAtInto(s, uu, vv, _rbP0);
   out[0] = _rbP0[0]; out[1] = _rbP0[1]; out[2] = _rbP0[2];
   const hu = s.hu, inv2hu = 1 / (2 * hu);
@@ -97,8 +95,8 @@ export function normalOn(s: Sheet, u: number, v: number): Point {
   const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
   const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
   const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
-  const inv = s.sense / (Math.hypot(nx, ny, nz) || 1);
-  return [nx * inv, ny * inv, nz * inv];
+  const l = Math.hypot(nx, ny, nz) || 1, ss = s.sense;
+  return [(nx / l) * ss, (ny / l) * ss, (nz / l) * ss];
 }
 const _invertGridCache = new WeakMap<Sheet, Float64Array>();
 function invertSeedGrid(s: Sheet): Float64Array {
@@ -154,10 +152,8 @@ export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
     const det = g11 * g22 - g12 * g12;
     if (!(Math.abs(det) > 0)) break;
     const du = (g22 * r1 - g12 * r2) / det, dv = (g11 * r2 - g12 * r1) / det;
-    const nu = clampU(s, u + du), nv = clampV(s, v + dv);
-    const held = nu === u && nv === v;
-    u = nu; v = nv;
-    if (held || (Math.abs(du) <= tolU && Math.abs(dv) <= tolV)) break;
+    u = clampU(s, u + du); v = clampV(s, v + dv);
+    if (Math.abs(du) <= tolU && Math.abs(dv) <= tolV) break;
   }
   return [u, v];
 }
@@ -175,8 +171,8 @@ function offsetPointInto(s: Sheet, sigma: number, r: number, u: number, v: numbe
   const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
   const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
   const nx = suy * svz - suz * svy, ny = suz * svx - sux * svz, nz = sux * svy - suy * svx;
-  const k = (s.sense * sr) / (Math.hypot(nx, ny, nz) || 1);
-  out[0] = _rbD1[0] + nx * k; out[1] = _rbD1[1] + ny * k; out[2] = _rbD1[2] + nz * k;
+  const l = Math.hypot(nx, ny, nz) || 1, ss = s.sense;
+  out[0] = _rbD1[0] + ((nx / l) * ss) * sr; out[1] = _rbD1[1] + ((ny / l) * ss) * sr; out[2] = _rbD1[2] + ((nz / l) * ss) * sr;
 }
 /** The ball's offset point from a face's (u, v): S + σ r n. */
 export function offsetPoint(s: Sheet, sigma: number, r: number, u: number, v: number): Point {
@@ -226,23 +222,23 @@ export function solveStation(A: Sheet, sA: number, B: Sheet, sB: number, r: numb
   const h0 = 10 * A.hu, h1 = 10 * A.hv, h2 = 10 * B.hu, h3 = 10 * B.hv, tol = 1e-12 * size;
   for (let it = 0; it < 40 && fNorm > tol; it++) {
     // Column 0: perturb q0 on A only (B cancels out identically).
-    const p0 = clampU(A, q0 + h0), m0 = clampU(A, q0 - h0), inv0 = 1 / (p0 - m0);
+    const p0 = clampU(A, q0 + h0), m0 = clampU(A, q0 - h0), span0 = p0 - m0;
     offsetPointInto(A, sA, r, p0, q1, _offP); offsetPointInto(A, sA, r, m0, q1, _offM);
     const d0x = _offP[0] - _offM[0], d0y = _offP[1] - _offM[1], d0z = _offP[2] - _offM[2];
-    _stA[0] = d0x * inv0; _stA[5] = d0y * inv0; _stA[10] = d0z * inv0; _stA[15] = (d0x * t0 + d0y * t1 + d0z * t2) * inv0;
+    _stA[0] = d0x / span0; _stA[5] = d0y / span0; _stA[10] = d0z / span0; _stA[15] = (d0x * t0 + d0y * t1 + d0z * t2) / span0;
     // Column 1: perturb q1 on A only.
-    const p1 = clampV(A, q1 + h1), m1 = clampV(A, q1 - h1), inv1 = 1 / (p1 - m1);
+    const p1 = clampV(A, q1 + h1), m1 = clampV(A, q1 - h1), span1 = p1 - m1;
     offsetPointInto(A, sA, r, q0, p1, _offP); offsetPointInto(A, sA, r, q0, m1, _offM);
     const d1x = _offP[0] - _offM[0], d1y = _offP[1] - _offM[1], d1z = _offP[2] - _offM[2];
-    _stA[1] = d1x * inv1; _stA[6] = d1y * inv1; _stA[11] = d1z * inv1; _stA[16] = (d1x * t0 + d1y * t1 + d1z * t2) * inv1;
+    _stA[1] = d1x / span1; _stA[6] = d1y / span1; _stA[11] = d1z / span1; _stA[16] = (d1x * t0 + d1y * t1 + d1z * t2) / span1;
     // Column 2: perturb q2 on B only (A and plane row cancel out identically).
-    const p2 = clampU(B, q2 + h2), m2 = clampU(B, q2 - h2), inv2 = 1 / (p2 - m2);
+    const p2 = clampU(B, q2 + h2), m2 = clampU(B, q2 - h2), span2 = p2 - m2;
     offsetPointInto(B, sB, r, p2, q3, _offP); offsetPointInto(B, sB, r, m2, q3, _offM);
-    _stA[2] = (_offM[0] - _offP[0]) * inv2; _stA[7] = (_offM[1] - _offP[1]) * inv2; _stA[12] = (_offM[2] - _offP[2]) * inv2; _stA[17] = 0;
+    _stA[2] = (_offM[0] - _offP[0]) / span2; _stA[7] = (_offM[1] - _offP[1]) / span2; _stA[12] = (_offM[2] - _offP[2]) / span2; _stA[17] = 0;
     // Column 3: perturb q3 on B only.
-    const p3 = clampV(B, q3 + h3), m3 = clampV(B, q3 - h3), inv3 = 1 / (p3 - m3);
+    const p3 = clampV(B, q3 + h3), m3 = clampV(B, q3 - h3), span3 = p3 - m3;
     offsetPointInto(B, sB, r, q2, p3, _offP); offsetPointInto(B, sB, r, q2, m3, _offM);
-    _stA[3] = (_offM[0] - _offP[0]) * inv3; _stA[8] = (_offM[1] - _offP[1]) * inv3; _stA[13] = (_offM[2] - _offP[2]) * inv3; _stA[18] = 0;
+    _stA[3] = (_offM[0] - _offP[0]) / span3; _stA[8] = (_offM[1] - _offP[1]) / span3; _stA[13] = (_offM[2] - _offP[2]) / span3; _stA[18] = 0;
     // RHS: -f
     _stA[4] = -f0; _stA[9] = -f1; _stA[14] = -f2; _stA[19] = -f3;
     if (!solve4Into(_stA, _stStep)) return null;

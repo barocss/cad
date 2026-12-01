@@ -12,9 +12,10 @@ import {
   buildDynamicToolset,
   inferWorkspaceMode,
   resolveDynamicToolCall,
+  type DynamicToolset,
   type WorkspaceMode,
-} from '@barocss/cad-model/chat/dynamicToolset';
-import type { ToolDefinition } from '@barocss/cad-model/chat/api';
+} from '@barocss/cad-model/chat';
+type ToolDefinition = DynamicToolset['tools'][number];
 import { captureOp, type TurnOp } from '@barocss/cad-model/chat/merge';
 import { isObj } from '@barocss/cad-model/util/guards';
 import type { TurnEvent } from './client';

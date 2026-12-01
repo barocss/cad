@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
-import { readDrawing } from '@barocss/cad-model/drawing/types';
-import { emptyDoc } from '@barocss/cad-model/engine/doc';
+import { readDrawing } from '@barocss/cad-model/drawing';
+import { emptyDoc } from '@barocss/cad-model/doc';
 import {
   BANNED_PRIMARY_UI_JARGON,
   UI_COPY_LIMITS,

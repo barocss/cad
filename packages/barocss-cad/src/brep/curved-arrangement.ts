@@ -216,109 +216,25 @@ function liesAlong(a: CurveSegment2, b: CurveSegment2, eps: number): boolean {
   for (const p of ps) if (surelyOff(b, p, eps) || segDistance(b, p) > eps) return false;
   return true;
 }
-const INV_PHI = (Math.sqrt(5) - 1) / 2;
-const CGOLD = 1 - INV_PHI;
 let _gnDx = 0, _gnDy = 0, _gnD2 = 0;
 /**
- * Guarded Brent parabolic + secant search with golden-section fallback for the u in [lo, hi] nearest p.
- * Initializes with the same two golden-section probes as pure golden section so non-unimodal brackets
- * select the same sub-interval, then converges superlinearly instead of 60 fixed steps.
- * Records the converged delta (_gnDx, _gnDy, _gnD2) so paramOf/segDistance avoid redundant curve evaluations.
+ * Exact 60-step golden-section search for the u in [lo, hi] nearest p, using scalar distance math
+ * and recording the converged delta (_gnDx, _gnDy, _gnD2) so paramOf/segDistance avoid redundant evals.
  */
 function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number {
   const px = p[0], py = p[1];
   const isCurve = s.kind === 'curve';
   const t0 = isCurve ? s.t0 : 0, dt = isCurve ? s.t1 - s.t0 : 0;
-  if (!(hi > lo)) {
-    const q = isCurve ? s.f(t0 + dt * lo) : segAt(s, lo);
-    _gnDx = q[0] - px; _gnDy = q[1] - py; _gnD2 = _gnDx * _gnDx + _gnDy * _gnDy;
-    return lo;
+  for (let i = 0; i < 60; i++) {
+    const span = hi - lo;
+    const m1 = hi - span * 0.6180339887, m2 = lo + span * 0.6180339887;
+    const q1 = isCurve ? s.f(t0 + dt * m1) : segAt(s, m1);
+    const d1 = (q1[0] - px) * (q1[0] - px) + (q1[1] - py) * (q1[1] - py);
+    const q2 = isCurve ? s.f(t0 + dt * m2) : segAt(s, m2);
+    const d2 = (q2[0] - px) * (q2[0] - px) + (q2[1] - py) * (q2[1] - py);
+    if (d1 < d2) hi = m2; else lo = m1;
   }
-  const span = hi - lo;
-  const m1 = hi - span * INV_PHI, m2 = lo + span * INV_PHI;
-  const q1 = isCurve ? s.f(t0 + dt * m1) : segAt(s, m1);
-  const x1 = q1[0], y1 = q1[1], f1 = (x1 - px) * (x1 - px) + (y1 - py) * (y1 - py);
-  const q2 = isCurve ? s.f(t0 + dt * m2) : segAt(s, m2);
-  const x2 = q2[0], y2 = q2[1], f2 = (x2 - px) * (x2 - px) + (y2 - py) * (y2 - py);
-  let a: number, b: number, x: number, w: number, v: number;
-  let xx: number, xy: number, wx: number, wy: number;
-  let fx: number, fw: number, fv: number;
-  if (f1 < f2) {
-    a = lo; b = m2;
-    x = m1; xx = x1; xy = y1; fx = f1;
-    w = m2; wx = x2; wy = y2; fw = f2;
-    v = m2; fv = f2;
-  } else {
-    a = m1; b = hi;
-    x = m2; xx = x2; xy = y2; fx = f2;
-    w = m1; wx = x1; wy = y1; fw = f1;
-    v = m1; fv = f1;
-  }
-  const tol1 = 1e-14 * span + 1e-16, tol2 = 2 * tol1;
-  let d = 0, e = 0;
-  for (let iter = 0; iter < 80; iter++) {
-    const xm = 0.5 * (a + b);
-    if (Math.abs(x - xm) <= tol2 - 0.5 * (b - a)) {
-      _gnDx = xx - px; _gnDy = xy - py; _gnD2 = fx;
-      return x;
-    }
-    let useGolden = true;
-    let u = xm;
-    // Priority 1: guarded chord-secant Gauss–Newton step when the chord is local and step stays inside (a, b).
-    if (w !== x && fx > 0 && Math.abs(w - x) <= 0.1 * span) {
-      const cx = wx - xx, cy = wy - xy, l2 = cx * cx + cy * cy, du = w - x;
-      if (l2 > 1e-300) {
-        const dgn = du * ((px - xx) * cx + (py - xy) * cy) / l2;
-        const ugn = x + dgn;
-        if (ugn > a + tol1 && ugn < b - tol1 && (e === 0 || Math.abs(dgn) < 0.5 * Math.abs(e))) {
-          e = d; d = dgn;
-          u = Math.abs(d) >= tol1 ? ugn : x + (d >= 0 ? tol1 : -tol1);
-          useGolden = false;
-        }
-      }
-    }
-    // Priority 2: Brent parabolic interpolation through (x, w, v).
-    if (useGolden && Math.abs(e) > tol1) {
-      const r = (x - w) * (fx - fv);
-      let qq = (x - v) * (fx - fw);
-      let pp = (x - v) * qq - (x - w) * r;
-      qq = 2 * (qq - r);
-      if (qq > 0) pp = -pp; else qq = -qq;
-      const etemp = e;
-      e = d;
-      if (Math.abs(pp) < Math.abs(0.5 * qq * etemp) && pp > qq * (a - x) && pp < qq * (b - x)) {
-        d = pp / qq;
-        const up = x + d;
-        if (up - a < tol2 || b - up < tol2) d = x < xm ? tol1 : -tol1;
-        u = Math.abs(d) >= tol1 ? x + d : x + (d >= 0 ? tol1 : -tol1);
-        useGolden = false;
-      }
-    }
-    // Priority 3: golden-section bracket step.
-    if (useGolden) {
-      e = x >= xm ? a - x : b - x;
-      d = CGOLD * e;
-      u = Math.abs(d) >= tol1 ? x + d : x + (d >= 0 ? tol1 : -tol1);
-    }
-    if (u <= a || u >= b) u = xm;
-    const q = isCurve ? s.f(t0 + dt * u) : segAt(s, u);
-    const ux = q[0], uy = q[1], fu = (ux - px) * (ux - px) + (uy - py) * (uy - py);
-    if (fu <= fx) {
-      if (u >= x) a = x; else b = x;
-      v = w; fv = fw;
-      w = x; fw = fx; wx = xx; wy = xy;
-      x = u; fx = fu; xx = ux; xy = uy;
-    } else {
-      if (u < x) a = u; else b = u;
-      if (fu <= fw || w === x) {
-        v = w; fv = fw;
-        w = u; fw = fu; wx = ux; wy = uy;
-      } else if (fu <= fv || v === x || v === w) {
-        v = u; fv = fu;
-      }
-    }
-  }
-  const mid = 0.5 * (a + b);
+  const mid = (lo + hi) / 2;
   const q = isCurve ? s.f(t0 + dt * mid) : segAt(s, mid);
   _gnDx = q[0] - px; _gnDy = q[1] - py; _gnD2 = _gnDx * _gnDx + _gnDy * _gnDy;
   return mid;
@@ -333,10 +249,6 @@ export function paramOf(s: CurveSegment2, p: XY): number {
     for (let k = 0; k <= CURVE_SAMPLES; k++) {
       const q = ps[k], dx = q[0] - px, dy = q[1] - py, v = dx * dx + dy * dy;
       if (v < bd) { bd = v; best = k; }
-    }
-    if (bd === 0 && best > 0 && best < CURVE_SAMPLES) {
-      _gnDx = 0; _gnDy = 0; _gnD2 = 0;
-      return best / CURVE_SAMPLES;
     }
     const lo = Math.max(0, (best - 1) / CURVE_SAMPLES), hi = Math.min(1, (best + 1) / CURVE_SAMPLES);
     // (A point on a curve sampled sparsely against its turn — a plane's ellipse on a cylinder nearly along its axis, 25 mm
