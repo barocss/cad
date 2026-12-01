@@ -122,14 +122,14 @@ const hasRule = (s: Polygon, test: (r: SketchRule) => boolean) => (s.rules ?? []
 const pairRule = (kind: SketchRule['kind'], a: number, b: number) => (r: SketchRule) =>
   r.kind === kind && 'b' in r && ((r.a === a && r.b === b) || (r.a === b && r.b === a));
 
-const tangentSelectionHint = 'Select a line and arc with a shared endpoint, or a line and a circle';
+const tangentSelectionHint = 'Select two adjacent segments with an arc, a straight edge or arc and a circle, or two circles';
 
-function selectedLineArcJoint(s: Polygon, picks: readonly SketchPick[]): number | null {
+function selectedTangentJoint(s: Polygon, picks: readonly SketchPick[]): number | null {
   const n = s.points.length;
   if (!isSettled(s) || n < 3 || picks.length !== 2
     || !picks.every(p => p.kind === 'edge' && !p.done && Number.isInteger(p.i) && p.i >= 0 && p.i < n)) return null;
   const [a, b] = picks.map(p => p.i);
-  if (isArc(s, a) === isArc(s, b)) return null;
+  if (!isArc(s, a) && !isArc(s, b)) return null;
   const joint = (a + 1) % n === b ? b : (b + 1) % n === a ? a : null;
   return joint !== null && canBeTangent(s.points, s.bulges, joint) ? joint : null;
 }
@@ -142,18 +142,24 @@ export function constraintOptions(s: Polygon, picks: readonly SketchPick[]): Rec
   }
   if (picks.some(p => p.kind === 'circle')) {
     const why = 'A circle takes dimensions: its diameter, or its centre from an outline point (Dimension)';
-    // Two circles: one centre (concentric).
-    const { points, edges, circles } = split(s, picks), loose = picks.some(p => p.kind === 'circle' && p.done);
+    // Concentric (two circles, or an arc and a circle), tangent (line/arc + circle, or two circles), symmetric (two circles across a line).
+    const { points, edges, lines, arcs, circles } = split(s, picks), loose = picks.some(p => p.kind === 'circle' && p.done);
     const coincident = loose ? 'Circles drawn on their own move freely: attach them to the outline (draw them inside it) to constrain them'
       : circles.length === 2 && !points.length && !edges.length ? (hasRule(s, r => r.kind === 'cconc' && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already concentric' : null)
-        : 'Select two circles (same centre)';
+        : circles.length === 1 && arcs.length === 1 && !lines.length && !points.length ? (hasRule(s, r => r.kind === 'carcconc' && r.arc === arcs[0] && r.circle === circles[0]) ? 'Already concentric' : null)
+          : 'Select two circles, or an arc and a circle (same centre)';
     const tangent = loose ? 'Circles drawn on their own move freely: attach them to the outline to constrain them'
-      : circles.length === 1 && edges.length === 1 && !points.length && !isArc(s, edges[0]) ? (hasRule(s, r => r.kind === 'ctan' && r.edge === edges[0] && r.circle === circles[0]) ? 'Already tangent' : null)
-        : 'Select a straight edge and a circle (the edge touching it)';
-    return { horizontal: why, vertical: why, parallel: why, perpendicular: why, equal: why, fix: why, coincident, tangent, symmetric: why };
+      : circles.length === 1 && lines.length === 1 && !arcs.length && !points.length ? (hasRule(s, r => r.kind === 'ctan' && r.edge === lines[0] && r.circle === circles[0]) ? 'Already tangent' : null)
+        : circles.length === 1 && arcs.length === 1 && !lines.length && !points.length ? (hasRule(s, r => r.kind === 'actan' && r.arc === arcs[0] && r.circle === circles[0]) ? 'Already tangent' : null)
+          : circles.length === 2 && !edges.length && !points.length ? (hasRule(s, r => r.kind === 'cctan' && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already tangent' : null)
+            : 'Select a straight edge and a circle, an arc and a circle, or two circles';
+    const symmetric = loose ? 'Circles drawn on their own move freely: attach them to the outline to constrain them'
+      : circles.length === 2 && lines.length === 1 && !arcs.length && !points.length ? (hasRule(s, r => r.kind === 'csym' && r.line === lines[0] && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already symmetric' : null)
+        : why;
+    return { horizontal: why, vertical: why, parallel: why, perpendicular: why, equal: why, fix: why, coincident, tangent, symmetric };
   }
   const { points, edges, lines, arcs } = split(s, picks), hv = hvOf(s);
-  const tangentJoint = selectedLineArcJoint(s, picks);
+  const tangentJoint = selectedTangentJoint(s, picks);
   const onlyLines = (min: number, max = Infinity) => points.length === 0 && arcs.length === 0 && lines.length >= min && lines.length <= max;
   const axis = (key: 'h' | 'v', name: string) => !onlyLines(1) ? 'Select one or more straight edges'
     : lines.every(i => hv[key].includes(i)) ? `Already ${name}` : null;
@@ -228,8 +234,15 @@ export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: 
   const why = constraintOptions(s, picks)[kind]; if (why) return { ok: false, reason: why };
   const { points, lines, arcs, circles } = split(s, picks), hv = hvOf(s), rules = s.rules ?? [];
   if (circles.length) {
-    if (kind === 'tangent') return checkEdit({ ...s, hv, rules: [...rules, { kind: 'ctan', edge: lines[0], circle: circles[0] }] }, s, `Edge ${lines[0] + 1} tangent to circle ${circles[0] + 1}`);
-    // (Only coincident is open to circles: two of them about one centre.)
+    if (kind === 'tangent') {
+      if (circles.length === 2) return checkEdit({ ...s, hv, rules: [...rules, { kind: 'cctan', a: Math.min(circles[0], circles[1]), b: Math.max(circles[0], circles[1]) }] }, s, `Circle ${circles[0] + 1} tangent to circle ${circles[1] + 1}`);
+      if (arcs.length === 1) return checkEdit({ ...s, hv, rules: [...rules, { kind: 'actan', arc: arcs[0], circle: circles[0] }] }, s, `Arc ${arcs[0] + 1} tangent to circle ${circles[0] + 1}`);
+      return checkEdit({ ...s, hv, rules: [...rules, { kind: 'ctan', edge: lines[0], circle: circles[0] }] }, s, `Edge ${lines[0] + 1} tangent to circle ${circles[0] + 1}`);
+    }
+    if (kind === 'symmetric') {
+      return checkEdit({ ...s, hv, rules: [...rules, { kind: 'csym', a: Math.min(circles[0], circles[1]), b: Math.max(circles[0], circles[1]), line: lines[0] }] }, s, `Circle ${circles[0] + 1} and circle ${circles[1] + 1} symmetric about ${edgeName(s, lines[0])}`);
+    }
+    if (arcs.length === 1) return checkEdit({ ...s, hv, rules: [...rules, { kind: 'carcconc', arc: arcs[0], circle: circles[0] }] }, s, `Concentric arc ${arcs[0] + 1} and circle ${circles[0] + 1}`);
     return checkEdit({ ...s, hv, rules: [...rules, { kind: 'cconc', a: Math.min(circles[0], circles[1]), b: Math.max(circles[0], circles[1]) }] }, s, `Concentric circle ${circles[0] + 1} and circle ${circles[1] + 1}`);
   }
   switch (kind) {
@@ -269,7 +282,7 @@ export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: 
         `Fix ${list(add.map(i => `point ${i + 1}`))}`);
     }
     case 'tangent': {
-      const joint = selectedLineArcJoint(s, picks);
+      const joint = selectedTangentJoint(s, picks);
       if (joint === null) return { ok: false, reason: tangentSelectionHint };
       const tangents = [...(s.tangents ?? []), joint].sort((a, b) => a - b);
       return checkEdit({ ...s, hv, tangents }, s, `Tangent at point ${joint + 1}`);
@@ -527,8 +540,12 @@ export function constraintEntries(s: Polygon): ConstraintEntry[] {
     else if (r.kind === 'ccdist' || r.kind === 'ccdx' || r.kind === 'ccdy') add(id, pairName[r.kind], `circle ${r.a + 1} – circle ${r.b + 1} = ${round(r.value)}`, [C(r.a), C(r.b)]);
     else if (r.kind === 'cdist' || r.kind === 'cdx' || r.kind === 'cdy') add(id, circleDimName[r.kind], `point ${r.a + 1} – circle ${r.circle + 1} = ${round(r.value)}`, [P(r.a), C(r.circle)]);
     else if (r.kind === 'ctan') add(id, 'Tangent', `edge ${r.edge + 1} · circle ${r.circle + 1}`, [E(r.edge), C(r.circle)]);
+    else if (r.kind === 'actan') add(id, 'Tangent', `arc ${r.arc + 1} · circle ${r.circle + 1}`, [E(r.arc), C(r.circle)]);
+    else if (r.kind === 'cctan') add(id, 'Tangent', `circle ${r.a + 1} · circle ${r.b + 1}`, [C(r.a), C(r.b)]);
     else if (r.kind === 'symmetric') add(id, 'Symmetric', `point ${r.a + 1} · point ${r.b + 1} about edge ${r.line + 1}`, [P(r.a), P(r.b), E(r.line)]);
+    else if (r.kind === 'csym') add(id, 'Symmetric', `circle ${r.a + 1} · circle ${r.b + 1} about edge ${r.line + 1}`, [C(r.a), C(r.b), E(r.line)]);
     else if (r.kind === 'cconc') add(id, 'Concentric', `circle ${r.a + 1} · circle ${r.b + 1}`, [C(r.a), C(r.b)]);
+    else if (r.kind === 'carcconc') add(id, 'Concentric', `arc ${r.arc + 1} · circle ${r.circle + 1}`, [E(r.arc), C(r.circle)]);
     else if (r.kind === 'angle') add(id, 'Angle', `edge ${r.a + 1} ∠ edge ${r.b + 1} = ${round(r.value)}°`, [E(r.a), E(r.b)]);
     else if (r.kind === 'adia') add(id, 'Axis diameter', `point ${r.point + 1} about ${r.axis.toUpperCase()} = Ø${round(r.value)}`, [P(r.point)]);
     else if (r.kind === 'pcdx' || r.kind === 'pcdy') add(
@@ -561,8 +578,8 @@ export function removeConstraint(s: Polygon, id: string): Polygon {
   }
 }
 
-/** One rule's circle indices as [field, index] pairs (every kind that names an outline circle by index: cdist/cdx/cdy/cedge/cgap/ctan `circle`; ccdist/ccdx/ccdy/cconc `a` and `b`). */
-const CIRCLE_FIELDS: Partial<Record<SketchRule['kind'], readonly string[]>> = { cdist: ['circle'], cdx: ['circle'], cdy: ['circle'], cedge: ['circle'], cgap: ['circle'], ctan: ['circle'], ccdist: ['a', 'b'], ccdx: ['a', 'b'], ccdy: ['a', 'b'], cconc: ['a', 'b'] };
+/** One rule's circle indices as [field, index] pairs (every kind that names an outline circle by index). */
+const CIRCLE_FIELDS: Partial<Record<SketchRule['kind'], readonly string[]>> = { cdist: ['circle'], cdx: ['circle'], cdy: ['circle'], cedge: ['circle'], cgap: ['circle'], ctan: ['circle'], actan: ['circle'], carcconc: ['circle'], ccdist: ['a', 'b'], ccdx: ['a', 'b'], ccdy: ['a', 'b'], cconc: ['a', 'b'], cctan: ['a', 'b'], csym: ['a', 'b'] };
 const renumberCircle = (r: SketchRule, fields: readonly string[]): SketchRule => {
   const out: Record<string, unknown> = { ...r };
   for (const f of fields) { out[f] = (out[f] as number) - 1; }

@@ -67,9 +67,11 @@ function rule(x: unknown, n: number, bulges: number[], circles: number, points: 
     case 'cedge': fields = ['kind', 'edge', 'circle', 'axis', 'value']; valid = l(x.edge) && c(x.circle) && (x.axis === 0 || x.axis === 1) && num(x.value) && x.value >= .001; break;
     case 'cgap': fields = ['kind', 'edge', 'circle', 'axis', 'side', 'value']; valid = l(x.edge) && c(x.circle) && (x.axis === 0 || x.axis === 1) && (x.side === -1 || x.side === 1) && num(x.value) && x.value >= .001; break;
     case 'ccdist': case 'ccdx': case 'ccdy': fields = ['kind', 'a', 'b', 'value']; valid = pair(c) && num(x.value) && x.value >= .001; break;
-    case 'cconc': fields = ['kind', 'a', 'b']; valid = pair(c); break;
+    case 'cconc': case 'cctan': fields = ['kind', 'a', 'b']; valid = pair(c); break;
+    case 'carcconc': case 'actan': fields = ['kind', 'arc', 'circle']; valid = a(x.arc) && c(x.circle); break;
     case 'ctan': fields = ['kind', 'edge', 'circle']; valid = l(x.edge) && c(x.circle); break;
     case 'symmetric': fields = ['kind', 'a', 'b', 'line']; valid = pair(p) && l(x.line); break;
+    case 'csym': fields = ['kind', 'a', 'b', 'line']; valid = pair(c) && l(x.line); break;
     case 'adia': fields = ['kind', 'point', 'axis', 'side', 'value']; valid = p(x.point) && (x.axis === 'x' || x.axis === 'y') && (x.side === -1 || x.side === 1) && num(x.value) && x.value >= .002; break;
     default: input(false, `unsupported outline rule ${x.kind}`);
   }
@@ -175,10 +177,27 @@ function sourceConstraints(seed: NumericDrivenSketchSeed): void {
       }
       case 'ccdist': case 'ccdx': case 'ccdy': linear(measured(c(r.a).c, c(r.b).c, r.kind), r.value, r.kind); break;
       case 'cconc': linear(distance(c(r.a).c, c(r.b).c), 0, 'circle concentricity'); break;
+      case 'carcconc': linear(distance(arc(r.arc).center, c(r.circle).c), 0, 'arc/circle concentricity'); break;
       case 'ctan': { const v = line(r.edge), d = delta(p[r.edge], c(r.circle).c); linear(Math.abs(v[0] * d[1] - v[1] * d[0]) / length(r.edge), c(r.circle).r, 'line/circle tangent'); break; }
+      case 'actan': {
+        const A = arc(r.arc), K = c(r.circle), d = distance(A.center, K.c);
+        const extErr = Math.abs(d - (A.radius + K.r)), intErr = Math.abs(d - Math.abs(A.radius - K.r));
+        linear(Math.min(extErr, intErr), 0, 'arc/circle tangent');
+        break;
+      }
+      case 'cctan': {
+        const A = c(r.a), B = c(r.b), d = distance(A.c, B.c);
+        const extErr = Math.abs(d - (A.r + B.r)), intErr = Math.abs(d - Math.abs(A.r - B.r));
+        linear(Math.min(extErr, intErr), 0, 'circle/circle tangent');
+        break;
+      }
       case 'symmetric': {
         const a = p[r.a], z = p[r.b], start = p[r.line], v = line(r.line), size = length(r.line), middle = [(a[0] + z[0]) / 2, (a[1] + z[1]) / 2], d = delta(start, middle);
         linear((v[0] * d[1] - v[1] * d[0]) / size, 0, 'symmetry midpoint'); angular(gap(v, delta(a, z)), Math.PI / 2, 'symmetry perpendicular'); break;
+      }
+      case 'csym': {
+        const a = c(r.a).c, z = c(r.b).c, start = p[r.line], v = line(r.line), size = length(r.line), middle = [(a[0] + z[0]) / 2, (a[1] + z[1]) / 2], d = delta(start, middle);
+        linear((v[0] * d[1] - v[1] * d[0]) / size, 0, 'circle symmetry midpoint'); angular(gap(v, delta(a, z)), Math.PI / 2, 'circle symmetry perpendicular'); break;
       }
       case 'adia': {
         const radial = r.axis === 'y' ? 0 : 1, coord = p[r.point][radial];

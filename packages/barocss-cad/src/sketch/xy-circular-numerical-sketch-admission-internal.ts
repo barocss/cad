@@ -92,16 +92,19 @@ export function admit(input: unknown): XYCircularNumericalSketchDocumentV0 {
   const constraints = list(d.constraints, 0, 32, '$.constraints').map((v, i): XYCircularNumericalSketchConstraint => {
     const p = '$.constraints[' + i + ']'; check(v !== null && typeof v === 'object' && !Array.isArray(v), 'INVALID_DOCUMENT', 'Constraint record required', p);
     const k = (v as Record<string, unknown>).kind;
-    const fields = k === 'fixed' ? ['pointId', 'target'] : k === 'coincident' ? ['pointA', 'pointB'] : k === 'horizontal' || k === 'vertical' ? ['segmentId'] : k === 'length' ? ['segmentId', 'length'] : k === 'signed-angle' ? ['segmentA', 'segmentB', 'angle'] : k === 'radius' ? ['circleId', 'radiusMM'] : k === 'line-circle-tangent' ? ['segmentId', 'circleId', 'side'] : null;
+    const fields = k === 'fixed' ? ['pointId', 'target'] : k === 'coincident' ? ['pointA', 'pointB'] : k === 'horizontal' || k === 'vertical' ? ['segmentId'] : k === 'length' ? ['segmentId', 'length'] : k === 'equal-length' ? ['segmentA', 'segmentB'] : k === 'signed-angle' ? ['segmentA', 'segmentB', 'angle'] : k === 'radius' ? ['circleId', 'radiusMM'] : k === 'line-circle-tangent' ? ['segmentId', 'circleId', 'side'] : k === 'equal-radius' || k === 'concentric' ? ['circleA', 'circleB'] : k === 'circle-circle-tangent' ? ['circleA', 'circleB', 'tangency'] : null;
     check(fields !== null, 'UNSUPPORTED', 'Unsupported constraint kind', p);
     const a = record(v, ['id', 'kind', ...fields], p), name = unique(a.id, p);
-    rows += k === 'fixed' || k === 'coincident' ? 2 : 1; check(rows <= 64, 'LIMIT', 'At most 64 scalar residuals', p);
+    rows += k === 'fixed' || k === 'coincident' || k === 'concentric' ? 2 : 1; check(rows <= 64, 'LIMIT', 'At most 64 scalar residuals', p);
     if (k === 'radius') { check(typeof a.radiusMM === 'number' && a.radiusMM >= .001 && a.radiusMM <= 10000, 'UNSUPPORTED', 'Radius target must be [0.001,10000] mm', p); return { id: name, kind: k, circleId: ref(a.circleId, circleIds, p), radiusMM: a.radiusMM }; }
     if (k === 'line-circle-tangent') { check(a.side === 'left' || a.side === 'right', 'UNSUPPORTED', 'Explicit left or right side required', p); return { id: name, kind: k, segmentId: ref(a.segmentId, segmentIds, p), circleId: ref(a.circleId, circleIds, p), side: a.side }; }
+    if (k === 'equal-radius' || k === 'concentric') { const circleA = ref(a.circleA, circleIds, p), circleB = ref(a.circleB, circleIds, p); check(circleA !== circleB, 'REFERENCE', 'Two distinct circles required', p); return { id: name, kind: k, circleA, circleB }; }
+    if (k === 'circle-circle-tangent') { const circleA = ref(a.circleA, circleIds, p), circleB = ref(a.circleB, circleIds, p); check(circleA !== circleB, 'REFERENCE', 'Two distinct circles required', p); check(a.tangency === 'external' || a.tangency === 'internal', 'UNSUPPORTED', 'Explicit external or internal tangency required', p); return { id: name, kind: k, circleA, circleB, tangency: a.tangency }; }
     if (k === 'fixed') return { id: name, kind: k, pointId: ref(a.pointId, pointIds, p), target: xy(a.target, p) };
     if (k === 'coincident') return { id: name, kind: k, pointA: ref(a.pointA, pointIds, p), pointB: ref(a.pointB, pointIds, p) };
     if (k === 'horizontal' || k === 'vertical') return { id: name, kind: k, segmentId: ref(a.segmentId, segmentIds, p) };
     if (k === 'length') { check(typeof a.length === 'number' && a.length >= .001 && a.length <= 20000 * Math.SQRT2, 'UNSUPPORTED', 'Length must be [0.001,20000sqrt(2)] mm', p); return { id: name, kind: k, segmentId: ref(a.segmentId, segmentIds, p), length: a.length }; }
+    if (k === 'equal-length') { const segmentA = ref(a.segmentA, segmentIds, p), segmentB = ref(a.segmentB, segmentIds, p); check(segmentA !== segmentB, 'REFERENCE', 'Two distinct segments required', p); return { id: name, kind: k, segmentA, segmentB }; }
     check(typeof a.angle === 'number' && a.angle > -Math.PI && a.angle <= Math.PI, 'UNSUPPORTED', 'Signed angle must be (-pi,pi] radians', p);
     return { id: name, kind: 'signed-angle', segmentA: ref(a.segmentA, segmentIds, p), segmentB: ref(a.segmentB, segmentIds, p), angle: a.angle };
   });

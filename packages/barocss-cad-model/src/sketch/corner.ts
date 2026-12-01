@@ -238,9 +238,11 @@ function replaceCorner(s: Polygon, i: number, A: P2, B: P2, bulge: number, chamf
       // Point to circle centre; edge to circle centre (the edge's direction is kept); circle to circle.
       case 'cdist': case 'cdx': case 'cdy': case 'pcdx': case 'pcdy': return pt(rule.a) < 0 ? [] : [{ ...rule, a: pt(rule.a) }];
       case 'cedge': case 'cgap': return [{ ...rule, edge: seg(rule.edge) }];
-      case 'ccdist': case 'ccdx': case 'ccdy': case 'cconc': return [rule];
+      case 'ccdist': case 'ccdx': case 'ccdy': case 'cconc': case 'cctan': return [rule];
+      case 'carcconc': case 'actan': return [{ ...rule, arc: seg(rule.arc) }];
       case 'ctan': return [prev, i].includes(rule.edge) ? [] : [{ ...rule, edge: seg(rule.edge) }];
       case 'symmetric': return pt(rule.a) < 0 || pt(rule.b) < 0 || (!chamfer && [prev, i].includes(rule.line)) ? [] : [{ ...rule, a: pt(rule.a), b: pt(rule.b), line: seg(rule.line) }];
+      case 'csym': return !chamfer && [prev, i].includes(rule.line) ? [] : [{ ...rule, line: seg(rule.line) }];
       case 'angle': {
         // These carriers shared the removed corner. Once separated by a new edge, the same
         // physical included angle is stored between drawn directions (terms.edgeAngle).

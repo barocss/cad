@@ -1375,7 +1375,7 @@
       "XYCircularNumericalSketchBinding [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:interface|E6MVdYzGmrNuedK83bPMJD2yw94yJq-WdjTXKQqjES0",
       "XYCircularNumericalSketchBranchGuard [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:type|fB5Kiezfj5vJFwcOE07w0ou0EYWSvRFkMWqhPS-kXY8",
       "XYCircularNumericalSketchCircle [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:interface|imuTON4xA5mjgQ_2QhUcDh_dLB0OI1rAg2i-eysXwwY",
-      "XYCircularNumericalSketchConstraint [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:type|YhiaUSF4tyzJZ82mEWfawT55ebVwH4q3bEKDh6kn5Uo",
+      "XYCircularNumericalSketchConstraint [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:type|DguvjmUgDdiVBMvKBN4O6jUI1K_-nCHvQ-VMpT2hvlc",
       "XYCircularNumericalSketchContact [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:interface|TRZ0aD-dxNScfPr2tdX5ftAh3IHO5F6DaZl8dyVWAGg",
       "XYCircularNumericalSketchDiagnostic [type]": "import,types|src/sketch/xy-circular-numerical-sketch.ts:interface|IN9ejAGa2yqlLE8_3j6eDx4oiLdQ1ojucjePP1owkkw",
       "XYCircularNumericalSketchDiagnosticCode [type+value]": "import,types|src/sketch/xy-circular-numerical-sketch-admission-internal.ts:const|e2SGUwvOjJhQwoppAKQZomdaJLpvdJYwLEegjiPccUc",
@@ -2478,7 +2478,7 @@
       "mat3ToQuatXYZW [value]": "|src/analysis/engineeringPhysics.ts:function|9CUby5x1twnBBvUtrIQLkaUDlJXKKtcJfubUn3T9Pkc"
     },
     "@barocss/cad-model ./api": {
-      "Assembly [type+value]": {"role":"facade-exposure; immutability NOT_PROVEN","variants":["|src/api/assembly.ts:class|CNk3nG7qalWg51rK9aZB7Kn9RwYjwOeOG3wug5AoTAw"]},
+      "Assembly [type+value]": {"role":"facade-exposure; immutability NOT_PROVEN","variants":["|src/api/assembly.ts:class|UuMWZkbPsqaCAUQS0IzDeLb2nRBK4Fn1GgHCcJ-dAKo"]},
       "AxisName [type]": {"role":"facade-exposure; immutability NOT_PROVEN","variants":["|@barocss/cad:src/api/select.ts:type|yIc0JmZ4tT58YY2wqbZTVTQDZLMYJN7WwctM4N2iRmI"]},
       "BarocssError [type+value]": {"role":"facade-exposure; immutability NOT_PROVEN","variants":["|@barocss/cad:src/core/barocss-error.ts:class|P2qW9dI0d-hbYhKrhR5D1HtVbI2uQvz2yxfpKxXHZ-A"]},
       "BodyQuery [type+value]": {"role":"facade-exposure; immutability NOT_PROVEN","variants":["|@barocss/cad:src/api/select.ts:class|9usyhZAsBGVuuk-dY8UgrRcGmOhIBRyW07r96kuVgwU"]},
@@ -2548,7 +2548,7 @@
       "withParameters [value]": {"role":"facade-exposure; immutability NOT_PROVEN","variants":["|@barocss/cad:src/api/part.ts:function|4NxgxxVJp2KQjLLMrtPzKl15B3J4WT6NZ4M6thFG1M4"]}
     },
     "@barocss/cad-model ./api/assembly": {
-      "Assembly [type+value]": "|src/api/assembly.ts:class|CNk3nG7qalWg51rK9aZB7Kn9RwYjwOeOG3wug5AoTAw",
+      "Assembly [type+value]": "|src/api/assembly.ts:class|UuMWZkbPsqaCAUQS0IzDeLb2nRBK4Fn1GgHCcJ-dAKo",
       "CutEdit [type]": "|src/api/assembly.ts:interface|rNtAbZ8c570Rn22VOdfWMnh7yXOFVmkZGu3uufkFNhs",
       "CutOptions [type]": "|src/api/assembly.ts:interface|Hd_-mBP6Np93XNQQyEHxJPexSjJtmIs1VlYZBdZI3zQ",
       "FrameOptions [type]": "|src/api/assembly.ts:interface|MS-elFJ59oEZR_zsn5CDhoHekeTCm6xUZmzKrkPNzNM",
@@ -2622,7 +2622,7 @@
       "GravityExperimentRecordPreview [type]": "|src/api/experimentRecord.ts:type|bK88XoMi3m547ynsbUUYeWLSrs-vbYetV_y1ogeykmg"
     },
     "@barocss/cad-model ./api/index": {
-      "Assembly [type+value]": "|src/api/assembly.ts:class|CNk3nG7qalWg51rK9aZB7Kn9RwYjwOeOG3wug5AoTAw",
+      "Assembly [type+value]": "|src/api/assembly.ts:class|UuMWZkbPsqaCAUQS0IzDeLb2nRBK4Fn1GgHCcJ-dAKo",
       "AxisName [type]": "|@barocss/cad:src/api/select.ts:type|yIc0JmZ4tT58YY2wqbZTVTQDZLMYJN7WwctM4N2iRmI",
       "BarocssError [type+value]": "|@barocss/cad:src/core/barocss-error.ts:class|P2qW9dI0d-hbYhKrhR5D1HtVbI2uQvz2yxfpKxXHZ-A",
       "BodyQuery [type+value]": "|@barocss/cad:src/api/select.ts:class|9usyhZAsBGVuuk-dY8UgrRcGmOhIBRyW07r96kuVgwU",
@@ -3626,7 +3626,7 @@
       "MAX_STEP_NOTE [value]": "|src/assembly/steps.ts:const|B8BxWyIt0PEnHWSwQhqSGwJA7uThNt279ZtlnrQdVic",
       "Mate [type]": "|src/doc/domainTypes.ts:interface|KU9D76n7m2eTjK3LuNxgqo_HY9whpdxFDil4TdoNK9o",
       "MateFace [type]": "|src/assembly/mates.ts:type|bk0FQ-0nqrGOhO5oCisIpyyIcWNfqqyULkNkWup-w8k",
-      "MateKind [type]": "|src/doc/domainTypes.ts:type|2WesThdsGvyqkugnIcQy478cnZaIl6voJk4aHHG1VRw",
+      "MateKind [type]": "|src/doc/domainTypes.ts:type|VMuuQIWsbqYt93vn1mhVJH_-6csBpgizM68ykKGIcs0",
       "MateRef [type]": "|src/doc/domainTypes.ts:interface|SkvZiGaWuVoCivj9unpLnM_-MDONkBQNCztaG4lQrjc",
       "Mated [type]": "|src/assembly/edit.ts:interface|WRGKy_f9I0HWo7v_Jw2GL48vwvtnIASbBnB5CACgAF4",
       "ORIGIN_PLANES [value]": "|src/assembly/faces.ts:const|PSaEIVi8aCgnlR25zJoO_XLffHzk3g-8omx-QJlHgBs",
@@ -3895,7 +3895,7 @@
       "LOOP_REASON [value]": "|src/assembly/mates.ts:const|b3tfZjHQyHEqWegKHM3i4JR3VL5PazBGosHOc_9F818",
       "Mate [type]": "|src/doc/domainTypes.ts:interface|KU9D76n7m2eTjK3LuNxgqo_HY9whpdxFDil4TdoNK9o",
       "MateFace [type]": "|src/assembly/mates.ts:type|bk0FQ-0nqrGOhO5oCisIpyyIcWNfqqyULkNkWup-w8k",
-      "MateKind [type]": "|src/doc/domainTypes.ts:type|2WesThdsGvyqkugnIcQy478cnZaIl6voJk4aHHG1VRw",
+      "MateKind [type]": "|src/doc/domainTypes.ts:type|VMuuQIWsbqYt93vn1mhVJH_-6csBpgizM68ykKGIcs0",
       "MateRef [type]": "|src/doc/domainTypes.ts:interface|SkvZiGaWuVoCivj9unpLnM_-MDONkBQNCztaG4lQrjc",
       "Problem [type]": "|src/assembly/mates.ts:interface|lw97eu8kc4rqaNzCKMtdZUQ9ZiKkVpQ4tUfZy71Nbng",
       "Solved [type]": "|src/assembly/mates.ts:interface|16DD4U3_F3LfUZIO5H5raa8Y-VS8pKMOvEExkvVCOKg",
@@ -5334,7 +5334,7 @@
       "Keepout [type]": "|src/doc/domainTypes.ts:interface|NOHEBpXLFVN0z7-DAAmdwoJzkwQiRmI5_xiXSyaIOcA",
       "KeepoutShape [type]": "|src/doc/domainTypes.ts:type|194ySvsbEvv3ypgkGrOwPkkVqqQ5DhEtN7kuazUtehk",
       "Mate [type]": "|src/doc/domainTypes.ts:interface|KU9D76n7m2eTjK3LuNxgqo_HY9whpdxFDil4TdoNK9o",
-      "MateKind [type]": "|src/doc/domainTypes.ts:type|2WesThdsGvyqkugnIcQy478cnZaIl6voJk4aHHG1VRw",
+      "MateKind [type]": "|src/doc/domainTypes.ts:type|VMuuQIWsbqYt93vn1mhVJH_-6csBpgizM68ykKGIcs0",
       "MateRef [type]": "|src/doc/domainTypes.ts:interface|SkvZiGaWuVoCivj9unpLnM_-MDONkBQNCztaG4lQrjc",
       "Motion [type]": "|src/doc/domainTypes.ts:interface|Pnuc6N4iMYUkEGei8MXXGaENv-oN5Q1pZTpo7RhylyU",
       "MotionLimits [type]": "|src/doc/domainTypes.ts:interface|TECD7cfJwlzLoK17UiSLTiwUY73p_ZBfJMZBwxc839M",
@@ -5677,7 +5677,7 @@
       "SketchPatternAxis [type]": "|src/doc/sketchTypes.ts:type|93cbpRBgvD_14Tu_-uCnTUEzP_EdOk_M7osFSzqeUl4",
       "SketchReferenceDimension [type]": "|src/doc/sketchTypes.ts:interface|gOG-M5Vcb8mklDDOgBW7t2Vlz23c-40XBcUFbipt0sU",
       "SketchRevolutionAxis [type]": "|src/doc/sketchTypes.ts:type|93cbpRBgvD_14Tu_-uCnTUEzP_EdOk_M7osFSzqeUl4",
-      "SketchRule [type]": "|src/doc/sketchTypes.ts:type|pcnWx3shEvskGLBPs4vvXURfes47pZqxr0DLqDgOqJE"
+      "SketchRule [type]": "|src/doc/sketchTypes.ts:type|nfL9jzopNe6W5zlXlp-zWxOF0djF80vNNP_MQ2T2cu4"
     },
     "@barocss/cad-model ./doc/splitOutput": {
       "splitOutputNodesProblem [value]": "|src/doc/splitOutput.ts:function|bo-H7f-WZPjj6uc6bX6mYe_wmUN8FpO4Vs3WaB_w-WI"
@@ -10718,7 +10718,7 @@
       "KernelSegment [type]": "|src/sketch/terms.ts:type|Lmk-jQLRiwhaVNgf7yrGvTMDxjXPt8eA1TUT9TV_Pyw",
       "PatternCopyDimRule [type]": "|src/doc/sketchTypes.ts:interface|odUufuEPIVU8akIYiBpjoTayz_tdHCPGzFv06E_qiQ0",
       "SketchRevolutionAxis [type]": "|src/doc/sketchTypes.ts:type|93cbpRBgvD_14Tu_-uCnTUEzP_EdOk_M7osFSzqeUl4",
-      "SketchRule [type]": "|src/doc/sketchTypes.ts:type|pcnWx3shEvskGLBPs4vvXURfes47pZqxr0DLqDgOqJE",
+      "SketchRule [type]": "|src/doc/sketchTypes.ts:type|nfL9jzopNe6W5zlXlp-zWxOF0djF80vNNP_MQ2T2cu4",
       "edgeAngle [value]": "|src/sketch/terms.ts:function|NpJrWNWrhzGR8GPMSeXmVmuhvMm_saA38ZI4pi0iY_w",
       "ruleAngle [value]": "|src/sketch/terms.ts:function|zrmCMnqvMF-bqy-y8kLGogO_vE0ZQM0WZzWBPCliIVI",
       "ruleTerms [value]": "|src/sketch/terms.ts:function|Sk47rsvjH6e-MwwIV8bIf9uzNSgks_t856xe50RTq0U"

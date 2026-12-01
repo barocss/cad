@@ -42,8 +42,12 @@ export type SketchRule =
   | EdgeCircleGapRule
   | { kind: 'ccdist' | 'ccdx' | 'ccdy'; a: number; b: number; value: number }
   | { kind: 'cconc'; a: number; b: number }
+  | { kind: 'carcconc'; arc: number; circle: number }
   | { kind: 'ctan'; edge: number; circle: number }
+  | { kind: 'actan'; arc: number; circle: number }
+  | { kind: 'cctan'; a: number; b: number }
   | { kind: 'symmetric'; a: number; b: number; line: number }
+  | { kind: 'csym'; a: number; b: number; line: number }
   | AxisDiameterRule
   | PatternCopyDimRule;
 

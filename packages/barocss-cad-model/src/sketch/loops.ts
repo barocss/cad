@@ -2,7 +2,7 @@
 // rest are separate regions of material (the first drawn is the main profile).
 import type { SketchShape } from './types';
 import type { LoopSegment as DocSegment, RegionLengths, SketchNode, SketchOutline } from '../doc/types';
-import { outlineSegments, sampleOutline, sampleSlot, slotSegments, type P2 } from './profile';
+import { arcOf, outlineSegments, sampleOutline, sampleSlot, slotSegments, type P2 } from './profile';
 import { segmentDistance as segDist, insideRing as inside } from '../engine/geom2';
 import { sideTagsFor, withIds } from './entityIds';
 import { splineMatches } from './spline';
@@ -114,10 +114,34 @@ export function ringsOverlap(a: P2[], b: P2[]): boolean {
   return mixed(a, b) || mixed(b, a);
 }
 
+/** Exact distance from a point to a polygon's boundary, measuring circular arcs analytically instead of by chords. */
+function exactPolygonBoundaryDistance(s: Extract<SketchShape, { kind: 'polygon' }>, p: P2): number {
+  const n = s.points.length;
+  let best = Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = s.points[i] as P2, b = s.points[(i + 1) % n] as P2, bulge = s.bulges?.[i] ?? 0;
+    if (!bulge) {
+      best = Math.min(best, segDist(p, a, b));
+      continue;
+    }
+    const arc = arcOf(a, b, bulge);
+    let delta = Math.atan2(p[1] - arc.center[1], p[0] - arc.center[0]) - arc.start;
+    while (delta < 0) delta += 2 * Math.PI;
+    while (delta >= 2 * Math.PI) delta -= 2 * Math.PI;
+    const onArc = arc.sweep > 0 ? delta <= arc.sweep : delta >= 2 * Math.PI + arc.sweep || delta === 0;
+    if (onArc) {
+      best = Math.min(best, Math.abs(Math.hypot(p[0] - arc.center[0], p[1] - arc.center[1]) - arc.radius));
+    } else {
+      best = Math.min(best, Math.hypot(p[0] - a[0], p[1] - a[1]), Math.hypot(p[0] - b[0], p[1] - b[1]));
+    }
+  }
+  return best;
+}
+
 /** Where an attached circle lies against its outline: inside it, outside it, or across its edge. */
 export function circleRelation(s: Extract<SketchShape, { kind: 'polygon' }>, c: { c: [number, number]; r: number }): 'inside' | 'outside' | 'crossing' {
   const ring = shapeOutline(s);
-  if (ringDistance(c.c, ring) < c.r - 1e-6) return 'crossing';
+  if (exactPolygonBoundaryDistance(s, c.c) < c.r - 1e-6) return 'crossing';
   return inside(c.c, ring) ? 'inside' : 'outside';
 }
 
