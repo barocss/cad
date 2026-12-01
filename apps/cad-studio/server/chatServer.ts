@@ -32,6 +32,17 @@ import { faceDiagnosisMatchesDocument, isFaceDiagnosisSelection } from '../src/c
 import { SELECTED_FACE_DIAGNOSIS } from './selectedFaceDiagnosis';
 import { ROBOT_CHECK, robotL3, robotL3Env } from './robotL3/tool';
 import { turnAutonomy } from './turnAutonomy';
+import {
+  checkStudioTurnContext,
+  formatStudioContextPrompt,
+  studioContextRequiresProposalOnly,
+  type StudioTurnContext,
+} from '../src/chat/studioTurnContext';
+import {
+  checkViewportSnapshot,
+  formatViewportSnapshotNote,
+  type ViewportSnapshot,
+} from '../src/chat/viewportSnapshot';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const MAX_TURNS = 24;
@@ -329,7 +340,7 @@ export function createChatServer(options: ChatServerOptions) {
     if (req.method !== 'POST' || path !== '/turn') return sendJson(res, 404, { error: 'Not found.' });
     // JSON only: a cross-site page cannot send it without a CORS preflight, which this server never answers.
     if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) return sendJson(res, 415, { error: 'Send the turn as application/json.' });
-    let body: { rowFiles?: unknown; rowConversation?: unknown; text?: unknown; doc?: unknown; turns?: unknown; session?: unknown; images?: unknown; traces?: unknown; autonomy?: unknown; blobs?: unknown; blobSession?: unknown; blobRefs?: unknown; versions?: unknown; taskFinding?: unknown; selectedApproval?: unknown; selectedFaceDiagnosis?: unknown };
+    let body: { rowFiles?: unknown; rowConversation?: unknown; text?: unknown; doc?: unknown; turns?: unknown; session?: unknown; images?: unknown; traces?: unknown; studioContext?: unknown; viewportSnapshot?: unknown; autonomy?: unknown; blobs?: unknown; blobSession?: unknown; blobRefs?: unknown; versions?: unknown; taskFinding?: unknown; selectedApproval?: unknown; selectedFaceDiagnosis?: unknown };
     try { body = JSON.parse(await readBody(req)); } catch (e) { return sendJson(res, 400, { error: e instanceof Error ? e.message : 'Invalid JSON.' }); }
     if (typeof body.text !== 'string' || !body.text.trim() || typeof body.doc !== 'object' || !body.doc) return sendJson(res, 400, { error: 'Expected {text, doc, session?, images?}.' });
     const { taskFinding, selectedFaceDiagnosis } = body;
@@ -347,7 +358,13 @@ export function createChatServer(options: ChatServerOptions) {
     }
     const imageError = checkImages(body.images);
     if (imageError) return sendJson(res, 400, { error: imageError });
+    const contextError = checkStudioTurnContext(body.studioContext);
+    if (contextError) return sendJson(res, 400, { error: contextError });
+    const snapshotError = checkViewportSnapshot(body.viewportSnapshot);
+    if (snapshotError) return sendJson(res, 400, { error: snapshotError });
     const images = (body.images ?? []) as TurnImage[];
+    const studioContext = body.studioContext as StudioTurnContext | undefined;
+    const viewportSnapshot = body.viewportSnapshot as ViewportSnapshot | undefined;
     // (What the user typed this conversation, A6.2: the tools check a quote said to be theirs against it.)
     if (body.turns !== undefined && (!Array.isArray(body.turns) || body.turns.length > 500 || body.turns.some(t => typeof t !== 'string' || t.length > 20000))) return sendJson(res, 400, { error: '"turns" is a list of the user\'s messages (at most 500, each at most 20 000 characters).' });
     if (body.traces !== undefined && (!Array.isArray(body.traces) || body.traces.length > MAX_CONVERSATION_IMAGE_TRACES || body.traces.some(t => typeof t !== 'object' || !t || !Array.isArray((t as { layers?: unknown }).layers)))) return sendJson(res, 400, { error: '"traces" is a list of image traces.' });
@@ -386,11 +403,13 @@ export function createChatServer(options: ChatServerOptions) {
     const selectedApproval = selected?.payload;
     const dir = mkdtempSync(join(workDir, 'turn-'));
     const statePath = join(dir, 'state.json');
-    writeFileSync(statePath, JSON.stringify({ doc: body.doc as StudioDoc, changed: false, ...(taskFinding ? { taskFinding } : {}), ...(selectedApproval ? { selectedApproval } : {}), selectedFaceDiagnosis, ...(rowInputs ? { rowFiles: rowInputs, rowConversation } : {}), ...(body.traces ? { images: body.traces as StateFile['images'] } : {}), ...(blobFiles ? { blobFiles } : {}), ...(body.turns ? { turns: body.turns as string[] } : {}), ...(body.versions ? { versions: body.versions as StateFile['versions'] } : {}) } satisfies StateFile));
+    writeFileSync(statePath, JSON.stringify({ doc: body.doc as StudioDoc, changed: false, ...(taskFinding ? { taskFinding } : {}), ...(selectedApproval ? { selectedApproval } : {}), selectedFaceDiagnosis, ...(studioContext ? { studioContext } : {}), ...(rowInputs ? { rowFiles: rowInputs, rowConversation } : {}), ...(body.traces ? { images: body.traces as StateFile['images'] } : {}), ...(blobFiles ? { blobFiles } : {}), ...(body.turns ? { turns: body.turns as string[] } : {}), ...(body.versions ? { versions: body.versions as StateFile['versions'] } : {}) } satisfies StateFile));
     // The current user's instruction can tighten this turn's authority. Use the authored text before the
     // browser appended selection and attachment context. The MCP process enforces the same level as the prompt.
     const authoredText = (body.turns as string[] | undefined)?.at(-1) ?? body.text;
-    const { level, approvalRequested } = turnAutonomy(body.autonomy, authoredText);
+    const { level: requestedLevel, approvalRequested } = turnAutonomy(body.autonomy, authoredText);
+    const modeProposalOnly = studioContextRequiresProposalOnly(studioContext);
+    const level = modeProposalOnly ? 1 : requestedLevel;
     const mcpConfig = JSON.stringify({ mcpServers: { cad: { type: 'stdio', command: process.execPath, args: [options.mcpScript], env: { CAD_CHAT_STATE: statePath, ...(taskFinding ? { CAD_CHAT_TASK_RUN_ROOT: taskRunDir } : {}), CAD_MAX_TURNS: String(MAX_TURNS), CAD_MODEL: model, CAD_PROMPT: body.text.slice(0, PROMPT_CHARS), CAD_AUTONOMY: String(level), ...(robotL3() ? robotL3Env() : {}), ...(teamDir ? { CAD_TEAM_LIBRARIES: teamDir } : {}) } } } });
     const findingNote = taskFinding ? '\n\n[The person selected one local native check. Use read_selected_native_check to read it for this turn.]' : '';
     const approvalNote = !selectedApproval ? '' : 'kind' in selectedApproval
@@ -399,7 +418,12 @@ export function createChatServer(options: ChatServerOptions) {
     const repairNote = selected?.repair ? '\n\n[For a requested repair, read requirements.evidence for the selected occurrence. Pass its current revision as working_revision to propose_selected_follow_up_repair. A saved failure alone is not a current result.]' : '';
     const faceNote = selectedFaceDiagnosis ? '\n\n[The person attached a current face diagnosis. Use read_selected_face_diagnosis. Report an unresolved reference or unsupported repair as such.]' : '';
     const approvalPolicyNote = approvalRequested ? '\n[The person requires approval before applying model changes in this turn.]' : '';
-    const prompt = `${stateNote(body.doc as StudioDoc, level)}${approvalPolicyNote}\n\n${body.text}${rowNote}${findingNote}${approvalNote}${repairNote}${faceNote}`;
+    const contextBlock = studioContext ? `\n\n${formatStudioContextPrompt(studioContext)}` : '';
+    const snapshotNote = viewportSnapshot ? formatViewportSnapshotNote(viewportSnapshot) : '';
+    const turnImages: TurnImage[] = viewportSnapshot
+      ? [{ media_type: viewportSnapshot.media_type, data: viewportSnapshot.data }, ...images]
+      : images;
+    const prompt = `${stateNote(body.doc as StudioDoc, level)}${approvalPolicyNote}${contextBlock}\n\n${body.text}${rowNote}${findingNote}${approvalNote}${repairNote}${faceNote}${snapshotNote}`;
     const args = claudeArgs({ mcpConfig, model, selectedNativeCheck: !!taskFinding, selectedApproval: !!selectedApproval, selectedFollowUpRepair: !!selected?.repair, selectedFaceDiagnosis: !!selectedFaceDiagnosis, ...(typeof body.session === 'string' ? { session: body.session } : {}) });
 
     res.statusCode = 200; res.setHeader('content-type', 'text/event-stream'); res.setHeader('cache-control', 'no-cache');
@@ -411,7 +435,7 @@ export function createChatServer(options: ChatServerOptions) {
       child = spawn(claude, args, { cwd: workDir, env: { ...process.env }, stdin: true });
       // One user message, then end of input: the CLI finishes the turn and exits.
       child.stdin?.on('error', () => { /* the CLI exited first */ });
-      child.stdin?.end(JSON.stringify(userMessage(prompt, images)) + '\n');
+      child.stdin?.end(JSON.stringify(userMessage(prompt, turnImages)) + '\n');
     }
     catch (error) {
       console.error('[cad-studio chat] Could not start Claude Code:', error);

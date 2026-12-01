@@ -240,6 +240,8 @@ import { HISTORY_LEFT, HISTORY_LEFT_RAIL } from './ui/useBottomRow';
 import { useFeatureHistoryLayout } from './ui/useFeatureHistoryLayout';
 import { useLayout } from './layout/useLayout';
 import { ChatColumn, columnShown } from './layout/ChatColumn';
+import { buildCameraContext, buildStudioTurnContext, studioChatModeGuidance, studioWorkspaceMode } from './chat/studioTurnContext';
+import { captureViewportSnapshot } from './chat/viewportSnapshot';
 import { Dock } from './layout/Dock';
 import { PreviewSection, type PreviewMode } from './layout/PreviewSection';
 import { CHAT_DEFAULT, CHAT_STRIP } from './layout/useLayout';
@@ -1619,7 +1621,7 @@ export function App() {
     && (!distanceMatePreview || (!exploded && !jointPosePreview && !joints.jointPlaying && !motion));
   const versionsVisible = versionsOpen && !inPlace && !variantsOpen && !bomOpen && !libraryOpen && !paramsOpen && !rendering && !drawing && !sketch && !active;
   const openProposals = doc.proposals?.filter(p => p.status === 'open').length ?? 0, decidedProposals = (doc.proposals?.length ?? 0) - openProposals;
-  const chatColumnShown = columnShown(chat && !rendering && !drawing, openProposals, decidedProposals, decidedShown);
+  const chatColumnShown = columnShown(chat, openProposals, decidedProposals, decidedShown);
   const dockDocked = layout.dockDocked(chatColumnShown ? layout.chatShown : 0);
   useEffect(() => {
     if (!measurementFocus) return;
@@ -1934,6 +1936,57 @@ export function App() {
   const chatTurnActions = createStudioChatTurnActions({ doc, bodies, commit,
     rememberSelection: selection => { chatSelection.current = selection; }, select: setSelection,
     undo: () => undoNow.current(), notice: setToast });
+  const chatWorkspaceMode = studioWorkspaceMode({ sketch, drawing, rendering });
+  const chatModeGuidance = useMemo(
+    () => studioChatModeGuidance(chatWorkspaceMode, active?.cmd.label ?? null),
+    [chatWorkspaceMode, active?.cmd.label],
+  );
+  const readStudioTurnContext = () => {
+    const vp = viewport.current;
+    const lastEval = rebuildStore.get();
+    return buildStudioTurnContext({
+      doc,
+      evaluated,
+      bodies,
+      fresh,
+      busy,
+      sketch,
+      drawing,
+      rendering,
+      camera: vp?.getCamera() ?? null,
+      cameraEye: vp?.camera.eye() ?? null,
+      backend: vp?.backend ?? viewBackend,
+      displayMode: effectiveDisplayMode,
+      section: sectionLive.get() ?? section,
+      sectionExact: sectionExactShown,
+      excludedSectionInstances,
+      selection,
+      instanceSelection: instanceSel,
+      directSelection: directSel,
+      workerFailure,
+      evaluationResult: lastEval && lastEval.doc === evaluated ? lastEval.result : null,
+      assemblyProblems: assembly.problems,
+      referenceProblems: refProblems,
+      activeCommand: activeStore.get(),
+      editNode,
+      sketchIssue,
+      inPlace: !!inPlace,
+      marker,
+    });
+  };
+  const captureLiveViewport = () => {
+    const vp = viewport.current;
+    const cam = vp?.getCamera() ?? null;
+    return captureViewportSnapshot(vp, {
+      mode: chatWorkspaceMode,
+      camera: buildCameraContext(cam, {
+        eye: vp?.camera.eye() ?? null,
+        backend: vp?.backend ?? viewBackend,
+        displayMode: effectiveDisplayMode,
+      }),
+      displayMode: effectiveDisplayMode,
+    });
+  };
   const documentEntry = createStudioDocumentEntryActions({
     sessionBlocked, switchWhenReady: workspaceModeExit.switchWhenReady, replace: replaceDoc,
     drafts: { cage: () => cageEdRef.current?.session ?? null, feature: () => commandDraft() ?? nodeEditorDraft.current },
@@ -2094,7 +2147,7 @@ export function App() {
       <ChatColumn open={chat} width={layout.chatShown} onOpen={setChat} onWidth={layout.setChatWidth} openProposals={openProposals}
         decided={decidedProposals} decidedShown={decidedShown} onShowDecided={() => setDecidedShown(true)}
         proposals={<ProposalBrowser controller={proposals} reviewRecovery={proposalReviewRecovery} doc={doc} bodies={bodies} fresh={fresh} massReady={massReady} placedPreviewEnabled={placedPreviewEnabled} decidedShown={decidedShown} setDecidedShown={setDecidedShown} />}
-        content={rendering || drawing ? null : <Suspense fallback={null}><ChatPanel versions={inPlace ? undefined : project.chat} scope={inPlace}
+        content={<Suspense fallback={null}><ChatPanel versions={inPlace ? undefined : project.chat} scope={inPlace}
         browserSummary={{ doc, bodies, scope: browserSummaryOpen, ready: browserSummaryReady,
           isCurrent: () => ownsEvaluatedSource() && openIntent.current === browserSummaryOpen && !project.opening() }}
         browserProposal={proposalBusy ? undefined : { isIdle: browserProposalIdle, evaluate: partEval,
@@ -2102,8 +2155,8 @@ export function App() {
         approvalAttachment={approvalAttachments.selected} onClearApprovalAttachment={approvalAttachments.clear}
         faceDiagnosis={faceDiagnosis.selected} onClearFaceDiagnosis={faceDiagnosis.clear}
         taskRun={inPlace ? undefined : { reopened: reopenedTaskRun, decided: decidedTaskRun, sourceKey: project.taskSourceKey, export: exportTaskRun, start: startTaskRun, stop: stopTaskRun, refresh: refreshTaskRun, rebuild: rebuildTaskRun, observe: observeTaskRunStatus, openCheckpoint: openTaskRunCheckpoint, openBaseline: openTaskRunBaseline, readApproval: readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, workingVersion: saveAcceptanceScope, review: reviewTaskRun, modelViewBlocked: !reviewView }} onRunning={setChatRunning} onRowFiles={files => { if (files === chatRowFiles.current || (files && !isPersonRowFiles(files))) return; revokePersonRowFiles(chatRowFiles.current); chatRowFiles.current = files; }} base={() => prefixDoc(doc, marker ?? doc.nodes.length)} evaluate={d => engine.part(d, revision.current++, 'agent').then(r => r.ok ? r.bodies : null)} check={partEval}
-        blocked={sketch ? 'Finish or leave the sketch to chat.' : active ? `Apply or cancel ${active.cmd.label} to chat.` : null}
-        onPreview={setPreviewBodies} {...chatTurnActions} onClose={() => setChat(false)} context={chatContext} outbox={chatOutbox} onOutboxSent={id => setChatOutbox(o => (o?.id === id ? null : o))}
+        blocked={null} modeGuidance={chatModeGuidance} studioContext={readStudioTurnContext} captureViewport={captureLiveViewport}
+        onPreview={sketch || active ? () => {} : setPreviewBodies} {...chatTurnActions} onClose={() => setChat(false)} context={chatContext} outbox={chatOutbox} onOutboxSent={id => setChatOutbox(o => (o?.id === id ? null : o))}
         proposals={doc.proposals} proposalStale={isStale} proposalBusy={proposalBusy} onAcceptProposal={p => void acceptIt(p)} onRejectProposal={rejectIt} /></Suspense>} />
     </div>
   );

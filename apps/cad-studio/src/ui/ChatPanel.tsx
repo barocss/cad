@@ -12,6 +12,8 @@ import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
 import { ACCEPT, imageUrl, prepareImage, type ChatImage } from '../chat/images';
 import { AUTONOMY_TIPS, useStudioChat } from '../chat/useStudioChat';
 import { START_CHAT_COMMAND } from '../chat/client';
+import type { StudioChatModeGuidance, StudioTurnContext } from '../chat/studioTurnContext';
+import type { ViewportSnapshotCaptureResult } from '../chat/viewportSnapshot';
 import { useBrowserPartSummary, type BrowserPartSummarySource } from '../chat/useBrowserPartSummary';
 import { useBrowserPartProposal, type BrowserPartProposalSource } from '../chat/useBrowserPartProposal';
 import { compactLocalPaths } from '../chat/localPathDisplay';
@@ -43,8 +45,14 @@ export interface ChatPanelProps {
   base(): StudioDoc;
   /** The bodies of a document the turn has built so far (for the preview), or null. */
   evaluate(doc: StudioDoc): Promise<BodyResult[] | null>;
-  /** Why chat cannot start now (a command or sketch is open), or null. */
+  /** Why chat cannot start now (optional hard block), or null. */
   blocked: string | null;
+  /** Mode-aware guidance & permissions (sketch, drawing, render, or open command HUD). */
+  modeGuidance?: StudioChatModeGuidance;
+  /** Live studio state envelope collected on each turn. */
+  studioContext?(): StudioTurnContext;
+  /** On-demand live viewport PNG capture (opt-in per turn). */
+  captureViewport?(): Promise<ViewportSnapshotCaptureResult>;
   onPreview(bodies: BodyResult[] | null): void;
   /** The whole evaluation of a document (the merge of a turn onto edits made during it checks each step, O133). */
   check(doc: StudioDoc): Promise<EvalResult | null>;
@@ -131,6 +139,7 @@ export function ChatPanel(props: ChatPanelProps) {
   useEffect(() => { if (decision) receiveDecision(decision); }, [decision]);
   /** Images attached to the next message. */
   const [images, setImages] = useState<ChatImage[]>([]);
+  const [includeViewport, setIncludeViewport] = useState(false);
   const imageDraftGeneration = useRef(0);
   const [rowFiles, setRowFiles] = useState<{ name: string; text: string }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -171,13 +180,13 @@ export function ChatPanel(props: ChatPanelProps) {
     }
   };
   const send = () => {
-    if (running || !status?.enabled || props.blocked || (!text.trim() && !images.length && !rowFiles.length)) return;
+    if (running || !status?.enabled || props.blocked || (!text.trim() && !images.length && !rowFiles.length && !includeViewport)) return;
     const limit = chat.imageLimitNotice(images.length);
     if (limit) { chat.notice(limit); return; }
-    const typed = text, attached = images, rows = rowFiles;
+    const typed = text, attached = images, rows = rowFiles, withViewport = includeViewport;
     const approval = props.approvalAttachment, faceDiagnosis = props.faceDiagnosis;
-    void chat.send(typed, attached, rows, chips, { taskFinding, approval, faceDiagnosis, onAdmitted: () => {
-      setText(''); setImages([]); setRowFiles([]);
+    void chat.send(typed, attached, rows, chips, { taskFinding, approval, faceDiagnosis, includeViewport: withViewport, onAdmitted: () => {
+      setText(''); setImages([]); setRowFiles([]); setIncludeViewport(false);
     } }).then(sent => {
       if (sent && taskFinding) setTaskFinding(current => current === taskFinding ? undefined : current);
       if (sent && approval) props.onClearApprovalAttachment?.(approval);
@@ -188,6 +197,7 @@ export function ChatPanel(props: ChatPanelProps) {
   const newConversation = () => {
     imageDraftGeneration.current++;
     setImages([]);
+    setIncludeViewport(false);
     setRowFiles([]);
     setTaskFinding(undefined);
     if (props.approvalAttachment) props.onClearApprovalAttachment?.(props.approvalAttachment);
@@ -264,18 +274,27 @@ export function ChatPanel(props: ChatPanelProps) {
           }}>×</button>
         </span>
       </div>}
+      {props.modeGuidance?.banner && <div className="chat-msg notice" role="status" data-chat-mode={props.modeGuidance.mode} data-chat-permissions={props.modeGuidance.permissions}>{props.modeGuidance.banner}</div>}
+      {includeViewport && <div className="chat-chips" aria-label="Live viewport snapshot for next message">
+        <span className="chat-chip" title="A live PNG snapshot of the current viewport will be captured when you send">Live viewport
+          <button type="button" aria-label="Remove live viewport snapshot" onClick={() => setIncludeViewport(false)}><Icon name="close" small /></button>
+        </span>
+      </div>}
       {!!chips.length && <div className="chat-chips" aria-label="Selection sent as context">{chips.map(c => <span key={c.name} className="chat-chip" title={`The ${c.kind} selected in the viewport, sent with the next message`}>{c.name}
         <button type="button" aria-label={`Leave out ${c.name}`} onClick={() => setDropped(d => [...d, c.name])}><Icon name="close" small /></button></span>)}</div>}
       <form className="chat-input" onSubmit={e => { e.preventDefault(); send(); }}>
         <input ref={fileInput} type="file" accept={`${ACCEPT},application/json,.json`} multiple hidden aria-label="Chat image file" onChange={e => { if (e.target.files) void attach([...e.target.files]); e.target.value = ''; }} />
         <button type="button" className="tool" aria-label="Attach image" title="Attach an image or JSON rows (or paste / drop one)" disabled={!enabled || running || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" /></button>
-        <textarea aria-label="Chat message" rows={2} value={text} disabled={!enabled || running} placeholder={props.blocked ?? (enabled ? 'Ask for a part or a change…' : 'Chat is off')}
+        {props.captureViewport && <button type="button" className={'tool' + (includeViewport ? ' on' : '')} aria-label="Include live viewport snapshot" aria-pressed={includeViewport}
+          title={includeViewport ? 'Live viewport snapshot will be attached to the next message' : 'Attach a live snapshot of the current viewport'}
+          disabled={!enabled || running} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" /></button>}
+        <textarea aria-label="Chat message" rows={2} value={text} disabled={!enabled || running} placeholder={props.blocked ?? (enabled ? (props.modeGuidance?.placeholder ?? 'Ask for a part or a change…') : 'Chat is off')}
           onChange={e => setText(e.target.value)}
           onPaste={e => { const files = [...e.clipboardData.files].filter(f => f.type.startsWith('image/') || /\.json$/i.test(f.name)); if (files.length) { e.preventDefault(); void attach(files); } }}
           onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
         {running
           ? <button type="button" className="ghost" onClick={chat.stop}>Stop</button>
-          : <button type="submit" className="primary" disabled={!enabled || (!text.trim() && !images.length && !rowFiles.length) || !!props.blocked}>Send</button>}
+          : <button type="submit" className="primary" disabled={!enabled || (!text.trim() && !images.length && !rowFiles.length && !includeViewport) || !!props.blocked}>Send</button>}
       </form>
     </aside>
   );
