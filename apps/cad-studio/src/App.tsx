@@ -171,6 +171,7 @@ import { InPlaceEditStatus } from './ui/InPlaceEditStatus';
 import { FlatPatternDialog } from './ui/FlatPatternDialog';
 import { CutListDialog } from './ui/CutListDialog';
 import { StudioTopBar } from './ui/StudioTopBar';
+import { computeDesignHealth, type HealthCheckItem } from './app/designHealth';
 import { bomHasLinkedHousing } from './ui/BomPanel';
 import { rebuildStoreOf } from './ui/RebuildPanel';
 import { useVariants } from './state/useVariants';
@@ -211,7 +212,7 @@ import { browserStore } from './ui/browserStore';
 import { processProfile } from '@barocss/cad-model/library/materials';
 import { useInstanceLooks } from './state/useInstanceLooks';
 import { TooltipLayer } from './ui/Tooltip';
-import type { NameSelection } from '@barocss/cad-model/chat/names';
+import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import { defaultDrawing, type DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { MatePanel } from './ui/MatePanel';
 import { sweepLinks } from '@barocss/cad-model/robot/sweep';
@@ -1964,6 +1965,35 @@ export function App() {
     !activeStore.get() && !sectionRef.current && !parameterEditNow.current && !cageEdRef.current?.session &&
     !workEditRefusal(workOwnership.current, acceptanceScope, workCompletion.current);
 
+  const designHealth = useMemo(() => computeDesignHealth({
+    doc,
+    spec,
+    specRunning,
+    specStale,
+    interference: fresh ? interference.result : null,
+    bodies,
+    printWarnings,
+    modelUnavailable,
+    refProblems,
+    assemblyProblems: assembly.problems,
+  }), [doc, spec, specRunning, specStale, fresh, interference.result, bodies, printWarnings, modelUnavailable, refProblems, assembly.problems]);
+  const selectHealthEntities = useCallback((item: HealthCheckItem) => {
+    setInstanceSel([]);
+    setDirectSel([]);
+    if (item.bodyIndices?.length) {
+      setSelection({ faces: [], edges: [], bodies: item.bodyIndices });
+      return;
+    }
+    if (item.entities?.length) {
+      const { selection: resolved } = resolveNames(bodies, { faces: item.entities, edges: item.entities, bodies: item.entities });
+      if (resolved.faces.length || resolved.edges.length || resolved.bodies.length) setSelection(resolved);
+    }
+  }, [bodies]);
+  const fixHealthWithAi = useCallback((prompt: string) => {
+    setChat(true);
+    setChatOutbox({ id: Date.now(), text: prompt });
+  }, [setChat]);
+
   return (
     <div className={'studio' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')} style={{ '--history-left': historyLeft + 'px', '--strip-w': chatColumnShown ? '0px' : CHAT_STRIP + 'px', '--dock-strip-w': dockEdge + 'px', '--chat-col-w': (chatColumnShown ? layout.chatShown : CHAT_STRIP) + 'px', '--rail-w': sketch || rendering || drawing ? '44px' : '116px' } as CSSProperties}>
       <Profiler id="topbar" onRender={onBlockRender}>
@@ -1981,7 +2011,16 @@ export function App() {
             versions: { open: versionsOpen, toggle: documentEntry.toggleVersions },
             route: routeAvailable ? { open: routePanelOpen, disabled: routeContext.current.blocked, show: openRoute } : undefined }}
           template={{ doc, onTemplate: documentEntry.chooseTemplate, onNotice: setToast }}
-          exchange={{ stl: askStlExport, threeMf: exportThreeMf, step: exportStepFile, editableCopy: modelExports.editableCopy, iges: canExportIges ? exportIges : undefined }}
+          exchange={{
+            stl: askStlExport,
+            threeMf: exportThreeMf,
+            step: exportStepFile,
+            editableCopy: modelExports.editableCopy,
+            iges: canExportIges ? exportIges : undefined,
+            urdf: jointTree ? { run: robotExports.exportUrdfFile, disabled: !robotReady } : undefined,
+            mjcf: jointTree ? { run: robotExports.exportMjcfFile, disabled: !robotReady } : undefined,
+          }}
+          health={{ report: designHealth, onSelectEntities: selectHealthEntities, onFixWithAi: fixHealthWithAi }}
         />
       </Profiler>
       <div className="stage">

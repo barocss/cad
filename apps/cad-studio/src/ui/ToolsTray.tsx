@@ -3,6 +3,7 @@ import { cloneElement, isValidElement, useLayoutEffect, useRef, useState, type R
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { Icon } from './atoms';
+import { ExportMenu } from './ExportMenu';
 import { TemplatePicker } from './TemplatePicker';
 
 const px = (value: string) => Number.parseFloat(value) || 0;
@@ -29,7 +30,7 @@ function fitting(tray: HTMLElement, count: number): number {
   return slots >= count ? count : Math.max(0, slots - 1);
 }
 
-type ToolProps = { hidden?: boolean; disabled?: boolean; 'aria-label'?: string; inOverflow?: boolean };
+type ToolProps = { hidden?: boolean; disabled?: boolean; 'aria-label'?: string; inOverflow?: boolean; onCloseOverflow?: () => void };
 
 export function ToolsTray({ items }: { items: readonly ReactNode[] }) {
   const tools = items.filter((item): item is ReactElement<ToolProps> => isValidElement<ToolProps>(item) && !item.props.hidden);
@@ -80,7 +81,7 @@ export function ToolsTray({ items }: { items: readonly ReactNode[] }) {
             <Icon name="more_vert" />
           </ToolIconButton>
         </DropdownMenuTrigger>
-        <DropdownMenuContent portal={false} className="card tools-more min-w-0 p-2 has-[.templates]:overflow-visible"
+        <DropdownMenuContent portal={false} className="card tools-more min-w-0 p-2 has-[.templates]:overflow-visible has-[.export-menu]:overflow-visible"
           aria-label="More tools" align="end" loop onKeyDown={event => event.stopPropagation()}
           onEscapeKeyDown={event => event.stopPropagation()}
           onCloseAutoFocus={event => {
@@ -89,6 +90,7 @@ export function ToolsTray({ items }: { items: readonly ReactNode[] }) {
             if (active !== trigger.current && ref.current?.contains(active) && !active?.closest('.tools-more')) event.preventDefault();
           }}>
           {rest.map(item => item.type === TemplatePicker ? cloneElement(item, { inOverflow: true })
+            : item.type === ExportMenu ? cloneElement(item, { inOverflow: true, onCloseOverflow: () => setOpen(false) })
             : <DropdownMenuItem key={item.key} asChild className="p-0" disabled={item.props.disabled} textValue={item.props['aria-label']}>
               {item}
             </DropdownMenuItem>)}
